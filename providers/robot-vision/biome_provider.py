@@ -740,10 +740,13 @@ def serve(cfg):
     worker_state.chmod(0o700)
     remote = Remote(cfg)
     from leased_streams import VisionStreams
-    live_streams = VisionStreams(remote, cfg["socket"], cfg.get("stream_local_router_url"),
-                                 sequence_path=worker_state / "stream-sequences.sqlite",rear_resource=cfg["resource"]+".rear",
-                                 motion_binding=(cfg["resource"]+".motion",cfg["robot_id"])
-                                 if cfg.get("model") == "lafvin-spider" else None)
+    stream_options = {
+        "sequence_path": worker_state / "stream-sequences.sqlite",
+        "rear_resource": cfg["resource"] + ".rear",
+    }
+    if cfg.get("model") == "lafvin-spider":
+        stream_options["motion_binding"] = (cfg["resource"] + ".motion", cfg["robot_id"])
+    live_streams = VisionStreams(remote, cfg["socket"], cfg.get("stream_local_router_url"), **stream_options)
     client = VisionClient(cfg["socket"], cfg.get("health_timeout_seconds", 5))
     local = worker_offers(cfg)
     with open(worker_state / "worker.lock", "a") as lock:
