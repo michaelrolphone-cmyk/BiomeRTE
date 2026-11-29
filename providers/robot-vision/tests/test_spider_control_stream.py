@@ -40,7 +40,7 @@ class SpiderControlStreamTests(unittest.IsolatedAsyncioTestCase):
         def query(operation,inputs):
             calls.append((operation,inputs))
             return dict(robot_id='spider',sequence=42,delivery='queued')
-        await serve(Wire(),self.grant,StreamSequences(),query,'spider')
+        await serve(Wire(),self.grant,StreamSequences(),query,'spider',time.time)
         self.assertEqual(calls[0],('robot.motion.command',{k:v for k,v in self.intent['outputs'].items()
                                                         if k not in ('id','type')}))
         self.assertEqual(sent[0]['type'],'ack')
@@ -50,5 +50,21 @@ class SpiderControlStreamTests(unittest.IsolatedAsyncioTestCase):
     def test_reject_expiry_wrong_robot_and_stale_epoch(self):
         for mutate in ({'expires_at':time.time()-1},{'epoch':'old'},
                        {'outputs':{**self.intent['outputs'],'robot_id':'rover'}}):
-            v=dispatch(lambda *_:self.fail('unexpected dispatch'),{**self.intent,**mutate},self.grant,'spider')
+            v=dispatch(lambda *_:self.fail('unexpected dispatch'),{**self.intent,**mutate},self.grant,'spider',time.time)
             self.assertEqual(v['type'],'spider.error')
+
+    def test_bounded_utc_accepts_fast_deliveries_and_rejects_expiry_or_clock_loss(self):
+        now = time.time() + .18  # Bounded control UTC is ahead of the host's wall clock.
+        self.intent.update(issued_at=now-.01, expires_at=now+.65)
+        query = lambda *_: {'robot_id':'spider'}
+        def unavailable():
+            raise RuntimeError('Control UTC is not synchronized')
+        for outputs in (self.intent['outputs'], {'type':'spider.status','id':'read','robot_id':'spider'}):
+            record = {**self.intent,'outputs':outputs}
+            self.assertEqual(dispatch(query,record,self.grant,'spider',lambda:now)['type'],'spider.result')
+            for clock, grant, reason in ((lambda:now+.66,self.grant,'expired_intent'),
+                                         (lambda:now,{**self.grant,'expires_at':now},'expired_intent'),
+                                         (unavailable,self.grant,'control_clock_unavailable')):
+                result = dispatch(lambda *_:self.fail('invalid deadline reached actuator'),
+                                  record,grant,'spider',clock)
+                self.assertEqual(result['reason'],reason)

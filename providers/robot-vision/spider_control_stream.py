@@ -2,7 +2,6 @@
 import asyncio
 import json
 import math
-import time
 
 CONTRACT = "robot.motion.stream:1"
 
@@ -18,7 +17,7 @@ def offer(cfg, available):
                     "max_message_bytes": 16384}}}
 
 
-def dispatch(query, record, grant, robot_id):
+def dispatch(query, record, grant, robot_id, utc_upper):
     result = {"type": "spider.error", "robot_id": robot_id, "id": None}
     try:
         if not isinstance(record, dict) or record.get("type") != "desired":
@@ -35,7 +34,11 @@ def dispatch(query, record, grant, robot_id):
         if not isinstance(tag, str) or not 1 <= len(tag) <= 96:
             raise ValueError("invalid_request_id")
         result["id"] = tag
-        if not issued <= time.time() < expiry <= issued + 1:
+        try:
+            now = utc_upper()
+        except RuntimeError as error:
+            raise ValueError("control_clock_unavailable") from error
+        if now >= grant["expires_at"] or not issued <= now < expiry <= issued + 1:
             raise ValueError("expired_intent")
         kind = request.get("type")
         inputs = {k:v for k,v in request.items() if k not in ("type","id")}
@@ -53,10 +56,8 @@ def dispatch(query, record, grant, robot_id):
         return {**result, "reason": str(reason)[:120]}
 
 
-async def serve(wire, grant, sequences, query, robot_id):
+async def serve(wire, grant, sequences, query, robot_id, utc_upper):
     async for raw in wire:
-        if time.time() >= grant["expires_at"]:
-            return
         if not isinstance(raw, str) or len(raw) > 16384:
             continue
         try:
@@ -65,7 +66,7 @@ async def serve(wire, grant, sequences, query, robot_id):
             continue
         if not isinstance(record,dict) or record.get("type") != "desired":
             continue
-        result = await asyncio.to_thread(dispatch, query, record, grant, robot_id)
+        result = await asyncio.to_thread(dispatch, query, record, grant, robot_id, utc_upper)
         ack = {k:grant[k] for k in ("authority","epoch","generation")}
         ack.update(type="ack", sequence=sequences.next(grant),
                    command_sequence=record.get("sequence"), response=result)

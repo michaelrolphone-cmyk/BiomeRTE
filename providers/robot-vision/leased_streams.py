@@ -158,10 +158,17 @@ class VisionStreams:
                     stage='local_feed'
                     if stop.is_set():return
                     if grant['lane'] == 'control':
+                        from biomerte.control_clock import ControlClock
                         from biome_provider import VisionClient
                         from spider_control_stream import serve
                         client = VisionClient(self.socket_path, 1)
-                        await serve(wire, active, self.sequences, client.query, self.motion_binding[1])
+                        clock = ControlClock()
+                        try:
+                            await clock.start()
+                            await serve(wire, active, self.sequences, client.query,
+                                        self.motion_binding[1], clock.upper)
+                        finally:
+                            await clock.close()
                         continue
                     local=LocalConnection(self.socket_path)
                     self.connections[key]=local
