@@ -6,6 +6,7 @@
 #include "motion_engine.h"
 #ifndef SPIDER_MOTION_UART
 #include "actuator_socket.h"
+#include "ir_remote.h"
 #if __has_include("leg_calibration.h")
 #include "leg_calibration.h"
 #else
@@ -57,6 +58,55 @@ bool connected, calibrationStored;
 String socketAuth;
 static char outbound[2100];
 
+enum class ControlSource { Boot, Socket, Infrared };
+ControlSource owner = ControlSource::Boot;
+constexpr uint8_t irPin = 0;  // Factory D3 receiver, idle high.
+constexpr uint8_t edgeMask = 127;
+volatile uint32_t edgeTimes[edgeMask + 1];
+volatile uint8_t edgeWrite, edgeRead;
+volatile bool edgeOverflow;
+NecRemote remote;
+uint32_t lastInfraredMs;
+bool irPriority;
+
+void IRAM_ATTR captureIrEdge() {
+    const uint8_t next = (edgeWrite + 1) & edgeMask;
+    if (next == edgeRead) {
+        edgeOverflow = true;
+        return;
+    }
+    edgeTimes[edgeWrite] = micros();
+    edgeWrite = next;
+}
+
+void pollInfrared() {
+    if (edgeOverflow) {
+        noInterrupts();
+        edgeRead = edgeWrite;
+        edgeOverflow = false;
+        interrupts();
+        remote.reset();
+    }
+    while (edgeRead != edgeWrite) {
+        const uint32_t edge = edgeTimes[edgeRead];
+        edgeRead = (edgeRead + 1) & edgeMask;
+        Message intent{};
+        if (!remote.falling(edge, intent) || micros() - edge > 100000) continue;
+        const uint32_t now = millis();
+        if (motion.command(intent, now)) {
+            owner = ControlSource::Infrared;
+            lastInfraredMs = now;
+            irPriority = true;
+        }
+    }
+    if (irPriority && millis() - lastInfraredMs >= linkTimeoutMs) irPriority = false;
+    // A finite IR pose can finish after the button is released. Walk leases
+    // can only be renewed by another valid NEC data/repeat frame.
+    if (owner == ControlSource::Infrared && motion.state() == State::Posing) {
+        motion.command({Kind::Probe, Action::None}, millis());
+    }
+}
+
 void randomId(char (&out)[17]) {
     const uint32_t first = RANDOM_REG32;
     const uint32_t second = RANDOM_REG32;
@@ -104,7 +154,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     }
     if (event == WStype_DISCONNECTED) {
         connected = false;
-        if (motion.state() == State::Walking || motion.state() == State::Posing) {
+        if (owner == ControlSource::Socket && (motion.state() == State::Walking || motion.state() == State::Posing)) {
             motion.command({Kind::Stop, Action::None}, millis());
         }
         return;
@@ -127,7 +177,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         const uint32_t ack = request["sequence"] | 0U;
         if (!strcmp(request["session"] | "", sessionId) && ack == streamSequence && ack > acknowledgedTick) {
             acknowledgedTick = ack;
-            if (millis() - lastPublish < linkTimeoutMs) {
+            if (owner == ControlSource::Socket && millis() - lastPublish < linkTimeoutMs) {
                 motion.command({Kind::Probe, Action::None}, millis());
             }
         }
@@ -139,8 +189,12 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         if (!saveCalibration(command.offsets)) return;
     } else if (command.message.kind == Kind::Origin) {
         tracker.zero();
-    } else if (!motion.command(command.message, millis())) {
-        return;
+    } else {
+        const uint32_t nowMs = millis();
+        if (command.message.kind != Kind::Stop && irPriority) return;
+        if (command.message.kind == Kind::Stop) remote.reset();
+        if (!motion.command(command.message, nowMs)) return;
+        owner = ControlSource::Socket;
     }
     acceptedSequence = command.message.sequence;
 }
@@ -170,6 +224,8 @@ void publishStatus() {
     status["last_accepted_sequence"] = acceptedSequence;
     status["last_acknowledged_sequence"] = acceptedSequence;
     status["action"] = actionLabel(motion.action());
+    status["control_source"] = owner == ControlSource::Infrared ? "infrared" :
+                               owner == ControlSource::Socket ? "socket" : "boot";
     status["state"] = unsigned(motion.state());
     auto joints = status["joints"].to<JsonObject>();
     joints["fresh"] = true;
@@ -228,6 +284,8 @@ void setup() {
     Serial.begin(spider::uartBaud);
 #else
     randomId(bootId);
+    pinMode(irPin, INPUT_PULLUP);
+    attachInterrupt(digitalPinToInterrupt(irPin), captureIrEdge, FALLING);
 #endif
     EEPROM.begin(512);
     bool erased = true, valid = true;
@@ -275,6 +333,7 @@ void loop() {
         }
     }
 #else
+    pollInfrared();
     if (WiFi.status() == WL_CONNECTED && socketAuth.length()) socketClient.loop();
     else if (connected) socketClient.disconnect();
 #endif

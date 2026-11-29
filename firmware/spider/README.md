@@ -10,12 +10,11 @@ Use PlatformIO from this directory.
 cp include/actuator_config.example.h include/actuator_config.h
 # Set the existing LAN credentials, listener, actuator token and control secret.
 pio run -e lafvin-motion
-cp include/site_config.example.h include/site_config.h
-# Fill in the camera's Wi-Fi and dedicated Rover ingress settings.
-pio run -e spider-camera
+# The rear-camera firmware and its private sensor-push configuration are
+# provisioned separately. spider-camera is the earlier UART-host build.
 ```
 
-The ESP8266 target uses the NodeMCU ESP8266 4 MB flash profile. The camera target uses the Freenove-compatible ESP32-S3-CAM/OV2640 pin map and octal PSRAM. Check the module markings and header pinout before flashing or wiring. An empty control secret leaves telemetry enabled and motion commands disabled. Use a distinct random control secret of at least 32 bytes and an ingress token of at least 32 bytes. Keep the configured header and its resulting binary private.
+The ESP8266 target uses the NodeMCU ESP8266 4 MB flash profile. The optional `spider-camera` UART-host target uses a Freenove-compatible ESP32-S3-CAM/OV2640 pin map and octal PSRAM. Check the module markings and header pinout before flashing or wiring. An empty control secret leaves telemetry enabled and motion commands disabled. Use a distinct random control secret of at least 32 bytes and an ingress token of at least 32 bytes. Keep the configured header and its resulting binary private.
 
 ## Wireless motion controller
 
@@ -41,7 +40,21 @@ The optional `lafvin-motion-uart` build retains the earlier wired S3-to-ESP8266
 topology. UART wire assignments and UART commissioning details below apply to
 that alternate target.
 
+The wireless target also listens to the factory D3 (GPIO0) infrared receiver.
+The directional keys walk or sidestep, 1 and 2 turn, OK selects zero, * selects
+sleep, 3 selects lie and # stops/stands. A held walk lasts up to 220 ms after its
+last valid NEC frame. An IR press takes immediate control. For 250 ms following
+a local key, socket movement requests receive no acceptance. A signed socket
+stop always takes effect and cancels NEC repeat handling until the next full
+key frame. The reported `control_source` identifies the most recently accepted
+physical intent.
+
 ## Wiring
+
+The deployed wireless rear camera uses GPIO38 for BNO085 reset. Its USB port is
+for programming. The following table is **only for the optional earlier
+UART-host build**, which assigns GPIO38 to UART TX and GPIO46 to BNO085 reset.
+Keep these two profiles distinct.
 
 The spider camera uses the same ESP32-S3-CAM and sensor harness pinout as the Rover rear camera. The UART connects to the spider's ESP8266 motion controller.
 
