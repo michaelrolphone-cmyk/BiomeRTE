@@ -53,9 +53,12 @@ class LocalAuthority:
 
 
 class RoutedRemote(ControllerRoutes):
-    def __init__(self, app, home, *, resolver=None, state_home=None, gateway_url=None):
+    def __init__(self, app, home, *, resolver=None, state_home=None, gateway_url=None,
+                 vision_provider_state=None, vision_reference_home=None):
         self.gateway_url = gateway_url or GATEWAY
         self.app, self.home = app, home
+        self.vision_reference_home = vision_reference_home or home
+        self.vision_provider_state = vision_provider_state
         self.identity = read_json(str(home/'node.json'))
         self.vision_route = None
         self.vision_scope = None
@@ -90,7 +93,7 @@ class RoutedRemote(ControllerRoutes):
 
     def resume_from_bootstrap(self, owner, path, contract, resource, task):
         try:
-            prior = read_json(str(self.home / 'vision-stream-resume.json'))
+            prior = read_json(str(self.vision_reference_home / 'vision-stream-resume.json'))
         except (OSError, ValueError):
             return None
         if (not isinstance(prior, dict)
@@ -178,12 +181,12 @@ class RoutedRemote(ControllerRoutes):
                      'contract': descriptor['contract'], 'resource': descriptor['resource'],
                      'task': task, 'generation': descriptor['generation']}
         try:
-            self.write_grant_reference(self.home / 'vision-stream-resume.json', reference)
+            self.write_grant_reference(self.vision_reference_home / 'vision-stream-resume.json', reference)
         except OSError:
             logging.warning('Could not record the Rover vision subscription reference')
         # A colocated publisher can recover its grant even while its inbox is busy.
         # An independently placed publisher still discovers grants via its inbox.
-        root = pathlib.Path(os.environ.get('ROVER_VISION_PROVIDER_STATE',
+        root = self.vision_provider_state or pathlib.Path(os.environ.get('ROVER_VISION_PROVIDER_STATE',
                                           str(self.home.with_name('biome-robot-vision'))))
         try:
             provider = read_json(str(root / 'provider-manifest.json'))
@@ -302,9 +305,23 @@ async def run():
         if not hasattr(rover,'require_provider_ready'):
             raise RuntimeError('Native runtime requires versioned provider-peer readiness support')
         rover.require_provider_ready=True
+    spider = None
+    spider_resource = os.environ.get('ROVER_SPIDER_VISION_RESOURCE')
+    if spider_resource:
+        spider_state = home.with_name('biome-spider-vision')
+        manifest = read_json(str(spider_state / 'provider-manifest.json'))
+        if (manifest.get('robot_id'), manifest.get('resource')) != ('spider', spider_resource):
+            raise ValueError('Spider vision resource does not match the local provider')
+        spider_home = home / 'spider-feed'
+        spider_home.mkdir(mode=0o700, exist_ok=True)
+        spider = FreshRover(RoutedRemote(app, home, state_home=spider_home,
+                                          vision_provider_state=spider_state, vision_reference_home=spider_home),
+                            {'robot.vision.stream:1': spider_resource}, task='spider-site-feed',
+                            require_provider_ready=bool(rover.local_router))
+        spider.local_router = rover.local_router
     bridge=SiteBridge(rover,derived(secret,'rover-site'),
         {'forward':1,'reverse':2,'left':3,'right':4},snapshot=map_snapshot(rover),
-        intent_ttl_ms=int(os.environ.get('ROVER_INTENT_TTL_MS','500')))
+        intent_ttl_ms=int(os.environ.get('ROVER_INTENT_TTL_MS','500')),spider=spider)
     application=bridge.app()
     async def inspect_stream(request):
         if not hmac.compare_digest(request.headers.get('X-Router-Inspect',''),derived(secret,'router-inspect')):
