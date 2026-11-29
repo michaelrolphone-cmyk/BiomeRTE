@@ -123,30 +123,62 @@ rear module reports the absolute SH-2 rotation vector in sensor-body axes.
 
 ## Lease the Spider from another client
 
-Discover `robot.vision.stream:1` on the Spider provider resource and
-`robot.motion.stream:1` on the same resource with the suffix `.motion`.
-Acquire each contract with `cap.acquire`, wait for a bound lease using
-`cap.lease`, then call `stream.open` with its lease ID. Use
-`stream.attach` with the session ID and role `server`. Connect to each
-lane at the returned URL plus `/<lane>` with the returned
-`Authorization: Stream <attachment_credential>` header.
+Use the authenticated controller to discover each contract with `cap.discover`.
+The Spider's base resource offers `robot.vision.stream:1` on the `vision` and
+`map` lanes. The resource with the suffix `.motion` offers
+`robot.motion.stream:1` on `control`.
 
-The vision lease supplies `vision` and `map`. The motion lease supplies
-`control`. To read calibration, send a JSON record with type `desired`,
-the attachment's `authority`, `epoch`, and `generation`, an increasing
-integer `sequence`, Unix `issued_at` and `expires_at` in seconds, and
-these `outputs`:
+Acquire a separate subscription for each contract. This example uses `call`
+for an authenticated controller operation and a unique task ID for this client.
+It shares the provider reservation with the Rover console.
+
+```javascript
+const subscription = await call("cap.acquire", { task, contract, resource })
+let lease = subscription
+while (lease.state !== "bound") {
+  if (!["queued", "fencing", "held"].includes(lease.state)) {
+    throw new Error("Subscription " + lease.state)
+  }
+  await new Promise(resolve => setTimeout(resolve, 500))
+  lease = await call("cap.lease", { lease: subscription.id })
+}
+const session = await call("stream.open", { lease: subscription.id })
+const attach = () => call("stream.attach", {
+  session: session.id, role: "server", lease: subscription.id
+})
+```
+
+Call `attach()` for a fresh credential when connecting or reconnecting. Open
+a WebSocket at the returned `url` plus `/<lane>` with the header
+`Authorization: Stream <attachment_credential>`. The session's `lease` is the
+shared reservation. Keep `subscription.id` for this client's reconnects and
+for `cap.release({lease: subscription.id})` at shutdown.
+
+A telemetry client can receive immediately. On `control`, a `stream_status`
+reports the provider connection. Each `actuator_state` carries
+`state.motion.joints.targets_deg`, `state.motion.calibration.offsets_deg` and
+`state.motion.servo_odometry`. Check `state.motion_sample_fresh` and
+`state.command_route_ready` separately. The eight target angles are commanded
+positions, in servo order. The `vision` lane carries sensor ticks and JPEG
+frames with a four-byte big-endian JSON-metadata length, the metadata, then the
+payload. Check `camera_id` for the camera and `bno085.quaternion` for the
+rotation vector. The `map` lane supplies the current `world_snapshot` for a
+new subscriber.
+
+For an on-demand status reply, send a JSON record of type `desired` with the
+attachment's `authority`, `epoch` and `generation`, an increasing integer
+`sequence`, Unix `issued_at` and `expires_at` in seconds and the following
+`outputs` object.
 
 ```json
 {"type":"spider.status","id":"read-1","robot_id":"spider"}
 ```
 
-Give every request a new ID and a deadline at most one second after issue.
+Give each request a new ID and a deadline at most one second after issue.
 The ACK echoes the ID in `response.id`. A `spider.result` contains the
 provider's result, and a `spider.error` gives the reason. To issue a motion
 command, use `type: "spider.command"` in `outputs` and include the mode and
 action described above. To save servo calibration use `mode: "calibration"`,
-`action: "save"`, and eight signed `offsets_deg` in servo 1–8 order.
-Compare the queued receipt's session and sequence with a fresh actuator
-status before treating the operation as applied. Release the leases when
-the client disconnects.
+`action: "save"`, and eight signed `offsets_deg` in servo order. Compare
+the queued receipt's session and sequence with fresh actuator feedback to
+confirm board application.
