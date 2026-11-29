@@ -48,6 +48,8 @@ async def receive(receiver, socket, clock):
     last_command = (None, 0)
     robot_id = receiver.stream.service.config["robot"]["id"]
     source = receiver.config["actuator_receiver_id"]
+    metrics = {"state": "awaiting_clock", "packets": 0, "receiver_id": source}
+    receiver.diagnostic(actuator=metrics.copy())
     try:
         while True:
             now = time.monotonic()
@@ -65,6 +67,7 @@ async def receive(receiver, socket, clock):
                 if pending_clock and pending_clock[0] == packet.get("id"):
                     clock.observe(packet["boot_id"], pending_clock[1], received,
                                   packet["received_monotonic_us"], packet["served_monotonic_us"])
+                    metrics["clock_round_trip_s"] = received - pending_clock[1]
                     pending_clock = None
                 continue
             current = validate_tick(packet, source, robot_id)
@@ -72,16 +75,29 @@ async def receive(receiver, socket, clock):
             if (boot_session and boot_session != current) or seq <= previous:
                 raise ValueError("actuator_session_changed_or_replayed")
             previous, boot_session = seq, current
+            metrics.update(packets=metrics["packets"] + 1, last_sequence=seq,
+                           boot_id=current[1], session=current[2])
             await socket.send(json.dumps({"type": "actuator_ack", "session": current[2], "sequence": seq}))
             if clock.boot != packet["boot_id"]:
+                receiver.diagnostic(actuator=metrics.copy())
                 continue
             interval = clock.capture_interval(packet, received)
+            metrics.update(state="streaming", capture_age_upper_s=received - interval[0],
+                           clock_uncertainty_s=interval[1] - interval[0])
+            receiver.diagnostic(actuator=metrics.copy())
             receiver.stream.publish_actuator(packet, interval)
             last_command = await deliver(socket, receiver.motion_outbox, packet, interval,
                                          receiver.config["motion_secret"], last_command)
-    except ConnectionClosed:
-        pass
+    except ConnectionClosed as exc:
+        metrics.update(close_code=exc.rcvd.code if exc.rcvd else None)
+
     except asyncio.TimeoutError:
+        metrics["last_error"] = "actuator_idle"
         await socket.close(1008, "Actuator stream idle")
+    except (ValueError, KeyError) as exc:
+        metrics["last_error"] = str(exc)[:100]
+        raise
     finally:
         receiver.actuator_socket = None
+        metrics["state"] = "disconnected"
+        receiver.diagnostic(actuator=metrics.copy())

@@ -50,6 +50,7 @@ WebSocketsClient socketClient;
 LegTracker tracker(legCalibration);
 char bootId[17], sessionId[17];
 uint32_t lastPublish, streamSequence, acknowledgedTick, acceptedSequence;
+constexpr uint32_t tickReplyTimeoutMs = 1500;
 bool connected, calibrationStored;
 String socketAuth;
 static char outbound[2100];
@@ -122,10 +123,11 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     }
     if (!strcmp(type, "actuator_ack")) {
         const uint32_t ack = request["sequence"] | 0U;
-        if (!strcmp(request["session"] | "", sessionId) && ack > acknowledgedTick &&
-            ack <= streamSequence && streamSequence - ack < linkTimeoutMs / tickPeriodMs) {
+        if (!strcmp(request["session"] | "", sessionId) && ack == streamSequence && ack > acknowledgedTick) {
             acknowledgedTick = ack;
-            motion.command({Kind::Probe, Action::None}, millis());
+            if (millis() - lastPublish < linkTimeoutMs) {
+                motion.command({Kind::Probe, Action::None}, millis());
+            }
         }
         return;
     }
@@ -290,7 +292,11 @@ void loop() {
         }
     }
 #ifndef SPIDER_MOTION_UART
-    if (connected && now - lastPublish >= tickPeriodMs) {
+    if (connected && streamSequence != acknowledgedTick) {
+        if (now - lastPublish >= tickReplyTimeoutMs) socketClient.disconnect();
+    } else if (connected && now - lastPublish >= tickPeriodMs) {
+        // Keep only the latest joint state. Buffered samples would delay the
+        // clock replies and commands that share this connection.
         lastPublish = now;
         publishStatus();
     }

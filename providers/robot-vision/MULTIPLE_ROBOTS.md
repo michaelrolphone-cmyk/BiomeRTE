@@ -45,9 +45,12 @@ to qualify servo-based foot positions and displacement.
 2. In the same directory, set up the private `sensor-push.json` with that
    `receiver_id`, a LAN-facing `listen` address, an unused `port` and a
    dedicated `token` matching the firmware. Point the firmware at this
-   listener's `/camera` and `/sensors` paths. To enable commands, set
-   `motion_enabled` to true and set a separate `motion_secret` matching the
-   firmware (at least 32 bytes). The motion route is otherwise disabled.
+   listener's `/camera` and `/sensors` paths. For the Spider rear camera set
+   `camera_role` to `rear`. The separate ESP8266 connects to `/actuator` on
+   the same listener. Set `motion_enabled` to true, `actuator_receiver_id`
+   to `spider-actuator`, and provision its dedicated `actuator_token` and
+   signing `motion_secret` in the custom firmware and private receiver
+   configuration. Use distinct credentials of at least 32 bytes.
 3. Set up `STATE/env` and the native SLAM dependencies as in the
    [vision setup](README.md). Shared pySLAM source can be specified as the
    absolute `slam.pyslam_root` path. On the Mac, give this instance's provider
@@ -93,3 +96,33 @@ reports queue acceptance. Servo odometry and raw `bno085` readings retain
 their own frames and qualification. Applications can compare them with the
 spider's visual and LiDAR map without treating servo targets as measured angles
 or BNO085 game rotation as an absolute compass heading.
+
+## Lease the Spider from another client
+
+Discover `robot.vision.stream:1` on the Spider provider resource and
+`robot.motion.stream:1` on the same resource with the suffix `.motion`.
+Acquire each contract with `cap.acquire`, wait for a bound lease using
+`cap.lease`, then call `stream.open` with its lease ID. Use
+`stream.attach` with the session ID and role `server`. Connect to each
+lane at the returned URL plus `/<lane>` with the returned
+`Authorization: Stream <attachment_credential>` header.
+
+The vision lease supplies `vision` and `map`. The motion lease supplies
+`control`. To read calibration, send a JSON record with type `desired`,
+the attachment's `authority`, `epoch`, and `generation`, an increasing
+integer `sequence`, Unix `issued_at` and `expires_at` in seconds, and
+these `outputs`:
+
+```json
+{"type":"spider.status","id":"read-1","robot_id":"spider"}
+```
+
+Give every request a new ID and a deadline at most one second after issue.
+The ACK echoes the ID in `response.id`. A `spider.result` contains the
+provider's result, and a `spider.error` gives the reason. To issue a motion
+command, use `type: "spider.command"` in `outputs` and include the mode and
+action described above. To save servo calibration use `mode: "calibration"`,
+`action: "save"`, and eight signed `offsets_deg` in servo 1–8 order.
+Compare the queued receipt's session and sequence with a fresh actuator
+status before treating the operation as applied. Release the leases when
+the client disconnects.
