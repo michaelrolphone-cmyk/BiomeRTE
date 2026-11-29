@@ -890,7 +890,7 @@ class AuthorityDaemon:
         self.events=None
         self.confirmed_controller_publication = None
         self.controller_publication_refresh_at = 0
-        self.witnessed_vision_inspections = {}
+        self.witnessed_stream_grants = {}
         self.witnessed_provider_polls = {}
         self.witnessed_capability_demands = {}
         self.witnessed_provider_statuses = {}
@@ -1134,37 +1134,30 @@ class AuthorityDaemon:
             await asyncio.sleep(interval)
 
     @staticmethod
-    def vision_grant_metadata(descriptor):
+    def stream_grant_metadata(descriptor):
         return {key: value for key, value in descriptor.items()
                 if key not in ("url", "role", "attachment_credential", "subscription_lease")}
 
-    def remember_vision_inspection(self, message, reply):
+    def remember_stream_grant(self, message, reply):
         if reply["status"] != 200:
             return
         if message.get("type") == "inspect":
             grant = reply.get("grant") or {}
         elif (message.get("envelope") or {}).get("operation") in (
-                "stream.attach", "stream.open", "stream.resume"):
-            grant = self.vision_grant_metadata(reply.get("result") or {})
+                "stream.inspect", "stream.attach", "stream.open", "stream.resume"):
+            grant = self.stream_grant_metadata(reply.get("result") or {})
         else:
             return
-        # Spider control uses the same fenced router and current-state inspection.
-        # Commands still pass through the control lane and its original deadline.
-        spider_control = (
-            grant.get("contract") == "robot.motion.stream:1"
-            and grant.get("direction") == "server_to_provider"
-            and grant.get("lanes") == ["control"]
-            and grant.get("delivery") == "supersedable"
-        )
-        if grant.get("contract") != "robot.vision.stream:1" and not spider_control:
+        key = (grant.get("authority"), grant.get("id"))
+        if not all(isinstance(part, str) and part for part in key):
             return
-        key = (grant["authority"], grant["id"])
-        cache = self.witnessed_vision_inspections
-        if key not in cache and len(cache) >= 32:
+        cache = self.witnessed_stream_grants
+        cache.pop(key, None)
+        if len(cache) >= 32:
             cache.pop(next(iter(cache)))
         cache[key] = grant
 
-    def witnessed_vision_key(self, message):
+    def witnessed_stream_key(self, message):
         if message.get("type") == "inspect":
             key = (message.get("authority"), message.get("session"))
             if all(isinstance(part, str) for part in key):
@@ -1174,31 +1167,43 @@ class AuthorityDaemon:
         if message.get("type") != "call" or not isinstance(arguments, dict):
             return None
         operation = envelope.get("operation")
-        if operation == "stream.attach" and isinstance(arguments.get("session"), str):
-            return next((key for key in self.witnessed_vision_inspections
-                         if key[1] == arguments["session"]), None)
+        if operation in ("stream.inspect", "stream.attach") and isinstance(arguments.get("session"), str):
+            for key, grant in self.witnessed_stream_grants.items():
+                if key[1] != arguments["session"]:
+                    continue
+                if operation == "stream.inspect" or grant.get("contract") == "robot.vision.stream:1":
+                    return key
+                # Preserve the scoped attachment path for spider control.
+                if (grant.get("contract") == "robot.motion.stream:1"
+                        and grant.get("direction") == "server_to_provider"
+                        and grant.get("lanes") == ["control"]
+                        and grant.get("delivery") == "supersedable"):
+                    return key
         if operation == "stream.resume" and arguments.get("contract") == "robot.vision.stream:1":
             from .placement import identity
             task, resource = arguments.get("task"), arguments.get("resource")
             if isinstance(task, str) and isinstance(resource, str) and resource:
                 lease = identity(task, arguments["contract"], resource, None)
-                return next((key for key, grant in self.witnessed_vision_inspections.items()
-                             if lease in grant.get("consumers", ())), None)
+                return next((key for key, grant in self.witnessed_stream_grants.items()
+                             if grant.get("contract") == "robot.vision.stream:1"
+                             and lease in grant.get("consumers", ())), None)
         return None
 
-    async def recheck_witnessed_vision_inspection(self, message):
-        cache = self.witnessed_vision_inspections
-        key = self.witnessed_vision_key(message)
+    async def recheck_witnessed_stream(self, message):
+        cache = self.witnessed_stream_grants
+        key = self.witnessed_stream_key(message)
         witnessed = cache.get(key)
         if (witnessed is None or message.get("binding") != self.binding
                 or message.get("preparation")):
             return None
+        stages = StageTimes()
         try:
-            if (await self.phase())["phase"] != "active":
+            phase = await self.phase()
+            stages.mark("phase")
+            if phase["phase"] != "active":
                 return None
-            await self.transport.validate(self.binding, preparing=False)
-            # Both operations read current canonical state. Signed attach also
-            # verifies the caller and issues a fresh credential for its role.
+            # Every request reads current canonical state. Signed operations
+            # also verify the caller and its current role in the native API.
             if message["type"] == "inspect":
                 field = "grant"
                 value = await asyncio.to_thread(self.authority.inspect, key[1], key[0])
@@ -1206,13 +1211,21 @@ class AuthorityDaemon:
             else:
                 field = "result"
                 value = await asyncio.to_thread(self.authority.call, message["envelope"], False)
-                current = self.vision_grant_metadata(value)
-        except (Fault, CheckpointError, KeyError, TypeError, OSError, asyncio.TimeoutError):
+                current = self.stream_grant_metadata(value)
+            stages.mark("canonical_read")
+            if current != witnessed or cache.get(key) is not witnessed:
+                return None
+            await self.transport.validate(self.binding, preparing=False)
+            stages.mark("validate")
+        except (Fault, CheckpointError, KeyError, TypeError, ValueError, OSError, asyncio.TimeoutError):
             return None
-        # Compare every grant field and consumer against the witnessed value.
-        # Newly visible state follows the full publication path.
-        if current != witnessed or cache.get(key) is not witnessed:
+        finally:
+            stages.report("witnessed_stream")
+        # Placement validation yielded. Only promote the same witnessed grant
+        # if it is still present; eviction or replacement requires publication.
+        if cache.get(key) is not witnessed:
             return None
+        cache[key] = cache.pop(key)
         reply = self.authority_response(message, self.binding)
         reply[field] = value
         return reply
@@ -1329,7 +1342,7 @@ class AuthorityDaemon:
         started = time.monotonic()
         result = await self.dispatch(message)
         if self.config.get("authority_kind") == "controller":
-            self.remember_vision_inspection(message, result)
+            self.remember_stream_grant(message, result)
             self.remember_capability_demand(message, result)
             self.remember_provider_poll(message, result)
             self.remember_provider_status(message, result)
@@ -1461,14 +1474,16 @@ class AuthorityDaemon:
         event_ready = asyncio.Event()
         stopping = False
         fast_inspections = set()
+        inspection_slots = asyncio.Semaphore(fast_slots["inspection"])
+        fast_attachments = set()
         fast_provider_polls = set()
         fast_demand = set()
         fast_results = set()
 
-        def enqueue(message):
+        def enqueue(message, received=None):
             band = self.authority_request_band(message)
             pending[band].append(message)
-            enqueued_at[id(message)] = time.monotonic()
+            enqueued_at[id(message)] = time.monotonic() if received is None else received
             (event_ready if band == "event_management" else ready).set()
 
         async def retire_expired_requests():
@@ -1513,15 +1528,34 @@ class AuthorityDaemon:
             outstanding[band] += 1
             return True
 
-        async def inspect_or_enqueue(message, recheck):
+        async def inspect_or_enqueue(message, recheck, received=None):
             reply = await recheck(message)
             if stopping or ws.closed:
                 return
             if reply is None:
-                enqueue(message)
+                enqueue(message, received)
             else:
                 await ws.send_json(reply)
                 outstanding[self.authority_request_band(message)] -= 1
+
+        async def dispatch_inspection(message, received):
+            # The total admission window bounds waiting tasks. A burst of
+            # witnessed checks waits for another reader, independent of fsync,
+            # replication, and credential issuance by other operations.
+            try:
+                remaining = received + rpc_timeout - time.monotonic()
+                await asyncio.wait_for(inspection_slots.acquire(), remaining)
+            except asyncio.TimeoutError:
+                if not stopping and not ws.closed:
+                    reply = self.authority_response(message, self.binding)
+                    reply.update(status=503, error="Managed controller request expired before dispatch")
+                    await ws.send_json(reply)
+                    outstanding["inspection"] -= 1
+                return
+            try:
+                await inspect_or_enqueue(message, self.recheck_witnessed_stream, received)
+            finally:
+                inspection_slots.release()
 
         async def dispatch_event_queue():
             try:
@@ -1623,7 +1657,7 @@ class AuthorityDaemon:
                     else:
                         replies = await self.dispatch_managed_reads(batch)
                         for message, reply in zip(batch, replies):
-                            self.remember_vision_inspection(message, reply)
+                            self.remember_stream_grant(message, reply)
                             self.remember_capability_demand(message, reply)
                             self.remember_provider_poll(message, reply)
                             self.remember_provider_status(message, reply)
@@ -1668,13 +1702,16 @@ class AuthorityDaemon:
                 if band == "event_management":
                     enqueue(message)
                     continue
-                key = self.witnessed_vision_key(message)
-                if (key in self.witnessed_vision_inspections
-                        and len(fast_inspections) < fast_slots["inspection"]):
-                    task = asyncio.create_task(inspect_or_enqueue(
-                        message, self.recheck_witnessed_vision_inspection))
+                key = self.witnessed_stream_key(message)
+                if key in self.witnessed_stream_grants and band == "inspection":
+                    task = asyncio.create_task(dispatch_inspection(message, time.monotonic()))
                     fast_inspections.add(task)
                     task.add_done_callback(fast_inspections.discard)
+                elif (key in self.witnessed_stream_grants
+                        and len(fast_attachments) < fast_slots["inspection"]):
+                    task = asyncio.create_task(inspect_or_enqueue(message, self.recheck_witnessed_stream))
+                    fast_attachments.add(task)
+                    task.add_done_callback(fast_attachments.discard)
                 elif (self.capability_demand_key(message) in self.witnessed_capability_demands
                         and len(fast_demand) < fast_slots["read"]):
                     task = asyncio.create_task(inspect_or_enqueue(message, self.recheck_witnessed_demand))
@@ -1696,7 +1733,7 @@ class AuthorityDaemon:
                     enqueue(message)
         finally:
             stopping = True
-            fast_tasks = fast_inspections | fast_provider_polls | fast_results | fast_demand
+            fast_tasks = fast_inspections | fast_attachments | fast_provider_polls | fast_results | fast_demand
             for task in fast_tasks:
                 task.cancel()
             await asyncio.gather(*fast_tasks, return_exceptions=True)

@@ -151,14 +151,15 @@ class Rover:
                     descriptor = await self.call('stream.open', lease=lease['id'])
                 descriptor['subscription_lease'] = lease['id']
                 remember = getattr(self.remote, 'remember_vision_grant', None)
-                renew = contract == 'robot.vision.stream:1' and remember is not None
-                if renew:
+                if contract != 'robot.vision.stream:1':
+                    remember = None
+                if remember is not None:
                     await asyncio.to_thread(remember, descriptor, task)
                 self.descriptors[contract] = descriptor
                 lanes = [asyncio.create_task(self.maintain_lane(descriptor, lane))
                          for lane in descriptor['lanes']]
-                if renew:
-                    lanes.append(asyncio.create_task(self.renew_vision_grant(descriptor, task)))
+                if descriptor.get('expires_at'):
+                    lanes.append(asyncio.create_task(self.renew_grant(descriptor, remember, task)))
                 await asyncio.gather(*lanes)
             except asyncio.CancelledError:
                 raise
@@ -192,22 +193,39 @@ class Rover:
             if not self.closed:
                 await asyncio.sleep(.5)
 
-    async def renew_vision_grant(self, descriptor, task):
-        # The stream has a bounded lifetime even while the lease is held.
-        # Refresh it before expiry without changing the current attachment epoch.
+    async def renew_grant(self, descriptor, remember=None, task=None):
+        # Grant renewal extends the current epoch. Each driving intent still
+        # carries its own short deadline and each watcher still checks the fence.
+        delay = None
         while not self.closed:
+            remaining = descriptor['expires_at'] - time.time()
+            if remaining <= 0:
+                return
+            if delay is None:
+                delay = remaining - min(300, remaining / 2)
+            await asyncio.sleep(min(delay, remaining))
+            if self.closed or time.time() >= descriptor['expires_at']:
+                return
             try:
                 current = await self.call('stream.open', lease=descriptor['subscription_lease'], renew=True)
-                current['subscription_lease'] = descriptor['subscription_lease']
-                await asyncio.to_thread(self.remote.remember_vision_grant, current, task)
-                if current['id'] != descriptor['id']:
+            except Exception as error:
+                status = getattr(error, 'status', getattr(error, 'code', None))
+                if status in (403, 404, 409, 410):
+                    # The lane watcher enforces confirmed loss of authority.
                     return
-                delay = max(5, current['expires_at'] - time.time() - 300)
-            except asyncio.CancelledError:
-                raise
-            except (OSError, TimeoutError):
+                if not isinstance(error, OSError) and status not in (408, 429, 500, 502, 503, 504):
+                    raise
                 delay = 5
-            await asyncio.sleep(delay)
+                continue
+            if (current['id'], current.get('epoch')) != (descriptor['id'], descriptor.get('epoch')):
+                return
+            previous = descriptor['expires_at']
+            descriptor['expires_at'] = current['expires_at']
+            if remember is not None:
+                current['subscription_lease'] = descriptor['subscription_lease']
+                await asyncio.to_thread(remember, current, task)
+            # Bound retries if an older authority returns an unchanged deadline.
+            delay = None if current['expires_at'] > previous else 5
 
     async def maintain_lane(self, descriptor, lane):
         # A transport outage is not a release of a persistent resource. Mint a

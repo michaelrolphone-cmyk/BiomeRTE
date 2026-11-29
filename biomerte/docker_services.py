@@ -26,8 +26,8 @@ import stat
 import threading
 import time
 import uuid
-from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.parse import quote, unquote, urlencode, urlsplit
+from urllib.request import Request, getproxies, proxy_bypass, urlopen
 from urllib.error import HTTPError
 try:
     from . import service_adapters as adapters
@@ -417,6 +417,47 @@ class CoordinatorClient:
             raise ValueError("An authenticated HTTPS coordinator is required")
         self.origin = origin.rstrip("/")
         self.key_file, self.timeout = key_file, timeout
+        self.heartbeat_path = parsed.path.rstrip("/") + "/api/service-coordinator/heartbeat"
+        self.connection = None
+        self.last_peer = None
+
+    def _dial_heartbeat(self, address, timeout, source_address):
+        try:
+            return socket.create_connection(address, timeout, source_address)
+        except socket.gaierror:
+            # A brief resolver outage can outlast an individual TCP connection.
+            # Only reuse a recently acknowledged first hop for the exact same
+            # hostname and port. HTTPS still verifies the original coordinator.
+            peer = self.last_peer
+            if peer is None or address != peer[0] or time.monotonic() >= peer[2]:
+                raise
+            return socket.create_connection((peer[1], address[1]), timeout, source_address)
+
+    def _heartbeat_connection(self):
+        target = urlsplit(self.origin)
+        proxy = getproxies().get(target.scheme)
+        if proxy and not proxy_bypass(target.netloc):
+            # Keep the configured proxy. Bearer credentials travel inside the
+            # origin's verified TLS tunnel. Other proxy types use urllib below.
+            via = urlsplit(proxy if "://" in proxy else "http://" + proxy)
+            if target.scheme != "https" or via.scheme != "http" or not via.hostname:
+                return None
+            conn = http.client.HTTPSConnection(via.hostname, via.port or 80, timeout=self.timeout)
+            headers = {}
+            if via.username is not None:
+                credentials = unquote(via.username) + ":" + unquote(via.password or "")
+                headers["Proxy-Authorization"] = "Basic " + base64.b64encode(credentials.encode()).decode()
+            conn.set_tunnel(target.hostname, target.port or 443, headers=headers)
+        else:
+            factory = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+            conn = factory(target.hostname, target.port, timeout=self.timeout)
+        conn._create_connection = self._dial_heartbeat
+        return conn
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None
 
     def call(self, operation, value):
         with open(self.key_file) as source:
@@ -424,8 +465,29 @@ class CoordinatorClient:
         if len(key) < 32:
             raise ValueError("Coordinator credential is missing")
         data = None if operation in ("status", "catalog") else canonical(value).encode("utf-8")
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        if operation == "heartbeat":
+            if self.connection is None:
+                self.connection = self._heartbeat_connection()
+            if self.connection is not None:
+                try:
+                    self.connection.request("POST", self.heartbeat_path, body=data, headers=headers)
+                    endpoint = (self.connection.host, self.connection.port)
+                    address = self.connection.sock.getpeername()[0]
+                    with self.connection.getresponse() as response:
+                        raw = response.read()
+                        if response.status != 200:
+                            raise RuntimeError("Coordinator rejected heartbeat with HTTP %s" % response.status)
+                    value = json.loads(raw.decode("utf-8"))
+                    self.last_peer = (endpoint, address, time.monotonic() + 60)
+                    return value
+                except Exception:
+                    # Discard a broken connection; the next tick must advertise
+                    # fresh observations and measure its own grant deadline.
+                    self.close()
+                    raise
         req = Request(self.origin + "/api/service-coordinator/" + operation, data,
-                      {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+                      headers)
         try:
             with urlopen(req, timeout=self.timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
@@ -1180,6 +1242,8 @@ class Runner:
                     job.join(max(0, min(.2, until - time.monotonic())))
         if self.pending_cleanup:
             LOG.warning("Unresolved managed child custody retained for next supervisor startup")
+        if isinstance(self.client, CoordinatorClient):
+            self.client.close()
 
     def run(self):
         watchdog = threading.Thread(target=self.watchdog)

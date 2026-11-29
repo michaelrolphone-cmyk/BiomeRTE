@@ -25,9 +25,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/identity.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
+      "adaptations": "Explicit endpoint/configuration injection and persistent owner grant renewal across control and telemetry contracts.",
       "bytes": 17205,
-      "packaged_sha256": "92f3cf25cc554d1f795d79f2387be4d0cf90c7ede443833cdfba4909196b06ff",
+      "packaged_sha256": "0253450040c4fc3f8b5ec6a618f1f61bd07018e4185d0769414e5d2305946a71",
       "path": "biomerte/rover.py",
       "sha256": "9a47811b473fa385a724d910024ac319010b7ef43b259859ebb2b2c93bda3af1",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/biomerte/rover.py"
