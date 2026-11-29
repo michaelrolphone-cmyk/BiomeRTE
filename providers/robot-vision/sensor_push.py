@@ -84,6 +84,10 @@ class SensorPushReceiver:
         if not isinstance(token,str) or len(token)<32:
             raise ValueError('Sensor ingress token is missing')
 
+        camera_role = self.config.get('camera_role', 'front')
+        if camera_role not in ('front', 'rear'):
+            raise ValueError('Unexpected sensor ingress camera role')
+
         async def authorize(connection, request):
             if request.path not in ('/sensors','/camera') or not hmac.compare_digest(
                     request.headers.get('Authorization',''), 'Sensor '+token):
@@ -94,7 +98,7 @@ class SensorPushReceiver:
             nonlocal prior_clock
             if getattr(getattr(socket,'request',None),'path',None) == '/camera':
                 from camera_push import receive_camera
-                await receive_camera(socket,self.config['receiver_id'],'front',ClockAlignment(),self.stream.push_jpeg,
+                await receive_camera(socket,self.config['receiver_id'],camera_role,ClockAlignment(),self.stream.push_jpeg,
                     include_radio=self.stream.service.config.get('radio', {}).get('enabled', False))
                 return
             self.diagnostic(state='connected')

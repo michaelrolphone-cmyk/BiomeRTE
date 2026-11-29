@@ -59,7 +59,7 @@ class ControlOutbox:
 
 
 class SiteBridge:
-    def __init__(self, rover, token, channels, snapshot=None, intent_ttl_ms=500, camera_light=None, survey_zero=None):
+    def __init__(self, rover, token, channels, snapshot=None, intent_ttl_ms=500, camera_light=None, survey_zero=None, *, spider=None):
         if not isinstance(token, str) or len(token) < 32:
             raise ValueError('A private bridge token of at least 32 characters is required')
         if (set(channels) != {'forward', 'reverse', 'left', 'right'} or
@@ -70,6 +70,7 @@ class SiteBridge:
             raise ValueError('Fresh intent lifetime must be 20..1000 milliseconds')
         self.intent_ttl_ms = intent_ttl_ms
         self.rover, self.token, self.channels = rover, token, dict(channels)
+        self.spider = spider
         self.snapshot = snapshot
         self.camera_light = camera_light or CameraLight()
         self.survey_zero = survey_zero
@@ -192,7 +193,8 @@ class SiteBridge:
 
         async def live(request):
             lane = request.match_info['lane']
-            if lane not in ('vision', 'map', 'control'):
+            source = self.spider if lane == 'spider' else self.rover
+            if source is None or lane not in ('vision', 'map', 'control', 'spider'):
                 raise web.HTTPNotFound()
             socket = web.WebSocketResponse(heartbeat=20, max_msg_size=4096)
             await socket.prepare(request)
@@ -203,7 +205,7 @@ class SiteBridge:
                 if status_queue.empty():status_queue.put_nowait(self.state())
             led_task = None
             outbox = ControlOutbox(socket, self.control_metrics) if lane == 'control' else None
-            async with self.rover.subscribe() as queues:
+            async with source.subscribe() as queues:
                 async def send(queue):
                     while True:
                         value = await queue.get()
@@ -278,7 +280,7 @@ class SiteBridge:
                                   asyncio.create_task(collect(queues[lane], 'ack')),
                                   asyncio.create_task(collect(status_queue, 'state'))))
                 else:
-                    tasks.append(asyncio.create_task(send(queues[lane])))
+                    tasks.append(asyncio.create_task(send(queues['vision' if lane == 'spider' else lane])))
                 try:
                     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:task.result()
@@ -315,12 +317,16 @@ class SiteBridge:
         app.router.add_get('/api/live/{lane}', live)
         async def start(app):
             await self.rover.start()
+            if self.spider is not None:
+                await self.spider.start()
             self.monitor = asyncio.create_task(self.watch())
         async def close(app):
             if self.monitor:
                 self.monitor.cancel()
                 with contextlib.suppress(asyncio.CancelledError):await self.monitor
             await self.camera_light.close()
+            if self.spider is not None:
+                await self.spider.close()
             await self.rover.close()
         app.on_startup.append(start)
         app.on_cleanup.append(close)
