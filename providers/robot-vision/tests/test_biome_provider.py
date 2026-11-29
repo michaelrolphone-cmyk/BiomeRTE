@@ -450,12 +450,25 @@ class LifecycleTests(TemporaryTests):
 
     def test_each_worker_offer_binds_its_contract_in_argv(self):
         cfg = self.config()
-        offers = adapter.worker_offers(cfg)
+        offers = [item for item in adapter.worker_offers(cfg)
+                  if not item.get('configuration', {}).get('stream_only')]
         self.assertCountEqual([item["contract"] for item in offers], adapter.CONTRACTS.keys())
         for item in offers:
             self.assertEqual(item["argv"][-2:], ["--contract", item["contract"]])
             self.assertEqual(item["argv"][0], cfg["python"])
             self.assertEqual(item["resource"], cfg["resource"])
+
+    def test_worker_takes_custody_of_spider_motion_stream(self):
+        from biomerte.worker import Worker
+
+        cfg = dict(self.config(), resource='robotvision.test.spider', robot_id='spider', model='lafvin-spider')
+        remote = mock.Mock(site='site', realm='site', node=cfg['provider'])
+        worker = Worker(str(self.root / 'spider-worker.sqlite'), remote, adapter.worker_offers(cfg))
+        self.addCleanup(worker.db.close)
+        worker.fence({'resource': cfg['resource'] + '.motion', 'generation': 1, 'id': 'spider-lease'})
+        remote.call.assert_called_once_with('cap.fenced', {
+            'provider': cfg['provider'], 'lease': 'spider-lease', 'generation': 1})
+        self.assertNotIn('robotvision.test.rover', worker.physical)
 
     def test_launch_agents_use_the_user_environment_and_separate_processes(self):
         cfg = self.config()

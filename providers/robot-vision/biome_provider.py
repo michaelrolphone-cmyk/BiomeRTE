@@ -554,8 +554,11 @@ def load_config(state):
 def worker_offers(cfg):
     base = [cfg["python"], str(cfg.get("adapter_path") or (Path(cfg["repo"]) / "providers/robot-vision/biome_provider.py")),
             "execute", "--state", cfg["state"]]
-    return [dict(offer(cfg, contract, "ready"), argv=base + ["--contract", contract])
-            for contract in CONTRACTS]
+    queries = [dict(offer(cfg, contract, "ready"), argv=base + ["--contract", contract])
+               for contract in CONTRACTS]
+    # Worker derives its local fence inventory from these resources. Stream-only
+    # offers are served by VisionStreams, while queries use their bound argv.
+    return queries + list(stream_offers(cfg, {}))
 
 
 def stream_offer(cfg, status):
