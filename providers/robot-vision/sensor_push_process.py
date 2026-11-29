@@ -114,7 +114,7 @@ def _deliver_images(receiver):
 
 
 def _deliver_actuator(receiver):
-    from robot_motion import MAX_SAMPLE_AGE_S
+    from robot_motion import ACTUATOR_IDLE_S
     while not receiver.stop.is_set():
         try:
             packet, interval = receiver._actuator.get(timeout=.2)
@@ -122,7 +122,7 @@ def _deliver_actuator(receiver):
             if not receiver.process.is_alive():
                 return
             continue
-        if time.monotonic() - interval[0] <= MAX_SAMPLE_AGE_S:
+        if 0 <= time.monotonic() - packet["host_received_monotonic_s"] <= ACTUATOR_IDLE_S:
             receiver.actuator_snapshot = (packet, interval)
             try:
                 receiver.stream.publish_actuator(packet, interval)

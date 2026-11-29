@@ -14,13 +14,13 @@ pio run -e lafvin-motion
 # provisioned separately. spider-camera is the earlier UART-host build.
 ```
 
-The ESP8266 target uses the NodeMCU ESP8266 4 MB flash profile. The optional `spider-camera` UART-host target uses a Freenove-compatible ESP32-S3-CAM/OV2640 pin map and octal PSRAM. Check the module markings and header pinout before flashing or wiring. An empty control secret leaves telemetry enabled and motion commands disabled. Use a distinct random control secret of at least 32 bytes and an ingress token of at least 32 bytes. Keep the configured header and its resulting binary private.
+The ESP8266 target uses the NodeMCU ESP8266 4 MB flash profile. The optional `spider-camera` UART-host target uses a Freenove-compatible ESP32-S3-CAM/OV2640 pin map and octal PSRAM. Check the module markings and header pinout before flashing or wiring. The wireless actuator requires its token and control secret before opening its session. Use a distinct random control secret of at least 32 bytes and an ingress token of at least 32 bytes. Keep the configured header and its resulting binary private.
 
 ## Wireless motion controller
 
 Configure the ESP8266 with its own actuator ingress token and the listener’s
 motion-signing secret. The firmware opens `/actuator` and publishes
-`spider_actuator.v1` at 20 Hz with actuator session, joint targets, finite
+`spider_actuator.v1` at up to 20 Hz with actuator session, joint targets, finite
 motion state, command acknowledgements, and the active calibration. The server
 binds each command to the current actuator session and its device-clock
 deadline. A walk requires timely renewals. Losing the socket or 250 ms of
@@ -56,7 +56,9 @@ for programming. The following table is **only for the optional earlier
 UART-host build**, which assigns GPIO38 to UART TX and GPIO46 to BNO085 reset.
 Keep these two profiles distinct.
 
-The spider camera uses the same ESP32-S3-CAM and sensor harness pinout as the Rover rear camera. The UART connects to the spider's ESP8266 motion controller.
+### Earlier UART-host wiring
+
+In this earlier profile the camera host forwards motion commands over its 3.3 V UART.
 
 | Connection | ESP32-S3-CAM GPIO | Other end |
 | --- | ---: | --- |
@@ -82,6 +84,15 @@ The servo output order is GPIO14, 12, 13, 15, 16, 5, 4, 2. The motion target rea
 The gait and pose values come from the vendor's `0.SpiderBot/actionarray.h` distributed with the [LAFVIN tutorial resources](https://lafvin-quadruped-spider-robot.readthedocs.io/en/latest/Introduction.html#resource-download). For original firmware recovery or calibration, see the [LAFVIN flash guide](https://lafvin-quadruped-spider-robot.readthedocs.io/en/latest/Programmingprogram.html).
 
 ## Rover socket
+
+The deployed ESP8266 at `/actuator` signs in as `spider-actuator`. The
+independent rear ESP32-S3 uses `/camera` for JPEG and `/sensors` for its
+BNO085. Both connect to the listener for `robot_id=spider`. Leased console
+and client commands flow to the ESP8266 through `robot.motion.stream:1`;
+telemetry and mapping use the Spider vision resource. See the operational
+[robot bindings and lease contract](../../providers/robot-vision/MULTIPLE_ROBOTS.md).
+
+### Earlier UART-host socket
 
 Point the camera at an ingress instance configured for the spider receiver ID and token. Use a dedicated instance for the spider, since the current Rover listener accepts a single front receiver ID. The firmware uses the existing Rover provider's two WebSocket paths with `Authorization: Sensor <token>`. The existing car's receiver ID can stay bound to its own instance.
 
@@ -138,7 +149,7 @@ For an isolated bench socket, install `websockets>=14` in the host's Python envi
 
 ## Joint tracking and servo-only odometry
 
-The ESP8266 samples all eight **trimmed PWM targets** at 50 Hz and sends them with the actuator boot ID, uptime, motion state, and current keyframe. The S3 integrates these samples locally and publishes the latest state on the 20 Hz sensor lane under `spider_motion`. The stock servos do not expose their measured joint angle or load.
+The ESP8266 samples all eight **trimmed PWM targets** at 50 Hz and sends them with the actuator boot ID, uptime, motion state, and current keyframe. The wireless controller integrates these samples locally and reports the latest state in `spider_motion` on `/actuator`. In the earlier UART topology the S3 did this processing on the sensor lane. The stock servos do not expose their measured joint angle or load.
 
 | Field | Meaning |
 | --- | --- |

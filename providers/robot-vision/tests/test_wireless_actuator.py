@@ -74,7 +74,8 @@ class WirelessActuatorTest(unittest.IsolatedAsyncioTestCase):
                         now = time.monotonic_ns()//1000
                         await ws.send(json.dumps({"type": "clock", "id": clock["id"], "boot_id": "testboot",
                             "received_monotonic_us": now, "served_monotonic_us": now}))
-                        await ws.send(json.dumps(tick(1)))
+                        initial = tick(1)
+                        await ws.send(json.dumps(initial))
                         self.assertEqual(json.loads(await ws.recv())["sequence"], 1)
                         await asyncio.to_thread(seen.get, True, 2)
                         status = request(service, STATUS, {})
@@ -87,15 +88,17 @@ class WirelessActuatorTest(unittest.IsolatedAsyncioTestCase):
                             request(service, COMMAND, {**desired, "offsets_deg": [46]*8})
                         receipt = request(service, COMMAND, copy.deepcopy(desired))
                         self.assertEqual(receipt["session"], SESSION)
-                        await asyncio.sleep(.015)
-                        update = tick(2)
-                        await ws.send(json.dumps(update))
-                        self.assertEqual(json.loads(await ws.recv())["sequence"], 2)
-                        command = json.loads(await ws.recv())
+                        # A paused uplink cannot defer or extend this downlink.
+                        command = json.loads(await asyncio.wait_for(ws.recv(), .3))
                         unsigned = {k:v for k,v in desired.items() if k != "robot_id"}
-                        self.assertEqual(command, sign(update, unsigned, receipt["sequence"], SECRET))
+                        self.assertEqual(command, sign(initial, unsigned, receipt["sequence"], SECRET))
                     await asyncio.sleep(.2)
-                    self.assertFalse(request(service, STATUS, {})["command_route_ready"])
+                    stale = request(service, STATUS, {})
+                    self.assertFalse(stale["command_route_ready"])
+                    self.assertFalse(stale["motion_sample_fresh"])
+                    self.assertEqual(stale["motion"]["calibration"]["offsets_deg"], OFFSETS)
+                    self.assertGreater(stale["capture_age_upper_s"], .15)
+                    self.assertLessEqual(stale["capture_age_lower_s"], stale["capture_age_upper_s"])
             finally:
                 await asyncio.to_thread(receiver.close)
 
