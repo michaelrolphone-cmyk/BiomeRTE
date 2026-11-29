@@ -49,6 +49,36 @@ class SharedGrants(StreamGrants):
         with self.assertRaises(Exception):
             self.call('stream.inspect',session=stream['id'])
 
+    def test_dashboard_reconnect_stays_bound_to_its_own_shared_subscription(self):
+        from biomerte.stream_router import credential
+        from tests.test_owner_stream_renewal import Rover, portable_rover
+
+        first, dashboard, stream = self.start_shared()
+        self.assertEqual(first['owner'], dashboard['owner'])
+        shared = self.call('stream.open', lease=dashboard['id'])
+        signed_consumers = []
+
+        class Remote:
+            def __init__(self, call):
+                self.invoke = call
+
+            def call(self, operation, arguments):
+                return self.invoke(operation, **arguments)
+
+        for implementation in (Rover, portable_rover.Rover):
+            owner = implementation(Remote(self.call), {})
+            async def receive(descriptor, lane):
+                signed = credential(descriptor['attachment_credential'], {self.app.node: 'a' * 64})
+                signed_consumers.append(signed['consumer'])
+                owner.closed = True
+            owner.lane = receive
+            asyncio.run(owner.maintain_lane(dict(shared, subscription_lease=dashboard['id']), 'arbitrary.events'))
+
+        self.call('cap.release', lease=first['id'])
+        live_consumers = self.call('stream.inspect', session=stream['id'])['consumers']
+        self.assertEqual([dashboard['id']], live_consumers)
+        self.assertEqual([dashboard['id'], dashboard['id']], signed_consumers)
+
     def test_discovery_publishes_generic_shared_stream_path(self):
         self.start_shared()
         discovered=self.call('cap.discover',contract='sample:1')['offers'][0]['usage']

@@ -24,9 +24,10 @@ motion-signing secret. The firmware opens `/actuator` and publishes
 motion state, command acknowledgements, and the active calibration. The server
 binds each command to the current actuator session and its device-clock
 deadline. A walk requires timely renewals. A confirmed socket disconnect starts the return to stand. Walking also stops
-when the signed command expires. A missing telemetry ACK rate-limits feedback.
-When an active peer remains reachable, the device sends a fresh sample and
-resumes normal telemetry once the peer acknowledges it.
+when the signed command expires. The controller samples on 50 ms device-clock slots. If TCP cannot admit a complete
+frame, it skips that slot and sends a newly sampled state when capacity returns.
+Clock replies have reserved space. The stream sequence counts elapsed slots,
+including skips.
 
 The initial eight trims come from factory EEPROM bytes 0–7 and survive a
 program-only flash. Console calibration uses physical **Servo1–Servo8** order;

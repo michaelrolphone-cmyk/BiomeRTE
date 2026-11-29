@@ -233,13 +233,14 @@ class Rover:
         # epoch. Other lanes keep running. Only authoritative rejection returns
         # to the owner lifecycle to close the superseded session.
         initial = descriptor if descriptor.get('resume_attachment') else None
+        subscription = descriptor.get('subscription_lease', descriptor.get('lease', ''))
         while not self.closed:
             attached = False
             try:
                 if initial is not None:
                     current, initial = initial, None
                 else:
-                    current = await self.call('stream.attach', session=descriptor['id'], role='server')
+                    current = await self.call('stream.attach', session=descriptor['id'], role='server', lease=subscription)
                 attached = True
                 await self.lane(current, lane)
             except asyncio.CancelledError:
@@ -255,7 +256,7 @@ class Rover:
                     # against the authority instead of retrying a deleted/expired
                     # grant forever or treating a network outage as a release.
                     try:
-                        lease = await self.call('cap.lease', lease=descriptor['lease'])
+                        lease = await self.call('cap.lease', lease=subscription)
                         sessions = await self.call('stream.list', lease=descriptor['lease'])
                     except Exception:
                         # An unreachable authority proves nothing about ownership.

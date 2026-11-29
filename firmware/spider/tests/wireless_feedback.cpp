@@ -5,18 +5,16 @@ int main() {
     using namespace spider;
     WirelessFeedback feedback;
     feedback.connected(0);
-    assert(feedback.due(50, 50));
-    assert(feedback.next(50) == 1);
-    // No status ACK, zero retries when nothing has come from the peer.
-    assert(!feedback.due(5000, 50));
-    feedback.peerReceived();
-    assert(feedback.due(5000, 50));
-    assert(feedback.next(5000) == 2);
-    feedback.acknowledge(1);  // A superseded tick cannot unblock the new one.
-    assert(!feedback.due(5090, 50));
-    feedback.acknowledge(2);
-    assert(feedback.due(5090, 50));
-    assert(feedback.next(5090) == 3);
+    assert(!feedback.sampleDue(49, 50));
+    assert(feedback.sampleDue(50, 50) && feedback.sequence() == 1);
+    // An unresponsive observer can hold every ACK for seconds. Capture keeps
+    // its 50 ms cadence, and a delayed loop never emits a catch-up burst.
+    assert(feedback.sampleDue(100, 50) && feedback.sequence() == 2);
+    assert(feedback.sampleDue(2699, 50) && feedback.sequence() == 53);
+    assert(!feedback.sampleDue(2699, 50));
+    assert(feedback.sampleDue(2700, 50) && feedback.sequence() == 54);
+    feedback.connected(UINT32_MAX - 24);
+    assert(feedback.sampleDue(25, 50) && feedback.sequence() == 1);
 
     MotionEngine motion;
     assert(motion.command({Kind::Walk, Action::Forward, 1, 400}, 0));
