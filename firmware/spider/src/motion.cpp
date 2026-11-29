@@ -32,6 +32,8 @@ uint8_t targets[spider::jointCount];
 
 void writeServo(size_t channel) {
     const int angle = constrain(int(motion.angles()[channel]) + trims[channel], 1, 180);
+    // The hardware timer already repeats this pulse every servo frame.
+    if (targets[channel] == angle) return;
     targets[channel] = angle;
     servos[channel].writeMicroseconds(map(angle, 1, 180, pulseMinUs, pulseMaxUs));
 }
@@ -216,6 +218,10 @@ void publishStatus() {
 }  // namespace
 
 void setup() {
+    // The core's default single pending-change mailbox can wait one PWM
+    // period per channel. The phase-locked generator updates active channels
+    // independently, preserving time for the actuator socket during gaits.
+    enablePhaseLockedWaveform();
     boot = RANDOM_REG32;
 #ifdef SPIDER_MOTION_UART
     WiFi.mode(WIFI_OFF);
