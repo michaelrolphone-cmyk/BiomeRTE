@@ -352,6 +352,29 @@ class TemporaryTests(unittest.TestCase):
                                      {"node": "a" * 64}, **kwargs)
 
 
+class LocalRouterInstallTests(TemporaryTests):
+    def test_colocated_route_survives_reinstall_and_respects_explicit_remote_placement(self):
+        local = "ws://127.0.0.1:8751"
+        rover_state = self.root / "rover"
+        rover_state.mkdir()
+        spider_state = self.root / "state"
+        spider_state.mkdir()
+        (spider_state / "config.json").write_text(json.dumps({"robot": {"id": "spider", "model": "lafvin-spider"}}))
+        manifest = rover_state / "provider-manifest.json"
+        same = {"site": "site-one", "stream_local_router_url": local,
+                "provider": hashlib.sha256(("biomerte/mac/robot-vision/v1/" + "a" * 64).encode()).hexdigest()}
+        with mock.patch.object(installer, "DEFAULT_STATE", rover_state):
+            manifest.write_text(json.dumps(same))
+            inherited = self.config()
+            self.assertEqual(inherited["stream_local_router_url"], local)
+            remote = self.config(previous=inherited, stream_router="descriptor")
+            self.assertIsNone(self.config(previous=remote)["stream_local_router_url"])
+            manifest.write_text(json.dumps(dict(same, site="elsewhere")))
+            self.assertIsNone(self.config()["stream_local_router_url"])
+            self.assertEqual(self.config(previous=inherited)["stream_local_router_url"], local)
+            with self.assertRaises(ValueError):
+                self.config(stream_router="ws://remote.example")
+
 class SocketTests(TemporaryTests):
     def make_server(self, response, status=200):
         events = []

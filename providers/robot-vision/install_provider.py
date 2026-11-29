@@ -23,8 +23,12 @@ DEFAULT_GATEWAY = Path.home() / ".local/share/biome-mac-terminal"
 SERVICE_LABEL = "biome.robot-vision"
 PROVIDER_LABEL = "biome.robot-vision-provider"
 
+# The standalone installer needs the same loopback URL validator as the publisher.
+sys.path.insert(0, str(HERE.parents[1]))
+from biomerte.stream_inspection import loopback_url
 
-def make_config(repo, state, gateway, terminal_manifest, terminal_identity, slots=4, previous=None, service_mode=None):
+
+def make_config(repo, state, gateway, terminal_manifest, terminal_identity, slots=4, previous=None, service_mode=None, stream_router=None):
     previous = previous or {}
     service_mode = service_mode or previous.get("service_mode", "python")
     if service_mode not in {"python", "macos-app"}:
@@ -37,12 +41,25 @@ def make_config(repo, state, gateway, terminal_manifest, terminal_identity, slot
     identity = robot_identity(json.loads(config_path.read_text()) if config_path.exists() else {})
     robot = identity["robot_id"]
     suffix = "" if robot == "rover" else "." + robot
-    provider = hashlib.sha256(("biomerte/mac/robot-vision/v1/" + host_node + suffix).encode()).hexdigest()
+    host_provider = "biomerte/mac/robot-vision/v1/" + host_node
+    provider = hashlib.sha256((host_provider + suffix).encode()).hexdigest()
     resource = "robotvision.mac." + host_node[:20] + suffix
     if previous and (previous.get("site") != site or previous.get("provider") != provider or
                      previous.get("resource") != resource):
         raise ValueError("Existing provider identity changed; preserve and reconcile its ledger first.")
+    router = previous.get("stream_local_router_url")
+    if stream_router is not None:
+        router = None if stream_router == "descriptor" else stream_router
+    elif "stream_local_router_url" not in previous and suffix:
+        # A robot added on the same Mac can use its existing native listener.
+        manifest = DEFAULT_STATE / "provider-manifest.json"
+        if manifest.is_file():
+            rover = json.loads(manifest.read_text())
+            if (rover.get("site") == site and
+                    rover.get("provider") == hashlib.sha256(host_provider.encode()).hexdigest()):
+                router = rover.get("stream_local_router_url")
     return dict(version=1, site=site, provider=provider, resource=resource, **identity,
+                stream_local_router_url=loopback_url(router),
                 host=socket.gethostname(), repo=str(repo), state=str(state),
                 gateway_state=str(gateway), socket=str(state / "vision.sock"),
                 python=str(state / "env/bin/python"), slots=slots, service_mode=service_mode,
@@ -187,6 +204,8 @@ def main(argv=None):
     parser.add_argument("--state", default=str(DEFAULT_STATE))
     parser.add_argument("--gateway-state", default=str(DEFAULT_GATEWAY))
     parser.add_argument("--slots", type=int)
+    parser.add_argument("--stream-router", metavar="LOOPBACK_URL_OR_DESCRIPTOR",
+                        help="Local router WebSocket URL, or 'descriptor' to use the public endpoint.")
     parser.add_argument("--service-mode", choices=["python", "macos-app"],
                         help="Explicit camera-service mode; preserve the previous selection when omitted.")
     mode = parser.add_mutually_exclusive_group()
@@ -206,7 +225,7 @@ def main(argv=None):
     terminal_identity = json.loads((gateway / "identity/node.json").read_text())
     cfg = make_config(args.repo, state, gateway, terminal_manifest, terminal_identity,
                       args.slots if args.slots is not None else previous.get("slots", 4), previous,
-                      service_mode=args.service_mode)
+                      service_mode=args.service_mode, stream_router=args.stream_router)
     if args.install:
         output = install(cfg, args.start)
     else:

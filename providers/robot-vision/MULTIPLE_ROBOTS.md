@@ -57,6 +57,10 @@ to qualify servo-based foot positions and displacement.
    identity to the existing gateway configuration and start it with
    `python providers/robot-vision/install_provider.py --state STATE --install --start`.
    The installer prints the resource, which ends in `.spider` for this example.
+   Additional robots on the same Mac inherit its Rover provider’s local router
+   route. To set it explicitly, pass `--stream-router ws://127.0.0.1:8751`.
+   On a separate host, `--stream-router descriptor` selects the public endpoint.
+   Reinstalling preserves the instance’s selection.
    For later robots, use a different instance ID, state directory, receiver ID,
    port and token. Each new model can be supplied in its own `robot-model.json`
    with the corresponding profile.
