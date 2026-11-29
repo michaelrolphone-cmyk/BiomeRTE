@@ -1,12 +1,14 @@
 # LAFVIN quadruped firmware
 
-The LAFVIN B0H699465L kit uses an ESP8266 and eight MG90 servos. The ESP8266 runs the factory motion tables under UART control. A separate ESP32-S3-CAM publishes camera, 8×8 ToF and BNO085 readings to the Rover socket and routes signed motion commands to the ESP8266.
+The LAFVIN B0H699465L kit uses an ESP8266 and eight MG90 servos. The custom ESP8266 motion firmware runs the kit’s motion tables and connects directly to the SpiderBot actuator WebSocket over Wi-Fi. The ESP32-S3-CAM independently publishes camera and BNO085 observations. It also supports the optional 8×8 ToF sensors.
 
 ## Build
 
 Use PlatformIO from this directory.
 
 ```sh
+cp include/actuator_config.example.h include/actuator_config.h
+# Set the existing LAN credentials, listener, actuator token and control secret.
 pio run -e lafvin-motion
 cp include/site_config.example.h include/site_config.h
 # Fill in the camera's Wi-Fi and dedicated Rover ingress settings.
@@ -14,6 +16,30 @@ pio run -e spider-camera
 ```
 
 The ESP8266 target uses the NodeMCU ESP8266 4 MB flash profile. The camera target uses the Freenove-compatible ESP32-S3-CAM/OV2640 pin map and octal PSRAM. Check the module markings and header pinout before flashing or wiring. An empty control secret leaves telemetry enabled and motion commands disabled. Use a distinct random control secret of at least 32 bytes and an ingress token of at least 32 bytes. Keep the configured header and its resulting binary private.
+
+## Wireless motion controller
+
+Configure the ESP8266 with its own actuator ingress token and the listener’s
+motion-signing secret. The firmware opens `/actuator` and publishes
+`spider_actuator.v1` at 20 Hz with actuator session, joint targets, finite
+motion state, command acknowledgements, and the active calibration. The server
+binds each command to the current actuator session and its device-clock
+deadline. A walk requires timely renewals. Losing the socket or 250 ms of
+acknowledgements during motion starts the return to stand.
+
+The initial eight trims come from factory EEPROM bytes 0–7 and survive a
+program-only flash. Console calibration uses physical **Servo1–Servo8** order;
+those labels correspond to GPIO **5, 16, 12, 14, 4, 2, 13, 15**.
+Joint targets and custom poses retain gait-table GPIO order
+**14, 12, 13, 15, 16, 5, 4, 2**. During idle, the signed command
+`mode=calibration, action=save` accepts eight integers in `offsets_deg`
+from −45 to +45. The signature appends the eight signed integers as a
+comma-separated line. Confirmation is the matching device acknowledgement and
+the reported offsets. The ESP8266 applies the trims once to each joint target.
+
+The optional `lafvin-motion-uart` build retains the earlier wired S3-to-ESP8266
+topology. UART wire assignments and UART commissioning details below apply to
+that alternate target.
 
 ## Wiring
 
@@ -34,7 +60,7 @@ UART is 3.3 V logic, 115200 baud, 8N1. The LAFVIN kit uses the same RX/TX for th
 
 On the shared I²C bus, the firmware enables the ToF heads individually and assigns the forward head address `0x2a` and the rearward head address `0x2b`. An optional TCA9548A at `0x70` can still select modules at `0x29` on channels 0 and 1. The driver preserves the native zone order. Set both BNO085 mode pins, PS0 and PS1, high for SPI. GPIO46 is also an ESP32-S3 boot strap and must be low during reset to enter serial download mode. Keep the SD slot empty. Debug logs use USB CDC.
 
-The servo output order is GPIO14, 12, 13, 15, 16, 5, 4, 2. The motion target reads the factory EEPROM trim bytes at offsets 0–7 without writing flash. Use the factory calibration procedure with the legs supported before bench testing a gait. Flash a build with the same EEPROM layout and skip a full erase if you need to retain factory trim. A blank trim region uses zero trim. The boot pose is the factory calibration zero. The normal resting and stop pose is `stand`.
+The servo output order is GPIO14, 12, 13, 15, 16, 5, 4, 2. The motion target reads the factory EEPROM trim bytes at offsets 0–7 on boot. Use the factory calibration procedure with the legs supported before bench testing a gait. Flash a build with the same EEPROM layout and skip a full erase if you need to retain factory trim. A blank trim region uses zero trim. The boot pose is the factory calibration zero. The normal resting and stop pose is `stand`.
 
 - Walking actions are `forward`, `backward`, `shift_left`, `shift_right`, `turn_left` and `turn_right`.
 - Poses are `stand`, `lie`, `sleep` and calibration `zero`.
@@ -84,7 +110,7 @@ spider_command.v1
 
 Use the independent control secret as the HMAC key and lowercase hexadecimal for the signature. Send `mode=pose` with a pose name or `mode=stop` with `action=none`. Sequence numbers increase within each socket session. The lifetime may be at most 1,000 ms. Renew a held walk with a fresh sequence and deadline. A pose is a single accepted transition and can finish after its admission deadline. Opening a new socket invalidates the old session. Clock probes maintain the transport and cannot extend a walk.
 
-Motion telemetry reports the last accepted socket sequence, the last sequence forwarded to UART and the last one acknowledged by the ESP8266. Status values are 0 idle, 1 walking, 2 posing and 3 returning to stand. An acknowledgement reports servo-command acceptance rather than measured joint motion. Rover's current server accepts the telemetry but does not generate these motion commands. The signed command schema is the firmware interface for the later Rover control integration.
+Motion telemetry reports the last accepted socket sequence, the last sequence forwarded to UART and the last one acknowledged by the ESP8266. Status values are 0 idle, 1 walking, 2 posing and 3 returning to stand. An acknowledgement reports servo-command acceptance rather than measured joint motion. In the wireless configuration the server sends commands over the ESP8266’s own actuator connection and reports its acknowledgements independently of the camera.
 
 ## Verification
 

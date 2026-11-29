@@ -47,7 +47,8 @@ class DualCameraFrames(LiveFrames):
             if self.observe is not None:
                 with publication_trace.span("publish.observe"):
                     self.observe(metadata,image)
-            key=(metadata["camera_id"],"image" if image else "sensors")
+            key=(metadata["camera_id"], "actuator" if metadata.get("sensor_delivery") == "actuator_websocket_push"
+                 else "image" if image else "sensors")
             with self.lock:
                 if not self.subscribers:return
             with publication_trace.span("publish.serialize"):

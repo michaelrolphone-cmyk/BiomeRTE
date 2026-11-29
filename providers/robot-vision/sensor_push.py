@@ -49,6 +49,10 @@ class SensorPushReceiver:
         self.thread = self.loop = self.server = None
         self.stop = threading.Event()
         self.motion_outbox = None
+        self.actuator_socket = None
+        self.actuator_snapshot = None
+        self.command_lock = threading.Lock()
+        self.reserved_sequence = (None, 0)
         self.metrics = dict(packets=0, errors=0, gaps=0, last_sequence=None)
         self._last_diagnostic=0.
 
@@ -84,17 +88,30 @@ class SensorPushReceiver:
         if not isinstance(token,str) or len(token)<32:
             raise ValueError('Sensor ingress token is missing')
 
+        from spider_actuator import configured, receive as receive_actuator
+        direct = configured(self.config)
+        tokens = {"/sensors": token, "/camera": token}
+        if direct:
+            tokens["/actuator"] = self.config["actuator_token"]
+
         async def authorize(connection, request):
-            if request.path not in ('/sensors','/camera') or not hmac.compare_digest(
-                    request.headers.get('Authorization',''), 'Sensor '+token):
+            if request.path not in tokens or not hmac.compare_digest(
+                    request.headers.get('Authorization',''), 'Sensor '+tokens[request.path]):
                 return connection.respond(HTTPStatus.UNAUTHORIZED, 'Unauthorized sensor source')
 
         prior_clock = (None, None, None)
+        camera_role = self.config.get("camera_role", "front")
+        if camera_role not in ("rear", "front"):
+            raise ValueError("Invalid camera ingress role")
         async def receive(socket):
             nonlocal prior_clock
+            if getattr(getattr(socket, "request", None), "path", None) == "/actuator":
+                await receive_actuator(self, socket, ClockAlignment())
+                return
             if getattr(getattr(socket,'request',None),'path',None) == '/camera':
                 from camera_push import receive_camera
-                await receive_camera(socket,self.config['receiver_id'],'front',ClockAlignment(),self.stream.push_jpeg,
+                await receive_camera(socket,self.config['receiver_id'],camera_role,ClockAlignment(),self.stream.push_jpeg,
+                    boot_hint=lambda: prior_clock[0],
                     include_radio=self.stream.service.config.get('radio', {}).get('enabled', False))
                 return
             self.diagnostic(state='connected')
@@ -148,12 +165,14 @@ class SensorPushReceiver:
                         self.metrics['gaps'] += sequence-previous-1
                     previous = sequence
                     interval = clock.capture_interval(packet, received)
+                    if direct:
+                        packet.pop("spider_motion", None)  # The actuator owns this field.
                     self.stream.publish(packet,received,received,capture_interval=interval)
                     self.metrics.update(packets=self.metrics['packets']+1,last_sequence=sequence,
                                         capture_age_upper_s=received-interval[0],
                                         clock_uncertainty_s=(interval[1]-interval[0])/2)
                     self.diagnostic(state='streaming',last_error=None)
-                    if self.motion_outbox is not None:
+                    if self.motion_outbox is not None and not direct:
                         from robot_motion import deliver
                         sent_motion = await deliver(socket, self.motion_outbox, packet, interval,
                                                     self.config["motion_secret"], sent_motion)
@@ -186,6 +205,9 @@ class SensorPushReceiver:
             self._delivery_queue.close()
             self._image_thread.join()
             self._images.close()
+            if self._actuator is not None:
+                self._actuator_thread.join()
+                self._actuator.close()
             if self.motion_outbox is not None:
                 self.motion_outbox.cancel_join_thread()
                 self.motion_outbox.close()

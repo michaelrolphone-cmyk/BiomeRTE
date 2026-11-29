@@ -94,6 +94,19 @@ class SensorTickStream:
         self.last_identity=identity;self.published+=1;self.error=None
         return True
 
+    def publish_actuator(self, packet, interval):
+        now = time.monotonic()
+        self.service.live_frames.publish({
+            "type": "telemetry", "sensor_tick": True, "image_available": False,
+            "source_id": packet["receiver_id"], "sensor_delivery": "actuator_websocket_push",
+            "frame_id": f"{packet['receiver_id']}:{packet['boot_id']}:{packet['stream_sequence']}",
+            "sensor_packet": packet, "spider_motion": packet["spider_motion"],
+            "capture_host_monotonic_interval_s": interval, "capture_age_upper_s": now-interval[0],
+            "sensor_stream_sequence": packet["stream_sequence"], "processed_monotonic": now,
+            "session_id": self.service.session_id, "map_id": self.service.map_id,
+            "map_revision": self.service.revision
+        }, b"")
+
     def _run(self):
         interval=1./float(self.service.config['camera'].get('expected_fps',5.))
         while not self.stop.is_set():
