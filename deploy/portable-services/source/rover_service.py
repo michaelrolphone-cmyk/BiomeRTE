@@ -353,9 +353,12 @@ class SpiderRover(FreshRover):
         if self.intent.full():
             previous = self.intent.get_nowait()
             prior = previous['outputs']
-            stop = kind == 'spider.command' and message.get('mode') == 'stop'
-            walk = kind == 'spider.command' and message.get('mode') == 'walk'
-            if not stop and not (walk and (prior.get('mode') == 'walk' or prior.get('type') == 'spider.status')):
+            mode, prior_mode = message.get('mode'), prior.get('mode')
+            replaces = kind == 'spider.command' and (
+                prior.get('type') == 'spider.status' or
+                (mode == 'stop' and prior_mode != 'stop') or
+                (mode == 'walk' and prior_mode == 'walk'))
+            if not replaces:
                 self.intent.put_nowait(previous)
                 raise ValueError('motion_command_pending')
             old = self.motion_replies.get(prior.get('id'))

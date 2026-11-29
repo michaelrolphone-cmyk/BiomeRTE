@@ -200,6 +200,46 @@ class ActuatorFeedbackTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(reply['id'], output['mode'])
         self.assertFalse(owner.motion_replies)
 
+    async def test_unsent_status_yields_to_each_servo_command(self):
+        owner = SpiderRover(None,{})
+        owner.control_ready = True
+        for mode in ('walk','pose','joint_pose','calibration','origin','stop'):
+            with self.subTest(mode=mode):
+                read = asyncio.create_task(owner.motion_request(
+                    dict(type='spider.status',robot_id='spider',id='reader')))
+                await asyncio.sleep(0)
+                issued = int(time.time()*1000)-45
+                command = dict(type='spider.command',robot_id='spider',id='operator',
+                               mode=mode,action='none',issued_at_ms=issued,expires_at_ms=issued+500)
+                write = asyncio.create_task(owner.motion_request(command))
+                self.assertEqual(await asyncio.wait_for(read,.5),dict(
+                    type='spider.error',robot_id='spider',id='reader',reason='superseded_intent'))
+                wire = owner.intent.get_nowait()
+                self.assertEqual(wire['outputs']['mode'],mode)
+                self.assertNotEqual(wire['outputs']['id'],'operator')
+                self.assertEqual((wire['issued_at'],wire['expires_at']),(issued/1000,(issued+500)/1000))
+                owner.broadcast('control',json.dumps(dict(type='ack',response=dict(
+                    type='spider.result',robot_id='spider',id=wire['outputs']['id']))))
+                self.assertEqual((await write)['id'],'operator')
+                self.assertFalse(owner.motion_replies)
+
+    async def test_status_and_subsequent_writes_preserve_unsent_stop(self):
+        owner = SpiderRover(None,{})
+        owner.control_ready = True
+        stop = dict(type='spider.command',robot_id='spider',id='stop',mode='stop',action='none',
+                    expires_at_ms=int((time.time()+.7)*1000))
+        stopping = asyncio.create_task(owner.motion_request(stop))
+        await asyncio.sleep(0)
+        for attempt in (dict(type='spider.status',robot_id='spider',id='reader'),
+                        dict(stop,id='later-stop'),dict(stop,id='walk',mode='walk')):
+            with self.assertRaisesRegex(ValueError,'motion_command_pending'):
+                await owner.motion_request(attempt)
+        wire = owner.intent.get_nowait()
+        self.assertEqual(wire['outputs']['mode'],'stop')
+        owner.broadcast('control',json.dumps(dict(type='ack',response=dict(
+            type='spider.result',robot_id='spider',id=wire['outputs']['id']))))
+        self.assertEqual((await stopping)['id'],'stop')
+
     async def test_unsent_walk_is_superseded_by_stop_and_cancelled_input_is_never_sent(self):
         owner = SpiderRover(None,{})
         owner.control_ready = True
