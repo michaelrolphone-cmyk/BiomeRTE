@@ -1148,7 +1148,15 @@ class AuthorityDaemon:
             grant = self.vision_grant_metadata(reply.get("result") or {})
         else:
             return
-        if grant.get("contract") != "robot.vision.stream:1":
+        # Spider control uses the same fenced router and current-state inspection.
+        # Commands still pass through the control lane and its original deadline.
+        spider_control = (
+            grant.get("contract") == "robot.motion.stream:1"
+            and grant.get("direction") == "server_to_provider"
+            and grant.get("lanes") == ["control"]
+            and grant.get("delivery") == "supersedable"
+        )
+        if grant.get("contract") != "robot.vision.stream:1" and not spider_control:
             return
         key = (grant["authority"], grant["id"])
         cache = self.witnessed_vision_inspections

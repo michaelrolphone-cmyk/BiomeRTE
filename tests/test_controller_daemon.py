@@ -219,6 +219,24 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.fail_validate = self.validated+2
         self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(message))
 
+    async def test_spider_control_inspection_rechecks_authority_and_guard_generation(self):
+        authority = self.config["authority_id"]
+        grant = dict(id="motion", authority=authority, contract="robot.motion.stream:1",
+                     direction="server_to_provider", lanes=["control"], delivery="supersedable",
+                     state="open", generation=4, consumers=["console"])
+        request = dict(type="inspect", id="probe", authority=authority, session="motion", binding=B)
+        current = dict(grant)
+        self.authority.inspect = lambda session, issuer: current
+        for wrong in ({"direction":"provider_to_server"}, {"lanes":["data"]}, {"delivery":"ordered"}):
+            self.daemon.remember_vision_inspection(request, dict(status=200, grant={**grant, **wrong}))
+            self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(request))
+        self.daemon.remember_vision_inspection(request, dict(status=200, grant=dict(grant)))
+        self.assertEqual((await self.daemon.recheck_witnessed_vision_inspection(request))["grant"], grant)
+        for change in ({"state":"closed"}, {"generation":5}, {"consumers":[]}):
+            current = {**grant, **change}
+            self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(request))
+        self.assertEqual(self.published, 0)
+
     async def test_witnessed_vision_attach_checks_signed_call_without_caching_credential(self):
         authority = self.config["authority_id"]
         grant = dict(id="vision", authority=authority, contract="robot.vision.stream:1",
