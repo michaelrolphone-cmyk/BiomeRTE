@@ -92,9 +92,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_routes.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained; optional isolated read-only Spider feed",
       "bytes": 17277,
-      "packaged_sha256": "b0da4cc5d211f81feb66b6ce81d604e09aefaf2fd1b3f3bb81d9b1ce7d9f9950",
+      "packaged_sha256": "bfa00c321bf2a04e9afc64694bc1b69575151fa47063afc57643ace570709021",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"
@@ -108,9 +108,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_transport.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained; optional isolated read-only Spider feed",
       "bytes": 17147,
-      "packaged_sha256": "f65fd768b21ecda3f3eeae45c4e1e28cc2468d0664ea4dfabf91cf4687006ff3",
+      "packaged_sha256": "f172d20968c68df0133600a4db7e47f1e933be8d6157fdea0d2bb20f41f22981",
       "path": "site_bridge.py",
       "sha256": "7e1724fd22caf289e275dbcc763a916a7c8b8ceb07393bf5a769eb1e9a30c217",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/site_bridge.py"

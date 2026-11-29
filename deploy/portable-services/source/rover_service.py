@@ -54,10 +54,10 @@ class LocalAuthority:
 
 class RoutedRemote(ControllerRoutes):
     def __init__(self, app, home, *, resolver=None, state_home=None, gateway_url=None,
-                 vision_provider_state=None):
+                 vision_provider_state=None, vision_reference_home=None):
         self.gateway_url = gateway_url or GATEWAY
         self.app, self.home = app, home
-        self.vision_reference_home = state_home or home
+        self.vision_reference_home = vision_reference_home or home
         self.vision_provider_state = vision_provider_state
         self.identity = read_json(str(home/'node.json'))
         self.vision_route = None
@@ -314,7 +314,8 @@ async def run():
             raise ValueError('Spider vision resource does not match the local provider')
         spider_home = home / 'spider-feed'
         spider_home.mkdir(mode=0o700, exist_ok=True)
-        spider = FreshRover(RoutedRemote(app, home, state_home=spider_home, vision_provider_state=spider_state),
+        spider = FreshRover(RoutedRemote(app, home, state_home=spider_home,
+                                          vision_provider_state=spider_state, vision_reference_home=spider_home),
                             {'robot.vision.stream:1': spider_resource}, task='spider-site-feed',
                             require_provider_ready=bool(rover.local_router))
         spider.local_router = rover.local_router
