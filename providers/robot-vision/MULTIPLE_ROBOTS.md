@@ -82,6 +82,15 @@ to qualify servo-based foot positions and displacement.
    Spider that reference camera faces rearward. Supply its measured
    `camera.T_robot_camera` in `STATE/robot-model.json` for body-frame poses.
 
+   When the owner confirms identical optics and the capture mode matches a
+   measured camera, the Spider can use a receiver-bound intrinsic prior for
+   relative monocular tracking. The active camera calibration records the
+   source calibration ID, both receiver IDs, source image size, and evidence
+   for the match under `intrinsic_transfer`. Its `validated` flag stays
+   false until the Spider camera has its own calibration. Metric depth,
+   ground projection, and camera-to-body pose retain their measurement
+   requirements.
+
    The rig schema is `rover.sensor-rig/1` with the instance's `robot_id`, a
    positive `revision` and a `lidar` dictionary keyed by those wire IDs.
    Use `STATE/sensor-rig.json` or the `sensor_rig` field of
@@ -102,7 +111,12 @@ the advertised `gpio_order`. For origin zeroing use `mode: "origin"` and
 Read `robot.motion.status:1` or the live `spider_motion` telemetry for accepted
 and acknowledged sequences, joint targets and servo odometry. The command reply
 reports queue acceptance. Servo odometry and raw `bno085` readings retain
-their own frames and qualification. Applications can compare them with the
+their own frames and qualification. The mapping pipeline associates valid BNO085
+rotation vectors with camera exposures by receiver, boot, reference reset and
+device timestamp. A matched `bno085_observation` contains the quaternion in
+sensor axes and the elapsed time since measurement. A relative orientation
+prior for visual tracking also needs an aligned sensor mount and a visual
+anchor. Applications can compare them with the
 spider's visual and LiDAR map without treating servo targets as measured angles
 or an uncalibrated BNO085 heading as a qualified compass bearing. The installed
 rear module reports the absolute SH-2 rotation vector in sensor-body axes.
