@@ -64,11 +64,12 @@ async def abort_on_wire_close(wire, local):
 
 
 class VisionStreams:
-    def __init__(self,remote,socket_path,local_router_url=None,sequence_path=None,rear_resource=None):
+    def __init__(self,remote,socket_path,local_router_url=None,sequence_path=None,rear_resource=None,motion_binding=None):
         from biomerte.stream_inspection import loopback_url
         self.local_router_url=loopback_url(local_router_url)
         from stream_sequences import StreamSequences
         self.sequences=StreamSequences(sequence_path)
+        self.motion_binding=motion_binding
         self.rear_resource=rear_resource
         self.remote=remote
         self.socket_path=socket_path
@@ -119,6 +120,11 @@ class VisionStreams:
     def update(self,grants):
         wanted={g['id']:g for g in grants if g['contract']=='robot.vision.stream:1'}
         wanted = {id+':'+lane:dict(grant, lane=lane) for id,grant in wanted.items() for lane in ('vision','map')}
+        if self.motion_binding:
+            from spider_control_stream import CONTRACT
+            for grant in grants:
+                if grant["contract"] == CONTRACT and grant.get("resource") == self.motion_binding[0]:
+                    wanted[grant["id"]+":control"] = dict(grant, lane="control")
         for id,(stop,thread) in list(self.running.items()):
             if id not in wanted:
                 self.stop_lane(id, stop)
@@ -151,6 +157,12 @@ class VisionStreams:
                     self.lane_tasks[key] = (asyncio.get_running_loop(), asyncio.current_task())
                     stage='local_feed'
                     if stop.is_set():return
+                    if grant['lane'] == 'control':
+                        from biome_provider import VisionClient
+                        from spider_control_stream import serve
+                        client = VisionClient(self.socket_path, 1)
+                        await serve(wire, active, self.sequences, client.query, self.motion_binding[1])
+                        continue
                     local=LocalConnection(self.socket_path)
                     self.connections[key]=local
                     if stop.is_set():return
