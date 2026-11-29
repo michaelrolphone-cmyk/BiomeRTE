@@ -124,6 +124,13 @@ def blend_rotation(prior, measured, weight):
 
 def attitude_sample(frame, max_age_s=.15):
     packet = frame.get('sensor_packet') or {}
+    bno = frame.get("bno085_observation")
+    if bno is not None:
+        age = (packet["capture_monotonic_us"] - bno["observed_monotonic_us"]) / 1e6
+        if (bno["receiver_id"] == packet.get("receiver_id") and bno["boot_id"] == packet.get("boot_id")
+                and 0 <= age <= max_age_s):
+            return {"R": quaternion_rotation(bno["quaternion_wxyz"]), "epoch": tuple(bno["reference_epoch"]),
+                    "time_s": bno["observed_monotonic_us"] / 1e6, "age_s": age, "observation": bno}
     raw = packet.get('ahrs') or {}
     state = raw.get('ahrs') or {}
     a, imu = state.get('attitude') or {}, state.get('imu') or {}
@@ -189,11 +196,15 @@ class AttitudePoseEstimator:
                 self.mount_source='gravity_and_reported_level_camera_mount'
         if self.mount is None or sample is None:
             self.status = {'available': False, 'reason': 'awaiting_imu_axis_alignment' if self.mount is None else 'attitude_unavailable_or_stale'}
+            if sample and sample.get('observation'):
+                self.status['sensor_orientation'] = sample['observation']
             return None
         old = self.previous
         if (old is None or old['map_id'] != map_id or old['sample']['epoch'] != sample['epoch']
                 or not 0 < sample['time_s']-old['sample']['time_s'] <= self.config.get('max_prior_gap_s', .5)):
             self.status = {'available': False, 'reason': 'awaiting_visual_attitude_anchor'}
+            if sample.get('observation'):
+                self.status['sensor_orientation'] = sample['observation']
             return None
         increment = old['sample']['R'].T @ sample['R']
         if self.mount_rank == 1:
@@ -209,9 +220,13 @@ class AttitudePoseEstimator:
         self.status = {'available': True, 'reason': None, 'orientation_source': 'capture_clock_ahrs',
                        'translation_source': 'previous_visual_pose', 'translation_predicted': False,
                        'measurement_age_s': sample['age_s']}
-        self.status.update(mount_source=self.mount_source,mount_observable_rank=self.mount_rank,
-                           imu_origin_camera_m=[0.,0.,-.004],yaw_positive_direction='left',
-                           planar_yaw_delta_deg=math.degrees(math.atan2(-delta[0,2],delta[2,2])))
+        self.status.update(mount_source=self.mount_source, mount_observable_rank=self.mount_rank)
+        if sample.get('observation'):
+            self.status.update(orientation_source='capture_clock_bno085',
+                               sensor_orientation=sample['observation'])
+        else:
+            self.status.update(imu_origin_camera_m=[0.,0.,-.004], yaw_positive_direction='left',
+                               planar_yaw_delta_deg=math.degrees(math.atan2(-delta[0,2],delta[2,2])))
         return prior
 
     def fuse(self, localization, prior=None):

@@ -633,6 +633,7 @@ class VisionService:
         frame = {**captured.metadata, "calibration_id": self.calibration["calibration_id"],
                  "encoding_origin": "jpeg_reencoded_from_this_decoded_frame",
                  "receive_decode_monotonic_s": captured.decoded_monotonic}
+        self._align_bno_capture(frame)
         frame_id = frame["frame_id"]
         frame["auto_gyro_calibration"] = self._automatic_gyro_calibration(frame,captured.image)
         if self.radio is not None:
@@ -668,7 +669,11 @@ class VisionService:
                       "geometry": {"available": False, "reason": self._recovery_error},
                       "map_changes": []}
         elif errors:
-            result = {"localization": unknown_localization("awaiting_calibration"),
+            pending = unknown_localization("awaiting_calibration")
+            if "bno" in (frame.get("sensor_packet") or {}) or "bno085" in (frame.get("sensor_packet") or {}):
+                self.pose_estimator.prior(frame, self.map_id)
+                pending = self.pose_estimator.fuse(pending)
+            result = {"localization": pending,
                       "geometry": {"available": False, "reason": "calibration_unavailable", "details": errors},
                       "map_changes": []}
         else:
@@ -884,10 +889,19 @@ class VisionService:
             with publication_trace.span("prepare.inventory"):
                 self.inventory.observe(metadata, image)
 
+    def _align_bno_capture(self, frame):
+        ticks = getattr(self, "sensor_ticks", None)
+        history = getattr(ticks, "bno_history", None)
+        if history is not None:
+            observed = history.for_exposure(frame.get("sensor_packet"))
+            if observed is not None:
+                frame["bno085_observation"] = observed
+
     def _raw_live_metadata(self, captured, previous):
         """Live pixels and sensors; older analysis keeps its own frame identity."""
         with publication_trace.span("front.raw_metadata", captured.metadata):
             frame = dict(captured.metadata, receive_decode_monotonic_s=captured.decoded_monotonic)
+            self._align_bno_capture(frame)
             auto_calibration = self._automatic_gyro_calibration(frame,captured.image)
             self.metric_worker.offer(frame,captured.image)
             binding = {key: previous.get(key, fallback) for key, fallback in (
@@ -921,6 +935,7 @@ class VisionService:
                         processing_state='complete' if same_frame else 'pending',
                         camera_delivery='independent_capture',
                         **publication_fields(frame.get('sensor_packet')),
+                        **({'bno085_observation': frame['bno085_observation']} if 'bno085_observation' in frame else {}),
                         last_processed_frame_id=previous.get('frame_id'),
                         analysis={key: previous.get(key) for key in (
                             'frame_id', 'receive_decode_timestamp', 'processing_timestamp', 'processed_monotonic',

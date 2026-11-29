@@ -6,6 +6,7 @@ import time
 from urllib.request import Request
 from camera_telemetry import CameraHTTPClient
 from capture_packet import publication_fields, validate_packet
+from bno_capture import BnoCaptureHistory
 
 class SensorTickStream:
     def __init__(self, service):
@@ -17,6 +18,7 @@ class SensorTickStream:
         self.error=None
         self.published=0
         self._push_snapshot=None
+        self.bno_history = BnoCaptureHistory()
 
     def pushed_sensor(self,name):
         snapshot=self._push_snapshot
@@ -47,6 +49,7 @@ class SensorTickStream:
         if packet['schema']!='biome.sensor_tick.v1':raise ValueError('Expected independent sensor tick')
         identity=(packet['boot_id'],packet['capture_monotonic_us'])
         if identity==self.last_identity:return False
+        self.bno_history.remember(packet)
         age=(packet['served_monotonic_us']-packet['capture_monotonic_us'])/1e6
         interval=[started-age,received-age] if capture_interval is None else capture_interval
         if capture_interval is not None:self._push_snapshot=(packet,interval)
