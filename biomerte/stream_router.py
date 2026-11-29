@@ -36,8 +36,8 @@ def credential(value, secrets, now=None):
         raise Fault('Invalid stream attachment credential', 403)
 
 
-def decode(message, maximum, *, lane=None):
-    if len(message) > maximum:
+def decode(message, maximum=None, *, lane=None):
+    if maximum is not None and len(message) > maximum:
         raise Fault('Stream message too large', 413)
     if isinstance(message, str):
         metadata = json.loads(message)
@@ -48,7 +48,8 @@ def decode(message, maximum, *, lane=None):
         size = struct.unpack('!I', message[:4])[0]
         # Vision frames and map snapshots carry complete sensor records in their
         # binary header. The negotiated message limit bounds the entire record.
-        if size == 0 or size + 4 > len(message) or (lane not in ("vision", "map") and size > 16384):
+        if size == 0 or size + 4 > len(message) or (
+                maximum is not None and lane not in ("vision", "map") and size > 16384):
             raise Fault('Invalid frame metadata')
         metadata = json.loads(message[4:4 + size].decode())
         payload = message[4 + size:]
@@ -74,6 +75,12 @@ class Session:
         self.allowed_consumers = None
         self.renewal = None
         self.grant = grant
+        self.endpoint_timed_motion = (
+            grant.get("contract") == "robot.motion.stream:1"
+            and grant.get("direction") == "server_to_provider"
+            and grant.get("lanes") == ["control"]
+            and grant.get("policies", {}).get("control", grant.get("delivery")) == "supersedable"
+        )
         self.peers = {}
         self.sequences = {}
         self.closed = False
@@ -139,17 +146,22 @@ class Session:
         if not ack and not feedback and ((direction == 'provider_to_server' and role != 'provider') or
                         (direction == 'server_to_provider' and role != 'server')):
             raise Fault('Wrong stream direction', 403)
-        now = (self.control_clock.upper() if self.control_clock and lane == 'control' and not ack and not feedback
-               else time.time()) if now is None else now
         if lane == 'control' and not ack and not feedback:
-            # Credentials, pings and socket traffic never renew driving intent.
             if role != 'server' or meta.get('type') != 'desired' or not isinstance(meta.get('outputs'), dict):
                 raise Fault('Expected desired output state')
-            issued, expires = meta.get('issued_at'), meta.get('expires_at')
-            if (isinstance(issued, bool) or not isinstance(issued, (int, float)) or
-                    isinstance(expires, bool) or not isinstance(expires, (int, float)) or
-                    not issued <= now < expires <= issued + 1):
-                raise Fault('Expired or invalid driving intent', 409)
+            if self.endpoint_timed_motion:
+                # The motion endpoint checks the original timestamps and sends a
+                # correlated rejection for stale commands without losing the socket.
+                if not isinstance(message, str):
+                    raise Fault('Expected a JSON Spider command')
+            else:
+                if now is None:
+                    now = self.control_clock.upper() if self.control_clock else time.time()
+                issued, expires = meta.get('issued_at'), meta.get('expires_at')
+                if (isinstance(issued, bool) or not isinstance(issued, (int, float)) or
+                        isinstance(expires, bool) or not isinstance(expires, (int, float)) or
+                        not issued <= now < expires <= issued + 1):
+                    raise Fault('Expired or invalid driving intent', 409)
         if lane == 'vision' and not ack:
             for field in ('frame_id', 'source_timestamp', 'processing_timestamp',
                           'calibration_revision', 'map_revision'):
@@ -423,13 +435,17 @@ class Router:
                         return
                     if pump.done():
                         pump.result()
-                    now = time.monotonic()
-                    if now - window >= 1:
-                        window, count = now, 0
-                    count += 1
-                    if count > grant['limits']['messages_per_second']:
-                        raise Fault('Stream rate exceeded', 429)
-                    session.check(role, lane, message, sender=identity)
+                    meta, _ = session.check(role, lane, message, sender=identity)
+                    # The Spider's latest-value command mailbox and bounded
+                    # receipt/feedback mailbox handle bursts on this lane.
+                    if not (session.endpoint_timed_motion and
+                            (role == 'provider' or meta.get('type') == 'desired')):
+                        now = time.monotonic()
+                        if now - window >= 1:
+                            window, count = now, 0
+                        count += 1
+                        if count > grant['limits']['messages_per_second']:
+                            raise Fault('Stream rate exceeded', 429)
                     if session.quarantined:continue
                     forwarded = session.forward(role, lane, message, identity)
                     for other in session.peers_on('provider' if role == 'server' else 'server', lane):

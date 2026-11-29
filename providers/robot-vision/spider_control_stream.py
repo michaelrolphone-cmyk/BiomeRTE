@@ -35,11 +35,13 @@ def dispatch(query, record, grant, robot_id, utc_upper):
         if not isinstance(tag, str) or not 1 <= len(tag) <= 96:
             raise ValueError("invalid_request_id")
         result["id"] = tag
+        started = time.monotonic()
         try:
-            started = time.monotonic()
             now = utc_upper()
-        except RuntimeError as error:
-            raise ValueError("control_clock_unavailable") from error
+        except RuntimeError:
+            # Continue to enforce the issuer's original UTC window and the
+            # actuator's independent monotonic deadline during an NTP outage.
+            now = time.time()
         if now >= grant["expires_at"] or not issued <= now < expiry <= issued + 1:
             raise ValueError("expired_intent")
         kind = request.get("type")
@@ -95,7 +97,11 @@ async def serve(wire, grant, sequences, query, robot_id, utc_upper, *, feedback=
                             and type(observed) in (int,float) and math.isfinite(observed)):
                         queued = time.monotonic() - observed
                         if queued >= 0:
-                            captured = utc_lower() - sample_age - queued
+                            try:
+                                captured = utc_lower() - sample_age - queued
+                            except RuntimeError:
+                                # Absolute age is unknown; the actuator connection state still reaches its owner.
+                                pass
                     await send(dict(type="actuator_state", robot_id=robot_id,
                                     captured_at_lower=captured, state=state))
             except (OSError, ValueError, RuntimeError):

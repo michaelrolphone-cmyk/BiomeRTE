@@ -227,14 +227,16 @@ class VisionStreams:
                         from actuator_control import feedback
                         client = VisionClient(self.socket_path, 1)
                         clock = ControlClock()
+                        clock_start = asyncio.create_task(clock.start())
                         try:
                             expiry=asyncio.create_task(close_at_expiry(wire, active))
-                            await clock.start()
                             await serve(wire, active, self.sequences, client.query,
                                         self.motion_binding[1], clock.upper,
                                         feedback=lambda: feedback(client.path.parent / 'motion.sock'),
                                         utc_lower=clock.lower)
                         finally:
+                            clock_start.cancel()
+                            await asyncio.gather(clock_start, return_exceptions=True)
                             await clock.close()
                         continue
                     local=LocalConnection(self.socket_path)

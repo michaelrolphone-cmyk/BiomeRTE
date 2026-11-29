@@ -884,9 +884,8 @@ class AuthorityDaemon:
         self.app=Application(config["authority_home"],controller_runtime=runtime)
         authority_type=ControllerAuthority if controller else ScopedAuthority
         self.authority=authority_type(self.app,config,self.binding)
-        if controller:
-            from .controller_stream_lifecycle import stream_publishers
-            self.authority.stream_publishers = stream_publishers(self)
+        from .controller_stream_lifecycle import stream_publishers
+        self.authority.stream_publishers = stream_publishers(self)
         self.lock=asyncio.Lock()
         self.event_lock=asyncio.Lock()
         self.connected=False
@@ -930,8 +929,11 @@ class AuthorityDaemon:
             self.confirmed_controller_publication = result
             self.controller_publication_refresh_at = time.monotonic() + 5
             return result
-        state=await asyncio.to_thread(self.authority.snapshot)
-        return await self.helper("publish",state=state)
+        state, streams = await asyncio.to_thread(self.authority.publication_snapshot)
+        result = await self.helper("publish", state=state)
+        for publisher in self.authority.stream_publishers.values():
+            publisher.published(streams)
+        return result
 
     async def start_fences(self):
         # Controller phase reads already validate this grant with the coordinator.
@@ -1760,6 +1762,25 @@ class AuthorityDaemon:
                 if isinstance(result, BaseException):
                     raise result
 
+    async def serve_scoped_socket(self, ws):
+        publishers = []
+        try:
+            async for event in ws:
+                if event.type != WSMsgType.TEXT:
+                    continue
+                message = json.loads(event.data)
+                if message.get("type") == "registered":
+                    self.connected = True
+                    if not publishers:
+                        publishers = [asyncio.create_task(link.run()) for link in
+                                      self.authority.stream_publishers.values()]
+                    continue
+                await self.reply_to_authority_request(ws, message)
+        finally:
+            for task in publishers:
+                task.cancel()
+            await asyncio.gather(*publishers, return_exceptions=True)
+
     async def authority_loop(self):
         while True:
             try:
@@ -1779,14 +1800,7 @@ class AuthorityDaemon:
                     if self.config.get("authority_kind") == "controller":
                         await self.serve_controller_socket(ws)
                     else:
-                        async for event in ws:
-                            if event.type != WSMsgType.TEXT:
-                                continue
-                            message = json.loads(event.data)
-                            if message.get("type") == "registered":
-                                self.connected = True
-                                continue
-                            await self.reply_to_authority_request(ws, message)
+                        await self.serve_scoped_socket(ws)
             except asyncio.CancelledError:
                 raise
             except Exception as error:

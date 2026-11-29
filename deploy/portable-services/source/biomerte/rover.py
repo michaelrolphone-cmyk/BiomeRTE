@@ -277,8 +277,11 @@ class Rover:
                 async def send():
                     while True:
                         intent=await self.intent.get()
-                        now = self.clock.upper() if self.clock else time.time()
-                        if not self.control_ready or intent['expires_at']<=now:continue
+                        if not self.control_ready:continue
+                        # The motion endpoint checks the issuer's original deadline.
+                        if descriptor.get('contract') != 'robot.motion.stream:1':
+                            now = self.clock.upper() if self.clock else time.time()
+                            if intent['expires_at'] <= now:continue
                         intent.update(authority=descriptor['authority'],generation=descriptor['generation'],epoch=descriptor['epoch'])
                         await asyncio.wait_for(socket.send(json.dumps(intent)),.1)
                 task=asyncio.create_task(send())

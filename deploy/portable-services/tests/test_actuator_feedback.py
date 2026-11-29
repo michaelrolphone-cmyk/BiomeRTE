@@ -58,6 +58,55 @@ class ActuatorFeedbackTests(unittest.IsolatedAsyncioTestCase):
                 'provider','control',json.dumps(data))
         session.check('provider','control',json.dumps(data))
 
+    async def test_late_intent_and_burst_do_not_disconnect_fresh_stop(self):
+        self.grant["limits"]["messages_per_second"] = 1
+        class OfflineRouterClock:
+            def upper(self):
+                raise AssertionError("Spider commands must use the endpoint clock")
+        router = Router({self.grant["authority"]:self.secret},
+                        {self.grant["authority"]:lambda _: self.grant},control_clock=OfflineRouterClock())
+        async def handle(ws):
+            await router.attach(ws, ws.request.path, ws.request.headers["Authorization"])
+        applied = []
+        def dispatch(operation, inputs, deadline):
+            applied.append((inputs["mode"], inputs["action"]))
+            return {"robot_id":"spider", "delivery":"queued"}
+        async with listen(handle, "127.0.0.1", 0) as server:
+            base = "ws://127.0.0.1:" + str(server.sockets[0].getsockname()[1])
+            provider = self.descriptor("provider", base)
+            controller = self.descriptor("server", base)
+            url = provider["url"] + "/control"
+            async with connect(url, additional_headers={"Authorization":"Stream "+provider["attachment_credential"]}) as wire:
+                task = asyncio.create_task(serve(wire, self.grant, StreamSequences(), dispatch, "spider", time.time))
+                try:
+                    async with connect(url, additional_headers={"Authorization":"Stream "+controller["attachment_credential"]}) as client:
+                        async def command(sequence, mode, action, issued):
+                            request = {"type":"spider.command", "robot_id":"spider", "id":str(sequence),
+                                       "mode":mode, "action":action}
+                            body = dict(authority=self.grant["authority"], generation=self.grant["generation"],
+                                        epoch=self.grant["epoch"], type="desired", issued_at=issued,
+                                        expires_at=issued+.7, sequence=sequence, outputs=request)
+                            await client.send(json.dumps(body))
+                            ack = json.loads(await asyncio.wait_for(client.recv(), 1))
+                            self.assertEqual(ack["command_sequence"], sequence)
+                            return ack["response"]
+                        late = await command(1, "walk", "forward", time.time()-2)
+                        self.assertEqual(late["reason"], "expired_intent")
+                        # Three packets and their receipts inside the same 1/s
+                        # window. The late walk never reaches the physical queue.
+                        for sequence in (2, 3):
+                            fresh = await command(sequence, "stop", "none", time.time()-.01)
+                            self.assertEqual(fresh["type"], "spider.result")
+                        self.assertEqual(applied, [("stop", "none")] * 2)
+                        self.assertIsNone(client.close_code)
+                        self.assertIsNone(wire.close_code)
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                    for watcher in router.tasks.values():
+                        watcher.cancel()
+                    await asyncio.gather(*router.tasks.values(), return_exceptions=True)
+
     async def test_device_readback_and_command_share_only_the_native_motion_lease(self):
         router = Router({self.grant['authority']:self.secret},
                         {self.grant['authority']:lambda _: self.grant},peer_status=True)
@@ -77,14 +126,20 @@ class ActuatorFeedbackTests(unittest.IsolatedAsyncioTestCase):
         class Owner(SpiderRover):
             async def start(self): pass
             async def close(self): pass
-        owner = Owner(None,{},require_provider_ready=True)
+        class UnavailableClock:
+            ready = False
+            def lower(self):
+                raise RuntimeError("No NTP samples")
+            upper = lower
+
+        owner = Owner(None,{},require_provider_ready=True, clock=UnavailableClock())
         async with listen(handle,'127.0.0.1',0) as server:
             base = 'ws://127.0.0.1:'+str(server.sockets[0].getsockname()[1])
             provider = self.descriptor('provider',base)
             async with connect(provider['url']+'/control',additional_headers={
                     'Authorization':'Stream '+provider['attachment_credential']}) as wire:
                 tasks = [asyncio.create_task(serve(wire,self.grant,StreamSequences(),dispatch,'spider',
-                                                    time.time,feedback=feedback,utc_lower=time.time)),
+                                                    UnavailableClock().upper,feedback=feedback,utc_lower=time.time)),
                          asyncio.create_task(owner.lane(self.descriptor('server',base),'control'))]
                 try:
                     async with asyncio.timeout(2):
@@ -97,8 +152,9 @@ class ActuatorFeedbackTests(unittest.IsolatedAsyncioTestCase):
                             await states.put(sample)
                             before = await browser.receive_json(timeout=1)
                             self.assertTrue(before['command_route_ready'] and before['motion_sample_fresh'])
+                            issued_ms = int(time.time()*1000)
                             await browser.send_json(dict(type='spider.command',robot_id='spider',id='request',
-                                mode='stop',action='none',expires_at_ms=int((time.time()+.7)*1000)))
+                                mode='stop',action='none',issued_at_ms=issued_ms, expires_at_ms=issued_ms+700))
                             receipt = await browser.receive_json(timeout=1)
                             self.assertEqual((receipt['id'], receipt['result']['delivery']),('request','queued'))
                             await states.put(dict(sample,motion=dict(sample['motion'],last_acknowledged_sequence=1)))
@@ -148,8 +204,20 @@ class ActuatorFeedbackTests(unittest.IsolatedAsyncioTestCase):
         owner = SpiderRover(None,{})
         owner.control_ready = True
         def request(mode):
+            issued = int(time.time()*1000)
             return dict(type='spider.command', robot_id='spider', id=mode,
-                        mode=mode,action='none',expires_at_ms=int((time.time()+.8)*1000))
+                        mode=mode,action='none',issued_at_ms=issued,expires_at_ms=issued+800)
+        original = request('walk')
+        # Simulate time already spent on the WAN. The owner must not reissue it at receipt.
+        original['issued_at_ms'] -= 50
+        original['expires_at_ms'] -= 50
+        pending = asyncio.create_task(owner.motion_request(original))
+        observed = await owner.intent.get()
+        self.assertEqual(observed['issued_at'],original['issued_at_ms']/1000)
+        self.assertEqual(observed['expires_at'],original['expires_at_ms']/1000)
+        self.assertNotIn('issued_at_ms',observed['outputs'])
+        pending.cancel()
+        await asyncio.gather(pending,return_exceptions=True)
         walking = asyncio.create_task(owner.motion_request(request('walk')))
         await asyncio.sleep(0)
         stopping = asyncio.create_task(owner.motion_request(request('stop')))

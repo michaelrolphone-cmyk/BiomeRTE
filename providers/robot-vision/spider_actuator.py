@@ -42,7 +42,7 @@ async def receive(receiver, socket, clock):
         return
     receiver.actuator_socket = socket
     boot_session = None
-    previous = -1
+    previous = last_capture = last_device_clock = -1
     pending_clock = None
     next_clock = 0
     receiver.control.clock = clock
@@ -69,8 +69,13 @@ async def receive(receiver, socket, clock):
             received = time.monotonic()
             if packet.get("type") == "clock":
                 if pending_clock and pending_clock[0] == packet.get("id"):
+                    if ((boot_session and packet["boot_id"] != boot_session[1]) or
+                            type(packet.get("served_monotonic_us")) is not int or
+                            packet["served_monotonic_us"] < last_device_clock):
+                        raise ValueError("actuator_clock_reset")
                     clock.observe(packet["boot_id"], pending_clock[1], received,
                                   packet["received_monotonic_us"], packet["served_monotonic_us"])
+                    last_device_clock = packet["served_monotonic_us"]
                     metrics["clock_round_trip_s"] = received - pending_clock[1]
                     pending_clock = None
                 continue
@@ -78,7 +83,9 @@ async def receive(receiver, socket, clock):
             seq = packet["stream_sequence"]
             if (boot_session and boot_session != current) or seq <= previous:
                 raise ValueError("actuator_session_changed_or_replayed")
-            previous, boot_session = seq, current
+            if packet["capture_monotonic_us"] < last_capture:
+                raise ValueError("actuator_clock_reset")
+            previous, boot_session, last_capture = seq, current, packet["capture_monotonic_us"]
             metrics.update(packets=metrics["packets"] + 1, last_sequence=seq,
                            boot_id=current[1], session=current[2])
             await socket.send(json.dumps({"type": "actuator_ack", "session": current[2], "sequence": seq}))
@@ -98,7 +105,7 @@ async def receive(receiver, socket, clock):
 
     except (ValueError, KeyError) as exc:
         metrics["last_error"] = str(exc)[:100]
-        raise
+        await socket.close(1008, "Invalid actuator sample or clock")
     finally:
         receiver.control.clock = None
         receiver.actuator_socket = None

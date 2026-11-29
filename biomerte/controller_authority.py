@@ -208,10 +208,8 @@ class ControllerAuthority:
                                  "controller-inspect-" + session, "site")
             if authority is not None and grant["authority"] != authority:
                 raise Fault("Stream grant belongs to another authority",403)
-            publisher = self.stream_publishers.get(grant["authority"])
-            if publisher is not None and publisher.attached:
-                grant = dict(grant, lifecycle_push="biomerte.stream-lifecycle/1")
-            return grant
+            from .controller_stream_lifecycle import advertised_grant
+            return advertised_grant(grant, self.stream_publishers)
 
     def capability_demand(self, scope):
         """Snapshot one fenced capacity slot without refreshing its lease."""

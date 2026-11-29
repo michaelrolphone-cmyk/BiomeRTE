@@ -77,10 +77,12 @@ class ActuatorControl:
 
     def current(self, now):
         packet, clock = self.packet, self.clock
-        return bool(self.receiver.actuator_socket is not None and packet and self.enabled and
-                    clock and clock.boot == packet["boot_id"] and clock.bounds is not None and
-                    0 <= now - clock.observed <= ACTUATOR_IDLE_S and
-                    clock.bounds[1] - clock.bounds[0] + 2 * ACTUATOR_IDLE_S * .0001 < LEASE_US / 1e6)
+        if (self.receiver.actuator_socket is None or not packet or not self.enabled or
+                not clock or clock.boot != packet["boot_id"] or clock.bounds is None or
+                clock.observed is None or clock.observed > now):
+            return False
+        lower, upper = clock.offset_bounds(now + LEASE_US / 1e6)
+        return upper - lower < LEASE_US / 1e6
 
     def status(self, now):
         packet = self.packet
@@ -140,11 +142,10 @@ class ActuatorControl:
             end = min(deadline if deadline is not None else math.inf, now + LEASE_US / 1e6)
             # Host monotonic minus the upper clock offset is a lower bound on
             # device time. At expiry this bound makes late buffered bytes inert.
-            lower, upper = clock.bounds
-            drift = max(0, end - clock.observed) * .0001
-            issued = int((now - upper - drift) * 1e6)
-            expires = min(issued + LEASE_US, int((end - upper - drift) * 1e6))
-            if issued < 0 or expires <= (now - lower + drift) * 1e6:
+            lower, upper = clock.offset_bounds(end)
+            issued = int((now - upper) * 1e6)
+            expires = min(issued + LEASE_US, int((end - upper) * 1e6))
+            if issued < 0 or expires <= (now - lower) * 1e6:
                 return {**self.identity, "availability": "unavailable", "reason": "actuator_clock_uncertain"}
             sequence = max(self.sequence, packet["spider_motion"]["last_accepted_sequence"]) + 1
             if sequence >= 2**32:

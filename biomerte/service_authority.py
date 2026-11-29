@@ -5,6 +5,7 @@ During preparation only provider fence/recovery traffic is admitted. A new
 physical generation invalidates old streams; uncertain operations retain their
 identity and outcome instead of being replayed.
 """
+import json
 import threading
 import time
 
@@ -29,6 +30,7 @@ class ScopedAuthority:
         self.providers = frozenset(config["providers"])
         self.contracts = frozenset(config["contracts"])
         self.lock = threading.RLock()
+        self.stream_publishers = {}
         if not self.resources or not self.providers or not self.contracts:
             raise Fault("Explicit service resource, provider and contract scope required")
         if app.config.get("etcd") or app.config.get("gateway_journal"):
@@ -39,12 +41,24 @@ class ScopedAuthority:
             raise Fault("Wrong service grant binding")
         self.marker = digest(["service-authority", self.binding])
 
+    def _snapshot(self, tx):
+        return {"records": [[kind, key, json.loads(value)]
+            for kind, key, value in tx.db.execute(
+                "SELECT kind,id,value FROM records ORDER BY kind,id")],
+            "authority": self.app.node, "site": self.app.site}
+
     def snapshot(self):
+        with self.lock:
+            return self.app.stores["site"].execute(self._snapshot, read_only=True)
+
+    def publication_snapshot(self):
+        from .controller_stream_lifecycle import snapshot_streams
+        # Both views share one SQLite read transaction, even when a sibling
+        # releases a subscription before the remote witness acknowledges it.
         def read(tx):
-            return {"records": [[kind, key, __import__("json").loads(value)]
-                for kind, key, value in tx.db.execute(
-                    "SELECT kind,id,value FROM records ORDER BY kind,id")],
-                "authority": self.app.node, "site": self.app.site}
+            state = self._snapshot(tx)
+            streams = snapshot_streams(tx, self.app, resources=self.resources) if self.stream_publishers else {}
+            return state, streams
         with self.lock:
             return self.app.stores["site"].execute(read, read_only=True)
 
@@ -54,7 +68,7 @@ class ScopedAuthority:
         def advance(tx):
             for kind in ("leases","actions","_stream_grants"):
                 for key,value in tx.db.execute("SELECT id,value FROM records WHERE kind=?",(kind,)):
-                    row=__import__("json").loads(value)
+                    row=json.loads(value)
                     if row.get("resource") not in self.resources:
                         raise Fault("Lifecycle record is outside service scope",403)
             return providers.settle_submissions(tx,Context(self.app,scope="site"))
@@ -157,8 +171,10 @@ class ScopedAuthority:
         with self.lock:
             self.app.stores["site"].execute(
                 lambda tx: self._resource_row(tx, "_stream_grants", session), read_only=True)
-            return self.app.call("stream.inspect", {"session": session},
-                                 "service-inspect-" + session, "site")
+            grant = self.app.call("stream.inspect", {"session": session},
+                                  "service-inspect-" + session, "site")
+            from .controller_stream_lifecycle import advertised_grant
+            return advertised_grant(grant, self.stream_publishers)
 
     def prepare_fences(self, prepared_checkpoint, retained_floors=None):
         """Persist intent before exposing a fence through signed provider polling."""

@@ -13,11 +13,13 @@ ADMISSION_RECORDS = frozenset(("_stream_grants", "leases", "guards", "peers",
                                "_redeploy_resources", "_redeployments"))
 
 
-def snapshot_streams(tx, app):
+def snapshot_streams(tx, app, *, resources=None):
     """Use the same SQLite transaction as the checkpoint, including its fences."""
     ctx = Context(app)
     result = {}
     for grant in tx.matching("_stream_grants", ("open",)):
+        if resources is not None and grant.get("resource") not in resources:
+            continue
         try:
             streams.valid(tx, ctx, grant)
             consumers = sorted(member["id"] for member in shared_streams.consumers(tx, grant))
@@ -32,6 +34,12 @@ def snapshot_streams(tx, app):
     return result
 
 
+def advertised_grant(grant, publishers):
+    from .stream_lifecycle import PROTOCOL
+    publisher = publishers.get(grant["authority"])
+    return dict(grant, lifecycle_push=PROTOCOL) if publisher is not None and publisher.attached else grant
+
+
 class StreamPublisher:
     def __init__(self, daemon, authority, secret, origin):
         self.daemon = daemon
@@ -41,7 +49,7 @@ class StreamPublisher:
         self.attached = False
 
     def published(self, states):
-        if states is not self.states:
+        if states is not self.states and states != self.states:
             self.states = states
             self.changed.set()
 

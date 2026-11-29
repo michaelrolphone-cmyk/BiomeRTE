@@ -28,13 +28,17 @@ class ClockAlignment:
             if shared[0]<=shared[1]:lower,upper=shared
         self.boot, self.bounds, self.observed = boot, (lower, upper), received
 
+    def offset_bounds(self, host_monotonic):
+        drift = max(0., host_monotonic - self.observed) * .0001
+        return self.bounds[0] - drift, self.bounds[1] + drift
+
     def capture_interval(self, packet, received):
         if self.boot != packet['boot_id'] or self.bounds is None:
             raise ValueError('Clock not aligned to sensor boot')
         # Crystal drift broadens the interval between actual clock exchanges.
-        drift = max(0., received-self.observed)*.0001
+        lower_offset, upper_offset = self.offset_bounds(received)
         tick = packet['capture_monotonic_us']/1e6
-        lower, upper = tick+self.bounds[0]-drift, tick+self.bounds[1]+drift
+        lower, upper = tick+lower_offset, tick+upper_offset
         if lower > received:
             raise ValueError('Sensor timestamp is in the future')
         return [lower, min(upper, received)]

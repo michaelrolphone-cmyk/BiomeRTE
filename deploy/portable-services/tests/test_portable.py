@@ -69,6 +69,30 @@ def router_config():
             "remote_controllers": {"a" * 64: {"secret": "s" * 64,
                 "inspect_url": "https://example.invalid/internal/stream/inspect"}}}
 
+class RouterHealth(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_legacy_control_clock_does_not_retire_the_stream_process(self):
+        from contextlib import asynccontextmanager
+        stopped = asyncio.Event()
+        responses = []
+        @asynccontextmanager
+        async def server(_, *args, process_request, **kwargs):
+            def respond(status, body):
+                responses.append((status, json.loads(body)))
+                return SimpleNamespace(headers={"Content-Type":"text/plain"})
+            await process_request(SimpleNamespace(respond=respond), SimpleNamespace(path="/health"))
+            stopped.set()
+            yield
+        clock = mock.Mock(ready=False, start=mock.AsyncMock(), close=mock.AsyncMock())
+        clock.status.return_value = {"ready": False}
+        with mock.patch.object(router, "ControlClock", return_value=clock), \
+                mock.patch.object(router, "stop_event", return_value=stopped), \
+                mock.patch("websockets.asyncio.server.serve", server):
+            await router.serve({**router_config(), "control_ntp":True})
+        status, report = responses[0]
+        self.assertEqual((status, report["state"]), (200, "ready"))
+        self.assertFalse(report["control_clock"]["ready"])
+
+
 class Configuration(unittest.TestCase):
     def test_no_native_database_paths_or_implicit_public_listener(self):
         config = router_config()

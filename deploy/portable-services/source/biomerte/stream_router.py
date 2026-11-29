@@ -72,6 +72,12 @@ class Session:
         self.allowed_consumers = None
         self.renewal = None
         self.grant = grant
+        self.endpoint_timed_motion = (
+            grant.get("contract") == "robot.motion.stream:1"
+            and grant.get("direction") == "server_to_provider"
+            and grant.get("lanes") == ["control"]
+            and grant.get("policies", {}).get("control", grant.get("delivery")) == "supersedable"
+        )
         self.peers = {}
         self.sequences = {}
         self.closed = False
@@ -165,17 +171,22 @@ class Session:
         if not ack and not feedback and ((direction == 'provider_to_server' and role != 'provider') or
                         (direction == 'server_to_provider' and role != 'server')):
             raise Fault('Wrong stream direction', 403)
-        now = (self.control_clock.upper() if self.control_clock and lane == 'control' and not ack and not feedback
-               else time.time()) if now is None else now
         if lane == 'control' and not ack and not feedback:
-            # Credentials, pings and socket traffic never renew driving intent.
             if role != 'server' or meta.get('type') != 'desired' or not isinstance(meta.get('outputs'), dict):
                 raise Fault('Expected desired output state')
-            issued, expires = meta.get('issued_at'), meta.get('expires_at')
-            if (isinstance(issued, bool) or not isinstance(issued, (int, float)) or
-                    isinstance(expires, bool) or not isinstance(expires, (int, float)) or
-                    not issued <= now < expires <= issued + 1):
-                raise Fault('Expired or invalid driving intent', 409)
+            if self.endpoint_timed_motion:
+                # The motion endpoint checks the original timestamps and sends a
+                # correlated rejection for stale commands without losing the socket.
+                if not isinstance(message, str):
+                    raise Fault('Expected a JSON Spider command')
+            else:
+                if now is None:
+                    now = self.control_clock.upper() if self.control_clock else time.time()
+                issued, expires = meta.get('issued_at'), meta.get('expires_at')
+                if (isinstance(issued, bool) or not isinstance(issued, (int, float)) or
+                        isinstance(expires, bool) or not isinstance(expires, (int, float)) or
+                        not issued <= now < expires <= issued + 1):
+                    raise Fault('Expired or invalid driving intent', 409)
         sensor_tick=meta.get("type")=="sensor_tick"
         if lane == "vision" and not ack and sensor_tick:
             packet=meta.get("sensor_packet")
@@ -472,13 +483,17 @@ class Router:
                         return
                     if pump.done():
                         pump.result()
-                    now = time.monotonic()
-                    if now - window >= 1:
-                        window, count = now, 0
-                    count += 1
-                    if count > grant['limits']['messages_per_second']:
-                        raise Fault('Stream rate exceeded', 429)
                     meta, _ = session.check(role, lane, message, sender=identity)
+                    # The Spider's latest-value command mailbox and bounded
+                    # receipt/feedback mailbox handle bursts on this lane.
+                    if not (session.endpoint_timed_motion and
+                            (role == 'provider' or meta.get('type') == 'desired')):
+                        now = time.monotonic()
+                        if now - window >= 1:
+                            window, count = now, 0
+                        count += 1
+                        if count > grant['limits']['messages_per_second']:
+                            raise Fault('Stream rate exceeded', 429)
                     if session.quarantined:continue
                     forwarded = session.forward(role, lane, message, identity)
                     if lane == 'vision' and role == 'provider' and meta.get('type') == 'sensor_manifest':

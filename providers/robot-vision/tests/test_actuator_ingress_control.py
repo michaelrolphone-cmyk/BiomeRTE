@@ -3,6 +3,7 @@ import asyncio
 import json
 import socket
 import struct
+import sys
 import tempfile
 import threading
 import time
@@ -13,10 +14,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from actuator_control import ActuatorControl
 from robot_motion import COMMAND, STATUS, sign
-from sensor_push import SensorPushReceiver
+from sensor_push import ClockAlignment, SensorPushReceiver
 from test_wireless_actuator import CAMERA, SECRET, SOURCE, TOKEN, tick
 
 
@@ -38,6 +42,23 @@ class IsolatedActuatorTests(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
             await handler
+
+    async def test_clock_uncertainty_cannot_outlast_the_original_intent(self):
+        # With no later exchange the bound grows by measured oscillator drift.
+        now = time.monotonic()
+        control = ActuatorControl(SimpleNamespace(actuator_socket=object()), {"robot_id":"spider"},
+                                  {"modes":{"walk":["forward"]}}, True)
+        control.clock = ClockAlignment()
+        control.clock.boot, control.clock.bounds, control.clock.observed = "testboot", (-.015, .015), now-10
+        packet = tick(1)
+        packet["host_received_monotonic_s"] = now-10
+        control.observe(packet, (now-10, now-10))
+        self.assertTrue(control.current(now))
+        intent = {"robot_id":"spider","mode":"walk","action":"forward"}
+        reply = await control.request(COMMAND, intent, now+.01)
+        self.assertEqual(reply["reason"], "actuator_clock_uncertain")
+        control.clock.observed = now-3000
+        self.assertFalse(control.current(now))
 
     async def test_feedback_is_pushed_on_the_actuator_channel(self):
         receiver = SimpleNamespace(actuator_socket=None)
@@ -131,11 +152,24 @@ class IsolatedActuatorTests(unittest.IsolatedAsyncioTestCase):
                             self.assertFalse(release_camera.is_set())
                             release_camera.set()
                             self.assertEqual(json.loads(await camera.recv())["type"], "camera_ack")
-                            # A quiet device loses clock freshness, not its TCP session.
+                            # A quiet device retains its bounded clock on the same TCP session.
                             await asyncio.sleep(2.10)
                             stale = (await self.send_local_request(receiver.control, STATUS, {}))["result"]
-                            self.assertFalse(stale["command_route_ready"])
-                            clock = json.loads(await actuator.recv())
+                            self.assertTrue(stale["command_route_ready"])
+                            self.assertFalse(stale["motion_sample_fresh"])
+                            reply = (await self.send_local_request(receiver.control, COMMAND, intent,
+                                                                   time.monotonic()+.12))["result"]
+                            # Clock probes are on the wire too. Leave them unanswered
+                            # until the independently signed command has actually arrived.
+                            clocks = []
+                            while (wire := json.loads(await actuator.recv()))["type"] == "clock":
+                                clocks.append(wire)
+                            self.assertEqual(wire["type"], "spider_command.v1")
+                            self.assertEqual(wire["sequence"], reply["sequence"])
+                            self.assertGreater(wire["sequence"], command["sequence"])
+                            self.assertLessEqual(wire["expires_monotonic_us"] - wire["issued_monotonic_us"], 120000)
+                            self.assertTrue(clocks)
+                            clock = clocks[0]
                             device_us = time.monotonic_ns() // 1000
                             await actuator.send(json.dumps(dict(type="clock", id=clock["id"], boot_id="testboot",
                                     received_monotonic_us=device_us, served_monotonic_us=device_us)))
@@ -146,6 +180,12 @@ class IsolatedActuatorTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(ack["session"], initial["spider_motion"]["session"])
                             recovered = (await self.send_local_request(receiver.control, STATUS, {}))["result"]
                             self.assertTrue(recovered["command_route_ready"])
+                            rewound = tick(3)
+                            rewound["capture_monotonic_us"] = 2
+                            await actuator.send(json.dumps(rewound))
+                            with self.assertRaises(ConnectionClosed) as closed:
+                                await actuator.recv()
+                            self.assertEqual(closed.exception.rcvd.code, 1008)
                         disconnected = (await self.send_local_request(receiver.control, STATUS, {}))["result"]
                         self.assertFalse(disconnected["command_route_ready"])
                 finally:

@@ -111,8 +111,9 @@ async def serve(config):
             return connection.respond(200, json.dumps({
                 "schema": "biome.device-routes/1", "devices": records}))
         if request.path == "/health":
-            clock_ready = clock is None or clock.ready
-            ready = clock_ready and (host_ready or config.get("host_io_required") is False)
+            # Legacy driving needs bounded UTC when a command arrives. Other
+            # sockets remain usable while the NTP sampler recovers.
+            ready = host_ready or config.get("host_io_required") is False
             response = connection.respond(200 if ready else 503, json.dumps({
                 "state": "ready" if ready else "waiting_for_dependencies",
                 "authorities": sorted(secrets), **router.health(),

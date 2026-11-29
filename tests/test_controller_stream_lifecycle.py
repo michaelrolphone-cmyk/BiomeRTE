@@ -16,6 +16,81 @@ from tests.test_controller_daemon import B
 
 class ControllerStreamPublicationTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(importlib.util.find_spec("websockets"), "WebSocket router transport unavailable")
+    async def test_scoped_publisher_lifetime_follows_registered_owner_socket(self):
+        import json
+        from aiohttp import WSMsgType
+        started, stopped = asyncio.Event(), asyncio.Event()
+        async def run():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        publisher = SimpleNamespace(run=AsyncMock(side_effect=run))
+        daemon = AuthorityDaemon.__new__(AuthorityDaemon)
+        daemon.authority = SimpleNamespace(stream_publishers={"relay":publisher})
+        daemon.reply_to_authority_request = AsyncMock()
+        class Socket:
+            async def __aiter__(self):
+                for message in ({"type":"registered"}, {"type":"registered"}, {"type":"inspect"}):
+                    yield SimpleNamespace(type=WSMsgType.TEXT, data=json.dumps(message))
+                    await asyncio.wait_for(started.wait(), 1)
+        ws = Socket()
+        await daemon.serve_scoped_socket(ws)
+        self.assertTrue(stopped.is_set())
+        publisher.run.assert_awaited_once()
+        daemon.reply_to_authority_request.assert_awaited_once_with(ws, {"type":"inspect"})
+
+    async def test_physical_relay_publishes_only_its_confirmed_fence_and_subscriptions(self):
+        from biomerte.service_authority import ScopedAuthority
+        with tempfile.TemporaryDirectory() as directory:
+            identity = initialize(directory, "relay-lifecycle")
+            app = Application(directory)
+            self.addCleanup(lambda: [store.close() for store in app.stores.values()])
+            app.config.update(stream_router_secret="test-relay-"*8, stream_gateway_url="wss://router.test")
+            config = dict(site=app.site, authority_id=identity["node"], service_id=B["service_id"],
+                          resources=["relay.board"], contracts=["device.outputs.stream:1"], providers=["relay"])
+            authority = ScopedAuthority(app, config, B)
+            daemon = AuthorityDaemon.__new__(AuthorityDaemon)
+            daemon.app, daemon.config, daemon.authority, daemon.binding = app, config, authority, B
+            authority.stream_publishers = stream_publishers(daemon)
+            publisher = authority.stream_publishers[app.node]
+            daemon.helper = AsyncMock(return_value={"witness":"confirmed"})
+            def call(operation, **args):
+                return app.call(operation, args, uid())
+            call("cap.define", name="device.outputs.stream", inputs={}, outputs={})
+            def open_board(resource, task, offer=False):
+                scope = {"contract":"device.outputs.stream:1", "resource":resource}
+                if offer:
+                    call("cap.offer", **scope, provider="relay", configuration={"lease_class":"persistent",
+                        "stream":{"enabled":True, "lanes":["control"], "direction":"bidirectional"}})
+                lease = call("cap.acquire", **scope, task=task)
+                if lease["state"] == "fencing":
+                    call("cap.fenced", provider="relay", lease=lease["id"], generation=lease["generation"])
+                return lease["id"], call("stream.open", lease=lease["id"])["id"]
+            first, sid = open_board("relay.board", "driver", True)
+            second, shared = open_board("relay.board", "other-driver")
+            self.assertEqual(sid, shared)
+            _, outside = open_board("another.board", "external", True)
+            await daemon.publish()
+            self.assertNotIn((app.node, outside), publisher.states)
+            self.assertEqual(set(publisher.states[(app.node, sid)]["consumers"]), {first, second})
+            self.assertNotIn("lifecycle_push", authority.inspect(sid))
+            publisher.attached = True
+            self.assertEqual(authority.inspect(sid)["lifecycle_push"], "biomerte.stream-lifecycle/1")
+            self.assertNotIn("lifecycle_push", call("stream.inspect", session=sid))
+            call("cap.release", lease=first)
+            daemon.helper.side_effect = OSError("replica unavailable")
+            with self.assertRaises(OSError):
+                await daemon.publish()
+            self.assertEqual(set(publisher.states[(app.node, sid)]["consumers"]), {first, second})
+            daemon.helper.side_effect = None
+            await daemon.publish()
+            self.assertEqual(publisher.states[(app.node, sid)]["consumers"], [second])
+            call("cap.release", lease=second)
+            await daemon.publish()
+            self.assertNotIn((app.node, sid), publisher.states)
+
     async def test_real_publisher_and_router_exchange_initial_state_and_revocation(self):
         from aiohttp import ClientSession
         from websockets.asyncio.server import serve

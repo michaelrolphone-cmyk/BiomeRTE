@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import pathlib
 import signal
@@ -292,7 +293,10 @@ class SpiderRover(FreshRover):
 
     @property
     def control_ready(self):
-        return super().control_ready
+        return self._control_ready
+
+    def local_utc(self):
+        return self.clock.lower() if self.clock and self.clock.ready else time.time()
 
     @control_ready.setter
     def control_ready(self, value):
@@ -328,14 +332,20 @@ class SpiderRover(FreshRover):
         if message.get('robot_id') != 'spider':
             raise ValueError('wrong_robot')
         kind = message.get('type')
-        now = self.clock.lower() if self.clock else time.time()
+        issued = self.local_utc()
         if kind == 'spider.status':
-            expires = now + 0.9
+            expires = issued + 0.9
         elif kind == 'spider.command':
-            expiry_ms = message.get('expires_at_ms')
-            if type(expiry_ms) not in (int, float) or not now < expiry_ms/1000 <= now+1:
+            expiry_ms, issued_ms = message.get('expires_at_ms'), message.get('issued_at_ms')
+            if type(expiry_ms) not in (int, float) or not math.isfinite(expiry_ms):
                 raise ValueError('expired_intent')
             expires = expiry_ms/1000
+            if 'issued_at_ms' in message:
+                if type(issued_ms) not in (int,float) or not math.isfinite(issued_ms):
+                    raise ValueError('expired_intent')
+                issued = issued_ms/1000
+            if not issued < expires <= issued + 1:
+                raise ValueError('expired_intent')
         else:
             raise ValueError('unknown_spider_request')
         if not self.control_ready:
@@ -352,13 +362,13 @@ class SpiderRover(FreshRover):
             if old is not None and not old.done():
                 old.set_result(dict(type='spider.error',robot_id='spider',reason='superseded_intent'))
         wire_id = uuid.uuid4().hex
-        request = {key:value for key,value in message.items() if key != 'expires_at_ms'}
+        request = {key:value for key,value in message.items() if key not in ('issued_at_ms', 'expires_at_ms')}
         request['id'] = wire_id
         self.sequence += 1
         future = self.motion_replies[wire_id] = asyncio.get_running_loop().create_future()
         try:
             self.intent.put_nowait(dict(type='desired', sequence=self.sequence, outputs=request,
-                                        issued_at=now, expires_at=expires))
+                                        issued_at=issued, expires_at=expires))
             response = await asyncio.wait_for(future, 1.25)
             return {**response, 'id':user_id}
         except asyncio.TimeoutError as exc:
@@ -399,7 +409,7 @@ class SpiderRover(FreshRover):
     def stop(self):
         # The actuator's short walk lease expires independently of this host.
         if self.control_ready:
-            now = self.clock.lower() if self.clock else time.time()
+            now = self.local_utc()
             self.sequence += 1
             self.discard_intent()
             self.intent.put_nowait(dict(type='desired',sequence=self.sequence,
@@ -422,7 +432,8 @@ async def run():
     app=LocalAuthority(pathlib.Path.home()/'.local/share/biomerte-controller',home)
     secret=app.config['stream_router_secret']
     remote=RoutedRemote(app,home)
-    clock=await ControlClock().start()
+    clock=ControlClock()
+    clock_start=asyncio.create_task(clock.start())
     rover=FreshRover(remote,{'robot.vision.stream:1':'robotvision.mac.ae3c74c06d1909a1ccdc',
                            'device.outputs.stream:1':'relay6ch.30eda0d95f24'},task='rover-site-server',clock=clock)
     rover.local_router=local_router(os.environ.get('BIOMERTE_LOCAL_STREAM_ROUTER'))
@@ -486,6 +497,8 @@ async def run():
             waiter.cancel()
             with contextlib.suppress(asyncio.CancelledError):await waiter
         await runner.cleanup()
+        clock_start.cancel()
+        await asyncio.gather(clock_start,return_exceptions=True)
         await clock.close()
 
 if __name__=='__main__':
