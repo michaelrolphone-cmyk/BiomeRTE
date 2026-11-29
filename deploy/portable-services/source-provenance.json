@@ -25,9 +25,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/identity.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection and persistent owner grant renewal across control and telemetry contracts.",
-      "bytes": 17205,
-      "packaged_sha256": "06a2bb83982a964d545f6544d17b41a75374daea1c012749c2e425df249a87cf",
+      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease.",
+      "bytes": 20650,
+      "packaged_sha256": "1b5a82b179f3291cdbaa1a40eebb7f9c43d3d7de41e51570df6bab0daeb550c2",
       "path": "biomerte/rover.py",
       "sha256": "9a47811b473fa385a724d910024ac319010b7ef43b259859ebb2b2c93bda3af1",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/biomerte/rover.py"
@@ -101,7 +101,7 @@
     {
       "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
       "bytes": 17277,
-      "packaged_sha256": "b20ceb0fb3809430ede7fe856181d5cc3b7d3fcb65db68e8743a6167ca5e689d",
+      "packaged_sha256": "c9443e54048c8249b2d379dc63c905c0497f056945b536cf37a6799415adaa9a",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"

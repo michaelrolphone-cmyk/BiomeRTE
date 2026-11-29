@@ -7,6 +7,7 @@
 #ifndef SPIDER_MOTION_UART
 #include "actuator_socket.h"
 #include "wireless_motion.h"
+#include "actuator_tx.h"
 #include "ir_remote.h"
 #if __has_include("leg_calibration.h")
 #include "leg_calibration.h"
@@ -50,14 +51,16 @@ void send(const spider::Message& message) {
 #else
 
 using namespace spider;
-WebSocketsClient socketClient;
+ActuatorSocket socketClient;
 LegTracker tracker(legCalibration);
 char bootId[17], sessionId[17];
 uint32_t acceptedSequence;
 WirelessFeedback feedback;
 bool connected, calibrationStored;
 String socketAuth;
-static char outbound[2100];
+char pendingClockId[65];
+int64_t clockReceivedUs;
+uint32_t lastClockAttemptMs;
 
 enum class ControlSource { Boot, Socket, Infrared };
 ControlSource owner = ControlSource::Boot;
@@ -140,10 +143,17 @@ bool saveCalibration(const int8_t* labelled) {
     return true;
 }
 
-void sendJson(const JsonDocument& data) {
-    if (data.overflowed() || measureJson(data) >= sizeof(outbound)) return;
-    const size_t size = serializeJson(data, outbound, sizeof(outbound));
-    if (!socketClient.sendTXT(outbound, size)) socketClient.disconnect();
+void sendClockReply(uint32_t now) {
+    if (!*pendingClockId || now - lastClockAttemptMs < updateMs) return;
+    lastClockAttemptMs = now;
+    if (!socketClient.canSendClock()) return;
+    JsonDocument reply;
+    reply["type"] = "clock";
+    reply["id"] = pendingClockId;
+    reply["boot_id"] = bootId;
+    reply["received_monotonic_us"] = clockReceivedUs;
+    reply["served_monotonic_us"] = micros64();
+    if (socketClient.trySend(reply, false)) *pendingClockId = 0;
 }
 
 void socketEvent(WStype_t event, uint8_t* data, size_t size) {
@@ -152,6 +162,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         connected = true;
         acceptedSequence = 0;
         feedback.connected(millis());
+        *pendingClockId = 0;
         return;
     }
     if (event == WStype_DISCONNECTED) {
@@ -169,21 +180,15 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     if (!strcmp(type, "clock")) {
         const char* id = request["id"] | "";
         if (!*id || strlen(id)>64) return;
-        feedback.peerReceived();
-        JsonDocument reply;
-        reply["type"]="clock"; reply["id"]=id; reply["boot_id"]=bootId;
-        reply["received_monotonic_us"]=now; reply["served_monotonic_us"]=micros64();
-        sendJson(reply);
-        return;
-    }
-    if (!strcmp(type, "actuator_ack")) {
-        const uint32_t ack = request["sequence"] | 0U;
-        if (!strcmp(request["session"] | "", sessionId)) {
-            feedback.peerReceived();
-            feedback.acknowledge(ack);
+        // Keep one clock response. Capture its receive time even if the TCP
+        // queue is full; the served time is supplied on the actual send.
+        if (strcmp(pendingClockId, id)) {
+            strcpy(pendingClockId, id);
+            clockReceivedUs = now;
         }
         return;
     }
+    if (!strcmp(type, "actuator_ack")) return;  // Older ingress versions.
     ActuatorCommand command;
     if (!readActuatorCommand(request, sessionId, acceptedSequence, now, command)) return;
     if (command.saveCalibration) {
@@ -197,7 +202,6 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         if (!motion.command(command.message, nowMs, owner != ControlSource::Socket)) return;
         owner = ControlSource::Socket;
     }
-    feedback.peerReceived();
     acceptedSequence = command.message.sequence;
 }
 
@@ -269,7 +273,7 @@ void publishStatus(uint32_t sequence) {
     } else {
         odom["status"] = "uncalibrated";
     }
-    sendJson(tick);
+    socketClient.trySend(tick, true);
 }
 #endif
 
@@ -363,8 +367,11 @@ void loop() {
         }
     }
 #ifndef SPIDER_MOTION_UART
-    if (connected && feedback.due(now, tickPeriodMs)) {
-        publishStatus(feedback.next(now));
+    if (connected) {
+        sendClockReply(now);
+        if (feedback.sampleDue(now, tickPeriodMs) && !*pendingClockId && socketClient.canSample()) {
+            publishStatus(feedback.sequence());
+        }
     }
 #endif
     yield();

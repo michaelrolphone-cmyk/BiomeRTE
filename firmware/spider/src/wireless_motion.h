@@ -4,33 +4,22 @@
 
 namespace spider {
 
-// Keep one ordinary telemetry frame in flight. If the peer is still sending
-// on the socket, replace a lost observation with a fresh low-rate sample.
+// Sample on device time. A missed slot advances the sequence and never queues
+// a catch-up frame; ACKs from older receivers have no scheduling role.
 class WirelessFeedback {
 public:
-    void connected(uint32_t now) {
-        sequence_ = 0;
-        lastSent_ = now;
-        pending_ = heardPeer_ = false;
+    void connected(uint32_t now) { lastSlot_ = now; sequence_ = 0; }
+    bool sampleDue(uint32_t now, uint32_t period) {
+        const uint32_t slots = (now - lastSlot_) / period;
+        if (!slots) return false;
+        lastSlot_ += slots * period;
+        sequence_ += slots;
+        return true;
     }
-    void peerReceived() { heardPeer_ = true; }
-    void acknowledge(uint32_t sequence) {
-        if (sequence != 0 && sequence == sequence_) pending_ = false;
-    }
-    bool due(uint32_t now, uint32_t period) const {
-        if (pending_) return heardPeer_ && now - lastSent_ >= 1500;
-        return now - lastSent_ >= period;
-    }
-    uint32_t next(uint32_t now) {
-        lastSent_ = now;
-        pending_ = true;
-        heardPeer_ = false;
-        return ++sequence_;
-    }
+    uint32_t sequence() const { return sequence_; }
 
 private:
-    uint32_t sequence_ = 0, lastSent_ = 0;
-    bool pending_ = false, heardPeer_ = false;
+    uint32_t lastSlot_ = 0, sequence_ = 0;
 };
 
 inline void tickWirelessMotion(MotionEngine& motion, uint32_t now, bool socketOwned) {
