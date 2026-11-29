@@ -92,6 +92,20 @@ class BackendContractTests(unittest.TestCase):
         with patch.object(self.backend, "_new_runtime", side_effect=AssertionError):
             self.assertEqual(self.backend.start("map-one")["status"], "awaiting_calibration")
 
+    def test_same_optics_transfer_is_bound_to_one_receiver_and_remains_unmeasured(self):
+        from ground_projection import calibration_errors, visual_intrinsic_prior
+        from slam_backend import _calibration_error
+        c = dict(self.backend.config["calibration"], validated=False)
+        c["intrinsic_transfer"] = {"usage":"relative_monocular_tracking","target_receiver_id":"spider",
+            "source_receiver_id":"rover","source_calibration_id":"observed-checkerboard",
+            "source_image_size":[c["width"],c["height"]],"optics_match_evidence":"identical optical module"}
+        self.assertTrue(visual_intrinsic_prior(c, "spider"))
+        self.assertIsNone(_calibration_error(c, "spider"))
+        self.assertIn("intrinsics_not_validated", calibration_errors(c))
+        self.assertIsNotNone(_calibration_error(c, "other"))
+        c["intrinsic_transfer"]["source_image_size"] = [16,16]
+        self.assertIsNotNone(_calibration_error(c, "spider"))
+
     def test_nonfinite_calibration_is_rejected_before_native_import(self):
         self.backend.config["calibration"]["fx"] = float("nan")
         with patch.object(self.backend, "_new_runtime", side_effect=AssertionError):

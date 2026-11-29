@@ -8,6 +8,21 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def visual_intrinsic_prior(calibration, receiver_id):
+    """A measured same-optics profile may initialize only relative monocular tracking."""
+    if not isinstance(calibration, dict) or calibration.get("validated") is not False:
+        return False
+    prior = calibration.get("intrinsic_transfer")
+    if not isinstance(prior, dict) or not receiver_id:
+        return False
+    return (prior.get("usage") == "relative_monocular_tracking"
+            and prior.get("target_receiver_id") == receiver_id
+            and prior.get("source_receiver_id") not in (None, "", receiver_id)
+            and bool(prior.get("source_calibration_id"))
+            and bool(prior.get("optics_match_evidence"))
+            and prior.get("source_image_size") == [calibration.get("width"), calibration.get("height")])
+
+
 def calibration_errors(calibration, image_size=None, require_mounting=False):
     if not isinstance(calibration, dict):
         return ["calibration_missing"]
