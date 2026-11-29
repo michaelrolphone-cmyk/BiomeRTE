@@ -1,7 +1,7 @@
 """Persistent leased-stream router. Run behind the public gateway with TLS.
 
-No message is an action, database record or journal entry. One controller read
-per session validates the resource fence independently of message volume.
+Attachments validate a current grant. Push-capable authorities report lease
+changes separately from command and telemetry delivery.
 """
 import asyncio
 import base64
@@ -16,6 +16,7 @@ import time
 import uuid
 
 from .store import Fault, encode
+from .stream_lifecycle import Lifecycle, PROTOCOL, publisher_request, release_consumers
 
 
 def credential(value, secrets, now=None):
@@ -35,8 +36,8 @@ def credential(value, secrets, now=None):
         raise Fault('Invalid stream attachment credential', 403)
 
 
-def decode(message, maximum, *, lane=None):
-    if len(message) > maximum:
+def decode(message, maximum=None, *, lane=None):
+    if maximum is not None and len(message) > maximum:
         raise Fault('Stream message too large', 413)
     if isinstance(message, str):
         metadata = json.loads(message)
@@ -47,7 +48,8 @@ def decode(message, maximum, *, lane=None):
         size = struct.unpack('!I', message[:4])[0]
         # Vision frames and map snapshots carry complete sensor records in their
         # binary header. The negotiated message limit bounds the entire record.
-        if size == 0 or size + 4 > len(message) or (lane not in ("vision", "map") and size > 16384):
+        if size == 0 or size + 4 > len(message) or (
+                maximum is not None and lane not in ("vision", "map") and size > 16384):
             raise Fault('Invalid frame metadata')
         metadata = json.loads(message[4:4 + size].decode())
         payload = message[4 + size:]
@@ -67,7 +69,18 @@ class Session:
         self.control_clock = control_clock
         self.quarantined = False
         self.validated_until = grant.get("expires_at", 0)
+        self.lifecycle_push = False
+        self.lifecycle_changed = asyncio.Event()
+        self.lifecycle_revision = 0
+        self.allowed_consumers = None
+        self.renewal = None
         self.grant = grant
+        self.endpoint_timed_motion = (
+            grant.get("contract") == "robot.motion.stream:1"
+            and grant.get("direction") == "server_to_provider"
+            and grant.get("lanes") == ["control"]
+            and grant.get("policies", {}).get("control", grant.get("delivery")) == "supersedable"
+        )
         self.peers = {}
         self.sequences = {}
         self.closed = False
@@ -111,6 +124,8 @@ class Session:
 
     def check(self, role, lane, message, now=None, sender=None):
         g = self.grant
+        if self.closed or ("expires_at" in g and (time.time() if now is None else now) >= self.validated_until):
+            raise Fault("Stream lease expired", 409)
         meta, payload = decode(message, g['limits']['max_message_bytes'], lane=lane)
         if lane not in g.get('lanes', ['data']):
             raise Fault('Lane outside stream grant', 403)
@@ -121,21 +136,32 @@ class Session:
         if type(seq) is not int or seq <= self.sequences.get((role, lane, sender), -1):
             raise Fault('Old or duplicate sequence', 409)
         ack = meta.get('type') == 'ack'
+        feedback = meta.get('type') == 'actuator_state'
         direction = g['direction']
-        if not ack and ((direction == 'provider_to_server' and role != 'provider') or
+        if feedback and (role != 'provider' or lane != 'control' or
+                direction != 'server_to_provider' or g.get('contract') != 'robot.motion.stream:1' or
+                not isinstance(message, str) or not isinstance(meta.get('robot_id'), str) or
+                not isinstance(meta.get('state'), dict) or meta['state'].get('robot_id') != meta['robot_id']):
+            raise Fault('Invalid actuator feedback', 403)
+        if not ack and not feedback and ((direction == 'provider_to_server' and role != 'provider') or
                         (direction == 'server_to_provider' and role != 'server')):
             raise Fault('Wrong stream direction', 403)
-        now = (self.control_clock.upper() if self.control_clock and lane == 'control' and not ack
-               else time.time()) if now is None else now
-        if lane == 'control' and not ack:
-            # Credentials, pings and socket traffic never renew driving intent.
+        if lane == 'control' and not ack and not feedback:
             if role != 'server' or meta.get('type') != 'desired' or not isinstance(meta.get('outputs'), dict):
                 raise Fault('Expected desired output state')
-            issued, expires = meta.get('issued_at'), meta.get('expires_at')
-            if (isinstance(issued, bool) or not isinstance(issued, (int, float)) or
-                    isinstance(expires, bool) or not isinstance(expires, (int, float)) or
-                    not issued <= now < expires <= issued + 1):
-                raise Fault('Expired or invalid driving intent', 409)
+            if self.endpoint_timed_motion:
+                # The motion endpoint checks the original timestamps and sends a
+                # correlated rejection for stale commands without losing the socket.
+                if not isinstance(message, str):
+                    raise Fault('Expected a JSON Spider command')
+            else:
+                if now is None:
+                    now = self.control_clock.upper() if self.control_clock else time.time()
+                issued, expires = meta.get('issued_at'), meta.get('expires_at')
+                if (isinstance(issued, bool) or not isinstance(issued, (int, float)) or
+                        isinstance(expires, bool) or not isinstance(expires, (int, float)) or
+                        not issued <= now < expires <= issued + 1):
+                    raise Fault('Expired or invalid driving intent', 409)
         if lane == 'vision' and not ack:
             for field in ('frame_id', 'source_timestamp', 'processing_timestamp',
                           'calibration_revision', 'map_revision'):
@@ -146,13 +172,59 @@ class Session:
         self.sequences[(role, lane, sender)] = seq
         return meta, payload
 
-    async def close(self, reason='Stream revoked'):
+    def detach_all(self):
         if self.closed:
-            return
+            return []
         self.closed = True
+        self.lifecycle_changed.set()
         peers = list(self.peers.values())
         self.peers.clear()
-        await asyncio.gather(*(p.close(1008, reason) for p in peers), return_exceptions=True)
+        return peers
+
+    async def close(self, reason='Stream revoked'):
+        await asyncio.gather(*(p.close(1008, reason) for p in self.detach_all()), return_exceptions=True)
+
+
+class MotionMailbox:
+    """Keep command receipts in order while replacing undelivered actuator samples."""
+    def __init__(self):
+        self.receipts = deque()
+        self.sample = None
+        self.ready = asyncio.Event()
+
+    def full(self):
+        # put_nowait applies distinct bounds for receipts and current telemetry.
+        return False
+
+    def empty(self):
+        return not self.receipts and self.sample is None
+
+    def put_nowait(self, message):
+        if isinstance(message, str) and json.loads(message).get('type') == 'actuator_state':
+            self.sample = message
+        else:
+            if len(self.receipts) >= 64:
+                raise Fault('Ordered stream consumer too slow', 429)
+            # This receipt has a higher wire sequence than the pending sample.
+            self.sample = None
+            self.receipts.append(message)
+        self.ready.set()
+
+    def get_nowait(self):
+        if self.receipts:
+            value = self.receipts.popleft()
+        elif self.sample is not None:
+            value, self.sample = self.sample, None
+        else:
+            raise asyncio.QueueEmpty()
+        if self.empty():
+            self.ready.clear()
+        return value
+
+    async def get(self):
+        while self.empty():
+            await self.ready.wait()
+        return self.get_nowait()
 
 
 class Peer:
@@ -192,6 +264,7 @@ class Router:
         self.sessions = {}
         self.tasks = {}
         self.validating = {}
+        self.lifecycle = Lifecycle(self)
         self.diagnostics = deque(maxlen=32)
         self.reported = {}
 
@@ -228,6 +301,8 @@ class Router:
                 roles[role][lane] = roles[role].get(lane, 0) + 1
         return {'sessions': len(self.sessions), 'stream_peers': peers,
                 'recent_errors': list(self.diagnostics),
+                'lifecycle_publishers': sorted(self.lifecycle.links),
+                'lifecycle_sessions': sum(s.lifecycle_push and not s.closed for s in self.sessions.values()),
                 'quarantined_sessions': [{'id': s.grant['id'], 'authority': s.grant['authority']}
                                          for s in self.sessions.values() if s.quarantined]}
 
@@ -274,6 +349,9 @@ class Router:
     async def watch(self, session):
         try:
             while not session.closed:
+                if session.lifecycle_push:
+                    await self.lifecycle.watch(session)
+                    break
                 try:
                     current = await self.validate(session.grant)
                 except Exception as error:
@@ -287,36 +365,53 @@ class Router:
                     session.quarantine(True)
                 else:
                     session.validated_until = current.get('expires_at', session.validated_until)
-                    allowed = current.get('consumers')
-                    released = []
-                    if allowed is not None:
-                        for key, peer in list(session.peers.items()):
-                            if key[0] == 'server' and peer.consumer and peer.consumer not in allowed:
-                                session.peers.pop(key)
-                                released.append(peer)
+                    await release_consumers(session, current.get("consumers"))
                     session.quarantine(False)
-                    for peer in released:
-                        await peer.close(1008, 'Subscription released')
+                    self.enable_lifecycle(session, current)
+                    if session.lifecycle_push:
+                        continue
                 await asyncio.sleep(1)
         finally:
-            self.sessions.pop(session.grant['id'], None)
-            self.tasks.pop(session.grant['id'], None)
+            if self.sessions.get(session.grant["id"]) is session:
+                self.sessions.pop(session.grant["id"], None)
+                self.tasks.pop(session.grant["id"], None)
+                self.lifecycle.subscriptions_changed(session.grant["authority"])
+
+    def enable_lifecycle(self, session, current):
+        authority = session.grant["authority"]
+        if (not session.lifecycle_push and authority in self.lifecycle.links
+                and current.get("lifecycle_push") == PROTOCOL):
+            session.lifecycle_push = True
+            self.lifecycle.subscriptions_changed(authority)
 
     async def attach(self, socket, path, authorization):
+        if publisher_request(path, authorization):
+            return await self.lifecycle.serve(socket, path, authorization)
         grant = credential(authorization.removeprefix('Stream '), self.secrets)
         session_id, lane = path.strip('/').split('/')
         if session_id != grant['id'] or lane not in grant.get('lanes', ['data']):
             raise Fault('Attachment binding mismatch', 403)
+        prior = self.sessions.get(session_id)
+        revision = prior.lifecycle_revision if prior else None
         current = await self.validate(grant)
         role = grant['role']
-        if role == 'server' and grant.get('consumer') and grant['consumer'] not in current.get('consumers', []):
+        if (role == 'server' and (grant.get('consumer') or 'consumers' in current)
+                and (grant.get('consumer') or grant['lease']) not in current.get('consumers', [])):
             raise Fault('Stream subscription released', 403)
         session = self.sessions.get(session_id)
+        if prior is not None and (prior.closed or session is not prior):
+            raise Fault("Superseded stream epoch", 409)
         if not session:
             session = self.sessions[session_id] = Session(grant, self.peer_status, self.control_clock)
+            session.validated_until = current.get("expires_at", grant["expires_at"])
+            self.enable_lifecycle(session, current)
             self.tasks[session_id] = asyncio.create_task(self.watch(session))
         if session.closed or session.grant['epoch'] != grant['epoch']:
             raise Fault('Superseded stream epoch', 409)
+        if (role == "server" and session is prior and revision != session.lifecycle_revision
+                and session.allowed_consumers is not None
+                and (grant.get("consumer") or grant["lease"]) not in session.allowed_consumers):
+            raise Fault("Stream subscription released", 403)
         identity = grant.get('attachment_id') or uuid.uuid4().hex
         key = (role, lane, identity)
         # Credentials may be reused by independent connections; each is separate.
@@ -325,6 +420,8 @@ class Router:
             key = (role, lane, identity)
         delivery=grant.get('policies', {}).get(lane, grant['delivery'])
         peer = Peer(socket, 1 if delivery=='supersedable' else grant['limits']['buffer_depth'], delivery)
+        if role == 'server' and lane == 'control' and grant.get('contract') == 'robot.motion.stream:1':
+            peer.queue = MotionMailbox()
         peer.consumer = grant.get('consumer') or (grant['lease'] if role == 'server' else '')
         session.peers[key] = peer
         if lane == 'control':session.notify_control_status()
@@ -334,15 +431,21 @@ class Router:
                 nonlocal window, count
                 # Attachment subscribes; it never emits a saved desired state.
                 async for message in socket:
+                    if session.closed or session.peers.get(key) is not peer:
+                        return
                     if pump.done():
                         pump.result()
-                    now = time.monotonic()
-                    if now - window >= 1:
-                        window, count = now, 0
-                    count += 1
-                    if count > grant['limits']['messages_per_second']:
-                        raise Fault('Stream rate exceeded', 429)
-                    session.check(role, lane, message, sender=identity)
+                    meta, _ = session.check(role, lane, message, sender=identity)
+                    # The Spider's latest-value command mailbox and bounded
+                    # receipt/feedback mailbox handle bursts on this lane.
+                    if not (session.endpoint_timed_motion and
+                            (role == 'provider' or meta.get('type') == 'desired')):
+                        now = time.monotonic()
+                        if now - window >= 1:
+                            window, count = now, 0
+                        count += 1
+                        if count > grant['limits']['messages_per_second']:
+                            raise Fault('Stream rate exceeded', 429)
                     if session.quarantined:continue
                     forwarded = session.forward(role, lane, message, identity)
                     for other in session.peers_on('provider' if role == 'server' else 'server', lane):
@@ -380,6 +483,8 @@ class Router:
                 session.peers.pop(key, None)
                 if lane == 'control':session.notify_control_status()
             session.sequences.pop((role, lane, identity), None)
+            if session.lifecycle_push and not session.peers:
+                await session.close("All stream peers detached")
             reader.cancel()
             pump.cancel()
             await asyncio.gather(reader, pump, return_exceptions=True)

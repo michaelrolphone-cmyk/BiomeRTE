@@ -91,7 +91,10 @@ class WirelessActuatorTest(unittest.IsolatedAsyncioTestCase):
                         # A paused uplink cannot defer or extend this downlink.
                         command = json.loads(await asyncio.wait_for(ws.recv(), .3))
                         unsigned = {k:v for k,v in desired.items() if k != "robot_id"}
-                        self.assertEqual(command, sign(initial, unsigned, receipt["sequence"], SECRET))
+                        self.assertEqual(command, sign(initial, unsigned, receipt["sequence"], SECRET,
+                                                       issued=command["issued_monotonic_us"],
+                                                       expires=command["expires_monotonic_us"]))
+                        self.assertGreater(command["issued_monotonic_us"], initial["capture_monotonic_us"])
                     await asyncio.sleep(.2)
                     stale = request(service, STATUS, {})
                     self.assertFalse(stale["command_route_ready"])

@@ -41,6 +41,8 @@ class ControllerAuthority:
         self._by_digest = {}
         self.snapshot_reads = 0
         self.events = None
+        self.stream_publishers = {}
+        self.checkpoint_streams = None
         self._initialize_checkpoint_index()
         from . import controller_events  # register exact native event operation schemas
         from .assistant_support import seed_controller_control
@@ -95,7 +97,9 @@ class ControllerAuthority:
     def snapshot(self):
         with self.lock:
             updates = {}
+            lifecycle = self.checkpoint_streams
             def read(tx):
+                nonlocal lifecycle
                 dirty = list(tx.db.execute(
                     "SELECT kind,id FROM controller_checkpoint_dirty ORDER BY kind,id"))
                 affected = set()
@@ -110,8 +114,15 @@ class ControllerAuthority:
                 for kind, prefix in sorted(affected):
                     raw, count = self._read_shard(tx, kind, prefix)
                     updates[(kind, prefix)] = describe_shard(kind, prefix, raw) if count else None
+                if self.stream_publishers:
+                    from .controller_stream_lifecycle import ADMISSION_RECORDS, snapshot_streams
+                    if lifecycle is None or any(kind in ADMISSION_RECORDS for kind, _ in affected):
+                        observed = snapshot_streams(tx, self.app)
+                        if observed != lifecycle:
+                            lifecycle = observed
                 tx.db.execute("DELETE FROM controller_checkpoint_dirty")
             self.app.stores["site"].execute(read)
+            self.checkpoint_streams = lifecycle
             for key, entry in updates.items():
                 if entry is None:
                     self.shards.pop(key, None)
@@ -197,7 +208,8 @@ class ControllerAuthority:
                                  "controller-inspect-" + session, "site")
             if authority is not None and grant["authority"] != authority:
                 raise Fault("Stream grant belongs to another authority",403)
-            return grant
+            from .controller_stream_lifecycle import advertised_grant
+            return advertised_grant(grant, self.stream_publishers)
 
     def capability_demand(self, scope):
         """Snapshot one fenced capacity slot without refreshing its lease."""

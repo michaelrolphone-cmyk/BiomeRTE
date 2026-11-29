@@ -34,6 +34,9 @@ class _QueueSink:
         self.service=SimpleNamespace(state_dir=Path(state_dir), config=config)
         self.delivery=delivery
         self.actuator=actuator
+        self.actuator_mailbox = queue.Queue(maxsize=1) if actuator is not None else None
+        if self.actuator_mailbox is not None:
+            threading.Thread(target=self._write_actuator, name="actuator-projection", daemon=True).start()
         self.readings=RecentReadings(window)
         self.writer=threading.Thread(target=self._write, name='sensor-ingress-mailbox', daemon=True)
         self.writer.start()
@@ -62,14 +65,26 @@ class _QueueSink:
         offer_latest(self.images, args)
 
     def publish_actuator(self, packet, interval):
-        offer_latest(self.actuator, (packet, interval))
+        # A local one-slot mailbox never reads a multiprocessing pipe on
+        # the device loop, even when the SLAM process stops draining it.
+        offer_latest(self.actuator_mailbox, (packet, interval))
+
+    def _write_actuator(self):
+        while True:
+            value = self.actuator_mailbox.get()
+            if value is None:
+                return
+            offer_latest(self.actuator, value)
 
     def ingress_metrics(self, metrics):
         self.readings.put(time.monotonic(), ('metrics',dict(metrics)))
 
-def _receiver_process(state_dir, delivery, stop, images, window, config, motion_outbox=None, actuator=None):
+def _receiver_process(state_dir, delivery, stop, images, window, config, motion_outbox=None, actuator=None, control_settings=None):
     from sensor_push import SensorPushReceiver
     receiver=SensorPushReceiver(_QueueSink(state_dir,delivery,images,window,config,actuator))
+    if control_settings is not None:
+        from actuator_control import ActuatorControl
+        receiver.control = ActuatorControl(receiver, *control_settings)
     receiver.stop=stop
     receiver.motion_outbox = motion_outbox
     receiver.metrics.update(execution='independent_process',worker_pid=multiprocessing.current_process().pid)
@@ -77,6 +92,7 @@ def _receiver_process(state_dir, delivery, stop, images, window, config, motion_
         receiver._run()
     finally:
         if actuator is not None:
+            offer_latest(receiver.stream.actuator_mailbox, None)
             actuator.cancel_join_thread()
         images.cancel_join_thread()
         receiver.stream.readings.close()
@@ -131,7 +147,6 @@ def _deliver_actuator(receiver):
                 return
             continue
         if 0 <= time.monotonic() - packet["host_received_monotonic_s"] <= ACTUATOR_IDLE_S:
-            receiver.actuator_snapshot = (packet, interval)
             try:
                 receiver.stream.publish_actuator(packet, interval)
             except Exception:
@@ -148,14 +163,18 @@ def start_isolated_receiver(receiver):
     from spider_actuator import configured
     receiver._actuator = context.Queue(maxsize=1) if configured(receiver.config) else None
     from robot_motion import COMMAND
-    if COMMAND in getattr(receiver.stream.service, "capabilities", ()):
+    service = receiver.stream.service
+    enabled = COMMAND in getattr(service, "capabilities", ())
+    settings = ((service.robot_identity, service.robot_definition["control"], enabled)
+                if receiver._actuator is not None else None)
+    if enabled and settings is None:
         receiver.motion_outbox = context.Queue(maxsize=1)
     # The child serves the same camera contract, including optional radio fields.
     # Carry the effective service settings across spawn rather than rebuilding a
     # partial service object that loses camera validation configuration.
     service_config=copy.deepcopy(receiver.stream.service.config)
     receiver.process=context.Process(target=_receiver_process,
-        args=(str(receiver.stream.service.state_dir),receiver._delivery_queue,receiver.stop,receiver._images,receiver.delivery_window,service_config,receiver.motion_outbox,receiver._actuator),
+        args=(str(receiver.stream.service.state_dir),receiver._delivery_queue,receiver.stop,receiver._images,receiver.delivery_window,service_config,receiver.motion_outbox,receiver._actuator,settings),
         name='sensor-websocket-ingress',daemon=True)
     receiver.process.start()
     if receiver._actuator is not None:

@@ -54,7 +54,7 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.binding=B
         self.daemon.app=self.app
         self.daemon.authority=self.authority
-        self.daemon.witnessed_vision_inspections={}
+        self.daemon.witnessed_stream_grants={}
         self.daemon.witnessed_provider_polls={}
         self.daemon.witnessed_capability_demands={}
         self.daemon.witnessed_provider_statuses={}
@@ -204,20 +204,20 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
                      state="open", generation=2, consumers=["viewer"])
         message = dict(type="inspect", id="rpc", authority=authority, session=grant["id"], binding=B)
         self.authority.inspect = lambda session, issuer: dict(grant)
-        self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(message))
-        self.daemon.remember_vision_inspection(message, dict(status=200, grant=dict(grant)))
-        self.assertEqual((await self.daemon.recheck_witnessed_vision_inspection(message))["grant"], grant)
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(message))
+        self.daemon.remember_stream_grant(message, dict(status=200, grant=dict(grant)))
+        self.assertEqual((await self.daemon.recheck_witnessed_stream(message))["grant"], grant)
         self.assertEqual(self.published, 0)
-        self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(
             dict(message, preparation=True)))
         self.current_phase = "prepared"
-        self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(message))
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(message))
         self.current_phase = "active"
         grant["consumers"] = ["replacement"]
-        self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(message))
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(message))
         grant["consumers"] = ["viewer"]
         self.fail_validate = self.validated+2
-        self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(message))
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(message))
 
     async def test_spider_control_inspection_rechecks_authority_and_guard_generation(self):
         authority = self.config["authority_id"]
@@ -228,14 +228,109 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         current = dict(grant)
         self.authority.inspect = lambda session, issuer: current
         for wrong in ({"direction":"provider_to_server"}, {"lanes":["data"]}, {"delivery":"ordered"}):
-            self.daemon.remember_vision_inspection(request, dict(status=200, grant={**grant, **wrong}))
-            self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(request))
-        self.daemon.remember_vision_inspection(request, dict(status=200, grant=dict(grant)))
-        self.assertEqual((await self.daemon.recheck_witnessed_vision_inspection(request))["grant"], grant)
+            self.daemon.remember_stream_grant(request, dict(status=200, grant={**grant, **wrong}))
+            self.assertIsNone(await self.daemon.recheck_witnessed_stream(request))
+        self.daemon.remember_stream_grant(request, dict(status=200, grant=dict(grant)))
+        self.assertEqual((await self.daemon.recheck_witnessed_stream(request))["grant"], grant)
         for change in ({"state":"closed"}, {"generation":5}, {"consumers":[]}):
             current = {**grant, **change}
-            self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(request))
+            self.assertIsNone(await self.daemon.recheck_witnessed_stream(request))
         self.assertEqual(self.published, 0)
+
+    async def test_inspection_evicted_during_final_validation_is_republished(self):
+        authority = self.config["authority_id"]
+        request = dict(type="inspect", authority=authority, session="car", binding=B)
+        grant = dict(authority=authority, id="car", contract="device.outputs:1")
+        self.daemon.remember_stream_grant(request, {"status":200, "grant":grant})
+        self.authority.inspect = lambda session, issuer: dict(grant)
+        async def validate(binding, preparing):
+            for index in range(32):
+                other = dict(grant, id=str(index))
+                self.daemon.remember_stream_grant(dict(request, session=other["id"]),
+                                                  {"status":200, "grant":other})
+        self.daemon.transport.validate = validate
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(request))
+        self.assertNotIn((authority, "car"), self.daemon.witnessed_stream_grants)
+
+    async def test_witnessed_duplex_inspections_finish_during_publication_and_recheck_each_grant(self):
+        authority = self.config["authority_id"]
+        entered, release, read_all = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        stream = dict(id="car", authority=authority, contract="device.outputs:1",
+                      direction="bidirectional", lanes=["control", "data"], delivery="ordered",
+                      state="open", generation=3, consumers=["console"])
+        inspect = dict(type="inspect", id="0", authority=authority, session="car", binding=B)
+        self.daemon.remember_stream_grant(inspect, {"status":200, "grant":dict(stream)})
+        expected = {str(i) for i in range(8)}
+        checked = []
+        def read(session, issuer):
+            checked.append((session, issuer))
+            return dict(stream)
+        self.authority.inspect = read
+        async def dispatch(message):
+            if message["id"] == "write":
+                entered.set()
+                await release.wait()
+            return self.daemon.authority_response(message, B)
+        self.daemon.dispatch = dispatch
+        replies = {}
+        class Socket:
+            closed = False
+            async def __aiter__(self):
+                def frame(message):
+                    return types.SimpleNamespace(type=WSMsgType.TEXT, data=json.dumps(message))
+                yield frame(dict(type="call", id="write", binding=B))
+                await entered.wait()
+                for rpc in sorted(expected):
+                    yield frame(dict(inspect, id=rpc))
+                await release.wait()
+                self.closed = True
+            async def send_json(self, reply):
+                replies[reply["id"]] = reply
+                if expected <= replies.keys():
+                    read_all.set()
+            async def close(self):
+                self.closed = True
+        connection = asyncio.create_task(self.daemon.serve_controller_socket(Socket()))
+        try:
+            await asyncio.wait_for(read_all.wait(), 2)
+            self.assertEqual(set(replies), expected)
+            self.assertEqual(checked, [("car", authority)] * len(expected))
+            self.assertTrue(all(r.get("grant") == stream for r in replies.values()))
+        finally:
+            release.set()
+            await connection
+        current = {**stream, "consumers":[]}
+        self.authority.inspect = lambda session, issuer: current
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(inspect))
+
+    async def test_signed_generic_inspect_rechecks_signature_and_does_not_fast_track_other_calls(self):
+        authority = self.config["authority_id"]
+        self.app.config.update(stream_router_secret="x" * 64, stream_gateway_url="wss://router.test/stream")
+        def call(operation, **arguments):
+            return self.app.call(operation, arguments, request_id=operation)
+        call("cap.define", name="device.outputs", inputs={}, outputs={})
+        scope = {"contract":"device.outputs:1", "resource":"car.socket"}
+        call("cap.offer", **scope, provider="car", configuration={"lease_class":"persistent",
+             "stream":{"enabled":True, "direction":"bidirectional", "delivery":"ordered"}})
+        lease = call("cap.acquire", **scope, task="car.console")
+        call("cap.fenced", provider="car", lease=lease["id"], generation=lease["generation"])
+        descriptor = call("stream.open", lease=lease["id"])
+        request = self.message()
+        envelope = request["envelope"]
+        envelope.update(operation="stream.inspect", arguments={"session":descriptor["id"]})
+        signed = lambda: sign(self.key, {k:v for k,v in envelope.items() if k != "auth"})
+        self.daemon.remember_stream_grant(dict(request, envelope={"operation":"stream.open"}),
+                                          {"status":200, "result":descriptor})
+        self.assertEqual(self.daemon.witnessed_stream_key(request), (authority, descriptor["id"]))
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(request))  # wrong signature
+        envelope["auth"]["signature"] = signed()
+        current = await self.daemon.recheck_witnessed_stream(request)
+        self.assertEqual(current["result"]["consumers"], [lease["id"]])
+        call("cap.release", lease=lease["id"])
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(request))
+        for operation in ("stream.attach", "stream.open", "stream.close", "stream.revoke"):
+            envelope["operation"] = operation
+            self.assertIsNone(self.daemon.witnessed_stream_key(request))
 
     async def test_witnessed_vision_attach_checks_signed_call_without_caching_credential(self):
         authority = self.config["authority_id"]
@@ -247,24 +342,24 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         envelope = message["envelope"]
         envelope["operation"] = "stream.attach"
         envelope["arguments"] = {"session": "vision", "role": "provider"}
-        self.daemon.remember_vision_inspection(
+        self.daemon.remember_stream_grant(
             dict(message, envelope=dict(envelope, operation="stream.open")),
             dict(status=200, result=descriptor))
-        self.assertEqual(self.daemon.witnessed_vision_inspections[(authority, "vision")], grant)
+        self.assertEqual(self.daemon.witnessed_stream_grants[(authority, "vision")], grant)
         def attach(received, preparing):
             self.assertIs(received, envelope)
             self.assertFalse(preparing)
             return descriptor
         self.authority.call = attach
-        reply = await self.daemon.recheck_witnessed_vision_inspection(message)
+        reply = await self.daemon.recheck_witnessed_stream(message)
         self.assertEqual(reply["result"], descriptor)
         self.assertEqual(self.published, 0)
         descriptor["generation"] += 1
-        self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(message))
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(message))
         def reject(received, preparing):
             raise Fault("Revoked credential",403)
         self.authority.call = reject
-        self.assertIsNone(await self.daemon.recheck_witnessed_vision_inspection(message))
+        self.assertIsNone(await self.daemon.recheck_witnessed_stream(message))
 
     async def test_unchanged_witnessed_provider_poll_bypasses_publication_queue(self):
         message = self.message(request="provider-poll-request")

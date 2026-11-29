@@ -38,9 +38,9 @@ public:
     uint8_t stance() const { return stance_; }
     uint8_t keyframe() const { return active_.length ? frame_ : 255; }
 
-    bool command(const Message& message, uint32_t now) {
+    bool command(const Message& message, uint32_t now, bool requireHeartbeat = true) {
         if (!isCommand(message)) return false;
-        tick(now);
+        tick(now, requireHeartbeat);
         lastLink_ = now;
         switch (message.kind) {
             case Kind::Walk:
@@ -70,10 +70,10 @@ public:
         return true;
     }
 
-    void tick(uint32_t now) {
+    void tick(uint32_t now, bool requireHeartbeat = true) {
         if (!active_.length) return;
         const bool needsLink = state_ == State::Walking || state_ == State::Posing;
-        if ((needsLink && now - lastLink_ >= linkTimeoutMs) ||
+        if ((requireHeartbeat && needsLink && now - lastLink_ >= linkTimeoutMs) ||
             (state_ == State::Walking && now - walkStart_ >= walkLease_)) {
             stop(now);
         }

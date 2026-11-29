@@ -108,6 +108,8 @@ class Rover:
                 self.descriptors[contract] = descriptor
                 lanes = [asyncio.create_task(self.maintain_lane(descriptor, lane))
                          for lane in descriptor['lanes']]
+                if descriptor.get('expires_at'):
+                    lanes.append(asyncio.create_task(self.renew_grant(descriptor)))
                 await asyncio.gather(*lanes)
             except asyncio.CancelledError:
                 raise
@@ -145,6 +147,37 @@ class Rover:
                         pass
             if not self.closed:
                 await asyncio.sleep(.5)
+
+    async def renew_grant(self, descriptor):
+        # Grant renewal extends the current epoch. Each driving intent still
+        # carries its own short deadline and each watcher still checks the fence.
+        delay = None
+        while not self.closed:
+            remaining = descriptor['expires_at'] - time.time()
+            if remaining <= 0:
+                return
+            if delay is None:
+                delay = remaining - min(300, remaining / 2)
+            await asyncio.sleep(min(delay, remaining))
+            if self.closed or time.time() >= descriptor['expires_at']:
+                return
+            try:
+                current = await self.call('stream.open', lease=descriptor['subscription_lease'], renew=True)
+            except Exception as error:
+                status = getattr(error, 'status', getattr(error, 'code', None))
+                if status in (403, 404, 409, 410):
+                    # The lane watcher enforces confirmed loss of authority.
+                    return
+                if not isinstance(error, OSError) and status not in (408, 429, 500, 502, 503, 504):
+                    raise
+                delay = 5
+                continue
+            if (current['id'], current.get('epoch')) != (descriptor['id'], descriptor.get('epoch')):
+                return
+            previous = descriptor['expires_at']
+            descriptor['expires_at'] = current['expires_at']
+            # Bound retries if an older authority returns an unchanged deadline.
+            delay = None if current['expires_at'] > previous else 5
 
     async def maintain_lane(self, descriptor, lane):
         # A transport outage is not a release of a persistent resource. Mint a
@@ -192,8 +225,11 @@ class Rover:
                 async def send():
                     while True:
                         intent=await self.intent.get()
-                        now = self.clock.upper() if self.clock else time.time()
-                        if not self.control_ready or intent['expires_at']<=now:continue
+                        if not self.control_ready:continue
+                        # The motion endpoint checks the issuer's original deadline.
+                        if descriptor.get('contract') != 'robot.motion.stream:1':
+                            now = self.clock.upper() if self.clock else time.time()
+                            if intent['expires_at'] <= now:continue
                         intent.update(authority=descriptor['authority'],generation=descriptor['generation'],epoch=descriptor['epoch'])
                         await asyncio.wait_for(socket.send(json.dumps(intent)),.1)
                 task=asyncio.create_task(send())

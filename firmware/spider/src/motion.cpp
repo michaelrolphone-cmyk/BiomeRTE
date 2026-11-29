@@ -6,6 +6,7 @@
 #include "motion_engine.h"
 #ifndef SPIDER_MOTION_UART
 #include "actuator_socket.h"
+#include "wireless_motion.h"
 #include "ir_remote.h"
 #if __has_include("leg_calibration.h")
 #include "leg_calibration.h"
@@ -52,8 +53,8 @@ using namespace spider;
 WebSocketsClient socketClient;
 LegTracker tracker(legCalibration);
 char bootId[17], sessionId[17];
-uint32_t lastPublish, streamSequence, acknowledgedTick, acceptedSequence;
-constexpr uint32_t tickReplyTimeoutMs = 1500;
+uint32_t acceptedSequence;
+WirelessFeedback feedback;
 bool connected, calibrationStored;
 String socketAuth;
 static char outbound[2100];
@@ -149,7 +150,8 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     if (event == WStype_CONNECTED) {
         randomId(sessionId);
         connected = true;
-        acceptedSequence = streamSequence = acknowledgedTick = 0;
+        acceptedSequence = 0;
+        feedback.connected(millis());
         return;
     }
     if (event == WStype_DISCONNECTED) {
@@ -167,6 +169,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     if (!strcmp(type, "clock")) {
         const char* id = request["id"] | "";
         if (!*id || strlen(id)>64) return;
+        feedback.peerReceived();
         JsonDocument reply;
         reply["type"]="clock"; reply["id"]=id; reply["boot_id"]=bootId;
         reply["received_monotonic_us"]=now; reply["served_monotonic_us"]=micros64();
@@ -175,11 +178,9 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     }
     if (!strcmp(type, "actuator_ack")) {
         const uint32_t ack = request["sequence"] | 0U;
-        if (!strcmp(request["session"] | "", sessionId) && ack == streamSequence && ack > acknowledgedTick) {
-            acknowledgedTick = ack;
-            if (owner == ControlSource::Socket && millis() - lastPublish < linkTimeoutMs) {
-                motion.command({Kind::Probe, Action::None}, millis());
-            }
+        if (!strcmp(request["session"] | "", sessionId)) {
+            feedback.peerReceived();
+            feedback.acknowledge(ack);
         }
         return;
     }
@@ -193,9 +194,10 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         const uint32_t nowMs = millis();
         if (command.message.kind != Kind::Stop && irPriority) return;
         if (command.message.kind == Kind::Stop) remote.reset();
-        if (!motion.command(command.message, nowMs)) return;
+        if (!motion.command(command.message, nowMs, owner != ControlSource::Socket)) return;
         owner = ControlSource::Socket;
     }
+    feedback.peerReceived();
     acceptedSequence = command.message.sequence;
 }
 
@@ -208,14 +210,14 @@ void observeJoints(uint32_t now) {
     tracker.sample(sample, micros64());
 }
 
-void publishStatus() {
+void publishStatus(uint32_t sequence) {
     JsonDocument tick;
     tick["type"] = "spider_actuator.v1";
     tick["receiver_id"] = actuatorId;
     tick["robot_id"] = "spider";
     tick["boot_id"] = bootId;
     tick["capture_monotonic_us"] = micros64();
-    tick["stream_sequence"] = ++streamSequence;
+    tick["stream_sequence"] = sequence;
     auto status = tick["spider_motion"].to<JsonObject>();
     status["session"] = sessionId;
     status["enabled"] = true;
@@ -338,7 +340,11 @@ void loop() {
     else if (connected) socketClient.disconnect();
 #endif
     const uint32_t now = millis();
+#ifdef SPIDER_MOTION_UART
     motion.tick(now);
+#else
+    tickWirelessMotion(motion, now, connected && owner == ControlSource::Socket);
+#endif
     if (now - lastWrite >= updateMs) {
         lastWrite = now;
         for (size_t i = 0; i < sizeof(trims); ++i) writeServo(i);
@@ -357,13 +363,8 @@ void loop() {
         }
     }
 #ifndef SPIDER_MOTION_UART
-    if (connected && streamSequence != acknowledgedTick) {
-        if (now - lastPublish >= tickReplyTimeoutMs) socketClient.disconnect();
-    } else if (connected && now - lastPublish >= tickPeriodMs) {
-        // Keep only the latest joint state. Buffered samples would delay the
-        // clock replies and commands that share this connection.
-        lastPublish = now;
-        publishStatus();
+    if (connected && feedback.due(now, tickPeriodMs)) {
+        publishStatus(feedback.next(now));
     }
 #endif
     yield();
