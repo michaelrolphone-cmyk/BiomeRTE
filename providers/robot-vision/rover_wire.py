@@ -54,6 +54,10 @@ def envelope(metadata, resource):
         value.setdefault("source_timestamp", None)
         value.setdefault("processing_timestamp", value.get("receive_decode_timestamp"))
         value.setdefault("calibration_revision", None)
+    if value["type"] == "sensor_tick":
+        packet = value.get("sensor_packet")
+        if isinstance(packet, dict) and packet.get("type") == "spider_actuator.v1":
+            packet.setdefault("schema", packet["type"])
     return value
 
 @lru_cache(maxsize=1)
