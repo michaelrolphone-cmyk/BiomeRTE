@@ -48,7 +48,7 @@ def contract_definitions():
         ("robot.motion.status", {}, "Read the latest fresh spider motion and actuator acknowledgements."),
         ("robot.motion.command", {"robot_id": field("str", True), "mode": field("str", True),
             "action": field("str", True), "angles_deg": field("list"), "duration_ms": field("int"),
-            "stance_mask": field("int")}, "Queue a short-lived signed command for the named spider robot."),
+            "stance_mask": field("int"), "offsets_deg": field("list")}, "Queue a short-lived signed command for the named spider robot."),
         ("robot.sonar.snapshot", {}, "Latest four fused body-mounted sonar ranges in meters with per-reading age, validity, freshness, sensor poses and polling update rate."),
         ("robot.metric.status", {}, "Available metric geometry, sonar units and separately scoped native-map scale attachment and provenance."),
         ("robot.vision.snapshot", {"snapshot_id": field("str"), "include_frame": field("bool")},
@@ -149,6 +149,12 @@ def contract_definitions():
     definitions.append(modern)
     legacy_descriptions = {'robot.vision.metadata': 'Source, calibration, implementation and coordinate metadata.', 'robot.camera.light.set': 'One-shot partial camera light update: on, brightness 0..255, rgb three bytes; inspect unknown outcomes before retry.', 'robot.vision.project_ground': 'Intersect an individually confirmed floor pixel with the calibrated ground plane.'}
     legacy_guidance = {'robot.vision.metadata': {'before': 'Read robot.body.model:1 and robot.metric.status:1. robot.camera.light.set:1 illuminates the view for driving. First-DMA capture timestamps are not calibrated exposure times.'}, 'robot.camera.light.set': {'before': 'The onboard LED illuminates the camera view for driving. Partial on/brightness/rgb update; inspect uncertain outcomes before retry.'}, 'robot.vision.project_ground': {'before': 'Legacy v1 schema; use robot.vision.project_ground:2 to project onto the floor plane without a caller contact assertion.'}}
+    # V1 definitions were enrolled by the original Rover. Robot-specific
+    # advice belongs on each offer because the global definitions are immutable.
+    legacy_descriptions.update({
+        "robot.body.model": "Metric body dimensions, wheelbase, track, camera/sonar/AHRS rigid mounts and always-on-floor invariant.",
+        "robot.control.model": "Relay motion map: 1 forward, 2 back, 3 left, 4 right. Binary on/off, no PWM; speed depends on continuous on-duration; curve not yet calibrated.",
+    })
     for item in definitions:
         if item["version"] == 1 and item["name"] in legacy_descriptions:
             item["description"] = legacy_descriptions[item["name"]]
@@ -474,6 +480,10 @@ def offer(cfg, contract, state):
     if cfg.get("robot_id") not in (None, "rover"):
         usage["before"] = ("Send this query to the resource for robot " + cfg["robot_id"] + ". "
                            + usage["before"])
+        if contract == "robot.body.model:1":
+            usage["before"] += " Read this robot's body geometry, actuators, sensor mounts and measurement qualifications."
+        if contract == "robot.control.model:1" and cfg.get("model") == "lafvin-spider":
+            usage["before"] += " Read the gait, pose, calibration and joint commands on the Spider resource."
         if contract == "robot.vision.project_ground:1":
             usage["before"] = "Use confirmed_floor_contact only for a known floor pixel and a qualified current camera-to-floor pose."
     return dict(provider=cfg["provider"], contract=contract, resource=cfg["resource"],
@@ -554,8 +564,11 @@ def load_config(state):
 def worker_offers(cfg):
     base = [cfg["python"], str(cfg.get("adapter_path") or (Path(cfg["repo"]) / "providers/robot-vision/biome_provider.py")),
             "execute", "--state", cfg["state"]]
-    return [dict(offer(cfg, contract, "ready"), argv=base + ["--contract", contract])
-            for contract in CONTRACTS]
+    queries = [dict(offer(cfg, contract, "ready"), argv=base + ["--contract", contract])
+               for contract in CONTRACTS]
+    # Worker derives its local fence inventory from these resources. Stream-only
+    # offers are served by VisionStreams, while queries use their bound argv.
+    return queries + list(stream_offers(cfg, {}))
 
 
 def stream_offer(cfg, status):
@@ -584,6 +597,9 @@ def stream_offers(cfg, status):
     rear["configuration"]["camera_id"] = "rear"
     if not status.get("streaming", {}).get("rear_enabled"):
         rear["state"] = "offline"
+    if cfg.get("model") == "lafvin-spider":
+        from spider_control_stream import offer as motion_stream_offer
+        return front, rear, motion_stream_offer(cfg, "robot.motion.command:1" in supported_contracts(status))
     return front, rear
 
 
@@ -737,8 +753,13 @@ def serve(cfg):
     worker_state.chmod(0o700)
     remote = Remote(cfg)
     from leased_streams import VisionStreams
-    live_streams = VisionStreams(remote, cfg["socket"], cfg.get("stream_local_router_url"),
-                                 sequence_path=worker_state / "stream-sequences.sqlite",rear_resource=cfg["resource"]+".rear")
+    stream_options = {
+        "sequence_path": worker_state / "stream-sequences.sqlite",
+        "rear_resource": cfg["resource"] + ".rear",
+    }
+    if cfg.get("model") == "lafvin-spider":
+        stream_options["motion_binding"] = (cfg["resource"] + ".motion", cfg["robot_id"])
+    live_streams = VisionStreams(remote, cfg["socket"], cfg.get("stream_local_router_url"), **stream_options)
     client = VisionClient(cfg["socket"], cfg.get("health_timeout_seconds", 5))
     local = worker_offers(cfg)
     with open(worker_state / "worker.lock", "a") as lock:
@@ -834,6 +855,9 @@ def serve(cfg):
                     try:
                         phase = "stream definition"
                         define_once(stream_definition)
+                        if cfg.get("model") == "lafvin-spider":
+                            define_once({"name":"robot.motion.stream", "version":1, "inputs":{}, "outputs":{},
+                                         "description":"Leased Spider motion commands, calibration and acknowledgements"})
                         if stopping.is_set():return
                         phase = "stream offer"
                         if not (status.get("state") == "stopping" and vision_service_has_custody(cfg["state"])):

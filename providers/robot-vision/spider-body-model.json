@@ -68,13 +68,14 @@
     }
   },
   "control": {
-    "actuation": "uart_position_servos",
+    "actuation": "position_servos",
     "transport": "spider_command.v1",
     "contract": "robot.motion.command:1",
     "modes": {
       "walk": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right"],
       "pose": ["stand", "lie", "sleep", "zero"],
       "joint_pose": ["custom"],
+      "calibration": ["save"],
       "stop": ["none"],
       "origin": ["zero"]
     },

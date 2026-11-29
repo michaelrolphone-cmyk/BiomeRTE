@@ -11,9 +11,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from sensor_push import SensorPushReceiver
+from sensor_push_process import _QueueSink
 
 
 class IsolatedIngressTests(unittest.IsolatedAsyncioTestCase):
+    def test_latest_joint_target_and_ack_survive_a_stalled_consumer(self):
+        actuator = queue.Queue(maxsize=1)
+        sink = SimpleNamespace(actuator=actuator)
+        for sequence in range(1, 4):
+            packet = {"stream_sequence": sequence, "last_acknowledged_sequence": sequence,
+                      "targets_deg": [90 + sequence] * 8}
+            interval = (sequence - .01, sequence)
+            _QueueSink.publish_actuator(sink, packet, interval)
+        self.assertEqual(actuator.get_nowait(), (packet, interval))
+        self.assertTrue(actuator.empty())
+
     async def exercise(self, include_radio):
         from websockets.asyncio.client import connect
         images, sensors = queue.Queue(), queue.Queue()

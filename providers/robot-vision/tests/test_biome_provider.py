@@ -43,6 +43,19 @@ class FakeClient:
 
 
 class QueryTests(unittest.TestCase):
+    def test_spider_model_offers_reuse_deployed_immutable_contracts(self):
+        from biomerte.providers import contract_record
+        from biomerte.store import digest
+        cfg = {"provider": "test", "resource": "spider", "slots": 2,
+               "robot_id": "spider", "model": "lafvin-spider"}
+        expected = {
+            "robot.body.model:1": ("be1a330a252155b3655a24261cb2ef6d26a5476e4c10d725a1e655d306b29dac", "geometry"),
+            "robot.control.model:1": ("5624c7c24877721c9019eee243664370a468d7d218069ac5c082a1c5abd271e3", "gait"),
+        }
+        for name, (fingerprint, term) in expected.items():
+            self.assertEqual(digest(contract_record(**adapter.CONTRACTS[name])), fingerprint)
+            self.assertIn(term, adapter.offer(cfg, name, "ready")["usage"]["before"])
+
     def payload(self, data=b"jpeg-test-frame"):
         return {
             "snapshot_id": "snapshot-7", "map_id": "persistent-map", "map_revision": 11,
@@ -450,12 +463,25 @@ class LifecycleTests(TemporaryTests):
 
     def test_each_worker_offer_binds_its_contract_in_argv(self):
         cfg = self.config()
-        offers = adapter.worker_offers(cfg)
+        offers = [item for item in adapter.worker_offers(cfg)
+                  if not item.get('configuration', {}).get('stream_only')]
         self.assertCountEqual([item["contract"] for item in offers], adapter.CONTRACTS.keys())
         for item in offers:
             self.assertEqual(item["argv"][-2:], ["--contract", item["contract"]])
             self.assertEqual(item["argv"][0], cfg["python"])
             self.assertEqual(item["resource"], cfg["resource"])
+
+    def test_worker_takes_custody_of_spider_motion_stream(self):
+        from biomerte.worker import Worker
+
+        cfg = dict(self.config(), resource='robotvision.test.spider', robot_id='spider', model='lafvin-spider')
+        remote = mock.Mock(site='site', realm='site', node=cfg['provider'])
+        worker = Worker(str(self.root / 'spider-worker.sqlite'), remote, adapter.worker_offers(cfg))
+        self.addCleanup(worker.db.close)
+        worker.fence({'resource': cfg['resource'] + '.motion', 'generation': 1, 'id': 'spider-lease'})
+        remote.call.assert_called_once_with('cap.fenced', {
+            'provider': cfg['provider'], 'lease': 'spider-lease', 'generation': 1})
+        self.assertNotIn('robotvision.test.rover', worker.physical)
 
     def test_launch_agents_use_the_user_environment_and_separate_processes(self):
         cfg = self.config()

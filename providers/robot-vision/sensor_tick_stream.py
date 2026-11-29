@@ -5,7 +5,8 @@ import threading
 import time
 from urllib.request import Request
 from camera_telemetry import CameraHTTPClient
-from capture_packet import validate_packet
+from capture_packet import publication_fields, validate_packet
+from bno_capture import BnoCaptureHistory
 
 class SensorTickStream:
     def __init__(self, service):
@@ -17,6 +18,7 @@ class SensorTickStream:
         self.error=None
         self.published=0
         self._push_snapshot=None
+        self.bno_history = BnoCaptureHistory()
 
     def pushed_sensor(self,name):
         snapshot=self._push_snapshot
@@ -47,6 +49,7 @@ class SensorTickStream:
         if packet['schema']!='biome.sensor_tick.v1':raise ValueError('Expected independent sensor tick')
         identity=(packet['boot_id'],packet['capture_monotonic_us'])
         if identity==self.last_identity:return False
+        self.bno_history.remember(packet)
         age=(packet['served_monotonic_us']-packet['capture_monotonic_us'])/1e6
         interval=[started-age,received-age] if capture_interval is None else capture_interval
         if capture_interval is not None:self._push_snapshot=(packet,interval)
@@ -77,9 +80,9 @@ class SensorTickStream:
         if getattr(self.service,'lidar',None) is not None:
             self.service.lidar.enqueue(packet,interval)
             metadata['lidar']=self.service.lidar.status()
-        for field in ("spider_motion", "bno085"):
-            if isinstance(packet.get(field), dict):
-                metadata[field] = packet[field]
+        metadata.update(publication_fields(packet))
+        if isinstance(packet.get("spider_motion"), dict):
+            metadata["spider_motion"] = packet["spider_motion"]
         if capture_interval is not None and isinstance(packet.get('ftm'),dict):
             # Preserve the device capture interval for local and remote ranging solvers.
             metadata['ranging_observation']={
@@ -93,6 +96,22 @@ class SensorTickStream:
         self.service.live_frames.publish(metadata,b'')
         self.last_identity=identity;self.published+=1;self.error=None
         return True
+
+    def publish_actuator(self, packet, interval):
+        from robot_motion import MAX_SAMPLE_AGE_S
+        now = time.monotonic()
+        self.service.live_frames.publish({
+            "type": "telemetry", "sensor_tick": True, "image_available": False,
+            "source_id": packet["receiver_id"], "sensor_delivery": "actuator_websocket_push",
+            "frame_id": f"{packet['receiver_id']}:{packet['boot_id']}:{packet['stream_sequence']}",
+            "sensor_packet": packet, "spider_motion": packet["spider_motion"],
+            "capture_host_monotonic_interval_s": interval, "capture_age_upper_s": now-interval[0],
+            "capture_age_lower_s": now-interval[1], "receive_age_s": now-packet["host_received_monotonic_s"],
+            "motion_sample_fresh": 0 <= now-interval[0] <= MAX_SAMPLE_AGE_S,
+            "sensor_stream_sequence": packet["stream_sequence"], "processed_monotonic": now,
+            "session_id": self.service.session_id, "map_id": self.service.map_id,
+            "map_revision": self.service.revision
+        }, b"")
 
     def _run(self):
         interval=1./float(self.service.config['camera'].get('expected_fps',5.))

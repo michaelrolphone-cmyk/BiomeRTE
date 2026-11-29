@@ -5,6 +5,26 @@ from tests.test_stream_wire_integration import StreamWire, connect
 from biomerte.stream_router import decode, frame
 
 class SharedGrants(StreamGrants):
+    def test_subscription_readiness_and_notification_follow_only_the_physical_fence(self):
+        from unittest.mock import patch
+        self.offer('persistent', stream={'enabled':True, 'lanes':['vision']})
+        root = self.acquire('first')
+        with patch('biomerte.api.send_operational') as send:
+            child = self.call('cap.acquire', task='second', contract='sample:1', resource='slot', reply_to='test')
+            self.assertEqual('fencing', child['state'])
+            self.assertEqual('fencing', self.acquire('second')['state'])
+            self.assertEqual('fencing', self.call('cap.lease', lease=child['id'])['state'])
+            send.assert_not_called()
+            self.assertEqual([root['id']], [lease['id'] for lease in self.call('provider.poll', provider='test')['fences']])
+            self.call('cap.fenced', provider='test', lease=root['id'], generation=root['generation'])
+            self.call('cap.fenced', provider='test', lease=root['id'], generation=root['generation'])
+            send.assert_called_once()
+        self.assertEqual('bound', self.call('cap.lease', lease=child['id'])['state'])
+        self.assertEqual(root['id'], self.call('stream.open', lease=child['id'])['lease'])
+        self.call('cap.release', lease=child['id'])
+        self.assertEqual('released', self.call('cap.lease', lease=child['id'])['state'])
+        self.assertEqual('bound', self.call('cap.lease', lease=root['id'])['state'])
+
     def start_shared(self):
         self.offer('persistent',stream={'enabled':True,'lanes':['arbitrary.events'],
                                        'direction':'bidirectional'})

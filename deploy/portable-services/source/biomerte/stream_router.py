@@ -305,7 +305,10 @@ class Router:
                 and g.get('direction') == 'provider_to_server'
                 and set(g.get('lanes', ())) == {'vision', 'map'}):
             return unavailable and time.time() < session.validated_until
-        return (self.peer_status and g.get('contract') == 'device.outputs.stream:1'
+        control_contract = (g.get('contract') == 'device.outputs.stream:1' or
+                            (g.get('contract') == 'robot.motion.stream:1' and
+                             g.get('direction') == 'server_to_provider'))
+        return (self.peer_status and control_contract
                 and set(g.get('lanes', [])) == {'control'}
                 and g.get('policies', {}).get('control', g.get('delivery')) == 'supersedable'
                 and unavailable)

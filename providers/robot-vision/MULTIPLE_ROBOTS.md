@@ -38,16 +38,19 @@ to qualify servo-based foot positions and displacement.
    ```json
    {
      "robot": {"id": "spider", "model": "lafvin-spider"},
-     "camera": {"source_id": "spider-camera", "capture_transport": "websocket_push"}
+     "camera": {"source_id": "rear-c40f3104291c", "capture_transport": "websocket_push"}
    }
    ```
 
 2. In the same directory, set up the private `sensor-push.json` with that
    `receiver_id`, a LAN-facing `listen` address, an unused `port` and a
    dedicated `token` matching the firmware. Point the firmware at this
-   listener's `/camera` and `/sensors` paths. To enable commands, set
-   `motion_enabled` to true and set a separate `motion_secret` matching the
-   firmware (at least 32 bytes). The motion route is otherwise disabled.
+   listener's `/camera` and `/sensors` paths. For the Spider rear camera set
+   `camera_role` to `rear`. The separate ESP8266 connects to `/actuator` on
+   the same listener. Set `motion_enabled` to true, `actuator_receiver_id`
+   to `spider-actuator`, and provision its dedicated `actuator_token` and
+   signing `motion_secret` in the custom firmware and private receiver
+   configuration. Use distinct credentials of at least 32 bytes.
 3. Set up `STATE/env` and the native SLAM dependencies as in the
    [vision setup](README.md). Shared pySLAM source can be specified as the
    absolute `slam.pyslam_root` path. On the Mac, give this instance's provider
@@ -57,25 +60,43 @@ to qualify servo-based foot positions and displacement.
    For later robots, use a different instance ID, state directory, receiver ID,
    port and token. Each new model can be supplied in its own `robot-model.json`
    with the corresponding profile.
-4. Qualify the camera intrinsics for the actual image resolution. Use
-   `robot.vision.rig.configure:1` or write `STATE/sensor-rig.json` with schema
-   `rover.sensor-rig/1`, the instance's `robot_id`, a positive `revision`, and
-   a `lidar` dictionary keyed by `spider-tof-0` and `spider-tof-1`. For each
-   measured mount, set its `camera_id` to `front`, since both sensors report
-   through the same ESP32-S3. Set `projection_camera_id` to `front` for the
-   forward-facing grid and to `null` for the rearward grid with the
-   single-camera configuration. The rearward grid still contributes to the
-   LiDAR map when it has a qualified pose. If a rear camera is added and
-   calibrated, set `projection_camera_id` to `rear` for the rearward grid.
-   Set `validated`, `T_front_camera_sensor_m`, horizontal and vertical field of view,
-   `flip_x`, `flip_y`, `valid_statuses` and `distance_semantics`. Each
-   transform maps the sensor's right/down/forward optical axes into the front
-   camera's optical axes. For body-frame LiDAR poses, also supply the measured
-   `camera.T_robot_camera` in the body model. Raw grids remain visible before
-   calibration. The body model assigns `spider-tof-0` to forward and
-   `spider-tof-1` to rearward. Check the forward and rearward LPn wiring against those IDs
-   when calibrating. Each grid can supply depth to its matching optical view
-   and contribute points behind or ahead of the robot to the same map.
+4. The installed Spider uses its rear camera as the primary SLAM camera.
+   The ESP32-S3 publishes JPEGs and BNO085 reports over Wi-Fi. Both
+   LiDAR connectors currently report invalid ranges. Keep the `lidar`
+   dictionary in `STATE/sensor-rig.json` empty until the range sensors
+   are fitted and their mounts measured. Raw samples and orientation are
+   available independently of metric calibration.
+
+   | Range grid ID on this camera | Physical direction in body axes | Ingress `camera_id` | `projection_camera_id` after mount calibration |
+   | --- | --- | --- | --- |
+   | `front` | Forward (+X) | `rear` | `null` |
+   | `rear` | Rearward (−X) | `rear` | `rear` |
+
+   Verify each connector's ID by observing a target in its field of view.
+   Qualify the primary camera intrinsics at its actual resolution. For each
+   measured mount, save `T_front_camera_sensor_m`, horizontal and vertical
+   fields of view, `flip_x`, `flip_y`, `valid_statuses`, `distance_semantics`
+   and `validated`. The historical field name `T_front_camera_sensor_m`
+   denotes the transform from the sensor's right/down/forward optical
+   coordinates to the primary SLAM camera's optical coordinates. On this
+   Spider that reference camera faces rearward. Supply its measured
+   `camera.T_robot_camera` in `STATE/robot-model.json` for body-frame poses.
+
+   When the owner confirms identical optics and the capture mode matches a
+   measured camera, the Spider can use a receiver-bound intrinsic prior for
+   relative monocular tracking. The active camera calibration records the
+   source calibration ID, both receiver IDs, source image size, and evidence
+   for the match under `intrinsic_transfer`. Its `validated` flag stays
+   false until the Spider camera has its own calibration. Metric depth,
+   ground projection, and camera-to-body pose retain their measurement
+   requirements.
+
+   The rig schema is `rover.sensor-rig/1` with the instance's `robot_id`, a
+   positive `revision` and a `lidar` dictionary keyed by those wire IDs.
+   Use `STATE/sensor-rig.json` or the `sensor_rig` field of
+   `robot.vision.rig.configure:1`. Both calibrated grids can contribute
+   to the same map. Only the rearward grid overlaps the installed camera's
+   view and supplies depth to its images.
 
 ## Send a walk or pose
 
@@ -90,6 +111,42 @@ the advertised `gpio_order`. For origin zeroing use `mode: "origin"` and
 Read `robot.motion.status:1` or the live `spider_motion` telemetry for accepted
 and acknowledged sequences, joint targets and servo odometry. The command reply
 reports queue acceptance. Servo odometry and raw `bno085` readings retain
-their own frames and qualification. Applications can compare them with the
+their own frames and qualification. The mapping pipeline associates valid BNO085
+rotation vectors with camera exposures by receiver, boot, reference reset and
+device timestamp. A matched `bno085_observation` contains the quaternion in
+sensor axes and the elapsed time since measurement. A relative orientation
+prior for visual tracking also needs an aligned sensor mount and a visual
+anchor. Applications can compare them with the
 spider's visual and LiDAR map without treating servo targets as measured angles
-or BNO085 game rotation as an absolute compass heading.
+or an uncalibrated BNO085 heading as a qualified compass bearing. The installed
+rear module reports the absolute SH-2 rotation vector in sensor-body axes.
+
+## Lease the Spider from another client
+
+Discover `robot.vision.stream:1` on the Spider provider resource and
+`robot.motion.stream:1` on the same resource with the suffix `.motion`.
+Acquire each contract with `cap.acquire`, wait for a bound lease using
+`cap.lease`, then call `stream.open` with its lease ID. Use
+`stream.attach` with the session ID and role `server`. Connect to each
+lane at the returned URL plus `/<lane>` with the returned
+`Authorization: Stream <attachment_credential>` header.
+
+The vision lease supplies `vision` and `map`. The motion lease supplies
+`control`. To read calibration, send a JSON record with type `desired`,
+the attachment's `authority`, `epoch`, and `generation`, an increasing
+integer `sequence`, Unix `issued_at` and `expires_at` in seconds, and
+these `outputs`:
+
+```json
+{"type":"spider.status","id":"read-1","robot_id":"spider"}
+```
+
+Give every request a new ID and a deadline at most one second after issue.
+The ACK echoes the ID in `response.id`. A `spider.result` contains the
+provider's result, and a `spider.error` gives the reason. To issue a motion
+command, use `type: "spider.command"` in `outputs` and include the mode and
+action described above. To save servo calibration use `mode: "calibration"`,
+`action: "save"`, and eight signed `offsets_deg` in servo 1–8 order.
+Compare the queued receipt's session and sequence with a fresh actuator
+status before treating the operation as applied. Release the leases when
+the client disconnects.

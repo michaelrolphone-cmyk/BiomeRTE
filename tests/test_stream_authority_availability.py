@@ -10,13 +10,19 @@ from biomerte.store import encode
 @unittest.skipUnless(importlib.util.find_spec('websockets'), 'optional WebSocket transport unavailable')
 class AuthorityAvailabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_quarantines_without_replay_and_release_revokes(self):
+        await self.exercise_outage('device.outputs.stream:1', 'relay', 'bidirectional')
+
+    async def test_spider_motion_quarantines_without_replay_and_release_revokes(self):
+        await self.exercise_outage('robot.motion.stream:1', 'robotvision.test.spider.motion', 'server_to_provider')
+
+    async def exercise_outage(self, contract, resource, direction):
         from websockets.asyncio.server import serve as listen
         from websockets.asyncio.client import connect
         node='a'*64;secret='test-secret'*8
         grant=dict(id='b'*32,authority=node,generation=1,epoch='c'*32,
-                   contract='device.outputs.stream:1',resource='relay',lease='lease',
+                   contract=contract,resource=resource,lease='lease',
                    provider='provider',server='server',realm='site',site='site',
-                   state='open',role='server',lanes=['control'],direction='bidirectional',
+                   state='open',role='server',lanes=['control'],direction=direction,
                    delivery='supersedable',credential_expires_at=time.time()+60,
                    expires_at=time.time()+120,
                    limits=dict(max_message_bytes=2048,buffer_depth=1,messages_per_second=100))

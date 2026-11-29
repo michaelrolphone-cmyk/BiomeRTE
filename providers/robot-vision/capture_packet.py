@@ -41,6 +41,22 @@ def validate_packet(packet,allow_sensor_tick=False,*,include_radio=False):
     return packet
 
 
+def publication_fields(packet):
+    """Carry the device identity and orientation report into camera and sensor lanes."""
+    if not isinstance(packet, dict):
+        return {}
+    fields = {key: packet[key] for key in ('receiver_id', 'boot_id') if key in packet}
+    if packet.get('camera_id') in ('front', 'rear'):
+        fields['camera_id'] = packet['camera_id']
+    bno = packet.get('bno085')
+    raw = packet.get('bno')
+    if not isinstance(bno, dict) and isinstance(raw, dict) and raw.get('schema') == 'rover.bno085.v1':
+        bno = raw
+    if isinstance(bno, dict):
+        fields['bno085'] = bno
+    return fields
+
+
 def sensor_age_ms(capture_us,observed_uptime_ms):
     if type(observed_uptime_ms) is not int or not 0<=observed_uptime_ms<=UINT32:
         return None

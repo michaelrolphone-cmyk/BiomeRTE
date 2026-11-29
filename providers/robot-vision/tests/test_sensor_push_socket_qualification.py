@@ -53,8 +53,7 @@ class ClockTests(unittest.TestCase):
         service=types.SimpleNamespace(config={'camera':{}},map_id='map',revision=1,session_id='session',
             _stream_ahrs=lambda f:{},_capture_sensor_stream=lambda f,n:{},
             live_frames=types.SimpleNamespace(publish=lambda m,b:published.append((m,b))))
-        stream=object.__new__(sensor_tick_stream.SensorTickStream)
-        stream.service=service;stream.last_identity=None;stream.published=0
+        stream=sensor_tick_stream.SensorTickStream(service)
         published=[]
         stream.publish(dict(schema='biome.sensor_tick.v1',receiver_id='rover',boot_id='boot',
             frame_id='boot:1000000',capture_monotonic_us=1000000,served_monotonic_us=1000001,

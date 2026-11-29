@@ -1,3 +1,4 @@
 .pio/
 include/site_config.h
 include/leg_calibration.h
+include/actuator_config.h

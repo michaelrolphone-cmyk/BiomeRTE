@@ -81,6 +81,9 @@ def prepare_robot(config, state, identity):
         raise ValueError("robot_camera_identity_required")
     if camera.get("capture_transport") == "websocket_push":
         ingress = json.loads((state / "sensor-push.json").read_text())
+        camera["role"] = ingress.get("camera_role", "front")
+        if camera["role"] not in ("front", "rear"):
+            raise ValueError("invalid_primary_camera_role")
         if ingress.get("receiver_id") != receiver:
             raise ValueError("robot_camera_ingress_identity_mismatch")
         if type(ingress.get("port")) is not int or not 1 <= ingress["port"] <= 65535:
@@ -90,6 +93,13 @@ def prepare_robot(config, state, identity):
             if (definition.get("control", {}).get("transport") != "spider_command.v1"
                     or not isinstance(secret, str) or len(secret.encode()) < 32):
                 raise ValueError("spider_motion_secret_required")
+        if "actuator_receiver_id" in ingress:
+            token = ingress.get("actuator_token")
+            if (ingress.get("motion_enabled") is not True or
+                    not isinstance(ingress["actuator_receiver_id"], str) or not ingress["actuator_receiver_id"] or
+                    ingress["actuator_receiver_id"] == receiver or not isinstance(token, str) or
+                    len(token) < 32 or token in (ingress.get("token"), ingress.get("motion_secret"))):
+                raise ValueError("invalid_actuator_ingress")
     rig_path = state / "sensor-rig.json"
     if rig_path.is_file():
         from lidar_fusion import validate_config

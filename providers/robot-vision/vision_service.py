@@ -24,10 +24,11 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from camera_source import CameraSource, utc_now
+from capture_packet import publication_fields
 from receiver_thread_stacks import thread_stack_snapshot
 import publication_trace
 from detector import ObjectDetector
-from ground_projection import calibration_errors, project_ground
+from ground_projection import calibration_errors, project_ground, visual_intrinsic_prior
 from vision_config import DEFAULT_STATE, atomic_json, load_config
 from robot_profiles import bind_robot_state, model_definition, prepare_robot, robot_identity
 import robot_motion
@@ -81,6 +82,7 @@ class VisionService:
         self.legacy_rover = self.robot_identity["robot_id"] == "rover"
         self.state_dir = Path(state_dir)
         config = prepare_robot(config, self.state_dir, self.robot_identity)
+        self.primary_camera_role = config["camera"].get("role", "front")
         bind_robot_state(self.state_dir, self.robot_identity)
         self.robot_definition = {} if self.legacy_rover else model_definition(self.state_dir, self.robot_identity)
         from leased_publish import LiveFrames
@@ -305,6 +307,7 @@ class VisionService:
         cfg = {
             **self.config.get("slam", {}),
             "calibration": copy.deepcopy(calibration),
+            "camera_receiver_id": self.config["camera"].get("source_id"),
             "fps": self.config["camera"].get("expected_fps", 5.0),
             "pyslam_root": self.config.get("slam", {}).get("pyslam_root", str(self.state_dir / "vendor/pyslam")),
         }
@@ -631,6 +634,7 @@ class VisionService:
         frame = {**captured.metadata, "calibration_id": self.calibration["calibration_id"],
                  "encoding_origin": "jpeg_reencoded_from_this_decoded_frame",
                  "receive_decode_monotonic_s": captured.decoded_monotonic}
+        self._align_bno_capture(frame)
         frame_id = frame["frame_id"]
         frame["auto_gyro_calibration"] = self._automatic_gyro_calibration(frame,captured.image)
         if self.radio is not None:
@@ -661,12 +665,20 @@ class VisionService:
         tracking_started = time.monotonic()
         size = [frame["width"], frame["height"]]
         errors = calibration_errors(self.calibration, size)
+        source = frame.get("sensor_packet") or {}
+        using_prior = visual_intrinsic_prior(self.calibration, source.get("receiver_id"))
+        if using_prior:
+            errors = [e for e in errors if e != "intrinsics_not_validated"]
         if self._recovery_error:
             result = {"localization": unknown_localization("map_recovery_unavailable"),
                       "geometry": {"available": False, "reason": self._recovery_error},
                       "map_changes": []}
         elif errors:
-            result = {"localization": unknown_localization("awaiting_calibration"),
+            pending = unknown_localization("awaiting_calibration")
+            if "bno" in (frame.get("sensor_packet") or {}) or "bno085" in (frame.get("sensor_packet") or {}):
+                self.pose_estimator.prior(frame, self.map_id)
+                pending = self.pose_estimator.fuse(pending)
+            result = {"localization": pending,
                       "geometry": {"available": False, "reason": "calibration_unavailable", "details": errors},
                       "map_changes": []}
         else:
@@ -687,7 +699,8 @@ class VisionService:
                 if hasattr(self.backend, "set_orientation_prior"):
                     self.backend.set_orientation_prior(attitude_prior)
                 if getattr(self,"lidar",None) is not None and hasattr(self.backend,"set_lidar_observation"):
-                    self.backend.set_lidar_observation(self.lidar.for_camera(frame,"front",self.calibration))
+                    depth = None if using_prior else self.lidar.for_camera(frame,self.primary_camera_role,self.calibration)
+                    self.backend.set_lidar_observation(depth)
                 result = self.backend.track(captured.image, frame_id, measurement_time)
                 result["localization"] = self.pose_estimator.fuse(
                     result.get("localization") or unknown_localization("unavailable"), attitude_prior)
@@ -730,6 +743,8 @@ class VisionService:
         stage_started = time.monotonic()
         localization = copy.deepcopy(result.get("localization") or unknown_localization("unavailable"))
         localization.update(map_id=self.map_id, map_revision=self.revision, frame_id=frame_id)
+        if using_prior:
+            localization["intrinsic_qualification"] = "transferred_monocular_prior"
         localization.setdefault("covariance", None)
         localization.setdefault("robot_pose", None)
         localization.setdefault("robot_pose_status", "camera_to_robot_extrinsics_unavailable")
@@ -782,7 +797,8 @@ class VisionService:
         self._performance_stages["sensor_fusion"] = (time.monotonic()-stage_started)*1000
         frame["processing_performance"] = dict(self._performance_stages)
         if getattr(self,"camera_rig",None) is not None:self.camera_rig.observe_front(frame,localization)
-        if getattr(self,'lidar',None) is not None:self.lidar.observe_visual(frame,localization)
+        if getattr(self,'lidar',None) is not None and not using_prior:
+            self.lidar.observe_visual(frame,localization)
         self._last_geometry = copy.deepcopy(geometry)
         spatial = {
             "sparse_geometry": geometry,
@@ -849,6 +865,7 @@ class VisionService:
         self._performance_stages["post_store_evidence"] = (time.monotonic()-stage_started)*1000
         stage_started = time.monotonic()
         live_metadata = {
+            **publication_fields(frame.get("sensor_packet")),
             "frame_id": frame_id, "source_timestamp": frame.get("source_timestamp", frame.get("capture_time")),
             "source_timestamp_status": frame.get("capture_time_status", "unknown"),
             "receive_decode_timestamp": frame.get("receive_decode_time"),
@@ -881,10 +898,19 @@ class VisionService:
             with publication_trace.span("prepare.inventory"):
                 self.inventory.observe(metadata, image)
 
+    def _align_bno_capture(self, frame):
+        ticks = getattr(self, "sensor_ticks", None)
+        history = getattr(ticks, "bno_history", None)
+        if history is not None:
+            observed = history.for_exposure(frame.get("sensor_packet"))
+            if observed is not None:
+                frame["bno085_observation"] = observed
+
     def _raw_live_metadata(self, captured, previous):
         """Live pixels and sensors; older analysis keeps its own frame identity."""
         with publication_trace.span("front.raw_metadata", captured.metadata):
             frame = dict(captured.metadata, receive_decode_monotonic_s=captured.decoded_monotonic)
+            self._align_bno_capture(frame)
             auto_calibration = self._automatic_gyro_calibration(frame,captured.image)
             self.metric_worker.offer(frame,captured.image)
             binding = {key: previous.get(key, fallback) for key, fallback in (
@@ -917,6 +943,8 @@ class VisionService:
                         processed_monotonic_basis='camera_receive_decode_time',
                         processing_state='complete' if same_frame else 'pending',
                         camera_delivery='independent_capture',
+                        **publication_fields(frame.get('sensor_packet')),
+                        **({'bno085_observation': frame['bno085_observation']} if 'bno085_observation' in frame else {}),
                         last_processed_frame_id=previous.get('frame_id'),
                         analysis={key: previous.get(key) for key in (
                             'frame_id', 'receive_decode_timestamp', 'processing_timestamp', 'processed_monotonic',
@@ -1254,7 +1282,7 @@ class VisionService:
             front=definition["camera"]
             T = np.asarray(front["T_robot_camera"], float) if front.get("T_robot_camera") is not None else None
             rig=getattr(self,"camera_rig",None)
-            definition["cameras"]={"front":{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
+            definition["cameras"]={self.primary_camera_role:{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
             if rig is not None and T is not None and (getattr(self, "legacy_rover", True) or rig.config["rear"]["enabled"]):
                 rearT=T@np.asarray(rig.config["rear"]["T_front_camera_rear_camera_m"])
                 definition["cameras"]["rear"]={"source_id":rig.config["rear"]["camera"].get("source_id"),
@@ -1297,7 +1325,7 @@ class VisionService:
         if rig is not None:
             if operation=="robot.vision.rig.status":return rig.status()
             if operation=="robot.vision.rig.configure":return rig.configure(inputs.get("configuration",inputs))
-            if inputs.get("camera_id")=="rear" and operation in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):
+            if inputs.get("camera_id")=="rear" and self.primary_camera_role != "rear" and operation in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):
                 return rig.query(operation,inputs)
         # FTM has its own clock and geometry. Do not route it through metric-map enrichment.
         if operation in ("robot.tof.status", "robot.tof.localize"):
@@ -1320,7 +1348,7 @@ class VisionService:
                 inputs.get("receiver_only") is True):
             from raw_receiver_status import receiver_status
             return receiver_status(self)
-        if inputs.get("camera_id")=="front":inputs={k:v for k,v in inputs.items() if k!="camera_id"}
+        if inputs.get("camera_id")==self.primary_camera_role:inputs={k:v for k,v in inputs.items() if k!="camera_id"}
         return dispatch(self, operation, inputs, self._query_core)
 
     def _query_core(self, operation, inputs=None):
@@ -1409,7 +1437,8 @@ class VisionService:
                 "latest_checkpoint": self.store.latest_checkpoint(self.map_id),
                 "latest_backend_checkpoint": self.store.latest_backend_checkpoint(self.map_id),
                 "calibration": {"calibration_id": self.calibration["calibration_id"],
-                                "errors": calibration_errors(self.calibration)},
+                                "errors": calibration_errors(self.calibration),
+                                "intrinsic_transfer": self.calibration.get("intrinsic_transfer")},
                 "metric_scale": self.metric.attachment_status(self.map_id),
                 "metric_calibration": self.metric.status(map_id=self.map_id),
                 **({"radio": self.radio.status()} if self.radio is not None else {}),

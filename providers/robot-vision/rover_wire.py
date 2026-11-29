@@ -43,8 +43,21 @@ def envelope(metadata, resource):
     value["schema"] = SCHEMAS[value["type"]]
     value["schema_version"] = dict(_schemas()[value["schema"]]["version"])
     if value["type"] == "sensor_manifest":
+        # The vision lane also carries control records without camera exposures.
+        value.setdefault("frame_id", "manifest:" + str(value["revision"]))
+        value.setdefault("map_revision", None)
         for sensor in value["sensors"]:
             sensor["stream"]["resource"] = resource
+    if value["type"] in ("sensor_manifest", "sensor_tick"):
+        # All vision lane records share the router's framing fields. Preserve
+        # the actual sensor clock and use null where an exposure has no meaning.
+        value.setdefault("source_timestamp", None)
+        value.setdefault("processing_timestamp", value.get("receive_decode_timestamp"))
+        value.setdefault("calibration_revision", None)
+    if value["type"] == "sensor_tick":
+        packet = value.get("sensor_packet")
+        if isinstance(packet, dict) and packet.get("type") == "spider_actuator.v1":
+            packet.setdefault("schema", packet["type"])
     return value
 
 @lru_cache(maxsize=1)

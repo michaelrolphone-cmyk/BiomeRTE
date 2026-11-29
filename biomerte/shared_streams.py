@@ -9,6 +9,13 @@ def enabled(offer):
 def root(tx, lease):
     return tx.need('leases', lease.get('shared_parent', lease['id']))
 
+def lease_readiness(tx, lease):
+    """A subscription has its own lifetime but cannot outrun its provider fence."""
+    if lease.get('shared_parent') and lease['state'] in ('bound', 'fencing'):
+        anchor = root(tx, lease)
+        return dict(lease, state=anchor['state'], generation=anchor['generation'])
+    return lease
+
 def members(tx, anchor):
     values = [anchor] + [l for l in tx.matching('leases', ('bound', 'fencing', 'held'))
                         if l.get('shared_parent') == anchor['id']]

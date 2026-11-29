@@ -9,11 +9,12 @@ COMMAND = "robot.motion.command"
 STATUS = "robot.motion.status"
 WIRE = "spider_command.v1"
 MAX_SAMPLE_AGE_S = .15
+ACTUATOR_IDLE_S = 2.
 LEASE_US = 400000
 
 
 def validate_intent(inputs, identity, control):
-    allowed = {"robot_id", "mode", "action", "angles_deg", "duration_ms", "stance_mask"}
+    allowed = {"robot_id", "mode", "action", "angles_deg", "duration_ms", "stance_mask", "offsets_deg"}
     if set(inputs) - allowed or inputs.get("robot_id") != identity["robot_id"]:
         raise ValueError("motion_robot_identity_required")
     mode, action = inputs.get("mode"), inputs.get("action")
@@ -21,6 +22,11 @@ def validate_intent(inputs, identity, control):
             action not in control["modes"].get(mode, ())):
         raise ValueError("unknown_motion_mode_or_action")
     additional = set(inputs) - {"robot_id", "mode", "action"}
+    if mode == "calibration":
+        from spider_actuator import valid_offsets
+        if additional != {"offsets_deg"} or not valid_offsets(inputs["offsets_deg"]):
+            raise ValueError("invalid_actuator_calibration")
+        return {"mode": mode, "action": action, "offsets_deg": list(inputs["offsets_deg"])}
     if mode != "joint_pose":
         if additional:
             raise ValueError("unexpected_motion_fields")
@@ -51,43 +57,68 @@ def capture_binding(packet):
 
 def command_ready(packet, mode):
     motion = packet["spider_motion"]
-    return (mode == "origin" or motion.get("uart_ready") is True) and (
+    ready = motion.get("actuator_ready") if packet.get("type") == "spider_actuator.v1" else motion.get("uart_ready")
+    return (mode == "origin" or ready is True) and (
         mode != "joint_pose" or motion.get("joint_pose_available") is True)
 
 
-def sign(packet, desired, sequence, secret):
+def sign(packet, desired, sequence, secret, *, issued=None):
     binding = capture_binding(packet)
     if binding is None or not 0 < sequence < 2**32:
         raise ValueError("invalid_motion_binding")
     receiver, _, session = binding
-    issued = packet["capture_monotonic_us"]
+    if issued is None:
+        issued = packet["capture_monotonic_us"]
     result = {"type": WIRE, "session": session, "receiver_id": receiver, "sequence": sequence,
               **desired, "issued_monotonic_us": issued, "expires_monotonic_us": issued+LEASE_US}
     fields = [WIRE, session, receiver, sequence, desired["mode"], desired["action"], issued, issued+LEASE_US]
     if desired["mode"] == "joint_pose":
         fields += [desired["duration_ms"], desired["stance_mask"], ",".join(map(str, desired["angles_deg"]))]
+    if desired["mode"] == "calibration":
+        fields.append(",".join(map(str, desired["offsets_deg"])))
     result["signature"] = hmac.new(secret.encode(), "\n".join(map(str, fields)).encode(), hashlib.sha256).hexdigest()
     return result
 
 
 def request(service, operation, inputs):
     stream = service.sensor_ticks
-    snapshot = stream._push_snapshot
     receiver = getattr(stream, "push", None)
+    from spider_actuator import configured
+    direct = configured(getattr(receiver, "config", None))
+    snapshot = receiver.actuator_snapshot if direct else stream._push_snapshot
     outbox = getattr(receiver, "motion_outbox", None)
     packet, interval = snapshot if snapshot else ({}, None)
     binding = capture_binding(packet)
-    fresh = bool(binding and interval and 0 <= time.monotonic()-interval[0] <= MAX_SAMPLE_AGE_S)
+    now = time.monotonic()
+    fresh = bool(binding and interval and 0 <= now-interval[0] <= MAX_SAMPLE_AGE_S)
     identity = service.robot_identity
     if operation == STATUS:
+        timing = {}
+        observed = fresh
+        if direct and binding and interval:
+            arrival_age = now - packet["host_received_monotonic_s"]
+            observed = 0 <= arrival_age <= ACTUATOR_IDLE_S
+            timing = {"capture_age_lower_s": now-interval[1], "capture_age_upper_s": now-interval[0],
+                      "receive_age_s": arrival_age, "motion_sample_fresh": fresh}
         return {**identity, "availability": "available" if fresh else "unavailable",
-                "motion": packet.get("spider_motion") if fresh else None,
+                "motion": packet.get("spider_motion") if observed else None, **timing,
                 "command_route_ready": fresh and outbox is not None and command_ready(packet, "walk")}
     desired = validate_intent(inputs, identity, service.robot_definition["control"])
     if not fresh or outbox is None or not command_ready(packet, desired["mode"]):
         return {**identity, "availability": "unavailable", "reason": "fresh_motion_socket_required"}
     try:
-        outbox.put_nowait((binding, desired, time.monotonic() + MAX_SAMPLE_AGE_S))
+        deadline = time.monotonic() + MAX_SAMPLE_AGE_S
+        if direct:
+            with receiver.command_lock:
+                previous, reserved = receiver.reserved_sequence
+                sequence = max(packet["spider_motion"]["last_accepted_sequence"], reserved if previous == binding else 0) + 1
+                if sequence >= 2**32:
+                    return {**identity, "availability": "unavailable", "reason": "actuator_sequence_exhausted"}
+                outbox.put_nowait((binding, desired, deadline, sequence, packet["capture_monotonic_us"]))
+                receiver.reserved_sequence = (binding, sequence)
+            return {**identity, "availability": "available", "delivery": "queued",
+                    "receiver_id": binding[0], "session": binding[2], "sequence": sequence}
+        outbox.put_nowait((binding, desired, deadline))
     except queue.Full:
         return {**identity, "availability": "unavailable", "reason": "motion_command_pending"}
     return {**identity, "availability": "available", "delivery": "queued"}
@@ -95,7 +126,7 @@ def request(service, operation, inputs):
 
 async def deliver(socket, outbox, packet, interval, secret, last):
     try:
-        binding, desired, deadline = outbox.get_nowait()
+        binding, desired, deadline, *reserved = outbox.get_nowait()
     except queue.Empty:
         return last
     current = capture_binding(packet)
@@ -107,7 +138,12 @@ async def deliver(socket, outbox, packet, interval, secret, last):
     if type(accepted) is not int or not 0 <= accepted < 2**32-1:
         return last
     sequence = max(accepted, last[1] if last[0] == binding else 0) + 1
+    if reserved:
+        if reserved[0] < sequence:
+            return last
+        sequence = reserved[0]
     if sequence >= 2**32:
         return last
-    await socket.send(json.dumps(sign(packet, desired, sequence, secret)))
+    issued = reserved[1] if len(reserved) > 1 else packet["capture_monotonic_us"]
+    await socket.send(json.dumps(sign(packet, desired, sequence, secret, issued=issued)))
     return binding, sequence

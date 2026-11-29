@@ -15,13 +15,15 @@ def configured_sensors(service):
         stamp=(rig.path.stat().st_mtime_ns,rig.path.stat().st_size) if rig.path.exists() else None
         if stamp!=getattr(rig,"_manifest_rig_stamp",None) and stamp is not None:
             from lidar_fusion import validate_config
-            updated=validate_config(json.loads(rig.path.read_text()))
+            updated=validate_config(json.loads(rig.path.read_text()), getattr(rig, "robot_id", None))
             with rig.lock:rig.config=updated
         rig._manifest_rig_stamp=stamp
         with rig.lock:config=copy.deepcopy(rig.config)
         if True:  # Native entries are projections of the current rig, never stale copies.
             model=service._robot_model().get("definition",{})
-            front=np.array(model.get("camera",{}).get("T_robot_camera",np.eye(4)))
+            pose = model.get("camera", {}).get("T_robot_camera", np.eye(4))
+            front = None if pose is None else np.array(pose)
+            primary = getattr(service, "primary_camera_role", "front")
             rear=service.camera_rig.config["rear"];rows=[]
             def add(id,kind,role,T=None,rate=None,path=None,selector=None):
                 rows.append({"id":id,"type":kind,"role":role,"rate_hz":rate,"T_body_sensor":T,
@@ -29,11 +31,13 @@ def configured_sensors(service):
                     "schema":"rover.vision.frame/1" if kind=="camera" else "rover.sensor.tick/1",
                     "selector":selector or {"camera_id":role} if kind=="camera" else selector or {"sensor_id":role},
                     "path":path or ("payload" if kind=="camera" else "sensor_packet")})
-            add("camera.front","camera","front",front.tolist(),service.config["camera"].get("expected_fps",5))
+            add("camera."+primary,"camera",primary,pose if front is None else front.tolist(),service.config["camera"].get("expected_fps",5))
+            if "bno085" in model.get("sensor_ids", {}).get("imu", []):
+                add("bno085."+primary,"imu",primary,None,None,"bno085",{"camera_id":primary,"path":"bno085"})
             if rear["enabled"]:
-                add("camera.rear","camera","rear",(front@np.array(rear["T_front_camera_rear_camera_m"])).tolist(),rear["camera"].get("expected_fps",5))
+                add("camera.rear","camera","rear",(front@np.array(rear["T_front_camera_rear_camera_m"])).tolist() if front is not None else None,rear["camera"].get("expected_fps",5))
             for name,mount in config.get("lidar",{}).items():
-                add("lidar."+name,"lidar",name,(front@np.array(mount["T_front_camera_sensor_m"])).tolist(),
+                add("lidar."+name,"lidar",name,(front@np.array(mount["T_front_camera_sensor_m"])).tolist() if front is not None else None,
                     mount.get("rate_hz"),"lidar.latest.sensors")
             for name,mount in model.get("sonar_poses",{}).items():
                 x,y,z=mount["direction_body"];R=[[x,-y,0],[y,x,0],[0,0,1]]
@@ -41,9 +45,10 @@ def configured_sensors(service):
                     "sensor_packet.ultrasonic.ultrasonic.sensors",{"id":name,"path":"sensor_packet.ultrasonic.ultrasonic.sensors"})
             imu=model.get("ahrs_mounting",{})
             mount=transform(imu["R_body_from_imu"],imu["position_body_m"]) if imu.get("R_body_from_imu") and imu.get("position_body_m") else None
-            for kind in ("imu","ahrs","mag","barometer"):
-                add(kind+".front",kind,"front",mount,None,"ahrs.sensors."+("attitude" if kind=="ahrs" else kind),{"path":"ahrs.sensors."+("attitude" if kind=="ahrs" else kind)})
-            add("tof.front","tof","front",front.tolist(),None,"tof",{"path":"tof"})
+            if getattr(service, "legacy_rover", True):
+                for kind in ("imu","ahrs","mag","barometer"):
+                    add(kind+".front",kind,"front",mount,None,"ahrs.sensors."+("attitude" if kind=="ahrs" else kind),{"path":"ahrs.sensors."+("attitude" if kind=="ahrs" else kind)})
+                add("tof.front","tof","front",front.tolist() if front is not None else None,None,"tof",{"path":"tof"})
             for row in rows:row["native"]=True
             custom=[row for row in config.get("sensors",[]) if not row.get("native")]
             by_id={row["id"]:row for row in rows}

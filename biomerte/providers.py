@@ -4,7 +4,7 @@ import time
 from .api import OPERATIONS, op, ident, validate, schema
 from .capability_usage import caller_usage, published_usage
 from .store import Fault, uid, text, digest
-from . import lifecycle, placement as selection, redeployment
+from . import lifecycle, placement as selection, redeployment, shared_streams
 
 
 def owner(ctx, provider):
@@ -453,12 +453,15 @@ def bind(tx, ctx, request):
             continue
         if any(a['resource'] == resource and a['state'] == 'pending' for a in tx.rows('activations')):
             continue
-        from .shared_streams import join
-        shared = join(tx, ctx, request, of)
+        shared = shared_streams.join(tx, ctx, request, of)
         if shared:
-            notify_bound(tx, ctx, shared)
+            ready = shared_streams.lease_readiness(tx, shared)
+            if ready['state'] == 'bound' and shared.get('reply_to'):
+                notify_bound(tx, ctx, shared)
+                tx.put('leases', shared['id'], shared)
+                ready['notified'] = shared['notified']
             redeployment.resume_actions(tx, ctx, shared)
-            return shared
+            return ready
         capacity = capacity_of(tx, of)
         if capacity:
             active = active_on(tx, resource)
@@ -532,9 +535,9 @@ def acquire(tx, ctx, task, contract, resource='', enqueue=True, reply_to='', pla
                 old.pop('shared_owner_released')
                 tx.put('leases', old['id'], old)
             touch_reservation(tx, old)
-            return old
+            return shared_streams.lease_readiness(tx, old)
         if not release(tx, old):
-            return old
+            return shared_streams.lease_readiness(tx, old)
         batch_full = promote(tx, ctx)
     req = {'id': key, 'task': task, 'contract': contract, 'resource': resource,
            'requested_resource': resource, 'generation': old.get('generation', 0), 'owner': ctx.actor,
@@ -564,7 +567,7 @@ def lease_status(tx, ctx, lease):
     if ctx.permissions is not None and value.get('owner') != ctx.actor:
         raise Fault('Lease belongs to another task owner', 403)
     touch_reservation(tx, value)
-    return value
+    return shared_streams.lease_readiness(tx, value)
 
 
 def executor(tx, ctx, provider):
@@ -584,6 +587,12 @@ def fenced(tx, ctx, provider, lease, generation):
     if l['state'] == 'fencing':
         l['state'] = 'bound'
         touch_reservation(tx, l)
+        if shared_streams.enabled(tx.get('offers', l['offer'], {})):
+            for member in shared_streams.members(tx, l):
+                if member.get('shared_parent') and member.get('reply_to') and not member.get('notified'):
+                    member['generation'] = generation
+                    notify_bound(tx, ctx, member)
+                    tx.put('leases', member['id'], member)
     notify_bound(tx, ctx, l)
     return tx.put('leases', lease, l)
 

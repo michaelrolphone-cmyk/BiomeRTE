@@ -9,10 +9,31 @@ from pathlib import Path
 from types import SimpleNamespace
 from sensor_delivery import RecentReadings, freshness_window
 
+
+def offer_latest(mailbox, value):
+    """Replace a waiting snapshot without making a device ACK wait for the parent."""
+    try:
+        mailbox.put_nowait(value)
+        return
+    except queue.Full:
+        pass
+    try:
+        mailbox.get_nowait()
+    except queue.Empty:
+        # The consumer may just have taken it, or the feeder may still be
+        # serializing it. Retry the write once in case the slot is available.
+        pass
+    try:
+        mailbox.put_nowait(value)
+    except queue.Full:
+        pass
+
+
 class _QueueSink:
-    def __init__(self, state_dir, delivery, images, window, config):
+    def __init__(self, state_dir, delivery, images, window, config, actuator=None):
         self.service=SimpleNamespace(state_dir=Path(state_dir), config=config)
         self.delivery=delivery
+        self.actuator=actuator
         self.readings=RecentReadings(window)
         self.writer=threading.Thread(target=self._write, name='sensor-ingress-mailbox', daemon=True)
         self.writer.start()
@@ -38,28 +59,25 @@ class _QueueSink:
                 except queue.Full:
                     continue
     def push_jpeg(self,*args):
-        try:
-            self.images.put_nowait(args)
-        except queue.Full:
-            try:
-                self.images.get_nowait()
-            except queue.Empty:
-                # An item still being serialized already occupies the only slot.
-                return
-            self.images.put_nowait(args)
+        offer_latest(self.images, args)
+
+    def publish_actuator(self, packet, interval):
+        offer_latest(self.actuator, (packet, interval))
 
     def ingress_metrics(self, metrics):
         self.readings.put(time.monotonic(), ('metrics',dict(metrics)))
 
-def _receiver_process(state_dir, delivery, stop, images, window, config, motion_outbox=None):
+def _receiver_process(state_dir, delivery, stop, images, window, config, motion_outbox=None, actuator=None):
     from sensor_push import SensorPushReceiver
-    receiver=SensorPushReceiver(_QueueSink(state_dir,delivery,images,window,config))
+    receiver=SensorPushReceiver(_QueueSink(state_dir,delivery,images,window,config,actuator))
     receiver.stop=stop
     receiver.motion_outbox = motion_outbox
     receiver.metrics.update(execution='independent_process',worker_pid=multiprocessing.current_process().pid)
     try:
         receiver._run()
     finally:
+        if actuator is not None:
+            actuator.cancel_join_thread()
         images.cancel_join_thread()
         receiver.stream.readings.close()
         receiver.stream.writer.join()
@@ -103,6 +121,23 @@ def _deliver_images(receiver):
         receiver.stream.service.camera.push_jpeg(*image)
 
 
+def _deliver_actuator(receiver):
+    from robot_motion import ACTUATOR_IDLE_S
+    while not receiver.stop.is_set():
+        try:
+            packet, interval = receiver._actuator.get(timeout=.2)
+        except queue.Empty:
+            if not receiver.process.is_alive():
+                return
+            continue
+        if 0 <= time.monotonic() - packet["host_received_monotonic_s"] <= ACTUATOR_IDLE_S:
+            receiver.actuator_snapshot = (packet, interval)
+            try:
+                receiver.stream.publish_actuator(packet, interval)
+            except Exception:
+                logging.getLogger(__name__).exception("Spider motion publication failed")
+
+
 def start_isolated_receiver(receiver):
     # Preserve ordered samples inside the consumer's configured usable window.
     context=multiprocessing.get_context('spawn')
@@ -110,6 +145,8 @@ def start_isolated_receiver(receiver):
     receiver.delivery_window=freshness_window(receiver.stream.service)
     receiver._delivery_queue=context.Queue(maxsize=1)
     receiver._images=context.Queue(maxsize=1)
+    from spider_actuator import configured
+    receiver._actuator = context.Queue(maxsize=1) if configured(receiver.config) else None
     from robot_motion import COMMAND
     if COMMAND in getattr(receiver.stream.service, "capabilities", ()):
         receiver.motion_outbox = context.Queue(maxsize=1)
@@ -118,9 +155,12 @@ def start_isolated_receiver(receiver):
     # partial service object that loses camera validation configuration.
     service_config=copy.deepcopy(receiver.stream.service.config)
     receiver.process=context.Process(target=_receiver_process,
-        args=(str(receiver.stream.service.state_dir),receiver._delivery_queue,receiver.stop,receiver._images,receiver.delivery_window,service_config,receiver.motion_outbox),
+        args=(str(receiver.stream.service.state_dir),receiver._delivery_queue,receiver.stop,receiver._images,receiver.delivery_window,service_config,receiver.motion_outbox,receiver._actuator),
         name='sensor-websocket-ingress',daemon=True)
     receiver.process.start()
+    if receiver._actuator is not None:
+        receiver._actuator_thread = threading.Thread(target=_deliver_actuator, args=(receiver,), daemon=True)
+        receiver._actuator_thread.start()
     receiver._image_thread=threading.Thread(target=_deliver_images,args=(receiver,),name='pushed-camera-delivery',daemon=True)
     receiver._image_thread.start()
     receiver.thread=threading.Thread(target=_deliver,args=(receiver,),

@@ -126,8 +126,10 @@ def _inverse_pose(value):
     return result
 
 
-def _calibration_error(calibration):
-    if not isinstance(calibration, dict) or calibration.get("validated") is not True:
+def _calibration_error(calibration, receiver_id=None):
+    from ground_projection import visual_intrinsic_prior
+    if not isinstance(calibration, dict) or (calibration.get("validated") is not True and
+                                             not visual_intrinsic_prior(calibration, receiver_id)):
         return "Supply validated intrinsic calibration; mounting height and pitch do not determine K."
     if not calibration.get("calibration_id") or not calibration.get("provenance"):
         return "Calibration requires calibration_id and provenance."
@@ -408,7 +410,7 @@ class SlamBackend:
             self._next_frame_index = 0
             self._geometry = self._geometry_summary({}, False)
             self._complete_snapshot_pending = False
-            self._reason = _calibration_error(self.config.get("calibration"))
+            self._reason = _calibration_error(self.config.get("calibration"), self.config.get("camera_receiver_id"))
             if self._reason:
                 self._state = "awaiting_calibration"
                 self._localization = self._empty_localization()

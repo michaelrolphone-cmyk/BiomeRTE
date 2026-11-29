@@ -53,9 +53,12 @@ class LocalAuthority:
 
 
 class RoutedRemote(ControllerRoutes):
-    def __init__(self, app, home, *, resolver=None, state_home=None, gateway_url=None):
+    def __init__(self, app, home, *, resolver=None, state_home=None, gateway_url=None,
+                 vision_provider_state=None, vision_reference_home=None):
         self.gateway_url = gateway_url or GATEWAY
         self.app, self.home = app, home
+        self.vision_reference_home = vision_reference_home or home
+        self.vision_provider_state = vision_provider_state
         self.identity = read_json(str(home/'node.json'))
         self.vision_route = None
         self.vision_scope = None
@@ -90,7 +93,7 @@ class RoutedRemote(ControllerRoutes):
 
     def resume_from_bootstrap(self, owner, path, contract, resource, task):
         try:
-            prior = read_json(str(self.home / 'vision-stream-resume.json'))
+            prior = read_json(str(self.vision_reference_home / 'vision-stream-resume.json'))
         except (OSError, ValueError):
             return None
         if (not isinstance(prior, dict)
@@ -178,12 +181,12 @@ class RoutedRemote(ControllerRoutes):
                      'contract': descriptor['contract'], 'resource': descriptor['resource'],
                      'task': task, 'generation': descriptor['generation']}
         try:
-            self.write_grant_reference(self.home / 'vision-stream-resume.json', reference)
+            self.write_grant_reference(self.vision_reference_home / 'vision-stream-resume.json', reference)
         except OSError:
             logging.warning('Could not record the Rover vision subscription reference')
         # A colocated publisher can recover its grant even while its inbox is busy.
         # An independently placed publisher still discovers grants via its inbox.
-        root = pathlib.Path(os.environ.get('ROVER_VISION_PROVIDER_STATE',
+        root = self.vision_provider_state or pathlib.Path(os.environ.get('ROVER_VISION_PROVIDER_STATE',
                                           str(self.home.with_name('biome-robot-vision'))))
         try:
             provider = read_json(str(root / 'provider-manifest.json'))
@@ -278,6 +281,69 @@ class FreshRover(Rover):
         super().broadcast(lane, message)
 
 
+class SpiderRover(FreshRover):
+    """Correlate browser requests to the same native motion lease used by agents."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.motion_replies = {}
+
+    async def motion_request(self, message):
+        user_id = message.get('id')
+        if not isinstance(user_id, str) or not 1 <= len(user_id) <= 96:
+            raise ValueError('invalid_request_id')
+        if message.get('robot_id') != 'spider':
+            raise ValueError('wrong_robot')
+        kind = message.get('type')
+        now = self.clock.lower() if self.clock else time.time()
+        if kind == 'spider.status':
+            expires = now + 0.9
+        elif kind == 'spider.command':
+            expiry_ms = message.get('expires_at_ms')
+            if type(expiry_ms) not in (int, float) or not now < expiry_ms/1000 <= now+1:
+                raise ValueError('expired_intent')
+            expires = expiry_ms/1000
+        else:
+            raise ValueError('unknown_spider_request')
+        if not self.control_ready or self.intent.full():
+            raise ValueError('motion_stream_unavailable')
+        wire_id = uuid.uuid4().hex
+        request = {key:value for key,value in message.items() if key != 'expires_at_ms'}
+        request['id'] = wire_id
+        self.sequence += 1
+        future = self.motion_replies[wire_id] = asyncio.get_running_loop().create_future()
+        try:
+            self.intent.put_nowait(dict(type='desired', sequence=self.sequence, outputs=request,
+                                        issued_at=now, expires_at=expires))
+            response = await asyncio.wait_for(future, 1.25)
+            return {**response, 'id':user_id}
+        except asyncio.TimeoutError as exc:
+            raise ValueError('motion_ack_timeout') from exc
+        finally:
+            self.motion_replies.pop(wire_id,None)
+
+    def broadcast(self, lane, message):
+        if lane != 'control':
+            return super().broadcast(lane,message)
+        from biomerte.stream_router import decode
+        metadata, _ = decode(message)
+        response = metadata.get('response')
+        if metadata.get('type') == 'ack' and isinstance(response,dict) and response.get('robot_id') == 'spider':
+            key = response.get('id')
+            future = self.motion_replies.get(key) if isinstance(key,str) else None
+            if future and not future.done():
+                future.set_result(response)
+
+    def stop(self):
+        # The actuator's short walk lease expires independently of this host.
+        if self.control_ready:
+            now = self.clock.lower() if self.clock else time.time()
+            self.sequence += 1
+            self.discard_intent()
+            self.intent.put_nowait(dict(type='desired',sequence=self.sequence,
+                    outputs={'type':'spider.command','robot_id':'spider','id':uuid.uuid4().hex,
+                             'mode':'stop','action':'none'},issued_at=now,expires_at=now+.4))
+
 def map_snapshot(rover):
     async def read(map_id, revision):
         if not isinstance(map_id, str) or type(revision) is not int or revision < 0:
@@ -302,9 +368,24 @@ async def run():
         if not hasattr(rover,'require_provider_ready'):
             raise RuntimeError('Native runtime requires versioned provider-peer readiness support')
         rover.require_provider_ready=True
+    spider = None
+    spider_resource = os.environ.get('ROVER_SPIDER_VISION_RESOURCE')
+    if spider_resource:
+        spider_state = home.with_name('biome-spider-vision')
+        manifest = read_json(str(spider_state / 'provider-manifest.json'))
+        if (manifest.get('robot_id'), manifest.get('resource')) != ('spider', spider_resource):
+            raise ValueError('Spider vision resource does not match the local provider')
+        spider_home = home / 'spider-feed'
+        spider_home.mkdir(mode=0o700, exist_ok=True)
+        spider = SpiderRover(RoutedRemote(app, home, state_home=spider_home,
+                                          vision_provider_state=spider_state, vision_reference_home=spider_home),
+                            {'robot.vision.stream:1': spider_resource,
+                             'robot.motion.stream:1': spider_resource+'.motion'}, task='spider-site-feed', clock=clock,
+                            require_provider_ready=bool(rover.local_router))
+        spider.local_router = rover.local_router
     bridge=SiteBridge(rover,derived(secret,'rover-site'),
         {'forward':1,'reverse':2,'left':3,'right':4},snapshot=map_snapshot(rover),
-        intent_ttl_ms=int(os.environ.get('ROVER_INTENT_TTL_MS','500')))
+        intent_ttl_ms=int(os.environ.get('ROVER_INTENT_TTL_MS','500')),spider=spider)
     application=bridge.app()
     async def inspect_stream(request):
         if not hmac.compare_digest(request.headers.get('X-Router-Inspect',''),derived(secret,'router-inspect')):
