@@ -15,7 +15,6 @@ from tests.test_controller_daemon import B
 
 
 class ControllerStreamPublicationTests(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(importlib.util.find_spec("websockets"), "WebSocket router transport unavailable")
     async def test_scoped_publisher_lifetime_follows_registered_owner_socket(self):
         import json
         from aiohttp import WSMsgType
@@ -91,6 +90,7 @@ class ControllerStreamPublicationTests(unittest.IsolatedAsyncioTestCase):
             await daemon.publish()
             self.assertNotIn((app.node, sid), publisher.states)
 
+    @unittest.skipUnless(importlib.util.find_spec("websockets"), "WebSocket router transport unavailable")
     async def test_real_publisher_and_router_exchange_initial_state_and_revocation(self):
         from aiohttp import ClientSession
         from websockets.asyncio.server import serve
