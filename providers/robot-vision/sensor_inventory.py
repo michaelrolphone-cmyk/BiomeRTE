@@ -35,6 +35,13 @@ class SensorInventory:
 
         if image:
             add("camera", camera, "payload", meta.get("frame_id"), received)
+        bno = meta.get("bno085") or {}
+        if bno.get("schema") == "rover.bno085.v1":
+            q = bno.get("quaternion") or {}
+            if isinstance(q.get("sequence"), int) and isinstance(q.get("age_ms"), (float, int)):
+                add("imu", camera, "bno085", (meta.get("boot_id"), q["sequence"]),
+                    received - q["age_ms"] / 1000, sensor_id="bno085." + camera,
+                    status="online" if q.get("valid") else "error")
         raw_ahrs = (packet.get("ahrs") or {}).get("ahrs") or {}
         for name in ("imu", "attitude", "mag", "barometer"):
             sample = raw_ahrs.get(name)

@@ -5,7 +5,7 @@ import threading
 import time
 from urllib.request import Request
 from camera_telemetry import CameraHTTPClient
-from capture_packet import validate_packet
+from capture_packet import publication_fields, validate_packet
 
 class SensorTickStream:
     def __init__(self, service):
@@ -77,9 +77,9 @@ class SensorTickStream:
         if getattr(self.service,'lidar',None) is not None:
             self.service.lidar.enqueue(packet,interval)
             metadata['lidar']=self.service.lidar.status()
-        for field in ("spider_motion", "bno085"):
-            if isinstance(packet.get(field), dict):
-                metadata[field] = packet[field]
+        metadata.update(publication_fields(packet))
+        if isinstance(packet.get("spider_motion"), dict):
+            metadata["spider_motion"] = packet["spider_motion"]
         if capture_interval is not None and isinstance(packet.get('ftm'),dict):
             # Preserve the device capture interval for local and remote ranging solvers.
             metadata['ranging_observation']={

@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from camera_source import CameraSource, utc_now
+from capture_packet import publication_fields
 from receiver_thread_stacks import thread_stack_snapshot
 import publication_trace
 from detector import ObjectDetector
@@ -81,6 +82,7 @@ class VisionService:
         self.legacy_rover = self.robot_identity["robot_id"] == "rover"
         self.state_dir = Path(state_dir)
         config = prepare_robot(config, self.state_dir, self.robot_identity)
+        self.primary_camera_role = config["camera"].get("role", "front")
         bind_robot_state(self.state_dir, self.robot_identity)
         self.robot_definition = {} if self.legacy_rover else model_definition(self.state_dir, self.robot_identity)
         from leased_publish import LiveFrames
@@ -687,7 +689,7 @@ class VisionService:
                 if hasattr(self.backend, "set_orientation_prior"):
                     self.backend.set_orientation_prior(attitude_prior)
                 if getattr(self,"lidar",None) is not None and hasattr(self.backend,"set_lidar_observation"):
-                    self.backend.set_lidar_observation(self.lidar.for_camera(frame,"front",self.calibration))
+                    self.backend.set_lidar_observation(self.lidar.for_camera(frame,self.primary_camera_role,self.calibration))
                 result = self.backend.track(captured.image, frame_id, measurement_time)
                 result["localization"] = self.pose_estimator.fuse(
                     result.get("localization") or unknown_localization("unavailable"), attitude_prior)
@@ -849,6 +851,7 @@ class VisionService:
         self._performance_stages["post_store_evidence"] = (time.monotonic()-stage_started)*1000
         stage_started = time.monotonic()
         live_metadata = {
+            **publication_fields(frame.get("sensor_packet")),
             "frame_id": frame_id, "source_timestamp": frame.get("source_timestamp", frame.get("capture_time")),
             "source_timestamp_status": frame.get("capture_time_status", "unknown"),
             "receive_decode_timestamp": frame.get("receive_decode_time"),
@@ -917,6 +920,7 @@ class VisionService:
                         processed_monotonic_basis='camera_receive_decode_time',
                         processing_state='complete' if same_frame else 'pending',
                         camera_delivery='independent_capture',
+                        **publication_fields(frame.get('sensor_packet')),
                         last_processed_frame_id=previous.get('frame_id'),
                         analysis={key: previous.get(key) for key in (
                             'frame_id', 'receive_decode_timestamp', 'processing_timestamp', 'processed_monotonic',
@@ -1254,7 +1258,7 @@ class VisionService:
             front=definition["camera"]
             T = np.asarray(front["T_robot_camera"], float) if front.get("T_robot_camera") is not None else None
             rig=getattr(self,"camera_rig",None)
-            definition["cameras"]={"front":{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
+            definition["cameras"]={self.primary_camera_role:{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
             if rig is not None and T is not None and (getattr(self, "legacy_rover", True) or rig.config["rear"]["enabled"]):
                 rearT=T@np.asarray(rig.config["rear"]["T_front_camera_rear_camera_m"])
                 definition["cameras"]["rear"]={"source_id":rig.config["rear"]["camera"].get("source_id"),
@@ -1297,7 +1301,7 @@ class VisionService:
         if rig is not None:
             if operation=="robot.vision.rig.status":return rig.status()
             if operation=="robot.vision.rig.configure":return rig.configure(inputs.get("configuration",inputs))
-            if inputs.get("camera_id")=="rear" and operation in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):
+            if inputs.get("camera_id")=="rear" and self.primary_camera_role != "rear" and operation in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):
                 return rig.query(operation,inputs)
         # FTM has its own clock and geometry. Do not route it through metric-map enrichment.
         if operation in ("robot.tof.status", "robot.tof.localize"):
@@ -1320,7 +1324,7 @@ class VisionService:
                 inputs.get("receiver_only") is True):
             from raw_receiver_status import receiver_status
             return receiver_status(self)
-        if inputs.get("camera_id")=="front":inputs={k:v for k,v in inputs.items() if k!="camera_id"}
+        if inputs.get("camera_id")==self.primary_camera_role:inputs={k:v for k,v in inputs.items() if k!="camera_id"}
         return dispatch(self, operation, inputs, self._query_core)
 
     def _query_core(self, operation, inputs=None):

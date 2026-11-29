@@ -114,6 +114,40 @@ class MultipleRobotTest(unittest.TestCase):
                 for service in reversed(services):
                     service.close()
 
+    def test_rear_primary_camera_publishes_device_identity_and_bno085(self):
+        from test_live_camera import frame
+        from sensor_rig_registry import configured_sensors
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "spider"
+            config = make_spider(state)
+            path = state / "sensor-push.json"
+            ingress = json.loads(path.read_text())
+            path.write_text(json.dumps({**ingress, "camera_role": "rear"}))
+            service = VisionService(config, state, camera=FakeCamera(),
+                                    detector=FakeDetector(), backend_factory=BackendFactory())
+            try:
+                packet_data = dict(packet(1000000, 1), camera_id="rear", bno={
+                    "schema": "rover.bno085.v1", "quaternion": {"sequence": 7, "valid": True, "age_ms": 1}})
+                captured = frame(1)
+                captured.metadata["sensor_packet"] = packet_data
+                fields = service._raw_live_metadata(captured, {})
+                for key in ("receiver_id", "camera_id", "boot_id"):
+                    self.assertEqual(fields[key], packet_data[key])
+                self.assertIs(fields["bno085"], packet_data["bno"])
+                self.assertEqual(list(service._robot_model()["definition"]["cameras"]), ["rear"])
+                service.inventory.observe(fields, b"jpeg")
+                self.assertIn("bno085.rear", service.inventory.samples)
+                instruments = {row["id"]:row for row in configured_sensors(service)}
+                self.assertIn("bno085.rear", instruments)
+                self.assertIn("camera.rear", instruments)
+                self.assertNotIn("camera.front", instruments)
+                self.assertIsNone(instruments["camera.rear"]["T_body_sensor"])
+                service.sensor_ticks.publish(packet_data, 2., 2.01)
+                from capture_packet import publication_fields
+                self.assertNotIn("bno085", publication_fields({"bno":{"schema":"unrecognized"}}))
+            finally:
+                service.close()
+
     def test_spider_named_depth_sources_share_only_its_calibrated_camera(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)/"spider"

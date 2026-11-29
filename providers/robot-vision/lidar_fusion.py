@@ -142,7 +142,7 @@ class LidarFusion:
         if not packet.get("lidar"):return
         if self.robot_id is not None:
             role = packet.get("camera_id")
-            if role == "front":
+            if role == self.service.primary_camera_role:
                 expected = self.service.config["camera"]["source_id"]
             elif role == "rear":
                 rear = self.service.camera_rig.sensors.config or {}

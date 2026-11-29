@@ -81,6 +81,9 @@ def prepare_robot(config, state, identity):
         raise ValueError("robot_camera_identity_required")
     if camera.get("capture_transport") == "websocket_push":
         ingress = json.loads((state / "sensor-push.json").read_text())
+        camera["role"] = ingress.get("camera_role", "front")
+        if camera["role"] not in ("front", "rear"):
+            raise ValueError("invalid_primary_camera_role")
         if ingress.get("receiver_id") != receiver:
             raise ValueError("robot_camera_ingress_identity_mismatch")
         if type(ingress.get("port")) is not int or not 1 <= ingress["port"] <= 65535:

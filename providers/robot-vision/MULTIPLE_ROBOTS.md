@@ -38,7 +38,7 @@ to qualify servo-based foot positions and displacement.
    ```json
    {
      "robot": {"id": "spider", "model": "lafvin-spider"},
-     "camera": {"source_id": "spider-camera", "capture_transport": "websocket_push"}
+     "camera": {"source_id": "rear-c40f3104291c", "capture_transport": "websocket_push"}
    }
    ```
 
@@ -60,25 +60,34 @@ to qualify servo-based foot positions and displacement.
    For later robots, use a different instance ID, state directory, receiver ID,
    port and token. Each new model can be supplied in its own `robot-model.json`
    with the corresponding profile.
-4. Qualify the camera intrinsics for the actual image resolution. Use
-   `robot.vision.rig.configure:1` or write `STATE/sensor-rig.json` with schema
-   `rover.sensor-rig/1`, the instance's `robot_id`, a positive `revision`, and
-   a `lidar` dictionary keyed by `spider-tof-0` and `spider-tof-1`. For each
-   measured mount, set its `camera_id` to `front`, since both sensors report
-   through the same ESP32-S3. Set `projection_camera_id` to `front` for the
-   forward-facing grid and to `null` for the rearward grid with the
-   single-camera configuration. The rearward grid still contributes to the
-   LiDAR map when it has a qualified pose. If a rear camera is added and
-   calibrated, set `projection_camera_id` to `rear` for the rearward grid.
-   Set `validated`, `T_front_camera_sensor_m`, horizontal and vertical field of view,
-   `flip_x`, `flip_y`, `valid_statuses` and `distance_semantics`. Each
-   transform maps the sensor's right/down/forward optical axes into the front
-   camera's optical axes. For body-frame LiDAR poses, also supply the measured
-   `camera.T_robot_camera` in the body model. Raw grids remain visible before
-   calibration. The body model assigns `spider-tof-0` to forward and
-   `spider-tof-1` to rearward. Check the forward and rearward LPn wiring against those IDs
-   when calibrating. Each grid can supply depth to its matching optical view
-   and contribute points behind or ahead of the robot to the same map.
+4. The installed Spider uses its rear camera as the primary SLAM camera.
+   The ESP32-S3 publishes JPEGs and BNO085 reports over Wi-Fi. Both
+   LiDAR connectors currently report invalid ranges. Keep the `lidar`
+   dictionary in `STATE/sensor-rig.json` empty until the range sensors
+   are fitted and their mounts measured. Raw samples and orientation are
+   available independently of metric calibration.
+
+   | Range grid ID on this camera | Physical direction in body axes | Ingress `camera_id` | `projection_camera_id` after mount calibration |
+   | --- | --- | --- | --- |
+   | `front` | Forward (+X) | `rear` | `null` |
+   | `rear` | Rearward (−X) | `rear` | `rear` |
+
+   Verify each connector's ID by observing a target in its field of view.
+   Qualify the primary camera intrinsics at its actual resolution. For each
+   measured mount, save `T_front_camera_sensor_m`, horizontal and vertical
+   fields of view, `flip_x`, `flip_y`, `valid_statuses`, `distance_semantics`
+   and `validated`. The historical field name `T_front_camera_sensor_m`
+   denotes the transform from the sensor's right/down/forward optical
+   coordinates to the primary SLAM camera's optical coordinates. On this
+   Spider that reference camera faces rearward. Supply its measured
+   `camera.T_robot_camera` in `STATE/robot-model.json` for body-frame poses.
+
+   The rig schema is `rover.sensor-rig/1` with the instance's `robot_id`, a
+   positive `revision` and a `lidar` dictionary keyed by those wire IDs.
+   Use `STATE/sensor-rig.json` or the `sensor_rig` field of
+   `robot.vision.rig.configure:1`. Both calibrated grids can contribute
+   to the same map. Only the rearward grid overlaps the installed camera's
+   view and supplies depth to its images.
 
 ## Send a walk or pose
 
@@ -95,7 +104,8 @@ and acknowledged sequences, joint targets and servo odometry. The command reply
 reports queue acceptance. Servo odometry and raw `bno085` readings retain
 their own frames and qualification. Applications can compare them with the
 spider's visual and LiDAR map without treating servo targets as measured angles
-or BNO085 game rotation as an absolute compass heading.
+or an uncalibrated BNO085 heading as a qualified compass bearing. The installed
+rear module reports the absolute SH-2 rotation vector in sensor-body axes.
 
 ## Lease the Spider from another client
 
