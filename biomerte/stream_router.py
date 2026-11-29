@@ -1,7 +1,7 @@
 """Persistent leased-stream router. Run behind the public gateway with TLS.
 
-No message is an action, database record or journal entry. One controller read
-per session validates the resource fence independently of message volume.
+Attachments validate a current grant. Push-capable authorities report lease
+changes separately from command and telemetry delivery.
 """
 import asyncio
 import base64
@@ -16,6 +16,7 @@ import time
 import uuid
 
 from .store import Fault, encode
+from .stream_lifecycle import Lifecycle, PROTOCOL, publisher_request, release_consumers
 
 
 def credential(value, secrets, now=None):
@@ -67,6 +68,11 @@ class Session:
         self.control_clock = control_clock
         self.quarantined = False
         self.validated_until = grant.get("expires_at", 0)
+        self.lifecycle_push = False
+        self.lifecycle_changed = asyncio.Event()
+        self.lifecycle_revision = 0
+        self.allowed_consumers = None
+        self.renewal = None
         self.grant = grant
         self.peers = {}
         self.sequences = {}
@@ -111,6 +117,8 @@ class Session:
 
     def check(self, role, lane, message, now=None, sender=None):
         g = self.grant
+        if self.closed or ("expires_at" in g and (time.time() if now is None else now) >= self.validated_until):
+            raise Fault("Stream lease expired", 409)
         meta, payload = decode(message, g['limits']['max_message_bytes'], lane=lane)
         if lane not in g.get('lanes', ['data']):
             raise Fault('Lane outside stream grant', 403)
@@ -146,13 +154,17 @@ class Session:
         self.sequences[(role, lane, sender)] = seq
         return meta, payload
 
-    async def close(self, reason='Stream revoked'):
+    def detach_all(self):
         if self.closed:
-            return
+            return []
         self.closed = True
+        self.lifecycle_changed.set()
         peers = list(self.peers.values())
         self.peers.clear()
-        await asyncio.gather(*(p.close(1008, reason) for p in peers), return_exceptions=True)
+        return peers
+
+    async def close(self, reason='Stream revoked'):
+        await asyncio.gather(*(p.close(1008, reason) for p in self.detach_all()), return_exceptions=True)
 
 
 class Peer:
@@ -192,6 +204,7 @@ class Router:
         self.sessions = {}
         self.tasks = {}
         self.validating = {}
+        self.lifecycle = Lifecycle(self)
         self.diagnostics = deque(maxlen=32)
         self.reported = {}
 
@@ -228,6 +241,8 @@ class Router:
                 roles[role][lane] = roles[role].get(lane, 0) + 1
         return {'sessions': len(self.sessions), 'stream_peers': peers,
                 'recent_errors': list(self.diagnostics),
+                'lifecycle_publishers': sorted(self.lifecycle.links),
+                'lifecycle_sessions': sum(s.lifecycle_push and not s.closed for s in self.sessions.values()),
                 'quarantined_sessions': [{'id': s.grant['id'], 'authority': s.grant['authority']}
                                          for s in self.sessions.values() if s.quarantined]}
 
@@ -274,6 +289,9 @@ class Router:
     async def watch(self, session):
         try:
             while not session.closed:
+                if session.lifecycle_push:
+                    await self.lifecycle.watch(session)
+                    break
                 try:
                     current = await self.validate(session.grant)
                 except Exception as error:
@@ -287,36 +305,53 @@ class Router:
                     session.quarantine(True)
                 else:
                     session.validated_until = current.get('expires_at', session.validated_until)
-                    allowed = current.get('consumers')
-                    released = []
-                    if allowed is not None:
-                        for key, peer in list(session.peers.items()):
-                            if key[0] == 'server' and peer.consumer and peer.consumer not in allowed:
-                                session.peers.pop(key)
-                                released.append(peer)
+                    await release_consumers(session, current.get("consumers"))
                     session.quarantine(False)
-                    for peer in released:
-                        await peer.close(1008, 'Subscription released')
+                    self.enable_lifecycle(session, current)
+                    if session.lifecycle_push:
+                        continue
                 await asyncio.sleep(1)
         finally:
-            self.sessions.pop(session.grant['id'], None)
-            self.tasks.pop(session.grant['id'], None)
+            if self.sessions.get(session.grant["id"]) is session:
+                self.sessions.pop(session.grant["id"], None)
+                self.tasks.pop(session.grant["id"], None)
+                self.lifecycle.subscriptions_changed(session.grant["authority"])
+
+    def enable_lifecycle(self, session, current):
+        authority = session.grant["authority"]
+        if (not session.lifecycle_push and authority in self.lifecycle.links
+                and current.get("lifecycle_push") == PROTOCOL):
+            session.lifecycle_push = True
+            self.lifecycle.subscriptions_changed(authority)
 
     async def attach(self, socket, path, authorization):
+        if publisher_request(path, authorization):
+            return await self.lifecycle.serve(socket, path, authorization)
         grant = credential(authorization.removeprefix('Stream '), self.secrets)
         session_id, lane = path.strip('/').split('/')
         if session_id != grant['id'] or lane not in grant.get('lanes', ['data']):
             raise Fault('Attachment binding mismatch', 403)
+        prior = self.sessions.get(session_id)
+        revision = prior.lifecycle_revision if prior else None
         current = await self.validate(grant)
         role = grant['role']
-        if role == 'server' and grant.get('consumer') and grant['consumer'] not in current.get('consumers', []):
+        if (role == 'server' and (grant.get('consumer') or 'consumers' in current)
+                and (grant.get('consumer') or grant['lease']) not in current.get('consumers', [])):
             raise Fault('Stream subscription released', 403)
         session = self.sessions.get(session_id)
+        if prior is not None and (prior.closed or session is not prior):
+            raise Fault("Superseded stream epoch", 409)
         if not session:
             session = self.sessions[session_id] = Session(grant, self.peer_status, self.control_clock)
+            session.validated_until = current.get("expires_at", grant["expires_at"])
+            self.enable_lifecycle(session, current)
             self.tasks[session_id] = asyncio.create_task(self.watch(session))
         if session.closed or session.grant['epoch'] != grant['epoch']:
             raise Fault('Superseded stream epoch', 409)
+        if (role == "server" and session is prior and revision != session.lifecycle_revision
+                and session.allowed_consumers is not None
+                and (grant.get("consumer") or grant["lease"]) not in session.allowed_consumers):
+            raise Fault("Stream subscription released", 403)
         identity = grant.get('attachment_id') or uuid.uuid4().hex
         key = (role, lane, identity)
         # Credentials may be reused by independent connections; each is separate.
@@ -334,6 +369,8 @@ class Router:
                 nonlocal window, count
                 # Attachment subscribes; it never emits a saved desired state.
                 async for message in socket:
+                    if session.closed or session.peers.get(key) is not peer:
+                        return
                     if pump.done():
                         pump.result()
                     now = time.monotonic()
@@ -380,6 +417,8 @@ class Router:
                 session.peers.pop(key, None)
                 if lane == 'control':session.notify_control_status()
             session.sequences.pop((role, lane, identity), None)
+            if session.lifecycle_push and not session.peers:
+                await session.close("All stream peers detached")
             reader.cancel()
             pump.cancel()
             await asyncio.gather(reader, pump, return_exceptions=True)

@@ -287,6 +287,16 @@ class SpiderRover(FreshRover):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.motion_replies = {}
+        self.motion_observers = set()
+
+    @contextlib.asynccontextmanager
+    async def motion_updates(self):
+        queue = asyncio.Queue(1)
+        self.motion_observers.add(queue)
+        try:
+            yield queue
+        finally:
+            self.motion_observers.discard(queue)
 
     async def motion_request(self, message):
         user_id = message.get('id')
@@ -324,6 +334,24 @@ class SpiderRover(FreshRover):
 
     def broadcast(self, lane, message):
         if lane != 'control':
+            if lane == 'vision' and self.motion_observers:
+                from biomerte.stream_router import decode
+                record, _ = decode(message)
+                packet = record.get('sensor_packet') or {}
+                motion = record.get('spider_motion') or packet.get('spider_motion')
+                receiver = packet.get('receiver_id') or record.get('receiver_id') or record.get('source_id')
+                age = record.get('capture_age_upper_s')
+                processed = record.get('processed_monotonic')
+                if (receiver == 'spider-actuator' and isinstance(motion,dict) and
+                        type(age) in (int,float) and type(processed) in (int,float)):
+                    elapsed = time.monotonic() - processed
+                    if 0 <= elapsed and 0 <= age and age + elapsed < .6:
+                        sample = dict(type='spider.motion', robot_id='spider',
+                                      spider_motion=motion, capture_age_upper_s=age + elapsed)
+                        for queue in self.motion_observers:
+                            if queue.full():
+                                queue.get_nowait()
+                            queue.put_nowait(sample)
             return super().broadcast(lane,message)
         from biomerte.stream_router import decode
         metadata, _ = decode(message)

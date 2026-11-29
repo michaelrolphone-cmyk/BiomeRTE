@@ -191,6 +191,44 @@ class SiteBridge:
             value = await self.snapshot(body.get('map_id'), body.get('revision'))
             return web.json_response(value)
 
+        async def spider_reply(source, data):
+            value = None
+            try:
+                value = json.loads(data)
+                if not isinstance(value,dict):
+                    raise ValueError('invalid_request')
+                return await source.motion_request(value)
+            except (ValueError, RuntimeError) as error:
+                return dict(type='spider.error', robot_id='spider',
+                            id=value.get('id') if isinstance(value,dict) else None,
+                            reason=str(error)[:120])
+
+        async def spider_control(request):
+            if self.spider is None:
+                raise web.HTTPNotFound()
+            socket = web.WebSocketResponse(heartbeat=20, max_msg_size=4096)
+            await socket.prepare(request)
+            async with self.spider.motion_updates() as observations:
+                async def publish():
+                    while True:
+                        await socket.send_json(await observations.get())
+
+                async def receive():
+                    async for message in socket:
+                        if message.type == web.WSMsgType.TEXT:
+                            await socket.send_json(await spider_reply(self.spider, message.data))
+
+                tasks = [asyncio.create_task(publish()), asyncio.create_task(receive())]
+                try:
+                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in done:
+                        task.result()
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            return socket
+
         async def live(request):
             lane = request.match_info['lane']
             source = self.spider if lane == 'spider' else self.rover
@@ -240,17 +278,7 @@ class SiteBridge:
                     previously_held = False
                     async for message in socket:
                         if lane == 'spider' and message.type == web.WSMsgType.TEXT:
-                            value = None
-                            try:
-                                value = json.loads(message.data)
-                                if not isinstance(value,dict):
-                                    raise ValueError('invalid_request')
-                                reply = await source.motion_request(value)
-                            except (ValueError, RuntimeError) as error:
-                                reply = {'type':'spider.error','robot_id':'spider',
-                                         'id':value.get('id') if isinstance(value,dict) else None,
-                                         'reason':str(error)[:120]}
-                            await socket.send_json(reply)
+                            await socket.send_json(await spider_reply(source, message.data))
                             continue
                         if lane != 'control':continue
                         if message.type != web.WSMsgType.TEXT:continue
@@ -337,6 +365,7 @@ class SiteBridge:
         app.router.add_get('/api/state', state)
         app.router.add_post('/api/controls', controls)
         app.router.add_post('/api/map/snapshot', snapshot)
+        app.router.add_get('/api/live/spider-control', spider_control)
         app.router.add_get('/api/live/{lane}', live)
         async def start(app):
             await self.rover.start()

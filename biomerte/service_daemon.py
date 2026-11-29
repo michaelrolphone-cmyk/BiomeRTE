@@ -884,6 +884,9 @@ class AuthorityDaemon:
         self.app=Application(config["authority_home"],controller_runtime=runtime)
         authority_type=ControllerAuthority if controller else ScopedAuthority
         self.authority=authority_type(self.app,config,self.binding)
+        if controller:
+            from .controller_stream_lifecycle import stream_publishers
+            self.authority.stream_publishers = stream_publishers(self)
         self.lock=asyncio.Lock()
         self.event_lock=asyncio.Lock()
         self.connected=False
@@ -920,6 +923,10 @@ class AuthorityDaemon:
             # even when snapshot construction already consumed the dirty list.
             self.confirmed_controller_publication = None
             result = await publish_controller(self)
+            # This snapshot came from the exact transaction that constructed
+            # the root. Tell the router only after its durable publication.
+            for publisher in getattr(self.authority, "stream_publishers", {}).values():
+                publisher.published(self.authority.checkpoint_streams)
             self.confirmed_controller_publication = result
             self.controller_publication_refresh_at = time.monotonic() + 5
             return result
@@ -1136,13 +1143,13 @@ class AuthorityDaemon:
     @staticmethod
     def stream_grant_metadata(descriptor):
         return {key: value for key, value in descriptor.items()
-                if key not in ("url", "role", "attachment_credential", "subscription_lease")}
+                if key not in ("url", "role", "attachment_credential", "subscription_lease", "lifecycle_push")}
 
     def remember_stream_grant(self, message, reply):
         if reply["status"] != 200:
             return
         if message.get("type") == "inspect":
-            grant = reply.get("grant") or {}
+            grant = self.stream_grant_metadata(reply.get("grant") or {})
         elif (message.get("envelope") or {}).get("operation") in (
                 "stream.inspect", "stream.attach", "stream.open", "stream.resume"):
             grant = self.stream_grant_metadata(reply.get("result") or {})
@@ -1207,7 +1214,7 @@ class AuthorityDaemon:
             if message["type"] == "inspect":
                 field = "grant"
                 value = await asyncio.to_thread(self.authority.inspect, key[1], key[0])
-                current = value
+                current = self.stream_grant_metadata(value)
             else:
                 field = "result"
                 value = await asyncio.to_thread(self.authority.call, message["envelope"], False)
@@ -1677,6 +1684,7 @@ class AuthorityDaemon:
 
         dispatcher = asyncio.create_task(dispatch_queue())
         event_dispatcher = asyncio.create_task(dispatch_event_queue())
+        publishers = []
         try:
             async for event in ws:
                 if event.type != WSMsgType.TEXT:
@@ -1690,6 +1698,9 @@ class AuthorityDaemon:
                     if type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0:
                         rpc_timeout = timeout
                     self.connected = True
+                    if not publishers:
+                        publishers = [asyncio.create_task(link.run()) for link in
+                                      getattr(self.authority, "stream_publishers", {}).values()]
                     continue
                 band = self.authority_request_band(message)
                 if sum(outstanding.values()) >= rpc_limit:
@@ -1733,6 +1744,9 @@ class AuthorityDaemon:
                     enqueue(message)
         finally:
             stopping = True
+            for task in publishers:
+                task.cancel()
+            await asyncio.gather(*publishers, return_exceptions=True)
             fast_tasks = fast_inspections | fast_attachments | fast_provider_polls | fast_results | fast_demand
             for task in fast_tasks:
                 task.cancel()

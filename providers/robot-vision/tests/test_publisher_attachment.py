@@ -1,6 +1,9 @@
 """The native publisher uses two event loops for the same vision session."""
 from concurrent.futures import Future, ThreadPoolExecutor
+import asyncio
+import json
 from pathlib import Path
+import queue
 import sys
 import threading
 import time
@@ -8,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from leased_streams import VisionStreams, publication_grant
+from leased_streams import PublisherGrant, VisionStreams, close_at_expiry, publication_grant
 
 
 def grant(**changes):
@@ -19,6 +22,112 @@ def grant(**changes):
 
 
 class PublisherAttachmentTests(unittest.TestCase):
+    def test_open_motion_wire_accepts_commands_after_owner_renews(self):
+        attached = threading.Event()
+        acks = queue.Queue()
+        sent = []
+        session = grant(resource='robot.motion', contract='robot.motion.stream:1',
+                        lane='control', expires_at=time.time() + .6)
+
+        class Wire:
+            async def __aenter__(self):
+                self.loop = asyncio.get_running_loop()
+                self.inbox = asyncio.Queue()
+                return self
+
+            async def __aexit__(self, *exc):
+                pass
+
+            async def __aiter__(self):
+                attached.set()
+                while True:
+                    yield await self.inbox.get()
+
+            async def send(self, data):
+                acks.put(json.loads(data))
+
+            async def close(self):
+                self.fail_closed = True
+
+        wire = Wire()
+        class Remote:
+            def call(self, operation, args):
+                sent.append((operation, args))
+                return dict(session, role='provider', url='ws://localhost/session',
+                            attachment_credential='test')
+
+        class Clock:
+            async def start(self): pass
+            async def close(self): pass
+            upper = staticmethod(time.time)
+
+        def command(epoch, sequence):
+            now = time.time()
+            record = dict(type='desired', sequence=sequence, authority='node', generation=1,
+                          epoch=epoch, issued_at=now-.05, expires_at=now+.6,
+                          outputs=dict(type='spider.command', id=str(sequence), robot_id='spider',
+                                       mode='pose', action='zero'))
+            wire.loop.call_soon_threadsafe(wire.inbox.put_nowait, json.dumps(record))
+            return acks.get(timeout=2)['response']
+
+        streams = VisionStreams(Remote(), 'unused', motion_binding=('robot.motion', 'spider'))
+        with patch('websockets.asyncio.client.connect', return_value=wire), \
+                patch('biomerte.control_clock.ControlClock', Clock), \
+                patch('biome_provider.VisionClient.query', return_value={'robot_id':'spider'}) as query:
+            streams.update([session])
+            try:
+                self.assertTrue(attached.wait(2))
+                self.assertEqual(command('epoch', 1)['type'], 'spider.result')
+                streams.update([dict(session, expires_at=session['expires_at'] + 600)], resume_hint=True)
+                self.assertEqual(streams.lane_grants['session:control'].active['expires_at'], session['expires_at'])
+                streams.update([dict(session, expires_at=session['expires_at'] + 60)])
+                time.sleep(max(0, session['expires_at'] - time.time()) + .03)
+                self.assertEqual(command('epoch', 2)['type'], 'spider.result')
+                self.assertEqual(command('old', 3)['reason'], 'stale_lease')
+                self.assertFalse(getattr(wire, 'fail_closed', False))
+                self.assertEqual(query.call_count, 2)
+                self.assertEqual(sent, [('stream.attach', {'session':'session', 'role':'provider'})])
+            finally:
+                streams.close()
+
+    def test_renewal_is_bound_to_live_identity_and_does_not_revive_an_expired_grant(self):
+        hint = grant(expires_at=101.)
+        with patch('leased_streams.time.time', return_value=100.):
+            lane = PublisherGrant(hint)
+            active = lane.attach(dict(hint, role='provider'))
+            for change in ({'epoch':'other'}, {'generation':2}, {'provider':'other'},
+                           {'lease':'other'}, {'authority':'other'}, {'resource':'other'}):
+                self.assertFalse(lane.observe(dict(hint, expires_at=150., **change)))
+            self.assertEqual(active['expires_at'], 101.)
+        with patch('leased_streams.time.time', return_value=102.):
+            self.assertTrue(lane.observe(dict(hint, expires_at=150.)))
+            self.assertEqual(active['expires_at'], 101.)
+            self.assertEqual(lane.attach(dict(hint, expires_at=150.))['expires_at'], 150.)
+
+    def test_idle_vision_or_map_wire_retires_at_the_renewed_deadline(self):
+        async def exercise():
+            closed = asyncio.Event()
+            disconnected = asyncio.Event()
+            class Local:
+                def abort(self): disconnected.set()
+            class Wire:
+                async def close(self):
+                    self_test.assertTrue(disconnected.is_set())
+                    closed.set()
+            self_test = self
+            deadline = time.time() + .04
+            lane = PublisherGrant(grant(expires_at=deadline))
+            active = lane.attach(dict(lane.hint, role='provider'))
+            timer = asyncio.create_task(close_at_expiry(Wire(), active, Local()))
+            await asyncio.sleep(0)
+            lane.observe(dict(lane.hint, expires_at=deadline+.12))
+            await asyncio.sleep(.065)
+            self.assertFalse(closed.is_set())
+            self.assertFalse(disconnected.is_set())
+            await asyncio.wait_for(timer, 1)
+            self.assertTrue(closed.is_set())
+        asyncio.run(exercise())
+
     def test_real_lane_threads_share_one_provider_attachment_and_open_both_sockets(self):
         both_waiting = threading.Event()
         release = threading.Event()

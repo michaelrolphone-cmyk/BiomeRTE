@@ -783,7 +783,7 @@ def serve(cfg):
                     and grant.get("resource") == cfg["resource"]
                     and all(isinstance(grant.get(key), str) and grant[key] for key in ("id", "authority", "epoch"))
                     and type(grant.get("generation")) is int and grant["id"] != resumed_session):
-                live_streams.update([grant])
+                live_streams.update([grant], resume_hint=True)
                 resumed_session = grant["id"]
 
         resume_live_stream()

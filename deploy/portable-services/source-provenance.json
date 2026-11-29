@@ -61,9 +61,16 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/stream_inspection.py"
     },
     {
-      "adaptations": "Share concurrent authority reads and hold telemetry sockets without payload during transient validation failures.",
-      "bytes": 26851,
-      "packaged_sha256": "9b2338e36a1d40eec00d548f61dae283d7154f775be69f35b7b386426c40fdc2",
+      "bytes": 9414,
+      "packaged_sha256": "6fa4cc03a37b5db818d43e0bb1db9b2eba00ffd37e4afcc4876e8e3707832a51",
+      "path": "biomerte/stream_lifecycle.py",
+      "sha256": "6fa4cc03a37b5db818d43e0bb1db9b2eba00ffd37e4afcc4876e8e3707832a51",
+      "source": "repository:biomerte/stream_lifecycle.py"
+    },
+    {
+      "adaptations": "Use authenticated lifecycle changes and local expiry for negotiated leases. Preserve legacy watcher negotiation and independent sensor delivery.",
+      "bytes": 29218,
+      "packaged_sha256": "d1efeb496d4a6a1abe207785cbdc630e8acd6c673d655ea377ddeaded18e4d88",
       "path": "biomerte/stream_router.py",
       "sha256": "f57c3ba0a57e7c7d33557bfbb4a9eb40d49e2d7d48679a31c1fd3abffc488f43",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/stream_router.py"
@@ -94,7 +101,7 @@
     {
       "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
       "bytes": 17277,
-      "packaged_sha256": "d942a5b9bf0f8bafad53f4452326101d0987a5068865961c692b2aa84765a2b7",
+      "packaged_sha256": "aad9d23f4438b69548500d92e93e75009b6ae442b3f2eb567d703b174a2f3d98",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"
@@ -102,7 +109,7 @@
     {
       "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
       "bytes": 22228,
-      "packaged_sha256": "e86ea014cc2992532c8ec5b271ad6cb14a6242d540b160f9e00a5c468ffcf634",
+      "packaged_sha256": "96d6c5aa11f9bb6d9007aa2f2c286e5295307675192d25dc62664a8fbc6597b6",
       "path": "rover_transport.py",
       "sha256": "443b5f50bea96d90876f4a3cbe3f05c1fd17ac36632eb9d63e1eb57a9ffb1d22",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_transport.py"
@@ -110,7 +117,7 @@
     {
       "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
       "bytes": 17147,
-      "packaged_sha256": "64b798ef7542addbd3c8f2971f24cbbc3270d5fe5930944572a7cf2faecf9d6c",
+      "packaged_sha256": "6bc58936bb5831f980112b1fdb61803c2ae23bcf0899abc1089b5446bba68fd6",
       "path": "site_bridge.py",
       "sha256": "7e1724fd22caf289e275dbcc763a916a7c8b8ceb07393bf5a769eb1e9a30c217",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/site_bridge.py"

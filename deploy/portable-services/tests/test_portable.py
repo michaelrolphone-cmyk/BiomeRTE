@@ -117,7 +117,9 @@ class Configuration(unittest.TestCase):
 
     def test_source_capture_bytes_and_runtime_import_boundary(self):
         value = json.loads((PORTABLE / "source-provenance.json").read_text())
-        self.assertEqual(len(value["files"]), 16)
+        self.assertEqual(len(value["files"]), 17)
+        self.assertEqual((PORTABLE / "source/biomerte/stream_lifecycle.py").read_bytes(),
+                         (ROOT / "biomerte/stream_lifecycle.py").read_bytes())
         for item in value["files"]:
             digest = hashlib.sha256((PORTABLE / "source" / item["path"]).read_bytes()).hexdigest()
             self.assertEqual(digest, item["packaged_sha256"], item["path"])
