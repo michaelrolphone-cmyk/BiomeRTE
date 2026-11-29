@@ -510,9 +510,12 @@ class RedeploymentHold(unittest.TestCase):
                 'quiescent': True, 'method': 'provider_stopped',
                 'observation': {'service': 'fixture', 'state': 'stopped'}}}}})
         self.complete(hold)
-        for lease in (self.lease(first), self.lease(second)):
-            if lease['state'] == 'fencing':
-                self.fence(lease)
+        self.assertEqual('fencing', self.lease(first)['state'])
+        self.assertEqual('fencing', self.lease(second)['state'])
+        fences = self.call('provider.poll', {'provider': first['provider']})['fences']
+        self.assertEqual([first['id']], [lease['id'] for lease in fences])
+        self.fence(fences[0])
+        self.assertEqual('bound', self.lease(second)['state'])
         fresh = self.call('stream.open', {'lease': first['id']})
         shared = self.call('stream.open', {'lease': second['id']})
         self.assertEqual(fresh['id'], shared['id'])

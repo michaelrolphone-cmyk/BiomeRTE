@@ -43,6 +43,19 @@ class FakeClient:
 
 
 class QueryTests(unittest.TestCase):
+    def test_spider_model_offers_reuse_deployed_immutable_contracts(self):
+        from biomerte.providers import contract_record
+        from biomerte.store import digest
+        cfg = {"provider": "test", "resource": "spider", "slots": 2,
+               "robot_id": "spider", "model": "lafvin-spider"}
+        expected = {
+            "robot.body.model:1": ("be1a330a252155b3655a24261cb2ef6d26a5476e4c10d725a1e655d306b29dac", "geometry"),
+            "robot.control.model:1": ("5624c7c24877721c9019eee243664370a468d7d218069ac5c082a1c5abd271e3", "gait"),
+        }
+        for name, (fingerprint, term) in expected.items():
+            self.assertEqual(digest(contract_record(**adapter.CONTRACTS[name])), fingerprint)
+            self.assertIn(term, adapter.offer(cfg, name, "ready")["usage"]["before"])
+
     def payload(self, data=b"jpeg-test-frame"):
         return {
             "snapshot_id": "snapshot-7", "map_id": "persistent-map", "map_revision": 11,

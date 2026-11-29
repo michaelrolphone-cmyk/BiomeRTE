@@ -149,6 +149,12 @@ def contract_definitions():
     definitions.append(modern)
     legacy_descriptions = {'robot.vision.metadata': 'Source, calibration, implementation and coordinate metadata.', 'robot.camera.light.set': 'One-shot partial camera light update: on, brightness 0..255, rgb three bytes; inspect unknown outcomes before retry.', 'robot.vision.project_ground': 'Intersect an individually confirmed floor pixel with the calibrated ground plane.'}
     legacy_guidance = {'robot.vision.metadata': {'before': 'Read robot.body.model:1 and robot.metric.status:1. robot.camera.light.set:1 illuminates the view for driving. First-DMA capture timestamps are not calibrated exposure times.'}, 'robot.camera.light.set': {'before': 'The onboard LED illuminates the camera view for driving. Partial on/brightness/rgb update; inspect uncertain outcomes before retry.'}, 'robot.vision.project_ground': {'before': 'Legacy v1 schema; use robot.vision.project_ground:2 to project onto the floor plane without a caller contact assertion.'}}
+    # V1 definitions were enrolled by the original Rover. Robot-specific
+    # advice belongs on each offer because the global definitions are immutable.
+    legacy_descriptions.update({
+        "robot.body.model": "Metric body dimensions, wheelbase, track, camera/sonar/AHRS rigid mounts and always-on-floor invariant.",
+        "robot.control.model": "Relay motion map: 1 forward, 2 back, 3 left, 4 right. Binary on/off, no PWM; speed depends on continuous on-duration; curve not yet calibrated.",
+    })
     for item in definitions:
         if item["version"] == 1 and item["name"] in legacy_descriptions:
             item["description"] = legacy_descriptions[item["name"]]
@@ -474,6 +480,10 @@ def offer(cfg, contract, state):
     if cfg.get("robot_id") not in (None, "rover"):
         usage["before"] = ("Send this query to the resource for robot " + cfg["robot_id"] + ". "
                            + usage["before"])
+        if contract == "robot.body.model:1":
+            usage["before"] += " Read this robot's body geometry, actuators, sensor mounts and measurement qualifications."
+        if contract == "robot.control.model:1" and cfg.get("model") == "lafvin-spider":
+            usage["before"] += " Read the gait, pose, calibration and joint commands on the Spider resource."
         if contract == "robot.vision.project_ground:1":
             usage["before"] = "Use confirmed_floor_contact only for a known floor pixel and a qualified current camera-to-floor pose."
     return dict(provider=cfg["provider"], contract=contract, resource=cfg["resource"],

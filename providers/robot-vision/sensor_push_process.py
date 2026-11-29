@@ -9,6 +9,26 @@ from pathlib import Path
 from types import SimpleNamespace
 from sensor_delivery import RecentReadings, freshness_window
 
+
+def offer_latest(mailbox, value):
+    """Replace a waiting snapshot without making a device ACK wait for the parent."""
+    try:
+        mailbox.put_nowait(value)
+        return
+    except queue.Full:
+        pass
+    try:
+        mailbox.get_nowait()
+    except queue.Empty:
+        # The consumer may just have taken it, or the feeder may still be
+        # serializing it. Retry the write once in case the slot is available.
+        pass
+    try:
+        mailbox.put_nowait(value)
+    except queue.Full:
+        pass
+
+
 class _QueueSink:
     def __init__(self, state_dir, delivery, images, window, config, actuator=None):
         self.service=SimpleNamespace(state_dir=Path(state_dir), config=config)
@@ -39,22 +59,10 @@ class _QueueSink:
                 except queue.Full:
                     continue
     def push_jpeg(self,*args):
-        try:
-            self.images.put_nowait(args)
-        except queue.Full:
-            try:
-                self.images.get_nowait()
-            except queue.Empty:
-                # An item still being serialized already occupies the only slot.
-                return
-            self.images.put_nowait(args)
+        offer_latest(self.images, args)
 
     def publish_actuator(self, packet, interval):
-        try:
-            self.actuator.put_nowait((packet, interval))
-        except queue.Full:
-            # Keep device/command acknowledgment independent of parent scheduling.
-            pass
+        offer_latest(self.actuator, (packet, interval))
 
     def ingress_metrics(self, metrics):
         self.readings.put(time.monotonic(), ('metrics',dict(metrics)))
