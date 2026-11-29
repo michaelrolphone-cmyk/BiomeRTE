@@ -1774,7 +1774,13 @@ def handler_for(service):
                         self.connection.family != socket.AF_UNIX):
                     self._respond(403, {"error": {"code": "local_trace_only"}})
                     return
-                result = service.query(body["operation"], body.get("inputs", {}))
+                if "motion_deadline" in body:
+                    if body["operation"] != robot_motion.COMMAND or body["operation"] not in service.capabilities:
+                        raise ValueError("invalid_motion_operation")
+                    result = robot_motion.request(service, body["operation"], body.get("inputs", {}),
+                                                  body["motion_deadline"])
+                else:
+                    result = service.query(body["operation"], body.get("inputs", {}))
                 self._respond(200, result)
             except KeyError as exc:
                 self._respond(404, {"error": {"code": "not_found", "message": str(exc)}})

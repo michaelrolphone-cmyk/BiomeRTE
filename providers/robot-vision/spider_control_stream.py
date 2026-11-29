@@ -2,6 +2,7 @@
 import asyncio
 import json
 import math
+import time
 
 CONTRACT = "robot.motion.stream:1"
 
@@ -35,6 +36,7 @@ def dispatch(query, record, grant, robot_id, utc_upper):
             raise ValueError("invalid_request_id")
         result["id"] = tag
         try:
+            started = time.monotonic()
             now = utc_upper()
         except RuntimeError as error:
             raise ValueError("control_clock_unavailable") from error
@@ -45,7 +47,7 @@ def dispatch(query, record, grant, robot_id, utc_upper):
         if kind == "spider.status" and set(inputs) == {"robot_id"}:
             value = query("robot.motion.status", {})
         elif kind == "spider.command":
-            value = query("robot.motion.command", inputs)
+            value = query("robot.motion.command", inputs, deadline=started + (min(expiry, grant["expires_at"]) - now))
         else:
             raise ValueError("unknown_spider_request")
         if value.get("robot_id") != robot_id:
@@ -56,18 +58,59 @@ def dispatch(query, record, grant, robot_id, utc_upper):
         return {**result, "reason": str(reason)[:120]}
 
 
-async def serve(wire, grant, sequences, query, robot_id, utc_upper):
-    async for raw in wire:
-        if not isinstance(raw, str) or len(raw) > 16384:
-            continue
-        try:
-            record = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(record,dict) or record.get("type") != "desired":
-            continue
-        result = await asyncio.to_thread(dispatch, query, record, grant, robot_id, utc_upper)
-        ack = {k:grant[k] for k in ("authority","epoch","generation")}
-        ack.update(type="ack", sequence=sequences.next(grant),
-                   command_sequence=record.get("sequence"), response=result)
-        await wire.send(json.dumps(ack, allow_nan=False))
+async def serve(wire, grant, sequences, query, robot_id, utc_upper, *, feedback=None, utc_lower=None):
+    send_lock = asyncio.Lock()
+
+    async def send(record):
+        async with send_lock:
+            if time.time() >= grant["expires_at"]:
+                return
+            record.update({k:grant[k] for k in ("authority","epoch","generation")})
+            record["sequence"] = await asyncio.to_thread(sequences.next, grant)
+            await wire.send(json.dumps(record, allow_nan=False))
+
+    async def receive():
+        async for raw in wire:
+            if not isinstance(raw, str) or len(raw) > 16384:
+                continue
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(record,dict) or record.get("type") != "desired":
+                continue
+            result = await asyncio.to_thread(dispatch, query, record, grant, robot_id, utc_upper)
+            await send(dict(type="ack", command_sequence=record.get("sequence"), response=result))
+
+    async def publish():
+        while True:
+            try:
+                async for state in feedback():
+                    if state.get("robot_id") != robot_id:
+                        continue
+                    sample_age = state.get("capture_age_upper_s")
+                    captured = None
+                    observed = state.get("status_observed_monotonic_s")
+                    if (type(sample_age) in (int,float) and math.isfinite(sample_age) and sample_age >= 0
+                            and type(observed) in (int,float) and math.isfinite(observed)):
+                        queued = time.monotonic() - observed
+                        if queued >= 0:
+                            captured = utc_lower() - sample_age - queued
+                    await send(dict(type="actuator_state", robot_id=robot_id,
+                                    captured_at_lower=captured, state=state))
+            except (OSError, ValueError, RuntimeError):
+                # The command reader remains attached while the actuator reconnects.
+                pass
+            await asyncio.sleep(.5)
+
+    if feedback is None:
+        return await receive()
+    tasks = [asyncio.create_task(receive()), asyncio.create_task(publish())]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

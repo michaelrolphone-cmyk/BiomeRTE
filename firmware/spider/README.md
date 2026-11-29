@@ -23,8 +23,10 @@ motion-signing secret. The firmware opens `/actuator` and publishes
 `spider_actuator.v1` at up to 20 Hz with actuator session, joint targets, finite
 motion state, command acknowledgements, and the active calibration. The server
 binds each command to the current actuator session and its device-clock
-deadline. A walk requires timely renewals. Losing the socket or 250 ms of
-acknowledgements during motion starts the return to stand.
+deadline. A walk requires timely renewals. A confirmed socket disconnect starts the return to stand. Walking also stops
+when the signed command expires. A missing telemetry ACK rate-limits feedback.
+When an active peer remains reachable, the device sends a fresh sample and
+resumes normal telemetry once the peer acknowledges it.
 
 The initial eight trims come from factory EEPROM bytes 0–7 and survive a
 program-only flash. Console calibration uses physical **Servo1–Servo8** order;

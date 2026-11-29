@@ -3,7 +3,7 @@ import asyncio
 import json
 import time
 
-from robot_motion import ACTUATOR_IDLE_S, capture_binding, deliver
+from robot_motion import capture_binding
 
 
 def configured(config):
@@ -45,9 +45,8 @@ async def receive(receiver, socket, clock):
     previous = -1
     pending_clock = None
     next_clock = 0
-    last_command = (None, 0)
-    last_sample = None
-    last_received = time.monotonic()
+    receiver.control.clock = clock
+    receiver.control.packet = None
     robot_id = receiver.stream.service.config["robot"]["id"]
     source = receiver.config["actuator_receiver_id"]
     metrics = {"state": "awaiting_clock", "packets": 0, "receiver_id": source}
@@ -55,27 +54,19 @@ async def receive(receiver, socket, clock):
     try:
         while True:
             now = time.monotonic()
-            if last_sample:
-                last_command = await deliver(socket, receiver.motion_outbox, *last_sample,
-                                             receiver.config["motion_secret"], last_command)
             if now >= next_clock:
                 if pending_clock is None:
                     pending_clock = (str(time.monotonic_ns()), now)
                 await socket.send(json.dumps({"type": "clock", "id": pending_clock[0]}))
                 next_clock = now + 1
             try:
-                # An operator can queue an intent between telemetry ticks. Keep its
-                # original device-clock expiry and send during that same interval.
-                raw = await asyncio.wait_for(socket.recv(), .025)
+                raw = await asyncio.wait_for(socket.recv(), min(1, max(.001, next_clock - now)))
             except asyncio.TimeoutError:
-                if time.monotonic() - last_received >= ACTUATOR_IDLE_S:
-                    raise
                 continue
             if not isinstance(raw, str) or len(raw) > 16384:
                 raise ValueError("invalid_actuator_message")
             packet = json.loads(raw)
             received = time.monotonic()
-            last_received = received
             if packet.get("type") == "clock":
                 if pending_clock and pending_clock[0] == packet.get("id"):
                     clock.observe(packet["boot_id"], pending_clock[1], received,
@@ -96,7 +87,7 @@ async def receive(receiver, socket, clock):
                 continue
             interval = clock.capture_interval(packet, received)
             packet["host_received_monotonic_s"] = received
-            last_sample = (packet, interval)
+            receiver.control.observe(packet, interval)
             metrics.update(state="streaming", capture_age_lower_s=received - interval[1],
                            capture_age_upper_s=received - interval[0],
                            clock_uncertainty_s=interval[1] - interval[0])
@@ -105,13 +96,12 @@ async def receive(receiver, socket, clock):
     except ConnectionClosed as exc:
         metrics.update(close_code=exc.rcvd.code if exc.rcvd else None)
 
-    except asyncio.TimeoutError:
-        metrics["last_error"] = "actuator_idle"
-        await socket.close(1008, "Actuator stream idle")
     except (ValueError, KeyError) as exc:
         metrics["last_error"] = str(exc)[:100]
         raise
     finally:
+        receiver.control.clock = None
         receiver.actuator_socket = None
+        receiver.control.notify()
         metrics["state"] = "disconnected"
         receiver.diagnostic(actuator=metrics.copy())

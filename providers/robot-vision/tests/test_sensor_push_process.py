@@ -17,7 +17,7 @@ from sensor_push_process import _QueueSink
 class IsolatedIngressTests(unittest.IsolatedAsyncioTestCase):
     def test_latest_joint_target_and_ack_survive_a_stalled_consumer(self):
         actuator = queue.Queue(maxsize=1)
-        sink = SimpleNamespace(actuator=actuator)
+        sink = SimpleNamespace(actuator_mailbox=actuator)
         for sequence in range(1, 4):
             packet = {"stream_sequence": sequence, "last_acknowledged_sequence": sequence,
                       "targets_deg": [90 + sequence] * 8}

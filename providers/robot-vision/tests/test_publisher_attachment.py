@@ -60,6 +60,11 @@ class PublisherAttachmentTests(unittest.TestCase):
             async def start(self): pass
             async def close(self): pass
             upper = staticmethod(time.time)
+            lower = staticmethod(time.time)
+
+        async def feedback(path):
+            while True:
+                yield await asyncio.Queue().get()
 
         def command(epoch, sequence):
             now = time.time()
@@ -73,6 +78,7 @@ class PublisherAttachmentTests(unittest.TestCase):
         streams = VisionStreams(Remote(), 'unused', motion_binding=('robot.motion', 'spider'))
         with patch('websockets.asyncio.client.connect', return_value=wire), \
                 patch('biomerte.control_clock.ControlClock', Clock), \
+                patch('actuator_control.feedback', feedback), \
                 patch('biome_provider.VisionClient.query', return_value={'robot_id':'spider'}) as query:
             streams.update([session])
             try:

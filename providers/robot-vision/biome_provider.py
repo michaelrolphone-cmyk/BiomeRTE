@@ -311,12 +311,26 @@ class VisionClient:
     def __init__(self, path, timeout=None):
         self.path, self.timeout = Path(path), timeout
 
-    def query(self, operation, inputs):
+    def query(self, operation, inputs, *, deadline=None):
+        if operation in ("robot.motion.command", "robot.motion.status"):
+            endpoint = self.path.parent / "motion.sock"
+            if endpoint.is_socket():
+                from actuator_control import query
+                try:
+                    return query(endpoint, operation, inputs, deadline)
+                except ValueError as error:
+                    raise ServiceError(str(error), "Actuator rejected this request.") from error
+                except OSError as error:
+                    raise ServiceError("motion_unavailable", "Actuator connection unavailable.") from error
+
         if operation + ":1" not in CONTRACTS or not isinstance(inputs, dict):
             raise ServiceError("invalid_request", "Unknown operation or invalid inputs.")
         try:
             check_socket(self.path)
-            body = json.dumps({"operation": operation, "inputs": inputs},
+            request = {"operation": operation, "inputs": inputs}
+            if deadline is not None:
+                request["motion_deadline"] = deadline
+            body = json.dumps(request,
                               separators=(",", ":"), allow_nan=False).encode()
         except (FileNotFoundError, ConnectionError, OSError) as exc:
             raise ServiceError("service_unavailable", "Local vision service is unavailable.") from exc

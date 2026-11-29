@@ -37,7 +37,8 @@ class SpiderControlStreamTests(unittest.IsolatedAsyncioTestCase):
                 yield json.dumps(self.intent)
             async def send(wire,message):
                 sent.append(json.loads(message))
-        def query(operation,inputs):
+        def query(operation,inputs, *, deadline):
+            self.assertLessEqual(deadline - time.monotonic(), .61)
             calls.append((operation,inputs))
             return dict(robot_id='spider',sequence=42,delivery='queued')
         await serve(Wire(),self.grant,StreamSequences(),query,'spider',time.time)
@@ -56,7 +57,7 @@ class SpiderControlStreamTests(unittest.IsolatedAsyncioTestCase):
     def test_bounded_utc_accepts_fast_deliveries_and_rejects_expiry_or_clock_loss(self):
         now = time.time() + .18  # Bounded control UTC is ahead of the host's wall clock.
         self.intent.update(issued_at=now-.01, expires_at=now+.65)
-        query = lambda *_: {'robot_id':'spider'}
+        query = lambda *_, **kw: {'robot_id':'spider'}
         def unavailable():
             raise RuntimeError('Control UTC is not synchronized')
         for outputs in (self.intent['outputs'], {'type':'spider.status','id':'read','robot_id':'spider'}):

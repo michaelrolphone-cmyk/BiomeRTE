@@ -224,13 +224,16 @@ class VisionStreams:
                         from biomerte.control_clock import ControlClock
                         from biome_provider import VisionClient
                         from spider_control_stream import serve
+                        from actuator_control import feedback
                         client = VisionClient(self.socket_path, 1)
                         clock = ControlClock()
                         try:
                             expiry=asyncio.create_task(close_at_expiry(wire, active))
                             await clock.start()
                             await serve(wire, active, self.sequences, client.query,
-                                        self.motion_binding[1], clock.upper)
+                                        self.motion_binding[1], clock.upper,
+                                        feedback=lambda: feedback(client.path.parent / 'motion.sock'),
+                                        utc_lower=clock.lower)
                         finally:
                             await clock.close()
                         continue

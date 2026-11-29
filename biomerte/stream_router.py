@@ -129,13 +129,19 @@ class Session:
         if type(seq) is not int or seq <= self.sequences.get((role, lane, sender), -1):
             raise Fault('Old or duplicate sequence', 409)
         ack = meta.get('type') == 'ack'
+        feedback = meta.get('type') == 'actuator_state'
         direction = g['direction']
-        if not ack and ((direction == 'provider_to_server' and role != 'provider') or
+        if feedback and (role != 'provider' or lane != 'control' or
+                direction != 'server_to_provider' or g.get('contract') != 'robot.motion.stream:1' or
+                not isinstance(message, str) or not isinstance(meta.get('robot_id'), str) or
+                not isinstance(meta.get('state'), dict) or meta['state'].get('robot_id') != meta['robot_id']):
+            raise Fault('Invalid actuator feedback', 403)
+        if not ack and not feedback and ((direction == 'provider_to_server' and role != 'provider') or
                         (direction == 'server_to_provider' and role != 'server')):
             raise Fault('Wrong stream direction', 403)
-        now = (self.control_clock.upper() if self.control_clock and lane == 'control' and not ack
+        now = (self.control_clock.upper() if self.control_clock and lane == 'control' and not ack and not feedback
                else time.time()) if now is None else now
-        if lane == 'control' and not ack:
+        if lane == 'control' and not ack and not feedback:
             # Credentials, pings and socket traffic never renew driving intent.
             if role != 'server' or meta.get('type') != 'desired' or not isinstance(meta.get('outputs'), dict):
                 raise Fault('Expected desired output state')
@@ -165,6 +171,48 @@ class Session:
 
     async def close(self, reason='Stream revoked'):
         await asyncio.gather(*(p.close(1008, reason) for p in self.detach_all()), return_exceptions=True)
+
+
+class MotionMailbox:
+    """Keep command receipts in order while replacing undelivered actuator samples."""
+    def __init__(self):
+        self.receipts = deque()
+        self.sample = None
+        self.ready = asyncio.Event()
+
+    def full(self):
+        # put_nowait applies distinct bounds for receipts and current telemetry.
+        return False
+
+    def empty(self):
+        return not self.receipts and self.sample is None
+
+    def put_nowait(self, message):
+        if isinstance(message, str) and json.loads(message).get('type') == 'actuator_state':
+            self.sample = message
+        else:
+            if len(self.receipts) >= 64:
+                raise Fault('Ordered stream consumer too slow', 429)
+            # This receipt has a higher wire sequence than the pending sample.
+            self.sample = None
+            self.receipts.append(message)
+        self.ready.set()
+
+    def get_nowait(self):
+        if self.receipts:
+            value = self.receipts.popleft()
+        elif self.sample is not None:
+            value, self.sample = self.sample, None
+        else:
+            raise asyncio.QueueEmpty()
+        if self.empty():
+            self.ready.clear()
+        return value
+
+    async def get(self):
+        while self.empty():
+            await self.ready.wait()
+        return self.get_nowait()
 
 
 class Peer:
@@ -360,6 +408,8 @@ class Router:
             key = (role, lane, identity)
         delivery=grant.get('policies', {}).get(lane, grant['delivery'])
         peer = Peer(socket, 1 if delivery=='supersedable' else grant['limits']['buffer_depth'], delivery)
+        if role == 'server' and lane == 'control' and grant.get('contract') == 'robot.motion.stream:1':
+            peer.queue = MotionMailbox()
         peer.consumer = grant.get('consumer') or (grant['lease'] if role == 'server' else '')
         session.peers[key] = peer
         if lane == 'control':session.notify_control_status()

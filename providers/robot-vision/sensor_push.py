@@ -50,23 +50,35 @@ class SensorPushReceiver:
         self.stop = threading.Event()
         self.motion_outbox = None
         self.actuator_socket = None
-        self.actuator_snapshot = None
-        self.command_lock = threading.Lock()
-        self.reserved_sequence = (None, 0)
+        self.control = None
         self.metrics = dict(packets=0, errors=0, gaps=0, last_sequence=None)
         self._last_diagnostic=0.
+        self._diagnostic_write = None
 
     def diagnostic(self,**fields):
         self.metrics.update(fields)
         now=time.monotonic()
         if not fields.get('last_error') and now-self._last_diagnostic<1:return
-        path=self.stream.service.state_dir/'sensor-push-status.json'
-        temporary=path.with_suffix('.new')
-        temporary.write_text(json.dumps(dict(self.metrics,observed_at=time.time())))
-        temporary.replace(path)
+        snapshot = dict(self.metrics, observed_at=time.time())
+        if self.control is not None and self.loop is not None and self.loop.is_running():
+            # Filesystem stalls or parent telemetry IPC cannot own the device loop.
+            if self._diagnostic_write is not None and not self._diagnostic_write.done():
+                return
+            self._diagnostic_write = asyncio.create_task(asyncio.to_thread(self._write_diagnostic, snapshot))
+        else:
+            self._write_diagnostic(snapshot)
         self._last_diagnostic=now
-        report=getattr(self.stream,'ingress_metrics',None)
-        if report is not None:report(dict(self.metrics))
+
+    def _write_diagnostic(self, snapshot):
+        try:
+            path=self.stream.service.state_dir/'sensor-push-status.json'
+            temporary=path.with_suffix('.new')
+            temporary.write_text(json.dumps(snapshot))
+            temporary.replace(path)
+            report=getattr(self.stream,'ingress_metrics',None)
+            if report is not None:report(snapshot)
+        except OSError:
+            logging.getLogger(__name__).exception("Sensor ingress diagnostics unavailable")
 
     def start(self):
         if self.configured:
@@ -112,7 +124,7 @@ class SensorPushReceiver:
                 from camera_push import receive_camera
                 await receive_camera(socket,self.config['receiver_id'],camera_role,ClockAlignment(),self.stream.push_jpeg,
                     boot_hint=lambda: prior_clock[0],
-                    include_radio=self.stream.service.config.get('radio', {}).get('enabled', False))
+                    include_radio=self.stream.service.config.get('radio', {}).get('enabled', False), offload=direct)
                 return
             self.diagnostic(state='connected')
             clock = ClockAlignment()
@@ -147,13 +159,17 @@ class SensorPushReceiver:
                             self.diagnostic(state='clock_aligned',clock_round_trip_s=received-sent)
                         continue
                     from capture_packet import validate_packet
-                    packet = validate_packet(value, allow_sensor_tick=True)
+                    packet = (await asyncio.to_thread(validate_packet, value, allow_sensor_tick=True)
+                              if direct else validate_packet(value, allow_sensor_tick=True))
                     if packet['schema'] != 'biome.sensor_tick.v1' or packet['receiver_id'] != self.config['receiver_id']:
                         raise ValueError('Wrong sensor source')
                     peer=getattr(socket,"remote_address",None)
                     if peer and not getattr(socket,"_route_registered",False):
                         from device_routes import DeviceRoutes
-                        DeviceRoutes(self.stream.service.state_dir/"device-routes.sqlite3").observe(packet["receiver_id"],peer[0],{"kind":"camera"})
+                        def record_route():
+                            DeviceRoutes(self.stream.service.state_dir/"device-routes.sqlite3").observe(
+                                packet["receiver_id"], peer[0], {"kind":"camera"})
+                        await asyncio.to_thread(record_route)
                         socket._route_registered=True
                     if clock.boot != packet['boot_id']:
                         self.diagnostic(state='awaiting_clock')
@@ -190,8 +206,13 @@ class SensorPushReceiver:
                 task.cancel()
                 await asyncio.gather(task,return_exceptions=True)
 
-        async with serve(receive,self.config.get('listen','0.0.0.0'),int(self.config['port']),
-                         process_request=authorize,max_size=None,max_queue=None,ping_interval=15):
+        from contextlib import AsyncExitStack
+        async with AsyncExitStack() as stack:
+            if direct:
+                from actuator_control import endpoint
+                await stack.enter_async_context(endpoint(self))
+            await stack.enter_async_context(serve(receive,self.config.get('listen','0.0.0.0'),int(self.config['port']),
+                         process_request=authorize,max_size=None,max_queue=None,ping_interval=15))
             self.diagnostic(state='listening')
             while not self.stop.is_set():
                 await asyncio.sleep(.1)

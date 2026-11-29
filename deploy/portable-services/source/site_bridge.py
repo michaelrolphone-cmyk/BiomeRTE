@@ -209,24 +209,57 @@ class SiteBridge:
             socket = web.WebSocketResponse(heartbeat=20, max_msg_size=4096)
             await socket.prepare(request)
             async with self.spider.motion_updates() as observations:
+                writing = asyncio.Lock()
+                inflight = set()
+                completed = asyncio.Queue()
+
+                async def write(value):
+                    async with writing:
+                        await socket.send_json(value)
+
                 async def publish():
                     while True:
-                        await socket.send_json(await observations.get())
+                        await write(await observations.get())
+
+                async def receipts():
+                    while True:
+                        task = await completed.get()
+                        try:
+                            await write(task.result())
+                        finally:
+                            inflight.discard(task)
 
                 async def receive():
                     async for message in socket:
-                        if message.type == web.WSMsgType.TEXT:
-                            await socket.send_json(await spider_reply(self.spider, message.data))
+                        if message.type != web.WSMsgType.TEXT:
+                            continue
+                        if len(inflight) >= 8:
+                            try:
+                                value = json.loads(message.data)
+                            except ValueError:
+                                value = None
+                            stop = (isinstance(value, dict) and value.get('type') == 'spider.command'
+                                    and value.get('mode') == 'stop')
+                            # Keep one admission available for a release or emergency stop.
+                            if not stop or len(inflight) >= 9:
+                                await write(dict(type='spider.error', robot_id='spider',
+                                    id=value.get('id') if isinstance(value, dict) else None,
+                                    reason='motion_request_limit'))
+                                continue
+                        task = asyncio.create_task(spider_reply(self.spider, message.data))
+                        inflight.add(task)
+                        task.add_done_callback(completed.put_nowait)
 
-                tasks = [asyncio.create_task(publish()), asyncio.create_task(receive())]
+                tasks = [asyncio.create_task(publish()), asyncio.create_task(receipts()),
+                         asyncio.create_task(receive())]
                 try:
                     done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
                         task.result()
                 finally:
-                    for task in tasks:
+                    for task in [*tasks, *inflight]:
                         task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                    await asyncio.gather(*tasks, *inflight, return_exceptions=True)
             return socket
 
         async def live(request):

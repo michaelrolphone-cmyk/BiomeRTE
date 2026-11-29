@@ -288,11 +288,34 @@ class SpiderRover(FreshRover):
         super().__init__(*args, **kwargs)
         self.motion_replies = {}
         self.motion_observers = set()
+        self.last_motion_update = None
+
+    @property
+    def control_ready(self):
+        return super().control_ready
+
+    @control_ready.setter
+    def control_ready(self, value):
+        was_connected = getattr(self, '_control_ready', False)
+        self._control_ready = value
+        if was_connected and not value:
+            self.publish_motion(dict(type='spider.motion', robot_id='spider', spider_motion=None,
+                                     command_route_ready=False, motion_sample_fresh=False,
+                                     capture_age_upper_s=None, observed_at_ms=int(time.time()*1000)))
+
+    def publish_motion(self, state):
+        self.last_motion_update = state
+        for queue in self.motion_observers:
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(state)
 
     @contextlib.asynccontextmanager
     async def motion_updates(self):
         queue = asyncio.Queue(1)
         self.motion_observers.add(queue)
+        if self.last_motion_update is not None:
+            queue.put_nowait(self.last_motion_update)
         try:
             yield queue
         finally:
@@ -315,8 +338,19 @@ class SpiderRover(FreshRover):
             expires = expiry_ms/1000
         else:
             raise ValueError('unknown_spider_request')
-        if not self.control_ready or self.intent.full():
+        if not self.control_ready:
             raise ValueError('motion_stream_unavailable')
+        if self.intent.full():
+            previous = self.intent.get_nowait()
+            prior = previous['outputs']
+            stop = kind == 'spider.command' and message.get('mode') == 'stop'
+            walk = kind == 'spider.command' and message.get('mode') == 'walk'
+            if not stop and not (walk and (prior.get('mode') == 'walk' or prior.get('type') == 'spider.status')):
+                self.intent.put_nowait(previous)
+                raise ValueError('motion_command_pending')
+            old = self.motion_replies.get(prior.get('id'))
+            if old is not None and not old.done():
+                old.set_result(dict(type='spider.error',robot_id='spider',reason='superseded_intent'))
         wire_id = uuid.uuid4().hex
         request = {key:value for key,value in message.items() if key != 'expires_at_ms'}
         request['id'] = wire_id
@@ -331,30 +365,30 @@ class SpiderRover(FreshRover):
             raise ValueError('motion_ack_timeout') from exc
         finally:
             self.motion_replies.pop(wire_id,None)
+            # Cancel an unsent intent when its requester goes away.
+            if not self.intent.empty():
+                pending = self.intent.get_nowait()
+                if pending['outputs'].get('id') != wire_id:
+                    self.intent.put_nowait(pending)
 
     def broadcast(self, lane, message):
         if lane != 'control':
-            if lane == 'vision' and self.motion_observers:
-                from biomerte.stream_router import decode
-                record, _ = decode(message)
-                packet = record.get('sensor_packet') or {}
-                motion = record.get('spider_motion') or packet.get('spider_motion')
-                receiver = packet.get('receiver_id') or record.get('receiver_id') or record.get('source_id')
-                age = record.get('capture_age_upper_s')
-                processed = record.get('processed_monotonic')
-                if (receiver == 'spider-actuator' and isinstance(motion,dict) and
-                        type(age) in (int,float) and type(processed) in (int,float)):
-                    elapsed = time.monotonic() - processed
-                    if 0 <= elapsed and 0 <= age and age + elapsed < .6:
-                        sample = dict(type='spider.motion', robot_id='spider',
-                                      spider_motion=motion, capture_age_upper_s=age + elapsed)
-                        for queue in self.motion_observers:
-                            if queue.full():
-                                queue.get_nowait()
-                            queue.put_nowait(sample)
             return super().broadcast(lane,message)
         from biomerte.stream_router import decode
         metadata, _ = decode(message)
+        if metadata.get('type') == 'actuator_state' and metadata.get('robot_id') == 'spider':
+            state = metadata.get('state') or {}
+            capture = metadata.get('captured_at_lower')
+            now = self.clock.upper() if self.clock and self.clock.ready else time.time()
+            age = now - capture if type(capture) in (int,float) else None
+            sample = dict(type='spider.motion', robot_id='spider', spider_motion=state.get('motion'),
+                          capture_age_upper_s=age,
+                          command_route_ready=self.control_ready and state.get('command_route_ready') is True,
+                          motion_sample_fresh=(state.get('motion_sample_fresh') is True and
+                                               age is not None and 0 <= age < .6),
+                          observed_at_ms=int(now * 1000))
+            self.publish_motion(sample)
+            return
         response = metadata.get('response')
         if metadata.get('type') == 'ack' and isinstance(response,dict) and response.get('robot_id') == 'spider':
             key = response.get('id')
