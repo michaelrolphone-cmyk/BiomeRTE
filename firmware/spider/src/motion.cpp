@@ -6,6 +6,7 @@
 #include "motion_engine.h"
 #ifndef SPIDER_MOTION_UART
 #include "actuator_socket.h"
+#include "actuator_ota.h"
 #include "wireless_motion.h"
 #include "actuator_tx.h"
 #include "actuator_datagram.h"
@@ -133,6 +134,33 @@ volatile bool edgeOverflow;
 NecRemote remote;
 uint32_t lastInfraredMs;
 bool irPriority;
+
+#ifdef SPIDER_SIGNED_OTA
+bool otaActive;
+void prepareOta() {
+    otaActive = true;
+    remote.reset();
+    motion.command({spider::Kind::Stop, spider::Action::None}, millis(), false);
+    socketClient.disconnect();
+    for (auto& servo : servos) servo.detach();
+}
+
+void recoverOta() {
+    if (!otaActive) return;
+    otaActive = false;
+    // Drop IR edges accumulated while the flash was busy.
+    noInterrupts();
+    edgeRead = edgeWrite;
+    edgeOverflow = false;
+    interrupts();
+    motion.tick(millis(), false);
+    for (size_t i = 0; i < spider::jointCount; ++i) {
+        servos[i].attach(servoPins[i], pulseMinUs, pulseMaxUs);
+        targets[i] = 0;
+        writeServo(i);
+    }
+}
+#endif
 
 void IRAM_ATTR captureIrEdge() {
     const uint8_t next = (edgeWrite + 1) & edgeMask;
@@ -298,6 +326,12 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["enabled"] = true;
     status["actuator_ready"] = true;
     status["joint_pose_available"] = true;
+    status["factory_frame_v1"] = true;
+    status["reset_reason"] = ESP.getResetInfoPtr()->reason;
+#ifdef SPIDER_SIGNED_OTA
+    status["ota_release"] = otaRelease;
+    status["ota_hostname"] = ArduinoOTA.getHostname();
+#endif
     status["timed_gaits"] = true;
     status["last_accepted_sequence"] = acceptedSequence;
     status["last_acknowledged_sequence"] = acceptedSequence;
@@ -391,13 +425,17 @@ void setup() {
         writeServo(i);
     }
 #ifndef SPIDER_MOTION_UART
-    if (!*SPIDER_WIFI_SSID || !*SPIDER_ROVER_HOST || sizeof(actuatorToken) < 33 ||
-        sizeof(controlSecret) < 33 || strpbrk(actuatorToken, "\r\n")) return;
+    if (!*SPIDER_WIFI_SSID) return;
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.setSleepMode(WIFI_NONE_SLEEP);
     WiFi.begin(SPIDER_WIFI_SSID, SPIDER_WIFI_PASSWORD);
+#ifdef SPIDER_SIGNED_OTA
+    configureOta(prepareOta, recoverOta);
+#endif
+    if (!*SPIDER_ROVER_HOST || sizeof(actuatorToken) < 33 ||
+        sizeof(controlSecret) < 33 || strpbrk(actuatorToken, "\r\n")) return;
     socketAuth = "Sensor ";
     socketAuth += actuatorToken;
     socketClient.begin(SPIDER_ROVER_HOST, SPIDER_ROVER_PORT, "/actuator", "");
@@ -416,6 +454,17 @@ void loop() {
         }
     }
 #else
+    static uint32_t lastWifiAttemptMs = millis();
+    if (WiFi.status() == WL_CONNECTED) {
+        lastWifiAttemptMs = millis();
+#ifdef SPIDER_SIGNED_OTA
+        ArduinoOTA.begin();  // Idempotent; also retries binding after a Wi-Fi outage.
+        ArduinoOTA.handle();
+#endif
+    } else if (*SPIDER_WIFI_SSID && millis() - lastWifiAttemptMs >= 15000) {
+        lastWifiAttemptMs = millis();
+        WiFi.reconnect();
+    }
     pollSonar();
     pollInfrared();
     if (WiFi.status() == WL_CONNECTED && socketAuth.length()) socketClient.loop();

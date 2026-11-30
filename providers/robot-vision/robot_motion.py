@@ -77,7 +77,7 @@ def sign(packet, desired, sequence, secret, *, issued=None, expires=None):
     result = {"type": WIRE, "session": session, "receiver_id": receiver, "sequence": sequence,
               **desired, "issued_monotonic_us": issued, "expires_monotonic_us": expires}
     fields = [WIRE, session, receiver, sequence, desired["mode"], desired["action"], issued, expires]
-    if desired["mode"] == "joint_pose":
+    if desired["mode"] in ("joint_pose", "factory_frame"):
         fields += [desired["duration_ms"], desired["stance_mask"], ",".join(map(str, desired["angles_deg"]))]
     if desired["mode"] == "calibration":
         fields.append(",".join(map(str, desired["offsets_deg"])))

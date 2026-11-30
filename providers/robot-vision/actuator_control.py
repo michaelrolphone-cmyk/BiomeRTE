@@ -8,6 +8,8 @@ import stat
 import time
 from contextlib import asynccontextmanager
 
+from websockets.exceptions import ConnectionClosed
+from spider_factory_routines import routine_modes
 from robot_motion import (ACTUATOR_IDLE_S, COMMAND, LEASE_US, MAX_SAMPLE_AGE_S, STATUS,
                           capture_binding, command_ready, sign, validate_intent)
 
@@ -67,6 +69,10 @@ class ActuatorControl:
         self.binding, self.sequence = None, 0
         self.lock = asyncio.Lock()
         self.subscribers = set()
+        self.routines = routine_modes(identity, control)
+        self.legacy_routines = [name for name, frames in self.routines.items()
+                                if all(frame["mode"] == "joint_pose" for frame in frames)]
+        self.routine_task = self.routine_progress = None
 
     def observe(self, packet, interval):
         binding = capture_binding(packet)
@@ -88,9 +94,15 @@ class ActuatorControl:
         packet = self.packet
         age = now - packet["host_received_monotonic_s"] if packet else None
         current = self.current(now)
+        motion = None
+        if packet and 0 <= age <= ACTUATOR_IDLE_S:
+            motion = packet["spider_motion"]
+            if self.routines:
+                motion = {**motion, "available_routines": self.available_routines(motion),
+                          "routine": self.routine_progress}
         return {**self.identity, "status_observed_monotonic_s": now,
                 "availability": "available" if current else "unavailable",
-                "motion": packet["spider_motion"] if packet and 0 <= age <= ACTUATOR_IDLE_S else None,
+                "motion": motion,
                 "motion_sample_fresh": bool(packet and 0 <= now - self.interval[0] <= MAX_SAMPLE_AGE_S),
                 "capture_age_lower_s": now - self.interval[1] if packet else None,
                 "capture_age_upper_s": now - self.interval[0] if packet else None,
@@ -136,30 +148,106 @@ class ActuatorControl:
             current = self.current(now)
             if operation == STATUS:
                 return self.status(now)
-            desired = validate_intent(inputs, self.identity, self.control)
+            frames = None
+            if inputs.get("mode") == "routine":
+                name = inputs.get("action")
+                if (set(inputs) != {"robot_id", "mode", "action"} or
+                        inputs["robot_id"] != self.identity["robot_id"] or
+                        not isinstance(name, str) or name not in self.routines):
+                    raise ValueError("unknown_factory_routine")
+                if not current or not command_ready(packet, "joint_pose"):
+                    return {**self.identity, "availability": "unavailable", "reason": "actuator_connection_required"}
+                if name not in self.available_routines(packet["spider_motion"]):
+                    raise ValueError("factory_frames_require_actuator_update")
+                frames = self.routines[name]
+                desired = frames[0]
+            else:
+                desired = validate_intent(inputs, self.identity, self.control)
             if not current or not command_ready(packet, desired["mode"]):
                 return {**self.identity, "availability": "unavailable", "reason": "actuator_connection_required"}
-            end = min(deadline if deadline is not None else math.inf, now + LEASE_US / 1e6)
-            # Host monotonic minus the upper clock offset is a lower bound on
-            # device time. At expiry this bound makes late buffered bytes inert.
-            lower, upper = clock.offset_bounds(end)
-            issued = int((now - upper) * 1e6)
-            expires = min(issued + LEASE_US, int((end - upper) * 1e6))
-            if issued < 0 or expires <= (now - lower) * 1e6:
-                return {**self.identity, "availability": "unavailable", "reason": "actuator_clock_uncertain"}
-            sequence = max(self.sequence, packet["spider_motion"]["last_accepted_sequence"]) + 1
-            if sequence >= 2**32:
-                return {**self.identity, "availability": "unavailable", "reason": "actuator_sequence_exhausted"}
-            self.sequence = sequence  # A timed-out send may already have written bytes.
-            command = sign(packet, desired, sequence, self.receiver.config["motion_secret"],
-                           issued=issued, expires=expires)
-            body = json.dumps(command, separators=(",", ":"))
-            datagrams = getattr(self.receiver, "datagrams", None)
-            if datagrams is not None:
-                datagrams.send_command(body)
-            await asyncio.wait_for(self.receiver.actuator_socket.send(body), end-now)
-            return {**self.identity, "availability": "available", "delivery": "queued",
-                    "receiver_id": self.binding[0], "session": self.binding[2], "sequence": sequence}
+            if self.routine_task is not None:
+                self.routine_task.cancel()
+                self.routine_task = self.routine_progress = None
+            reply = await self.send_frame(desired, now, deadline)
+            if frames and reply.get("delivery") == "queued":
+                self.routine_progress = {"name": name, "step": 1, "total": len(frames)}
+                self.routine_task = asyncio.create_task(self.play_routine(frames, reply["sequence"], self.binding,
+                                                                         self.receiver.actuator_socket))
+            return reply
+
+    def available_routines(self, motion):
+        if not motion.get("joint_pose_available"):
+            return []
+        return list(self.routines) if motion.get("factory_frame_v1") else self.legacy_routines
+
+    async def play_routine(self, frames, sequence, binding, socket):
+        changed = asyncio.Event()
+        self.subscribers.add(changed)
+        try:
+            for index, frame in enumerate(frames):
+                # The ESP interpolates the full commanded duration. Only an idle
+                # report acknowledging this exact frame can advance the program.
+                async with asyncio.timeout(frame["duration_ms"] / 1000 + ACTUATOR_IDLE_S):
+                    while True:
+                        changed.clear()
+                        if (self.receiver.actuator_socket is not socket or self.binding != binding or
+                                self.packet is None or self.sequence != sequence):
+                            return
+                        motion = self.packet["spider_motion"]
+                        ack = motion["last_acknowledged_sequence"]
+                        if ack > sequence or (ack == sequence and motion.get("control_source") == "infrared"):
+                            return
+                        if ack == sequence and motion.get("state") == 0 and motion.get("action") == "custom":
+                            break
+                        await changed.wait()
+                if index + 1 == len(frames):
+                    return
+                async with self.lock:
+                    now = time.monotonic()
+                    if (self.binding != binding or self.receiver.actuator_socket is not socket or
+                            self.sequence != sequence or not self.current(now) or
+                            now - self.packet["host_received_monotonic_s"] > ACTUATOR_IDLE_S or
+                            self.packet["spider_motion"].get("control_source") != "socket"):
+                        return
+                    reply = await self.send_frame(frames[index + 1], now, None)
+                    if reply.get("delivery") != "queued":
+                        return
+                    sequence = reply["sequence"]
+                    self.routine_progress["step"] = index + 2
+        except (TimeoutError, OSError, ConnectionClosed):
+            return
+        finally:
+            self.subscribers.discard(changed)
+            if self.routine_task is asyncio.current_task():
+                self.routine_task = self.routine_progress = None
+                self.notify()
+
+    async def send_frame(self, desired, now, deadline):
+        packet, clock = self.packet, self.clock
+        binding, socket = self.binding, self.receiver.actuator_socket
+        end = min(deadline if deadline is not None else math.inf, now + LEASE_US / 1e6)
+        # Host monotonic minus the upper clock offset is a lower bound on
+        # device time. At expiry this bound makes late buffered bytes inert.
+        lower, upper = clock.offset_bounds(end)
+        issued = int((now - upper) * 1e6)
+        expires = min(issued + LEASE_US, int((end - upper) * 1e6))
+        if issued < 0 or expires <= (now - lower) * 1e6:
+            return {**self.identity, "availability": "unavailable", "reason": "actuator_clock_uncertain"}
+        sequence = max(self.sequence, packet["spider_motion"]["last_accepted_sequence"]) + 1
+        if sequence >= 2**32:
+            return {**self.identity, "availability": "unavailable", "reason": "actuator_sequence_exhausted"}
+        self.sequence = sequence  # A timed-out send may already have written bytes.
+        command = sign(packet, desired, sequence, self.receiver.config["motion_secret"],
+                       issued=issued, expires=expires)
+        body = json.dumps(command, separators=(",", ":"))
+        datagrams = getattr(self.receiver, "datagrams", None)
+        if datagrams is not None:
+            datagrams.send_command(body)
+        await asyncio.wait_for(socket.send(body), end-now)
+        if self.binding != binding or self.receiver.actuator_socket is not socket:
+            return {**self.identity, "availability": "unavailable", "reason": "actuator_session_changed"}
+        return {**self.identity, "availability": "available", "delivery": "queued",
+                "receiver_id": self.binding[0], "session": self.binding[2], "sequence": sequence}
 
     async def handle(self, reader, writer):
         try:

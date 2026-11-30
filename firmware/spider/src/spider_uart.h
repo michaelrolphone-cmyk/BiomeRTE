@@ -10,7 +10,7 @@ constexpr uint32_t uartBaud = 115200;
 constexpr uint16_t linkTimeoutMs = 250;
 constexpr uint16_t maximumWalkMs = 1000;
 
-enum class Kind : uint8_t { Probe = 1, Walk, Pose, Stop, Status, JointPose, JointSample, Origin, Gait, FinishGait };
+enum class Kind : uint8_t { Probe = 1, Walk, Pose, Stop, Status, JointPose, JointSample, Origin, Gait, FinishGait, FactoryFrame };
 enum class Action : uint8_t {
     None, Forward, Backward, ShiftLeft, ShiftRight, TurnLeft, TurnRight, Stand, Lie, Sleep, Zero, Custom
 };
@@ -50,10 +50,11 @@ struct Message {
 inline bool validJointPose(const Message& message) {
     constexpr uint8_t minimum[jointCount] = {30, 39, 45, 45, 45, 45, 45, 30};
     constexpr uint8_t maximum[jointCount] = {135, 135, 141, 150, 150, 135, 135, 135};
-    if (message.action != Action::Custom || message.value < 400 || message.value > 5000 ||
+    if (message.action != Action::Custom || message.value < (message.kind == Kind::FactoryFrame ? 200 : 400) || message.value > 5000 ||
         message.stance > 15 || message.boot) return false;
     for (size_t i = 0; i < jointCount; ++i) {
-        if (message.angles[i] < minimum[i] || message.angles[i] > maximum[i]) return false;
+        const uint8_t lower = (message.kind == Kind::FactoryFrame && i == 4) ? 34 : minimum[i];
+        if (message.angles[i] < lower || message.angles[i] > maximum[i]) return false;
     }
     return true;
 }
@@ -65,6 +66,7 @@ inline bool isCommand(const Message& message) {
             return isWalk(message.action) && message.value > 0 && message.value <= maximumWalkMs;
         case Kind::Pose:
             return isPose(message.action) && message.value == 0;
+        case Kind::FactoryFrame:
         case Kind::JointPose:
             return validJointPose(message);
         case Kind::Probe:
@@ -95,7 +97,7 @@ constexpr size_t extendedSize = packetSize + jointCount + 5;
 constexpr size_t maxWireSize = 2 * extendedSize + 2;
 
 inline size_t sizeFor(Kind kind) {
-    return kind == Kind::JointPose || kind == Kind::JointSample ? extendedSize : packetSize;
+    return kind == Kind::FactoryFrame || kind == Kind::JointPose || kind == Kind::JointSample ? extendedSize : packetSize;
 }
 
 inline size_t encode(const Message& message, uint8_t (&wire)[maxWireSize]) {

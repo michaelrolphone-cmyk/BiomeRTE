@@ -60,6 +60,7 @@ public:
                     start(message.action, State::Posing, now);
                 }
                 break;
+            case Kind::FactoryFrame:
             case Kind::JointPose:
                 memcpy(custom_.angles, message.angles, jointCount);
                 custom_.durationMs = message.value;
