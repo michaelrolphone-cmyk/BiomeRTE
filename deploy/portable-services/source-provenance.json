@@ -100,8 +100,8 @@
     },
     {
       "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
-      "bytes": 17277,
-      "packaged_sha256": "c9443e54048c8249b2d379dc63c905c0497f056945b536cf37a6799415adaa9a",
+      "bytes": 25244,
+      "packaged_sha256": "7c3df75af233480504a2e10554f7e309f0fab789ff5787ec67304c90146d5e91",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"
@@ -116,8 +116,8 @@
     },
     {
       "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
-      "bytes": 17147,
-      "packaged_sha256": "352afbc810aae8dba9e6b25ba6c083a7a8fb699b97284ccafef3ae8efffddab1",
+      "bytes": 22034,
+      "packaged_sha256": "35ccaa5c2b5bac5215d5ceb3259b4934d2b7cbd9ff67ed03a0e937d08231ddee",
       "path": "site_bridge.py",
       "sha256": "7e1724fd22caf289e275dbcc763a916a7c8b8ceb07393bf5a769eb1e9a30c217",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/site_bridge.py"

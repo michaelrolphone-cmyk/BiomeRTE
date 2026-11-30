@@ -42,8 +42,10 @@ struct ClientContext {
     tcp_pcb pcb;
     tcp_pcb* getPCB() { return &pcb; }
 };
+using IPAddress = uint32_t;
 class WiFiClient {
 public:
+    IPAddress remoteIP() const { return 0x7f000001; }
     explicit WiFiClient(ClientContext* context) : _client(context) {}
 protected:
     ClientContext* _client;

@@ -8,6 +8,7 @@
 #include "actuator_socket.h"
 #include "wireless_motion.h"
 #include "actuator_tx.h"
+#include "actuator_datagram.h"
 #include "ir_remote.h"
 #if __has_include("leg_calibration.h")
 #include "leg_calibration.h"
@@ -52,6 +53,7 @@ void send(const spider::Message& message) {
 
 using namespace spider;
 ActuatorSocket socketClient;
+ActuatorDatagrams datagrams;
 LegTracker tracker(legCalibration);
 char bootId[17], sessionId[17];
 uint32_t acceptedSequence;
@@ -156,6 +158,8 @@ void sendClockReply(uint32_t now) {
     if (socketClient.trySend(reply, false)) *pendingClockId = 0;
 }
 
+void applyCommand(const JsonDocument& request, int64_t now);
+
 void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     if (event == WStype_CONNECTED) {
         randomId(sessionId);
@@ -166,6 +170,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         return;
     }
     if (event == WStype_DISCONNECTED) {
+        datagrams.reset();
         connected = false;
         if (owner == ControlSource::Socket && (motion.state() == State::Walking || motion.state() == State::Posing)) {
             motion.command({Kind::Stop, Action::None}, millis());
@@ -178,6 +183,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     if (deserializeJson(request, data, size, DeserializationOption::NestingLimit(3))) return;
     const char* type = request["type"] | "";
     if (!strcmp(type, "clock")) {
+        datagrams.offer(request["state_datagrams"].as<const char*>(), millis());
         const char* id = request["id"] | "";
         if (!*id || strlen(id)>64) return;
         // Keep one clock response. Capture its receive time even if the TCP
@@ -189,6 +195,10 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         return;
     }
     if (!strcmp(type, "actuator_ack")) return;  // Older ingress versions.
+    applyCommand(request, now);
+}
+
+void applyCommand(const JsonDocument& request, int64_t now) {
     ActuatorCommand command;
     if (!readActuatorCommand(request, sessionId, acceptedSequence, now, command)) return;
     if (command.saveCalibration) {
@@ -214,9 +224,10 @@ void observeJoints(uint32_t now) {
     tracker.sample(sample, micros64());
 }
 
-void publishStatus(uint32_t sequence) {
+void publishStatus(uint32_t sequence, bool sendTcp) {
     JsonDocument tick;
     tick["type"] = "spider_actuator.v1";
+    tick["feedback_transport"] = "latest_state_v1";
     tick["receiver_id"] = actuatorId;
     tick["robot_id"] = "spider";
     tick["boot_id"] = bootId;
@@ -273,7 +284,8 @@ void publishStatus(uint32_t sequence) {
     } else {
         odom["status"] = "uncalibrated";
     }
-    socketClient.trySend(tick, true);
+    datagrams.publish(tick, socketClient.peerAddress());
+    if (sendTcp) socketClient.trySend(tick, true);
 }
 #endif
 
@@ -369,8 +381,15 @@ void loop() {
 #ifndef SPIDER_MOTION_UART
     if (connected) {
         sendClockReply(now);
-        if (feedback.sampleDue(now, tickPeriodMs) && !*pendingClockId && socketClient.canSample()) {
-            publishStatus(feedback.sequence());
+        datagrams.readCommand(socketClient.peerAddress(), [](uint8_t* data, size_t size) {
+            JsonDocument command;
+            if (!deserializeJson(command, data, size, DeserializationOption::NestingLimit(3)))
+                applyCommand(command, micros64());
+        });
+        if (feedback.sampleDue(now, tickPeriodMs)) {
+            const bool sendTcp = !*pendingClockId && socketClient.canSample() &&
+                (!datagrams.useSparseTcp(now) || feedback.sequence() % 5 == 0);
+            if (datagrams.enabled() || sendTcp) publishStatus(feedback.sequence(), sendTcp);
         }
     }
 #endif

@@ -12,6 +12,7 @@ RUN apk add --no-cache openssl && \
     pip install --no-cache-dir aiohttp==3.14.5 websockets==15.0.1
 WORKDIR /app
 COPY deploy/portable-services/source/ /app/
+COPY providers/robot-vision/rover_wire.py providers/robot-vision/rover-stream-schemas.json /app/
 COPY biomerte/host_io_client.py /app/biomerte/host_io_client.py
 COPY deploy/portable-services/portable_common.py deploy/portable-services/router.py \
      deploy/portable-services/rover.py deploy/portable-services/probe.py /app/

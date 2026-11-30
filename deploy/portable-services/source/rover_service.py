@@ -451,14 +451,8 @@ async def run():
         manifest = read_json(str(spider_state / 'provider-manifest.json'))
         if (manifest.get('robot_id'), manifest.get('resource')) != ('spider', spider_resource):
             raise ValueError('Spider vision resource does not match the local provider')
-        spider_home = home / 'spider-feed'
-        spider_home.mkdir(mode=0o700, exist_ok=True)
-        spider = SpiderRover(RoutedRemote(app, home, state_home=spider_home,
-                                          vision_provider_state=spider_state, vision_reference_home=spider_home),
-                            {'robot.vision.stream:1': spider_resource,
-                             'robot.motion.stream:1': spider_resource+'.motion'}, task='spider-site-feed', clock=clock,
-                            require_provider_ready=bool(rover.local_router))
-        spider.local_router = rover.local_router
+        from local_robot_stream import LocalRobotStreams
+        spider = LocalRobotStreams(spider_state, manifest['robot_id'], spider_resource, clock)
     bridge=SiteBridge(rover,derived(secret,'rover-site'),
         {'forward':1,'reverse':2,'left':3,'right':4},snapshot=map_snapshot(rover),
         intent_ttl_ms=int(os.environ.get('ROVER_INTENT_TTL_MS','500')),spider=spider)

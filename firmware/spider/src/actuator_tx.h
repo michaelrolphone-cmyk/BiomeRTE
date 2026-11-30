@@ -18,6 +18,9 @@ public:
 
 class ActuatorSocket : public ActuatorReceiveClient {
 public:
+    IPAddress peerAddress() {
+        return _client.tcp ? _client.tcp->remoteIP() : IPAddress();
+    }
     bool canSample() {
         auto* pcb = connection();
         return pcb && !pcb->unsent && pcb->snd_wnd && tcp_sndbuf(pcb) > clockReserve + headerBytes;
