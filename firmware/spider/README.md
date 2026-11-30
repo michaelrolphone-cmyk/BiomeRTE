@@ -184,3 +184,29 @@ For a custom target set `mode=joint_pose` and `action=custom` on the sensor sock
 c++ -std=c++11 -Wall -Wextra -Werror -pedantic -I src tests/leg_odometry.cpp -o /tmp/spider-odometry-test
 /tmp/spider-odometry-test
 ```
+
+### OTA updates for the wireless actuator
+
+On the Mac, use the existing private project containing `include/actuator_config.h`.
+Run `python3 tools/actuator_ota.py enroll` once to create the device's persistent
+RSA signing key and upload password. Back up the Mac's
+`~/.local/share/biome-spider-vision/actuator-ota` directory privately.
+For each release run the following in the private firmware project:
+
+```sh
+python3 tools/actuator_ota.py configure --project . --release RELEASE_ID
+pio run -e lafvin-motion
+python3 tools/actuator_ota.py upload .pio/build/lafvin-motion/firmware.bin
+```
+
+The first OTA-capable build is installed by USB. Subsequent uploads use
+`spider-actuator.local` or `--host ADDRESS` on the actuator LAN. After upload
+verify a new boot ID, the requested `spider_motion.ota_release`, the stored
+trims, and a ready actuator socket. Firmware accepts password-authenticated,
+signed updates independently of the camera and control connection.
+
+Factory routines live in the provider's `spider_factory_routines.py`. After a
+button press the sender waits for each joint frame to finish on the ESP8266
+before starting the next. The actuator advertises `factory_frame_v1` for the
+200 ms transitions and GPIO16 range used by the factory routines. Manual joint
+poses retain their own limits.

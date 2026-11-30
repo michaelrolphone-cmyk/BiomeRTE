@@ -78,6 +78,7 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
     else if (!strcmp(mode, "gait") && !strcmp(action, "finish")) kind = Kind::FinishGait;
     else if (!strcmp(mode, "pose") && isPose(selected)) kind = Kind::Pose;
     else if (!strcmp(mode, "stop") && !strcmp(action, "none")) kind = Kind::Stop;
+    else if (!strcmp(mode, "factory_frame") && selected == Action::Custom) kind = Kind::FactoryFrame;
     else if (!strcmp(mode, "joint_pose") && selected == Action::Custom) kind = Kind::JointPose;
     else if (!strcmp(mode, "origin") && selected == Action::Zero) kind = Kind::Origin;
     else if (!strcmp(mode, "calibration") && !strcmp(action, "save")) out.saveCalibration = true;
@@ -90,7 +91,7 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
     if (length <= 0 || size_t(length) >= sizeof(header)) return false;
     String canonical(header);
     out.message = {kind, selected, sequence, uint16_t((kind == Kind::Walk || kind == Kind::Gait) ? (expires - now) / 1000 : 0)};
-    if (kind == Kind::JointPose || out.saveCalibration) {
+    if (kind == Kind::JointPose || kind == Kind::FactoryFrame || out.saveCalibration) {
         const auto values = request[out.saveCalibration ? "offsets_deg" : "angles_deg"].as<JsonArrayConst>();
         if (values.size() != jointCount) return false;
         if (!out.saveCalibration) {
