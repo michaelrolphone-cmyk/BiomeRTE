@@ -2557,6 +2557,32 @@
           "schema": {
             "const": "rover.world.orientation/1"
           },
+          "reset_id": {
+            "type": "string"
+          },
+          "body_attitude": {
+            "type": "object",
+            "properties": {
+              "valid": {
+                "type": "boolean"
+              },
+              "roll_deg": {
+                "type": "number"
+              },
+              "pitch_deg": {
+                "type": "number"
+              },
+              "yaw_deg": {
+                "type": "number"
+              },
+              "sampled_uptime_ms": {
+                "type": "number"
+              },
+              "boot_id": {
+                "type": "string"
+              }
+            }
+          },
           "source": {
             "enum": [
               "world_body_pose",
@@ -6111,6 +6137,32 @@
         "properties": {
           "schema": {
             "const": "rover.world.orientation/1"
+          },
+          "reset_id": {
+            "type": "string"
+          },
+          "body_attitude": {
+            "type": "object",
+            "properties": {
+              "valid": {
+                "type": "boolean"
+              },
+              "roll_deg": {
+                "type": "number"
+              },
+              "pitch_deg": {
+                "type": "number"
+              },
+              "yaw_deg": {
+                "type": "number"
+              },
+              "sampled_uptime_ms": {
+                "type": "number"
+              },
+              "boot_id": {
+                "type": "string"
+              }
+            }
           },
           "source": {
             "enum": [

@@ -899,8 +899,25 @@ class VisionService:
             with publication_trace.span("prepare.enrich"):
                 self.stream_derivations.enrich(metadata, image)
             room = getattr(self, "shared_room", None)
+            model = getattr(self, "robot_definition", {})
+            camera = model.get("camera", {})
+            if camera.get("wire_role"):
+                metadata["camera_id"] = camera["role"]
             if room:
-                orientation = room.orientation(self.sensor_ticks._push_snapshot)
+                packet = metadata.get("sensor_packet") or {}
+                snapshot = self.sensor_ticks._push_snapshot
+                interval = metadata.get("capture_host_monotonic_interval_s")
+                if interval and (packet.get("bno085") or packet.get("bno")):
+                    snapshot = (packet, interval)
+                orientation = room.orientation(snapshot)
+                mount = model.get("lidar_mounts", {}).get("front", {})
+                if model.get("camera", {}).get("wire_role"):
+                    if interval and mount.get("wire_id") and packet.get("lidar"):
+                        scan = room.display_scan(packet, interval, mount, orientation)
+                        if scan is not None:
+                            metadata["lidar"] = scan
+                    else:
+                        metadata.pop("lidar", None)
                 if orientation is not None:
                     metadata["world_orientation"] = orientation
             with publication_trace.span("prepare.inventory"):
@@ -1290,7 +1307,7 @@ class VisionService:
             front=definition["camera"]
             T = np.asarray(front["T_robot_camera"], float) if front.get("T_robot_camera") is not None else None
             rig=getattr(self,"camera_rig",None)
-            definition["cameras"]={self.primary_camera_role:{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
+            definition["cameras"]={front.get("role", self.primary_camera_role):{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
             if rig is not None and T is not None and (getattr(self, "legacy_rover", True) or rig.config["rear"]["enabled"]):
                 rearT=T@np.asarray(rig.config["rear"]["T_front_camera_rear_camera_m"])
                 definition["cameras"]["rear"]={"source_id":rig.config["rear"]["camera"].get("source_id"),

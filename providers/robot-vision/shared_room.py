@@ -6,7 +6,14 @@ import threading
 import time
 from uuid import UUID
 
+import numpy as np
 from bno_capture import observation
+from lidar_fusion import zone_points
+from stream_derivations import rotation
+
+FRONT_OPTICAL_TO_BODY = [[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1]]
+DEPTH_GRID = dict(fov_horizontal_deg=45, fov_vertical_deg=45, valid_statuses=[5, 9],
+                  flip_x=True, flip_y=True, distance_semantics="axial_z")
 from vision_config import atomic_json
 
 
@@ -16,6 +23,7 @@ class SharedRoom:
         self.zero_path = Path(state) / "room-zero.json"
         self.robot_id = robot_id
         self.room = self.motion = self.last_position = None
+        self.projected = (None, None)
         self.lock = threading.Lock()
         try:
             self.reference = json.loads(self.zero_path.read_text())
@@ -93,17 +101,17 @@ class SharedRoom:
         sample = self.attitude(snapshot, now)
         if sample is None or list(sample["reference_epoch"]) != ref["epoch"]:
             return value
-        # Rotation about gravity in the BNO's navigation frame is independent of
-        # the sensor's mounting axes. The surveyed body faces north at reset.
-        a,b,c,d = sample["quaternion_wxyz"]
-        w,x,y,z = ref["quaternion"]
-        scalar = a*w + b*x + c*y + d*z
-        vertical = d*w - a*z - b*y + c*x
-        if math.hypot(scalar, vertical) < 1e-6:
-            return value
-        bearing = math.radians(room["reference"]["heading_deg"])
-        heading = math.remainder(bearing - 2*math.atan2(vertical,scalar), 2*math.pi)
         T = room["reference"]["T_enu_body"]
+        bearing = math.radians(room["reference"]["heading_deg"])
+        initial = rotation({"valid": True, "quaternion_wxyz": ref["quaternion"]})
+        current = rotation({"valid": True, "quaternion_wxyz": sample["quaternion_wxyz"]})
+        if initial is None or current is None:
+            return value
+        survey_rotation = np.asarray(T)[:3, :3]
+        body = survey_rotation if np.array_equal(current, initial) else current @ initial.T @ survey_rotation
+        heading = math.atan2(body[0, 0], body[1, 0])
+        pitch = math.asin(float(np.clip(body[2, 0], -1, 1)))
+        roll = math.atan2(-body[2, 1], body[2, 2])
         east,north,up = [r[3] for r in T[:3]]
         motion, start = self.motion, ref["odometry"]
         held = True
@@ -122,7 +130,43 @@ class SharedRoom:
         pose = dict(x=east,y=up,z=north,yaw=heading,speed=0,steering=0,
                     source="Surveyed start" if held else "Servo odometry",
                     orientationSource="BNO085 relative to surveyed north",positionHeld=held)
-        sin_yaw,cos_yaw = math.sin(heading),math.cos(heading)
-        transform = [[sin_yaw,-cos_yaw,0,east],[cos_yaw,sin_yaw,0,north],[0,0,1,up],[0,0,0,1]]
-        return dict(value,valid=True,reset_id=ref["reset_id"],pose=pose,T_enu_body=transform,
-                    orientation_axes="survey_relative_heading",position_source=pose["source"])
+        transform = np.eye(4)
+        transform[:3, :3] = body
+        transform[:3, 3] = (east, north, up)
+        pose["rotation"] = (body[[0, 2, 1], :] @ np.array([[0,0,1],[-1,0,0],[0,1,0]])).tolist()
+        attitude = dict(valid=True, roll_deg=math.degrees(roll), pitch_deg=math.degrees(pitch),
+                        yaw_deg=math.degrees(heading), sampled_uptime_ms=sample["observed_monotonic_us"]/1000,
+                        boot_id=sample["boot_id"])
+        return dict(value, valid=True, reset_id=ref["reset_id"], pose=pose, T_enu_body=transform.tolist(),
+                    body_attitude=attitude, orientation_axes="survey_relative_body", position_source=pose["source"])
+
+    def display_scan(self, packet, interval, mount, orientation):
+        """Only the physical head, at acquisition time. Display rays never enter the persistent map."""
+        rows = (packet.get("lidar") or {}).get("sensors") or []
+        raw = next((row for row in rows if row.get("id") == mount["wire_id"]), None)
+        if raw is None:
+            return None
+        row = dict(raw, id="front", wire_id=mount["wire_id"])
+        latest = dict(boot_id=packet["boot_id"], received_monotonic=interval[0],
+                      sensors=[dict(sensor_id="front", raw=row)])
+        result = dict(latest=latest, world_hits=[], world_id=(orientation or {}).get("world_id"),
+                      reset_id=(orientation or {}).get("reset_id"))
+        if not (orientation or {}).get("valid"):
+            return result
+        captured = packet["capture_monotonic_us"]
+        key = (result["world_id"], result["reset_id"], packet["boot_id"], raw.get("observed_monotonic_us"),
+               raw.get("sequence"))
+        if self.projected[0] == key:
+            return {**result, **self.projected[1]}
+        points = zone_points(raw, DEPTH_GRID, captured)
+        measured = mount.get("T_robot_sensor")
+        optical = np.asarray(orientation["T_enu_body"]) @ np.asarray(measured or FRONT_OPTICAL_TO_BODY)
+        hits = []
+        if points:
+            observed = time.time() - time.monotonic() + interval[0] - (captured-raw["observed_monotonic_us"])/1e6
+            for point in points:
+                xyz = optical[:3, :3] @ point["xyz_sensor_m"] + optical[:3, 3]
+                hits.append(dict(sensor_id="front", zone=point["zone"], xyz_m=xyz.tolist(), t=observed))
+        projected = dict(world_hits=hits, projection_qualification="measured_mount" if measured else "nominal_forward_mount")
+        self.projected = (key, projected)
+        return {**result, **projected}

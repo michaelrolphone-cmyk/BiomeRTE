@@ -103,6 +103,10 @@ class SensorTickStream:
         room = getattr(self.service, "shared_room", None)
         if room:
             room.observe_motion(packet["spider_motion"], interval[0])
+        sonar = packet["spider_motion"].get("front_sonar")
+        if isinstance(sonar, dict) and sonar.get("id") == "front":
+            packet = {**packet, "ultrasonic": {"ultrasonic": {"schema": "hcsr04.v1", "worker_ready": True,
+                                                             "paused": False, "sensors": [sonar]}}}
         self.service.live_frames.publish({
             "type": "telemetry", "sensor_tick": True, "image_available": False,
             "source_id": packet["receiver_id"], "sensor_delivery": "actuator_websocket_push",

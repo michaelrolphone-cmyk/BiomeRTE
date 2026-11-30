@@ -114,7 +114,7 @@ class MultipleRobotTest(unittest.TestCase):
                 for service in reversed(services):
                     service.close()
 
-    def test_rear_primary_camera_publishes_device_identity_and_bno085(self):
+    def test_forward_camera_preserves_legacy_wire_identity_and_publishes_physical_roles(self):
         from test_live_camera import frame
         from sensor_rig_registry import configured_sensors
         with tempfile.TemporaryDirectory() as directory:
@@ -134,14 +134,17 @@ class MultipleRobotTest(unittest.TestCase):
                 for key in ("receiver_id", "camera_id", "boot_id"):
                     self.assertEqual(fields[key], packet_data[key])
                 self.assertIs(fields["bno085"], packet_data["bno"])
-                self.assertEqual(list(service._robot_model()["definition"]["cameras"]), ["rear"])
-                service.inventory.observe(fields, b"jpeg")
-                self.assertIn("bno085.rear", service.inventory.samples)
+                self.assertEqual(list(service._robot_model()["definition"]["cameras"]), ["front"])
+                service._prepare_stream(fields, b"jpeg")
+                self.assertIn("bno085.front", service.inventory.samples)
                 instruments = {row["id"]:row for row in configured_sensors(service)}
-                self.assertIn("bno085.rear", instruments)
-                self.assertIn("camera.rear", instruments)
-                self.assertNotIn("camera.front", instruments)
-                self.assertIsNone(instruments["camera.rear"]["T_body_sensor"])
+                self.assertIn("bno085.front", instruments)
+                self.assertIn("lidar.front", instruments)
+                self.assertIn("ultrasonic.front", instruments)
+                self.assertIn("camera.front", instruments)
+                self.assertNotIn("camera.rear", instruments)
+                self.assertNotIn("lidar.rear", instruments)
+                self.assertIsNone(instruments["camera.front"]["T_body_sensor"])
                 service.sensor_ticks.publish(packet_data, 2., 2.01)
                 from capture_packet import publication_fields
                 self.assertNotIn("bno085", publication_fields({"bno":{"schema":"unrecognized"}}))

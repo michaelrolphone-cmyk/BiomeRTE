@@ -23,7 +23,7 @@ def configured_sensors(service):
             model=service._robot_model().get("definition",{})
             pose = model.get("camera", {}).get("T_robot_camera", np.eye(4))
             front = None if pose is None else np.array(pose)
-            primary = getattr(service, "primary_camera_role", "front")
+            primary = model.get("camera", {}).get("role", getattr(service, "primary_camera_role", "front"))
             rear=service.camera_rig.config["rear"];rows=[]
             def add(id,kind,role,T=None,rate=None,path=None,selector=None):
                 rows.append({"id":id,"type":kind,"role":role,"rate_hz":rate,"T_body_sensor":T,
@@ -39,6 +39,9 @@ def configured_sensors(service):
             for name,mount in config.get("lidar",{}).items():
                 add("lidar."+name,"lidar",name,(front@np.array(mount["T_front_camera_sensor_m"])).tolist() if front is not None else None,
                     mount.get("rate_hz"),"lidar.latest.sensors")
+            for name, mount in model.get("lidar_mounts", {}).items():
+                if mount.get("wire_id") and name not in config.get("lidar", {}):
+                    add("lidar."+name, "lidar", name, mount.get("T_robot_sensor"), None, "lidar.latest.sensors")
             for name,mount in model.get("sonar_poses",{}).items():
                 x,y,z=mount["direction_body"];R=[[x,-y,0],[y,x,0],[0,0,1]]
                 add("ultrasonic."+name,"ultrasonic",name,transform(R,mount["position_body_m"]),None,

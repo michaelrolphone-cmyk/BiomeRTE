@@ -69,6 +69,13 @@ def model_definition(state, identity, *, use_builtin=True):
     # Earlier installed Spider profiles contain calibrated geometry and only
     # list the leased walk API. Derive the equivalent finite gait permissions.
     if identity["model"] == "lafvin-spider":
+        # Earlier installations inherited two logical heads from the camera image.
+        if override.exists() and "wire_role" not in model.get("camera", {}):
+            current = json.loads(Path(__file__).with_name(MODELS[identity["model"]]).read_text())
+            model["camera"].update(role="front", wire_role="rear")
+            model.setdefault("sensor_ids", {}).update(camera_roles=["front"], lidar=["front"])
+            model["lidar_mounts"] = current["lidar_mounts"]
+            model.setdefault("sonar_poses", current["sonar_poses"])
         modes = model.get("control", {}).get("modes", {})
         if isinstance(modes.get("walk"), list) and modes["walk"]:
             modes.setdefault("gait", [*modes["walk"], "finish"])

@@ -23,7 +23,7 @@ left and up, with the origin at the chassis center.
 
 The model links the exact assembly revision, views and scale references. The drawing
 estimates support visualization. The vendor files omit calibrated joint axes, full
-3D offsets, servo zero offsets and the positions of the add-on camera, LiDARs and
+3D offsets, servo zero offsets and the positions of the add-on camera, LiDAR and
 BNO085. Save measured geometry as a higher revision of the model in
 `STATE/robot-model.json`, retaining the `lafvin-spider` profile. This metadata
 and the firmware's leg calibration have separate consumers. Use the
@@ -45,7 +45,7 @@ to qualify servo-based foot positions and displacement.
 2. In the same directory, set up the private `sensor-push.json` with that
    `receiver_id`, a LAN-facing `listen` address, an unused `port` and a
    dedicated `token` matching the firmware. Point the firmware at this
-   listener's `/camera` and `/sensors` paths. For the Spider rear camera set
+   listener's `/camera` and `/sensors` paths. For the installed Spider camera transport set
    `camera_role` to `rear`. The separate ESP8266 connects to `/actuator` on
    the same listener. Set `motion_enabled` to true, `actuator_receiver_id`
    to `spider-actuator`, and provision its dedicated `actuator_token` and
@@ -64,27 +64,14 @@ to qualify servo-based foot positions and displacement.
    For later robots, use a different instance ID, state directory, receiver ID,
    port and token. Each new model can be supplied in its own `robot-model.json`
    with the corresponding profile.
-4. The installed Spider uses its rear camera as the primary SLAM camera.
-   The ESP32-S3 publishes JPEGs and BNO085 reports over Wi-Fi. Both
-   LiDAR connectors currently report invalid ranges. Keep the `lidar`
-   dictionary in `STATE/sensor-rig.json` empty until the range sensors
-   are fitted and their mounts measured. Raw samples and orientation are
-   available independently of metric calibration.
-
-   | Range grid ID on this camera | Physical direction in body axes | Ingress `camera_id` | `projection_camera_id` after mount calibration |
-   | --- | --- | --- | --- |
-   | `front` | Forward (+X) | `rear` | `null` |
-   | `rear` | Rearward (−X) | `rear` | `rear` |
-
-   Verify each connector's ID by observing a target in its field of view.
-   Qualify the primary camera intrinsics at its actual resolution. For each
-   measured mount, save `T_front_camera_sensor_m`, horizontal and vertical
-   fields of view, `flip_x`, `flip_y`, `valid_statuses`, `distance_semantics`
-   and `validated`. The historical field name `T_front_camera_sensor_m`
-   denotes the transform from the sensor's right/down/forward optical
-   coordinates to the primary SLAM camera's optical coordinates. On this
-   Spider that reference camera faces rearward. Supply its measured
-   `camera.T_robot_camera` in `STATE/robot-model.json` for body-frame poses.
+4. The Spider has one forward-facing camera and one forward-facing VL53L5CX.
+   Their inherited firmware uses the wire role `rear`. The body profile publishes
+   both as `front` and ignores the unpopulated LiDAR input. Each valid zone can
+   appear in the live room overlay using the stored zero, current BNO085 attitude
+   and a nominal forward optical mount. When translation cannot be observed,
+   the overlay uses the last known body position. The measured room is unchanged.
+   For metric mapping, measure the camera and LiDAR extrinsics and save the
+   rigid transforms in the robot model and sensor rig.
 
    When the owner confirms identical optics and the capture mode matches a
    measured camera, the Spider can use a receiver-bound intrinsic prior for
@@ -96,11 +83,10 @@ to qualify servo-based foot positions and displacement.
    requirements.
 
    The rig schema is `rover.sensor-rig/1` with the instance's `robot_id`, a
-   positive `revision` and a `lidar` dictionary keyed by those wire IDs.
-   Use `STATE/sensor-rig.json` or the `sensor_rig` field of
-   `robot.vision.rig.configure:1`. Both calibrated grids can contribute
-   to the same map. Only the rearward grid overlaps the installed camera's
-   view and supplies depth to its images.
+   positive `revision` and a `lidar` dictionary keyed by the sensor wire ID.
+   Use `STATE/sensor-rig.json` or `robot.vision.rig.configure:1` for a measured
+   mapping mount. The ESP8266 independently publishes front HC-SR04 readings
+   on its actuator socket, including timeouts and the original sample age.
 
 ## Send a walk or pose
 
@@ -123,7 +109,7 @@ prior for visual tracking also needs an aligned sensor mount and a visual
 anchor. Applications can compare them with the
 spider's visual and LiDAR map without treating servo targets as measured angles
 or an uncalibrated BNO085 heading as a qualified compass bearing. The installed
-rear module reports the absolute SH-2 rotation vector in sensor-body axes.
+camera module reports the absolute SH-2 rotation vector in sensor-body axes.
 
 ## Lease the Spider from another client
 
