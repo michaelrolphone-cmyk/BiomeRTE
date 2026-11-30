@@ -224,3 +224,37 @@ test('signed result and lease reads preserve plain upstream overload and outage 
   },()=>new Response('upstream detail',{status}));
  }
 });
+
+test('native and operator failures identify a transport deadline and preserve a stable request ID',async()=>{
+ const args={operation:'cap.acquire',arguments:{task:'probe',contract:'test:1'},request_id:'same-request'};
+ await fetched(async calls=>{
+  const e=env(),raw=JSON.stringify(envelope(mac));
+  const native=await controllerRuntimeNative(e,raw);
+  const operator=await controllerRuntimeTool(e,'biome_invoke',args);
+  const details=operator.structuredContent;
+  assert.equal(details.status,503);
+  assert.equal(details.dependency,'authority_rpc');
+  assert.equal(details.reason,'reply_timeout');
+  assert.equal(details.retry_same_id,true);
+  assert.equal((await native.json()).reason,details.reason);
+  assert.equal(calls[0].body,raw);
+  assert.equal(JSON.parse(calls[1].body).id,args.request_id);
+  assert.equal(calls.length,2);
+ },()=>new Response('Authority RPC deadline exceeded',{status:503}));
+});
+
+test('an ambiguous legacy 503 identifies the observed placement state without replaying the invoke',async()=>{
+ const e={...env(),maintenanceActor:'owner',STREAM_ROUTER_SECRET:'test-secret'};
+ const args={operation:'cap.acquire',arguments:{task:'test'},request_id:'one-acquire'};
+ await fetched(async calls=>{
+  const r=await controllerRuntimeTool(e,'biome_invoke',args);
+  assert.equal(r.structuredContent.dependency,'service_placement');
+  assert.equal(r.structuredContent.reason,'awaiting_state_preparation');
+  assert.deepEqual(r.structuredContent.placement,{state:'awaiting_state_preparation',worker_id:pi});
+  assert.equal(calls.filter(c=>c.method==='POST').length,1);
+ },url=>url.endsWith('/status')?Response.json({
+  protocol:'biomerte-service-coordinator/1',services:{'site-controller':{
+   service_id:'site-controller',manifest_revision:'e'.repeat(64),state:'awaiting_state_preparation',
+   candidates:[],conflicting_revisions:[],desired_manifest:null,owner:{worker_id:pi}
+  }}}):new Response('Service authority is unavailable',{status:503}));
+});

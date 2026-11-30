@@ -549,7 +549,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checkpoint_ref(packet), result["checkpoint"])
         self.assertEqual(packet, standby.store.get(checkpoint_ref(packet)))
         standby.store.require_chunks(state)
-        self.assertEqual({}, self.workers.pending)
+        await self.eventually(lambda: not self.workers.pending, "replica cleanup settles")
         # A same-root retry uses the exact retained block set, but a corrupted
         # recipient must refuse its root ACK; the sender clears its optimization.
         primary.config["authority_kind"] = "controller"
@@ -1051,13 +1051,26 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         next_raw = canonical([["artifacts", artifact_id, "new controller state"]])
         next_desc = primary.store.chunks.write_shard("artifacts", prefix, next_raw)
         advanced = primary.store.advance(dict(controller_state, shards=[next_desc]), controller_binding)
-        published = await primary.publish_packet(controller_binding, advanced, require_all=True)
+        primary.replica_blocks.clear()
+        with patch.object(primary.transport, "request", wraps=primary.transport.request) as requests:
+            published = await primary.publish_packet(controller_binding, advanced)
+        missing_calls = [args.args[1]["digests"] for args in requests.await_args_list
+                         if args.args[0].endswith("/chunk-missing")]
+        self.assertEqual([[block["digest"] for block in next_desc["blocks"]]], missing_calls)
+        # The peer already certified its previous full root. Warm publication
+        # still requires exact peer retention and witness receipts.
+        with patch.object(primary.transport, "request", wraps=primary.transport.request) as requests:
+            await primary.publish_packet(controller_binding, advanced)
+        paths = [args.args[0] for args in requests.await_args_list]
+        self.assertNotIn("/api/service-checkpoints/status", paths)
+        self.assertNotIn("/api/service-checkpoints/chunk-missing", paths)
+        self.assertIn("/api/service-checkpoints/replicate", paths)
         self.assertEqual(checkpoint_ref(advanced), published["checkpoint"])
         self.assertEqual(advanced, standby.store.get(checkpoint_ref(advanced)))
         standby.store.require_chunks(advanced["payload"]["state"])
         self.assertEqual(relay_head, self.workers.head(SERVICE))
         self.assertEqual(expected, set(self.workers.links))
-        self.assertEqual({}, self.workers.pending)
+        await self.eventually(lambda: not self.workers.pending, "replica cleanup settles")
 
         # A live supervisor and a sibling relay link do not provide a
         # controller-checkpoint transport. Recover from the witnessed head
@@ -1068,7 +1081,8 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
                               "standby controller helper disconnects")
         self.assertIn(("mac", SERVICE), self.workers.links)
         self.assertIn("mac", (await primary.transport.candidates())[1])
-        same_state = primary.store.advance(dict(controller_state, shards=[next_desc]), controller_binding)
+        # The disconnected replica misses this deletion and must catch up on rejoin.
+        same_state = primary.store.advance(dict(controller_state, shards=[]), controller_binding)
         published = await primary.publish_packet(controller_binding, same_state)
         self.assertEqual(checkpoint_ref(same_state), published["checkpoint"])
         self.assertEqual([], published["acknowledgements"])
@@ -1090,6 +1104,14 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checkpoint_ref(same_state), refreshed["checkpoint"])
         self.assertEqual("complete", refreshed["replication"])
         self.assertEqual(same_state, standby.store.get(checkpoint_ref(same_state)))
+        # After a full remote verification of this same root, the periodic
+        # refresh needs neither another megabyte upload nor a new witness CAS.
+        primary.controller_checkpoint_refresh_at = 0
+        with patch.object(primary, "publish_packet", wraps=primary.publish_packet) as retransmit:
+            verified = await primary.publish(body)
+            retransmit.assert_not_awaited()
+        self.assertEqual(checkpoint_ref(same_state), verified["checkpoint"])
+
 
     async def test_private_helper_https_requires_trusted_certificate_and_completes_activation(self):
         helper = self.helpers["pi"]
