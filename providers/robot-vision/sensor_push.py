@@ -215,6 +215,11 @@ class SensorPushReceiver:
             if direct:
                 from actuator_control import endpoint
                 await stack.enter_async_context(endpoint(self))
+                from actuator_datagram import ActuatorDatagrams
+                self.datagrams = ActuatorDatagrams(self)
+                udp, _ = await self.loop.create_datagram_endpoint(
+                    lambda: self.datagrams, local_addr=(self.config.get('listen','0.0.0.0'),int(self.config['port'])))
+                stack.callback(udp.close)
             await stack.enter_async_context(serve(receive,self.config.get('listen','0.0.0.0'),int(self.config['port']),
                          process_request=authorize,max_size=None,max_queue=None,ping_interval=15))
             self.diagnostic(state='listening')

@@ -57,7 +57,11 @@ async def receive(receiver, socket, clock):
             if now >= next_clock:
                 if pending_clock is None:
                     pending_clock = (str(time.monotonic_ns()), now)
-                await socket.send(json.dumps({"type": "clock", "id": pending_clock[0]}))
+                probe = {"type": "clock", "id": pending_clock[0]}
+                datagrams = getattr(receiver, "datagrams", None)
+                if datagrams is not None:
+                    probe["state_datagrams"] = "receiving" if datagrams.active() else "available"
+                await socket.send(json.dumps(probe))
                 next_clock = now + 1
             try:
                 raw = await asyncio.wait_for(socket.recv(), min(1, max(.001, next_clock - now)))
@@ -88,7 +92,11 @@ async def receive(receiver, socket, clock):
             previous, boot_session, last_capture = seq, current, packet["capture_monotonic_us"]
             metrics.update(packets=metrics["packets"] + 1, last_sequence=seq,
                            boot_id=current[1], session=current[2])
-            await socket.send(json.dumps({"type": "actuator_ack", "session": current[2], "sequence": seq}))
+            if packet.get("feedback_transport") != "latest_state_v1":
+                await socket.send(json.dumps({"type": "actuator_ack", "session": current[2], "sequence": seq}))
+            latest = receiver.control.packet
+            if latest and current == receiver.control.binding and seq <= latest["stream_sequence"]:
+                continue
             if clock.boot != packet["boot_id"]:
                 receiver.diagnostic(actuator=metrics.copy())
                 continue

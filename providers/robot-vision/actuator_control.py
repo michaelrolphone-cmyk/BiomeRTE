@@ -153,7 +153,11 @@ class ActuatorControl:
             self.sequence = sequence  # A timed-out send may already have written bytes.
             command = sign(packet, desired, sequence, self.receiver.config["motion_secret"],
                            issued=issued, expires=expires)
-            await asyncio.wait_for(self.receiver.actuator_socket.send(json.dumps(command)), end-now)
+            body = json.dumps(command, separators=(",", ":"))
+            datagrams = getattr(self.receiver, "datagrams", None)
+            if datagrams is not None:
+                datagrams.send_command(body)
+            await asyncio.wait_for(self.receiver.actuator_socket.send(body), end-now)
             return {**self.identity, "availability": "available", "delivery": "queued",
                     "receiver_id": self.binding[0], "session": self.binding[2], "sequence": sequence}
 
