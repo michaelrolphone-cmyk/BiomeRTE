@@ -47,19 +47,19 @@ private:
     static bool decode(uint32_t word, Message& out) {
         // These are the active key codes of the LA072 kit, in factory display order.
         switch (word) {
-            case 0x00ff629d: out = {Kind::Walk, Action::Forward}; break;
-            case 0x00ffa857: out = {Kind::Walk, Action::Backward}; break;
-            case 0x00ff22dd: out = {Kind::Walk, Action::ShiftLeft}; break;
-            case 0x00ffc23d: out = {Kind::Walk, Action::ShiftRight}; break;
-            case 0x00ff6897: out = {Kind::Walk, Action::TurnLeft}; break;
-            case 0x00ff9867: out = {Kind::Walk, Action::TurnRight}; break;
+            case 0x00ff629d: out = {Kind::Gait, Action::Forward}; break;
+            case 0x00ffa857: out = {Kind::Gait, Action::Backward}; break;
+            case 0x00ff22dd: out = {Kind::Gait, Action::ShiftLeft}; break;
+            case 0x00ffc23d: out = {Kind::Gait, Action::ShiftRight}; break;
+            case 0x00ff6897: out = {Kind::Gait, Action::TurnLeft}; break;
+            case 0x00ff9867: out = {Kind::Gait, Action::TurnRight}; break;
             case 0x00ff02fd: out = {Kind::Pose, Action::Zero}; break;
             case 0x00ff42bd: out = {Kind::Pose, Action::Sleep}; break;
             case 0x00ffb04f: out = {Kind::Pose, Action::Lie}; break;
             case 0x00ff52ad: out = {Kind::Stop, Action::None}; break;
             default: return false;
         }
-        if (out.kind == Kind::Walk) out.value = 220;
+        if (out.kind == Kind::Gait) out.value = 220;
         return true;
     }
 

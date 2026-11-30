@@ -238,6 +238,7 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["enabled"] = true;
     status["actuator_ready"] = true;
     status["joint_pose_available"] = true;
+    status["timed_gaits"] = true;
     status["last_accepted_sequence"] = acceptedSequence;
     status["last_acknowledged_sequence"] = acceptedSequence;
     status["action"] = actionLabel(motion.action());

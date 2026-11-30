@@ -59,6 +59,8 @@ def capture_binding(packet):
 def command_ready(packet, mode):
     motion = packet["spider_motion"]
     ready = motion.get("actuator_ready") if packet.get("type") == "spider_actuator.v1" else motion.get("uart_ready")
+    if mode == "gait" and motion.get("timed_gaits") is not True:
+        return False
     return (mode == "origin" or ready is True) and (
         mode != "joint_pose" or motion.get("joint_pose_available") is True)
 

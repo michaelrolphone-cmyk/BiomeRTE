@@ -104,7 +104,7 @@ to qualify servo-based foot positions and displacement.
 
 ## Send a walk or pose
 
-Use `robot.motion.command:1` on the spider's provider resource. A walk request
+Use `robot.motion.command:1` on the spider's provider resource. When the actuator reports `timed_gaits: true`, send `mode: "gait"` with a direction for one full factory cycle. Renew while held to repeat at the cycle boundary. Send `mode: "gait", action: "finish"` to withdraw repetition, or `mode: "stop", action: "none"` to interrupt immediately. A legacy leased walk request
 uses `{"robot_id":"spider","mode":"walk","action":"forward"}`. Query
 `robot.control.model:1` for additional gait names, named poses and joint limits.
 A custom pose uses `mode: "joint_pose"`, `action: "custom"`, and the fields

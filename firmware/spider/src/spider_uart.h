@@ -10,7 +10,7 @@ constexpr uint32_t uartBaud = 115200;
 constexpr uint16_t linkTimeoutMs = 250;
 constexpr uint16_t maximumWalkMs = 1000;
 
-enum class Kind : uint8_t { Probe = 1, Walk, Pose, Stop, Status, JointPose, JointSample, Origin };
+enum class Kind : uint8_t { Probe = 1, Walk, Pose, Stop, Status, JointPose, JointSample, Origin, Gait, FinishGait };
 enum class Action : uint8_t {
     None, Forward, Backward, ShiftLeft, ShiftRight, TurnLeft, TurnRight, Stand, Lie, Sleep, Zero, Custom
 };
@@ -61,12 +61,14 @@ inline bool validJointPose(const Message& message) {
 inline bool isCommand(const Message& message) {
     switch (message.kind) {
         case Kind::Walk:
+        case Kind::Gait:
             return isWalk(message.action) && message.value > 0 && message.value <= maximumWalkMs;
         case Kind::Pose:
             return isPose(message.action) && message.value == 0;
         case Kind::JointPose:
             return validJointPose(message);
         case Kind::Probe:
+        case Kind::FinishGait:
         case Kind::Stop:
             return message.action == Action::None && message.value == 0;
         default:
