@@ -39,6 +39,7 @@ def observation(packet):
     return {"receiver_id": packet["receiver_id"], "boot_id": packet["boot_id"],
             "reference_epoch": _identity(packet, source), "observed_monotonic_us": observed,
             "report_sequence": report.get("sequence"), "quaternion_wxyz": quaternion,
+            "product_part_number": (source.get("product") or {}).get("part_number"),
             "accuracy": report.get("accuracy"), "accuracy_rad": report.get("accuracy_rad"),
             "coordinate_frame": source.get("coordinate_frame"), "report": "SH2_ROTATION_VECTOR"}
 

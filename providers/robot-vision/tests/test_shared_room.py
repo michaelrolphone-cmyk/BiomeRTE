@@ -96,3 +96,22 @@ class SharedRoomTest(unittest.TestCase):
         np.testing.assert_allclose(hits.mean(axis=0), [.0381,.638175+math.cos(2*t),.5],atol=1e-8)
         self.assertTrue(orientation["pose"]["positionHeld"])
         self.assertEqual(self.frame.display_scan(p,interval,{"wire_id":"rear"},orientation),scan)
+
+    def test_absolute_report_resumes_after_camera_reboot_without_rezero(self):
+        def reading(angle, boot, lag=0):
+            p, interval = self.sample(angle, boot=boot, delay=lag)
+            p['bno085'].update(product={'part_number':10003608}, coordinate_frame='sensor_body_unmounted',
+                               resets=0, last_command={'command_id':'','completed_monotonic_us':0})
+            return p, interval
+
+        self.frame.zero(self.inputs, reading(.4, 'first'))
+        saved = self.frame.zero_path.read_bytes()
+        current = reading(.6, 'second', lag=4)
+        self.assertFalse(self.frame.orientation(current)['valid'])
+        self.assertAlmostEqual(self.frame.orientation(current, at_capture=True)['pose']['yaw'], -.2)
+        self.assertEqual(saved, self.frame.zero_path.read_bytes())
+        current[0]['bno085']['product']['part_number'] += 1
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
+        current[0]['bno085']['product']['part_number'] -= 1
+        current[0]['bno085']['last_command']['command_id'] = 'post-boot-tare'
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])

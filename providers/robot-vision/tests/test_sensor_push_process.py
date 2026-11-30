@@ -15,6 +15,15 @@ from sensor_push_process import _QueueSink
 
 
 class IsolatedIngressTests(unittest.IsolatedAsyncioTestCase):
+    def test_wifi_delay_does_not_expire_a_new_ipc_delivery(self):
+        from sensor_delivery import RecentReadings
+        sink = SimpleNamespace(readings=RecentReadings(2, clock=lambda:20))
+        packet = {"stream_sequence":7}
+        _QueueSink.publish(sink, packet, 20, 20, capture_interval=(15, 15.2))
+        self.assertEqual(sink.readings.expired, 0)
+        when, (_, args, kwargs) = sink.readings.get()
+        self.assertEqual((when, args[0], kwargs["capture_interval"]), (20, packet, (15, 15.2)))
+
     def test_latest_joint_target_and_ack_survive_a_stalled_consumer(self):
         actuator = queue.Queue(maxsize=1)
         sink = SimpleNamespace(actuator_mailbox=actuator)
