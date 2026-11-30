@@ -61,6 +61,11 @@ uint32_t acceptedSequence;
 WirelessFeedback feedback;
 bool connected, calibrationStored;
 String socketAuth;
+// Keep the SDK in charge of joining and DHCP. Retain the callback objects
+// for the life of the radio so startup timings survive application reconnects.
+WiFiEventHandler stationJoined, stationAddressed, stationDhcpTimeout;
+uint32_t firstAssociationMs, firstAddressMs, firstSocketMs;
+bool renewAfterDhcpTimeout;
 char pendingClockId[65];
 int64_t clockReceivedUs;
 uint32_t lastClockAttemptMs;
@@ -249,6 +254,7 @@ void applyCommand(const JsonDocument& request, int64_t now);
 
 void socketEvent(WStype_t event, uint8_t* data, size_t size) {
     if (event == WStype_CONNECTED) {
+        if (!firstSocketMs) firstSocketMs = millis();
         randomId(sessionId);
         connected = true;
         acceptedSequence = 0;
@@ -327,6 +333,10 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["actuator_ready"] = true;
     status["joint_pose_available"] = true;
     status["factory_frame_v1"] = true;
+    auto startup = status["startup"].to<JsonObject>();
+    startup["associated_ms"] = firstAssociationMs;
+    startup["ip_ms"] = firstAddressMs;
+    startup["socket_ms"] = firstSocketMs;
     status["reset_reason"] = ESP.getResetInfoPtr()->reason;
 #ifdef SPIDER_SIGNED_OTA
     status["ota_release"] = otaRelease;
@@ -427,6 +437,14 @@ void setup() {
 #ifndef SPIDER_MOTION_UART
     if (!*SPIDER_WIFI_SSID) return;
     WiFi.persistent(false);
+    stationJoined = WiFi.onStationModeConnected([](const WiFiEventStationModeConnected&) {
+        if (!firstAssociationMs) firstAssociationMs = millis();
+    });
+    stationAddressed = WiFi.onStationModeGotIP([](const WiFiEventStationModeGotIP&) {
+        if (!firstAddressMs) firstAddressMs = millis();
+        renewAfterDhcpTimeout = false;
+    });
+    stationDhcpTimeout = WiFi.onStationModeDHCPTimeout([] { renewAfterDhcpTimeout = true; });
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.setSleepMode(WIFI_NONE_SLEEP);
@@ -455,15 +473,23 @@ void loop() {
     }
 #else
     static uint32_t lastWifiAttemptMs = millis();
-    if (WiFi.status() == WL_CONNECTED) {
+    const auto station = wifi_station_get_connect_status();
+    if (station == STATION_GOT_IP) {
         lastWifiAttemptMs = millis();
 #ifdef SPIDER_SIGNED_OTA
         ArduinoOTA.begin();  // Idempotent; also retries binding after a Wi-Fi outage.
         ArduinoOTA.handle();
 #endif
-    } else if (*SPIDER_WIFI_SSID && millis() - lastWifiAttemptMs >= 15000) {
+    } else if (*SPIDER_WIFI_SSID && renewAfterDhcpTimeout) {
+        renewAfterDhcpTimeout = false;
         lastWifiAttemptMs = millis();
         WiFi.reconnect();
+    } else if (*SPIDER_WIFI_SSID && station != STATION_CONNECTING &&
+               millis() - lastWifiAttemptMs >= 2000) {
+        // begin() with no arguments reuses RAM credentials without the
+        // disconnect that would cancel an in-progress association or DHCP.
+        lastWifiAttemptMs = millis();
+        WiFi.begin();
     }
     pollSonar();
     pollInfrared();
