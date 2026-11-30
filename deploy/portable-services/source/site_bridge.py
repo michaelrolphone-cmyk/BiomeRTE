@@ -280,7 +280,7 @@ class SiteBridge:
                 async def send(queue):
                     while True:
                         value = await queue.get()
-                        if lane == 'spider' and isinstance(value,(bytes,str)):
+                        if lane == 'spider' and not getattr(source, 'formats_robot_records', False) and isinstance(value,(bytes,str)):
                             from biomerte.stream_router import decode, frame
                             record, data = decode(value)
                             if record.get('robot_id','spider') != 'spider':
