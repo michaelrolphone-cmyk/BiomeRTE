@@ -10,10 +10,12 @@ from types import SimpleNamespace
 import unittest
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from actuator_control import ActuatorControl
 from robot_motion import COMMAND, STATUS, request, sign
-from sensor_push import SensorPushReceiver
-from spider_actuator import validate_tick
+from sensor_push import ClockAlignment, SensorPushReceiver
+from spider_actuator import receive, validate_tick
 
 
 SOURCE = "spider-actuator"
@@ -33,6 +35,44 @@ def tick(seq):
 
 
 class WirelessActuatorTest(unittest.IsolatedAsyncioTestCase):
+    async def test_reconnect_while_previous_tcp_connection_is_half_open(self):
+        samples = []
+        stream = SimpleNamespace(service=SimpleNamespace(config={"robot": {"id": "spider"}}),
+                                 publish_actuator=lambda packet, interval: samples.append(packet))
+        receiver = SimpleNamespace(actuator_socket=None, config={"actuator_receiver_id": SOURCE},
+                                   stream=stream, diagnostic=lambda **metrics: None)
+        receiver.control = ActuatorControl(receiver, {"robot_id": "spider"}, {}, True)
+
+        async def publish_boot(ws, boot, session):
+            probe = json.loads(await ws.recv())
+            now = time.monotonic_ns() // 1000
+            await ws.send(json.dumps(dict(type="clock", id=probe["id"], boot_id=boot,
+                                          received_monotonic_us=now, served_monotonic_us=now)))
+            packet = tick(1)
+            packet["boot_id"] = boot
+            packet["spider_motion"]["session"] = session
+            await ws.send(json.dumps(packet))
+            self.assertEqual(json.loads(await ws.recv())["sequence"], 1)
+
+        async with serve(lambda ws: receive(receiver, ws, ClockAlignment()), "127.0.0.1", 0) as server:
+            uri = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/actuator"
+            async with connect(uri) as old:
+                await publish_boot(old, "old-boot", SESSION)
+                async with connect(uri) as duplicate:
+                    with self.assertRaises(ConnectionClosed) as closed:
+                        await duplicate.recv()
+                    self.assertEqual(closed.exception.rcvd.code, 1013)
+                # A power loss sends no TCP FIN or WebSocket close. The old
+                # connection still exists on the server but cannot answer a ping.
+                old.transport.pause_reading()
+                try:
+                    async with asyncio.timeout(5), connect(uri) as new:
+                        await publish_boot(new, "new-boot", "fedcba9876543210")
+                        self.assertTrue(receiver.control.current(time.monotonic()))
+                        self.assertEqual([p["boot_id"] for p in samples], ["old-boot", "new-boot"])
+                finally:
+                    old.transport.resume_reading()
+
     def test_invalid_identity_and_calibration(self):
         for patch in ({"receiver_id": "camera"}, {"robot_id": "rover"},
                       {"stream_sequence": -1}, {"capture_monotonic_us": False}):
