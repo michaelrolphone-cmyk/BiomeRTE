@@ -43,8 +43,9 @@ class _QueueSink:
         self.images=images
         self.error=None
     def publish(self, *args, **kwargs):
-        interval=kwargs.get('capture_interval')
-        self.readings.put(interval[0] if interval else args[2], ('packet',args,kwargs))
+        # Queue residence and instrument age are different clocks. Preserve the
+        # original capture interval for consumers even on a delayed Wi-Fi link.
+        self.readings.put(args[2], ('packet',args,kwargs))
 
     def _write(self):
         while True:
@@ -116,9 +117,7 @@ def _deliver(receiver):
             receiver.metrics.update(message[1])
             continue
         _,args,kwargs=message
-        interval=kwargs.get('capture_interval')
-        captured=interval[0] if interval else args[2]
-        if time.monotonic()-captured>receiver.delivery_window:
+        if time.monotonic()-args[2]>receiver.delivery_window:
             continue
         try:
             receiver.stream.publish(*args,**kwargs)

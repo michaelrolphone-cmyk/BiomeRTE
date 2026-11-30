@@ -10,11 +10,11 @@ import numpy as np
 from bno_capture import observation
 from lidar_fusion import zone_points
 from stream_derivations import rotation
+from vision_config import atomic_json
 
 FRONT_OPTICAL_TO_BODY = [[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1]]
 DEPTH_GRID = dict(fov_horizontal_deg=45, fov_vertical_deg=45, valid_statuses=[5, 9],
                   flip_x=True, flip_y=True, distance_semantics="axial_z")
-from vision_config import atomic_json
 
 
 class SharedRoom:
@@ -83,12 +83,30 @@ class SharedRoom:
                 ref = dict(robot_id=self.robot_id, reset_id=request_id, world_id=room["world_id"],
                            survey_revision=revision, epoch=list(sample["reference_epoch"]),
                            quaternion=sample["quaternion_wxyz"],
+                           imu_part=sample["product_part_number"], imu_report=sample["report"],
                            odometry=motion[1] if motion and 0 <= now-motion[0] < 1 else None)
                 atomic_json(self.zero_path, ref)
                 self.reference = ref
             return {k: ref[k] for k in ("reset_id", "world_id", "robot_id")} | {"ok": True}
 
-    def orientation(self, snapshot):
+    @staticmethod
+    def compatible_reference(ref, sample):
+        saved = ref["epoch"]
+        epoch = list(sample["reference_epoch"])
+        if epoch == saved:
+            return True
+        # A full device boot resets the ESP clock and sequence counters. Its
+        # magnetically referenced SH-2 rotation vector still uses earth axes.
+        # A tare, in-session sensor reset or different module needs explicit alignment.
+        part = sample["product_part_number"]
+        clean = [0, "", 0]
+        return (len(saved) == 5 and saved[0] == epoch[0] and saved[1] != epoch[1]
+                and saved[2:] == epoch[2:] == clean and type(part) is int and part > 0
+                and ref.get("imu_part", part) == part
+                and sample["report"] == ref.get("imu_report", "SH2_ROTATION_VECTOR")
+                and sample["coordinate_frame"] == "sensor_body_unmounted")
+
+    def orientation(self, snapshot, *, at_capture=False):
         ref, room = self.reference, self.room
         if not room:
             return None
@@ -98,8 +116,10 @@ class SharedRoom:
                 world, room["survey_revision"], self.robot_id):
             return value
         now = time.monotonic()
-        sample = self.attitude(snapshot, now)
-        if sample is None or list(sample["reference_epoch"]) != ref["epoch"]:
+        # Pair a measured ray with attitude at its own exposure even when
+        # transport is late. The live zero operation still requires fresh input.
+        sample = self.attitude(snapshot, snapshot[1][0] if at_capture and snapshot else now)
+        if sample is None or not self.compatible_reference(ref, sample):
             return value
         T = room["reference"]["T_enu_body"]
         bearing = math.radians(room["reference"]["heading_deg"])

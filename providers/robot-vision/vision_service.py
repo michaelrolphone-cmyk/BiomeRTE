@@ -903,13 +903,19 @@ class VisionService:
             camera = model.get("camera", {})
             if camera.get("wire_role"):
                 metadata["camera_id"] = camera["role"]
-            if room:
+            actuator_tick = metadata.get("sensor_delivery") == "actuator_websocket_push"
+            if room and actuator_tick:
+                # Motion reports cannot invalidate or refresh camera observations.
+                metadata.pop("world_orientation", None)
+                metadata.pop("lidar", None)
+            if room and not actuator_tick:
                 packet = metadata.get("sensor_packet") or {}
                 snapshot = self.sensor_ticks._push_snapshot
                 interval = metadata.get("capture_host_monotonic_interval_s")
-                if interval and (packet.get("bno085") or packet.get("bno")):
+                camera_sample = bool(interval and (packet.get("bno085") or packet.get("bno")))
+                if camera_sample:
                     snapshot = (packet, interval)
-                orientation = room.orientation(snapshot)
+                orientation = room.orientation(snapshot, at_capture=camera_sample)
                 mount = model.get("lidar_mounts", {}).get("front", {})
                 if model.get("camera", {}).get("wire_role"):
                     if interval and mount.get("wire_id") and packet.get("lidar"):
