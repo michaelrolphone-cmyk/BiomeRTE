@@ -60,7 +60,11 @@ async def receive(receiver, socket, clock):
                 probe = {"type": "clock", "id": pending_clock[0]}
                 datagrams = getattr(receiver, "datagrams", None)
                 if datagrams is not None:
-                    probe["state_datagrams"] = "receiving" if datagrams.active() else "available"
+                    active = datagrams.active()
+                    probe["state_datagrams"] = "receiving" if active else "available"
+                    metrics.update(datagram_active=active, datagram_packets=datagrams.packets,
+                                   datagram_commands=datagrams.commands)
+                    receiver.diagnostic(actuator=metrics.copy())
                 await socket.send(json.dumps(probe))
                 next_clock = now + 1
             try:

@@ -14,6 +14,7 @@ class ActuatorDatagrams(asyncio.DatagramProtocol):
         self.key = receiver.config["actuator_token"].encode()
         self.peer = self.binding = self.transport = None
         self.last_seen = 0.
+        self.packets = self.commands = 0
 
     def connection_made(self, transport):
         self.transport = transport
@@ -43,15 +44,18 @@ class ActuatorDatagrams(asyncio.DatagramProtocol):
         except (ValueError, TypeError, AttributeError, KeyError):
             return
         self.peer, self.binding, self.last_seen = addr, binding, now
+        self.packets += 1
         packet["host_received_monotonic_s"] = now
         control.observe(packet, interval)
         self.receiver.stream.publish_actuator(packet, interval)
 
     def active(self):
         control = self.receiver.control
-        return (self.peer is not None and control is not None and control.binding == self.binding
+        return (self.peer is not None and self.receiver.actuator_socket is not None
+                and control is not None and control.packet is not None and control.binding == self.binding
                 and time.monotonic() - self.last_seen <= 3)
 
     def send_command(self, body):
         if self.active():
             self.transport.sendto(body.encode(), self.peer)
+            self.commands += 1
