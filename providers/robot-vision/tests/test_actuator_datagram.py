@@ -1,11 +1,14 @@
 import hashlib
 import hmac
 import json
+from pathlib import Path
+import sys
 import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from actuator_datagram import ActuatorDatagrams
 from robot_motion import capture_binding
 from sensor_push import ClockAlignment
