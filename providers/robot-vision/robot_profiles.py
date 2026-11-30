@@ -66,6 +66,12 @@ def model_definition(state, identity, *, use_builtin=True):
         if camera.get("T_robot_camera") is not None:
             from navigation_frames import rigid_transform
             rigid_transform(camera["T_robot_camera"])
+    # Earlier installed Spider profiles contain calibrated geometry and only
+    # list the leased walk API. Derive the equivalent finite gait permissions.
+    if identity["model"] == "lafvin-spider":
+        modes = model.get("control", {}).get("modes", {})
+        if isinstance(modes.get("walk"), list) and modes["walk"]:
+            modes.setdefault("gait", [*modes["walk"], "finish"])
     json.dumps(model, allow_nan=False)
     return model
 

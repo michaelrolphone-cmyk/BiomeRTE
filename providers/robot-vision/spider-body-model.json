@@ -73,6 +73,7 @@
     "contract": "robot.motion.command:1",
     "modes": {
       "walk": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right"],
+      "gait": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right", "finish"],
       "pose": ["stand", "lie", "sleep", "zero"],
       "joint_pose": ["custom"],
       "calibration": ["save"],

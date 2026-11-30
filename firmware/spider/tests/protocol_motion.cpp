@@ -62,6 +62,34 @@ static void verifyGaits() {
     }
 }
 
+static void verifyCompleteCycles() {
+    for (auto action : {Action::Forward, Action::Backward, Action::ShiftLeft,
+                        Action::ShiftRight, Action::TurnLeft, Action::TurnRight}) {
+        const auto gait = programFor(action);
+        MotionEngine tap;
+        assert(tap.command({Kind::Gait, action, 1, 100}, 0));
+        assert(tap.command({Kind::FinishGait, Action::None}, 25));
+        uint32_t time = 0;
+        for (size_t i=0; i<gait.length; ++i) {
+            assert(tap.keyframe()==i && tap.action()==action);
+            time += gait.frames[i].durationMs;
+            tap.tick(time);
+            assert(std::memcmp(tap.angles(), gait.frames[i].angles, jointCount)==0);
+        }
+        assert(tap.state()==State::Returning);
+        tap.tick(time + stand[0].durationMs);
+        assert(tap.state()==State::Idle && tap.action()==Action::Stand);
+        MotionEngine hold;
+        for (uint32_t t=0; t<time*2+100; ++t) {
+            if (t%150==0) assert(hold.command({Kind::Gait,action,1,350},t));
+            hold.tick(t);
+            assert(hold.keyframe()==(t/200)%gait.length && hold.state()==State::Walking);
+        }
+        assert(hold.command({Kind::Stop,Action::None},time*2+100));
+        assert(hold.state()==State::Returning);
+    }
+}
+
 static void verifyStopsAndPoses() {
     MotionEngine motion;
     const auto wrap = std::numeric_limits<uint32_t>::max() - 50;
@@ -113,6 +141,7 @@ static void verifyCommandLeases() {
 int main() {
     verifyWire();
     verifyGaits();
+    verifyCompleteCycles();
     verifyStopsAndPoses();
     verifyCommandLeases();
 }

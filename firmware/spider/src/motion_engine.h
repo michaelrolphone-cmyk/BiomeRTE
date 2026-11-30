@@ -44,11 +44,16 @@ public:
         lastLink_ = now;
         switch (message.kind) {
             case Kind::Walk:
+            case Kind::Gait:
+                completeCycle_ = message.kind == Kind::Gait;
                 walkStart_ = now;
                 walkLease_ = message.value;
                 if (state_ != State::Walking || action_ != message.action) {
                     start(message.action, State::Walking, now);
                 }
+                break;
+            case Kind::FinishGait:
+                if (completeCycle_) walkLease_ = 0;
                 break;
             case Kind::Pose:
                 if (action_ != message.action || (state_ != State::Idle && state_ != State::Posing)) {
@@ -72,9 +77,10 @@ public:
 
     void tick(uint32_t now, bool requireHeartbeat = true) {
         if (!active_.length) return;
-        const bool needsLink = state_ == State::Walking || state_ == State::Posing;
+        const bool leasedWalk = state_ == State::Walking && !completeCycle_;
+        const bool needsLink = leasedWalk || state_ == State::Posing;
         if ((requireHeartbeat && needsLink && now - lastLink_ >= linkTimeoutMs) ||
-            (state_ == State::Walking && now - walkStart_ >= walkLease_)) {
+            (leasedWalk && now - walkStart_ >= walkLease_)) {
             stop(now);
         }
         const auto& key = active_.frames[frame_];
@@ -91,6 +97,12 @@ public:
             if (state_ != State::Walking) {
                 active_ = {nullptr, 0};
                 state_ = State::Idle;
+                return;
+            }
+            // A direction press owns one complete factory program. Renewals only
+            // decide whether to wrap; they never truncate or rewind a keyframe.
+            if (completeCycle_ && now - walkStart_ >= walkLease_) {
+                stop(now);
                 return;
             }
             frame_ = 0;
@@ -129,6 +141,7 @@ private:
     uint32_t lastLink_ = 0;
     uint32_t walkStart_ = 0;
     uint16_t walkLease_ = 0;
+    bool completeCycle_ = false;
     State state_ = State::Idle;
     Action action_ = Action::Zero;
 };

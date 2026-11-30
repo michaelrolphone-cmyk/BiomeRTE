@@ -32,7 +32,7 @@ int main() {
     const uint32_t codes[] = {0xff629d, 0xffa857, 0xff22dd, 0xffc23d, 0xff6897, 0xff9867};
     for (unsigned i=0; i<6; ++i) {
         assert(fixture.full(codes[i]));
-        assert(fixture.command.kind == Kind::Walk && fixture.command.action == Action(i + 1));
+        assert(fixture.command.kind == Kind::Gait && fixture.command.action == Action(i + 1));
         assert(fixture.command.value == 220 && isCommand(fixture.command));
     }
     assert(fixture.full(0xff02fd) && fixture.command.action == Action::Zero);
@@ -47,7 +47,9 @@ int main() {
     assert(fixture.repeat(42000) && motion.command(fixture.command, 110));
     motion.tick(329);
     assert(motion.state()==State::Walking);
-    motion.tick(330);  // No continued movement after release.
+    motion.tick(330);
+    assert(motion.state()==State::Walking);
+    for (uint32_t ms=331; ms<2500; ++ms) motion.tick(ms);
     assert(motion.state()==State::Returning);
     assert(!fixture.repeat(250000));
     assert(fixture.full(0xffa857));

@@ -82,7 +82,8 @@ The servo output order is GPIO14, 12, 13, 15, 16, 5, 4, 2. The motion target rea
 
 - Walking actions are `forward`, `backward`, `shift_left`, `shift_right`, `turn_left` and `turn_right`.
 - Poses are `stand`, `lie`, `sleep` and calibration `zero`.
-- A walk renews the current gait when the direction stays the same. On lease expiry, explicit stop or 250 ms without valid UART traffic during motion, the controller interrupts the gait and transitions to stand. A completed static pose is held until the next command.
+- On the wireless board, a console or IR direction press plays one complete factory gait. Forward, backward and sidesteps use eleven 200 ms frames. Turns use eight. Holding the direction authorizes another cycle at its boundary. Releasing the button finishes the current cycle and returns to stand. Stop interrupts immediately.
+- A legacy leased walk renews the current gait when the direction stays the same. On lease expiry, explicit stop or 250 ms without valid UART traffic during motion, the controller interrupts the gait and transitions to stand. A completed static pose is held until the next command.
 
 The gait and pose values come from the vendor's `0.SpiderBot/actionarray.h` distributed with the [LAFVIN tutorial resources](https://lafvin-quadruped-spider-robot.readthedocs.io/en/latest/Introduction.html#resource-download). For original firmware recovery or calibration, see the [LAFVIN flash guide](https://lafvin-quadruped-spider-robot.readthedocs.io/en/latest/Programmingprogram.html).
 

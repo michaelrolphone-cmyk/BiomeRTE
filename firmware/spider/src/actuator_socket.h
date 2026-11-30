@@ -74,6 +74,8 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
     for (const auto& pair : actions) if (!strcmp(pair.name, action)) selected = pair.action;
     Kind kind{};
     if (!strcmp(mode, "walk") && isWalk(selected)) kind = Kind::Walk;
+    else if (!strcmp(mode, "gait") && isWalk(selected)) kind = Kind::Gait;
+    else if (!strcmp(mode, "gait") && !strcmp(action, "finish")) kind = Kind::FinishGait;
     else if (!strcmp(mode, "pose") && isPose(selected)) kind = Kind::Pose;
     else if (!strcmp(mode, "stop") && !strcmp(action, "none")) kind = Kind::Stop;
     else if (!strcmp(mode, "joint_pose") && selected == Action::Custom) kind = Kind::JointPose;
@@ -87,7 +89,7 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
                                 static_cast<long long>(issued), static_cast<long long>(expires));
     if (length <= 0 || size_t(length) >= sizeof(header)) return false;
     String canonical(header);
-    out.message = {kind, selected, sequence, uint16_t(kind == Kind::Walk ? (expires - now) / 1000 : 0)};
+    out.message = {kind, selected, sequence, uint16_t((kind == Kind::Walk || kind == Kind::Gait) ? (expires - now) / 1000 : 0)};
     if (kind == Kind::JointPose || out.saveCalibration) {
         const auto values = request[out.saveCalibration ? "offsets_deg" : "angles_deg"].as<JsonArrayConst>();
         if (values.size() != jointCount) return false;
