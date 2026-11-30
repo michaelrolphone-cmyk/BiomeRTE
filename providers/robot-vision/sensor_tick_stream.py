@@ -100,6 +100,9 @@ class SensorTickStream:
     def publish_actuator(self, packet, interval):
         from robot_motion import MAX_SAMPLE_AGE_S
         now = time.monotonic()
+        room = getattr(self.service, "shared_room", None)
+        if room:
+            room.observe_motion(packet["spider_motion"], interval[0])
         self.service.live_frames.publish({
             "type": "telemetry", "sensor_tick": True, "image_available": False,
             "source_id": packet["receiver_id"], "sensor_delivery": "actuator_websocket_push",

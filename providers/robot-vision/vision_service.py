@@ -85,6 +85,9 @@ class VisionService:
         self.primary_camera_role = config["camera"].get("role", "front")
         bind_robot_state(self.state_dir, self.robot_identity)
         self.robot_definition = {} if self.legacy_rover else model_definition(self.state_dir, self.robot_identity)
+        from shared_room import SharedRoom
+        self.shared_room = (SharedRoom(config["shared_room_survey"], self.state_dir, self.robot_identity["robot_id"])
+                            if not self.legacy_rover and config.get("shared_room_survey") else None)
         from leased_publish import LiveFrames
         from dual_camera_feed import DualCameraFrames,RearCameraFrames
         from sensor_inventory import SensorInventory
@@ -895,6 +898,11 @@ class VisionService:
                     metadata["lidar"] = self.lidar.status()
             with publication_trace.span("prepare.enrich"):
                 self.stream_derivations.enrich(metadata, image)
+            room = getattr(self, "shared_room", None)
+            if room:
+                orientation = room.orientation(self.sensor_ticks._push_snapshot)
+                if orientation is not None:
+                    metadata["world_orientation"] = orientation
             with publication_trace.span("prepare.inventory"):
                 self.inventory.observe(metadata, image)
 
@@ -1305,6 +1313,10 @@ class VisionService:
 
     def query(self, operation, inputs=None):
         inputs = inputs or {}
+        if operation == "robot.survey.zero":
+            if not getattr(self, "shared_room", None):
+                raise ValueError("No shared room is configured for this robot")
+            return self.shared_room.zero(inputs, self.sensor_ticks._push_snapshot)
         if operation == "robot.vision.trace":
             return publication_trace.command(inputs)
         if operation in (robot_motion.COMMAND, robot_motion.STATUS):
@@ -1523,6 +1535,9 @@ class VisionService:
             return self._read_obstacles(inputs.get("map_id", self.map_id), inputs.get("revision"))
         if operation == "robot.world.read":
             page = self.atlas.read(cursor=inputs.get("cursor"), limit=inputs.get("limit", 500))
+            shared = getattr(self, "shared_room", None)
+            if shared and shared.path.is_file():
+                page["map"]["metadata"]["room_survey"] = shared.geometry(page["map"]["map_id"])
             reference = self.state_dir / "survey-world.json"
             if reference.is_file():
                 with reference.open() as stream:
@@ -1770,7 +1785,7 @@ def handler_for(service):
                 body = json.loads(self.rfile.read(size))
                 if not isinstance(body, dict) or not isinstance(body.get("inputs", {}), dict):
                     raise ValueError("invalid_request")
-                if (body.get("operation") == "robot.vision.trace" and
+                if (body.get("operation") in ("robot.vision.trace", "robot.survey.zero") and
                         self.connection.family != socket.AF_UNIX):
                     self._respond(403, {"error": {"code": "local_trace_only"}})
                     return
