@@ -3,11 +3,33 @@ import {logProviderFailure} from './diagnostics.mjs';
 // Only owner-authenticated runTool calls may use the dedicated operator signer.
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-const fault=(message,status=503)=>Object.assign(Error(message),{status,runtimePublic:true});
+const fault=(message,status=503,dependency='controller_configuration',reason='unavailable')=>
+ Object.assign(Error(message),{status,runtimePublic:true,dependency,reason});
+const transportFaults=new Map([
+ ['Authority RPC deadline exceeded',['authority_rpc','reply_timeout']],
+ ['Authority socket disconnected',['authority_socket','disconnected']],
+ ['Authority placement is not admitted',['service_placement','not_admitted']],
+ ['Service placement changed during request',['service_placement','changed']],
+ ['Service discovery restart grace',['service_placement','restart_grace']],
+ ['Service authority is unavailable',['authority_rpc','unavailable']],
+ ['Service checkpoint transport unavailable',['checkpoint_transport','unavailable']],
+ ['Service effect admission is unavailable',['service_placement','not_admitted']],
+ ['Managed controller request expired before dispatch',['controller_queue','expired']],
+ ['Managed controller busy',['controller_queue','busy']],
+]);
+function upstreamFault(status,message){
+ const known=transportFaults.get(message);
+ if(known)return fault(message,status,...known);
+ if(status===429)return fault(message||'The shared controller runtime is busy',429,'controller_queue','busy');
+ return fault(message||(status===503?'The shared controller runtime is temporarily unavailable':'Controller runtime reply unavailable'),
+  status,'controller_runtime','upstream_response');
+}
+const failureDetails=error=>({error_code:'CONTROLLER_RUNTIME_UNAVAILABLE',status:error.status??503,
+ dependency:error.dependency??'controller_configuration',reason:error.reason??'unavailable',...(error.placement?{placement:error.placement}:{}),retry_same_id:true});
 const configured=new WeakMap();
 const success=value=>({content:[{type:'text',text:JSON.stringify(value)}]});
 const failure=error=>({isError:true,content:[{type:'text',text:error.runtimePublic?error.message:'Controller runtime unavailable'}],
- structuredContent:{error_code:'CONTROLLER_RUNTIME_UNAVAILABLE',status:error.status??503,retry_same_id:true}});
+ structuredContent:failureDetails(error)});
 function validDeclaration(value){
  if(!object(value)||Object.keys(value).some(k=>!['service_id','authority','controller_aliases','operator_actor','event_default_controller'].includes(k))||
     typeof value.service_id!=='string'||!value.service_id||!hash(value.authority)||!hash(value.operator_actor)||
@@ -56,7 +78,7 @@ export async function controllerRuntimeConfig(env){
 const statusFields=(value,fields)=>Object.fromEntries(fields.filter(key=>Object.hasOwn(value,key)).map(key=>[key,value[key]]));
 // Independent owner recovery read. The coordinator credential stays inside the
 // gateway; this path cannot select another service or perform a coordinator write.
-export async function controllerRuntimeStatus(env,args){
+export async function controllerRuntimeStatus(env,args,timeoutMs=30000){
  try{
   if(typeof env.maintenanceActor!=='string'||!env.maintenanceActor)
    throw fault('Owner sign-in required',403);
@@ -74,7 +96,7 @@ export async function controllerRuntimeStatus(env,args){
   let response;
   try{response=await fetch(config.origin+'/api/service-coordinator/status',{
    method:'GET',headers:{Authorization:'Bearer '+credential},redirect:'manual',
-   signal:AbortSignal.timeout(30000)
+   signal:AbortSignal.timeout(timeoutMs)
   })}catch{throw fault('Controller runtime coordinator status unavailable')}
   if(response.status!==200)throw fault('Controller runtime coordinator returned HTTP '+response.status);
   let status;
@@ -154,15 +176,31 @@ async function signEnvelope(env,config,envelope){
  return {...envelope,auth:{actor:config.operator_actor,signature:btoa(String.fromCharCode(...new Uint8Array(signature)))}};
 }
 async function forward(config,raw,path='call'){
- let response;try{response=await fetch(config.origin+'/api/controller-runtimes/'+config.authority+'/'+path,{
-  method:'POST',headers:{'Content-Type':'application/json'},body:raw,redirect:'manual',
-  signal:AbortSignal.timeout(30000)
- })}catch{throw fault('Controller runtime reply unavailable')}
- // Workers rejects redirect: 'error'. Manual mode never follows redirects,
- // and the status allowlist below rejects every redirect response.
+ let response,body;
+ try{
+  response=await fetch(config.origin+'/api/controller-runtimes/'+config.authority+'/'+path,{
+   method:'POST',headers:{'Content-Type':'application/json'},body:raw,redirect:'manual',
+   signal:AbortSignal.timeout(30000)
+  });
+  body=await response.text();
+ }catch(error){
+  const timeout=['TimeoutError','AbortError'].includes(error.name);
+  throw fault('Controller runtime reply unavailable',503,'authority_gateway',timeout?'reply_timeout':'connection_failed');
+ }
  if(![200,400,401,403,404,409,410,413,429,503].includes(response.status))
-  throw fault('Controller runtime reply unavailable');
- return new Response(await response.text(),{status:response.status,headers:{
+  throw fault('Controller runtime reply unavailable',503,'authority_gateway','http_'+response.status);
+ // Older transport releases report admission, disconnects and deadlines as plain text.
+ // Expose only known messages from a non-JSON upstream.
+ if(response.status===503||response.status===429){
+  let detail;
+  try{detail=JSON.parse(body)}catch{}
+  const message=typeof detail?.error==='string'?detail.error:
+   transportFaults.has(body.trim())?body.trim():undefined;
+  const error=upstreamFault(response.status,message);
+  return Response.json({error:error.message,...failureDetails(error)},{status:response.status,
+   headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+ }
+ return new Response(body,{status:response.status,headers:{
   'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 }
 async function operatorCall(env,config,operation,args,id,controller){
@@ -176,7 +214,27 @@ async function operatorCall(env,config,operation,args,id,controller){
   if(response.status===429)throw fault('The shared controller runtime is busy',429);
   throw fault('Controller runtime reply unavailable');
  }
- if(response.status!==200)throw fault(body.error??'Controller runtime unavailable',response.status);
+ if(response.status!==200){
+  const error=upstreamFault(response.status,body?.error);
+  // The original v1 forwarder collapses a missing link, an expired grant and
+  // a reply timeout into the same error. Ask the independent placement service
+  // only on that ambiguous failure. Never dispatch the operation a second time.
+  if(error.status===503&&error.dependency==='authority_rpc'&&error.reason==='unavailable'&&env.maintenanceActor){
+   const report=await controllerRuntimeStatus(env,{arguments:{}},2000);
+   if(!report.isError){
+    const {service}=JSON.parse(report.content[0].text);
+    const state=service?.state??'unconfigured';
+    if(typeof state==='string'&&/^[a-z_]{1,64}$/.test(state)){
+     error.placement={state,...(hash(service?.owner?.worker_id)?{worker_id:service.owner.worker_id}:{})};
+     if(state!=='active'){
+      error.dependency='service_placement';error.reason=state;
+      error.message='Controller placement: '+state;
+     }
+    }
+   }
+  }
+  throw error;
+ }
  if(!object(body)||!Object.hasOwn(body,'result'))throw fault('Invalid controller runtime result');
  const result=body.result;
  if(object(result)&&result.next_call)result.next_call={...result.next_call,controller:envelope.controller};
@@ -241,7 +299,7 @@ export async function controllerRuntimeEvent(env,kind,payload){
 }
 
 function runtimeFailure(error,req,raw){
- if(error.runtimePublic)return Response.json({error:error.message,retry_same_id:true},{status:error.status});
+ if(error.runtimePublic)return Response.json({error:error.message,...failureDetails(error)},{status:error.status});
  if(req){
   let operation='unknown';try{operation=JSON.parse(raw).operation??'unknown'}catch{}
   logProviderFailure(req,{started:performance.now(),stage:'controller_runtime',

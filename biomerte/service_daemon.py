@@ -95,9 +95,13 @@ class Transport:
         self.key = secret(config["coordinator_key_file"])
 
     async def request(self, path, body=None):
+        # Root manifests contain thousands of repetitive block descriptors.
+        # aiohttp servers decode standard HTTP content encoding before parsing JSON.
+        compress = ("gzip" if path == "/api/service-checkpoints/replicate" and body
+                    and "package" in body.get("checkpoint", {}) else None)
         async with self.session.request(
                 "GET" if body is None else "POST", self.origin+path,
-                json=body, headers={"Authorization":"Bearer "+self.key},
+                json=body, compress=compress, headers={"Authorization":"Bearer "+self.key},
                 allow_redirects=False,
                 timeout=ClientTimeout(total=self.config.get("request_timeout_s",15))) as response:
             if response.status != 200:
@@ -318,7 +322,7 @@ class CheckpointHelper:
         status, available = await self.transport.candidates()
         return status, {w:available[w] for w in self.config["replica_workers"] if w in available}
 
-    async def status(self, observation=None):
+    async def status(self, observation=None, *, membership_only=False):
         status, workers = observation if observation is not None else await self.workers()
         controller = self.config.get("authority_kind") == "controller"
         # An empty selection asks the coordinator to enumerate current links
@@ -326,7 +330,8 @@ class CheckpointHelper:
         # checkpoint helper, even when a sibling service is connected.
         value = await self.transport.request("/api/service-checkpoints/status", {
             "service_id": self.config["service_id"],
-            "workers": [] if controller else list(workers.values())})
+            "workers": [] if controller else list(workers.values()),
+            **({"membership_only": True} if membership_only else {})})
         if value["boot_epoch"] != status["boot_epoch"]:
             raise Fault("Witness restarted during checkpoint inspection", 503)
         if controller:
@@ -344,17 +349,54 @@ class CheckpointHelper:
             workers = linked
         return value, workers
 
-    async def publication_workers(self):
+    def replica_key(self, b, worker):
+        return (worker["worker_id"], worker["worker_incarnation"],
+                b["boot_epoch"], b["grant_token"])
+
+    async def seed_verified_blocks(self, b, observed, workers):
+        # A peer's authenticated current-root receipt can avoid a cold scan.
+        # Retained roots without a current full proof are deliberately excluded.
+        for row in observed.get("workers", []):
+            worker = workers.get(row["worker_id"])
+            if (not worker or worker["worker_id"] == self.config["worker_id"]
+                    or worker["worker_incarnation"] != row["worker_incarnation"]
+                    or observed["boot_epoch"] != b["boot_epoch"] or row.get("status") != 200
+                    or (row.get("result") or {}).get("durable") is not True):
+                continue
+            key, ref = self.replica_key(b, worker), row.get("checkpoint")
+            if key in self.replica_blocks or not ref:
+                continue
+            try:
+                packet = await asyncio.to_thread(self.store.get, ref)
+            except CheckpointError:
+                # Old local manifests may have been pruned since a peer disconnected.
+                try:
+                    reply = await self.transport.request("/api/service-checkpoints/get", {
+                        "service_id": self.config["service_id"], "worker": worker, "checkpoint": ref})
+                except (Fault, OSError, asyncio.TimeoutError):
+                    continue
+                if reply.get("status") != 200 or not same_ref(reply.get("checkpoint"), ref):
+                    continue
+                packet = (reply.get("result") or {}).get("package")
+            payload = await asyncio.to_thread(self.store.verify, packet)
+            if same_ref(checkpoint_ref(packet), ref):
+                refs = state_blocks(payload["state"])
+                if refs is not None:
+                    self.replica_blocks[key] = set(refs)
+
+    async def publication_workers(self, b, *, refresh=False):
         observation = await self.workers()
         _, workers = observation
-        if self.config.get("authority_kind") != "controller":
+        peers = [row for worker, row in workers.items() if worker != self.config["worker_id"]]
+        if self.config.get("authority_kind") != "controller" or not peers:
             return workers
-        # With no eligible standby supervisor there can be no eligible
-        # standby helper. Status would re-verify every block on the owner
-        # just to discover an empty replication target set.
-        if not (workers.keys() - {self.config["worker_id"]}):
+        # A successful commit still needs every candidate's exact durable ACK.
+        # A stale warm identity therefore fails closed into fresh link discovery.
+        if not refresh and all(self.replica_key(b, peer) in self.replica_blocks for peer in peers):
             return workers
-        _, linked = await self.status(observation)
+        observed, linked = await self.status(observation, membership_only=refresh)
+        if not refresh:
+            await self.seed_verified_blocks(b, observed, linked)
         return linked
 
     async def _chunk_call(self, operation, *args):
@@ -424,8 +466,7 @@ class CheckpointHelper:
         if refs is None:
             return
         for target in targets:
-            cache_key = (target["worker_id"], target["worker_incarnation"],
-                         b["boot_epoch"], b["grant_token"])
+            cache_key = self.replica_key(b, target)
             known = self.replica_blocks.get(cache_key, set())
             keys = [key for key in refs if key not in known]
             for offset in range(0, len(keys), 256):
@@ -478,7 +519,7 @@ class CheckpointHelper:
             if require_all and controller:
                 _, workers = await self.status()
             else:
-                workers = await self.publication_workers()
+                workers = await self.publication_workers(b)
         targets=[row for worker,row in workers.items() if worker!=self.config["worker_id"]]
         if require_all and set(workers)!=set(self.config["replica_workers"]):
             raise Fault("Witness restart requires every configured replica",503)
@@ -507,7 +548,7 @@ class CheckpointHelper:
                 # An advertised peer is still owed the checkpoint. A timeout is
                 # not evidence that it left membership. Refresh exact identities,
                 # then retry; only an actually absent peer permits degradation.
-                current_workers = await self.publication_workers()
+                current_workers = await self.publication_workers(b, refresh=True)
                 acknowledged_targets = [row for worker,row in current_workers.items()
                                         if worker != self.config["worker_id"]]
                 if acknowledged_targets:
@@ -542,8 +583,8 @@ class CheckpointHelper:
             self.replica_blocks.clear()
         refs = state_blocks(packet["payload"]["state"]) if acknowledged_targets else None
         if refs is not None:
-            self.replica_blocks = {(target["worker_id"], target["worker_incarnation"],
-                b["boot_epoch"], b["grant_token"]): set(refs) for target in acknowledged_targets}
+            self.replica_blocks = {self.replica_key(b, target): set(refs)
+                                   for target in acknowledged_targets}
         await asyncio.to_thread(self.store.published,checkpoint_ref(packet))
         if controller:
             self.witness_reference_epoch = (b["boot_epoch"]
@@ -604,6 +645,8 @@ class CheckpointHelper:
             await asyncio.to_thread(self.store.retain,packet)
             await self.validate(b)
             await asyncio.to_thread(self.store.select_witnessed,ref)
+            if self.config.get("authority_kind") == "controller":
+                await self.seed_verified_blocks(b, observed, workers)
             await self.publish_packet(b,packet,workers,require_all=selected["reestablish"])
             await asyncio.to_thread(lambda: restore_state(
                 self.config["authority_home"], self.config["private_dir"],
@@ -626,12 +669,27 @@ class CheckpointHelper:
                 raise Fault("Controller authority requires a complete shard root", 409)
             packet=await asyncio.to_thread(self.store.advance,state,b)
             ref = checkpoint_ref(packet)
-            if (self.confirmed_controller_checkpoint == (b, ref)
-                    and time.monotonic() < self.controller_checkpoint_refresh_at):
-                # This exact root already passed replication, the durable
-                # witness and the current-binding check within this helper.
-                return {"checkpoint": ref, "replication": self.replication}
-            reply=await self.publish_packet(b,packet)
+            workers = None
+            if self.confirmed_controller_checkpoint == (b, ref):
+                if time.monotonic() < self.controller_checkpoint_refresh_at:
+                    return {"checkpoint": ref, "replication": self.replication}
+                # Verify that the witness and every current helper still have this
+                # exact root. A reconnecting or lagging replica still receives it.
+                status, workers = await self.status()
+                head = status.get("head") or {}
+                retained = {row["worker_id"] for row in status["workers"]
+                            if row.get("status") == 200 and row.get("result", {}).get("durable") is True
+                            and same_ref(row.get("checkpoint"), ref)}
+                if (self.config["worker_id"] in workers and set(workers) <= retained
+                        and head.get("binding") == b and head.get("boot_epoch") == b["boot_epoch"]
+                        and same_ref(head, ref)):
+                    await self.validate(b)
+                    self.controller_checkpoint_refresh_at = time.monotonic() + 5
+                    self.replication = ("complete" if set(workers) == set(self.config["replica_workers"])
+                                        else "degraded")
+                    return {"checkpoint": ref, "replication": self.replication}
+                await self.seed_verified_blocks(b, status, workers)
+            reply=await self.publish_packet(b,packet,workers)
             return {"checkpoint":reply["checkpoint"],"replication":self.replication}
 
     async def fence(self,body):
@@ -797,7 +855,7 @@ class CheckpointHelper:
                 packet = await asyncio.to_thread(self.store.packet)
                 if packet:
                     await asyncio.to_thread(self.store.require_chunks, packet["payload"]["state"])
-                reply["checkpoint"]=await asyncio.to_thread(self.store.head)
+                reply["checkpoint"]=checkpoint_ref(packet) if packet else None
                 reply["result"]["retained"]=await asyncio.to_thread(self.store.retained)
             else:
                 raise Fault("Unknown helper operation",400)
@@ -835,7 +893,7 @@ class CheckpointHelper:
                 url="wss://"+urlsplit(origin).netloc+"/service-worker/"+worker["worker_id"]+"/connect"
                 async with self.session.ws_connect(url,
                     headers={"Authorization":"Bearer "+self.transport.key},
-                    heartbeat=15,max_msg_size=MAX_BODY) as ws:
+                    heartbeat=15,compress=15,max_msg_size=MAX_BODY) as ws:
                     await ws.send_json(dict(type="register",
                         service_id=self.config["service_id"],**worker))
                     registered=await ws.receive_json(timeout=self.config.get("request_timeout_s",15))
