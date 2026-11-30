@@ -117,6 +117,18 @@ class LocalRobotStreams:
         finally:
             await reader.aclose()
 
+    async def zero_survey(self, body):
+        from aiohttp import web
+        path = private_endpoint(self.directory, "vision.sock")
+        async with ClientSession(connector=UnixConnector(path=str(path)),
+                                 timeout=ClientTimeout(total=4)) as client:
+            async with client.post("http://localhost/v1/query", json={
+                "operation": "robot.survey.zero",
+                "inputs": {k: body[k] for k in ("world_id", "request_id", "robot_id")}
+            }) as reply:
+                value = await reply.json()
+                return web.json_response(value, status=reply.status)
+
     async def motion_request(self, message):
         tag = message.get("id")
         if not isinstance(tag, str) or not 1 <= len(tag) <= 96:

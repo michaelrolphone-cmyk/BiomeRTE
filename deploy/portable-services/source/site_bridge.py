@@ -164,6 +164,12 @@ class SiteBridge:
         async def controls(request):
             body = await request.json()
             if isinstance(body, dict) and body.get('type') == 'survey_zero':
+                if "robot_id" in body and body["robot_id"] != "rover":
+                    if (self.spider is None or body["robot_id"] != self.spider.robot_id or
+                            not all(isinstance(body.get(k), str) for k in ("world_id", "request_id"))):
+                        return web.json_response({"error":{"message":"Unknown robot or survey request"}}, status=400)
+                    return await self.spider.zero_survey(body)
+                body.pop("robot_id", None)
                 if self.survey_zero is not None:
                     return await self.survey_zero(body)
                 from survey_zero import zero_survey

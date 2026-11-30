@@ -41,7 +41,8 @@ class WorldSnapshotFeed:
         with atlas.lock:
             map_id, revision = atlas.db.execute("SELECT id,revision FROM world").fetchone()
         try:
-            stat = (Path(self.service.state_dir) / "survey-world.json").stat()
+            shared = getattr(self.service, "shared_room", None)
+            stat = (shared.path if shared else Path(self.service.state_dir) / "survey-world.json").stat()
             survey = stat.st_ino, stat.st_mtime_ns, stat.st_size
         except FileNotFoundError:
             survey = None
