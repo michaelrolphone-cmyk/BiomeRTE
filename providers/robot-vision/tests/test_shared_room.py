@@ -70,3 +70,29 @@ class SharedRoomTest(unittest.TestCase):
         self.assertFalse(pose["positionHeld"])
         move(origin_epoch=4)
         self.assertTrue(self.frame.orientation(self.sample())["pose"]["positionHeld"])
+
+    def test_sideways_sensor_zero_and_live_forward_depth_with_pitch(self):
+        import numpy as np
+        q0 = [math.sqrt(.5), -math.sqrt(.5), 0, 0]
+        snapshot = self.sample()
+        q = snapshot[0]["bno085"]["quaternion"]
+        q.update(dict(zip(("real", "i", "j", "k"), q0)))
+        self.frame.zero(self.inputs, snapshot)
+        self.assertAlmostEqual(self.frame.orientation(snapshot)["body_attitude"]["roll_deg"], 0)
+        # Pitch the north-facing chassis up 30 degrees about east, while the IMU remains side-mounted.
+        t = math.radians(30)/2
+        q.update(real=math.cos(t)*q0[0]-math.sin(t)*q0[1], i=math.sin(t)*q0[0]+math.cos(t)*q0[1])
+        orientation = self.frame.orientation(snapshot)
+        self.assertAlmostEqual(orientation["body_attitude"]["pitch_deg"], 30)
+        self.assertAlmostEqual(orientation["body_attitude"]["roll_deg"], 0)
+        p, interval = snapshot
+        row = dict(id="rear", valid=True, observed_monotonic_us=10000, sequence=4,
+                   resolution=64, distance_mm=[1000]*64, target_status=[5]*64)
+        p["lidar"] = {"sensors":[dict(row,id="front",valid=False),row]}
+        scan = self.frame.display_scan(p,interval,{"wire_id":"rear"},orientation)
+        self.assertEqual({hit["sensor_id"] for hit in scan["world_hits"]},{"front"})
+        self.assertEqual(len(scan["world_hits"]),64)
+        hits=np.asarray([h["xyz_m"] for h in scan["world_hits"]])
+        np.testing.assert_allclose(hits.mean(axis=0), [.0381,.638175+math.cos(2*t),.5],atol=1e-8)
+        self.assertTrue(orientation["pose"]["positionHeld"])
+        self.assertEqual(self.frame.display_scan(p,interval,{"wire_id":"rear"},orientation),scan)

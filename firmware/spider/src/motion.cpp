@@ -64,6 +64,65 @@ char pendingClockId[65];
 int64_t clockReceivedUs;
 uint32_t lastClockAttemptMs;
 
+// The wireless build frees the factory UART pins for the front HC-SR04.
+constexpr uint8_t sonarTrigger = 1, sonarEcho = 3;
+constexpr uint32_t echoTimeoutUs = 30000, pingIntervalUs = 200000;
+volatile bool echoArmed, echoRising, echoComplete;
+volatile uint32_t echoStart, echoWidth;
+uint32_t pingStarted, sonarSequence, sonarObservedMs;
+uint32_t lastEchoWidth;
+bool pingPending;
+
+void IRAM_ATTR sonarEdge() {
+    if (!echoArmed) return;
+    const uint32_t now = micros();
+    if (digitalRead(sonarEcho)) {
+        echoStart = now;
+        echoRising = true;
+    } else if (echoRising) {
+        echoWidth = now - echoStart;
+        echoComplete = true;
+        echoArmed = false;
+    }
+}
+
+void pollSonar() {
+    const uint32_t now = micros();
+    if (pingPending && (echoComplete || now - pingStarted >= echoTimeoutUs)) {
+        noInterrupts();
+        echoArmed = false;
+        lastEchoWidth = echoComplete ? echoWidth : 0;
+        interrupts();
+        pingPending = false;
+        sonarObservedMs = millis();
+        ++sonarSequence;
+    }
+    if (!pingPending && now - pingStarted >= pingIntervalUs) {
+        pingStarted = now;
+        pingPending = true;
+        noInterrupts();
+        echoComplete = echoRising = false;
+        echoArmed = true;
+        interrupts();
+        digitalWrite(sonarTrigger, HIGH);
+        delayMicroseconds(10);
+        digitalWrite(sonarTrigger, LOW);
+    }
+}
+
+void writeFrontSonar(JsonObject row) {
+    const float meters = lastEchoWidth * 0.0001715f;
+    const bool valid = meters >= 0.02f && meters <= 4.0f;
+    row["id"] = "front";
+    row["sequence"] = sonarSequence;
+    row["valid"] = valid;
+    row["status"] = !sonarSequence ? "not_sampled" : valid ? "ok" :
+                    lastEchoWidth ? "out_of_range" : "no_echo";
+    row["observed_uptime_ms"] = sonarObservedMs;
+    row["age_ms"] = millis() - sonarObservedMs;
+    if (valid) row["distance_m"] = meters;
+}
+
 enum class ControlSource { Boot, Socket, Infrared };
 ControlSource owner = ControlSource::Boot;
 constexpr uint8_t irPin = 0;  // Factory D3 receiver, idle high.
@@ -235,6 +294,7 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     tick["stream_sequence"] = sequence;
     auto status = tick["spider_motion"].to<JsonObject>();
     status["session"] = sessionId;
+    writeFrontSonar(status["front_sonar"].to<JsonObject>());
     status["enabled"] = true;
     status["actuator_ready"] = true;
     status["joint_pose_available"] = true;
@@ -302,6 +362,10 @@ void setup() {
     WiFi.mode(WIFI_OFF);
     Serial.begin(spider::uartBaud);
 #else
+    pinMode(sonarTrigger, OUTPUT);
+    digitalWrite(sonarTrigger, LOW);
+    pinMode(sonarEcho, INPUT);
+    attachInterrupt(digitalPinToInterrupt(sonarEcho), sonarEdge, CHANGE);
     randomId(bootId);
     pinMode(irPin, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(irPin), captureIrEdge, FALLING);
@@ -352,6 +416,7 @@ void loop() {
         }
     }
 #else
+    pollSonar();
     pollInfrared();
     if (WiFi.status() == WL_CONNECTED && socketAuth.length()) socketClient.loop();
     else if (connected) socketClient.disconnect();
