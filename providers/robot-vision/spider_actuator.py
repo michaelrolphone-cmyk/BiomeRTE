@@ -3,7 +3,7 @@ import asyncio
 import json
 import time
 
-from robot_motion import capture_binding
+from robot_motion import ACTUATOR_IDLE_S, capture_binding
 
 
 def configured(config):
@@ -35,24 +35,46 @@ def validate_tick(packet, receiver_id, robot_id):
     return binding
 
 
+async def admit_actuator(receiver, socket):
+    from websockets.exceptions import ConnectionClosed
+    previous = receiver.actuator_socket
+    if previous is not None:
+        # Probe only on a competing authenticated connection. A power cut
+        # can leave the original TCP socket established on the listener.
+        try:
+            async with asyncio.timeout(ACTUATOR_IDLE_S):
+                pong = await previous.ping()
+                await pong
+        except (TimeoutError, ConnectionClosed):
+            if receiver.actuator_socket is previous:
+                previous.transport.abort()
+            elif receiver.actuator_socket is not None:
+                await socket.close(1013, "Actuator session already connected")
+                return False
+        else:
+            await socket.close(1013, "Actuator session already connected")
+            return False
+    receiver.actuator_socket = socket
+    return True
+
+
 async def receive(receiver, socket, clock):
     from websockets.exceptions import ConnectionClosed
-    if receiver.actuator_socket is not None:
-        await socket.close(1013, "Actuator session already connected")
+    if not await admit_actuator(receiver, socket):
         return
-    receiver.actuator_socket = socket
     boot_session = None
     previous = last_capture = last_device_clock = -1
     pending_clock = None
     next_clock = 0
     receiver.control.clock = clock
     receiver.control.packet = None
+    receiver.control.notify()
     robot_id = receiver.stream.service.config["robot"]["id"]
     source = receiver.config["actuator_receiver_id"]
     metrics = {"state": "awaiting_clock", "packets": 0, "receiver_id": source}
     receiver.diagnostic(actuator=metrics.copy())
     try:
-        while True:
+        while receiver.actuator_socket is socket:
             now = time.monotonic()
             if now >= next_clock:
                 if pending_clock is None:
@@ -71,6 +93,8 @@ async def receive(receiver, socket, clock):
                 raw = await asyncio.wait_for(socket.recv(), min(1, max(.001, next_clock - now)))
             except asyncio.TimeoutError:
                 continue
+            if receiver.actuator_socket is not socket:
+                break
             if not isinstance(raw, str) or len(raw) > 16384:
                 raise ValueError("invalid_actuator_message")
             packet = json.loads(raw)
@@ -98,6 +122,8 @@ async def receive(receiver, socket, clock):
                            boot_id=current[1], session=current[2])
             if packet.get("feedback_transport") != "latest_state_v1":
                 await socket.send(json.dumps({"type": "actuator_ack", "session": current[2], "sequence": seq}))
+            if receiver.actuator_socket is not socket:
+                break
             latest = receiver.control.packet
             if latest and current == receiver.control.binding and seq <= latest["stream_sequence"]:
                 continue
@@ -119,8 +145,9 @@ async def receive(receiver, socket, clock):
         metrics["last_error"] = str(exc)[:100]
         await socket.close(1008, "Invalid actuator sample or clock")
     finally:
-        receiver.control.clock = None
-        receiver.actuator_socket = None
-        receiver.control.notify()
-        metrics["state"] = "disconnected"
-        receiver.diagnostic(actuator=metrics.copy())
+        if receiver.actuator_socket is socket:
+            receiver.control.clock = None
+            receiver.actuator_socket = None
+            receiver.control.notify()
+            metrics["state"] = "disconnected"
+            receiver.diagnostic(actuator=metrics.copy())
