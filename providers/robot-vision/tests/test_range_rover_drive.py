@@ -28,6 +28,44 @@ from robot_sessions import RobotSessions
 
 
 class DriveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retiring_lane_exits_when_completed_send_consumes_cancellation(self):
+        control = Rover(None, {})
+        sending, consumed = asyncio.Event(), asyncio.Event()
+        descriptor = dict(authority='controller', epoch='stream', generation=2,
+                          attachment_credential='fixture', url='wss://fixture.invalid')
+        class Socket:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def __aiter__(self):
+                await asyncio.Future()
+                yield ''
+            async def send(self, wire):
+                sending.set()
+                await asyncio.Future()
+        async def completing_wait_for(operation, timeout):
+            try:
+                await operation
+            except asyncio.CancelledError:
+                # Reproduce the successful-send/cancel race of older wait_for.
+                consumed.set()
+        lane_asyncio = SimpleNamespace(**vars(asyncio))
+        lane_asyncio.wait_for = completing_wait_for
+        with patch('websockets.asyncio.client.connect', return_value=Socket()), patch('biomerte.rover.asyncio', lane_asyncio):
+            lane = asyncio.create_task(control.lane(descriptor, 'control'))
+            try:
+                await asyncio.sleep(0)
+                control.desired(0)
+                await asyncio.wait_for(sending.wait(), 1.)
+                lane.cancel()
+                done, _ = await asyncio.wait({lane}, timeout=1.)
+                self.assertTrue(consumed.is_set())
+                self.assertIn(lane, done, 'retired sender waited on the next owner queue')
+                self.assertTrue(lane.cancelled())
+                self.assertFalse(control.control_ready)
+            finally:
+                lane.cancel()
+                await asyncio.gather(lane, return_exceptions=True)
+
     async def test_managed_owner_requires_receiver_ack_and_rechecks_queued_placement(self):
         with tempfile.TemporaryDirectory() as td:
             directory = Path(td)
@@ -69,6 +107,10 @@ class DriveTests(unittest.IsolatedAsyncioTestCase):
                     async def send(self,wire):
                         meta,_ = router.check('server','control',wire)
                         await outgoing.put(meta)
+                async def read_frame():
+                    # If custody or freshness drops a frame, fail at the missing
+                    # exchange instead of waiting for the remainder of the suite.
+                    return await asyncio.wait_for(outgoing.get(), 1.)
                 def ack(neutral):
                     return dict(binding, type='ack', stage='applied', commanded_mask=0, placement_fence_v1=True,
                         controller_fence=neutral['controller_fence'],fence_challenge=neutral['fence_challenge'])
@@ -77,7 +119,7 @@ class DriveTests(unittest.IsolatedAsyncioTestCase):
                     try:
                         await asyncio.wait_for(connected.wait(),.5)
                         first = asyncio.create_task(owner.prepare(pulse(old,.07)))
-                        neutral = await asyncio.wait_for(outgoing.get(),.3)
+                        neutral = await read_frame()
                         self.assertEqual(neutral['outputs'], {'mask':0})
                         # Legacy ACK, wrong placement, and replayed challenge all fail quiet.
                         for invalid in ({'placement_fence_v1':False}, {'controller_fence':new}, {'fence_challenge':'old'}):
@@ -85,11 +127,11 @@ class DriveTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaisesRegex(ValueError,'receiver_placement_fence_unconfirmed'): await first
                         self.assertTrue(outgoing.empty())
                         prepared = asyncio.create_task(owner.prepare(pulse(old)))
-                        neutral = await asyncio.wait_for(outgoing.get(),.3)
+                        neutral = await read_frame()
                         await incoming.put(json.dumps(ack(neutral)))
                         await prepared
                         owner.request(pulse(old))
-                        wire = await asyncio.wait_for(outgoing.get(),.3)
+                        wire = await read_frame()
                         self.assertEqual(wire['outputs'], {'fenced_mask':1})
                         self.assertEqual(wire['controller_fence'],old)
                         # The same lease ID and resource generation survive checkpoint transfer.
@@ -102,11 +144,11 @@ class DriveTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaisesRegex(ValueError,'superseded'): owner.request(pulse(old))
                         with self.assertRaisesRegex(ValueError,'unconfirmed'): owner.request(pulse(new))
                         prepared = asyncio.create_task(owner.prepare(pulse(new)))
-                        neutral = await outgoing.get()
+                        neutral = await read_frame()
                         await incoming.put(json.dumps(ack(neutral)))
                         await prepared
                         owner.request(pulse(new))
-                        self.assertEqual((await outgoing.get())['controller_fence'],new)
+                        self.assertEqual((await read_frame())['controller_fence'],new)
                         # An operator socket captures the placement once. Neither an
                         # active session nor a later placement can be borrowed.
                         with self.assertRaisesRegex(ValueError,'Browser controller placement changed'):
@@ -118,10 +160,10 @@ class DriveTests(unittest.IsolatedAsyncioTestCase):
                         with self.assertRaisesRegex(ValueError,'Browser controller placement changed'):
                             await operator.accept(press(), 0, old_browser)
                         await operator.accept(press(), 0, browser)
-                        manual = await outgoing.get()
+                        manual = await read_frame()
                         self.assertEqual((manual['outputs'],manual['controller_fence']),({'fenced_mask':1},new))
                         await operator.accept({'type':'stop','sequence':8},7,old_browser)
-                        self.assertEqual((await outgoing.get())['outputs'],{'mask':0})
+                        self.assertEqual((await read_frame())['outputs'],{'mask':0})
                     finally:
                         lane.cancel()
                         with contextlib.suppress(asyncio.CancelledError): await lane

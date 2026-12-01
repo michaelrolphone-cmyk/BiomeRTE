@@ -296,8 +296,12 @@ class Rover:
             if lane=='control':
                 self.discard_intent()
                 self.control_ready=not self.require_provider_ready
+                closing = False
                 async def send():
-                    while True:
+                    # Python 3.9–3.11 wait_for can consume cancellation if the
+                    # WebSocket send finishes on the same turn. Teardown must also
+                    # prevent this sender from waiting on the next owner's queue.
+                    while not closing:
                         intent=await self.intent.get()
                         if not self.control_ready:continue
                         owner = intent.pop("_robot_custody", None)
@@ -360,6 +364,7 @@ class Rover:
                 for completed in done:completed.result()
             finally:
                 if task:
+                    closing = True
                     self.control_ready=False
                     self.discard_intent()
                 for pending in tasks:pending.cancel()
