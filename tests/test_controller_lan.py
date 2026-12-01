@@ -1,5 +1,6 @@
 """Exercise the optional LAN interface over TLS against a real managed site DB."""
 import asyncio
+import importlib.util
 import json
 import pathlib
 import socket
@@ -89,6 +90,77 @@ class ControllerLanTests(unittest.IsolatedAsyncioTestCase):
                                     allow_redirects=False) as response:
             self.assertEqual(response.headers.get("Cache-Control"), "no-store")
             return response.status, await response.json()
+
+    async def test_machine_worker_uses_normal_fence_claim_result_and_revocation(self):
+        app = self.daemon.app
+        with tempfile.TemporaryDirectory() as directory:
+            key = str(pathlib.Path(directory) / "machine.pem")
+            public = generate(key)
+            provider = "a" * 64
+            scope = dict(provider=provider, contract="sensor.example:1", resource="robot")
+            app.call("cap.define", dict(name="sensor.example", inputs={}, outputs={}), "define")
+            app.call("cap.offer", scope, "offer")
+            app.call("peer.bind_provider_key", dict(public_key=public, provider=provider,
+                     resources=["robot"], contracts=["sensor.example:1"]), "enroll")
+            url = self.endpoint["url"].removesuffix("/v1/call") + "/v1/provider"
+            def envelope(op, args, rid):
+                body = dict(site=self.config["site"], realm="site", operation=op, arguments=args, id=rid)
+                return dict(body, auth=dict(actor=fingerprint(public), signature=sign(key, body)))
+            async def send(signed):
+                async with self.client.post(url, json=signed, ssl=self.pin) as response:
+                    return response.status, await response.json()
+            args = {"provider":provider}
+            self.assertEqual((await send(self.envelope("provider.poll", arguments=args)))[0], 403)
+            self.assertEqual((await send(envelope("system.info", {}, "outside")))[0], 403)
+            self.assertEqual((await send(envelope("provider.poll", {"provider":"b"*64}, "other")))[0], 403)
+            lease = app.call("cap.acquire", dict(task="test", contract=scope["contract"], resource="robot"), "acquire")
+            status, first = await send(envelope("provider.poll", args, "poll-1"))
+            self.assertEqual(status, 200)
+            self.assertEqual(first["result"]["provider_worker_lan"]["url"], url)
+            self.assertEqual(first["result"]["fences"][0]["id"], lease["id"])
+            module_path = pathlib.Path(__file__).resolve().parents[1] / "providers/robot-vision/worker_transport.py"
+            spec = importlib.util.spec_from_file_location("fixture_worker_transport", module_path)
+            transport = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(transport)
+            pathlib.Path(directory, "provider").mkdir()
+            identity = (self.config["site"], fingerprint(public), key)
+            relayed = []
+            def relay(node, operation, arguments, rid, captured):
+                self.assertEqual((provider, identity), (node, captured))
+                relayed.append((operation, rid))
+                return self.daemon.authority.call(envelope(operation, arguments, rid), False)
+            gateway = types.SimpleNamespace(machine_identity=lambda node:identity, invoke_machine=relay)
+            cfg = dict(site=self.config["site"], provider=provider, state=directory)
+            worker = transport.WorkerTransport(gateway, cfg)
+            worker.observe(first["result"])
+            restored = transport.WorkerTransport(gateway, cfg)
+            live = await asyncio.to_thread(restored.call, "provider.poll", args, "client-read")
+            self.assertEqual(live["fences"][0]["id"], lease["id"])
+            self.assertEqual(relayed, [])
+            restored.observe(dict(provider_worker_lan={"url":url, "cert_sha256":"00"*32}))
+            await asyncio.to_thread(restored.call, "provider.poll", args, "same-signed-id")
+            self.assertEqual(relayed, [("provider.poll","same-signed-id")])
+            generation = lease["generation"]
+            fence = envelope("cap.fenced", dict(args, lease=lease["id"], generation=generation), "fence")
+            self.daemon.execution.wait_for = AsyncMock(return_value=False)
+            status, pending = await send(fence)
+            self.assertEqual((status, pending["durability"], pending["request_id"]), (202, "durability_pending", "fence"))
+            async def acknowledge(sequence):
+                self.daemon.execution.published = max(self.daemon.execution.published, sequence)
+                return True
+            self.daemon.execution.wait_for = acknowledge
+            self.assertEqual((await send(fence))[0], 200)
+            app.call("cap.invoke", dict(lease=lease["id"], inputs={}, operation="observation"), "issue")
+            status, poll = await send(envelope("provider.poll", args, "poll-2"))
+            self.assertEqual(poll["result"]["actions"][0]["id"], "observation")
+            claim = envelope("provider.claim", dict(args, operation="observation", generation=generation), "claim")
+            status, claimed = await send(claim)
+            self.assertEqual((status, claimed["result"]["state"]), (200, "claimed"))
+            result = envelope("provider.result", dict(args, operation="observation", generation=generation,
+                              result={}, state="succeeded"), "finish")
+            self.assertEqual((await send(result))[0], 200)
+            app.call("peer.revoke_provider_key", {"actor":fingerprint(public)}, "revoke")
+            self.assertEqual((await send(envelope("provider.poll", args, "poll-3")))[0], 403)
 
     async def test_certificate_discovery_snapshot_admission_and_local_peer_revocation(self):
         signed = self.envelope()

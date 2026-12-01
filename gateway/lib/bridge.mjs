@@ -4,7 +4,7 @@ import {routeCapabilityInvocation,federatedCatalog} from './capability-map.mjs';
 import {activeQueueDiagnostics} from './diagnostics.mjs';
 import {journalText,journalRecord} from './journal-storage.mjs';
 import {maintenanceCall} from './maintenance.mjs';
-import {controllerDevice,claimControllerJob,controllerStatus,defaultController} from './ha.mjs';
+import {controllerDevice,claimControllerJob,controllerStatus,defaultController,localInboxNode} from './ha.mjs';
 import {openGrokJob} from './grok.mjs';
 import {canDeliver} from './events.mjs';
 import {sameSecret} from './access.mjs';
@@ -102,8 +102,15 @@ async function resultFrame(db,node,d,path,time) {
 
 export async function device(req, env, path) {
  const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('Authorization')||'')?.[1];
- const legacy=!!token&&!!env.BIOME_BRIDGE_PIN&&sameSecret(await hexHash(await hexHash(token)+'\n'),env.BIOME_BRIDGE_PIN);
- const node=token?await env.DB.prepare('SELECT * FROM controller_nodes WHERE token_hash=? AND enabled=1').bind(await hexHash(token)).first():null;
+ const tokenHash=token&&await hexHash(token);
+ const legacy=!!tokenHash&&!!env.BIOME_BRIDGE_PIN&&sameSecret(await hexHash(tokenHash+'\n'),env.BIOME_BRIDGE_PIN);
+ let node=null;
+ if(tokenHash){
+  if(path==='/bridge/next'&&req.method==='POST'&&env.CONTROLLER_COORDINATION_MODE==='local'){
+   node=await localInboxNode(env.DB,tokenHash,true);
+   if(node&&!node.has_work)return reply({idle:true,primary:node.id});
+  }else node=await env.DB.prepare('SELECT * FROM controller_nodes WHERE token_hash=? AND enabled=1').bind(tokenHash).first();
+ }
  if(!legacy&&!node)return reply({error:'Invalid device credential'},401);
  if(path==='/bridge/connect')return controllerSocket(req,env,node);
  if(path.startsWith('/bridge/ha/'))return controllerDevice(req,env,path,node,legacy);
@@ -247,12 +254,31 @@ export const toolsList = [
  {name:'biome_status',description:'Verify connectivity to the running physical controller and read its health.',inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'}},additionalProperties:false},annotations:{readOnlyHint:true}},
  {name:'biome_discover',description:'Discover the system capability map. Contracts and offers aggregate all controllers unless an explicit controller is selected. Implementation placement is optional per request. Discover controller operations, contracts, offers and caller guidance. The robots section accepts requirements for ready sensors, locomotion and localized_in, and an optional world-coordinate goal (x_m, y_m) for ranking. In local mode section controllers lists routable controllers even when the default is offline. Pages default to 25 items. Pass a positive integer limit to change the page size, section to filter, or cursor to continue. Cached clients can call discovery.page via biome_invoke.',inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'},section:{type:'string',enum:['operations','contracts','offers','guide','controllers','robots']},requirements:robotRequirements,goal:robotGoal,cursor:{type:'string'},limit:{type:'integer',minimum:1,default:DEFAULT_DISCOVERY_LIMIT}},additionalProperties:false},annotations:{readOnlyHint:true}},
  {name:'biome_work_list',description:'List work stored on the running controller.',inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'}},additionalProperties:false},annotations:{readOnlyHint:true}},
+ {name:'biome_sensor_read',description:'Read a fresh, provider-signed sample from your held sensor lease at or after not_before_ms (UTC). Supply fallback_operation only to permit an audited cap.invoke on an otherwise eligible read-only offer without fresh sampling.',
+  inputSchema:{type:'object',properties:{lease:{type:'string'},generation:{type:'integer',minimum:1},not_before_ms:{type:'integer',minimum:1},
+   controller:{type:'string',pattern:'^[a-f0-9]{64}$'},fallback_operation:{type:'string',minLength:1,maxLength:100}},
+   required:['lease','generation','not_before_ms'],additionalProperties:false}},
  {name:'biome_invoke',description:'Acquire a lease, invoke with a unique command ID, then read cap.status using that ID. Follow next_call for current state. provider.poll is the worker inbox. Cached schemas select an owner with operation controller.invoke and arguments {controller,operation,arguments,realm?}. Reuse a mutation request_id only for an identical retry.',inputSchema:{type:'object',properties:{provider_context:{type:'object',properties:{provider:{type:'string'},host:{type:'string'},addresses:{type:'array',items:{type:'string'}}},required:['provider','host'],additionalProperties:false},controller:{type:'string',pattern:'^[a-f0-9]{64}$'},operation:{type:'string'},arguments:{type:'object',additionalProperties:true},request_id:{type:'string',minLength:1,maxLength:128},realm:{type:'string',enum:['site','local']}},required:['operation','arguments','request_id'],additionalProperties:false}},
  ...sessionTools
 ];
 export async function runTool(env, name, args={}) {
  if (!toolsList.some(t=>t.name===name)) return toolError('Unknown tool');
  if (!args || typeof args!=='object' || Array.isArray(args)) return toolError('Expected an arguments object');
+ if(name==='biome_sensor_read'){
+  const {lease,generation,not_before_ms,controller,fallback_operation}=args;
+  if(typeof lease!=='string'||!lease||!Number.isSafeInteger(generation)||generation<1||
+     !Number.isSafeInteger(not_before_ms)||not_before_ms<1||
+     (fallback_operation!==undefined&&(typeof fallback_operation!=='string'||!fallback_operation.trim()||fallback_operation.length>100))||
+     Object.keys(args).some(k=>!['lease','generation','not_before_ms','controller','fallback_operation'].includes(k)))
+   return toolError('Invalid fresh sensor read arguments');
+  const base=controller===undefined?{}:{controller};
+  const fresh=await runTool(env,'biome_invoke',{...base,operation:'cap.read',arguments:{lease,generation,not_before_ms},
+   request_id:'sensor-read-'+crypto.randomUUID()});
+  if(!fallback_operation||!fresh.isError||fresh.structuredContent?.status!==409||
+     fresh.content?.[0]?.text!=='Read-only offer uses the audited action path')return fresh;
+  return runTool(env,'biome_invoke',{...base,operation:'cap.invoke',arguments:{lease,generation,inputs:{},
+   operation:fallback_operation,release_after_result:false,require_read_only:true},request_id:'sensor-fallback-'+fallback_operation});
+ }
  if(name.startsWith('biome_session_')){
   const action=name.slice('biome_session_'.length);
   const {controller,realm,request_id,...inputs}=args;

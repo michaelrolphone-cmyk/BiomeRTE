@@ -6,10 +6,11 @@ from .store import Fault, encode, digest
 CALLER_GUIDE = {
     'capability_usage': 'Start with contracts: one stable capability contract lists its implementations. Contract usage is provider independent; offer usage describes implementation prerequisites and optional pinned examples.',
     'placement': 'Omit resource and placement for automatic eligible selection. cap.acquire, cap.submit and cap.prepare accept optional placement {provider, host, resource}; every supplied constraint is required. Host is advertised execution host. A specific workspace/device requires resource affinity. Retry the same operation without moving its execution.',
-    'caller': ['cap.discover', 'cap.acquire', 'cap.lease', 'cap.invoke', 'cap.status', 'cap.release'],
+    'caller': ['cap.discover', 'cap.acquire', 'cap.lease', 'cap.invoke', 'cap.read', 'cap.status', 'cap.release'],
     'provider_only': ['provider.poll', 'cap.fenced', 'provider.claim', 'provider.result'],
     'lease': 'Use a distinct task ID per session. Queued means waiting for capacity; fencing means the provider is preparing the slot; bound means usable; held means preserved during redeployment. Keep the same lease ID while held. Subscribe to lease.available using the reply_to inbox supplied to cap.acquire.',
     'command': 'Use a fresh operation ID for each logical command. Repeat it only to retry the same command. Read cap.status with that ID until succeeded, failed, or uncertain. The result is retained after release.',
+    'fresh_sensor_reads': 'On an offer with fresh_samples enabled, call cap.read with the exact held lease, generation and not_before_ms UTC cutoff. Its sample is a provider-signed envelope containing the observation time, source ID and result.',
     'redeployment': 'Before updating firmware, a resource or a service, call cap.redeploy.begin with a unique id and resource/resources/provider/service selector. Pending reservations are held. Read cap.redeploy.status; reconcile actual executing work and record observed stream quiescence when required. cap.redeploy.prepare and cap.redeploy.submit permit scoped maintenance. Complete with per-resource observed healthy/version evidence, or call cap.redeploy.fail to keep reservations held for retry or verified rollback.',
     'outstanding_work': 'provider.poll lists outstanding work for a worker. Empty means nothing is outstanding; it does not describe the result of a completed command.'
 }

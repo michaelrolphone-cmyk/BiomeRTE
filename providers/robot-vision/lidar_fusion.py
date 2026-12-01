@@ -81,20 +81,31 @@ def validate_config(value, robot_id=None):
         if not row.get("valid_statuses") or any(type(v) is not int for v in row["valid_statuses"]):raise ValueError("lidar_target_status")
     return copy.deepcopy(value)
 
+def metric_zones(row, valid_statuses, capture_us):
+    """Yield valid native ranges without assuming a calibrated sensor mount."""
+    if not row.get("valid") or row.get("ready") is False:
+        return
+    observed = row.get("observed_monotonic_us")
+    if (type(capture_us) is not int or type(observed) is not int or observed < 0
+            or not 0 <= capture_us - observed <= 1_000_000):
+        return
+    n = row.get("resolution", 64)
+    distances, statuses = row.get("distance_mm"), row.get("target_status")
+    if (type(n) is not int or n not in (16, 64) or not isinstance(distances, list)
+            or not isinstance(statuses, list) or len(distances) != n or len(statuses) != n):
+        return
+    for index, (distance, status) in enumerate(zip(distances, statuses)):
+        if (type(distance) in (int, float) and math.isfinite(distance)
+                and distance >= VL53L5CX_MIN_METRIC_DISTANCE_MM and status in valid_statuses):
+            yield index, distance, status
+
+
 def zone_points(row,mount,capture_us):
-    if not row.get("valid") or row.get("ready") is False:return []
-    observed=row.get("observed_monotonic_us")
-    if type(observed) is not int or observed<0 or observed>capture_us or capture_us-observed>1000000:return []
-    n=row.get("resolution",64);side=math.isqrt(n)
-    distances=row.get("distance_mm");statuses=row.get("target_status")
-    if side*side!=n or side not in (4,8) or not isinstance(distances,list) or not isinstance(statuses,list) or len(distances)!=n or len(statuses)!=n:return []
     tx=math.tan(math.radians(mount["fov_horizontal_deg"])/2)
     ty=math.tan(math.radians(mount["fov_vertical_deg"])/2)
     out=[]
-    for i,(distance,status) in enumerate(zip(distances,statuses)):
-        if (type(distance) not in (int, float) or not math.isfinite(distance)
-                or distance < VL53L5CX_MIN_METRIC_DISTANCE_MM or status not in mount["valid_statuses"]):
-            continue
+    side = 4 if row.get("resolution") == 16 else 8
+    for i, distance, status in metric_zones(row, mount["valid_statuses"], capture_us):
         x=(2*((i%side+.5)/side)-1)*tx;y=(2*((i//side+.5)/side)-1)*ty
         if mount["flip_x"]:x=-x
         if mount["flip_y"]:y=-y
@@ -168,6 +179,7 @@ class LidarFusion:
         from local_lidar_slam import LocalLidarSlam
         self.local_slam=LocalLidarSlam(service,self.survey_landmarks)
         self.scans = {name:deque(maxlen=64) for name in self.config["lidar"]}
+        self.head_receipts = dict.fromkeys(self.declared_heads())
         self.processed=0;self.dropped=0;self.last_key=None;self.thread=None
         self.db=sqlite3.connect(str(service.state_dir/"lidar-map.sqlite3"),check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -189,6 +201,7 @@ class LidarFusion:
                     self.profile = {k:config[k] for k in ("schema","sensors")}
                     self.service.sensor_profile = self.service.robot_definition["rig"] = self.profile
                 self.scale=None
+                self.head_receipts = dict.fromkeys(self.declared_heads())
                 self.scans={name:deque(maxlen=64) for name in config["lidar"]}
         return self.status()
     def enqueue(self,packet,interval):
@@ -230,8 +243,46 @@ class LidarFusion:
                 history.append((identity,(interval[0]-dt,interval[1]-dt),raw,capture,self.service.map_id))
             if self.pending:self.dropped+=1
             self.raw_latest=(copy.deepcopy(packet),list(interval),time.monotonic())
+            # Different boards can report on alternating ticks. Retain one independent
+            # receipt per declared head, including heads with unmeasured extrinsics.
+            if len(interval) == 2:
+                for row in self.raw_latest[0]["lidar"].get("sensors", ()):
+                    name = row.get("id")
+                    if name not in self.head_receipts:
+                        continue
+                    stream = (packet.get("receiver_id"), packet.get("boot_id"))
+                    previous = self.head_receipts.get(name)
+                    tick = row.get("observed_monotonic_us")
+                    if (previous and previous[0] == stream and type(tick) is int
+                            and type(previous[1]) is int and type(previous[2]) is int
+                            and 0 <= tick <= previous[1] <= previous[2]
+                            and row.get("valid") and row.get("ready") is not False):
+                        continue
+                    self.head_receipts[name] = (stream, tick, capture, interval[0], row)
             self.pending=(copy.deepcopy(packet),list(interval),self.service.map_id)
         self.event.set()
+    def declared_heads(self):
+        return set(self.config["lidar"]) | {
+            row["facing"] for row in (self.profile or {}).get("sensors", ()) if row["type"] == "lidar"
+        }
+
+    def head_readiness(self, sensor, now):
+        name = sensor["facing"]
+        with self.lock:
+            receipt = self.head_receipts.get(name)
+            optics = self.config["lidar"].get(name) or sensor.get("depth", {})
+        if receipt is None:
+            return {"ready": False, "age_s": None, "reason": "no_range_observation"}
+        _, tick, capture, received, row = receipt
+        age = None
+        if type(capture) is int and type(tick) is int and 0 <= tick <= capture:
+            age = now - received + (capture - tick) / 1e6
+        streaming = age is not None and 0 <= age <= 1 and bool(row.get("valid")) and row.get("ready") is not False
+        count = sum(1 for _ in metric_zones(row, optics.get("valid_statuses", (5, 9)), capture))
+        ready = streaming and count > 0
+        return {"ready": ready, "age_s": age, "streaming": streaming, "qualified_zones": count,
+                "reason": None if ready else ("no_qualified_ranges" if streaming else "range_observation_unavailable")}
+
     def for_camera(self,frame,name,cal,camera_mount=None):
         with self.lock:
             config = self.config

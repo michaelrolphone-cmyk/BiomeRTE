@@ -2,6 +2,17 @@
 import time
 
 
+def drivetrain_verification(config):
+    record = config.get("drivetrain_verification")
+    if not isinstance(record, dict):
+        return {}
+    keys = ("device_id", "board", "last_verified_build", "last_verified_at",
+            "verification_source", "last_presence_check", "last_presence_check_at")
+    if not all(isinstance(record.get(k), str) and 0 < len(record[k]) <= 160 for k in keys):
+        return {}
+    return {"drivetrain_verification": {k: record[k] for k in keys}}
+
+
 def descriptor(service):
     now = time.monotonic()
     profile = service.robot_definition
@@ -15,20 +26,11 @@ def descriptor(service):
         if sensor["type"] == "imu":
             from robot_alignment import status
             ready = status(service)["sample_fresh"] and service.body_rotation is not None
+        health = {"ready": ready, "age_s": age}
         if sensor["type"] == "lidar":
-            raw = getattr(service.lidar, "raw_latest", None)
-            if raw:
-                packet, interval, _ = raw
-                for row in packet["lidar"].get("sensors", ()):
-                    if row.get("id") != sensor["facing"]:
-                        continue
-                    tick = row.get("observed_monotonic_us")
-                    if type(tick) is int and 0 <= tick <= packet["capture_monotonic_us"]:
-                        age = now - interval[0] + (packet["capture_monotonic_us"]-tick)/1e6
-                        ready = bool(0 <= age <= 1 and row.get("valid") and row.get("ready") is not False)
-                    break
+            health = service.lidar.head_readiness(sensor, now)
         instruments.append({"id": sensor["id"], "type": sensor["type"], "facing": sensor["facing"],
-                            "ready": ready, "age_s": age, "qualification": sensor["qualification"]})
+                            "qualification": sensor["qualification"], **health})
     sensors = service.sensor_ticks
     actuator = getattr(sensors, "latest_actuator", None) or sensors._push_snapshot
     motion = {"ready": False, "reason": "actuator_observation_required"}
@@ -44,6 +46,9 @@ def descriptor(service):
             ready = bool(source.control_known and source.control_connected and source.last_control and
                          0 <= now-source.last_control <= 2)
         motion = {"ready": ready, "reason": None if ready else "fresh_applied_control_required"}
+        navigation = getattr(service, "navigation", None)
+        if ready and navigation is not None and navigation.drive is not None and not navigation.drive_session_ready():
+            motion = {"ready": False, "reason": "bounded_drive_session_unavailable"}
     graph = getattr(service, "range_graph", None)
     location = graph.location() if graph is not None else {}
     localized = location.get("valid") is True and location.get("T_world_body") is not None
@@ -53,4 +58,4 @@ def descriptor(service):
             "pose": location.get("T_world_body") if localized else None,
             "covariance": location.get("covariance") if localized else None,
             "power": "unknown", "battery": None, **service.robot_sessions.occupancy(), "docked": "unknown",
-            "observed_at": time.time()}
+            **drivetrain_verification(service.config), "observed_at": time.time()}

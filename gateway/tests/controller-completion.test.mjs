@@ -13,14 +13,14 @@ async function until(predicate){
  }
 }
 
-async function fixture(run,beforeFirst=async()=>{}){
+async function fixture(run,beforeFirst=async()=>{},env={}){
  const sql=new DatabaseSync(':memory:');
  for(const file of ['0000_biome_gateway.sql','0001_controller_ha.sql'])sql.exec(readFileSync('drizzle/'+file,'utf8'));
  const now=Date.now()/1000;
  sql.prepare('INSERT INTO controller_config(id,site,enabled) VALUES(1,?,1)').run('test-site');
  sql.prepare('INSERT INTO controller_nodes(id,token_hash,priority,capacity,seen,ready) VALUES(?,?,0,1,?,1)').run('test-node','test-token-hash',now);
  sql.prepare("INSERT INTO bridge_jobs(id,request,state,deadline,updated) VALUES(?,?,'queued',?,?)")
-  .run('test-job',JSON.stringify({name:'biome_native_call',arguments:{body:'unchanged signed envelope'}}),now+60,now);
+  .run('test-job',JSON.stringify({name:'biome_native_call',arguments:{body:'unchanged signed envelope',controller_owner:'test-node'}}),now+60,now);
  const DB={prepare(query){const statement=sql.prepare(query);let args=[];return {
   bind(...values){args=values;return this},async first(){await beforeFirst(query,args);return statement.get(...args)},
   async run(){return statement.run(...args)},async all(){return {results:statement.all(...args)}}}}};
@@ -37,7 +37,7 @@ async function fixture(run,beforeFirst=async()=>{}){
  globalThis.WebSocketPair=class{constructor(){this[0]=client;this[1]=server}};
  globalThis.Response=class{constructor(body,options){this.status=options.status;this.webSocket=options.webSocket}};
  try{
-  const response=controllerSocket(new Request('https://test.invalid/bridge/connect',{headers:{Upgrade:'websocket'}}),{DB},{id:'test-node'});
+  const response=controllerSocket(new Request('https://test.invalid/bridge/connect',{headers:{Upgrade:'websocket'}}),{DB,...env},{id:'test-node'});
   assert.equal(response.status,101);
   await until(()=>server.frames.some(frame=>frame.type==='job'));
   const job=server.frames.find(frame=>frame.type==='job');
@@ -101,4 +101,24 @@ test('a delayed old completion cannot delete a newer delivery for the same job',
    if(query.startsWith("UPDATE bridge_jobs SET state='done'")&&!blocked){blocked=true;await held}
   });
  }finally{release()}
+});
+
+test('idle local socket avoids claim writes and picks up newly queued work',async()=>{
+ const queries=[];
+ await fixture(async({sql,server,job})=>{
+  server.receive({type:'complete',id:job.id,lease:job.lease,result:{content:[]}});
+  await until(()=>server.frames.some(frame=>frame.type==='accepted'&&frame.accepted));
+  queries.length=0;
+  await sleep(450);
+  assert.ok(queries.some(query=>query.includes('AS has_work')));
+  assert.equal(queries.filter(query=>query.includes("SET state='claimed'")).length,0);
+  const now=Date.now()/1000;
+  sql.prepare("INSERT INTO bridge_jobs(id,request,state,deadline,updated) VALUES(?,?,'queued',?,?)")
+   .run('second',JSON.stringify({name:'work',arguments:{controller_owner:'test-node'}}),now+60,now);
+  await until(()=>server.frames.some(frame=>frame.id==='second'));
+  const row=sql.prepare('SELECT state,lease,controller FROM bridge_jobs WHERE id=?').get('second');
+  assert.equal(row.state,'claimed');
+  assert.equal(row.controller,'test-node');
+  assert.equal(row.lease,server.frames.find(frame=>frame.id==='second').lease);
+ },async query=>{queries.push(query)},{CONTROLLER_COORDINATION_MODE:'local'});
 });

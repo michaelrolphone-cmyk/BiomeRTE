@@ -9,12 +9,24 @@ import time
 COMMAND = "robot.motion.command"
 STATUS = "robot.motion.status"
 WIRE = "spider_command.v1"
+PLACEMENT_WIRE = "spider_command.v2"
 MAX_SAMPLE_AGE_S = .15
 ACTUATOR_IDLE_S = 2.
 LEASE_US = 400000
 
 
 def validate_intent(inputs, identity, control):
+    if "controller_fence" not in inputs:
+        return _validate_intent(inputs, identity, control)
+    from robot_sessions import placement_key
+    inputs = dict(inputs)
+    placement = inputs.pop("controller_fence")
+    if placement_key(placement) is None:
+        raise ValueError("invalid_controller_fence")
+    return dict(_validate_intent(inputs, identity, control), controller_fence=placement)
+
+
+def _validate_intent(inputs, identity, control):
     allowed = {"robot_id", "mode", "action", "angles_deg", "duration_ms", "stance_mask", "offsets_deg", "cycle_target", "cycle_start"}
     if set(inputs) - allowed or inputs.get("robot_id") != identity["robot_id"]:
         raise ValueError("motion_robot_identity_required")
@@ -62,8 +74,13 @@ def capture_binding(packet):
     return packet["receiver_id"], packet["boot_id"], session
 
 
-def command_ready(packet, mode):
+def command_ready(packet, mode, placement=None):
     motion = packet["spider_motion"]
+    if placement is None and mode not in ("route", "stop") and motion.get("controller_placement_managed") is True:
+        return False
+    if placement is not None and (packet.get("type") != "spider_actuator.v1" or
+                                  motion.get("controller_placement_v1") is not True):
+        return False
     ready = motion.get("actuator_ready") if packet.get("type") == "spider_actuator.v1" else motion.get("uart_ready")
     if mode in ("walk_counted_start","walk_counted_renew") and motion.get("bounded_walk_cycles_v1") is not True:
         return False
@@ -82,15 +99,19 @@ def sign(packet, desired, sequence, secret, *, issued=None, expires=None):
         issued = packet["capture_monotonic_us"]
     if expires is None:
         expires = issued + LEASE_US
-    result = {"type": WIRE, "session": session, "receiver_id": receiver, "sequence": sequence,
+    placement = desired.get("controller_fence")
+    wire = PLACEMENT_WIRE if placement is not None else WIRE
+    result = {"type": wire, "session": session, "receiver_id": receiver, "sequence": sequence,
               **desired, "issued_monotonic_us": issued, "expires_monotonic_us": expires}
-    fields = [WIRE, session, receiver, sequence, desired["mode"], desired["action"], issued, expires]
+    fields = [wire, session, receiver, sequence, desired["mode"], desired["action"], issued, expires]
     if desired["mode"] in ("walk_counted_start","walk_counted_renew"):
         fields.append(desired["cycle_target"])
     if desired["mode"] in ("joint_pose", "factory_frame"):
         fields += [desired["duration_ms"], desired["stance_mask"], ",".join(map(str, desired["angles_deg"]))]
     if desired["mode"] == "calibration":
         fields.append(",".join(map(str, desired["offsets_deg"])))
+    if placement is not None:
+        fields += [placement["service_id"], placement["boot_epoch"], placement["grant_generation"]]
     result["signature"] = hmac.new(secret.encode(), "\n".join(map(str, fields)).encode(), hashlib.sha256).hexdigest()
     return result
 
@@ -107,7 +128,7 @@ def request(service, operation, inputs, deadline=None):
         return query(service.state_dir / "motion.sock", operation, inputs, deadline)
     session_scope = {}
     if operation == COMMAND and hasattr(service, "robot_sessions"):
-        session_scope = {key: inputs[key] for key in ("session_id", "generation") if key in inputs}
+        session_scope = {key: inputs[key] for key in ("session_id", "generation", "controller_fence") if key in inputs}
         inputs = service.robot_sessions.allow_motion(inputs)
     snapshot = stream._push_snapshot
     outbox = getattr(receiver, "motion_outbox", None)
@@ -119,9 +140,9 @@ def request(service, operation, inputs, deadline=None):
     if operation == STATUS:
         return {**identity, "availability": "available" if fresh else "unavailable",
                 "motion": packet.get("spider_motion") if fresh else None,
-                "command_route_ready": fresh and outbox is not None and command_ready(packet, "walk")}
+                "command_route_ready": fresh and outbox is not None and command_ready(packet, "route")}
     desired = validate_intent(inputs, identity, service.robot_definition["control"])
-    if not fresh or outbox is None or not command_ready(packet, desired["mode"]):
+    if not fresh or outbox is None or not command_ready(packet, desired["mode"], desired.get("controller_fence")):
         return {**identity, "availability": "unavailable", "reason": "fresh_motion_socket_required"}
     try:
         admission_deadline = min(deadline if deadline is not None else math.inf, now + MAX_SAMPLE_AGE_S)
@@ -141,7 +162,7 @@ async def deliver(socket, outbox, packet, interval, secret, last, sessions=None)
     current = capture_binding(packet)
     now = time.monotonic()
     if (current != binding or now > deadline or now-interval[0] > MAX_SAMPLE_AGE_S or
-            not command_ready(packet, desired["mode"])):
+            not command_ready(packet, desired["mode"], desired.get("controller_fence"))):
         return last
     accepted = packet["spider_motion"].get("last_accepted_sequence")
     if type(accepted) is not int or not 0 <= accepted < 2**32-1:

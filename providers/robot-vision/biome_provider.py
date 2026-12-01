@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_STATE = Path.home() / ".local/share/biome-robot-vision"
@@ -435,6 +436,11 @@ def execute(action, cfg, remote, client=None):
         if not isinstance(fence, dict):
             raise ServiceError("missing_session_fence", "A fenced provider action is required.")
         return {"result": client.query(operation, {"request": inputs, "fence": fence})}
+    if operation == "robot.motion.command":
+        if set(inputs) & {"controller_fence", "session_id", "generation"}:
+            raise ServiceError("invalid_request", "Motion custody is assigned by the controller.")
+        if action.get("controller_fence") is not None:
+            inputs = dict(inputs, controller_fence=action["controller_fence"])
     if operation in OWNED:
         raise ServiceError("session_required", "Submit this action on the robot.session.control:1 lease.")
     if operation in ("robot.video.import.read", "robot.video.import.write"):
@@ -473,10 +479,24 @@ class Remote:
     def __init__(self, cfg, gateway=None):
         self.node, self.site = cfg["provider"], cfg["site"]
         self.gateway = gateway or load_gateway(cfg["gateway_state"])
+        self.robot_sessions = None
+        from worker_transport import WorkerTransport
+        self.worker_route = WorkerTransport(self.gateway, cfg)
+
+    def provider_call(self, name, args, rid):
+        from worker_transport import OPERATIONS
+        if name in OPERATIONS:
+            return self.worker_route.call(name, args, rid or uuid.uuid4().hex)
+        return self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
 
     def call(self, name, args, rid=None):
         if name != "cap.fenced":
-            return self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
+            result = self.provider_call(name, args, rid)
+            if name == "provider.poll":
+                self.worker_route.observe(result)
+            if name == "provider.poll" and self.robot_sessions is not None and result.get("controller_fence") is not None:
+                self.robot_sessions.observe_placement(result["controller_fence"])
+            return result
         # The worker has already durably installed this generation. Retry the
         # exact acknowledgement even when the next inbox poll is delayed.
         if rid is None:
@@ -485,7 +505,7 @@ class Remote:
         delays = iter((.5, 1.5, 3., 5.))
         while True:
             try:
-                return self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
+                return self.provider_call(name, args, rid)
             except RuntimeError as error:
                 message = str(error).lower()
                 if not any(reason in message for reason in (
@@ -536,6 +556,8 @@ def offer(cfg, contract, state):
                  service="robot-vision", capacity=cfg["slots"], state=state, usage=usage)
     if read_only:
         value["configuration"] = {"write": False}
+    if cfg.get('fresh_sensor_reads') is True and contract in ('robot.vision.status:1', 'robot.ahrs.status:1'):
+        value["configuration"]["fresh_samples"] = True
     if contract == "robot.descriptor:1":
         value["configuration"] = {"robot_id": cfg.get("robot_id", "rover"), "model": cfg.get("model", "rover"),
                                   "robot_descriptor": cfg.get("robot_descriptor", {}), "write": False}
@@ -834,6 +856,8 @@ def serve(cfg):
     worker_state.mkdir(mode=0o700, parents=True, exist_ok=True)
     worker_state.chmod(0o700)
     remote = Remote(cfg)
+    from robot_sessions import RobotSessions
+    remote.robot_sessions = RobotSessions(cfg["state"])
     from leased_streams import VisionStreams
     stream_options = {
         "sequence_path": worker_state / "stream-sequences.sqlite",
@@ -891,9 +915,17 @@ def serve(cfg):
             advertised[name] = state
             registered.add(name)
         stopping = threading.Event()
+        fresh = None
+        if cfg.get('fresh_sensor_reads') is True:
+            from fresh_provider import ProviderSamples
+            fresh = ProviderSamples(remote, client, cfg['resource'])
+            worker.fresh_sample_handler = fresh.update
 
         def stop(_sig, _frame):
             stopping.set()
+            pool.fence_completed.set()
+            if fresh:
+                fresh.stop()
 
         def advertise():
             retired_withdrawn=set()
@@ -947,7 +979,8 @@ def serve(cfg):
                                          "description":"Leased Spider motion commands, calibration and acknowledgements"})
                         if stopping.is_set():return
                         session_name = "robot.session.control:1"
-                        if session_name in ready or cfg["resource"]+".session" in stream_offers_published:
+                        if (session_name in ready or status.get("paired_drive_configured") or
+                                cfg["resource"]+".session" in stream_offers_published):
                             define_once(CONTRACTS[session_name])
                             session_offer = offer(cfg, session_name, "ready" if session_name in ready else "offline")
                             publish_stream_offer(remote, session_offer, stream_offers_published, stream_offline_confirmation)
@@ -1031,7 +1064,8 @@ def serve(cfg):
                 try:
                     resume_live_stream()
                     worker.once(pool, reconcile_receipts=False)
-                    stopping.wait(cfg.get("poll_seconds", 2))
+                    pool.fence_completed.wait(cfg.get("poll_seconds", 2))
+                    pool.fence_completed.clear()
                 except Exception as exc:
                     # Request/image bytes and gateway credential errors never enter logs.
                     print("Vision provider retry:", retry_diagnostic(exc), file=sys.stderr, flush=True)

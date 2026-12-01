@@ -35,6 +35,7 @@ class ConcurrentInbox:
         self._pending = []
         self.wake = wake or threading.Event()
         self.poll_after = 0
+        self.idle = False
 
     @property
     def pending(self):
@@ -52,6 +53,7 @@ class ConcurrentInbox:
     def next(self, available=None, allow_poll=True):
         # Inspect every completed claim: a slow earlier request must not
         # hold a later response or a socket-delivered job behind it.
+        saw_empty = False
         for future in list(self._pending):
             if not future.done():
                 continue
@@ -63,18 +65,31 @@ class ConcurrentInbox:
                 raise
             if job.get('id'):
                 self.poll_after = 0
+                self.idle = False
                 return job
+            saw_empty = True
+        if saw_empty and not self._pending:
+            self.idle = True
         if hasattr(self.persistent, 'jobs'):
             try:
-                return self.persistent.jobs.get_nowait()
+                job = self.persistent.jobs.get_nowait()
+                if job.get('id'):
+                    self.idle = False
+                return job
             except queue.Empty:
                 pass
         else:
             job = self.persistent.next()
             if job is not None and job.get('id'):
+                self.idle = False
                 return job
         target = self.capacity if available is None else min(self.capacity, max(0, available))
         if allow_poll and time.monotonic() >= self.poll_after:
+            # After an empty round, one durable claim tests for new work. A hit
+            # opens the full pool immediately; a stuck probe gets one hedge per
+            # interval so it cannot block the socket or all recovery claims.
+            if self.idle:
+                target = min(target, len(self._pending) + 1)
             interval = (getattr(self.persistent, 'http_poll_interval', 2.0)
                         if self.persistent.socket is not None else .4)
             self.poll_after = time.monotonic() + interval

@@ -40,7 +40,7 @@ from biomerte.api import Context
 from biomerte import providers
 from biomerte.identity import generate, fingerprint, sign
 from biomerte.service_authority import ScopedAuthority
-from biomerte.service_checkpoint import ADAPTER_PROTOCOL, CheckpointError, CheckpointStore, checkpoint_ref
+from biomerte.service_checkpoint import ADAPTER_PROTOCOL, CheckpointError, CheckpointStore, checkpoint_ref, same_ref
 from biomerte.service_daemon import CheckpointHelper, AuthorityDaemon, local_rpc, scope_digest
 from biomerte.store import Fault
 
@@ -537,6 +537,44 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         await primary.publish_packet(self.binding, packet, {"pi": primary.connection, "mac": target})
         self.assertEqual({"chunk-missing": 1, "chunk-put-many": 1}, requests)
 
+    async def test_source_specific_peer_route_keeps_pin_and_relay_fallback(self):
+        from biomerte import checkpoint_peer
+        source, peer = self.helpers["mac"], self.helpers["pi"]
+        calls = []
+        async def serve(request):
+            calls.append(request.match_info["op"])
+            return await peer.lan_blocks(request)
+        app = web.Application()
+        app.router.add_post("/peer/blocks/{op}", serve)
+        via, route_server = await self.server(app, tls=True)
+        declared, native_server = await self.server(web.Application(), tls=True)
+        await native_server.cleanup()  # Native LAN unreachable from this test source.
+        target = peer.connection
+        peer.config.update(checkpoint_lan_url=declared, helper_tls_cert_file=str(self.cert),
+                           helper_tls_key_file=str(self.tls_key))
+        ad = checkpoint_peer.advertisement(peer.config)["checkpoint_lan"]
+        source.lan_peers[(target["worker_id"], target["worker_incarnation"])] = ad
+        source.config["checkpoint_lan_routes"] = {"pi": dict(advertised_url=declared,
+            cert_sha256=ad["cert_sha256"], via=via)}
+        block = peer.store.chunks.put(b"peer-route-test")["digest"]
+        async def probe():
+            result = await checkpoint_peer.call(source, target, "chunk-missing", self.binding, digests=[block])
+            self.assertEqual((200, [], self.binding), (result["status"], result["result"]["missing"], result["binding"]))
+        await probe()
+        self.assertEqual(calls, ["chunk-missing"])
+        self.assertEqual(checkpoint_peer.advertisement(peer.config)["checkpoint_lan"], ad)
+        self.assertEqual(checkpoint_peer.connection_origin({}, target, ad), declared)
+        broken = dict(source.config["checkpoint_lan_routes"]["pi"], via=37)
+        self.assertEqual(checkpoint_peer.connection_origin({"checkpoint_lan_routes": {"pi": broken}}, target, ad), declared)
+        self.assertEqual(checkpoint_peer.connection_origin(source.config, {"worker_id": "other"}, ad), declared)
+        changed = dict(ad, cert_sha256="1"*64)
+        self.assertEqual(checkpoint_peer.connection_origin(source.config, target, changed), declared)
+        other_url = "https://127.0.0.1:18999"
+        self.assertEqual(checkpoint_peer.connection_origin(source.config, target, dict(ad, url=other_url)), other_url)
+        await route_server.cleanup()
+        await probe()
+        self.assertEqual(calls, ["chunk-missing"])
+
     async def test_reconnecting_standby_pulls_500_blocks_while_owner_serves_reads(self):
         from biomerte import checkpoint_peer
         from biomerte.checkpoint_chunks import STATE_FORMAT, canonical
@@ -593,7 +631,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
             resume.set()
         await self.eventually(lambda: self.workers.links["mac", SERVICE]["retained_head"] == ref,
                               "standby confirms the witnessed root with all blocks")
-        self.assertEqual({"chunk-get-many": 2}, requests)
+        self.assertEqual({"get": 1, "chunk-get-many": 2}, requests)
         await asyncio.to_thread(standby.store.require_chunks, packet["payload"]["state"])
         self.assertEqual(ref, standby.store.head())
         self.assertEqual("complete", standby.replication)
@@ -608,6 +646,140 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
                                                 blocks=[descriptor])
             self.assertEqual(descriptor["digest"], reply["result"]["blocks"][0]["digest"])
             self.assertEqual("/api/service-checkpoints/chunk-get-many", relay.await_args.args[0])
+
+    async def test_advancing_witness_accepts_only_exact_peer_ack_after_historical_offer(self):
+        import hashlib
+        import sqlite3
+        from urllib.parse import quote
+        from biomerte.checkpoint_chunks import STATE_FORMAT, canonical
+        from tests.test_checkpoint_archive import local_archive_worker, stop_archive_worker
+        from biomerte.checkpoint_archive import CustodyPending
+        primary, standby = self.helpers["pi"], self.helpers["mac"]
+        await self.stop_helper("mac")
+        await self.stop_helper("pi")
+        first_read, resume, later_read, finish = (asyncio.Event() for _ in range(4))
+        count = 0
+        async def peer(request):
+            nonlocal count
+            if request.match_info["op"] == "get":
+                count += 1
+                if count == 1:
+                    first_read.set()
+                    await resume.wait()
+                else:
+                    later_read.set()
+                    await finish.wait()
+            return await primary.lan_blocks(request)
+        app = web.Application()
+        app.router.add_post("/peer/blocks/{op}", peer)
+        url, _ = await self.server(app, tls=True)
+        primary.config.update(authority_kind="controller", checkpoint_lan_url=url,
+                              helper_tls_cert_file=str(self.cert), helper_tls_key_file=str(self.tls_key))
+        standby_errors = []
+        async def standby_peer(request):
+            response = await standby.lan_blocks(request)
+            if response.status >= 400:
+                standby_errors.append(response.status)
+            return response
+        standby_app = web.Application()
+        standby_app.router.add_post("/peer/blocks/{op}", standby_peer)
+        standby_url, _ = await self.server(standby_app, tls=True)
+        standby.config.update(authority_kind="controller", checkpoint_lan_url=standby_url,
+                              helper_tls_cert_file=str(self.cert), helper_tls_key_file=str(self.tls_key))
+        server, archive_root, witness = await local_archive_worker(self, SERVICE, SECRET)
+        self.addAsyncCleanup(stop_archive_worker, server)
+        await witness.commit(primary.store.packet())
+        self.workers.durable_witness = witness
+        def archived(ref):
+            with contextlib.closing(sqlite3.connect(archive_root / "archive.db")) as db:
+                row = db.execute("SELECT pack FROM checkpoint_archive_roots WHERE seq=? AND digest=?",
+                                 (ref["sequence"], ref["digest"])).fetchone()
+            if row is None:
+                return False
+            saved = json.loads((archive_root / "bucket" / quote(row[0], safe="")).read_bytes())
+            packet = json.loads(primary.archive.decrypt("root", ref["digest"], saved["root"]))
+            return checkpoint_ref(packet) == ref and bool(primary.store.verify(packet))
+        self.start_helper("pi")
+        await self.eventually(lambda: primary.connection, "owner registered")
+        def next_packet(n):
+            key, kind = "one", "observations"
+            shard = primary.store.chunks.write_shard(kind, hashlib.sha256(key.encode()).hexdigest()[:2],
+                                                    canonical([[kind,key,{"version":n}]]))
+            return primary.store.advance(dict(format=STATE_FORMAT, authority=self.identity["node"],
+                                             site="integration-site", shards=[shard]), self.binding)
+        first = await asyncio.to_thread(next_packet, 0)
+        initial = checkpoint_ref(first)
+        await primary.publish_packet(self.binding, first, {"pi":primary.connection})
+        self.start_helper("mac")
+        try:
+            await asyncio.wait_for(first_read.wait(), 4)
+            for n in range(1, 14):
+                targets = await primary.publication_workers(self.binding)
+                self.assertNotIn("mac", targets)
+                packet = await asyncio.to_thread(next_packet, n)
+                await primary.publish_packet(self.binding, packet, targets)
+            advanced = checkpoint_ref(packet)
+            self.assertEqual(13, advanced["sequence"] - initial["sequence"])
+            self.assertTrue(archived(advanced))
+            self.assertNotIn(initial, primary.store.retained())
+            self.assertEqual(initial, checkpoint_ref(primary.store.transfer_packet(initial, self.binding)))
+            resume.set()
+            await asyncio.wait_for(later_read.wait(), 4)
+            link = self.workers.links[("mac", SERVICE)]
+            await self.eventually(lambda: link.get("push_base")==initial, "older offered ACK enabled next push")
+            self.assertNotEqual(advanced, link.get("retained_head"))
+            self.assertTrue(standby.connection)
+            targets = await primary.publication_workers(self.binding, refresh=True)
+            self.assertIn("mac", targets)
+            pending = await asyncio.to_thread(next_packet, 14)
+            ref = checkpoint_ref(pending)
+            archive = primary.archive
+            normal_request = primary.transport.request
+            async def stall_join(path, body=None, **kw):
+                if path.endswith("/replicate") and body.get("targets"):
+                    await asyncio.Event().wait()
+                return await normal_request(path, body, **kw)
+            with patch.object(primary.transport, "request", side_effect=stall_join), \
+                    patch("biomerte.service_daemon.CATCHUP_PUSH_BUDGET_S", .05):
+                primary.archive = None
+                with self.assertRaises(CustodyPending):
+                    await primary.publish_packet(self.binding, pending, targets)
+                self.assertTrue(same_ref(self.workers.head(SERVICE), advanced))
+                self.assertFalse(archived(ref))
+                primary.archive = archive
+                await primary.publish_packet(self.binding, pending, targets)
+                self.assertTrue(archived(ref))
+                self.assertTrue(same_ref(self.workers.head(SERVICE), ref))
+                self.assertNotEqual(ref, link.get("retained_head"))
+            newest = await asyncio.to_thread(next_packet, 15)
+            result = await primary.publish_packet(self.binding, newest, targets)
+            ref = checkpoint_ref(newest)
+            self.assertEqual(ref, result["checkpoint"])
+            self.assertEqual(ref, link["retained_head"])
+            self.assertTrue(same_ref(self.workers.head(SERVICE), ref))
+            self.assertEqual(ref, standby.store.head())
+            self.assertEqual("complete", primary.replication)
+            self.assertGreaterEqual(standby.catchup_progress["completed"], 1)
+            self.assertEqual(initial["sequence"], standby.catchup_progress["verified_sequence"])
+            # A full, registered healthy Pi cannot certify a new write. Only a
+            # separately sealed archive permits D1 to then move to this root.
+            from biomerte.service_checkpoint import ReplicaStorageFull
+            full = await asyncio.to_thread(next_packet, 16)
+            with patch.object(standby.store, "stage_peer_block", side_effect=ReplicaStorageFull("test reserve")):
+                primary.archive = None
+                targets = await primary.publication_workers(self.binding, refresh=True)
+                with self.assertRaises(CustodyPending):
+                    await primary.publish_packet(self.binding, full, targets)
+                self.assertTrue(same_ref(witness.head(SERVICE), ref))
+                primary.archive = archive
+                await primary.publish_packet(self.binding, full, targets)
+                self.assertTrue(archived(checkpoint_ref(full)))
+                self.assertTrue(same_ref(witness.head(SERVICE), checkpoint_ref(full)))
+                self.assertNotEqual(checkpoint_ref(full), standby.store.head())
+                self.assertIn(507, standby_errors)
+        finally:
+            resume.set()
+            finish.set()
 
     async def cleanup(self):
         for task in self.tasks:

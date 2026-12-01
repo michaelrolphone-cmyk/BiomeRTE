@@ -1,3 +1,4 @@
+import {stableToolResult} from './timed-tool-result.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -83,10 +84,10 @@ test('wrapper mutation retries share exact native receipt with modern selectors 
   const call=route('cap.acquire',{contract:'test:1'},'same-mutation',pi,'local'),pending=f.invoke(call),job=await next(f);
   assert.equal(job.request.arguments.realm,'local');assert.equal(job.request.arguments.request_id,'same-mutation');
   await complete(f,job,answer({id:'lease',controller:{ordinary:'business data'}}));
-  const first=(await(await pending).json()).result;
-  assert.deepEqual((await(await f.invoke(call)).json()).result,first);
+  const first=stableToolResult((await(await pending).json()).result);
+  assert.deepEqual(stableToolResult((await(await f.invoke(call)).json()).result),first);
   const modern={controller:pi,operation:'cap.acquire',arguments:{contract:'test:1'},request_id:'same-mutation',realm:'local'};
-  assert.deepEqual((await(await f.invoke(modern)).json()).result,first,'Wire spelling does not change native request identity');
+  assert.deepEqual(stableToolResult((await(await f.invoke(modern)).json()).result),first,'Wire spelling does not change native request identity');
   const conflict=route('cap.acquire',{contract:'different:1'},'same-mutation',pi,'local');
   assert.equal((await(await f.invoke(conflict)).json()).result.isError,true);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM bridge_jobs').get().n,1);
@@ -138,7 +139,7 @@ test('selected unavailable Pi never falls back and wrong-owner continuations fai
   const deniedPending=f.invoke(route('cap.acquire',{},'rejected')),deniedJob=await next(f);
   const denial={isError:true,content:[{type:'text',text:'Wrong application controller'}]};
   await complete(f,deniedJob,denial);
-  assert.deepEqual((await(await deniedPending).json()).result,denial,'Controller rejection remains a rejection');
+  assert.deepEqual(stableToolResult((await(await deniedPending).json()).result),denial,'Controller rejection remains a rejection');
  }finally{f.sql.close()}
 });
 

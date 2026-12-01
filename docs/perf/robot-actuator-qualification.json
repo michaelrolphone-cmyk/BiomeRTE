@@ -1,0 +1,118 @@
+{
+  "scope": "Source, compiled artifacts and local hardware observations for the robot placement-fence change",
+  "controller_source": "c97e02f1cf36588fcd386ab4a8285d39f0759c5e",
+  "spider": {
+    "firmware_source": "3fa27d6bd64f0b02c28f75b7016ea74ec6704c40",
+    "source_base": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "platform": "ESP8266",
+    "qualified_on": "enrolled Mac using the device-specific firmware configuration",
+    "signed_image": {
+      "size_bytes": 511824,
+      "sha256": "2d26a718ba155c57279c8a4c32166128bb69f76747692e445870ba2f187ca7b9",
+      "file": "actuator.signed.bin"
+    },
+    "observed_installed_release": "battery-boot.3",
+    "physical_ota": false,
+    "motion_commanded": false,
+    "qualified_artifact_directory": "~/.local/share/biome-spider-vision/qualified/counted-actuator-3fa27d6bd64f",
+    "qualified_unsigned_image": {
+      "file": ".pio/build/lafvin-motion/firmware.bin",
+      "sha256": "d685991cd7c13d44f4345ef3817591f8413996c2b8fe97dbd6c392bf8fd5c68e"
+    },
+    "operator_procedure": "firmware/spider/README.md, Signed LAN actuator updates",
+    "qualified_upload_command": "From the private artifact directory on the enrolled Mac: python3 tools/actuator_ota.py upload .pio/build/lafvin-motion/firmware.bin",
+    "hold_reason": "The verified update disables the servo rail and restarts this ESP8266. Stable power, chassis support and automatic remote recovery after a failed boot were not established."
+  },
+  "rover": {
+    "hardware_identified": "Waveshare ESP32-S3-RELAY-6CH",
+    "firmware_repo": "michaelrolphone-cmyk/RiscRTE-System-Apps",
+    "source_pr": 295,
+    "source_commit": "75005b092db139791f7b60cd7e363caa9bd1042e",
+    "source_merge_commit": "0c704a9004bfa81be0dab4ebd9ebaeb55ea268ba",
+    "source_status": "merged",
+    "pull_request_workflow_runs": {
+      "completed": 26,
+      "successful": 26
+    },
+    "main_push_workflows": [
+      "BLE Buttons native input ownership",
+      "BLE Scanner native input ownership",
+      "BLE Touchpad native input ownership",
+      "Calculator native input ownership",
+      "Files native UI qualification",
+      "Frequency native input qualification",
+      "Independent system app build",
+      "Isolated portable timezone core",
+      "LoRa native input qualification",
+      "NOVA scene components",
+      "Native App Store qualification",
+      "Native Firmware Update qualification",
+      "Native SDK 6.1 shared components",
+      "Native Settings qualification",
+      "Native Wi-Fi qualification",
+      "Nova7 paper clock",
+      "Opt-in timezone Settings",
+      "Paper Quick complete labels",
+      "Paper Quick coordinate geometry",
+      "Portable App Store",
+      "Portable Firmware Update",
+      "Prospective U1 package witness (non-live)",
+      "Shared app custody regression",
+      "Shared native geometry bounds",
+      "Shared native typography",
+      "Stopwatch native input qualification",
+      "USB transfer native source qualification"
+    ],
+    "main_merge_behavior": "The relay6ch workflow runs on the pull request and three named non-main branches. Only the dedicated release branch can publish a relay prerelease. The default branch also triggers the reviewed Watch component tag workflow after its prerequisites finish. No relay flashing or OTA is scheduled from this merge.",
+    "session_qualification": {
+      "runtime": "paired native output owner via its private Unix socket",
+      "observed_capability_cases": [
+        "Rover configured without its matching live owner or with missing/stale placement: no ready session",
+        "Rover with the exact ready native output resource and current polled controller placement: ready session; no Spider motion command",
+        "loss of the drive withdraws readiness while allowing an existing session to close",
+        "Spider retains its enabled native ingress; an uncommissioned Rover has no control session"
+      ],
+      "actual_rover": "No enrolled bounded drive was configured; no physical motion was issued."
+    },
+    "target_build": "ESP-IDF 6.1 on ESP32-S3 without PSRAM",
+    "target_build_result": "success",
+    "workflow_run": "https://github.com/michaelrolphone-cmyk/RiscRTE-System-Apps/actions/runs/46590191560",
+    "workflow_artifact": {
+      "id": 15459541231,
+      "size_bytes": 3835263,
+      "sha256": "ae8c783aefd21ec3298ece29b45510469200e22565a4475402b2035449ef6314"
+    },
+    "physical_ota": false,
+    "motion_commanded": false,
+    "c3_drivetrain": {
+      "device_id": "14:63:93:94:0f:28",
+      "board": "Espressif ESP32-C3 SuperMini STEP",
+      "last_verified_build": "step-ota.6",
+      "last_verified_at": "2026-11-29T06:05:37Z",
+      "verification_source": "enrolled Mac USB flash receipt and retained PlatformIO build",
+      "last_presence_check": "unreachable_from_enrolled_mac",
+      "last_presence_check_at": "2026-12-01T09:11:57Z"
+    },
+    "c3_verification_record": "rover-step-c3-live.json"
+  },
+  "host_regression": {
+    "source": "3e237c8c685d12e786119143c5ee453d72b33ca5",
+    "machine": "enrolled Mac",
+    "suite_tests": 924,
+    "skipped": 29,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 37.178,
+    "previous_behavior": "When delivery completed during cancellation the stale sender could block on the next input queue. The prior Mac run hung during lane teardown.",
+    "fixed_case_seconds": 0.097
+  },
+  "robot_provider_regression": {
+    "source": "efb88009d0c526f9ad4cc55da32e13ce42bf6c05",
+    "machine": "enrolled Mac",
+    "suite_tests": 929,
+    "skipped": 29,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 36.768
+  }
+}

@@ -1,5 +1,7 @@
 // The witness selects the recoverable head. R2 holds encrypted bytes only.
 // Unique pack keys make collection and concurrent re-uploads independent.
+import {gatewayErrorKind} from './diagnostics.mjs';
+import {authorizedBlocks, collectUnusedPages, establishMembership, membershipPages, membershipSchema, previousSeal} from './checkpoint-membership.mjs';
 const batchBytes=1024*1024, blockBytes=256*1024, graceSeconds=3600;
 const schemas=new WeakMap();
 const validDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
@@ -18,8 +20,12 @@ async function prepare(db){
    'CREATE TABLE IF NOT EXISTS checkpoint_archive_blocks (ns TEXT NOT NULL,digest TEXT NOT NULL,bytes INTEGER NOT NULL,pack TEXT NOT NULL,PRIMARY KEY(ns,digest))',
    'CREATE INDEX IF NOT EXISTS checkpoint_archive_blocks_pack ON checkpoint_archive_blocks(pack)',
    'CREATE TABLE IF NOT EXISTS checkpoint_archive_roots (ns TEXT NOT NULL,seq INTEGER NOT NULL,digest TEXT NOT NULL,pack TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(ns,seq,digest))',
+   'CREATE INDEX IF NOT EXISTS checkpoint_archive_root_pack ON checkpoint_archive_roots(pack)',
    'CREATE TABLE IF NOT EXISTS checkpoint_archive_refs (ns TEXT NOT NULL,seq INTEGER NOT NULL,root TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(ns,seq,root,digest))',
-   'CREATE INDEX IF NOT EXISTS checkpoint_archive_ref_lookup ON checkpoint_archive_refs(ns,digest)'
+   'CREATE INDEX IF NOT EXISTS checkpoint_archive_ref_lookup ON checkpoint_archive_refs(ns,digest)',
+   `CREATE TRIGGER IF NOT EXISTS checkpoint_archive_remove_refs AFTER DELETE ON checkpoint_archive_roots
+    BEGIN DELETE FROM checkpoint_archive_refs WHERE ns=OLD.ns AND seq=OLD.seq AND root=OLD.digest; END`,
+   ...membershipSchema
   ];
   promise=db.batch(statements.map(query=>db.prepare(query)));schemas.set(db,promise);
  }
@@ -134,28 +140,16 @@ async function seal(env,ns,ref,root,blocks){
   if(unique.has(row.digest)&&unique.get(row.digest)!==row.bytes)fail(400,'Conflicting archive block sizes');
   unique.set(row.digest,row.bytes);
  }
- const compact=JSON.stringify(Array.from(unique,([digest,bytes])=>({digest,bytes})));
- const db=env.DB,rootKey=await stage(env,ns,{root});
- // Only the first complete seal establishes this immutable identity.
- const [insert]=await db.batch([
-  statement(db,`INSERT OR IGNORE INTO checkpoint_archive_roots(ns,seq,digest,pack,created)
-   SELECT ?,?,?,p.key,unixepoch() FROM checkpoint_archive_packs p WHERE p.key=? AND p.retiring=0 AND NOT EXISTS
-   (SELECT 1 FROM json_each(?) j LEFT JOIN checkpoint_archive_blocks b ON b.ns=? AND b.digest=j.value->>'$.digest' AND b.bytes=j.value->>'$.bytes' WHERE b.digest IS NULL)`,
-   ns,ref.sequence,ref.digest,rootKey,compact,ns),
-  statement(db,`INSERT OR IGNORE INTO checkpoint_archive_refs(ns,seq,root,digest)
-   SELECT r.ns,r.seq,r.digest,j.value->>'$.digest' FROM checkpoint_archive_roots r,json_each(?) j WHERE r.pack=?`,compact,rootKey)
- ]);
- if(!insert.meta?.changes){
-  const old=await statement(db,'SELECT pack FROM checkpoint_archive_roots WHERE ns=? AND seq=? AND digest=?',ns,ref.sequence,ref.digest).first();
-  if(!old)fail(409,'Checkpoint blocks are missing');
-  // Randomized encryption permits a different ciphertext for the same exact ref.
-  const mismatch=await statement(db,`SELECT 1 AS mismatch WHERE
-   (SELECT count(*) FROM checkpoint_archive_refs WHERE ns=? AND seq=? AND root=?)<>? OR EXISTS
-   (SELECT 1 FROM json_each(?) j LEFT JOIN checkpoint_archive_refs r ON r.ns=? AND r.seq=? AND r.root=? AND r.digest=j.value->>'$.digest'
-    LEFT JOIN checkpoint_archive_blocks b ON b.ns=r.ns AND b.digest=r.digest AND b.bytes=j.value->>'$.bytes' WHERE b.digest IS NULL)`,
-   ns,ref.sequence,ref.digest,unique.size,compact,ns,ref.sequence,ref.digest).first();
-  if(mismatch)fail(409,'Conflicting archive seal');
+ const db=env.DB,membership=await membershipPages(unique);
+ let matches=await previousSeal(db,ns,ref,unique,membership);
+ if(matches===null){
+  const key=await stage(env,ns,{root});
+  if(!await establishMembership(db,ns,ref,key,membership)){
+   matches=await previousSeal(db,ns,ref,unique,membership);
+   if(matches===null)fail(409,'Checkpoint blocks are missing');
+  }
  }
+ if(matches===false)fail(409,'Conflicting archive seal');
  return {durable:true,checkpoint:ref};
 }
 
@@ -163,19 +157,25 @@ async function collect(env,ns,ref,scope){
  const db=env.DB,cutoff=Math.floor(Date.now()/1000)-graceSeconds,witness=env.DURABLE_WITNESS_ID??'biomerte-services';
  // Recheck the D1 head inside the mutation. Preserve all new staging plus the
  // latest archived predecessor in case the current head exists only on a peer.
- await db.batch([
-  statement(db,`DELETE FROM checkpoint_archive_roots WHERE ns=? AND created<? AND (seq,digest)<>(?,?) AND
+ const rootLimit=4;
+ const [retired,unusedPages]=await db.batch([
+  statement(db,`DELETE FROM checkpoint_archive_roots WHERE rowid IN (
+   SELECT rowid FROM checkpoint_archive_roots WHERE ns=? AND created<? AND (seq,digest)<>(?,?) AND
    (seq,digest) NOT IN (SELECT seq,digest FROM checkpoint_archive_roots WHERE ns=? AND seq<? ORDER BY seq DESC,digest LIMIT 1)
-   AND EXISTS (SELECT 1 FROM service_witness_heads WHERE witness=? AND service_id=? AND scope_digest=? AND sequence=? AND digest=?)`,
-   ns,cutoff,ref.sequence,ref.digest,ns,ref.sequence,witness,ref.service_id,scope,ref.sequence,ref.digest),
-  statement(db,`DELETE FROM checkpoint_archive_refs WHERE ns=? AND NOT EXISTS (SELECT 1 FROM checkpoint_archive_roots r WHERE
-   r.ns=checkpoint_archive_refs.ns AND r.seq=checkpoint_archive_refs.seq AND r.digest=checkpoint_archive_refs.root)`,ns),
+   AND EXISTS (SELECT 1 FROM service_witness_heads WHERE witness=? AND service_id=? AND scope_digest=? AND sequence=? AND digest=?)
+   ORDER BY seq,digest LIMIT ?)`,
+   ns,cutoff,ref.sequence,ref.digest,ns,ref.sequence,witness,ref.service_id,scope,ref.sequence,ref.digest,rootLimit),
+  collectUnusedPages(db,ns),
   statement(db,`UPDATE checkpoint_archive_packs SET retiring=1 WHERE key IN
    (SELECT p.key FROM checkpoint_archive_packs p WHERE p.ns=? AND p.created<? AND p.retiring=0 AND
-    NOT EXISTS (SELECT 1 FROM checkpoint_archive_roots r WHERE r.pack=p.key) AND NOT EXISTS
+    NOT EXISTS (SELECT 1 FROM checkpoint_archive_roots r WHERE r.pack=p.key) AND
+    NOT EXISTS (SELECT 1 FROM checkpoint_archive_page_packs x WHERE x.pack=p.key) AND NOT EXISTS
     (SELECT 1 FROM checkpoint_archive_blocks b JOIN checkpoint_archive_refs r ON r.ns=b.ns AND r.digest=b.digest WHERE b.pack=p.key)
     LIMIT 100)`,ns,cutoff),
-  statement(db,'DELETE FROM checkpoint_archive_blocks WHERE ns=? AND pack IN (SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1)',ns,ns)
+  // The retiring set is small and usually empty. Walk its pack index so an
+  // idle collection never scans every live block in the namespace.
+  statement(db,`DELETE FROM checkpoint_archive_blocks INDEXED BY checkpoint_archive_blocks_pack
+    WHERE ns=? AND pack IN (SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1)`,ns,ns)
  ]);
  const pages=await statement(db,'SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1 LIMIT 100',ns).all();
  const keys=pages.results.map(row=>row.key);
@@ -183,7 +183,7 @@ async function collect(env,ns,ref,scope){
   await env.JOURNAL_ARCHIVE.delete(keys);
   await statement(db,'DELETE FROM checkpoint_archive_packs WHERE retiring=1 AND key IN (SELECT value FROM json_each(?))',JSON.stringify(keys)).run();
  }
- return {collected:keys.length};
+ return {collected:keys.length,more:retired.meta?.changes>=rootLimit||unusedPages.meta?.changes===256||keys.length===100};
 }
 
 export async function checkpointArchive(req,env){
@@ -209,13 +209,12 @@ export async function checkpointArchive(req,env){
   if(op==='put')return respond(await storeBlocks(env,ns,value.blocks));
   if(op==='seal')return respond(await seal(env,ns,ref,value.root,value.blocks));
   if(op==='collect')return respond(await collect(env,ns,ref,scope));
-  const sealed=await statement(db,'SELECT pack FROM checkpoint_archive_roots WHERE ns=? AND seq=? AND digest=?',ns,ref.sequence,ref.digest).first();
+  const sealed=await statement(db,`SELECT r.pack,m.membership FROM checkpoint_archive_roots r LEFT JOIN checkpoint_archive_compact_roots m
+   ON m.ns=r.ns AND m.seq=r.seq AND m.digest=r.digest WHERE r.ns=? AND r.seq=? AND r.digest=?`,ns,ref.sequence,ref.digest).first();
   if(!sealed)fail(404,'Witnessed checkpoint has no archive');
   if(op==='root')return respond(await rowsFrom(env,sealed.pack));
   const wanted=digests(value.digests);
-  const result=await statement(db,`SELECT b.digest,b.bytes,b.pack FROM checkpoint_archive_refs r JOIN checkpoint_archive_blocks b
-   ON b.ns=r.ns AND b.digest=r.digest WHERE r.ns=? AND r.seq=? AND r.root=? AND r.digest IN (SELECT value FROM json_each(?))`,
-   ns,ref.sequence,ref.digest,JSON.stringify(wanted)).all();
+  const result=await authorizedBlocks(db,ns,ref,wanted,sealed.membership!=null);
   if(result.results.length!==wanted.length)fail(404,'Digest outside witnessed checkpoint');
   if(result.results.reduce((sum,row)=>sum+row.bytes,0)>batchBytes)fail(413,'Archive read batch too large');
   const wantedSet=new Set(wanted),rows=new Map();
@@ -227,5 +226,8 @@ export async function checkpointArchive(req,env){
   }
   if(rows.size!==wanted.length)fail(503,'Archived bytes incomplete');
   return respond({blocks:wanted.map(digest=>rows.get(digest))});
- }catch(error){return respond({error:error.status?error.message:'Checkpoint archive unavailable'},error.status??503)}
+ }catch(error){
+  if(!error.status)console.error('checkpoint_archive_failure',{error_kind:gatewayErrorKind(error)});
+  return respond({error:error.status?error.message:'Checkpoint archive unavailable'},error.status??503);
+ }
 }

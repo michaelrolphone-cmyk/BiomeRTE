@@ -1,0 +1,391 @@
+{
+  "format": "biomerte-native-archive-sql-profile/1",
+  "sqlite": "3.53.1",
+  "node": "24.22.3",
+  "method": "SQLite EXPLAIN QUERY PLAN, SQLite progress callback every 1000 VM instructions. Cold execution at 120,001,000 VM instructions is intentionally cut off. Exact production statement text extracted by calling real input handlers; deterministic 4598 new head members/64 pages/230 native packs, and 200000 distinct historical block rows and 200000 indexed legacy reference rows. GC uses 10231 aged packs and 204598 total block rows. No ANALYZE used unless labeled. Times are local wall times, VM totals rounded down <1000.",
+  "old_cold": [
+    {
+      "step": 0,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_pages",
+      "sql_bytes": 466,
+      "largest_bound_bytes": 340557,
+      "cpu_wall_ms": 29.48,
+      "vm_steps": 141000,
+      "plan": [
+        "SCAN j VIRTUAL TABLE INDEX 1:",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SCAN e VIRTUAL TABLE INDEX 3:",
+        "SEARCH b USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=? AND digest=?) LEFT-JOIN",
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_packs_1 (key=?) LEFT-JOIN"
+      ],
+      "rows": 64
+    },
+    {
+      "step": 1,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_page_packs",
+      "sql_bytes": 313,
+      "largest_bound_bytes": 4289,
+      "cpu_wall_ms": 7798.91,
+      "vm_steps": 120001000,
+      "plan": [
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_pages_1 (ns=? AND id=?)",
+        "LIST SUBQUERY 1",
+        "SCAN json_each VIRTUAL TABLE INDEX 1:",
+        "SEARCH b USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=?)",
+        "SCAN e VIRTUAL TABLE INDEX 1:",
+        "USE TEMP B-TREE FOR GROUP BY"
+      ],
+      "error": "interrupted"
+    }
+  ],
+  "fixed_cold_and_read": [
+    {
+      "step": 0,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_pages",
+      "sql_bytes": 466,
+      "largest_bound_bytes": 340557,
+      "cpu_wall_ms": 26.11,
+      "vm_steps": 141000,
+      "plan": [
+        "SCAN j VIRTUAL TABLE INDEX 1:",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SCAN e VIRTUAL TABLE INDEX 3:",
+        "SEARCH b USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=? AND digest=?) LEFT-JOIN",
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_packs_1 (key=?) LEFT-JOIN"
+      ],
+      "returned": 0,
+      "rows": 64
+    },
+    {
+      "step": 1,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_page_packs",
+      "sql_bytes": 335,
+      "largest_bound_bytes": 4289,
+      "cpu_wall_ms": 28.13,
+      "vm_steps": 237000,
+      "plan": [
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_pages_1 (ns=? AND id=?)",
+        "LIST SUBQUERY 1",
+        "SCAN json_each VIRTUAL TABLE INDEX 1:",
+        "SCAN e VIRTUAL TABLE INDEX 1:",
+        "SEARCH b USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=? AND digest=?)",
+        "USE TEMP B-TREE FOR GROUP BY"
+      ],
+      "returned": 0,
+      "rows": 3983
+    },
+    {
+      "step": 2,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_roots",
+      "sql_bytes": 339,
+      "largest_bound_bytes": 4599,
+      "cpu_wall_ms": 0.14,
+      "vm_steps": 1000,
+      "plan": [
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_packs_1 (key=?)",
+        "SCALAR SUBQUERY 1",
+        "SCAN j VIRTUAL TABLE INDEX 1:",
+        "SEARCH m USING INDEX sqlite_autoindex_checkpoint_archive_pages_1 (ns=? AND id=?) LEFT-JOIN"
+      ],
+      "returned": 0,
+      "rows": 1
+    },
+    {
+      "step": 3,
+      "sql_prefix": "INSERT INTO checkpoint_archive_compact_roots",
+      "sql_bytes": 140,
+      "largest_bound_bytes": 64,
+      "cpu_wall_ms": 0.02,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_roots USING INDEX checkpoint_archive_root_pack (pack=?)"
+      ],
+      "returned": 0,
+      "rows": 1
+    },
+    {
+      "step": 4,
+      "sql_prefix": "INSERT INTO checkpoint_archive_root_pages",
+      "sql_bytes": 183,
+      "largest_bound_bytes": 4599,
+      "cpu_wall_ms": 0.47,
+      "vm_steps": 5000,
+      "plan": [
+        "SEARCH r USING INDEX checkpoint_archive_root_pack (pack=?)",
+        "SCAN j VIRTUAL TABLE INDEX 1:"
+      ],
+      "returned": 0,
+      "rows": 128
+    },
+    {
+      "step": 5,
+      "sql_prefix": "WITH wanted",
+      "sql_bytes": 500,
+      "largest_bound_bytes": 9201,
+      "cpu_wall_ms": 4.78,
+      "vm_steps": 54000,
+      "plan": [
+        "MATERIALIZE wanted",
+        "SCAN json_each VIRTUAL TABLE INDEX 1:",
+        "SCAN w",
+        "SEARCH b USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=? AND digest=?)",
+        "SEARCH r USING INDEX sqlite_autoindex_checkpoint_archive_root_pages_1 (ns=? AND seq=? AND root=? AND bucket=?)",
+        "LIST SUBQUERY 2",
+        "SCAN wanted",
+        "CREATE BLOOM FILTER",
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_pages_1 (ns=? AND id=?)",
+        "SCAN e VIRTUAL TABLE INDEX 1:"
+      ],
+      "returned": 128,
+      "rows": 0
+    }
+  ],
+  "old_cold_with_statistics": [
+    {
+      "step": 0,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_pages",
+      "sql_bytes": 466,
+      "largest_bound_bytes": 340557,
+      "cpu_wall_ms": 17.78,
+      "vm_steps": 141000,
+      "plan": [
+        "SCAN j VIRTUAL TABLE INDEX 1:",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SCAN e VIRTUAL TABLE INDEX 3:",
+        "SEARCH b USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=? AND digest=?) LEFT-JOIN",
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_packs_1 (key=?) LEFT-JOIN"
+      ],
+      "rows": 64
+    },
+    {
+      "step": 1,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_page_packs",
+      "sql_bytes": 313,
+      "largest_bound_bytes": 4289,
+      "cpu_wall_ms": 16.29,
+      "vm_steps": 237000,
+      "plan": [
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_pages_1 (ns=? AND id=?)",
+        "LIST SUBQUERY 1",
+        "SCAN json_each VIRTUAL TABLE INDEX 1:",
+        "SCAN e VIRTUAL TABLE INDEX 1:",
+        "SEARCH b USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=? AND digest=?)",
+        "USE TEMP B-TREE FOR GROUP BY"
+      ],
+      "rows": 3983
+    },
+    {
+      "step": 2,
+      "sql_prefix": "INSERT OR IGNORE INTO checkpoint_archive_roots",
+      "sql_bytes": 339,
+      "largest_bound_bytes": 4599,
+      "cpu_wall_ms": 0.11,
+      "vm_steps": 1000,
+      "plan": [
+        "SEARCH p USING INDEX sqlite_autoindex_checkpoint_archive_packs_1 (key=?)",
+        "SCALAR SUBQUERY 1",
+        "SCAN j VIRTUAL TABLE INDEX 1:",
+        "SEARCH m USING INDEX sqlite_autoindex_checkpoint_archive_pages_1 (ns=? AND id=?) LEFT-JOIN"
+      ],
+      "rows": 1
+    },
+    {
+      "step": 3,
+      "sql_prefix": "INSERT INTO checkpoint_archive_compact_roots",
+      "sql_bytes": 140,
+      "largest_bound_bytes": 64,
+      "cpu_wall_ms": 0.01,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_roots USING INDEX checkpoint_archive_root_pack (pack=?)"
+      ],
+      "rows": 1
+    },
+    {
+      "step": 4,
+      "sql_prefix": "INSERT INTO checkpoint_archive_root_pages",
+      "sql_bytes": 183,
+      "largest_bound_bytes": 4599,
+      "cpu_wall_ms": 0.31,
+      "vm_steps": 5000,
+      "plan": [
+        "SEARCH r USING INDEX checkpoint_archive_root_pack (pack=?)",
+        "SCAN j VIRTUAL TABLE INDEX 1:"
+      ],
+      "rows": 128
+    }
+  ],
+  "old_collect": [
+    {
+      "step": 0,
+      "sql_prefix": "DELETE FROM checkpoint_archive_roots WHERE rowid IN ",
+      "sql_bytes": 443,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 0.18,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_roots USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 3",
+        "SEARCH service_witness_heads EXISTS USING INDEX sqlite_autoindex_service_witness_heads_1 (witness=? AND service_id=?)",
+        "SEARCH checkpoint_archive_roots USING INDEX sqlite_autoindex_checkpoint_archive_roots_1 (ns=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH checkpoint_archive_roots USING COVERING INDEX sqlite_autoindex_checkpoint_archive_roots_1 (ns=? AND seq<?)",
+        "USE TEMP B-TREE FOR LAST TERM OF ORDER BY"
+      ],
+      "returned": 0,
+      "rows": 0
+    },
+    {
+      "step": 1,
+      "sql_prefix": "DELETE FROM checkpoint_archive_pages WHERE rowid IN\n    ",
+      "sql_bytes": 132,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 0.03,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_pages USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH checkpoint_archive_pages USING COVERING INDEX checkpoint_archive_page_gc (ns=? AND uses=?)"
+      ],
+      "returned": 0,
+      "rows": 0
+    },
+    {
+      "step": 2,
+      "sql_prefix": "UPDATE checkpoint_archive_packs SET retiring=1 WHERE key IN\n   ",
+      "sql_bytes": 484,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 41.7,
+      "vm_steps": 385000,
+      "plan": [
+        "SEARCH checkpoint_archive_packs USING COVERING INDEX sqlite_autoindex_checkpoint_archive_packs_1 (key=?)",
+        "LIST SUBQUERY 4",
+        "SEARCH p USING INDEX checkpoint_archive_gc (ns=? AND retiring=? AND created<?)",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SEARCH r USING COVERING INDEX checkpoint_archive_root_pack (pack=?)",
+        "CORRELATED SCALAR SUBQUERY 2",
+        "SEARCH x USING COVERING INDEX checkpoint_archive_page_pack_lookup (pack=?)",
+        "CORRELATED SCALAR SUBQUERY 3",
+        "SEARCH b USING INDEX checkpoint_archive_blocks_pack (pack=?)",
+        "SEARCH r USING COVERING INDEX checkpoint_archive_ref_lookup (ns=? AND digest=?)"
+      ],
+      "returned": 0,
+      "rows": 1
+    },
+    {
+      "step": 3,
+      "sql_prefix": "DELETE FROM checkpoint_archive_blocks WHERE ns=? AND pack IN ",
+      "sql_bytes": 129,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 213.85,
+      "vm_steps": 2046000,
+      "plan": [
+        "SEARCH checkpoint_archive_blocks USING INDEX sqlite_autoindex_checkpoint_archive_blocks_1 (ns=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH checkpoint_archive_packs USING INDEX checkpoint_archive_gc (ns=? AND retiring=?)",
+        "CREATE BLOOM FILTER"
+      ],
+      "returned": 0,
+      "rows": 0
+    },
+    {
+      "step": 4,
+      "sql_prefix": "SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1 LIMIT 100",
+      "sql_bytes": 76,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 0.02,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_packs USING INDEX checkpoint_archive_gc (ns=? AND retiring=?)"
+      ],
+      "returned": 1,
+      "rows": 0
+    }
+  ],
+  "fixed_collect": [
+    {
+      "step": 0,
+      "sql_prefix": "DELETE FROM checkpoint_archive_roots WHERE rowid IN ",
+      "sql_bytes": 443,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 0.13,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_roots USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 3",
+        "SEARCH service_witness_heads EXISTS USING INDEX sqlite_autoindex_service_witness_heads_1 (witness=? AND service_id=?)",
+        "SEARCH checkpoint_archive_roots USING INDEX sqlite_autoindex_checkpoint_archive_roots_1 (ns=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH checkpoint_archive_roots USING COVERING INDEX sqlite_autoindex_checkpoint_archive_roots_1 (ns=? AND seq<?)",
+        "USE TEMP B-TREE FOR LAST TERM OF ORDER BY"
+      ],
+      "returned": 0,
+      "rows": 0
+    },
+    {
+      "step": 1,
+      "sql_prefix": "DELETE FROM checkpoint_archive_pages WHERE rowid IN\n    ",
+      "sql_bytes": 132,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 0.02,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_pages USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH checkpoint_archive_pages USING COVERING INDEX checkpoint_archive_page_gc (ns=? AND uses=?)"
+      ],
+      "returned": 0,
+      "rows": 0
+    },
+    {
+      "step": 2,
+      "sql_prefix": "UPDATE checkpoint_archive_packs SET retiring=1 WHERE key IN\n   ",
+      "sql_bytes": 484,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 38.79,
+      "vm_steps": 385000,
+      "plan": [
+        "SEARCH checkpoint_archive_packs USING COVERING INDEX sqlite_autoindex_checkpoint_archive_packs_1 (key=?)",
+        "LIST SUBQUERY 4",
+        "SEARCH p USING INDEX checkpoint_archive_gc (ns=? AND retiring=? AND created<?)",
+        "CORRELATED SCALAR SUBQUERY 1",
+        "SEARCH r USING COVERING INDEX checkpoint_archive_root_pack (pack=?)",
+        "CORRELATED SCALAR SUBQUERY 2",
+        "SEARCH x USING COVERING INDEX checkpoint_archive_page_pack_lookup (pack=?)",
+        "CORRELATED SCALAR SUBQUERY 3",
+        "SEARCH b USING INDEX checkpoint_archive_blocks_pack (pack=?)",
+        "SEARCH r USING COVERING INDEX checkpoint_archive_ref_lookup (ns=? AND digest=?)"
+      ],
+      "returned": 0,
+      "rows": 1
+    },
+    {
+      "step": 3,
+      "sql_prefix": "DELETE FROM checkpoint_archive_blocks INDEXED BY checkpoint_archive_blocks_pack\n    WHERE ns=? AND pack IN ",
+      "sql_bytes": 175,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 0.03,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_blocks USING INDEX checkpoint_archive_blocks_pack (pack=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH checkpoint_archive_packs USING INDEX checkpoint_archive_gc (ns=? AND retiring=?)"
+      ],
+      "returned": 0,
+      "rows": 0
+    },
+    {
+      "step": 4,
+      "sql_prefix": "SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1 LIMIT 100",
+      "sql_bytes": 76,
+      "largest_bound_bytes": 12,
+      "cpu_wall_ms": 0.01,
+      "vm_steps": 0,
+      "plan": [
+        "SEARCH checkpoint_archive_packs USING INDEX checkpoint_archive_gc (ns=? AND retiring=?)"
+      ],
+      "returned": 1,
+      "rows": 0
+    }
+  ]
+}

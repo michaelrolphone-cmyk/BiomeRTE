@@ -49,8 +49,10 @@ def dispatch(query, record, grant, robot_id, utc_upper):
         if kind == "spider.status" and set(inputs) == {"robot_id"}:
             value = query("robot.motion.status", {})
         elif kind == "spider.command":
-            if "session_id" in inputs or "generation" in inputs:
+            if set(inputs) & {"controller_fence", "session_id", "generation"}:
                 raise ValueError("stream_cannot_assert_session_custody")
+            if grant.get("controller_fence") is not None:
+                inputs["controller_fence"] = grant["controller_fence"]
             value = query("robot.motion.command", inputs, deadline=started + (min(expiry, grant["expires_at"]) - now))
         else:
             raise ValueError("unknown_spider_request")

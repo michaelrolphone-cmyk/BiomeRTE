@@ -116,7 +116,7 @@ class SiteBridge:
         self.broadcast(value)
         return value
 
-    def accept(self, value, previous):
+    async def accept(self, value, previous, manual_owner=None):
         self.synchronize()
         seq = value.get('sequence')
         if type(seq) is not int or seq <= previous:
@@ -139,7 +139,22 @@ class SiteBridge:
             if desired[a] and desired[b]:
                 desired[a] = desired[b] = False
         mask = sum(1 << (self.channels[k] - 1) for k, active in desired.items() if active)
-        receipt = self.rover.desired(mask, self.intent_ttl_ms)
+        owner = getattr(self.rover, 'drive_owner', None)
+        if mask and owner is not None:
+            if owner.manual_binding() != manual_owner:
+                raise ValueError('Browser controller placement changed')
+            deadline = time.monotonic()+min(self.intent_ttl_ms/1000, max(0., issued+.5-time.time()))
+            await owner.prepare_owner(manual_owner, deadline)
+            # Other clients can stop or reconnect while the board confirms neutral.
+            self.synchronize()
+            if value.get('epoch') != self.epoch or value.get('stop_generation') != self.stop_generation:
+                raise ValueError('Superseded browser control epoch')
+            ttl = min(self.intent_ttl_ms, int((deadline-time.monotonic())*1000))
+            if ttl < 20:
+                raise ValueError('Expired browser intent')
+            receipt = self.rover.desired(mask, ttl, custody=manual_owner)
+        else:
+            receipt = self.rover.desired(mask, self.intent_ttl_ms)
         return seq, dict(type='accepted', browser_sequence=seq, **receipt)
 
     async def watch(self):
@@ -276,6 +291,8 @@ class SiteBridge:
             socket = web.WebSocketResponse(heartbeat=20, max_msg_size=4096)
             await socket.prepare(request)
             status_queue = asyncio.Queue(1)
+            drive_owner = getattr(self.rover, 'drive_owner', None)
+            manual_owner = drive_owner.manual_binding() if lane == 'control' and drive_owner else None
             if lane == 'control':
                 self.clients.add(status_queue)
                 self.synchronize()
@@ -339,7 +356,7 @@ class SiteBridge:
                                     led_task = asyncio.create_task(camera_reply(value))
                                 continue
                             received = time.monotonic()
-                            previous, receipt = self.accept(value, previous)
+                            previous, receipt = await self.accept(value, previous, manual_owner)
                             if receipt.get('type') == 'accepted':
                                 metrics = self.control_metrics
                                 metrics['accepted_inputs'] += 1
@@ -352,6 +369,9 @@ class SiteBridge:
                                 previously_held = any(value['directions'].values())
                             outbox.offer(receipt['type'], receipt)
                         except (ValueError, KeyError, TypeError, RuntimeError) as error:
+                            if str(error) == 'Browser controller placement changed':
+                                await socket.close(code=1008,message=b'Controller placement changed; reconnect')
+                                return
                             reasons = {'Old or duplicate browser sequence', 'Unknown browser stream message',
                                        'Superseded browser control epoch', 'Expired browser intent',
                                        'Expected four Boolean directions', 'Control stream unavailable',

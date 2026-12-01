@@ -392,6 +392,119 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.authority.snapshot_reads-reads, 1)
         self.assertFalse(any(row["kind"]=="future-kind" for row in after["shards"]))
 
+    def full_snapshot_from_records(self):
+        """Independent full canonical reconstruction without using the disposable indexes."""
+        from biomerte.checkpoint_chunks import describe_shard
+        from biomerte.controller_authority import FORMAT, bucket
+        def read(tx):
+            grouped = {}
+            for kind, key, value in tx.db.execute("SELECT kind,id,value FROM records ORDER BY kind,id"):
+                grouped.setdefault((kind,bucket(key)), []).append([kind,key,json.loads(value)])
+            return [describe_shard(kind,prefix,canonical(rows)) for (kind,prefix),rows in sorted(grouped.items())]
+        return dict(format=FORMAT, authority=self.node['node'], site=self.node['site'],
+                    shards=self.app.stores['site'].execute(read, read_only=True))
+
+    def test_restart_reuses_exact_descriptors_and_rebuilds_only_dirty_buckets(self):
+        store = self.app.stores['site']
+        store.execute(lambda tx: [tx.put('sensors', key, {'value':key}) for key in ('old','change','untouched')])
+        original = self.authority.snapshot()
+        new = ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(new.snapshot(), original)
+        self.assertEqual(new.snapshot_reads, 0)
+        def direct(tx):
+            tx.db.execute("DELETE FROM records WHERE kind='sensors' AND id='old'")
+            tx.db.execute("UPDATE records SET value=? WHERE kind='sensors' AND id='change'", ('{"value":42}',))
+            tx.db.execute("INSERT INTO records VALUES(?,?,?)",('sensors','new','{"value":7}'))
+        store.execute(direct)
+        repaired = ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(repaired.snapshot(), self.full_snapshot_from_records())
+        self.assertEqual(repaired.snapshot_reads, 3)
+        self.assertEqual(new.snapshot(), repaired.snapshot())
+        self.assertEqual(new.snapshot_reads, 0)
+
+    def test_old_binary_payload_writes_and_partial_derived_index_are_repaired(self):
+        store = self.app.stores['site']
+        store.execute(lambda tx: [tx.put('sensors', key, {'value':key}) for key in ('old','change','untouched')])
+        self.authority.snapshot()
+        from biomerte.controller_authority import bucket
+        def damaged(tx):
+            db = tx.db
+            db.execute("DELETE FROM controller_checkpoint_rows WHERE kind='sensors' AND id='old'")
+            db.execute("DELETE FROM controller_checkpoint_payloads WHERE kind='sensors' AND prefix=?", (bucket('change'),))
+            # A legacy four-column REPLACE can leave the old digest untouched while changing bytes.
+            db.execute("INSERT OR REPLACE INTO controller_checkpoint_payloads SELECT kind,prefix,digest,? "
+                       "FROM controller_checkpoint_payloads WHERE kind='sensors' AND prefix=?",
+                       (b'[]',bucket('untouched')))
+        store.execute(damaged)
+        fresh = ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(fresh.snapshot(), self.full_snapshot_from_records())
+        self.assertEqual(fresh.snapshot_reads, 3)
+        # A stale descriptor must never override the actual payload table's digest.
+        store.execute(lambda tx: tx.db.execute("UPDATE controller_checkpoint_descriptors SET digest=? "
+                      "WHERE kind='sensors' AND prefix=?", ('0'*64,bucket('old'))))
+        fresh = ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(fresh.snapshot(), self.full_snapshot_from_records())
+        self.assertEqual(fresh.snapshot_reads, 1)
+
+    def test_crash_during_descriptor_update_preserves_dirty_keys_and_previous_payload(self):
+        import sqlite3
+        store = self.app.stores['site']
+        store.execute(lambda tx: tx.put('sensor','sample',{'n':1}))
+        previous = self.authority.snapshot()
+        digest = next(row['digest'] for row in previous['shards'] if row['kind']=='sensor')
+        store.execute(lambda tx: tx.put('sensor','sample',{'n':2}))
+        store.execute(lambda tx: tx.db.execute("CREATE TRIGGER force_abort BEFORE INSERT ON controller_checkpoint_descriptors "
+                       "BEGIN SELECT RAISE(ABORT,'descriptor crash'); END"))
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'descriptor crash'):
+            self.authority.snapshot()
+        self.assertTrue(self.authority.checkpoint_is_dirty())
+        self.assertEqual(hashlib.sha256(self.authority.snapshot_chunk(digest)).hexdigest(),digest)
+        store.execute(lambda tx: tx.db.execute("DROP TRIGGER force_abort"))
+        fresh = ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(fresh.snapshot(),self.full_snapshot_from_records())
+        self.assertEqual(fresh.snapshot_reads,1)
+
+    def test_legacy_database_without_descriptors_and_missing_tracking_trigger(self):
+        store=self.app.stores['site']
+        store.execute(lambda tx: tx.put('sensor','sample',{'n':1}))
+        expected=self.authority.snapshot()
+        def legacy(tx):
+            db=tx.db
+            for event in ('insert','update','delete'):
+                db.execute('DROP TRIGGER controller_checkpoint_payload_'+event)
+            db.execute('DROP TABLE controller_checkpoint_descriptors')
+        store.execute(legacy)
+        upgraded=ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(upgraded.snapshot(),expected)
+        self.assertEqual(upgraded.snapshot_reads,len(expected['shards']))
+        self.assertEqual(ControllerAuthority(self.app,self.config,B).snapshot(),expected)
+        def escaped_change(tx):
+            tx.db.execute('DROP TRIGGER controller_checkpoint_delete')
+            tx.db.execute("DELETE FROM records WHERE kind='sensor' AND id='sample'")
+        store.execute(escaped_change)
+        repaired=ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(repaired.snapshot(),self.full_snapshot_from_records())
+
+    def test_same_name_incomplete_tracking_trigger_rebuilds_moved_key(self):
+        store = self.app.stores['site']
+        store.execute(lambda tx: tx.put('sensor','old-key',{'n':1}))
+        old = self.authority.snapshot()
+        def incomplete(tx):
+            tx.db.execute('DROP TRIGGER controller_checkpoint_update_old')
+            # Simulate an older schema that tracks the new key but misses its previous bucket.
+            tx.db.execute('CREATE TRIGGER controller_checkpoint_update_old AFTER UPDATE ON records BEGIN '
+                          'INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES(NEW.kind,NEW.id); END')
+            tx.db.execute("UPDATE records SET id='new-key' WHERE kind='sensor' AND id='old-key'")
+        store.execute(incomplete)
+        repaired = ControllerAuthority(self.app,self.config,B)
+        root = repaired.snapshot()
+        self.assertEqual(root, self.full_snapshot_from_records())
+        self.assertNotEqual(old, root)
+        self.assertGreaterEqual(repaired.snapshot_reads, len(root['shards']))
+        again = ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(again.snapshot(), root)
+        self.assertEqual(again.snapshot_reads, 0)
+
     def test_direct_sql_dirty_tracking_and_restart_preserve_full_root(self):
         before = self.authority.snapshot()
         self.app.stores["site"].execute(lambda tx: tx.db.execute(

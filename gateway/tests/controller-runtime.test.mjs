@@ -1,3 +1,4 @@
+import {handleMcpRequest} from '../worker/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,createHash,verify,webcrypto} from 'node:crypto';
@@ -14,7 +15,10 @@ class DB{
   bind(...values){args=values;return this},
   async first(){
    if(sql.startsWith('SELECT name FROM sqlite_master'))return db.created?{name:'controller_runtime_scopes'}:null;
-   if(sql.startsWith('SELECT site'))return {site:'site'};
+   if(sql.startsWith('SELECT site,')){
+    if(!db.created)throw Error('D1_ERROR: no such table: controller_runtime_scopes: SQLITE_ERROR');
+    return {site:'site',declaration:db.retained.get('site')??null};
+   }
    if(sql.startsWith('SELECT declaration'))return db.retained.has(args[0])?{declaration:db.retained.get(args[0])}:null;
    throw Error('Unexpected query: '+sql);
   },
@@ -205,6 +209,59 @@ test('a signed runtime redirect is rejected without sending the envelope to anot
  },()=>new Response(null,{status:307,headers:{Location:'https://other.example/forward'}}));
 });
 
+test('native and MCP preserve trusted placement fences without changing operation data',async()=>{
+ const headers={'X-Biome-Boot-Epoch':'boot-42','X-Biome-Grant-Generation':'7'};
+ const fence={service_id:'site-controller',boot_epoch:'boot-42',grant_generation:7};
+ for(const [status,body] of [[200,{result:[{id:'lease'}]}],[202,{result:{id:'lease'},durability:'durability_pending'}],
+      [429,{error:'Managed controller busy',band:'read',retry_after:1}]]){
+  await fetched(async()=>{
+   const raw=await controllerRuntimeNative(env(),JSON.stringify(envelope(pi)));
+   assert.equal(raw.status,status);
+   assert.equal(raw.headers.get('X-Biome-Boot-Epoch'),'boot-42');
+   assert.equal(raw.headers.get('X-Biome-Grant-Generation'),'7');
+   const response=await controllerRuntimeTool(env(),'biome_invoke',{
+    operation:'cap.lease.list',arguments:{},request_id:'checked-'+status});
+   assert.deepEqual(response._meta['biomerte/controller_fence'],fence);
+   if(status===200){
+    assert.deepEqual(JSON.parse(response.content[0].text),body.result);
+    assert.equal(response.structuredContent,undefined);
+   }else if(status===202){
+    assert.deepEqual(response.structuredContent,{id:'lease',status:202,durability:'durability_pending',request_id:'checked-202'});
+   }else{
+    assert.equal(response.structuredContent.status,429);
+    assert.equal(response.structuredContent.retry_after,1);
+   }
+  },()=>Response.json(body,{status,headers}));
+ }
+});
+test('older or incomplete fence headers do not produce a synthetic placement token',async()=>{
+ for(const headers of [{},{'X-Biome-Boot-Epoch':'boot-42'},
+     {'X-Biome-Boot-Epoch':'boot-42','X-Biome-Grant-Generation':'9007199254740993'}]){
+  await fetched(async()=>{
+   const native=await controllerRuntimeNative(env(),JSON.stringify(envelope(pi)));
+   assert.equal(native.headers.has('X-Biome-Boot-Epoch'),false);
+   assert.equal(native.headers.has('X-Biome-Grant-Generation'),false);
+   const mcp=await controllerRuntimeTool(env(),'biome_work_list',{});
+   assert.equal(mcp._meta,undefined);
+   assert.deepEqual(JSON.parse(mcp.content[0].text),{ok:true});
+  },()=>Response.json({result:{ok:true}},{headers}));
+ }
+});
+test('MCP status combines only identical observed fences across legacy reads',async()=>{
+ const body={result:{}};
+ for(const mixed of [false,true]){
+  let gen=2;
+  await fetched(async()=>{
+   const mcp=await controllerRuntimeTool(env(),'biome_status',{});
+   assert.equal(mcp._meta?.['biomerte/controller_fence']?.grant_generation,mixed?undefined:2);
+  },(_url,init)=>{
+   const {operation}=JSON.parse(init.body);
+   if(['system.status','system.health'].includes(operation))return Response.json({error:'Unknown operation'},{status:404});
+   return Response.json(body,{headers:{'X-Biome-Boot-Epoch':'boot-42','X-Biome-Grant-Generation':String(mixed?gen++:gen)}});
+  });
+ }
+});
+
 test('native and MCP preserve the same locally committed pending lease without retry',async()=>{
  const lease={id:'owned-lease',state:'released',generation:7},id='same-release';
  await fetched(async calls=>{
@@ -378,4 +435,41 @@ test('robots discovery forwards requirements and the world coordinate goal to th
   const result=await discoverPage(env(),args);assert.equal(result.isError,undefined);
   assert.deepEqual(JSON.parse(calls[0].body).arguments,args);
  });
+});
+
+test('timed owner RPC preserves the entire native result and its placement metadata',async()=>{
+ const conf=env(),db=conf.DB,origin='https://bus.test';
+ conf.BIOME_OWNER_EMAIL='owner@example.test';
+ let now=100;
+ const prepare=db.prepare.bind(db);
+ db.prepare=sql=>sql.startsWith('SELECT user_id FROM biome_owner')?
+  {async first(){now+=9;return {user_id:'owner'}}}:prepare(sql);
+ const args={operation:'cap.leases',arguments:{},request_id:'timed-owner',controller:pi};
+ await fetched(async()=>{
+  const original=await controllerRuntimeTool(conf,'biome_invoke',args);
+  const request=new Request(origin+'/mcp',{method:'POST',headers:{
+   'oai-authenticated-user-id':'owner','oai-authenticated-user-email':conf.BIOME_OWNER_EMAIL},
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'biome_invoke',arguments:args}})});
+  const response=await handleMcpRequest(request,conf,()=>now);
+  const {result}=await response.json();
+  assert.deepEqual(result,{...original,_meta:{...original._meta,'biomerte/worker-timing':{auth_ms:9,total_ms:29}}});
+  assert.ok(Array.isArray(JSON.parse(result.content[0].text)));
+ },()=>{
+  now+=20;
+  return Response.json({result:[{id:'lease'}]}, {headers:{
+   'X-Biome-Boot-Epoch':'timing-epoch','X-Biome-Grant-Generation':'7'}});
+ });
+});
+
+test('twenty independently authenticated request contexts validate retained routing with twenty reads',async()=>{
+ const e=env();
+ await controllerRuntimeConfig(e);
+ const statements=[],prepare=e.DB.prepare.bind(e.DB);
+ e.DB.prepare=sql=>{statements.push(sql);return prepare(sql)};
+ const results=await Promise.all(Array.from({length:20},()=>controllerRuntimeConfig({...e})));
+ assert.ok(results.every(result=>result.authority===authority));
+ assert.equal(statements.length,20);
+ assert.ok(statements.every(sql=>sql.startsWith('SELECT site,')));
+ e.DB.retained.set('site',JSON.stringify({...declaration,authority:other}));
+ await assert.rejects(controllerRuntimeConfig({...e}),error=>error.status===409);
 });

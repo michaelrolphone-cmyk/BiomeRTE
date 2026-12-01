@@ -99,6 +99,44 @@ exact signed root and its missing blocks. Its health moves from `catching_up`
 to `complete` after it retains the verified bytes. Initial custody continues to
 require the configured replicas.
 
+#### Routing one Docker Desktop helper through its Mac host
+
+A Mac helper whose Docker Desktop network cannot reach the Pi can use a private
+TCP forward on its own host. Keep each helper's advertised origin unchanged.
+On the Mac helper only, configure the worker ID, exact advertised origin and
+leaf certificate SHA-256 from authenticated membership discovery:
+
+```json
+{
+  "checkpoint_lan_routes": {
+    "PI_WORKER_ID": {
+      "advertised_url": "https://192.168.1.23:8872",
+      "cert_sha256": "SHA256_FROM_CURRENT_PI_ADVERTISEMENT",
+      "via": "https://192.168.65.254:18872"
+    }
+  }
+}
+```
+
+Resolve `host.docker.internal` **inside the Mac helper** to obtain its local
+gateway IP. Use a loopback-only host listener and a fixed upstream Pi LAN port.
+For a Mac with an enrolled, host-key-pinned SSH alias for the Pi, the native
+`/usr/bin/ssh` command is:
+
+```sh
+/usr/bin/ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=2 \
+  -L 127.0.0.1:18872:192.168.1.23:8872 enrolled-pi-alias
+```
+
+Manage this command with a dedicated per-user LaunchAgent using `RunAtLoad`,
+`KeepAlive` and a restart throttle. Bring the listener up before enabling the
+route and reloading the Mac helper. The Pi's original certificate and the
+service's peer bearer authenticate every forwarded request. A changed worker,
+advertised origin or pin uses ordinary discovery. Connection errors fall back
+to grouped relay transfers. To remove the route, remove its Mac helper config
+entry, reload that helper, then boot out the dedicated forward LaunchAgent.
+
 #### Independent checkpoint custody during an outage
 
 The controller helper seals a checkpoint in the Site's private archive when

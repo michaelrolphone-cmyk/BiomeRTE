@@ -16,7 +16,7 @@ from .gateway_journal import GatewayJournal
 from .identity import secret, write_private, generate, fingerprint, verify
 from . import knowledge, work, process, providers, exchange, extensions, decisions, authorization, assistant_support, discovery
 from . import robot_session_api
-from . import streams
+from . import fresh_reads, streams
 from . import provider_keys, retention, session_api
 from .release import identity as release_identity
 assistant_support.install_hooks()
@@ -155,7 +155,7 @@ class Application:
                         marker['authority_id'] + '; native site writes are frozen', 409)
 
     def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None,
-             *, status_view=None):
+             *, status_view=None, fresh_view=None, require_machine=False):
         # Verify the original addressed controller below; never rewrite signed input.
         accepted = self.controller_aliases if realm == 'site' else frozenset()
         if controller is not None and controller != self.node and controller not in accepted:
@@ -192,6 +192,10 @@ class Application:
 
         def transaction(tx):
             ctx = authorize(tx)
+            if require_machine and not getattr(ctx, "machine_key", None):
+                raise Fault("Enrolled provider machine key required", 403)
+            if fresh_view is not None:
+                ctx.fresh_admission = True
             if status_view is not None:
                 # This cache exists only inside one read transaction, and all
                 # callers still authorize their own full signed envelope. The
@@ -218,7 +222,12 @@ class Application:
                 raise Fault('Cached site view is read-only', 409)
             return session_api.dispatch(self, name, args, request_id, realm, authorize)
         read_only = operation is not None and not operation[2]
-        if status_view is not None:
+        if fresh_view is not None:
+            if (name not in fresh_reads.OPERATIONS or not read_only or not fresh_view.read_only
+                    or not auth or realm != 'site' or cached or not self.controller_runtime):
+                raise Fault('Expected a signed managed sensor read', 403)
+            result = transaction(fresh_view)
+        elif status_view is not None:
             if (name != 'cap.status' or realm != 'site' or cached or not auth
                     or not read_only or not status_view[0].read_only):
                 raise Fault('Expected a signed read-only status snapshot', 400)

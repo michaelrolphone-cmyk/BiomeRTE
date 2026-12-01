@@ -1,0 +1,104 @@
+{
+  "timestamp": "2026-12-01T07:32:45.012903+00:00",
+  "verified_root_source": "087b048cce393d71fc88aa6eae7751afdb152fd8ef173b608ef250d4916e9123",
+  "sequence": 47775,
+  "sample_shards": 90,
+  "sample_bytes": 2958662,
+  "sample_blocks": 93,
+  "tmpfs_available_bytes": 67108864,
+  "stages": {
+    "1_candidate": [
+      {
+        "step": "empty",
+        "elapsed_s": 5.8812,
+        "cpu_seconds": 2.1844,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "identical",
+        "elapsed_s": 0.3949,
+        "cpu_seconds": 0.3508,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "one_local_edit",
+        "elapsed_s": 0.3759,
+        "cpu_seconds": 0.3455,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      }
+    ],
+    "2_4ebf781": [
+      {
+        "step": "empty",
+        "elapsed_s": 4.671,
+        "cpu_seconds": 2.2508,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "identical",
+        "elapsed_s": 1.139,
+        "cpu_seconds": 1.0457,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "one_local_edit",
+        "elapsed_s": 1.28,
+        "cpu_seconds": 1.1692,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      }
+    ],
+    "3_4ebf781": [
+      {
+        "step": "empty",
+        "elapsed_s": 2.3751,
+        "cpu_seconds": 2.1571,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "identical",
+        "elapsed_s": 1.0813,
+        "cpu_seconds": 1.0398,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "one_local_edit",
+        "elapsed_s": 1.0595,
+        "cpu_seconds": 1.0303,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      }
+    ],
+    "4_candidate": [
+      {
+        "step": "empty",
+        "elapsed_s": 4.8564,
+        "cpu_seconds": 1.8945,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "identical",
+        "elapsed_s": 0.3444,
+        "cpu_seconds": 0.3262,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      },
+      {
+        "step": "one_local_edit",
+        "elapsed_s": 0.3312,
+        "cpu_seconds": 0.3226,
+        "blocks_read": 93,
+        "sqlite_rows": 1598
+      }
+    ]
+  },
+  "measurement": "Alternating disposable Pi tmpfs SQLite against physical retained 47775 checkpoint bytes. Strict revision compares entire actual local SQLite canonical text and row identities against incoming shard under transaction."
+}

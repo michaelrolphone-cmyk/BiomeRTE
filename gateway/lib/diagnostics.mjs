@@ -83,7 +83,12 @@ export function gatewayErrorKind(error) {
  if(message==='Controller result digest mismatch')return 'result_digest_mismatch';
  if(['Invalid controller result','Invalid stored controller result'].includes(message))return 'result_invalid';
  if(error instanceof SyntaxError)return 'invalid_json';
- if(/\bD1_ERROR\b/.test(message))return 'database_error';
+ if(/\bD1_ERROR\b|\bD1 DB\b/.test(message)){
+  if(/(?:database|DB) is overloaded|too many (?:resources consumed|pending requests|queued requests)/i.test(message))return 'database_overloaded';
+  if(/SQLITE_FULL|database or disk is full/i.test(message))return 'database_full';
+  if(/SQLITE_BUSY|database is locked/i.test(message))return 'database_busy';
+  return 'database_error';
+ }
  if(error instanceof TypeError)return 'type_error';
  return 'unclassified';
 }

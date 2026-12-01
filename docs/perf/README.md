@@ -21,7 +21,7 @@ Use `--mode` for one condition. Use `--lan` on builds supporting peer TLS to adv
 
 ## Observed comparison
 
-All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `6561ca7` with gateway `2a817eb`. The published controller commit `b8142b9fcf9521911189cf08a5e28139d62799ab` carries the same Git tree `d7db2f7c6f77a1e5f856aaf1875cf36b856b7fed`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
+All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `e06f015` with gateway `2a817eb`. The merged controller commit `4ebf781b252150cef96390529806a45a9f534f6c` carries the same Git tree `723458765ac1c381c4929a13449d28401b6a6e4b`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
 
 | One mixed burst, Pi online | `bd712cf` | `1945974` (#299) | Candidate |
 | --- | ---: | ---: | ---: |
@@ -31,9 +31,9 @@ All three online runs completed the same 46 managed RPCs. The first two used gat
 | Full checkpoint status requests | 17 | 0 | 0 |
 | Single-block uploads / bulk uploads | 161 / 0 | 160 / 0 | 0 / 2 |
 | Root commits requested | 17 | 16 | 2 |
-| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 28.3 ms |
-| Acquire p95, including witness wait | 190 ms | 176 ms | 1,064 ms |
-| Release p95, including witness wait | 127 ms | 149 ms | 1,075 ms |
+| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 23.9 ms |
+| Acquire p95, including witness wait | 190 ms | 176 ms | 1,068 ms |
+| Release p95, including witness wait | 127 ms | 149 ms | 1,057 ms |
 
 The independent stage capture (`dispatch-stages.json`) shows that on `bd712cf`, the result publication of a request batch took 63.85 ms at p50 and 95.04 ms at p95 on loopback. Executing the batch operations took 16.34 ms at p50 and 42.08 ms at p95. PR #299 still had a 99.55 ms p95 result publication. The candidate removes both publication stages from reads.
 
@@ -72,7 +72,13 @@ The live `bd712cf-live.json` report was captured through cloud MCP. Connector qu
 | All outcomes p50 / p95 | 56.37 s / 120.67 s | 94.64 s / 109.67 s |
 | Successful reads p50 / p95 | 55.17 s / 119.73 s | 101.55 s / 110.62 s |
 
+After deploying `4ebf781`, the same twenty cloud connector reads all returned 200. P50 was **11.574 s** and p95 was **20.743 s**, including connector scheduling. Of the eight sensor-result lookups, one returned a completed vision result and seven still showed queued actions. Successful status reads alone do not establish fresh sensor throughput. Setup for the two sensor actions returned 202 durability pending. Both helpers were online, the Mac held the controller grant, and both of its SQLite databases used WAL. The 600 ms cloud target remains open on this route. Individual calls, band timings and overlapping activity appear in `4ebf781-cloud-live.json`.
+
 Connector scheduling contributes to these durations. The sensor setup and subsequent action lookups preserve the original action IDs so that a lost reply can be distinguished from a visible committed result.
+
+The canonical action events later confirmed success on both sensors. The Rover vision action spent 32.829 s between queueing and completion, and the Spider AHRS action spent 32.920 s. Four additional AHRS actions on the same held Spider lease completed with a peak of two provider claims in flight. The test released that lease and left the unrelated Rover reservation in place. See `4ebf781-action-results.json` and `4ebf781-two-robot.json`.
+
+The raw enrolled Mac benchmark used its existing signed `provider.auth_status` scope. Twenty concurrent native cloud HTTP calls completed with p95 **721.317 ms**, versus **451.190 ms** solo. Authority and helper counters showed zero additional outbound Heroku calls, zero publications and at most 1 ms admission wait for the concurrent reads. This benchmark runs a different operation and client from the connector mix. The separate legacy Mac OAuth client stopped locally with an expired access token and a pending refresh marker, so its attempt contributes no HTTP latency samples. See `4ebf781-machine-native.json` and `4ebf781-mac-live.json`.
 
 On an enrolled host, the live mode uses the installed provider's OAuth client, requests fresh vision and AHRS status results, then starts twenty concurrent managed reads. Supply the actual resource identifiers discovered on the target. To include the reservation component, add `--echo-resources` and four different test resources offering `core.echo:1`.
 
@@ -92,13 +98,13 @@ python tests/load/signature_profile.py --out docs/perf/signature-profile.json
 python tests/load/telemetry.py --out docs/perf/telemetry-fresh.json
 ```
 
-The history test checks responses against every real-time-compatible serialization within each independent resource window, then verifies guard and lease rows. It runs under a fixed placement at the transaction boundary. The failover test stops both processes on the owner one second after a local write following a witnessed release, continues the standby's one-second heartbeats, then verifies release generation and an older local write on the promoted node. The batch test verifies fifty independently stored blocks on the destination, first through advertised peer TLS and then after taking that listener offline. The signature profile measures one hundred identical OpenSSL-generated signatures with each verifier in serial and on sixteen threads.
+The history test checks responses against every real-time-compatible serialization within each independent resource window, then verifies guard and lease rows. On the merged controller tree, seeds 712 and 2489 each completed 10,000 operations across three resources with zero violations. `lease-history.json` includes both trials. It runs under a fixed placement at the transaction boundary. The failover test stops both processes on the owner one second after a local write following a witnessed release, continues the standby's one-second heartbeats, then verifies release generation and an older local write on the promoted node. The batch test verifies fifty independently stored blocks on the destination, first through advertised peer TLS and then after taking that listener offline. The signature profile measures one hundred identical OpenSSL-generated signatures with each verifier in serial and on sixteen threads.
 
 
-The fresh telemetry probe runs six trials with four signed HTTP calls per operation (`cap.invoke`, `provider.claim`, `provider.result`, `cap.status`). Each sensor returns its own action and resource ID. The probe measures one fresh sample, four on one lease, and twenty spread over five exclusive leases. It runs three trials with zero sensor delay, then three with a controlled 100 ms delay, and reports actual simultaneous sensor work and every RPC status. On the final source, all 600 individual signed RPCs completed. With a 100 ms simulated sensor, all four calls on one lease overlapped in each trial. Across five leases, 14–17 samples overlapped and twenty completed in 325–332 ms versus 117–122 ms solo (2.67–2.82×). Both the single-fresh-result and twenty-fresh-result trials retained full action and receipt histories. See `telemetry-fresh.json` for individual samples.
+The fresh telemetry probe runs six trials with four signed HTTP calls per operation (`cap.invoke`, `provider.claim`, `provider.result`, `cap.status`). Each sensor returns its own action and resource ID. The probe measures one fresh sample, four on one lease, and twenty spread over five exclusive leases. It runs three trials with zero sensor delay, then three with a controlled 100 ms delay, and reports actual simultaneous sensor work and every RPC status. On the final source, all 600 individual signed RPCs completed. With a 100 ms simulated sensor, all four calls on one lease overlapped in each trial. Across five leases, 17–18 samples overlapped and twenty completed in 302–323 ms versus 117–127 ms solo (2.38–2.76×). Both the single-fresh-result and twenty-fresh-result trials retained full action and receipt histories. See `telemetry-fresh.json` for individual samples.
 
 
-With the Pi offline and a recoverable archive present, the separate `r2-archive-failover.json` run exercised the production Python helper and Cloudflare Worker protocol over loopback TLS, with a filesystem R2 binding and SQLite D1 binding. Twenty-one witnessed writes had a 1.078 s p95. The owner was lost 1.002 s after release; the promoted standby restored the release at generation 22. The placement deadline was advanced in this test. The linked standby test in `failover.json` killed the only other helper with no archive configured. The Pi served the previously witnessed released lease in 31.19 s of actual elapsed time, including 30.12 s of failure detection. It retained the older local commit and lost the write from the final local window.
+With the Pi offline and a recoverable archive present, the separate `r2-archive-failover.json` run exercised the production Python helper and Cloudflare Worker protocol over loopback TLS, with a filesystem R2 binding and SQLite D1 binding. Twenty-one witnessed writes had a 1.078 s p95. The owner was lost 1.002 s after release; the promoted standby restored the release at generation 22. The placement deadline was advanced in this test. The linked standby test in `failover.json` killed the only other helper with no archive configured. The Pi served the previously witnessed released lease in 31.14 s of actual elapsed time, including 30.07 s of failure detection. It retained the older local commit and lost the write from the final local window.
 
 ## Isolation across logical services
 
@@ -109,3 +115,43 @@ All 24,800 healthy-service measurements succeeded across both runs. In the longe
 run, relay6ch p95 was 0.493 ms solo and 0.472 ms loaded. Site-controller p95 was
 0.470 ms solo and 0.467 ms loaded. The shorter run measured a 0.039 ms increase
 on relay6ch. The report includes each service's independent 429 capacity check.
+
+## Stationary spider sensor qualification
+
+The physical spider sent three fresh 64-zone frames from its one forward head on the rear-wired board (I²C address 43). Each frame in the first capture contained 15 positive driver-accepted ranges of 1–9 mm. None passed the mapper’s 20 mm metric threshold. The front sonar independently measured about 0.70 m. The record does not establish the cause of the short LiDAR returns.
+
+After the descriptor change, the live provider reported `lidar.front` with `streaming: true`, `ready: false`, `qualified_zones: 0` and `reason: no_qualified_ranges`. Its frame was 0.235 s old, the front sonar measured 0.701 m, and the BNO085 reported angular accuracy of 1.80 radians. The surveyed body transform remains unmeasured. The original capture, post-filter observation, and corrected live descriptor are in `spider-stationary-lidar.json`, `spider-stationary-lidar-qualified.json`, and `spider-live-qualified-readiness.json`. The actuator reported the same command and joint targets before and after the captures.
+
+## Restarting a populated authority
+
+The first planned Raspberry Pi promotion exceeded its four-minute preparation deadline. The Pi held the independently witnessed root at sequence 47775, comprising 4,217 shards and 202,643,860 bytes. Its 317 MB site database contained 75,852 canonical rows. A read-only sample of 2,124 rows across 111 shards matched the signed input after the failed preparation. The sample in `pi-cold-restore.json` breaks out hashing, decoding, re-encoding and SQLite comparisons. Its extrapolations describe raw scan work and exclude write and checkpoint costs.
+
+A second full scan occurred when a new controller process discarded its previously durable shard index. `tests/load/authority_restart.py` starts a fresh Python process for each phase, preserves its SQLite database, and checks the complete canonical roots before and after each restart. The deterministic fixture has 24,576 records of 8 KiB, with insert, update and delete operations in the dirty trial. Run with `PYTHONPATH=.` and a scratch directory large enough for the database. `--seed-source` exercises migration from an older checkout.
+
+| Local authority initialization and first snapshot | Previous behavior | Reused index |
+| --- | ---: | ---: |
+| Clean restart | 2.103 s, 202.1 MB rebuilt | 0.0072 s, zero bytes rebuilt |
+| Restart after three changed records | 2.050 s, 202.1 MB rebuilt | 0.027 s, 2.60 MB rebuilt |
+| Next clean restart | 2.012 s, 202.1 MB rebuilt | 0.0063 s, zero bytes rebuilt |
+
+The one-time legacy index migration took 1.771 s in the same Linux fixture. Wall times include the authority constructor and first snapshot with a warm operating-system file cache. `checkpoint-restart-comparison.json` records the source revisions, per-phase bytes and root digests. Physical owner-loss detection, promotion and storage restore are separate measurements.
+
+The verified-shard restore compared every stored SQLite value to signed canonical bytes and rehashed all input blocks. On the physical Pi, an unchanged 1,598-row, 93-block sample restored in 0.344–0.395 s versus 1.081–1.139 s on `4ebf781`. With one local edit, the ranges were 0.331–0.376 s and 1.060–1.280 s respectively. Empty-store wall times varied and the unchanged-store improvement cannot be applied to total promotion time. The shaped desktop fixture used 75,852 rows and 4,565 blocks, with 2.785 s to 1.035 s for the unchanged comparison. See `pi-restore-tmpfs-strict.json`, `restore-pi-shape-strict.json` and the actual deployment transitions in `production-rollout.json`.
+
+## Standby disk use while the witness advances
+
+```sh
+python -m tests.load.replica_storage --report docs/perf/replica-staging-scale.json
+```
+
+The disposable Linux run stored 4,608 fsynced blocks and advanced sixteen signed roots, changing 82 blocks per root. Five transfers stopped partway and the store reopened four times. The final verified head occupied 270 MiB of allocated chunk blocks. An independent upload burst filled the 64 MiB uncommitted allowance, received the native storage refusal (status 507), and remained blocked after reopening the store. After a simulated 601 seconds of idle time, cleanup had removed all surplus blocks from the preceding interrupted transfers.
+
+The allowance covers uncommitted staging outside retained manifests and the exact authenticated pull currently in progress. The receiver reserves another 64 MiB of free space and admits at most four outstanding replica roots, including the retained head. The authenticated helper metrics expose free space, accounted staging bytes and the active pull’s block count. SQLite can reuse pages in its checkpoint database after deleting old manifests. The report records the SQLite file size separately.
+
+## Production cloud routing and independent archive
+
+Twenty already-enrolled managed calls previously issued 60 configuration reads, 20 schema statements and 20 insert attempts against the same Cloudflare database. The request handler now checks the current site and saved declaration together. The same SQLite run issued 20 reads and no writes. A changed enrolled identity still returns 409. External bearer validation reads the token, owner and expiry in one joined query. See `cloudflare-d1-incident.json`.
+
+On a 4,598-block root, compact membership changed 131 logical SQLite rows per unchanged new seal compared with 4,600 previously. A single-block change cost 251–269 row changes, and replaying the exact seal cost zero. Preserving the independent archive after collection was tested by retrieving, decrypting and hashing every block. An older collector preserves compact packs, but older readers cannot authorize block reads on compact-only roots. Rollbacks therefore need a Worker build containing the compact reader. See `archive-membership-writes.json`.
+
+On the physically deployed 4ebf781 controller, a later mixed cloud wave measured client p95 of 16.546 seconds. Eighteen of those twenty calls matched a Worker event by timing, with Worker p95 of 1.072 seconds. Eight of the twenty lookups referred to expired historical sensor actions and returned 404. Timing correspondence cannot identify where the remaining delay occurred. The original successful twenty-call production wave and the time-matched wave are separate reports.

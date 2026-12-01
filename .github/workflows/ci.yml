@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: michaelrolphone-cmyk/BiomeRTE-Heorku-Gateway-Stream
-          ref: 2c24a4554c5eb7f968c4e75520a7fd50df863be4
+          ref: 65985af2321e5761815192dead1f6b3498617d8a
           path: gateway-fixture
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -79,7 +79,7 @@ jobs:
           BIOME_TEST_LEASE_IMAGE: biome-lease-ci
         run: |
           printf 'FROM python:3.12-alpine\nVOLUME /lease-tmp\n' | docker build -q -t "$BIOME_TEST_LEASE_IMAGE" -
-          python -m unittest -v tests.qualify_capability_lease_docker.RealLease.test_disposable_worker
+          python -m unittest -v tests.qualify_capability_lease_docker.RealLease.test_disposable_worker tests.test_supervisor_upgrade.RealDockerUpgrade
   replicated-recovery:
     runs-on: ubuntu-latest
     steps:

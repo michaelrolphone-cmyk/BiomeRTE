@@ -16,6 +16,8 @@ import robot_motion
 
 from range_contracts import RANGE_OPERATIONS, SESSION
 
+OWNER_FIELDS = (*SESSION, "controller_fence")
+
 KINDS = {"home", "dock", "room_entry", "poi"}
 
 
@@ -150,7 +152,10 @@ class Navigation:
 
     def _session(self, inputs):
         sessions = getattr(self.service, "robot_sessions", None)
-        if sessions is None or not sessions.current(inputs.get("session_id"), inputs.get("generation")):
+        owner = (inputs.get("session_id"), inputs.get("generation"))
+        if "controller_fence" in inputs:
+            owner += (inputs["controller_fence"],)
+        if sessions is None or not sessions.current(*owner):
             raise ValueError("active_robot_session_required")
         return sessions
 
@@ -174,7 +179,7 @@ class Navigation:
         if operation == "robot.world.places.list":
             return dict(world_id=self.world.world_id, places=self.world.places())
         sessions = self._session(inputs)
-        owner = (inputs["session_id"], inputs["generation"])
+        owner = tuple(inputs[k] for k in OWNER_FIELDS if k in inputs)
         with sessions.guard(*owner):
             if operation == "robot.world.places.set":
                 return self._place(inputs["place"])
@@ -224,7 +229,7 @@ class Navigation:
             if self.drive or operation_id is None:
                 raise ValueError("counted_gait_feedback_required")
             run.update(requested_steps=inputs["steps"], completed_steps=0, action=inputs["action"],
-                       run_id=uuid.uuid5(uuid.NAMESPACE_URL, str(owner)+":"+operation_id).hex)
+                       run_id=uuid.uuid5(uuid.NAMESPACE_URL, str(owner[:2])+":"+operation_id).hex)
         with self.lock:
             if operation_id:
                 saved = self.runs.get(run["run_id"]) or self.world.get_run(self.graph.robot,run["run_id"])
@@ -263,14 +268,28 @@ class Navigation:
             raise ValueError("bounded_drive_action_required")
         mask = self.drive["masks"][inputs["action"]] if mode == "walk" else 0
         return call_owner(self.service.state_dir, dict(message,operation="pulse",mask=mask,
-                    deadline=deadline,session_id=inputs["session_id"],generation=inputs["generation"]), deadline)
+                    deadline=deadline, **{k:inputs[k] for k in OWNER_FIELDS if k in inputs}), deadline)
+
+    def drive_session_ready(self, expected_placement=None):
+        """Qualify the fitted output resource using the paired owner's read-only status."""
+        if self.drive is None:
+            return False
+        try:
+            status = self._motion(robot_motion.STATUS, {})
+            placement = status.get("controller_fence")
+            return (status.get("resource") == self.drive["resource"] and
+                    status.get("command_route_ready") is True and
+                    (expected_placement is None or expected_placement == placement) and
+                    self.service.robot_sessions.placement_current(placement))
+        except (OSError, ValueError):
+            return False
 
     def _stop(self, run):
         if not run.get("_commanded"):
             return
         try:
             result = self._motion(robot_motion.COMMAND,
-                        dict(robot_id=self.graph.robot, mode="stop", action="none", **dict(zip(SESSION,run["_owner"]))), time.monotonic()+.2)
+                        dict(robot_id=self.graph.robot, mode="stop", action="none", **dict(zip(OWNER_FIELDS,run["_owner"]))), time.monotonic()+.2)
             run["stop_delivery"] = result.get("delivery", result.get("availability"))
         except Exception as exc:
             run["stop_delivery"] = type(exc).__name__
@@ -314,7 +333,7 @@ class Navigation:
         counted = "requested_steps" in run
         try:
             while not self.cancel.is_set():
-                self._session(dict(zip(SESSION,run["_owner"])))
+                self._session(dict(zip(OWNER_FIELDS,run["_owner"])))
                 loc = self.graph.location()
                 if not loc.get("valid") or loc.get("world_id") != self.world.world_id:
                     raise ValueError("lost_localization")
@@ -453,7 +472,7 @@ class Navigation:
                         return
                     with self.service.robot_sessions.guard(*run["_owner"]):
                         run["_commanded"] = True
-                        intent = dict(robot_id=self.graph.robot, mode="walk", action=action, **dict(zip(SESSION,run["_owner"])))
+                        intent = dict(robot_id=self.graph.robot, mode="walk", action=action, **dict(zip(OWNER_FIELDS,run["_owner"])))
                         if counted:
                             intent.update(cycle_target=target_count, cycle_start=last_pulse is None)
                         last_pulse = time.monotonic()+seconds
@@ -470,7 +489,7 @@ class Navigation:
     def _confirm_counted_stop(self, run, epoch, cycles):
         deadline = time.monotonic() + .75
         while not self.cancel.wait(.04) and time.monotonic() < deadline:
-            self._session(dict(zip(SESSION,run["_owner"])))
+            self._session(dict(zip(OWNER_FIELDS,run["_owner"])))
             reply = self._motion(robot_motion.STATUS,{})
             motion = reply.get("motion") or {}
             observed = motion.get("session"), (motion.get("joints") or {}).get("actuator_boot")
@@ -491,7 +510,7 @@ class Navigation:
             raise ValueError("odometry_baseline_unavailable")
         with self.service.robot_sessions.guard(*run["_owner"]):
             reply = self._motion(robot_motion.COMMAND,
-                     dict(robot_id=self.graph.robot, mode="origin",action="zero", **dict(zip(SESSION,run["_owner"]))), time.monotonic()+.18)
+                     dict(robot_id=self.graph.robot, mode="origin",action="zero", **dict(zip(OWNER_FIELDS,run["_owner"]))), time.monotonic()+.18)
         run["odometry_reset"] = reply.get("delivery",reply.get("availability"))
         if reply.get("availability") != "available":
             raise ValueError("odometry_reset_unavailable")
@@ -499,7 +518,7 @@ class Navigation:
     def _confirm_home_reset(self, run, home):
         deadline = time.monotonic() + 1
         while not self.cancel.wait(.04) and time.monotonic() < deadline:
-            self._session(dict(zip(SESSION,run["_owner"])))
+            self._session(dict(zip(OWNER_FIELDS,run["_owner"])))
             if self.drive:
                 with self.service.robot_sessions.guard(*run["_owner"]):
                     if self.service.odometry.reset_wheeled_origin(run["_reset_requested"]):

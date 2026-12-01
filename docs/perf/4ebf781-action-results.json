@@ -1,0 +1,160 @@
+{
+  "method": "Follow-up reads of the original exact operation IDs. The canonical operation events retained for one hour establish completion after public action rows expired. Their expires_at was set to event timestamp plus 3,600 seconds.",
+  "original_sensor_action_events": {
+    "events": [
+      {
+        "operation": "perf-main-1796110482449-vision",
+        "topic": "operation.queued",
+        "sequence": 133343,
+        "event_time_from_expiry": 1796110483.6655986
+      },
+      {
+        "operation": "perf-main-1796110482449-ahrs",
+        "topic": "operation.queued",
+        "sequence": 133345,
+        "event_time_from_expiry": 1796110489.4023817
+      },
+      {
+        "operation": "perf-main-1796110482449-vision",
+        "topic": "operation.succeeded",
+        "sequence": 133348,
+        "event_time_from_expiry": 1796110516.4947782
+      },
+      {
+        "operation": "perf-main-1796110482449-ahrs",
+        "topic": "operation.succeeded",
+        "sequence": 133350,
+        "event_time_from_expiry": 1796110522.3222497
+      }
+    ],
+    "scanned_bounded_candidates": 132,
+    "read_seconds": 0.0010309170029358938
+  },
+  "receipt_size_probes": [
+    {
+      "request": {
+        "label": "system.info",
+        "operation": "system.info",
+        "request_id": "perf-final-receipt-system.info-1796111871084",
+        "start_ms": 1796111871084,
+        "elapsed_ms": 3225,
+        "status": 200,
+        "result_bytes": 408
+      },
+      "release": "4ebf781b252150cef96390529806a45a9f534f6c"
+    },
+    {
+      "request": {
+        "label": "system.discovery",
+        "operation": "system.discovery",
+        "request_id": "perf-final-receipt-system.discovery-1796111874309",
+        "start_ms": 1796111874309,
+        "elapsed_ms": 981,
+        "status": 200,
+        "result_bytes": 1023
+      }
+    },
+    {
+      "request": {
+        "label": "cap.resource.status",
+        "operation": "cap.resource.status",
+        "request_id": "perf-final-receipt-cap.resource.status-1796111875290",
+        "start_ms": 1796111875290,
+        "elapsed_ms": 1050,
+        "status": 200,
+        "result_bytes": 7706
+      }
+    },
+    {
+      "request": {
+        "label": "vision",
+        "operation": "cap.status",
+        "request_id": "perf-final-receipt-vision-1796111876340",
+        "start_ms": 1796111876340,
+        "elapsed_ms": 773,
+        "status": 404,
+        "result_bytes": 185,
+        "message": "Unknown actions perf-main-1796110482449-vision",
+        "dependency": "controller_runtime",
+        "reason": "upstream_response",
+        "error_code": "INVALID_ARGUMENT"
+      },
+      "original_operation": "perf-main-1796110482449-vision",
+      "created_at": null,
+      "claimed_at": null,
+      "terminal_at_from_expiry": null,
+      "provider_result_returned": false,
+      "result_fields": [],
+      "provider_result_bytes": 0
+    },
+    {
+      "request": {
+        "label": "ahrs",
+        "operation": "cap.status",
+        "request_id": "perf-final-receipt-ahrs-1796111877113",
+        "start_ms": 1796111877113,
+        "elapsed_ms": 1439,
+        "status": 404,
+        "result_bytes": 183,
+        "message": "Unknown actions perf-main-1796110482449-ahrs",
+        "dependency": "controller_runtime",
+        "reason": "upstream_response",
+        "error_code": "INVALID_ARGUMENT"
+      },
+      "original_operation": "perf-main-1796110482449-ahrs",
+      "created_at": null,
+      "claimed_at": null,
+      "terminal_at_from_expiry": null,
+      "provider_result_returned": false,
+      "result_fields": [],
+      "provider_result_bytes": 0
+    },
+    {
+      "request": {
+        "label": "initial_solo",
+        "operation": "cap.status",
+        "request_id": "perf-final-receipt-initial_solo-1796111878552",
+        "start_ms": 1796111878552,
+        "elapsed_ms": 974,
+        "status": 200,
+        "result_bytes": 2724
+      },
+      "original_operation": "perf4eb-ahrs-retry-1796111513591-op-1",
+      "action_state": "succeeded",
+      "created_at": 1796111534.6552334,
+      "claimed_at": 1796111567.9039667,
+      "terminal_at_from_expiry": 1796111568.432234,
+      "provider_result_returned": true,
+      "result_fields": [
+        "R_body_imu",
+        "accepted_observations",
+        "accepted_sensor_endpoints",
+        "accuracy_rad",
+        "alignment",
+        "attitude_report",
+        "automatic_calibration",
+        "calibration_id",
+        "camera_pose_corrected",
+        "enabled",
+        "error",
+        "heading_available",
+        "heading_quality",
+        "map_id",
+        "max_evidence_gap_s",
+        "metric_pose_estimation",
+        "metric_scale_available",
+        "model",
+        "motion_commands",
+        "navigation_usable"
+      ],
+      "provider_result_bytes": 1784
+    }
+  ],
+  "legacy_oauth_preflight": {
+    "correct_installed_state_directory": true,
+    "legacy_oauth_file_present": true,
+    "expired_locally": true,
+    "uncertain_rotating_refresh_marker_present": true,
+    "enrolled_machine_account_available": true
+  }
+}

@@ -12,7 +12,7 @@ import hashlib
 import json
 import threading
 
-from . import session_api
+from . import controller_snapshot_index, session_api
 from .checkpoint_chunks import describe_shard
 from .store import Fault, digest
 from .service_checkpoint import binding, canonical
@@ -37,7 +37,6 @@ class ControllerAuthority:
             raise Fault("Controller private identity differs from logical authority", 403)
         if self.binding["service_id"] != config["service_id"]:
             raise Fault("Wrong controller service grant binding", 403)
-        self.shards = {}
         self.snapshot_reads = 0
         self.events = None
         self.stream_publishers = {}
@@ -48,39 +47,7 @@ class ControllerAuthority:
         self.app.stores["site"].execute(lambda tx: seed_controller_control(tx, self.app))
 
     def _initialize_checkpoint_index(self):
-        # Triggers capture direct canonical SQL changes as well as Records.put,
-        # including deletions and changes committed before a process crashes.
-        with self.app.stores["site"].connection() as db:
-            db.executescript("""
-                BEGIN IMMEDIATE;
-                CREATE TABLE IF NOT EXISTS controller_checkpoint_rows(
-                    kind TEXT,id TEXT,prefix TEXT,PRIMARY KEY(kind,id));
-                CREATE INDEX IF NOT EXISTS controller_checkpoint_prefix
-                    ON controller_checkpoint_rows(kind,prefix,id);
-                CREATE TABLE IF NOT EXISTS controller_checkpoint_dirty(
-                    kind TEXT,id TEXT,PRIMARY KEY(kind,id));
-                CREATE TRIGGER IF NOT EXISTS controller_checkpoint_insert
-                    AFTER INSERT ON records BEGIN
-                    INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES(NEW.kind,NEW.id);
-                    END;
-                CREATE TRIGGER IF NOT EXISTS controller_checkpoint_update_old
-                    AFTER UPDATE ON records BEGIN
-                    INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES(OLD.kind,OLD.id);
-                    INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES(NEW.kind,NEW.id);
-                    END;
-                CREATE TRIGGER IF NOT EXISTS controller_checkpoint_delete
-                    AFTER DELETE ON records BEGIN
-                    INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES(OLD.kind,OLD.id);
-                    END;
-                CREATE TABLE IF NOT EXISTS controller_checkpoint_payloads(
-                    kind TEXT,prefix TEXT,digest TEXT,payload BLOB,PRIMARY KEY(kind,prefix));
-                CREATE INDEX IF NOT EXISTS controller_checkpoint_payload_digest
-                    ON controller_checkpoint_payloads(digest);
-                DELETE FROM controller_checkpoint_payloads;
-                DELETE FROM controller_checkpoint_rows;
-                INSERT OR REPLACE INTO controller_checkpoint_dirty SELECT kind,id FROM records;
-                COMMIT;
-            """)
+        self.app.stores["site"].execute(controller_snapshot_index.initialize)
 
     def _read_shard(self, tx, kind, prefix):
         rows = [[k, key, json.loads(raw)] for k, key, raw in tx.db.execute(
@@ -99,7 +66,6 @@ class ControllerAuthority:
 
     def snapshot(self):
         with self.lock:
-            updates = {}
             lifecycle = self.checkpoint_streams
             def read(tx):
                 nonlocal lifecycle
@@ -114,13 +80,13 @@ class ControllerAuthority:
                     tx.db.execute("INSERT INTO controller_checkpoint_rows "
                                   "SELECT kind,id,? FROM records WHERE kind=? AND id=?",
                                   (prefix, kind, key))
+                shards = controller_snapshot_index.retained(tx.db, affected)
                 for kind, prefix in sorted(affected):
                     raw, count = self._read_shard(tx, kind, prefix)
                     entry = describe_shard(kind, prefix, raw) if count else None
-                    updates[(kind, prefix)] = entry
                     if entry:
-                        tx.db.execute("INSERT OR REPLACE INTO controller_checkpoint_payloads "
-                                      "VALUES(?,?,?,?)", (kind, prefix, entry["digest"], raw))
+                        controller_snapshot_index.save(tx.db, entry, raw)
+                        shards[(kind,prefix)] = entry
                     else:
                         tx.db.execute("DELETE FROM controller_checkpoint_payloads "
                                       "WHERE kind=? AND prefix=?", (kind, prefix))
@@ -131,15 +97,9 @@ class ControllerAuthority:
                         if observed != lifecycle:
                             lifecycle = observed
                 tx.db.execute("DELETE FROM controller_checkpoint_dirty")
-            self.app.stores["site"].execute(read)
+                return [entry for _, entry in sorted(shards.items())]
+            shards = self.app.stores["site"].execute(read)
             self.checkpoint_streams = lifecycle
-            for key, entry in updates.items():
-                if entry is None:
-                    self.shards.pop(key, None)
-                else:
-                    self.shards[key] = entry
-            shards = [dict(shard, blocks=[dict(block) for block in shard["blocks"]])
-                      for _, shard in sorted(self.shards.items())]
             return dict(format=FORMAT, authority=self.app.node, site=self.app.site,
                         shards=shards)
 
@@ -178,7 +138,7 @@ class ControllerAuthority:
             raise Fault("External ownership sessions cannot move a managed controller domain", 409)
         return envelope["operation"], args, auth
 
-    def call(self, envelope, preparing):
+    def call(self, envelope, preparing, *, require_machine=False):
         name, args, auth = self._check(envelope, preparing)
         if name in ("gateway.events.change","gateway.events.grok"):
             if self.events is None:
@@ -187,7 +147,29 @@ class ControllerAuthority:
             # a callback barrier that must publish committed event state.
             return self.events.call(envelope)
         return self.app.call(name, args, envelope["id"], "site", auth=auth,
-                             controller=envelope.get("controller"))
+                             controller=envelope.get("controller"), require_machine=require_machine)
+
+    def fresh_authorize(self, groups):
+        def check(tx):
+            verified = {}
+            replies = []
+            for envelopes in groups:
+                try:
+                    values = []
+                    for envelope in envelopes:
+                        # The same signed provider observation can serve multiple
+                        # subscribers within this committed snapshot.
+                        key = id(envelope)
+                        if key not in verified:
+                            name, args, auth = self._check(envelope, False)
+                            verified[key] = self.app.call(name, args, envelope["id"], "site", auth=auth,
+                                controller=envelope.get("controller"), fresh_view=tx)
+                        values.append(verified[key])
+                    replies.append(values)
+                except (Fault, ValueError, KeyError, TypeError) as error:
+                    replies.append(error)
+            return replies
+        return self.app.stores["site"].execute(check, read_only=True)
 
     def call_status_group(self, envelopes):
         def read(tx):

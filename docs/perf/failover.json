@@ -1,17 +1,29 @@
 {
   "format": "managed-failover/1",
-  "owner_loss_after_release_s": 1.0161773090003408,
-  "owner_loss_after_local_commit_s": 1.0018198260004283,
+  "owner_loss_after_release_s": 1.0202263480005058,
+  "owner_loss_after_local_commit_s": 1.0065541260000828,
   "standby_lease_state": "released",
   "standby_generation": 2,
   "retained_local_write": true,
   "last_window_write_recovered": false,
-  "failure_detection_elapsed_s": 30.121,
-  "recovery_elapsed_wall_s": 31.191,
+  "failure_detection_elapsed_s": 30.069,
+  "recovery_elapsed_wall_s": 31.138,
   "route": "signed managed runtime over TLS; standby SQLite and in-process gateway high water; owner helper and authority stopped",
-  "source": {
-    "base_commit": "6561ca7f177d9514768d6197b355f849321205c7",
-    "modified": true,
-    "qualification": "isolated two-helper run with grant-bound read-only survivor promotion patch; no archive configured"
+  "controller_source": {
+    "commit": "d6aedc29c6ade7ebb654b6db8e7bce456a9f9f51",
+    "modified": false,
+    "python_tree_sha256": "3be5350a8827ba3ae27c9270997d21d4704fc921826343732071a81e347ce565",
+    "also_verified_python_source": {
+      "commit": "e06f0158e8dee340bf07b93a16516d2bbc6d0cfb",
+      "modified": false,
+      "python_tree_sha256": "3be5350a8827ba3ae27c9270997d21d4704fc921826343732071a81e347ce565",
+      "git_tree": "723458765ac1c381c4929a13449d28401b6a6e4b",
+      "published_commit": "527b9757f38b22011b61992e8927062db63a12f6"
+    }
+  },
+  "gateway_source": {
+    "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+    "modified": false,
+    "python_tree_sha256": "00efe2e6ee89c33dc1122b507d2413367977a996116b52e2ed072abc5c3fb121"
   }
 }

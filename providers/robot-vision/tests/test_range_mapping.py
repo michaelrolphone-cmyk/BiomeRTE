@@ -116,7 +116,8 @@ class RangeTests(unittest.TestCase):
         nav = Navigation(self.service,self.graph,cfg)
         self.service.navigation = nav
         self.addCleanup(nav.close)
-        fence = dict(lease="operator",generation=4,created_at=time.time(),operation_id="work-id")
+        placement = dict(service_id="robot",boot_epoch="controller-5",grant_generation=4)
+        fence = dict(lease="operator",generation=4,created_at=time.time(),operation_id="work-id",controller_fence=placement)
         self.service.robot_sessions.apply({"action":"open"},fence)
         origin, last, target, stopped, gap = None, None, None, False, False
         baseline = 2**32-4  # The absolute target wraps during the walk.
@@ -152,6 +153,7 @@ class RangeTests(unittest.TestCase):
             else:
                 if last is not None and now >= last:
                     gap = True
+                self.assertEqual(inputs["controller_fence"],placement)
                 self.assertEqual(inputs["cycle_start"], origin is None)
                 self.assertEqual(inputs["cycle_target"], 6)
                 target = inputs["cycle_target"]

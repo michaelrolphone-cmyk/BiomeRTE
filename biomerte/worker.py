@@ -402,6 +402,11 @@ class Worker:
         claimed = self.remote.call('provider.claim', args)
         if claimed['state'] != 'claimed':
             return
+        if claimed.get('require_read_only'):
+            from .providers import read_only_offer
+            if not any((o['resource'], o['contract']) == (a['resource'], a['contract']) and read_only_offer(o)
+                       for o in self.offers):
+                raise Fault('Local sensor implementation is not read-only', 409)
         self.accept_controller_fence(guard, claimed.get('controller_fence'))
         sig = digest([a['contract'], a['inputs'], a['resource'], a['generation'], a['lease']])
         row = self.db.execute(
@@ -453,9 +458,13 @@ class Worker:
                                         start_new_session=adapter.get('configuration', {}).get('lease_class') == 'long_command')
                 try:
                     request = {'operation': a['id'], 'inputs': a['inputs']}
+                    if a['contract'] == 'robot.motion.command:1' and claimed.get('controller_fence') is not None:
+                        request['controller_fence'] = claimed['controller_fence']
                     if a['contract'] == 'robot.session.control:1':
                         request['session_fence'] = {key: claimed[key] for key in ('lease', 'generation', 'created_at')}
                         request['session_fence']['operation_id'] = a['id']
+                        if claimed.get('controller_fence') is not None:
+                            request['session_fence']['controller_fence'] = claimed['controller_fence']
                     if adapter.get('configuration', {}).get('lease_class') == 'long_command' or adapter.get('lease_class') == 'long_command':
                         from .command_watch import communicate
                         request['progress_path'] = os.path.join(os.path.dirname(self.path), 'progress-' + digest(a['id']) + '.json')
@@ -671,6 +680,8 @@ class Worker:
         if reconcile_receipts and receipt_maintenance is None:
             self.recover_result_acknowledgements()
         queue = self.remote.call('provider.poll', dict(self.lease_binding, provider=self.remote.node))
+        if callable(getattr(self, 'fresh_sample_handler', None)):
+            self.fresh_sample_handler(queue)
         for name in ('fences', 'actions', 'activations', 'streams'):
             for item in queue.get(name, []):
                 guard = item.get('guard', item.get('resource'))
@@ -754,6 +765,11 @@ class ActionPool:
         self.base_guards = {}
         self.items = {}
         self.failures = {}
+        self.fence_completed = threading.Event()
+
+    def wake_after_fence(self, future):
+        if not future.cancelled() and future.exception() is None:
+            self.fence_completed.set()
 
     def perform(self, action, fence=False):
         w = self.worker
@@ -803,6 +819,8 @@ class ActionPool:
             item = (kind, action['id'], action.get('generation'))
             self.items[slot] = item
             self.running[slot] = self.executor.submit(self.perform, action, kind == 'fence')
+            if kind == 'fence':
+                self.running[slot].add_done_callback(self.wake_after_fence)
             previous = self.failures.get(slot)
             if previous is None or (previous['kind'], previous['id'], previous.get('generation')) != item:
                 started += 1

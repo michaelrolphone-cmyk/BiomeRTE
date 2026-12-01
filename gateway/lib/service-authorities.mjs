@@ -1,5 +1,6 @@
 // Durable logical scope metadata; payloads and ownership grants stay in flight.
 import {reply} from './bridge.mjs';
+import {copyFenceHeaders} from './authority-fence.mjs';
 
 const initialized=new WeakSet();
 const hash=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
@@ -63,9 +64,9 @@ export async function logicalServiceCall(env,selector,raw){
   await schema(env.DB);
   let retained=await env.DB.prepare('SELECT service_id,authority FROM logical_service_scopes WHERE site=? AND kind=? AND identity=?').bind(config.site,kind,identity).first();
   const declared=declaredScope(env,kind,identity);
-  if(declared){
-   if(retained&&(retained.service_id!==declared.service_id||retained.authority!==declared.authority))
-    throw fail('Logical service scope changed; reconcile its existing authority',409);
+  if(declared&&retained&&(retained.service_id!==declared.service_id||retained.authority!==declared.authority))
+   throw fail('Logical service scope changed; reconcile its existing authority',409);
+  if(declared&&!retained){
    await env.DB.prepare('INSERT INTO logical_service_scopes(site,kind,identity,service_id,authority) VALUES(?,?,?,?,?) ON CONFLICT(site,kind,identity) DO NOTHING').bind(config.site,kind,identity,declared.service_id,declared.authority).run();
    retained=await env.DB.prepare('SELECT service_id,authority FROM logical_service_scopes WHERE site=? AND kind=? AND identity=?').bind(config.site,kind,identity).first();
    if(!retained||retained.service_id!==declared.service_id||retained.authority!==declared.authority)
@@ -90,7 +91,7 @@ export async function logicalServiceCall(env,selector,raw){
    throw fail('Invalid logical service route');
   if(retained&&(retained.service_id!==route.service_id||retained.authority!==route.authority))
    throw fail('Logical service scope changed; reconcile its existing authority',409);
-  await env.DB.prepare('INSERT INTO logical_service_scopes(site,kind,identity,service_id,authority) VALUES(?,?,?,?,?) ON CONFLICT(site,kind,identity) DO NOTHING').bind(config.site,kind,identity,route.service_id,route.authority).run();
+  if(!retained)await env.DB.prepare('INSERT INTO logical_service_scopes(site,kind,identity,service_id,authority) VALUES(?,?,?,?,?) ON CONFLICT(site,kind,identity) DO NOTHING').bind(config.site,kind,identity,route.service_id,route.authority).run();
   const current=await env.DB.prepare('SELECT service_id,authority FROM logical_service_scopes WHERE site=? AND kind=? AND identity=?').bind(config.site,kind,identity).first();
   if(!current||current.service_id!==route.service_id||current.authority!==route.authority)
    throw fail('Logical service scope changed concurrently',409);
@@ -100,13 +101,15 @@ export async function logicalServiceCall(env,selector,raw){
    method:'POST',headers:{'Content-Type':'application/json'},body:raw,
    redirect:'error',signal:AbortSignal.timeout(30000)
   });
-  if(![200,400,401,403,404,409,413,429,503].includes(response.status))
+  if(![200,202,400,401,403,404,409,413,429,503].includes(response.status))
    throw fail('Logical authority reply is unavailable');
   // Preserve signed numbers on ingress and the authority response on egress.
-  return new Response(await response.text(),{status:response.status,headers:{
+  const headers={
    'Content-Type':'application/json','Cache-Control':'no-store',
    'X-Content-Type-Options':'nosniff'
-  }});
+  };
+  copyFenceHeaders(response.headers,headers,route.service_id);
+  return new Response(await response.text(),{status:response.status,headers});
  }catch(error){
   return reply({error:error?.status===409?error.message:'Logical service transport unavailable',
                 retry_same_id:true},error?.status===409?409:503);

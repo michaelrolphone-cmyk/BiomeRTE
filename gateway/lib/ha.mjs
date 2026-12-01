@@ -155,6 +155,20 @@ export async function controllerDevice(req,env,path,node,legacy) {
  return reply({error:'Unknown HA operation'},404);
 }
 
+// Inspect the registered owner and its queue in one read. A positive hint goes
+// through the ordinary atomic claim, which rechecks current admission.
+export function localInboxNode(db,value,byToken=false){
+ const now=Date.now()/1000;
+ return db.prepare(`SELECT n.id,n.capacity,EXISTS(
+    SELECT 1 FROM bridge_jobs j JOIN controller_config c ON c.id=1
+    LEFT JOIN controller_nodes prior ON prior.id=j.controller
+    WHERE j.state IN ('queued','claimed') AND j.deadline>=? AND j.updated<=?
+    AND (j.state='queued' OR j.lease_until<? OR prior.seen<?-c.heartbeat_seconds OR prior.ready=0)
+    AND json_extract(j.request,'$.arguments.controller_owner')=n.id) AS has_work
+    FROM controller_nodes n WHERE n.${byToken ? 'token_hash' : 'id'}=? AND n.enabled=1`)
+    .bind(now,now,now,now,value).first();
+}
+
 export async function claimControllerJob(db,node,env={}) {
  if(env.CONTROLLER_COORDINATION_MODE==='local'){
   if(!node)return {idle:true};

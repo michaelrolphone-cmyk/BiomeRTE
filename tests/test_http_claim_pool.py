@@ -13,6 +13,41 @@ class Persistent:
         self.socket = None
 
 class PooledClaimTests(unittest.TestCase):
+    def test_idle_round_uses_one_probe_then_a_hit_reopens_the_pool(self):
+        calls = queue.Queue()
+        replies = queue.Queue()
+        def poll():
+            calls.put(True)
+            return replies.get(timeout=3)
+        inbox = ConcurrentInbox(Persistent(), poll, capacity=4)
+        try:
+            inbox.next()
+            for _ in range(4):
+                calls.get(timeout=1)
+                replies.put({'idle': True})
+            for future in inbox._pending:
+                future.result(timeout=1)
+            inbox.next(allow_poll=False)
+            inbox.poll_after = 0
+            inbox.next()
+            calls.get(timeout=1)
+            self.assertEqual(len(inbox._pending), 1)
+            # A blocked probe must still permit a hedge and preserve its future.
+            inbox.poll_after = 0
+            inbox.next()
+            calls.get(timeout=1)
+            self.assertEqual(len(inbox._pending), 2)
+            replies.put({'id': 'arrived', 'lease': 'one'})
+            deadline = time.monotonic() + 1
+            while not any(f.done() for f in inbox._pending) and time.monotonic() < deadline:
+                time.sleep(.001)
+            self.assertEqual(inbox.next()['id'], 'arrived')
+            inbox.next()
+            self.assertEqual(len(inbox._pending), 4)
+        finally:
+            for _ in range(8):
+                replies.put({'idle': True})
+
     def test_all_slots_collect_concurrently_without_head_of_line_wait(self):
         persistent = Persistent()
         lock = threading.Lock()

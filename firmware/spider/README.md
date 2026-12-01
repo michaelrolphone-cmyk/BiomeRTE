@@ -221,6 +221,27 @@ feature flag or counter is absent. The ESP32 camera/BNO085 image supplies indepe
 orientation and range telemetry and has its own build and qualification.
 
 
+Managed control on the wireless board uses the HMAC-signed `spider_command.v2`.
+The authenticated payload includes the controller service ID, boot epoch and grant
+generation. The actuator stores a higher placement with an atomic LittleFS rename
+before applying a new owner's command. A reconnect or reboot preserves this floor.
+Commissioning accepts v1 commands before the first managed placement. Afterward,
+local infrared control and authenticated emergency stop remain available, and the
+operator's control stream supplies its verified placement for normal motion.
+An existing filesystem that cannot be mounted or a damaged fence record blocks
+remote motion. The firmware initializes a filesystem only on a fully erased partition.
+Inspect `spider_motion.controller_placement_v1` for readiness and
+`controller_placement_managed` for prior adoption. Camera/UART forwarding uses v1.
+
+The host test exercises the production admission and persistence code across
+reordered grants, an interrupted write and a reboot with a temporary filesystem.
+
+```sh
+c++ -std=c++11 -Wall -Wextra -Werror -pedantic -Itests/placement -Isrc tests/placement/store.cpp -o /tmp/spider-placement-test
+/tmp/spider-placement-test
+```
+
+
 Factory routines live in the provider's `spider_factory_routines.py`. After a
 button press the sender waits for each joint frame to finish on the ESP8266
 before starting the next. The actuator advertises `factory_frame_v1` for the

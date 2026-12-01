@@ -46,6 +46,26 @@ test('declared provisional authority forwards exact original signed bytes',async
   assert.equal(calls[1].url,'https://service.example/api/service-authorities/call');
  }finally{globalThis.fetch=before}
 });
+test('logical service returns the replying grant on native success, pending and errors',async()=>{
+ const before=globalThis.fetch;
+ try{
+  for(const [status,body,epoch,generation] of [
+   [200,'{"result":42}','boot-3','7'],
+   [202,'{"result":{"lease":"l1"},"durability":"durability_pending"}','boot-3','8'],
+   [409,'{"error":"held"}','boot-4','1'],
+   [200,'{"result":false}','boot-3','-1'],
+  ]){
+   globalThis.fetch=async url=>url.endsWith('/resolve')?route():new Response(body,{status,headers:{
+    'X-Biome-Boot-Epoch':epoch,'X-Biome-Grant-Generation':generation,'X-Private-Header':'hidden'
+   }});
+   const response=await logicalServiceCall(env(),{provider:actor},raw);
+   assert.equal(response.status,status);assert.equal(await response.text(),body);
+   assert.equal(response.headers.get('X-Biome-Boot-Epoch'),generation==='-1'?null:epoch);
+   assert.equal(response.headers.get('X-Biome-Grant-Generation'),generation==='-1'?null:generation);
+   assert.equal(response.headers.get('X-Private-Header'),null);
+  }
+ }finally{globalThis.fetch=before}
+});
 test('known logical scope stays unavailable after witness404',async()=>{
  const before=globalThis.fetch,e=env();let count=0;
  globalThis.fetch=async()=>++count===1?route():Response.json({result:{}});
@@ -97,5 +117,29 @@ test('wrong site and unsafe origin fail without forwarding',async()=>{
  try{
   assert.equal((await logicalServiceCall(env(),{provider:actor},raw.replace('"site":"site"','"site":"other"'))).status,403);
   assert.equal((await logicalServiceCall({...env(),SERVICE_AUTHORITY_ORIGIN:'http://service.example'},{provider:actor},raw)).status,503);
+ }finally{globalThis.fetch=before}
+});
+
+test('enrolled provider avoids D1 writer admission and detects scope change during lookup',async()=>{
+ const e=env(),before=globalThis.fetch;
+ const key='site|provider|'+actor;
+ e.DB.rows.set(key,{service_id:'relay-authority',authority});
+ const sql=[],prepare=e.DB.prepare.bind(e.DB);
+ e.DB.prepare=query=>{sql.push(query);return prepare(query)};
+ let forwarded=0,change=false;
+ globalThis.fetch=async url=>{
+  if(url.endsWith('/resolve')){
+   if(change)e.DB.rows.set(key,{service_id:'other',authority:native});
+   return route();
+  }
+  forwarded++;
+  return Response.json({result:{}});
+ };
+ try{
+  assert.equal((await logicalServiceCall(e,{provider:actor},raw)).status,200);
+  change=true;
+  assert.equal((await logicalServiceCall(e,{provider:actor},raw)).status,409);
+  assert.equal(forwarded,1);
+  assert.equal(sql.filter(query=>query.startsWith('INSERT')).length,0);
  }finally{globalThis.fetch=before}
 });

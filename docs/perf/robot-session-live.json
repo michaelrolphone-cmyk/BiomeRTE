@@ -1,0 +1,228 @@
+{
+  "schema": "biomerte.stationary_session_observation/1",
+  "controller_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "provider_commit": "1ca80a9f021643ca7a1350002ab9d333283b5f99",
+  "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+  "before": {
+    "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+    "state": "free",
+    "owners": [],
+    "providers": [
+      {
+        "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+        "state": "ready",
+        "execution_custody": false
+      }
+    ],
+    "observed_at": 1796112040.781416
+  },
+  "mutation_requests": [
+    {
+      "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 1,
+      "operation": "robot-open-6264f1bf4cf445cc82fa5ddcf878db9d",
+      "state": "queued",
+      "status_query": {
+        "operation": "cap.status",
+        "arguments": {
+          "operation": "robot-open-6264f1bf4cf445cc82fa5ddcf878db9d"
+        }
+      },
+      "status": 202,
+      "durability": "durability_pending",
+      "request_id": "stationary-spider-4eb-normal-session-acquire-01"
+    },
+    {
+      "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 1,
+      "operation": "robot-close-b35ac3829a904399a537ad080d17bf03",
+      "state": "queued",
+      "status_query": {
+        "operation": "cap.status",
+        "arguments": {
+          "operation": "robot-close-b35ac3829a904399a537ad080d17bf03"
+        }
+      },
+      "status": 202,
+      "durability": "durability_pending",
+      "request_id": "stationary-spider-4eb-normal-session-release-01"
+    }
+  ],
+  "status_observations": [
+    {
+      "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 1,
+      "state": "awaiting_provider",
+      "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+      "lease_state": "fencing",
+      "expires_at": 1796112178.694103,
+      "last_operation": "robot-open-6264f1bf4cf445cc82fa5ddcf878db9d",
+      "provider_result": {}
+    },
+    {
+      "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 1,
+      "state": "awaiting_provider",
+      "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+      "lease_state": "bound",
+      "expires_at": 1796112178.694103,
+      "last_operation": "robot-open-6264f1bf4cf445cc82fa5ddcf878db9d",
+      "provider_result": {}
+    },
+    {
+      "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 1,
+      "state": "suspended",
+      "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+      "lease_state": "bound",
+      "expires_at": 1796112178.694103,
+      "last_operation": "robot-open-6264f1bf4cf445cc82fa5ddcf878db9d",
+      "provider_result": {
+        "expires_at": 1796112178.694506,
+        "generation": 1,
+        "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+        "state": "active"
+      }
+    },
+    {
+      "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 2,
+      "state": "released",
+      "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+      "lease_state": "released",
+      "expires_at": 1796112178.694103,
+      "last_operation": "robot-close-b35ac3829a904399a537ad080d17bf03",
+      "provider_result": {
+        "expires_at": 1796112178.694506,
+        "generation": 1,
+        "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+        "state": "released"
+      }
+    }
+  ],
+  "provider_results": [
+    {
+      "id": "robot-open-6264f1bf4cf445cc82fa5ddcf878db9d",
+      "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+      "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+      "contract": "robot.session.control:1",
+      "lease": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 1,
+      "state": "succeeded",
+      "created_at": 1796112088.694506,
+      "claimed_at": 1796112142.6076038,
+      "last_progress_at": 1796112142.6076038,
+      "result": {
+        "result": {
+          "expires_at": 1796112178.694506,
+          "generation": 1,
+          "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+          "state": "active"
+        }
+      }
+    },
+    {
+      "id": "robot-close-b35ac3829a904399a537ad080d17bf03",
+      "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+      "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+      "contract": "robot.session.control:1",
+      "lease": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+      "generation": 1,
+      "state": "succeeded",
+      "created_at": 1796112235.338002,
+      "claimed_at": 1796112247.9122252,
+      "last_progress_at": 1796112247.9122252,
+      "result": {
+        "result": {
+          "expires_at": 1796112178.694506,
+          "generation": 1,
+          "session_id": "807e8ed9d9fd9b5a8865b00fe2c41f94878a4f185aee1f8a80ea293c65832438",
+          "state": "released"
+        }
+      }
+    }
+  ],
+  "second_contiguous_trial": {
+    "controller_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "provider_commit": "1ca80a9f021643ca7a1350002ab9d333283b5f99",
+    "session_id": "d085671d276d445f5fbe859fb51865b841271c9dfe14f8c813cb7f8ec3270a48",
+    "begun": {
+      "at_ms": 1796112488257,
+      "elapsed_ms": 772,
+      "state": "queued",
+      "generation": 3
+    },
+    "release_requested": {
+      "at_ms": 1796112592376,
+      "elapsed_ms": 832,
+      "state": "queued",
+      "generation": 3
+    },
+    "polls": 47,
+    "no_motion": true,
+    "first_fencing": {
+      "at_ms": 1796112490747,
+      "elapsed_ms": 2490,
+      "state": "awaiting_provider",
+      "lease_state": "fencing",
+      "generation": 3,
+      "last_operation": "robot-open-7370c266f4df4255a067c3d0528ed42f",
+      "expires_at": 1796112578.0023336
+    },
+    "last_fencing": {
+      "at_ms": 1796112607889,
+      "elapsed_ms": 601,
+      "state": "suspended",
+      "lease_state": "fencing",
+      "generation": 3,
+      "last_operation": "robot-close-accc26db2834436ca5e390b24f4c724c",
+      "expires_at": 1796112578.0023336
+    },
+    "first_suspended": {
+      "at_ms": 1796112591543,
+      "elapsed_ms": 563,
+      "state": "suspended",
+      "lease_state": "fencing",
+      "generation": 3,
+      "last_operation": "robot-open-7370c266f4df4255a067c3d0528ed42f",
+      "expires_at": 1796112578.0023336
+    },
+    "final": {
+      "at_ms": 1796112610060,
+      "elapsed_ms": 669,
+      "state": "released",
+      "lease_state": "released",
+      "generation": 4,
+      "last_operation": "robot-close-accc26db2834436ca5e390b24f4c724c",
+      "expires_at": 1796112578.0023336
+    },
+    "error_samples": 8
+  },
+  "isolated_idle_signed_probe": {
+    "poll_elapsed_seconds": [
+      0.357,
+      0.343,
+      0.883
+    ],
+    "auth_status_elapsed_seconds": 0.34,
+    "transport_retries": 0
+  },
+  "verified_adapters": {
+    "spider": {
+      "poll_s": 2,
+      "slots": 2
+    },
+    "rover": {
+      "poll_s": 2,
+      "slots": 4
+    }
+  },
+  "normal_stages": {
+    "initial": "The second test retained the authoritative fencing state for its 90-second window. The authority cannot return its queued action as executable before the scoped durable fence. Expired rows did not retain enough timestamps to separate provider transit from witness delay.",
+    "provider": "The first session open was claimed 53.913 s after creation. The read-only empty signed poll completed in under one second in all three later idle observations.",
+    "change": "Authenticated private TLS worker operations share normal authority admission and witness checks. A successful local fence wakes the next provider poll immediately."
+  },
+  "motion_commanded": false,
+  "rover_touched": false,
+  "interpretation": "The provider returned active for the open command. The subsequent outer status read observed an elapsed 90-second TTL and reported suspended. The explicit close succeeded and the final session status reported released."
+}

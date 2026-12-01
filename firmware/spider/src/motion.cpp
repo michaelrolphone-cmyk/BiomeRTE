@@ -6,6 +6,7 @@
 #include "motion_engine.h"
 #ifndef SPIDER_MOTION_UART
 #include "actuator_socket.h"
+#include "placement_store.h"
 #include "actuator_ota.h"
 #include "wireless_motion.h"
 #include "actuator_tx.h"
@@ -54,6 +55,7 @@ void send(const spider::Message& message) {
 
 using namespace spider;
 ActuatorSocket socketClient;
+PlacementStore placement;
 ActuatorDatagrams datagrams;
 LegTracker tracker(legCalibration);
 char bootId[17], sessionId[17];
@@ -294,6 +296,20 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
 void applyCommand(const JsonDocument& request, int64_t now) {
     ActuatorCommand command;
     if (!readActuatorCommand(request, sessionId, acceptedSequence, now, command)) return;
+    const bool stop = command.message.kind == Kind::Stop && !command.saveCalibration;
+    if (placement.advances(command.placement) && owner == ControlSource::Socket &&
+        (motion.state() == State::Walking || motion.state() == State::Posing)) {
+        motion.command({Kind::Stop, Action::None}, millis(), false);
+    }
+    if (!placement.admit(command.placement, stop)) return;
+    // Persisting a new placement can exceed the lease on slow flash. Recheck
+    // the device clock before energizing and shorten the gait lease accordingly.
+    const int64_t leftUs = request["expires_monotonic_us"].as<int64_t>() - static_cast<int64_t>(micros64());
+    if (!stop && leftUs <= 0) return;
+    if (command.message.kind == Kind::Walk || command.message.kind == Kind::Gait) {
+        if (leftUs < 1000) return;
+        command.message.value = static_cast<uint16_t>(leftUs / 1000);
+    }
     if (command.saveCalibration) {
         if (!saveCalibration(command.offsets)) return;
     } else if (command.message.kind == Kind::Origin) {
@@ -332,6 +348,8 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     writeFrontSonar(status["front_sonar"].to<JsonObject>());
     status["enabled"] = true;
     status["actuator_ready"] = true;
+    status["controller_placement_v1"] = placement.ready();
+    status["controller_placement_managed"] = placement.managed();
     status["joint_pose_available"] = true;
     status["factory_frame_v1"] = true;
     auto startup = status["startup"].to<JsonObject>();
@@ -422,6 +440,7 @@ void setup() {
     digitalWrite(sonarTrigger, LOW);
     pinMode(sonarEcho, INPUT);
     attachInterrupt(digitalPinToInterrupt(sonarEcho), sonarEdge, CHANGE);
+    placement.begin();
     randomId(bootId);
     pinMode(irPin, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(irPin), captureIrEdge, FALLING);

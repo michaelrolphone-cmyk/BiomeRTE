@@ -36,7 +36,15 @@ export function challenge(env){const {origin}=configuration(env);return `Bearer 
 async function bounded(req){if(Number(req.headers.get('content-length'))>16384)throw Error('Request too large');const reader=req.body?.getReader();let n=0,text='';if(!reader)return '';const decoder=new TextDecoder();for(;;){const {value,done}=await reader.read();if(done)break;n+=value.length;if(n>16384){await reader.cancel();throw Error('Request too large');}text+=decoder.decode(value,{stream:true});}return text+decoder.decode();}
 async function client(db,id){if(registeredClients.has(id))return registeredClients.get(id);const row=await db.prepare('SELECT metadata FROM biome_oauth_clients WHERE id=? AND expires>?').bind(id,now()).first();return row?JSON.parse(row.metadata):null;}
 export async function browserPrincipal(req,env){return await env.ownerPrincipal(req);}
-export async function bearerPrincipal(req,env){const match=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.get('authorization')||'');if(!match)return null;const row=await env.DB.prepare("SELECT principal,resource FROM biome_oauth_tokens WHERE hash=? AND kind='access' AND expires>?").bind(await digest(match[1]),now()).first();if(row?.resource!==configuration(env).resource)return null;const owner=await env.DB.prepare('SELECT user_id FROM biome_owner WHERE singleton=1').first();return owner?.user_id===row.principal?row.principal:null;}
+export async function bearerPrincipal(req,env){
+ const match=/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.get('authorization')||'');
+ if(!match)return null;
+ const row=await env.DB.prepare(`SELECT t.principal FROM biome_oauth_tokens t JOIN biome_owner o
+  ON o.singleton=1 AND o.user_id=t.principal
+  WHERE t.hash=? AND t.kind='access' AND t.expires>? AND t.resource=?`)
+  .bind(await digest(match[1]),now(),configuration(env).resource).first();
+ return row?.principal??null;
+}
 function redirectError(url,error,env){url.searchParams.set('error',error);url.searchParams.set('iss',configuration(env).origin);return callbackCompletion(url,true);}
 function callbackCompletion(redirect,denied=false){
   // End the form navigation here. A real user-activated normal link starts a

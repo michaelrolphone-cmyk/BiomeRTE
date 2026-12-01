@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ from aiohttp import ClientError, ClientTimeout
 
 from .checkpoint_chunks import state_blocks
 from .checkpoint_peer import batches
+from .runtime_metrics import metrics
 from .service_checkpoint import CheckpointError, canonical, checkpoint_ref, same_ref
 from .store import Fault
 
@@ -38,7 +40,7 @@ class CheckpointArchive:
         self.seed_candidate = None
         self.seed_known = set()
         self.seed_reference = None
-        self.seed_retry_at = self.seed_collect_at = 0
+        self.seed_retry_at = self.collect_at = 0
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         self.cipher = AESGCM(hmac.digest(helper.store.key, b"biomerte/checkpoint-archive/v1", "sha256"))
 
@@ -71,12 +73,29 @@ class CheckpointArchive:
 
     async def request(self, op, binding, checkpoint, **kwargs):
         body = dict(binding=binding, checkpoint=checkpoint, scope_digest=self.helper.store.scope_digest, **kwargs)
-        async with self.helper.session.post(self.url + op, json=body,
-                headers={"Authorization": "Bearer " + self.helper.transport.key},
-                allow_redirects=False, timeout=ClientTimeout(total=self.helper.config.get("request_timeout_s", 15))) as response:
-            if response.status != 200:
-                raise Fault("Checkpoint archive returned HTTP" + str(response.status), response.status)
-            return await response.json()
+        started_at = time.monotonic()
+        outcome = 'transport'
+        try:
+            async with self.helper.session.post(self.url + op, json=body,
+                    headers={"Authorization": "Bearer " + self.helper.transport.key},
+                    allow_redirects=False, timeout=ClientTimeout(total=self.helper.config.get("request_timeout_s", 15))) as response:
+                if response.status != 200:
+                    outcome = str(response.status)
+                    raise Fault("Checkpoint archive returned HTTP" + outcome, response.status)
+                outcome = 'invalid_response'
+                result = await response.json()
+                outcome = 'ok'
+                return result
+        except asyncio.TimeoutError:
+            outcome = 'timeout'
+            raise
+        except asyncio.CancelledError:
+            outcome = 'cancelled'
+            raise
+        finally:
+            if metrics.archive_request(op, outcome, started_at):
+                logging.getLogger(__name__).warning("Checkpoint archive %s failed (%s) after %.3fs",
+                                                     op, outcome, time.monotonic() - started_at)
 
     async def stage_page(self, binding, ref, refs, page):
         reply = await self.request("missing", binding, ref, digests=page)
@@ -106,9 +125,12 @@ class CheckpointArchive:
                                        blocks=[dict(digest=k, bytes=n) for k, n in refs.items()])
             if reply.get("durable") is not True or reply.get("checkpoint") != ref:
                 raise CheckpointError("Archive did not seal the exact recoverable root")
-        except BaseException:
-            self.sealed_blocks.clear()
-            self.sealed_reference = None
+        except Fault as error:
+            # A transport or overload retry cannot invalidate a prior independent
+            # seal. Only an actual conflict requires reproving block presence.
+            if error.status == 409:
+                self.sealed_blocks.clear()
+                self.sealed_reference = None
             raise
         self.sealed_blocks = set(refs)
         self.sealed_reference = ref
@@ -123,6 +145,18 @@ class CheckpointArchive:
             await self.stage_page(binding, ref, refs, keys[start:start + 256])
         await self.seal_root(binding, packet, refs)
 
+    async def collect(self, binding, ref):
+        now = time.monotonic()
+        if now < self.collect_at:
+            return False
+        # Move the deadline before the await so peer seeding and foreground
+        # publication cannot each start a sweep of the same namespace.
+        self.collect_at = now + 60
+        result = await self.request("collect", binding, ref)
+        if result.get("more") is True:
+            self.collect_at = time.monotonic() + 2
+        return True
+
     async def seed_step(self):
         candidate = self.seed_candidate
         if not candidate:
@@ -132,9 +166,7 @@ class CheckpointArchive:
         now = time.monotonic()
         if now < self.seed_retry_at:
             return
-        if now >= self.seed_collect_at:
-            self.seed_collect_at = now + 30
-            await self.request("collect", binding, ref)
+        if await self.collect(binding, ref):
             return
         if self.sealed_reference == ref:
             return

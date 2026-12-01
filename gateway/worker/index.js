@@ -20,7 +20,11 @@ import {mobileDecision} from '../lib/decisions.mjs';
 import {leasedStream,inspectStream} from '../lib/leased-stream.mjs';
 
 const protocols=['2026-07-28','2025-11-25','2025-06-18','2025-03-26','2024-11-05'];
-async function dispatch(req,env) {
+function timedToolResult(result,timing){
+ const total_ms=timing.now()-timing.started;
+ return {...result,_meta:{...result._meta,'biomerte/worker-timing':{auth_ms:timing.auth_ms??total_ms,total_ms}}};
+}
+async function dispatch(req,env,timing) {
  const url=new URL(req.url), path=url.pathname;
  const conf={...env,ownerPrincipal:r=>ownerPrincipal(r,env)};
  if(path.startsWith('/internal/controller-checkpoint/v1/'))return checkpointArchive(req,env);
@@ -50,13 +54,15 @@ async function dispatch(req,env) {
  if (origin && origin!==url.origin) return reply({error:'Untrusted origin'},403);
  const external=path==='/api/mcp';
  const bearerOwner=external ? await bearerPrincipal(req,conf) : null;
+ if(external)timing.auth_ms=timing.now()-timing.started;
  if(external && !bearerOwner) return Response.json({error:'invalid_token'},{status:401,headers:{...privateHeaders,'WWW-Authenticate':challenge(conf)}});
  if(req.method!=='POST') return new Response(null,{status:405,headers:{Allow:'POST'}});
  let body;
  try{body=await req.json()}catch{return reply({error:'Invalid JSON'},400)}
  if(!body || Array.isArray(body) || body.jsonrpc!=='2.0' || typeof body.method!=='string') return reply({jsonrpc:'2.0',id:null,error:{code:-32600,message:'Invalid request'}},400);
  const {method,id,params={}}=body;
- const ok=result=>reply({jsonrpc:'2.0',id,result});
+ timing.toolCall=method==='tools/call';
+ const ok=result=>reply({jsonrpc:'2.0',id,result:timing.toolCall?timedToolResult(result,timing):result});
  if(method.startsWith('notifications/'))return new Response(null,{status:202});
  if(method==='server/discover')return ok({resultType:'complete',supportedVersions:protocols,capabilities:{tools:{},events:{}}});
  if(method==='initialize')return ok({protocolVersion:protocols.includes(params.protocolVersion)?params.protocolVersion:'2025-03-26',capabilities:{tools:{},events:{}},serverInfo:{name:'BiomeRTE Controller',version:'1.0.0'}});
@@ -71,7 +77,8 @@ async function dispatch(req,env) {
  }
  if(method!=='tools/call')return reply({jsonrpc:'2.0',id,error:{code:-32601,message:'Unknown method'}});
  const owner=bearerOwner||await ownerPrincipal(req,env);
- if(!owner)return reply({error:'Owner sign-in required'},403);
+ if(!external)timing.auth_ms=timing.now()-timing.started;
+ if(!owner)return reply(timedToolResult({error:'Owner sign-in required'},timing),403);
  const args=params.arguments??{};
  if(params.name==='biome_discover')return ok(await discoverPage({...env,maintenanceActor:owner},args));
  if(params.name==='biome_invoke' && ['discovery.page','system.discovery'].includes(args.operation))return ok(await discoverPage({...env,maintenanceActor:owner},{...(args.arguments??{}),...(args.controller===undefined?{}:{controller:args.controller})},args.realm??'site'));
@@ -89,4 +96,13 @@ async function dispatch(req,env) {
  }
  return ok(await runTool({...env,maintenanceActor:owner},params.name,params.arguments));
 }
-export default {async fetch(req,env){try{return await dispatch(req,env)}catch(error){console.error('controller_gateway_failure',{path:new URL(req.url).pathname,error_kind:gatewayErrorKind(error)});return Response.json({error:'Controller gateway unavailable'},{status:503,headers:{'Cache-Control':'no-store'}})}}};
+export async function handleMcpRequest(req,env,now=()=>performance.now()){
+ const timing={started:now(),now};
+ try{return await dispatch(req,env,timing)}
+ catch(error){
+  console.error('controller_gateway_failure',{path:new URL(req.url).pathname,error_kind:gatewayErrorKind(error)});
+  const value={error:'Controller gateway unavailable'};
+  return Response.json(timing.toolCall?timedToolResult(value,timing):value,{status:503,headers:{'Cache-Control':'no-store'}});
+ }
+}
+export default {fetch(req,env){return handleMcpRequest(req,env)}};

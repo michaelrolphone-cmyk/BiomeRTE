@@ -57,6 +57,25 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(service.query("robot.descriptor")["session"], "free")
         self.assertEqual(service.query("robot.ahrs.status")["alignment"], "unmeasured")
 
+    def test_spider_discovery_distinguishes_live_lidar_from_usable_ranges(self):
+        service = self.service(self.identity)
+        report = Path(__file__).resolve().parents[3] / "docs/perf/spider-stationary-lidar.json"
+        frames = json.loads(report.read_text())["keyframes"]
+        for index, frame in enumerate(frames):
+            capture_us = frame["capture_observed_monotonic_us"]
+            raw = {"id":"rear", "address_7bit":43, "observed_monotonic_us":capture_us,
+                   "ready":True, "valid":True, "resolution":frame["resolution"],
+                   "distance_mm":frame["distance_mm"], "target_status":frame["target_status"]}
+            packet = {"receiver_id":"camera-fixture", "boot_id":"boot", "camera_id":"rear",
+                      "capture_monotonic_us":capture_us, "stream_sequence":index,
+                      "frame_id":str(index), "lidar":{"sensors":[raw]}}
+            now = time.monotonic()
+            service.lidar.enqueue(packet, [now, now])
+            sensors = service.query("robot.descriptor")["sensors"]
+            (head,) = [s for s in sensors if s["type"] == "lidar"]
+            self.assertEqual((head["id"], head["streaming"], head["ready"], head["qualified_zones"],
+                              head["reason"]), ("lidar.front", True, False, 0, "no_qualified_ranges"))
+
     def test_third_profile_and_both_wire_layouts(self):
         rig=self.profile["rig"]
         self.assertEqual([r["id"] for r in profile_packet(rig, {"lidar":{"sensors":[
@@ -74,6 +93,18 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual([(s["resource"], s["configuration"]["camera_id"]) for s in streams],
                          [("third-resource","rear")])
         self.assertNotIn("robot.ahrs.status:1",supported_contracts(health))
+
+    def test_disconnected_drivetrain_preserves_historical_identity_only_on_its_instance(self):
+        service = self.service({"robot_id": "rover", "model": "rover"})
+        self.assertNotIn("drivetrain_verification", service.query("robot.descriptor"))
+        history = dict(device_id="fixture", board="fixture-board", last_verified_build="v6",
+                       last_verified_at="2026-11-29T06:05:37Z", verification_source="enrolled_mac_usb",
+                       last_presence_check="unreachable", last_presence_check_at="2026-12-01T09:11:57Z")
+        service.config["drivetrain_verification"] = dict(history, private_configuration="local only")
+        for _ in range(2):
+            descriptor = service.query("robot.descriptor")
+            self.assertEqual(descriptor["drivetrain_verification"], history)
+            self.assertFalse(descriptor["motion"]["ready"])
 
     def test_camera_free_alignment_and_firmware_game_rotation(self):
         service=self.service(self.identity)

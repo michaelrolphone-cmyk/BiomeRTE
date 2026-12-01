@@ -1,3 +1,4 @@
+import {controllerFence,copyFenceHeaders} from './authority-fence.mjs';
 import {logProviderFailure} from './diagnostics.mjs';
 // One durable site runtime, independent of the two physical gateway links.
 // Only owner-authenticated runTool calls may use the dedicated operator signer.
@@ -76,20 +77,29 @@ export async function controllerRuntimeConfig(env){
   const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='controller_runtime_scopes'").first();
   if(!table)return null;
  }
- const config=await env.DB.prepare('SELECT site FROM controller_config WHERE id=1').first();
+ // A request may carry a freshly wrapped environment even in a warm isolate.
+ // Read both authoritative rows together. Only first enrollment needs a write.
+ const select=()=>env.DB.prepare(`SELECT site,(SELECT declaration FROM controller_runtime_scopes s
+    WHERE s.site=c.site) AS declaration FROM controller_config c WHERE c.id=1`).first();
+ let config;
+ try{config=await select()}catch(error){
+  if(!/no such table: (?:main\.)?controller_runtime_scopes\b/i.test(String(error?.message)))throw error;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS controller_runtime_scopes(site TEXT PRIMARY KEY,declaration TEXT NOT NULL)').run();
+  config=await select();
+ }
  if(!config?.site)throw fault('Controller site is unavailable');
- await env.DB.prepare('CREATE TABLE IF NOT EXISTS controller_runtime_scopes(site TEXT PRIMARY KEY,declaration TEXT NOT NULL)').run();
- let retained=await env.DB.prepare('SELECT declaration FROM controller_runtime_scopes WHERE site=?').bind(config.site).first();
  let declared;
- try{declared=raw?validDeclaration(JSON.parse(raw)):retained?validDeclaration(JSON.parse(retained.declaration)):null}
+ try{declared=raw?validDeclaration(JSON.parse(raw)):config.declaration?validDeclaration(JSON.parse(config.declaration)):null}
  catch{throw fault('Invalid controller runtime declaration')}
  if(!declared){if(!raw&&!env.CONTROLLER_RUNTIME_REQUIRED)return null;throw fault('Required controller runtime has no retained declaration');}
  const encoded=JSON.stringify(declared);
- if(retained&&JSON.stringify(validDeclaration(JSON.parse(retained.declaration)))!==encoded)
-  throw fault('Controller runtime custody changed; explicit migration is required',409);
- await env.DB.prepare('INSERT INTO controller_runtime_scopes(site,declaration) VALUES(?,?) ON CONFLICT(site) DO NOTHING').bind(config.site,encoded).run();
- retained=await env.DB.prepare('SELECT declaration FROM controller_runtime_scopes WHERE site=?').bind(config.site).first();
- if(!retained||retained.declaration!==encoded)throw fault('Controller runtime declaration changed concurrently',409);
+ if(config.declaration!==null&&config.declaration!==undefined){
+  if(config.declaration!==encoded)throw fault('Controller runtime custody changed; explicit migration is required',409);
+ }else{
+  await env.DB.prepare('INSERT INTO controller_runtime_scopes(site,declaration) VALUES(?,?) ON CONFLICT(site) DO NOTHING').bind(config.site,encoded).run();
+  const retained=await select();
+  if(retained?.site!==config.site||retained.declaration!==encoded)throw fault('Controller runtime declaration changed concurrently',409);
+ }
  const value={...declared,site:config.site,origin:serviceOrigin(env)};
  configured.set(env,{raw,value});return value;
 }
@@ -195,6 +205,16 @@ async function signEnvelope(env,config,envelope){
  const signature=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,new TextEncoder().encode(pythonCanonical(envelope)));
  return {...envelope,auth:{actor:config.operator_actor,signature:btoa(String.fromCharCode(...new Uint8Array(signature)))}};
 }
+function withFence(value,fence){
+ if(!fence)return value;
+ return {...value,_meta:{...value._meta,'biomerte/controller_fence':fence}};
+}
+function observeFence(observed,fence){
+ if(!observed)return;
+ if(!Object.hasOwn(observed,'fence'))observed.fence=fence;
+ else if(!fence||!observed.fence||observed.fence.boot_epoch!==fence.boot_epoch||
+         observed.fence.grant_generation!==fence.grant_generation)observed.fence=null;
+}
 async function forward(config,raw,path='call',timeoutMs=30000){
  let response,body;
  try{
@@ -209,6 +229,8 @@ async function forward(config,raw,path='call',timeoutMs=30000){
  }
  if(![200,202,400,401,403,404,409,410,413,429,503].includes(response.status))
   throw fault('Controller runtime reply unavailable',503,'authority_gateway','http_'+response.status);
+ const headers={'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
+ copyFenceHeaders(response.headers,headers,config.service_id);
  // Older transport releases report admission, disconnects and deadlines as plain text.
  // Expose only known messages from a non-JSON upstream.
  if(response.status===503||response.status===429){
@@ -219,11 +241,9 @@ async function forward(config,raw,path='call',timeoutMs=30000){
   const error=upstreamFault(response.status,message);
   admissionDetails(error,detail);
   if(typeof detail?.retry_same_id==='boolean')error.retrySameId=detail.retry_same_id;
-  return Response.json({error:error.message,...failureDetails(error)},{status:response.status,
-   headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  return Response.json({error:error.message,...failureDetails(error)},{status:response.status,headers});
  }
- return new Response(body,{status:response.status,headers:{
-  'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+ return new Response(body,{status:response.status,headers});
 }
 async function placementDiagnosis(env,error){
  if(!env.maintenanceActor||error.status!==503||
@@ -239,16 +259,18 @@ async function placementDiagnosis(env,error){
   error.dependency='service_placement';error.reason=state;error.message='Controller placement: '+state;
  }
 }
-async function operatorCall(env,config,operation,args,id,controller,timeoutMs=30000){
+async function operatorCall(env,config,operation,args,id,controller,timeoutMs=30000,observed){
  const envelope={site:config.site,realm:'site',operation,arguments:args,id,
                  controller:controller??config.authority};
  const raw=JSON.stringify(await signEnvelope(env,config,envelope));
  const replay=['cap.acquire','cap.release','cap.invoke','session.acquire','session.renew','session.release','session.invoke'].includes(operation)||operation.startsWith('stream.');
  let deadline;
  for(let attempt=1;;attempt++){
+  let fence=null;
   try{
    const timeout=attempt===1?timeoutMs:Math.max(1,deadline-Date.now());
    const response=await forward(config,raw,'call',timeout);
+   fence=controllerFence(response.headers,config.service_id);
    let body;
    try{body=await response.json()}catch{throw fault('Invalid controller runtime reply',503,'authority_gateway','invalid_reply')}
    if(response.status!==200&&response.status!==202){
@@ -262,10 +284,13 @@ async function operatorCall(env,config,operation,args,id,controller,timeoutMs=30
    if(object(result)&&result.next_call)result.next_call={...result.next_call,controller:envelope.controller};
    if(response.status===202){
     if(body.durability!=='durability_pending')throw fault('Invalid controller runtime result');
+    observeFence(observed,fence);
     return {...(object(result)?result:{result}),status:202,durability:body.durability,request_id:id};
    }
+   observeFence(observed,fence);
    return result;
   }catch(error){
+   error.controllerFence=fence;
    error.requestId=id;
    deadline??=Date.now()+10000; // Preserve the original RPC budget, then bound recovery after a lost reply.
    const delay=100*attempt;
@@ -296,12 +321,12 @@ function statusError(error){
  return {message:error.runtimePublic?error.message:'Controller runtime unavailable',
   dependency:error.dependency??'controller_runtime',reason:error.reason??'unavailable'};
 }
-async function statusSnapshot(env,config,controller,timeoutMs){
+async function statusSnapshot(env,config,controller,timeoutMs,observed){
  // The daemon collects its three parts in one read transaction and returns per-part errors.
  // A transport failure still leaves gateway observations and release metadata available.
  let value={},error;
  try{
-  value=await operatorCall(env,config,'system.status',{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs);
+  value=await operatorCall(env,config,'system.status',{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs,observed);
   if(!object(value)||!object(value.errors))throw fault('Invalid aggregate status response',503,'controller_runtime','invalid_reply');
  }catch(e){
   value={errors:{}};
@@ -309,7 +334,7 @@ async function statusSnapshot(env,config,controller,timeoutMs){
    // Rolling deployment: only an explicit unknown aggregate operation allows legacy reads.
    let legacy;
    try{
-    legacy=await operatorCall(env,config,'system.health',{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs);
+    legacy=await operatorCall(env,config,'system.health',{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs,observed);
     if(!object(legacy)||!object(legacy.health))throw fault('Invalid legacy health response',503,'controller_runtime','invalid_reply');
     value={controller:legacy.controller,progress:legacy.health.consumer_health,cluster:legacy.cluster,errors:{}};
    }catch(legacyError){
@@ -320,7 +345,7 @@ async function statusSnapshot(env,config,controller,timeoutMs){
      const operations=['system.info','system.progress','cluster.status'],fields=['controller','progress','cluster'];
      let previous=Promise.resolve();
      const calls=operations.map(op=>{
-      const call=previous.then(()=>operatorCall(env,config,op,{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs));
+      const call=previous.then(()=>operatorCall(env,config,op,{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs,observed));
       previous=call.catch(()=>{});
       return call;
      });
@@ -361,18 +386,20 @@ export async function controllerRuntimeTool(env,name,args){
  try{
   const config=await controllerRuntimeConfig(env);
   if(!config||!addresses(config,args.controller))return null;
+  const observed={};
   if(name==='biome_invoke'){
-   const value=await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller);
+   const value=await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller,30000,observed);
    const reply=success(value);
    if(value?.status===202&&value.durability==='durability_pending')reply.structuredContent=value;
-   return reply;
+   return withFence(reply,observed.fence);
   }
-  if(name==='biome_work_list')return success(await operatorCall(env,config,'work.list',{},'runtime-work-'+crypto.randomUUID(),args.controller));
-  if(name==='biome_status')return success(await statusSnapshot(env,config,args.controller,30000));
+  if(name==='biome_work_list')return withFence(success(await operatorCall(env,config,'work.list',{},
+    'runtime-work-'+crypto.randomUUID(),args.controller,30000,observed)),observed.fence);
+  if(name==='biome_status')return withFence(success(await statusSnapshot(env,config,args.controller,30000,observed)),observed.fence);
   return null;
  }catch(error){
   if(name==='biome_invoke')error.requestId=args.request_id;
-  return failure(error);
+  return withFence(failure(error),error.controllerFence);
  }
 }
 // selected is a previously recorded dispatch origin, never a rewritten signature.
@@ -409,10 +436,13 @@ export async function controllerRuntimeEvent(env,kind,payload){
   const controller=payload.controller??config.event_default_controller;
   if(!config.controller_aliases.includes(controller))throw fault('An exact event producer alias is required',400);
   const id=kind==='grok'&&payload.args?.request_id?payload.args.request_id:'runtime-event-'+crypto.randomUUID();
-  const value=await operatorCall(env,config,'gateway.events.'+kind,{...payload,controller},id,controller);
-  return kind==='change'?{result:value}:success(value);
+  const observed={};
+  const value=await operatorCall(env,config,'gateway.events.'+kind,{...payload,controller},id,controller,30000,observed);
+  return kind==='change'?{result:object(value)?withFence(value,observed.fence):value}:
+   withFence(success(value),observed.fence);
  }catch(error){
-  return kind==='change'?{error:{code:-32015,message:'Controller could not verify the subscription',data:{reason:'controller_unavailable'}}}:failure(error);
+  return kind==='change'?{error:{code:-32015,message:'Controller could not verify the subscription',data:withFence({reason:'controller_unavailable'},error.controllerFence)}}:
+   withFence(failure(error),error.controllerFence);
  }
 }
 

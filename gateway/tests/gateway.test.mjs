@@ -1,3 +1,4 @@
+import {stableToolResult} from './timed-tool-result.mjs';
 import {sqliteD1} from './sqlite-d1.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +27,7 @@ test('external discovery challenges, native tools enforce owner, a device cannot
  assert.equal((await send('/api/mcp',rpc('tools/list'),{Authorization:'Bearer '+deviceKey})).status,401);
  assert.equal((await send('/bridge/next',{})).status,401);
  assert.equal((await send('/mcp',rpc('initialize'),{Origin:'https://untrusted.test'})).status,403);
- const list=await (await send('/mcp',rpc('tools/list'))).json();assert.deepEqual(list.result.tools.map(t=>t.name),['biome_status','biome_discover','biome_work_list','biome_invoke','biome_session_acquire','biome_session_renew','biome_session_release','biome_session_status','biome_register_grok_webhook','biome_list_grok_webhooks','biome_unregister_grok_webhook']);
+ const list=await (await send('/mcp',rpc('tools/list'))).json();assert.deepEqual(list.result.tools.map(t=>t.name),['biome_status','biome_discover','biome_work_list','biome_sensor_read','biome_invoke','biome_session_acquire','biome_session_renew','biome_session_release','biome_session_status','biome_register_grok_webhook','biome_list_grok_webhooks','biome_unregister_grok_webhook']);
  assert.deepEqual(list.result.tools.find(t=>t.name==='biome_discover').inputSchema.properties.limit,{type:'integer',minimum:1,default:25});
  sql.close();
 });
@@ -45,8 +46,8 @@ test('controller claims and completes an authenticated OAuth call, same ID recov
  const answer={content:[{type:'text',text:'live list'}]};
  assert.equal((await send('/bridge/complete',{id:job.id,lease:'wrong',result:answer},link)).status,409);
  assert.equal((await send('/bridge/complete',{id:job.id,lease:job.lease,result:answer},link)).status,200);
- assert.deepEqual((await (await pending).json()).result,answer);
- assert.deepEqual((await (await request()).json()).result,answer);
+ assert.deepEqual(stableToolResult((await (await pending).json()).result),answer);
+ assert.deepEqual(stableToolResult((await (await request()).json()).result),answer);
  args.operation='work.create';assert.equal((await (await request()).json()).result.isError,true);
  assert.deepEqual(await (await send('/bridge/next',{},link)).json(),{idle:true});
  sql.close();
@@ -127,7 +128,7 @@ test('native and OAuth discovery forward controller pages, including continuatio
   const answer={content:[{type:'text',text:JSON.stringify(pages[i])}]};
   await send('/bridge/complete',{id:job.id,lease:job.lease,result:answer},link);
   const response=await pending;assert.equal(response.status,200);
-  assert.deepEqual((await response.json()).result,answer);
+  assert.deepEqual(stableToolResult((await response.json()).result),answer);
  }
  for(const args of [{section:'bad'},{cursor:5},{cursor:'discovery-legacy:offers:0'},...[0,-1,1.5,'25',null].map(limit=>({limit}))]){
   const res=await send('/mcp',rpc('tools/call',{name:'biome_discover',arguments:args}),owner);
@@ -273,7 +274,7 @@ test('owner cancellation preserves history and drains a late saved reply without
  const f=await maintenanceReplyFixture(),card=await f.submit('cancel');
  const unauth=await f.send('/mcp',f.rpc('tools/call',{name:'biome_invoke',arguments:{operation:'maintenance.cancel',arguments:{id:'cancel'},request_id:'bad'}}));assert.equal(unauth.status,403);
  const result=await f.call('maintenance.cancel',{id:'cancel',reason:'reset approval queue'},'cancel-1');assert.equal(JSON.parse(result.content[0].text).state,'cancelled');
- assert.deepEqual(await f.call('maintenance.cancel',{id:'cancel',reason:'reset approval queue'},'cancel-1'),result);
+ assert.deepEqual(stableToolResult(await f.call('maintenance.cancel',{id:'cancel',reason:'reset approval queue'},'cancel-1')),stableToolResult(result));
  assert.equal((await f.call('maintenance.cancel',{id:'another'},'cancel-1')).isError,true);
  const late=await(await f.answer(card,'approve','','late-cancel')).json();assert.equal(late.authenticated,true);assert.equal(late.outcome,'cancelled');assert.deepEqual((await f.poll()).jobs,[]);
  const row=f.sql.prepare('SELECT * FROM maintenance_jobs WHERE id=?').get('cancel');assert.ok(row.request);assert.equal(row.confirmation,null);

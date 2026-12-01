@@ -19,7 +19,7 @@ from biomerte.checkpoint_chunks import (
     BLOCK_BYTES, STATE_FORMAT, ChunkStore, ChunkError, canonical,
     describe_shard, iter_records, state_blocks)
 from biomerte.controller_checkpoint import publish_controller
-from biomerte.service_checkpoint import CheckpointStore, CheckpointError, checkpoint_ref
+from biomerte.service_checkpoint import CheckpointStore, CheckpointError, ReplicaStorageFull, checkpoint_ref
 
 B = dict(service_id="controller", manifest_revision="r1", worker_id="mac",
     worker_incarnation="mac-1", boot_epoch="epoch-1", grant_token="grant-1")
@@ -191,6 +191,131 @@ class Blocks(unittest.TestCase):
         self.assertEqual([checkpoint_ref(packet)], self.store.retained())
         self.assertEqual([["artifacts", "artifact-1", "new"]],
                          list(iter_records(packet["payload"]["state"], self.store.chunks.get)))
+
+    def test_transfer_history_is_bounded_by_scope_time_manifests_and_obsolete_bytes(self):
+        with patch("biomerte.service_checkpoint.TRANSFER_ROOTS", 3), \
+                patch("biomerte.service_checkpoint.time.monotonic", return_value=40) as clock:
+            base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+            ref = checkpoint_ref(base)
+            self.store.published(ref, transfer_binding=B)
+            self.store.transfer_blocks(ref, B)
+            def advance(i, binding=B):
+                packet = self.store.advance(root([shard(self.store.chunks, i)]), binding)
+                new = checkpoint_ref(packet)
+                self.store.published(new, transfer_binding=binding, lagging=True)
+                return new
+            first = advance(1)
+            for i in range(2, 7):
+                last = advance(i)
+            self.assertEqual([last], self.store.retained())
+            self.assertEqual(base, self.store.transfer_packet(ref, B))
+            self.assertEqual(set(state_blocks(base["payload"]["state"])), self.store.transfer_blocks(ref, B))
+            for wrong_ref, scope in [(first, B), (ref, dict(B, grant_token="changed")),
+                                     (dict(ref, sequence=999), B)]:
+                with self.assertRaises(CheckpointError):
+                    self.store.transfer_packet(wrong_ref, scope)
+            with patch("biomerte.service_checkpoint.TRANSFER_EXTRA_BLOCK_BYTES", 0):
+                last = advance(7)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(ref, B)
+            clock.return_value = 140
+            new = advance(8)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(last, B)
+            with patch("biomerte.service_checkpoint.TRANSFER_MANIFEST_BYTES", 1):
+                last = advance(9)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_blocks(new, B)
+            switched = dict(B, grant_token="new-generation")
+            advance(10, switched)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(last, switched)
+
+    def test_failed_pull_gc_preserves_all_durable_roots_and_recent_partial_uploads(self):
+        old = shard(self.store.chunks)
+        self.store.bootstrap(root([old]), {"source_receipt": "test"})
+        draft = shard(self.store.chunks, "newer draft")
+        self.store.advance(root([draft]), B)
+        abandoned = self.store.chunks.put(b"abandoned")["digest"]
+        recent = self.store.chunks.put(b"fresh")["digest"]
+        directory = pathlib.Path(self.store.chunks.directory)
+        for key in [old["blocks"][0]["digest"], draft["blocks"][0]["digest"], abandoned]:
+            os.utime(directory / key, (0, 0))
+        with patch.object(self.store.chunks, "prune", wraps=self.store.chunks.prune) as gc:
+            self.store.prune_failed_pull()
+            self.store.prune_failed_pull()
+            gc.assert_called_once()
+        self.assertFalse((directory / abandoned).exists())
+        self.assertTrue((directory / recent).exists())
+        for ref in self.store.retained():
+            self.store.require_chunks(self.store.get(ref)["payload"]["state"])
+        self.assertEqual(len(self.store.retained()), 2)
+
+    def test_peer_staging_and_disk_reserve_survive_reopen_and_preserve_existing_bytes(self):
+        packet = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+        def put(store, value):
+            return store.stage_peer_block(value, hashlib.sha256(value).hexdigest())
+        with patch("biomerte.service_checkpoint.REPLICA_STAGING_BYTES", 8192):
+            put(self.store, b"a" * 4096)
+            put(self.store, b"b" * 4096)
+            with self.assertRaises(ReplicaStorageFull):
+                put(self.store, b"c")
+            with contextlib.closing(CheckpointStore(self.path, "controller", "scope", b"k"*32)) as reopened:
+                with self.assertRaises(ReplicaStorageFull):
+                    put(reopened, b"c")
+                full = types.SimpleNamespace(f_bavail=1, f_frsize=4096)
+                with patch("biomerte.service_checkpoint.os.statvfs", return_value=full):
+                    self.assertEqual(4096, put(reopened, b"a"*4096)["bytes"])
+                    with self.assertRaisesRegex(ReplicaStorageFull, "reserve"):
+                        put(reopened, b"d")
+                self.assertEqual(checkpoint_ref(packet), reopened.head())
+                reopened.require_chunks(packet["payload"]["state"])
+
+    def test_witnessed_pull_preserves_verified_fallback_and_bounds_unpublished_root_receipts(self):
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+        def version(i):
+            desc = shard(self.store.chunks, i)
+            return self.store._sign(dict(base["payload"], state=root([desc]), binding=B, sequence=i,
+                                         previous_digest=base["digest"]))
+        versions = [version(i) for i in range(1, 6)]
+        for packet in versions[:3]:
+            self.store.retain(packet, peer=True)
+        with self.assertRaisesRegex(ReplicaStorageFull, "outstanding"):
+            self.store.retain(versions[3], peer=True)
+        latest = versions[-1]
+        before = self.store.retained()
+        for invalid, wrong in [(dict(latest, signature="bad"), checkpoint_ref(latest)),
+                               (latest, checkpoint_ref(versions[3]))]:
+            with self.assertRaises(CheckpointError):
+                self.store.begin_witnessed_pull(invalid, wrong)
+            self.assertEqual(before, self.store.retained())
+        self.store.begin_witnessed_pull(latest, checkpoint_ref(latest))
+        fallback = checkpoint_ref(versions[2])
+        self.assertEqual([fallback], self.store.retained())
+        self.assertEqual(fallback, self.store.head())
+        # An interrupted attempt leaves the fallback entirely readable.
+        self.store.prune_failed_pull()
+        self.store.require_chunks(self.store.get(fallback)["payload"]["state"])
+        self.store.retain_witnessed_offer(latest)
+        self.assertEqual([checkpoint_ref(latest)], self.store.retained())
+
+    def test_damaged_fallback_preserves_older_valid_roots_and_cancelled_pins_cannot_bypass_quota(self):
+        import threading
+        genesis = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+        damaged = self.store.advance(root([shard(self.store.chunks, "broken")]), B)
+        key = next(iter(state_blocks(damaged["payload"]["state"])))
+        (pathlib.Path(self.store.chunks.directory) / key).write_bytes(b"bad")
+        raw = canonical([["artifacts", "artifact-1", "a" * 8000]])
+        wanted = describe_shard("artifacts", hashlib.sha256(b"artifact-1").hexdigest()[:2], raw)
+        packet = self.store._sign(dict(damaged["payload"], sequence=2, state=root([wanted])))
+        cancelled = threading.Event()
+        self.store.begin_witnessed_pull(packet, checkpoint_ref(packet), cancelled)
+        self.assertIn(checkpoint_ref(genesis), self.store.retained())
+        cancelled.set()
+        with patch("biomerte.service_checkpoint.REPLICA_STAGING_BYTES", 4096):
+            with self.assertRaises(ReplicaStorageFull):
+                self.store.stage_peer_block(raw, wanted["blocks"][0]["digest"])
+        self.store.require_chunks(genesis["payload"]["state"])
 
     def test_restore_is_exact_and_corruption_rolls_back_the_whole_replacement(self):
         try:
@@ -429,6 +554,107 @@ class ControllerRestoreModes(unittest.TestCase):
             # Changed/deleted reference projections must stay fail closed until rebuilt.
             self.assertIn(("artifacts", "remove"),
                           db.execute("SELECT * FROM retention_ref_dirty").fetchall())
+
+    def test_warm_verified_base_hashes_all_bytes_but_decodes_only_dirty_and_changed_shards(self):
+        from biomerte import controller_restore
+        rows = [["runs", "old", {"n": 1}], ["actions", "keep", {"n": 2}],
+                ["artifacts", "same", {"n": 3}], ["removed", "gone", True]]
+        baseline = self.packet(rows)
+        self.apply(baseline)
+        updated = self.packet([rows[0], ["actions", "keep", {"n": 4}], rows[2]])
+        with contextlib.closing(self.database()) as db:
+            db.execute("UPDATE records SET value='{}' WHERE kind='runs'")
+            db.execute("INSERT OR REPLACE INTO records VALUES('foreign','extra','1')")
+        counts, reads = [], []
+        parse = controller_restore.canonical_shard_rows
+        def record(shard, raw):
+            counts.append(shard["kind"])
+            return parse(shard, raw)
+        def read(key):
+            reads.append(key)
+            return self.chunks.get(key)
+        with patch.object(controller_restore, 'canonical_shard_rows', record):
+            self.apply(updated, read)
+            self.assertEqual(["actions", "runs"], sorted(counts))
+            self.assertEqual(sum(len(s["blocks"]) for s in updated["payload"]["state"]["shards"]), len(reads))
+            counts.clear()
+            self.apply(updated, read)
+            self.assertEqual([], counts)
+        self.assert_rows([rows[0], ["actions", "keep", {"n": 4}], rows[2]])
+
+    def test_warm_unchanged_corrupt_shard_aborts_changed_rows_and_retains_dirty_proof(self):
+        rows = [["actions", "first", 1], ["runs", "last", {"z": 3}]]
+        self.apply(self.packet(rows))
+        with contextlib.closing(self.database()) as db:
+            db.execute("UPDATE records SET value='99' WHERE kind='actions'")
+        packet = self.packet([["actions", "first", 2], rows[1]])
+        bad = packet["payload"]["state"]["shards"][-1]["blocks"][0]["digest"]
+        before = self.snapshot()
+        with self.assertRaises(ChunkError):
+            self.apply(packet, lambda key: b"bad" if key == bad else self.chunks.get(key))
+        self.assertEqual(before, self.snapshot())
+        self.apply(packet)
+        self.assert_rows([["actions", "first", 2], rows[1]])
+
+    def test_replaced_rowid_broken_tracker_or_invalid_baseline_cannot_hide_local_edits(self):
+        expected = [["runs", "original", 1], ["artifacts", "other", 2]]
+        packet = self.packet(expected)
+        self.apply(packet)
+        with contextlib.closing(self.database()) as db:
+            rowid = db.execute("SELECT rowid FROM records WHERE kind='runs'").fetchone()[0]
+            db.execute("INSERT OR REPLACE INTO records(rowid,kind,id,value) VALUES(?,'injected','new','9')", (rowid,))
+        self.apply(packet)
+        self.assert_rows(expected)
+        with contextlib.closing(self.database()) as db:
+            db.execute("CREATE TABLE destination(id TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO destination VALUES('original')")
+            db.execute("CREATE TRIGGER fail_move AFTER UPDATE ON records BEGIN INSERT INTO destination VALUES(OLD.id); END")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE OR FAIL records SET kind='displaced' WHERE kind='runs'")
+            db.execute("DROP TRIGGER fail_move")
+        self.apply(packet)
+        self.assert_rows(expected)
+        with contextlib.closing(self.database()) as db:
+            db.execute("UPDATE controller_restore_base SET manifest='[]'")
+            db.execute("INSERT INTO records VALUES('extra','old','7')")
+        self.apply(packet)
+        self.assert_rows(expected)
+
+    def test_writable_incremental_blob_edits_are_repaired_from_the_witnessed_bytes(self):
+        expected = [["artifacts", "record", {"n": 100}]]
+        self.apply(self.packet(expected))
+        with contextlib.closing(self.database()) as db:
+            rowid = db.execute("SELECT rowid FROM records").fetchone()[0]
+            if hasattr(db, "blobopen"):
+                with db.blobopen("records", "value", rowid, readonly=False) as blob:
+                    blob.write(b'{"n":999}')
+                self.assertEqual('{"n":999}', db.execute("SELECT value FROM records").fetchone()[0])
+            else:
+                db.execute("UPDATE records SET value='{}'")
+        self.apply(self.packet(expected))
+        self.assert_rows(expected)
+
+    def test_legacy_and_new_nullable_keys_are_removed_from_the_complete_canonical_state(self):
+        local = self.Store(str(self.home), "site")
+        local.close()
+        expected = [["artifacts", "known", {"value": 1}]]
+        for key in (None, None, sqlite3.Binary(b"key")):
+            with contextlib.closing(self.database()) as db:
+                db.execute("INSERT INTO records VALUES('legacy',?,'1')", (key,))
+            self.apply(self.packet(expected))
+            self.assert_rows(expected)
+
+    def test_noncanonical_input_never_becomes_a_materialized_base(self):
+        import hashlib
+        key = 'pretty'
+        prefix = hashlib.sha256(key.encode()).hexdigest()[:2]
+        for raw in (b'[["runs","pretty",{"a": 1}]]', b'[["runs","pretty",1], ]',
+                    b'[["runs","pretty",{"a":1,"a":1}]]', b'[["runs","pretty",1] ]'):
+            with self.subTest(raw=raw):
+                shard = self.chunks.write_shard('runs', prefix, raw)
+                with self.assertRaises(ChunkError):
+                    self.apply({"payload":{"state":root([shard])}})
+                self.assertFalse(self.marker.exists())
 
     def test_null_raw_value_cannot_be_mistaken_for_unchanged_canonical_data(self):
         rows = [["artifacts", "nullable", None]]
