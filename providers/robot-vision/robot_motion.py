@@ -95,7 +95,9 @@ def request(service, operation, inputs, deadline=None):
     if direct:
         from actuator_control import query
         return query(service.state_dir / "motion.sock", operation, inputs, deadline)
+    session_scope = {}
     if operation == COMMAND and hasattr(service, "robot_sessions"):
+        session_scope = {key: inputs[key] for key in ("session_id", "generation") if key in inputs}
         inputs = service.robot_sessions.allow_motion(inputs)
     snapshot = stream._push_snapshot
     outbox = getattr(receiver, "motion_outbox", None)
@@ -115,15 +117,15 @@ def request(service, operation, inputs, deadline=None):
         admission_deadline = min(deadline if deadline is not None else math.inf, now + MAX_SAMPLE_AGE_S)
         if admission_deadline <= now:
             raise ValueError("expired_intent")
-        outbox.put_nowait((binding, desired, admission_deadline, deadline))
+        outbox.put_nowait((binding, desired, admission_deadline, deadline, session_scope))
     except queue.Full:
         return {**identity, "availability": "unavailable", "reason": "motion_command_pending"}
     return {**identity, "availability": "available", "delivery": "queued"}
 
 
-async def deliver(socket, outbox, packet, interval, secret, last):
+async def deliver(socket, outbox, packet, interval, secret, last, sessions=None):
     try:
-        binding, desired, deadline, source_expiry = outbox.get_nowait()
+        binding, desired, deadline, source_expiry, *scope = outbox.get_nowait()
     except queue.Empty:
         return last
     current = capture_binding(packet)
@@ -143,5 +145,19 @@ async def deliver(socket, outbox, packet, interval, secret, last):
         expires = min(expires, issued + int((source_expiry - interval[1]) * 1e6))
         if expires <= issued:
             return last
-    await socket.send(json.dumps(sign(packet, desired, sequence, secret, issued=issued, expires=expires)))
+    async def send(expiry):
+        if expiry > issued:
+            await socket.send(json.dumps(sign(packet, desired, sequence, secret, issued=issued, expires=expiry)))
+    if sessions is None:
+        await send(expires)
+    else:
+        try:
+            with sessions.motion_guard({**desired, **(scope[0] if scope else {})}) as (_, limit):
+                if limit is not None:
+                    expires = min(expires, issued + int((limit - interval[1]) * 1e6))
+                if expires <= issued:
+                    return last
+                await send(expires)
+        except ValueError:
+            return last
     return binding, sequence

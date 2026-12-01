@@ -35,6 +35,7 @@ public:
     const uint8_t* angles() const { return angles_; }
     State state() const { return state_; }
     Action action() const { return action_; }
+    uint32_t completedWalkCycles() const { return completedCycles_; }
     uint8_t stance() const { return stance_; }
     uint8_t keyframe() const { return active_.length ? frame_ : 255; }
 
@@ -100,6 +101,7 @@ public:
                 state_ = State::Idle;
                 return;
             }
+            ++completedCycles_;
             // A direction press owns one complete factory program. Renewals only
             // decide whether to wrap; they never truncate or rewind a keyframe.
             if (completeCycle_ && now - walkStart_ >= walkLease_) {
@@ -140,6 +142,7 @@ private:
     size_t frame_ = 0;
     uint32_t started_ = 0;
     uint32_t lastLink_ = 0;
+    uint32_t completedCycles_ = 0;
     uint32_t walkStart_ = 0;
     uint16_t walkLease_ = 0;
     bool completeCycle_ = false;

@@ -32,6 +32,7 @@ from ground_projection import calibration_errors, project_ground, visual_intrins
 from vision_config import DEFAULT_STATE, atomic_json, load_config, sensor_transport
 from sensor_profile import bind_receivers, features, profile_packet, profile_streams, requirement, sensors
 from robot_profiles import bind_robot_state, model_definition, prepare_robot, robot_identity
+from range_contracts import RANGE_OPERATIONS
 import robot_motion
 from vision_store import VisionStore
 from metric_sessions import METRIC_CAPABILITIES, MetricCalibration
@@ -63,7 +64,7 @@ CAPABILITIES = [
     "robot.camera.light.status", "robot.camera.light.set",
     "robot.ahrs.status", "robot.ahrs.snapshot", "robot.ahrs.calibrate",
     robot_motion.STATUS, robot_motion.COMMAND, "robot.descriptor", "robot.odometry", "robot.ahrs.align",
-] + ["robot.video.import.read", "robot.video.import.write", "robot.map.snapshot", "robot.vision.schemas", "robot.vision.rig.status","robot.vision.rig.configure"] + METRIC_CAPABILITIES + PORTABLE_OPERATIONS + RADIO_CAPABILITIES
+] + ["robot.video.import.read", "robot.video.import.write", "robot.map.snapshot", "robot.vision.schemas", "robot.vision.rig.status","robot.vision.rig.configure"] + METRIC_CAPABILITIES + PORTABLE_OPERATIONS + RADIO_CAPABILITIES + RANGE_OPERATIONS + ["robot.session.control"]
 LOG = logging.getLogger("robot-vision")
 
 
@@ -131,8 +132,10 @@ class VisionService:
             from radio_tracking import RadioTracking
             self.radio = RadioTracking(config["camera"], radio_config, self.state_dir,
                                        source=radio_source, model=radio_model)
-        self.capabilities = [name for name in CAPABILITIES
-                             if self.radio is not None or name not in RADIO_CAPABILITIES]
+        conditional = {*RANGE_OPERATIONS, "robot.session.control"}
+        if self.radio is None:
+            conditional.update(RADIO_CAPABILITIES)
+        self.capabilities = [name for name in CAPABILITIES if name not in conditional]
         self.capabilities = [op for op in self.capabilities
                              if requirement(op) is None or requirement(op) in self.profile_features]
         if (robot_motion.COMMAND in self.capabilities and
@@ -176,7 +179,7 @@ class VisionService:
         if "lidar" in backends:
             from range_pose_graph import PoseGraph
             from range_world import RangeWorld
-            from range_navigation import Navigation, RANGE_OPERATIONS
+            from range_navigation import Navigation
             world_db = mapping_config.get("world_db", self.state_dir / "range-world.sqlite3")
             self.range_world = RangeWorld(world_db, mapping_config.get("world_id", self.robot_identity["robot_id"]),
                                           mapping_config.get("resolution_m", .1))
@@ -1378,7 +1381,7 @@ class VisionService:
             T = np.asarray(front["T_robot_camera"], float) if front.get("T_robot_camera") is not None else None
             rig=getattr(self,"camera_rig",None)
             definition["cameras"]={front.get("role", self.primary_camera_role):{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
-            if rig is not None and T is not None and (getattr(self, "legacy_rover", True) or rig.config["rear"]["enabled"]):
+            if rig is not None and T is not None and "rear" in self.stream_profile["camera_roles"][1:]:
                 rearT=T@np.asarray(rig.config["rear"]["T_front_camera_rear_camera_m"])
                 definition["cameras"]["rear"]={"source_id":rig.config["rear"]["camera"].get("source_id"),
                     "T_robot_camera":rearT.tolist(),"position_body_m":rearT[:3,3].tolist(),
@@ -1752,9 +1755,8 @@ class VisionService:
 
     def _check_map_robot(self, info):
         identity = getattr(self, "robot_identity", robot_identity({}))
-        owner = (info.get("metadata") or {}).get("robot_id")
-        if owner is None and identity["robot_id"] == "rover":
-            return
+        # Unlabelled historical maps belong to the original, implicit instance.
+        owner = (info.get("metadata") or {}).get("robot_id") or robot_identity({})["robot_id"]
         if owner != identity["robot_id"]:
             raise ValueError("map_belongs_to_another_robot")
 

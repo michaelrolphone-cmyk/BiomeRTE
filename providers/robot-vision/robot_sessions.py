@@ -44,24 +44,39 @@ class RobotSessions:
 
     @contextmanager
     def guard(self, session_id, generation):
-        if not self.current(session_id, generation):
-            raise ValueError("robot_session_expired_or_superseded")
-        yield
+        # Hold a shared snapshot for this bounded pulse/queue admission. The private
+        # custody database uses SQLite's rollback journal so a competing generation
+        # cannot commit its replacement while the admitted actuator send is running.
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM custody WHERE slot=1").fetchone()
+            if not self.live(row) or (session_id, generation) != (row["lease"], row["generation"]):
+                raise ValueError("robot_session_expired_or_superseded")
+            yield time.monotonic() + max(0, row["until"] - time.time())
 
-    def allow_motion(self, inputs):
+    @contextmanager
+    def motion_guard(self, inputs):
         data = dict(inputs)
         lease = data.pop("session_id", None)
         generation = data.pop("generation", None)
+        emergency = (data.get("mode"), data.get("action")) == ("stop", "none")
         with closing(self.connect()) as db:
+            db.execute("BEGIN")
             row = db.execute("SELECT * FROM custody WHERE slot=1").fetchone()
-        if (data.get("mode"), data.get("action")) == ("stop", "none"):
+            deadline = None
+            if self.live(row):
+                if (lease, generation) != (row["lease"], row["generation"]):
+                    if not emergency or lease is not None:
+                        raise ValueError("robot_session_held")
+                else:
+                    deadline = time.monotonic() + max(0, row["until"] - time.time())
+            elif (lease is not None or generation is not None) and not emergency:
+                raise ValueError("robot_session_expired_or_superseded")
+            yield data, deadline
+
+    def allow_motion(self, inputs):
+        with self.motion_guard(inputs) as (data, deadline):
             return data
-        if self.live(row):
-            if (lease, generation) != (row["lease"], row["generation"]):
-                raise ValueError("robot_session_held")
-        elif lease is not None or generation is not None:
-            raise ValueError("robot_session_expired_or_superseded")
-        return data
 
     def apply(self, request, fence):
         command = request.get("action")
@@ -79,6 +94,8 @@ class RobotSessions:
             now = time.time()
             if issued > now + 2 or (command != "status" and issued + ttl <= now):
                 raise ValueError("expired_session_intent")
+            if row and same and issued < row["opened"]:
+                raise ValueError("stale_session_intent")
             if command == "open":
                 if not same:
                     if row and generation <= row["generation"]:
@@ -118,6 +135,21 @@ class RobotSessions:
             import robot_motion
             if command not in service.capabilities or args.get("mode") in {"routine", "gait"}:
                 raise ValueError("session_requires_bounded_motion_step")
+            if "steps" in args:
+                if (args.get("mode") != "walk" or args.get("robot_id") != service.robot_identity["robot_id"]
+                        or service.navigation is None or not isinstance(fence.get("operation_id"),str)
+                        or set(args)-{"session_id","generation","robot_id","mode","action","steps",
+                                      "max_duration_s","max_distance_m","bounds","stop_on"}):
+                    raise ValueError("invalid_counted_walk")
+                allowed = service.robot_definition.get("control",{}).get("modes",{}).get("walk",[])
+                if args.get("action") not in allowed or type(args["steps"]) is not int or not 1 <= args["steps"] <= 100:
+                    raise ValueError("invalid_counted_walk")
+                budget = args.get("max_duration_s", min(600, args["steps"]*10+5))
+                if type(budget) not in (int,float) or not math.isfinite(budget) or not 0 < budget <= 600:
+                    raise ValueError("invalid_walk_duration")
+                return service.navigation.query("robot.motion.walk_steps",
+                    dict(args, max_duration_s=budget), operation_id=fence["operation_id"],
+                    expires_at=fence["created_at"] + budget)
             # Enforce intent age at the actuator. A late RPC cannot energize it.
             left = min(.4 + fence["created_at"] - time.time(), state["expires_at"] - time.time())
             if left <= 0:

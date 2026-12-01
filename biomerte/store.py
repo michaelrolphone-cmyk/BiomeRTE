@@ -479,7 +479,7 @@ class Store:
         self._writer_thread.check = check
         # A maintenance or provider result may release a lease inside an
         # otherwise local operation. Observe guard changes in the same commit.
-        changed = [False, False]
+        changed = dict(critical=False, changed=False, keys=set())
         self._writer_thread.changed_fences = changed
         try:
             yield changed
@@ -719,9 +719,20 @@ class Store:
                         check()
                 observed = getattr(self._writer_thread, 'changed_fences', None)
                 if observed is not None and tx.changes:
-                    observed[1] = True
-                    if any(kind in ('guards', '_fence_generations') for kind, key in tx.changes):
-                        observed[0] = True
+                    observed['changed'] = True
+                    for (kind, key), row in tx.changes.items():
+                        if kind in ('guards', '_fence_generations'):
+                            observed['critical'] = True
+                            observed['keys'].add(('resource', key))
+                        if kind not in ('guards', 'leases', 'actions', '_stream_grants'):
+                            continue
+                        if kind != 'guards':
+                            field = {'leases': 'lease', 'actions': 'operation', '_stream_grants': 'session'}[kind]
+                            observed['keys'].add((field, key))
+                        if isinstance(row, dict):
+                            for field in ('resource', 'lease', 'session'):
+                                if row.get(field):
+                                    observed['keys'].add((field, row[field]))
                 if self.remote and tx.changes:
                     owner[1] = 'encode-proposal'
                     changes = [[k, i, v] for (k, i), v in sorted(tx.changes.items())]

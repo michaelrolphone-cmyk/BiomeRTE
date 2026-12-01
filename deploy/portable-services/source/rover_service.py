@@ -427,6 +427,22 @@ def map_snapshot(rover):
     return read
 
 
+async def start_drive_owner(rover, directory):
+    """Opt in from the particular vision profile sharing this private state directory."""
+    path = pathlib.Path(directory) / "config.json"
+    if not path.is_file():
+        return None
+    config = read_json(str(path))
+    drive = (config.get("mapping", {}).get("navigation", {}).get("drive") or {})
+    if drive.get("contract") != "device.outputs.stream:1":
+        return None
+    from bounded_drive_owner import DriveOwner
+    robot_id = config.get("robot", {}).get("id","rover")
+    owner = DriveOwner(rover, directory, robot_id, drive["resource"], drive["masks"])
+    await owner.start()
+    return owner
+
+
 async def run():
     home=pathlib.Path.home()/'.local/share/biome-rover-server'
     from logging.handlers import RotatingFileHandler
@@ -479,7 +495,10 @@ async def run():
     for sig in (signal.SIGTERM,signal.SIGINT):
         loop.add_signal_handler(sig,stopped.set)
     waiter=None
+    drive = None
     try:
+        drive = await start_drive_owner(rover, os.environ.get("ROVER_NAVIGATION_STATE",
+                                           str(home.with_name("biome-robot-vision"))))
         await web.TCPSite(runner,'127.0.0.1',8093).start()
         transport=asyncio.create_task(Outbound(PUBLIC,'http://127.0.0.1:8093',secret,rover.local_router,
                                                shared_site_vision=True).run())
@@ -493,6 +512,8 @@ async def run():
         if waiter:
             waiter.cancel()
             with contextlib.suppress(asyncio.CancelledError):await waiter
+        if drive:
+            await drive.close()
         await runner.cleanup()
         clock_start.cancel()
         await asyncio.gather(clock_start,return_exceptions=True)

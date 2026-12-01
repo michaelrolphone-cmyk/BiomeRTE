@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import json
+import sqlite3
 import time
 from .stream_router import decode
 
@@ -51,6 +52,13 @@ class Rover:
             self._queues.pop(record, None)
 
     def broadcast(self, lane, message):
+        if lane == "control" and getattr(self, "drive_guard", None) is not None:
+            metadata, _ = decode(message)
+            battery = metadata.get("battery_percent")
+            descriptor = self.descriptors.get("device.outputs.stream:1", {})
+            if (descriptor and all(metadata.get(k) == descriptor.get(k) for k in ("authority","epoch","generation"))
+                    and type(battery) in (int,float) and 0 <= battery <= 100):
+                self.drive_battery = (time.monotonic(),battery)
         if lane in ('vision', 'map'):
             metadata, unused = decode(message, 4194304, lane=lane)
             revision = metadata.get('map_revision') if lane == 'vision' else metadata.get('revision')
@@ -69,15 +77,20 @@ class Rover:
                 inbox.get_nowait()
             inbox.put_nowait(message)
 
-    def desired(self, mask, ttl_ms=250):
+    def desired(self, mask, ttl_ms=250, *, custody=None):
         if type(mask) is not int or not 0 <= mask <= 63 or type(ttl_ms) is not int or not 20 <= ttl_ms <= 1000:
             raise ValueError('Invalid desired output state')
+        guard = getattr(self, "drive_guard", None)
+        if guard is not None:
+            guard(mask, custody)
         if not self.control_ready:
             raise RuntimeError('Control stream unavailable')
         self.sequence += 1
         now = self.clock.lower() if self.clock else time.time()
         value = dict(type='desired', sequence=self.sequence, outputs={'mask':mask},
                      issued_at=now, expires_at=now + ttl_ms/1000)
+        if custody is not None:
+            value["_robot_custody"] = list(custody)
         if self.intent.full():self.intent.get_nowait()
         self.intent.put_nowait(value)
         return {'accepted_sequence':self.sequence,'received_or_applied':False}
@@ -227,6 +240,16 @@ class Rover:
                     while True:
                         intent=await self.intent.get()
                         if not self.control_ready:continue
+                        owner = intent.pop("_robot_custody", None)
+                        guard = getattr(self, "drive_guard", None)
+                        if guard is not None:
+                            try:
+                                remaining = guard(intent["outputs"]["mask"], owner)
+                                if remaining is not None:
+                                    now_lower = self.clock.lower() if self.clock else time.time()
+                                    intent["expires_at"] = min(intent["expires_at"], now_lower+remaining)
+                            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                                continue
                         # The motion endpoint checks the issuer's original deadline.
                         if descriptor.get('contract') != 'robot.motion.stream:1':
                             now = self.clock.upper() if self.clock else time.time()

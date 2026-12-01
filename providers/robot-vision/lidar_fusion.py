@@ -339,7 +339,7 @@ class LidarFusion:
         while not self.stop.is_set():
             self.event.wait(.2);self.event.clear()
             with self.lock:item=self.pending;self.pending=None
-            if self.survey_landmarks and getattr(self.service,"camera_mapping",True):
+            if self.survey_landmarks and getattr(getattr(self,"service",None),"camera_mapping",True):
                 try:self.local_slam.bootstrap()
                 except Exception as exc:self.local_slam.state["error"]=str(exc)[:180]
             if not item:continue

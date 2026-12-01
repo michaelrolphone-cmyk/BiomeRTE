@@ -65,7 +65,7 @@ class ProfileTests(unittest.TestCase):
         m.update(profile="fixture", control={}, features=[])
         m["rig"]["sensors"]=[dict(m["rig"]["sensors"][0], facing="rear",id="camera.rear",
                                    hardware={"board":"front","wire_ids":["front"]})]
-        m["camera"]={"role":"rear","T_robot_camera":None}
+        del m["camera"]
         ident={"robot_id":"third","model":"fixture"}
         service=self.service(ident,m)
         health=service.query("robot.vision.status", {"provider_only":True})

@@ -25,9 +25,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/identity.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease.",
+      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody.",
       "bytes": 20650,
-      "packaged_sha256": "1b5a82b179f3291cdbaa1a40eebb7f9c43d3d7de41e51570df6bab0daeb550c2",
+      "packaged_sha256": "0b9722277897b523121f6365c60611f3e4705c61d045b44e617900c94b05067f",
       "path": "biomerte/rover.py",
       "sha256": "9a47811b473fa385a724d910024ac319010b7ef43b259859ebb2b2c93bda3af1",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/biomerte/rover.py"
@@ -99,9 +99,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_routes.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained. Local navigation shares the paired output stream under robot-session custody.",
       "bytes": 25244,
-      "packaged_sha256": "7c3df75af233480504a2e10554f7e309f0fab789ff5787ec67304c90146d5e91",
+      "packaged_sha256": "79b5f4a50659537d7580d6c010b7ebb7ef915be583e52276333cc5c9f3332d82",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"

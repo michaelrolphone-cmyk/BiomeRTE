@@ -158,7 +158,7 @@ class ManagedEvents:
             return self._barrier_override(publish)
         async def check():
             if publish:
-                sequence = self.daemon.execution.dirty(witnessed=True)
+                sequence = self.daemon.execution.dirty()
                 if not await self.daemon.execution.wait_for(sequence):
                     raise Fault("Event checkpoint durability pending", 503)
             self.daemon.require_effect()

@@ -105,6 +105,57 @@ class RangeTests(unittest.TestCase):
         self.assertEqual(status["state"],"fault")
         self.assertEqual(status["last_fault"],"lost_localization")
 
+    def test_counted_walk_renews_locally_and_replay_does_not_repeat_steps(self):
+        from robot_sessions import RobotSessions
+        self.service.robot_identity = {"robot_id":"spider","model":"legged"}
+        self.service.robot_sessions = RobotSessions(self.db.parent)
+        self.service.robot_definition = {"control":{"modes":{"walk":["forward"]}}}
+        self.service.capabilities = ["robot.motion.command"]
+        cfg = dict(qualification="measured",height_m=.1,body_bottom_m=0.,body_radius_m=.02,
+                   stopping_distance_m=.02,speed_upper_m_s=.2)
+        nav = Navigation(self.service,self.graph,cfg)
+        self.service.navigation = nav
+        self.addCleanup(nav.close)
+        fence = dict(lease="operator",generation=4,created_at=time.time(),operation_id="work-id")
+        self.service.robot_sessions.apply({"action":"open"},fence)
+        origin, last, stopped, completed, gap = None, None, False, 0, False
+        pulses = []
+        def actuator(_, operation, inputs, deadline=None):
+            nonlocal origin, last, stopped, completed, gap
+            now = time.monotonic()
+            if operation.endswith(".status"):
+                if origin and not stopped:
+                    completed = int((now-origin)/.13)
+                motion = dict(state=0 if origin is None or stopped else 1, action="forward",session="firmware-session",
+                    joints={"actuator_boot":"boot"}, completed_walk_cycles=completed,control_source="socket",battery_percent=90)
+                return dict(availability="available",motion_sample_fresh=True,command_route_ready=True,motion=motion)
+            if inputs["mode"] == "stop":
+                stopped = True
+            else:
+                if last is not None and now >= last:
+                    gap = True
+                pulses.append(now)
+                origin = now if origin is None else origin
+                last = deadline
+            return dict(availability="available",delivery="queued")
+        def location():
+            now = time.monotonic()
+            self.graph.live_scan = (now,np.array([[1.,0,.06]]))
+            return dict(valid=True,world_id="house",T_world_body=np.eye(4).tolist(),range_revision=1,observed_monotonic_s=now)
+        req = {"action":"robot.motion.command","arguments":dict(robot_id="spider",mode="walk",action="forward",steps=10)}
+        safe = {(i,j) for i in range(-3,4) for j in range(-3,4)}
+        with patch.object(self.graph,"location",location), patch("range_navigation.cells_for_route",return_value=(safe,safe)), \
+                patch("robot_motion.request",actuator):
+            initial = self.service.robot_sessions.query(self.service,req,fence)
+            nav.thread.join(3)
+            result = self.service.robot_sessions.query(self.service,req,fence)
+        self.assertEqual(initial["run_id"],result["run_id"])
+        self.assertEqual(result["state"],"finished",result)
+        self.assertEqual(result["completed_steps"],10)
+        self.assertEqual(result["stop_delivery"],"observed_gait_stopped")
+        self.assertGreater(len(pulses),10)
+        self.assertFalse(gap)
+
     def test_running_pulse_is_bounded_and_stops_on_cancel_and_session_loss(self):
         points, normals = walls()
         for _ in range(2):

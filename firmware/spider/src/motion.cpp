@@ -343,6 +343,7 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["ota_hostname"] = ArduinoOTA.getHostname();
 #endif
     status["timed_gaits"] = true;
+    status["completed_walk_cycles"] = motion.completedWalkCycles();
     status["last_accepted_sequence"] = acceptedSequence;
     status["last_acknowledged_sequence"] = acceptedSequence;
     status["action"] = actionLabel(motion.action());

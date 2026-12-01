@@ -86,6 +86,9 @@ def _receiver_process(state_dir, delivery, stop, images, window, config, motion_
     if control_settings is not None:
         from actuator_control import ActuatorControl
         receiver.control = ActuatorControl(receiver, *control_settings)
+    if motion_outbox is not None and receiver.sessions is None:
+        from robot_sessions import RobotSessions
+        receiver.sessions = RobotSessions(state_dir)
     receiver.stop=stop
     receiver.motion_outbox = motion_outbox
     receiver.metrics.update(execution='independent_process',worker_pid=multiprocessing.current_process().pid)

@@ -6,8 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from .api import OPERATIONS
+from .checkpoint_archive import CustodyPending
 from .runtime_metrics import metrics
-from .store import Fault
+from .store import Fault, encode
 
 
 def read_only(message):
@@ -42,7 +43,7 @@ def requires_witness(message, result):
 def hands_out_work(message):
     operation = (message.get("envelope") or {}).get("operation")
     return (message.get("type") in ("inspect", "capability_demand")
-            or operation in ("provider.poll", "stream.inspect", "stream.attach", "stream.resume"))
+            or operation in ("provider.poll", "provider.claim", "stream.inspect", "stream.attach", "stream.resume"))
 
 
 class ManagedExecution:
@@ -50,6 +51,8 @@ class ManagedExecution:
         self.daemon = daemon
         self.store = daemon.app.stores["site"]
         self.reader_handles = []
+        self.status_groups = {}
+        self.status_tasks = set()
         self.reader_lock = threading.Lock()
         self.readers = ThreadPoolExecutor(max_workers=16, thread_name_prefix="controller-read",
                                           initializer=self.bind_reader)
@@ -61,7 +64,9 @@ class ManagedExecution:
         self.keys = {}
         self.changed = asyncio.Event()
         self.acknowledged = asyncio.Condition()
-        self.sequence = self.published = self.witness_sequence = 0
+        self.sequence = self.published = self.unscoped_witness = 0
+        self.pending_witness = {}
+        self.custody_unavailable = False
         self.activation_lock = asyncio.Lock()
         self.active_phase = False
         self.dirty_since = None
@@ -71,10 +76,14 @@ class ManagedExecution:
         with self.reader_lock:
             self.reader_handles.append(connection)
 
-    def dirty(self, witnessed=False):
+    def dirty(self, witnessed=False, keys=()):
         self.sequence += 1
         if witnessed:
-            self.witness_sequence = self.sequence
+            if keys:
+                for key in keys:
+                    self.pending_witness[key] = self.sequence
+            else:
+                self.unscoped_witness = self.sequence
         if self.dirty_since is None:
             self.dirty_since = time.monotonic()
         self.changed.set()
@@ -83,6 +92,49 @@ class ManagedExecution:
 
     async def read(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.readers, fn, *args)
+
+    async def status_read(self, envelope):
+        # The next event-loop turn seals the group before SQLite opens its
+        # snapshot. A later arrival always starts a new read, even if an old
+        # group's database query is still running.
+        auth = envelope.get("auth")
+        if not isinstance(auth, dict):
+            return await self.read(self.daemon.authority.call, envelope, False)
+        scope = encode([envelope.get("site"), envelope.get("realm"), envelope.get("controller"),
+                        auth.get("actor"), envelope.get("arguments")])
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        if scope not in self.status_groups:
+            self.status_groups[scope] = []
+            loop.call_soon(self.start_status_read, scope)
+        self.status_groups[scope].append((envelope, future))
+        return await future
+
+    def start_status_read(self, scope):
+        group = self.status_groups.pop(scope)
+        task = asyncio.create_task(self.resolve_status_read(group))
+        self.status_tasks.add(task)
+        task.add_done_callback(self.status_tasks.discard)
+
+    async def resolve_status_read(self, group):
+        pending = [(envelope, future) for envelope, future in group if not future.done()]
+        if not pending:
+            return
+        try:
+            if len(pending) == 1:
+                replies = [await self.read(self.daemon.authority.call, pending[0][0], False)]
+            else:
+                replies = await self.read(self.daemon.authority.call_status_group,
+                                          [envelope for envelope, _ in pending])
+        except Exception as error:
+            replies = [error] * len(pending)
+        for (_, future), reply in zip(pending, replies):
+            if future.done():
+                continue
+            if isinstance(reply, Exception):
+                future.set_exception(reply)
+            else:
+                future.set_result(reply)
 
     @asynccontextmanager
     async def serialize(self, key):
@@ -100,9 +152,11 @@ class ManagedExecution:
                 del self.keys[key]
 
     async def write(self, key, fn, *, message=None, check_dirty=False, deadline=None):
+        queued_at = time.monotonic()
+        band = metrics.current_band()
         async with self.serialize(key):
             future = asyncio.get_running_loop().create_future()
-            self.queue.put_nowait((future, fn, message, check_dirty, deadline))
+            self.queue.put_nowait((future, fn, message, check_dirty, deadline, band, queued_at))
             if self.writer_task is None or self.writer_task.done():
                 self.writer_task = asyncio.create_task(self.drain())
             return await future
@@ -110,7 +164,7 @@ class ManagedExecution:
     async def drain(self):
         loop = asyncio.get_running_loop()
         while not self.queue.empty():
-            future, fn, message, check_dirty, deadline = self.queue.get_nowait()
+            future, fn, message, check_dirty, deadline, band, queued_at = self.queue.get_nowait()
             if future.cancelled():
                 continue
             try:
@@ -119,14 +173,16 @@ class ManagedExecution:
                 self.daemon.require_effect()
                 self.transaction_finished = loop.create_future()
                 def transaction():
+                    metrics.writer_started(band, queued_at)
                     self.daemon.require_effect()
                     with self.store.effect_guard(self.daemon.require_effect) as changed_fences:
                         result = fn()
-                    changed = changed_fences[1] or (check_dirty and self.daemon.authority.checkpoint_is_dirty())
-                    return result, changed, changed_fences[0]
+                    changed = changed_fences['changed'] or (check_dirty and self.daemon.authority.checkpoint_is_dirty())
+                    return result, changed, changed_fences
                 result, changed, changed_fences = await loop.run_in_executor(self.writer, transaction)
-                witness = changed_fences or requires_witness(message or {}, result)
-                sequence = self.dirty(witness) if changed else self.witness_sequence
+                witness = changed_fences['critical'] or requires_witness(message or {}, result)
+                keys = changed_fences['keys'] | self.scope_keys(message or {}, result)
+                sequence = self.dirty(witness, keys) if changed else self.required_witness(keys)
                 if not future.done():
                     future.set_result((result, sequence, witness))
             except Exception as exc:
@@ -137,29 +193,57 @@ class ManagedExecution:
                     self.transaction_finished.set_result(None)
                     self.transaction_finished = None
 
+    @staticmethod
+    def scope_keys(message, result):
+        args = (message.get("envelope") or {}).get("arguments") or message.get("scope") or {}
+        keys = set()
+        for row in (message, args, result):
+            if not isinstance(row, dict):
+                continue
+            for field in ("resource", "lease", "session", "operation"):
+                value = row.get(field)
+                if isinstance(value, str) and value:
+                    keys.add((field, value))
+        if isinstance(result, dict) and isinstance(result.get("id"), str):
+            # The returned object may be a lease, an action or a stream.
+            for field in ("lease", "operation", "session"):
+                keys.add((field, result["id"]))
+        return keys
+
+    def required_witness(self, keys):
+        return max([self.unscoped_witness] + [self.pending_witness.get(key, 0) for key in keys])
+
     async def handout(self, fn, message, deadline):
         # A SQLite commit may become visible just before the event loop marks
-        # its sequence dirty. Wait for that one commit's bookkeeping, then
-        # repeat the authenticated read if its physical fence has changed.
+        # it dirty. Settle that short transaction before inspecting its fences.
+        operation = (message.get("envelope") or {}).get("operation")
         while deadline is None or time.monotonic() < deadline:
-            before = self.witness_sequence
+            before = self.sequence
             result = await self.read(fn, message)
             current = self.transaction_finished
             if current is not None:
                 await asyncio.shield(current)
-            version = self.witness_sequence
+            if operation == "provider.poll":
+                # The same provider may serve many robots. Leave unrelated
+                # entries available while a specific grant is awaiting witness.
+                result = dict(result)
+                for field in ("fences", "actions", "streams", "activations"):
+                    result[field] = [item for item in result.get(field, [])
+                                     if self.required_witness(self.scope_keys(message, item)) <= self.published]
+                return result
+            version = self.required_witness(self.scope_keys(message, result))
             if not await self.wait_for(version):
                 raise Fault("Witnessed work is pending", 503)
-            if before == version == self.witness_sequence:
+            if before >= version:
                 return result
         raise Fault("Managed controller request expired before dispatch", 503)
 
     async def wait_for(self, seq):
         async with self.acknowledged:
             try:
-                await asyncio.wait_for(self.acknowledged.wait_for(lambda: self.published >= seq),
+                await asyncio.wait_for(self.acknowledged.wait_for(lambda: self.published >= seq or self.custody_unavailable),
                                        self.daemon.config.get("witness_wait_s", 5))
-                return True
+                return self.published >= seq
             except asyncio.TimeoutError:
                 return False
 
@@ -183,17 +267,28 @@ class ManagedExecution:
                 async with self.daemon.lock:
                     await asyncio.wait_for(self.daemon.publish(), 30)
                 async with self.acknowledged:
+                    self.custody_unavailable = False
                     self.published = sequence
+                    self.pending_witness = {key: version for key, version in self.pending_witness.items()
+                                            if version > sequence}
                     metrics.published(sequence)
                     self.acknowledged.notify_all()
                 delay = 1
             except Exception as exc:
+                if isinstance(exc, CustodyPending):
+                    async with self.acknowledged:
+                        self.custody_unavailable = True
+                        self.acknowledged.notify_all()
                 self.changed.set()
                 await asyncio.sleep(delay)
                 self.daemon.log_publication_failure(exc, delay)
                 delay = min(30, delay * 2)
 
     async def close(self):
+        if self.status_groups:
+            await asyncio.sleep(0)  # Start already-admitted read groups before closing their pool.
+        if self.status_tasks:
+            await asyncio.gather(*self.status_tasks, return_exceptions=True)
         if self.writer_task:
             await self.writer_task
         await asyncio.get_running_loop().run_in_executor(self.writer, self.store.unbind_writer)

@@ -151,8 +151,9 @@ class ActuatorControl:
             current = self.current(now)
             if operation == STATUS:
                 return self.status(now)
+            source_inputs = inputs
             if self.sessions is not None:
-                inputs = self.sessions.allow_motion(inputs)
+                inputs = self.sessions.allow_motion(source_inputs)
             frames = None
             if inputs.get("mode") == "routine":
                 name = inputs.get("action")
@@ -173,7 +174,13 @@ class ActuatorControl:
             if self.routine_task is not None:
                 self.routine_task.cancel()
                 self.routine_task = self.routine_progress = None
-            reply = await self.send_frame(desired, now, deadline)
+            if self.sessions is not None:
+                with self.sessions.motion_guard(source_inputs) as (_, limit):
+                    if limit is not None:
+                        deadline = min(limit, deadline if deadline is not None else limit)
+                    reply = await self.send_frame(desired, time.monotonic(), deadline)
+            else:
+                reply = await self.send_frame(desired, now, deadline)
             if frames and reply.get("delivery") == "queued":
                 self.routine_progress = {"name": name, "step": 1, "total": len(frames)}
                 self.routine_task = asyncio.create_task(self.play_routine(frames, reply["sequence"], self.binding,
@@ -215,13 +222,15 @@ class ActuatorControl:
                             self.packet["spider_motion"].get("control_source") != "socket"):
                         return
                     if self.sessions is not None:
-                        self.sessions.allow_motion({})
-                    reply = await self.send_frame(frames[index + 1], now, None)
+                        with self.sessions.motion_guard({}):
+                            reply = await self.send_frame(frames[index + 1], now, None)
+                    else:
+                        reply = await self.send_frame(frames[index + 1], now, None)
                     if reply.get("delivery") != "queued":
                         return
                     sequence = reply["sequence"]
                     self.routine_progress["step"] = index + 2
-        except (TimeoutError, OSError, ConnectionClosed):
+        except (TimeoutError, OSError, ConnectionClosed, ValueError):
             return
         finally:
             self.subscribers.discard(changed)

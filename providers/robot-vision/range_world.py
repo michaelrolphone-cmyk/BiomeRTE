@@ -113,13 +113,20 @@ class RangeWorld:
 
     def frames(self, revision, robot=None, map_id=None):
         args = [self.world_id, revision]
-        query = "SELECT robot,map,key,data FROM range_frames WHERE world=? AND rev<=?"
+        query = "SELECT robot,map,key,data,MAX(rev) FROM range_frames WHERE world=? AND rev<=?"
         if robot is not None:
             query += " AND robot=? AND map=?"
             args.extend([robot, map_id])
-        query += " ORDER BY robot,map,key,rev"
+        # Each (robot,map,key,rev) is unique. SQLite takes data from the row that supplies MAX(rev).
+        query += " GROUP BY robot,map,key ORDER BY robot,map,key"
         with self.lock:
-            return {(r, m, k): json.loads(d) for r, m, k, d in self.db.execute(query, args)}
+            return {(r, m, k): json.loads(d) for r, m, k, d, _ in self.db.execute(query, args)}
+
+    def submaps(self, revision):
+        with self.lock:
+            return list(self.db.execute("SELECT robot,map,COUNT(DISTINCT key) FROM range_frames "
+                       "WHERE world=? AND rev<=? GROUP BY robot,map ORDER BY robot,map",(self.world_id,revision)))
+
 
     def links(self, revision):
         with self.lock:

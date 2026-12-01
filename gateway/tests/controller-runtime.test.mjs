@@ -290,6 +290,7 @@ test('deadline, missing socket, disconnect and checkpoint failure include the in
  for(const [message,dependency,reason] of [
   ['Authority RPC deadline exceeded','authority_rpc','reply_timeout'],
   ['Authority socket not connected','authority_socket','not_connected'],
+  ['Service placement grant_expired','service_placement','grant_expired'],
   ['Authority socket disconnected','authority_socket','disconnected'],
   ['Service checkpoint transport unavailable','checkpoint_transport','unavailable']]){
   await fetched(async calls=>{

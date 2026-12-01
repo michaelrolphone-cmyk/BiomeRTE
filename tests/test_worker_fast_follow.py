@@ -137,6 +137,21 @@ class WorkerFastFollowTests(unittest.TestCase):
                 list(self.worker.db.execute('SELECT * FROM supervised_delivery ORDER BY id')),
                 list(self.worker.db.execute('SELECT * FROM result_acknowledged ORDER BY id')))
 
+    def test_four_declared_reads_share_one_lease_while_fences_and_effects_wait(self):
+        self.worker.offers = [dict(resource='terminal', contract='host.terminal.run:1',
+                                   configuration={'write': False})]
+        actions = [self.action('read-' + str(i)) for i in range(5)]
+        gate = threading.Event()
+        self.gates.append(gate)
+        for a in actions:
+            self.responses[('action', a['id'], a['generation'])] = [('ok', gate)]
+        pool = self.pool(8)
+        self.assertEqual(pool.dispatch(actions), 4)
+        self.assertEqual(len(pool.running), 4)
+        self.assertEqual(pool.dispatch(actions), 0)
+        self.assertEqual(pool.dispatch([], fences=[dict(actions[0], id='new-lease')]), 0)
+        gate.set()
+
     def test_same_failed_action_retries_without_fast_follow_and_keeps_evidence(self):
         action = self.action()
         evidence = self.retain_uncertainty(action)

@@ -59,14 +59,14 @@ def cells_for_route(grid, position, settings, bounds):
     return safe, observed
 
 
-def next_step(start, goal, safe, observed, lookahead=1):
+def next_step(start, goal, safe, observed, lookahead=1, visited=()):
     queue = deque([start])
     predecessors = {start: None}
     best = None
     while queue:
         cell = queue.popleft()
         neighbors = [(cell[0]+1,cell[1]),(cell[0]-1,cell[1]),(cell[0],cell[1]+1),(cell[0],cell[1]-1)]
-        frontier = goal is None and cell != start and any(
+        frontier = goal is None and cell != start and cell not in visited and any(
             (cell[0]+dx*lookahead, cell[1]+dy*lookahead) not in observed for dx,dy in ((1,0),(-1,0),(0,1),(0,-1)))
         if cell == goal or frontier:
             best = cell
@@ -88,6 +88,15 @@ class Navigation:
     def __init__(self, service, graph, config):
         self.service, self.graph, self.world = service, graph, graph.world
         self.config = config
+        self.drive = config.get("drive")
+        if self.drive is not None:
+            from biomerte.bounded_drive import CONTRACT
+            masks = self.drive.get("masks", {})
+            if (self.drive.get("contract") != CONTRACT or not isinstance(self.drive.get("resource"), str)
+                    or not self.drive["resource"] or set(masks) != {"forward","turn_left","turn_right"}
+                    or any(type(m) is not int or not 1 <= m <= 63 for m in masks.values())
+                    or len(set(masks.values())) != 3):
+                raise ValueError("invalid_bounded_drive_profile")
         self.lock = threading.RLock()
         self.runs = {}
         self.thread = None
@@ -123,11 +132,16 @@ class Navigation:
             return dict(page, map_id=map_id, availability="available", obstacles=[
                 row for row in page["cells"] if row["state"] == "occupied"], free_space_certified=False)
         revision = self.world.revision if rev is None else rev
+        if type(revision) is not int or not 0 <= revision <= self.world.revision:
+            raise ValueError("invalid_range_revision")
         links = self.world.links(revision)
         metadata = dict(kind="metric_range_world", units="m", resolution_m=self.world.resolution)
-        submaps = [dict(robot_id=r, map_id=m, **link) for (r,m),link in sorted(links.items())]
+        submaps = [dict(robot_id=r, map_id=m, keyframe_count=count, **links.get((r,m),
+                        {"T_world_submap":None,"method":"awaiting_geometric_link"}))
+                   for r,m,count in self.world.submaps(revision)]
         result = dict(map=dict(map_id=self.world.world_id, revision=revision, metadata=metadata),
-                      submaps=submaps, localization=self.graph.location())
+                      submaps=submaps, unlocalized_submaps=[s for s in submaps if s["T_world_submap"] is None],
+                      localization=self.graph.location())
         if operation == "robot.world.read":
             page = self.world.occupancy(revision, offset=offset, limit=inputs.get("limit", 500))
             result.update(entities=[dict(kind="occupancy_cell", entity_id=",".join(map(str,r["index"])),data=r)
@@ -143,6 +157,8 @@ class Navigation:
     def _place(self, data):
         if not isinstance(data.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", data["id"]):
             raise ValueError("invalid_place_id")
+        if data["id"].startswith("home.") and data["id"] != "home."+self.graph.robot:
+            raise ValueError("home_belongs_to_another_robot")
         if not isinstance(data.get("label"), str) or not data["label"].strip() or data.get("kind") not in KINDS:
             raise ValueError("invalid_named_place")
         classes = data.get("robot_classes", [])
@@ -152,7 +168,7 @@ class Navigation:
             world_id=self.world.world_id, T_world_pose=rigid_transform(data["T_world_pose"]),
             tolerance=tolerance(data.get("tolerance", {})), robot_classes=classes))
 
-    def query(self, operation, inputs):
+    def query(self, operation, inputs, *, operation_id=None, expires_at=None):
         if inputs.get("world_id", self.world.world_id) != self.world.world_id:
             raise ValueError("unknown_range_world")
         if operation == "robot.world.places.list":
@@ -204,7 +220,20 @@ class Navigation:
                    distance_m=0., coverage_percent=None, coverage_basis="observed_columns_within_bounds",
                    max_duration_s=number(inputs.get("max_duration_s",600), 0, 3600),
                    max_distance_m=number(inputs.get("max_distance_m",10), 0, 100), _owner=owner)
+        if operation == "robot.motion.walk_steps":
+            if self.drive or operation_id is None:
+                raise ValueError("counted_gait_feedback_required")
+            run.update(requested_steps=inputs["steps"], completed_steps=0, action=inputs["action"],
+                       run_id=uuid.uuid5(uuid.NAMESPACE_URL, str(owner)+":"+operation_id).hex)
         with self.lock:
+            if operation_id:
+                saved = self.runs.get(run["run_id"]) or self.world.get_run(self.graph.robot,run["run_id"])
+                if saved is not None:
+                    return self._public(saved)
+            if expires_at is not None:
+                run["max_duration_s"] = min(run["max_duration_s"], expires_at-time.time())
+                if run["max_duration_s"] <= 0:
+                    raise ValueError("expired_counted_walk")
             if self.closed or (self.thread and self.thread.is_alive()):
                 raise ValueError("navigation_run_busy")
             with sessions.guard(*owner):
@@ -222,11 +251,25 @@ class Navigation:
     def _public(run):
         return copy.deepcopy({k:v for k,v in run.items() if not k.startswith("_")})
 
+    def _motion(self, operation, inputs, deadline=None):
+        if self.drive is None:
+            return robot_motion.request(self.service, operation, inputs, deadline)
+        from biomerte.bounded_drive import call_owner
+        message = dict(robot_id=self.graph.robot,resource=self.drive["resource"])
+        if operation == robot_motion.STATUS:
+            return call_owner(self.service.state_dir, dict(message,operation="status"))
+        mode = inputs["mode"]
+        if mode not in {"walk","stop","origin"} or deadline is None:
+            raise ValueError("bounded_drive_action_required")
+        mask = self.drive["masks"][inputs["action"]] if mode == "walk" else 0
+        return call_owner(self.service.state_dir, dict(message,operation="pulse",mask=mask,
+                    deadline=deadline,session_id=inputs["session_id"],generation=inputs["generation"]), deadline)
+
     def _stop(self, run):
         if not run.get("_commanded"):
             return
         try:
-            result = robot_motion.request(self.service, robot_motion.COMMAND,
+            result = self._motion(robot_motion.COMMAND,
                         dict(robot_id=self.graph.robot, mode="stop", action="none", **dict(zip(SESSION,run["_owner"]))), time.monotonic()+.2)
             run["stop_delivery"] = result.get("delivery", result.get("availability"))
         except Exception as exc:
@@ -265,6 +308,9 @@ class Navigation:
     def _execute(self, run, target, tol, bounds, stop_on):
         start = time.monotonic()
         previous = None
+        visited = set()
+        step_epoch = baseline = last_pulse = None
+        counted = "requested_steps" in run
         try:
             while not self.cancel.is_set():
                 self._session(dict(zip(SESSION,run["_owner"])))
@@ -290,9 +336,11 @@ class Navigation:
                     ("height_m","body_radius_m","stopping_distance_m","speed_upper_m_s")) or
                     type(cfg.get("body_bottom_m")) not in (int,float) or not 0 <= cfg["body_bottom_m"] < cfg["height_m"]):
                     raise ValueError("qualified_motion_envelope_required")
-                status = robot_motion.request(self.service, robot_motion.STATUS, {})
-                if status.get("command_route_ready") is not True or robot_motion.COMMAND not in self.service.capabilities:
+                status = self._motion(robot_motion.STATUS, {})
+                if status.get("command_route_ready") is not True or (self.drive is None and robot_motion.COMMAND not in self.service.capabilities):
                     raise ValueError("bounded_actuator_unavailable")
+                if self.drive and self.service.odometry.snapshot().get("availability") != "available":
+                    raise ValueError("qualified_wheeled_odometry_required")
                 if "low_battery" in stop_on:
                     battery = (status.get("motion") or {}).get("battery_percent")
                     if type(battery) not in (float,int) or not 0 <= battery <= 100:
@@ -310,7 +358,46 @@ class Navigation:
                     run["coverage_percent"] = round(min(100.,100*len(observed)*resolution**2/area),2)
                 target_pose = np.asarray(target) if target is not None else None
                 near = target is not None and np.linalg.norm(position[:2]-target_pose[:2, 3]) <= tol["distance_m"]
-                if near:
+                if counted:
+                    motion = status.get("motion") or {}
+                    epoch = (motion.get("session"), (motion.get("joints") or {}).get("actuator_boot"))
+                    cycles = motion.get("completed_walk_cycles")
+                    if (not all(value is not None for value in epoch) or type(cycles) is not int or
+                            not 0 <= cycles < 2**32 or status.get("motion_sample_fresh",True) is not True):
+                        raise ValueError("fresh_gait_cycle_feedback_required")
+                    if baseline is None:
+                        if motion.get("state") != 0:
+                            raise ValueError("idle_gait_baseline_required")
+                        baseline, step_epoch = cycles, epoch
+                    completed = (cycles-baseline) % 2**32
+                    if epoch != step_epoch or completed > run["requested_steps"] or completed < run["completed_steps"]:
+                        raise ValueError("gait_cycle_discontinuity")
+                    if completed > run["completed_steps"] and (motion.get("action") != run["action"] or
+                            motion.get("control_source") != "socket"):
+                        raise ValueError("gait_cycle_source_changed")
+                    with self.lock:
+                        if run["completed_steps"] != completed:
+                            run["completed_steps"] = completed
+                            self.world.save_run(self.graph.robot, run)
+                        if completed == run["requested_steps"]:
+                            self._stop(run)
+                    if completed == run["requested_steps"]:
+                        self._confirm_counted_stop(run, epoch, cycles)
+                        with self.lock:
+                            self._finish(run,"finished")
+                        return
+                    if last_pulse is not None and time.monotonic() >= last_pulse:
+                        raise ValueError("walk_renewal_gap")
+                    action = run["action"]
+                    if action not in ("turn_left","turn_right"):
+                        bearings = {"forward":0.,"backward":math.pi,"shift_left":math.pi/2,"shift_right":-math.pi/2}
+                        heading = yaw+bearings[action]
+                        travel = cfg["speed_upper_m_s"]*.32+cfg["stopping_distance_m"]
+                        for distance in np.linspace(0.,travel,max(2,math.ceil(travel/resolution)*2+1)):
+                            xy = position[:2]+distance*np.array([math.cos(heading),math.sin(heading)])
+                            if tuple(np.floor(xy/resolution).astype(int)) not in safe:
+                                raise ValueError("insufficient_obstacle_clearance")
+                elif near:
                     error = angle(coordinates(target_pose)[2]-yaw)
                     if abs(error) <= tol["yaw_rad"]:
                         with self.lock:
@@ -327,12 +414,14 @@ class Navigation:
                 else:
                     goal = tuple(np.floor(target_pose[:2,3]/resolution).astype(int)) if target is not None else None
                     horizon = max(1, math.ceil((cfg["body_radius_m"]+cfg["stopping_distance_m"])/resolution)+1)
-                    step = next_step(cell, goal, safe, observed, lookahead=horizon)
+                    visited.add(cell)
+                    step = next_step(cell, goal, safe, observed, lookahead=horizon,visited=visited)
                     if step is None:
                         raise ValueError("no_reachable_frontier" if target is None else "no_certified_route")
                     direction = (np.asarray(step)+.5)*resolution-position[:2]
                     error = angle(math.atan2(direction[1],direction[0])-yaw)
-                action = "forward" if not near and abs(error)<.18 else "turn_left" if error>0 else "turn_right"
+                if not counted:
+                    action = "forward" if not near and abs(error)<.18 else "turn_left" if error>0 else "turn_right"
                 # Consume fresh scan evidence for each pulse. No open-loop continuation after a stale scan.
                 scan = self.graph.live_scan
                 if scan is None or max(time.monotonic()-scan[0],time.monotonic()-loc["observed_monotonic_s"]) > .25:
@@ -341,10 +430,10 @@ class Navigation:
                 band = cloud[(cloud[:,2] >= cfg["body_bottom_m"]) & (cloud[:,2] <= cfg["height_m"])]
                 if not len(band):
                     raise ValueError("unobserved_obstacle_band")
-                clearance = cfg["body_radius_m"] + cfg["stopping_distance_m"] + cfg["speed_upper_m_s"]*.18
+                clearance = cfg["body_radius_m"] + cfg["stopping_distance_m"] + cfg["speed_upper_m_s"]*(.32 if counted else .18)
                 if np.any(np.linalg.norm(band[:,:2], axis=1) <= clearance):
                     raise ValueError("obstacle_stop")
-                seconds = min(.18, start+run["max_duration_s"]-time.monotonic(),
+                seconds = min(.32 if counted else .18, start+run["max_duration_s"]-time.monotonic(),
                               (run["max_distance_m"]-run["distance_m"])/cfg["speed_upper_m_s"])
                 if seconds < .02:
                     raise ValueError("run_budget_reached")
@@ -353,23 +442,40 @@ class Navigation:
                         return
                     with self.service.robot_sessions.guard(*run["_owner"]):
                         run["_commanded"] = True
-                        receipt = robot_motion.request(self.service, robot_motion.COMMAND,
-                             dict(robot_id=self.graph.robot, mode="walk", action=action, **dict(zip(SESSION,run["_owner"]))),time.monotonic()+seconds)
+                        last_pulse = time.monotonic()+seconds
+                        receipt = self._motion(robot_motion.COMMAND,
+                             dict(robot_id=self.graph.robot, mode="walk", action=action, **dict(zip(SESSION,run["_owner"]))),last_pulse)
                     if receipt.get("availability") != "available":
                         raise ValueError("motion_pulse_unavailable")
-                self.cancel.wait(seconds)
+                self.cancel.wait(min(seconds/3,.10) if counted else seconds)
         except Exception as exc:
             with self.lock:
                 self._stop(run)
                 session_lost = not self.service.robot_sessions.current(*run["_owner"])
-                self._finish(run, "aborted_session_lost" if session_lost else "fault", str(exc)[:160])
+                self._finish(run, "aborted_session_lost" if session_lost else "fault", str(exc)[:160] or type(exc).__name__)
+
+    def _confirm_counted_stop(self, run, epoch, cycles):
+        deadline = time.monotonic() + .75
+        while not self.cancel.wait(.04) and time.monotonic() < deadline:
+            self._session(dict(zip(SESSION,run["_owner"])))
+            reply = self._motion(robot_motion.STATUS,{})
+            motion = reply.get("motion") or {}
+            observed = motion.get("session"), (motion.get("joints") or {}).get("actuator_boot")
+            if observed != epoch or motion.get("completed_walk_cycles") != cycles:
+                raise ValueError("gait_stop_count_unconfirmed")
+            if (reply.get("availability") == "available" and reply.get("motion_sample_fresh",True) is True
+                    and motion.get("state") in (0,3)):
+                run["stop_delivery"] = "observed_gait_stopped"
+                return
+        raise ValueError("gait_stop_unconfirmed")
 
     def _issue_home_reset(self, run):
+        run["_reset_requested"] = time.monotonic()
         run["_odometry_epoch"] = self.service.odometry.snapshot().get("epoch")
         if run["_odometry_epoch"] is None:
             raise ValueError("odometry_baseline_unavailable")
         with self.service.robot_sessions.guard(*run["_owner"]):
-            reply = robot_motion.request(self.service, robot_motion.COMMAND,
+            reply = self._motion(robot_motion.COMMAND,
                      dict(robot_id=self.graph.robot, mode="origin",action="zero", **dict(zip(SESSION,run["_owner"]))), time.monotonic()+.18)
         run["odometry_reset"] = reply.get("delivery",reply.get("availability"))
         if reply.get("availability") != "available":
@@ -379,6 +485,13 @@ class Navigation:
         deadline = time.monotonic() + 1
         while not self.cancel.wait(.04) and time.monotonic() < deadline:
             self._session(dict(zip(SESSION,run["_owner"])))
+            if self.drive:
+                with self.service.robot_sessions.guard(*run["_owner"]):
+                    if self.service.odometry.reset_wheeled_origin(run["_reset_requested"]):
+                        self.graph.reanchor_home(home)
+                        run["odometry_reset"] = "observed_applied_neutral_and_model_zero"
+                        return
+                continue
             odom = self.service.odometry.snapshot()
             epoch = odom.get("epoch")
             old = run["_odometry_epoch"]

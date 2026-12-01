@@ -48,7 +48,7 @@ def optimize(frames):
                 c, s = math.cos(yaw), math.sin(yaw)
                 r = np.array([c*dx+s*dy, -s*dx+c*dy, poses[i, 2]-yaw]) - edge["delta"]
                 r[2] = angle(r[2])
-                errors.extend(r / np.asarray(edge["sigma"]))
+                errors.extend(r / np.asarray(edge["sigma"]) * edge.get("weights",1))
         return errors
     from scipy.sparse import lil_matrix
     rows = sum(len(frame.get("edges", ())) for frame in frames)
@@ -78,6 +78,7 @@ class PoseGraph:
         self.frames = []
         self.seen = {}
         self.attitude = self.odom = None
+        self.odom_factor = self.attitude_factor = None
         self.live_scan = None
         self.last_scan_time = -math.inf
         self.visual = None
@@ -89,6 +90,7 @@ class PoseGraph:
         self.map_id, self.attitude, self.odom = map_id, None, None
         self.state = dict(valid=False, status="awaiting_relocalization")
         self.seen = {}
+        self.odom_factor = self.attitude_factor = None
         self.live_scan = None
         self.last_scan_time = -math.inf
 
@@ -107,6 +109,7 @@ class PoseGraph:
 
     def _prior(self, packet, stamp):
         prior = self.pose.copy()
+        self.odom_factor = self.attitude_factor = None
         odometry = getattr(self.service, "odometry", None)
         odom = odometry.snapshot() if odometry is not None else {}
         body = odom.get("body_pose")
@@ -116,6 +119,13 @@ class PoseGraph:
             if self.odom is not None and self.odom[0] == odom["epoch"] and odom["continuity"]:
                 prior = prior @ relative(self.odom[1], current)
             self.odom = odom["epoch"], current
+            raw_cov = odom.get("covariance")
+            if raw_cov is not None:
+                covariance = np.asarray(raw_cov, dtype=float)
+                if (covariance.shape == (3,3) and np.isfinite(covariance).all()
+                        and np.all(np.diag(covariance) > 0)):
+                    self.odom_factor = dict(epoch=odom["epoch"],pose=current.tolist(),
+                                            variance=np.diag(covariance).tolist())
         imu_mount = getattr(self.service, "body_rotation", None)
         sample = attitude_sample(dict(sensor_packet=packet, bno085_observation=observation(packet)))
         if imu_mount is not None and sample:
@@ -126,6 +136,9 @@ class PoseGraph:
                 # Preserve gravity; a local submap has arbitrary heading.
                 prior[:3, :3] = planar(yaw=-math.atan2(measured[1, 0], measured[0, 0]))[:3, :3] @ measured
             self.attitude = sample["epoch"], measured
+            accuracy = (sample.get("observation") or {}).get("accuracy_rad")
+            if type(accuracy) in (int,float) and .001 <= accuracy < math.pi:
+                self.attitude_factor = dict(epoch=list(sample["epoch"]),rotation=measured.tolist(),sigma=accuracy)
         return prior
 
     def observe(self, packet, interval, map_id, config):
@@ -219,6 +232,19 @@ class PoseGraph:
                 return
             edges.append(dict(source="scan_to_submap", **{"from": last["key"]},
                               delta=delta.tolist(), sigma=[.04, .04, .035]))
+        if last:
+            old, new = last.get("odometry"), self.odom_factor
+            if old and new and old["epoch"] == new["epoch"]:
+                delta = coordinates(relative(old["pose"],new["pose"]))
+                sigma = np.sqrt(np.asarray(old["variance"])+new["variance"])
+                edges.append(dict(source="body_odometry", **{"from": last["key"]}, delta=delta.tolist(),
+                                  sigma=sigma.tolist()))
+            old, new = last.get("ahrs"), self.attitude_factor
+            if old and new and old["epoch"] == new["epoch"]:
+                increment = np.asarray(old["rotation"]).T @ new["rotation"]
+                yaw = math.atan2(increment[1,0],increment[0,0])
+                edges.append(dict(source="mounted_ahrs_yaw", **{"from": last["key"]}, delta=[0.,0.,yaw],
+                                  sigma=[1.,1.,math.hypot(old["sigma"],new["sigma"])], weights=[0.,0.,1.]))
         visual = self.visual
         camera = ({"solution_id": visual[2], "pose": visual[3]}
                   if visual and visual[1] == self.map_id and 0 <= stamp-visual[0] <= .2 else None)
@@ -232,7 +258,8 @@ class PoseGraph:
         key = len(self.frames)
         frame = dict(key=key, pose=pose.tolist(), origins=np.asarray(origins).tolist(),
                      ends=np.asarray(points).tolist(), normals=np.asarray(normals).tolist(),
-                     observed_at=time.time(), heads=heads, edges=edges, sonar=list(sonar), camera=camera)
+                     observed_at=time.time(), heads=heads, edges=edges, sonar=list(sonar), camera=camera,
+                     odometry=self.odom_factor, ahrs=self.attitude_factor)
         changed = [frame]
         if key >= 5:
             candidates = [f for f in self.frames[:-4] if np.linalg.norm(np.asarray(f["pose"])[:2, 3]-pose[:2, 3]) <= .4]
@@ -251,7 +278,9 @@ class PoseGraph:
         anchor = settings.get("survey_anchor")
         if anchor and anchor.get("map_id") != self.map_id:
             anchor = None
-        self.world.put_frames(self.robot, self.map_id, changed, anchor=anchor)
+        writes = [f for f in changed if f["key"] >= key or not np.allclose(
+            f["pose"],self.frames[f["key"]]["pose"],rtol=0.,atol=1e-8)]
+        self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor)
         self.frames = changed if len(changed) > 1 else self.frames + [frame]
         self.pose = np.array(frame["pose"])
         self.state["T_submap_body"] = self.pose.tolist()

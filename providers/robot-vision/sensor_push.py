@@ -52,6 +52,7 @@ class SensorPushReceiver:
         self.configured = self.config is not None
         self.thread = self.loop = self.server = None
         self.stop = threading.Event()
+        self.sessions = getattr(stream.service, "robot_sessions", None)
         self.motion_outbox = None
         self.actuator_socket = None
         self.control = None
@@ -195,7 +196,7 @@ class SensorPushReceiver:
                     if self.motion_outbox is not None and not direct:
                         from robot_motion import deliver
                         sent_motion = await deliver(socket, self.motion_outbox, packet, interval,
-                                                    self.config["motion_secret"], sent_motion)
+                                                    self.config["motion_secret"], sent_motion, self.sessions)
                     if packet.get('delivery_mode') == 'continuous':
                         continue
                     samples = ((packet.get('ahrs') or {}).get('ahrs') or {}).get('imu_samples',[])

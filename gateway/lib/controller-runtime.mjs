@@ -11,6 +11,7 @@ const transportFaults=new Map([
  ['Authority socket disconnected',['authority_socket','disconnected']],
  ['Authority placement is not admitted',['service_placement','not_admitted']],
  ['Service placement changed during request',['service_placement','changed']],
+ ['Service placement grant_expired',['service_placement','grant_expired']],
  ['Service discovery restart grace',['service_placement','restart_grace']],
  ['Service authority is unavailable',['authority_rpc','unavailable']],
  ['Service checkpoint transport unavailable',['checkpoint_transport','unavailable']],
@@ -226,7 +227,7 @@ async function forward(config,raw,path='call',timeoutMs=30000){
 }
 async function placementDiagnosis(env,error){
  if(!env.maintenanceActor||error.status!==503||
-    !['authority_rpc','authority_socket','checkpoint_transport'].includes(error.dependency))return;
+    !['authority_rpc','authority_socket','checkpoint_transport','service_placement'].includes(error.dependency))return;
  const report=await controllerRuntimeStatus(env,{arguments:{}},2000);
  if(report.isError)return;
  const {service,heroku_gateway}=JSON.parse(report.content[0].text);

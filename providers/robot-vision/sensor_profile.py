@@ -110,7 +110,7 @@ def bind_receivers(model, camera, ingress):
         hw = row["hardware"]
         receiver = None
         if row is cameras[0] or hw.get("board") and hw["board"] == primary.get("board"):
-            receiver = camera.get("source_id")
+            receiver = ingress.get("receiver_id") or camera.get("source_id")
         elif hw.get("board") == "actuator":
             receiver = ingress.get("actuator_receiver_id")
         if receiver:

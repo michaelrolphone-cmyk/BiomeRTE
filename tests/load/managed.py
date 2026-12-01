@@ -64,22 +64,37 @@ class Observe:
         self.enabled = False
         self.active = {}
         self.socket = []
+        self.socket_span = None
         self.wait = defaultdict(list)
         self.peak = 0
         self.active_count = 0
         self.read_context = contextvars.ContextVar('load_read', default=None)
         self.publications = Counter()
+        self.stages = defaultdict(list)
 
     def receive(self, msg):
-        self.active[msg['id']] = (time.monotonic(), service_daemon.AuthorityDaemon.authority_request_band(msg))
+        now = time.monotonic()
+        if self.socket_span is None:
+            self.socket_span = [now, now]
+        self.active[msg['id']] = (now, service_daemon.AuthorityDaemon.authority_request_band(msg))
 
     def reply(self, result):
         item = self.active.pop(result.get('id'), None)
         if item:
             start, band = item
-            self.socket.append(dict(band=band, status=result['status'], elapsed_ms=(time.monotonic()-start)*1000))
+            end = time.monotonic()
+            self.socket_span[1] = end
+            self.socket.append(dict(band=band, status=result['status'], elapsed_ms=(end-start)*1000))
 
     def instrument(self, stack):
+        if hasattr(service_daemon, 'StageTimes'):
+            report = service_daemon.StageTimes.report
+            def capture(stages, activity, count=1):
+                if self.enabled:
+                    for name, seconds in stages.seconds.items():
+                        self.stages[(activity, name)].append(seconds * 1000)
+                return report(stages, activity, count)
+            stack.enter_context(patch.object(service_daemon.StageTimes, 'report', capture))
         cls = service_daemon.AuthorityDaemon
         serve = cls.serve_controller_socket
         async def serve_timed(obj, ws):
@@ -196,12 +211,45 @@ async def read_wave(site, obs):
     obs.wait.clear()
     obs.publications.clear()
     obs.peak = 0
-    comparisons = []
-    for _ in range(3):
-        same = [site.signed('cap.status', {'operation':'load-saved-vision'}, consumer=True) for _ in range(21)]
-        one, many = await run(same[:1]), await run(same[1:])
-        comparisons.append(dict(solo=one, wave=many, ratio=round(many['elapsed_ms']/one['elapsed_ms'], 2)))
-    result['same_telemetry_result_20_vs_1'] = comparisons
+    async def rpc(item):
+        reply = await site.services.rpc('load-controller', {'type':'call', 'envelope':item})
+        return reply['status'], reply
+
+    async def direct(items):
+        # Send each signed call individually through the registered production
+        # authority WebSocket. This removes HTTP, TLS, ingress JSON and routing.
+        start = time.monotonic()
+        replies = await asyncio.gather(*(rpc(msg) for msg in items))
+        return dict(elapsed_ms=round((time.monotonic()-start)*1000, 3),
+                    statuses=dict(Counter(str(status) for status, _ in replies)))
+    async def timed_comparison(fn, requests):
+        obs.socket_span = None
+        obs.socket.clear()
+        obs.enabled = True
+        try:
+            timing = await fn(requests)
+        finally:
+            obs.enabled = False
+        timing['authority_received'] = len(obs.socket)
+        if obs.socket_span:
+            first_received, last_sent = obs.socket_span
+            timing['authority_socket_span_ms'] = round((last_sent - first_received) * 1000, 3)
+            timing['authority_rpc_ms'] = percentiles(entry['elapsed_ms'] for entry in obs.socket)
+        return timing
+
+    for boundary, fn in [('gateway_https', run), ('authority_websocket', direct)]:
+        comparisons = []
+        for _ in range(3):
+            same = [site.signed('cap.status', {'operation':'load-saved-vision'}, consumer=True) for _ in range(21)]
+            one = await timed_comparison(fn, same[:1])
+            many = await timed_comparison(fn, same[1:])
+            comparisons.append(dict(solo=one, wave=many, ratio=round(many['elapsed_ms']/one['elapsed_ms'], 2)))
+        result.setdefault('same_telemetry_result_20_vs_1', {})[boundary] = comparisons
+    obs.socket.clear()
+    obs.wait.clear()
+    obs.publications.clear()
+    obs.peak = 0
+    obs.stages.clear()
     return result
 
 
@@ -219,6 +267,8 @@ async def measure(mode, use_lan):
             return dict(mode=mode, pre_fault_read_wave=online_read_wave, duration_s=round(seconds,3), calls=summary(rows), samples=rows,
                         authority_socket=summary(observer.socket), admitted_without_reply=len(observer.active),
                         queue_wait_ms={k:percentiles(v) for k,v in observer.wait.items()},
+                        stage_times_ms=[dict(activity=activity, stage=stage, count=len(samples), **percentiles(samples))
+                                        for (activity, stage), samples in sorted(observer.stages.items())],
                         peak_dispatched_requests=observer.peak,
                         observed_http_requests=dict(site.paths), observed_lan_requests=dict(site.lan_paths),
                         observed_http_requests_per_s=round(sum(site.paths.values())/seconds,3),

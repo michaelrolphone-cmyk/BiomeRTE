@@ -129,16 +129,38 @@ Navigation requires a measured body envelope and motion bounds in
 `height_m`, `body_bottom_m`, `body_radius_m`, `stopping_distance_m`
 and `speed_upper_m_s` from the individual robot's measurements.
 The existing Spider transport supports short, expiring walk pulses.
-The passive rover pulse predictor does not provide an actuator.
+For a wheeled robot, configure `mapping.navigation.drive` with
+`contract: "device.outputs.stream:1"`, the exact paired output `resource`
+and integer `masks` for `forward`, `turn_left` and `turn_right`.
+Use masks validated on that drivetrain. For differential outputs, declare
+`locomotion.output_pulses` by mask with measured `min_ms`, `max_ms`,
+`delta_body_pose` and `covariance` for each supported pulse bucket.
+Legacy six-channel Ackermann odometry reads measured drive distance and
+turn-radius buckets. The paired server retains the existing stream lease.
+On a Mac, `ROVER_NAVIGATION_STATE` selects the private vision state
+directory, defaulting to the standard rover directory. A portable server
+can set `navigation_state` to the same shared private directory on its host.
+The local endpoint stamps each request with the remaining custody duration
+and rejects manual nonzero commands while a robot session is held.
 Default low-battery stopping needs fresh battery evidence from the
 motion provider. The robot must remain localized and have observed free
 cells throughout its swept envelope. A run's coverage is the percentage of
 the requested horizontal bounding area with observed columns at body height.
 Arrival and cancellation evidence are available from run status. A home
-return records the acknowledged odometry epoch change before declaring arrival.
+return records a fresh spider firmware origin, or a neutral applied rover
+output followed by a model origin reset, before declaring arrival.
 
 A configured `mapping.navigation.webhook` contains a public HTTPS `url`
 and a Standard Webhooks `signing_key` in the owner-managed configuration.
 The outbox delivers terminal `run.finished` and `run.fault` records with
 stable event IDs, signatures and retries across restarts. Consumers can
 deduplicate by `webhook-id`.
+
+A counted Spider walk uses the same session with action `robot.motion.command`
+and arguments such as `{"robot_id":"spider","mode":"walk","action":"forward","steps":10}`.
+It returns a run ID. The native provider renews short walks while the robot
+session, obstacle evidence and requested bounds permit motion. The actuator
+must report `completed_walk_cycles` and fresh boot-scoped motion status. A
+step denotes one complete firmware gait cycle. The terminal result includes
+the observed number of cycles and stop evidence. Replaying the same controller
+operation returns the original run.

@@ -191,6 +191,18 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(results[i]["result"]["generation"] == 1 for i in (0, 2)))
         self.assertEqual(self.daemon.publish.await_count, 1)
 
+    async def test_known_missing_byte_custody_returns_pending_without_waiting_for_timeout(self):
+        from biomerte.checkpoint_archive import CustodyPending
+        self.config.update(witness_wait_s=5, publish_debounce_s=0)
+        self.daemon.publish.side_effect = CustodyPending()
+        await self.start_publisher()
+        msg = self.signed("cap.acquire", {"task": "sample", "contract": "core.echo:1"})
+        reply = await asyncio.wait_for(self.daemon.dispatch(msg), 1)
+        self.assertEqual((202, "durability_pending"), (reply["status"], reply["durability"]))
+        replay = await asyncio.wait_for(self.daemon.dispatch(msg), .5)
+        self.assertEqual((202, reply["result"]), (replay["status"], replay["result"]))
+        self.assertEqual(0, self.daemon.execution.published)
+
     async def test_pending_witness_returns_committed_lease_original_id_and_recovery(self):
         self.config["witness_wait_s"] = .02
         msg = self.signed("cap.acquire", {"task": "sample", "contract": "core.echo:1"})
@@ -401,6 +413,54 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         rows = self.app.stores["site"].execute(lambda tx: owned_leases(tx, Context(self.app, "one")),
                                                read_only=True)
         self.assertEqual([l["id"] for l in rows], ["one"])
+
+    async def test_pending_grant_does_not_block_another_robot_on_the_same_provider(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        call("cap.define", name="job", inputs={}, outputs={})
+        for resource in ("rover", "spider"):
+            call("cap.offer", provider="board", resource=resource, contract="job:1", capacity=1)
+        rover = call("cap.acquire", task="work1", contract="job:1", resource="rover")
+        call("cap.fenced", provider="board", lease=rover["id"], generation=rover["generation"])
+        call("cap.invoke", lease=rover["id"], operation="rover-job", inputs={})
+        self.config["witness_wait_s"] = .01
+        pending = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="work2",
+                                                   contract="job:1", resource="spider")))
+        self.assertEqual(pending["status"], 202)
+        poll = await self.daemon.dispatch(self.signed("provider.poll", dict(provider="board")))
+        self.assertEqual(poll["status"], 200)
+        self.assertEqual([a["id"] for a in poll["result"]["actions"]], ["rover-job"])
+        self.assertEqual(poll["result"]["fences"], [])
+        claim = await self.daemon.dispatch(self.signed("provider.claim", dict(provider="board",
+                                          operation="rover-job", generation=rover["generation"])))
+        self.assertEqual(claim["status"], 200)
+        self.assertEqual(claim["result"]["state"], "claimed")
+        await self.start_publisher()
+        await asyncio.wait_for(self.daemon.execution.wait_for(self.daemon.execution.sequence), 1)
+        for _ in range(10):
+            poll = await self.daemon.dispatch(self.signed("provider.poll", dict(provider="board")))
+            if poll["result"]["fences"]:
+                break
+        self.assertEqual([f["id"] for f in poll["result"]["fences"]], [pending["result"]["id"]])
+
+    async def test_aliased_operators_only_list_their_own_signatures(self):
+        from biomerte.api import Context
+        from biomerte.providers import owned_leases
+        store = self.app.stores["site"]
+        ctx = Context(self.app, "admin")
+        ctx.authenticated_actor = "actor-one"
+        def insert(tx):
+            for actor in ("actor-one", "actor-two"):
+                tx.put("leases", actor, dict(id=actor, owner="admin", authenticated_owner=actor,
+                                              generation=1, state="fencing"))
+                old = "old-" + actor
+                lease = dict(id=old, owner="admin", generation=3, state="bound")
+                tx.put("leases", old, lease)
+                tx.put("_receipt", old, dict(operation="cap.acquire", result=lease, authenticated_actor=actor))
+        store.execute(insert)
+        self.assertEqual({row["id"] for row in store.execute(lambda tx: owned_leases(tx, ctx), read_only=True)},
+                          {"actor-one", "old-actor-one"})
 
 
 if __name__ == "__main__":

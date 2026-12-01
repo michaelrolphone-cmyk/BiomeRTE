@@ -1,0 +1,231 @@
+// The witness selects the recoverable head. R2 holds encrypted bytes only.
+// Unique pack keys make collection and concurrent re-uploads independent.
+const batchBytes=1024*1024, blockBytes=256*1024, graceSeconds=3600;
+const schemas=new WeakMap();
+const validDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+const validId=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};
+const respond=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
+const fields=['service_id','manifest_revision','worker_id','worker_incarnation','boot_epoch','grant_token'];
+const operations=new Set(['missing','put','seal','root','blocks','collect']);
+
+async function prepare(db){
+ let promise=schemas.get(db);
+ if(!promise){
+  const statements=[
+   'CREATE TABLE IF NOT EXISTS checkpoint_archive_packs (key TEXT PRIMARY KEY, ns TEXT NOT NULL, created INTEGER NOT NULL, retiring INTEGER NOT NULL DEFAULT 0)',
+   'CREATE INDEX IF NOT EXISTS checkpoint_archive_gc ON checkpoint_archive_packs(ns,retiring,created)',
+   'CREATE TABLE IF NOT EXISTS checkpoint_archive_blocks (ns TEXT NOT NULL,digest TEXT NOT NULL,bytes INTEGER NOT NULL,pack TEXT NOT NULL,PRIMARY KEY(ns,digest))',
+   'CREATE INDEX IF NOT EXISTS checkpoint_archive_blocks_pack ON checkpoint_archive_blocks(pack)',
+   'CREATE TABLE IF NOT EXISTS checkpoint_archive_roots (ns TEXT NOT NULL,seq INTEGER NOT NULL,digest TEXT NOT NULL,pack TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(ns,seq,digest))',
+   'CREATE TABLE IF NOT EXISTS checkpoint_archive_refs (ns TEXT NOT NULL,seq INTEGER NOT NULL,root TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(ns,seq,root,digest))',
+   'CREATE INDEX IF NOT EXISTS checkpoint_archive_ref_lookup ON checkpoint_archive_refs(ns,digest)'
+  ];
+  promise=db.batch(statements.map(query=>db.prepare(query)));schemas.set(db,promise);
+ }
+ try{await promise}catch(error){schemas.delete(db);throw error}
+}
+
+async function principal(req,env){
+ if(req.method!=='POST')fail(405,'POST required');
+ if(new URL(req.url).protocol!=='https:'||req.headers.has('Origin'))fail(403,'Private HTTPS required');
+ const token=/^Bearer ([a-f0-9]{64})$/.exec(req.headers.get('Authorization')??'')?.[1];
+ if(!token)fail(401,'Coordinator authentication required');
+ if(!env.STREAM_ROUTER_SECRET)fail(503,'Archive authentication unavailable');
+ const utf8=new TextEncoder();
+ const key=await crypto.subtle.importKey('raw',utf8.encode(env.STREAM_ROUTER_SECRET),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+ const raw=Uint8Array.from(token.match(/../g),byte=>parseInt(byte,16));
+ if(!await crypto.subtle.verify('HMAC',key,raw,utf8.encode('biomerte/service-coordinator/v1')))fail(401,'Coordinator authentication required');
+}
+
+async function body(req){
+ const limit=4*batchBytes,reader=req.body?.getReader();
+ if(!reader)fail(400,'JSON body required');
+ let count=0,text='';
+ const decoder=new TextDecoder('utf-8',{fatal:true});
+ try{
+  while(true){
+   const {done,value}=await reader.read();if(done)break;
+   count+=value.length;
+   if(count>limit){await reader.cancel();fail(413,'Archive request too large')}
+   text+=decoder.decode(value,{stream:true});
+  }
+  return JSON.parse(text+decoder.decode());
+ }catch(error){if(error.status)throw error;fail(400,'Invalid JSON')}
+}
+
+function envelope(value){
+ const {binding,scope_digest:scope,checkpoint:ref}=value??{};
+ if(!validDigest(scope)||!validId(ref?.service_id)||ref.service_id!==binding?.service_id||
+    !Number.isSafeInteger(ref.sequence)||ref.sequence<0||!validDigest(ref.digest)||
+    !binding||Object.keys(binding).length!==fields.length||
+    !fields.every(field=>typeof binding[field]==='string'&&binding[field].length>0&&binding[field].length<=512))
+  fail(400,'Current binding and exact checkpoint reference required');
+ return {binding,scope,ref,ns:ref.service_id+'/'+scope};
+}
+
+async function validate(req,env,binding){
+ const origin=new URL(env.SERVICE_AUTHORITY_ORIGIN);
+ if(origin.protocol!=='https:'||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash)
+  fail(503,'Archive placement unavailable');
+ const response=await fetch(origin.origin+'/api/service-coordinator/validate-preparation',{
+  method:'POST',headers:{Authorization:req.headers.get('Authorization'),'content-type':'application/json'},
+  body:JSON.stringify(binding),signal:AbortSignal.timeout(3000),redirect:'manual'});
+ if(!response.ok)fail(503,'Archive placement unavailable');
+ const result=await response.json();
+ if(result.valid!==true||result.boot_epoch!==binding.boot_epoch||!(result.lease_ttl_s>0))fail(409,'Stale archive binding');
+}
+
+function digests(list){
+ if(!Array.isArray(list)||list.length>256||!list.every(validDigest)||new Set(list).size!==list.length)
+  fail(400,'Invalid archive digest batch');
+ return list;
+}
+function blockSize(row){
+ if(!row||!validDigest(row.digest)||!Number.isInteger(row.bytes)||row.bytes<=0||row.bytes>blockBytes)
+  fail(400,'Invalid block descriptor');
+}
+function encrypted(data,expected){
+ if(typeof data!=='string'||!data.length||data.length%4!==0||/[^A-Za-z0-9+/=]/.test(data))
+  fail(400,'Invalid encrypted payload');
+ let size;try{size=atob(data).length}catch{fail(400,'Invalid encrypted payload')}
+ if(size<28||(expected!==undefined&&size!==expected+28))fail(400,'Invalid encrypted payload length');
+}
+async function stage(env,ns,contents){
+ const key='controller-checkpoint/v1/'+ns+'/'+crypto.randomUUID();
+ await env.DB.prepare('INSERT INTO checkpoint_archive_packs(key,ns,created) VALUES(?,?,unixepoch())').bind(key,ns).run();
+ await env.JOURNAL_ARCHIVE.put(key,JSON.stringify(contents),{httpMetadata:{contentType:'application/json'}});
+ return key;
+}
+const statement=(db,sql,...args)=>db.prepare(sql).bind(...args);
+const lookup=(db,ns,list)=>statement(db,'SELECT digest,bytes,pack FROM checkpoint_archive_blocks WHERE ns=? AND digest IN (SELECT value FROM json_each(?))',ns,JSON.stringify(list)).all();
+async function rowsFrom(env,key){
+ const object=await env.JOURNAL_ARCHIVE.get(key);
+ if(!object)fail(503,'Archived bytes unavailable');
+ return JSON.parse(await object.text());
+}
+
+async function storeBlocks(env,ns,blocks){
+ if(!Array.isArray(blocks)||!blocks.length||blocks.length>256)fail(400,'Invalid archive block batch');
+ let size=0;
+ for(const row of blocks){blockSize(row);size+=row.bytes;encrypted(row.data,row.bytes)}
+ if(size>batchBytes)fail(413,'Archive block batch too large');
+ const wanted=digests(blocks.map(row=>row.digest)),known=await lookup(env.DB,ns,wanted);
+ const sizes=new Map(known.results.map(row=>[row.digest,row.bytes]));
+ if(blocks.some(row=>sizes.has(row.digest)&&sizes.get(row.digest)!==row.bytes))fail(409,'Block size conflict');
+ const fresh=blocks.filter(row=>!sizes.has(row.digest));
+ if(fresh.length){
+  const key=await stage(env,ns,fresh.map(({bytes,digest,data})=>({bytes,digest,data})));
+  await statement(env.DB,`INSERT OR IGNORE INTO checkpoint_archive_blocks(ns,digest,bytes,pack)
+    SELECT ?,j.value->>'$.digest',j.value->>'$.bytes',p.key FROM json_each(?) j JOIN checkpoint_archive_packs p ON p.key=? AND p.retiring=0`,
+    ns,JSON.stringify(fresh.map(({digest,bytes})=>({digest,bytes}))),key).run();
+ }
+ const found=await lookup(env.DB,ns,wanted),byId=new Map(found.results.map(row=>[row.digest,row.bytes]));
+ if(!blocks.every(row=>byId.get(row.digest)===row.bytes))fail(409,'Incomplete archive block receipt');
+ return {durable:true,digests:wanted};
+}
+
+async function seal(env,ns,ref,root,blocks){
+ encrypted(root);
+ if(!Array.isArray(blocks)||blocks.length>24000)fail(400,'Invalid archive root');
+ const unique=new Map();
+ for(const row of blocks){
+  blockSize(row);
+  if(unique.has(row.digest)&&unique.get(row.digest)!==row.bytes)fail(400,'Conflicting archive block sizes');
+  unique.set(row.digest,row.bytes);
+ }
+ const compact=JSON.stringify(Array.from(unique,([digest,bytes])=>({digest,bytes})));
+ const db=env.DB,rootKey=await stage(env,ns,{root});
+ // Only the first complete seal establishes this immutable identity.
+ const [insert]=await db.batch([
+  statement(db,`INSERT OR IGNORE INTO checkpoint_archive_roots(ns,seq,digest,pack,created)
+   SELECT ?,?,?,p.key,unixepoch() FROM checkpoint_archive_packs p WHERE p.key=? AND p.retiring=0 AND NOT EXISTS
+   (SELECT 1 FROM json_each(?) j LEFT JOIN checkpoint_archive_blocks b ON b.ns=? AND b.digest=j.value->>'$.digest' AND b.bytes=j.value->>'$.bytes' WHERE b.digest IS NULL)`,
+   ns,ref.sequence,ref.digest,rootKey,compact,ns),
+  statement(db,`INSERT OR IGNORE INTO checkpoint_archive_refs(ns,seq,root,digest)
+   SELECT r.ns,r.seq,r.digest,j.value->>'$.digest' FROM checkpoint_archive_roots r,json_each(?) j WHERE r.pack=?`,compact,rootKey)
+ ]);
+ if(!insert.meta?.changes){
+  const old=await statement(db,'SELECT pack FROM checkpoint_archive_roots WHERE ns=? AND seq=? AND digest=?',ns,ref.sequence,ref.digest).first();
+  if(!old)fail(409,'Checkpoint blocks are missing');
+  // Randomized encryption permits a different ciphertext for the same exact ref.
+  const mismatch=await statement(db,`SELECT 1 AS mismatch WHERE
+   (SELECT count(*) FROM checkpoint_archive_refs WHERE ns=? AND seq=? AND root=?)<>? OR EXISTS
+   (SELECT 1 FROM json_each(?) j LEFT JOIN checkpoint_archive_refs r ON r.ns=? AND r.seq=? AND r.root=? AND r.digest=j.value->>'$.digest'
+    LEFT JOIN checkpoint_archive_blocks b ON b.ns=r.ns AND b.digest=r.digest AND b.bytes=j.value->>'$.bytes' WHERE b.digest IS NULL)`,
+   ns,ref.sequence,ref.digest,unique.size,compact,ns,ref.sequence,ref.digest).first();
+  if(mismatch)fail(409,'Conflicting archive seal');
+ }
+ return {durable:true,checkpoint:ref};
+}
+
+async function collect(env,ns,ref,scope){
+ const db=env.DB,cutoff=Math.floor(Date.now()/1000)-graceSeconds,witness=env.DURABLE_WITNESS_ID??'biomerte-services';
+ // Recheck the D1 head inside the mutation. Preserve all new staging plus the
+ // latest archived predecessor in case the current head exists only on a peer.
+ await db.batch([
+  statement(db,`DELETE FROM checkpoint_archive_roots WHERE ns=? AND created<? AND (seq,digest)<>(?,?) AND
+   (seq,digest) NOT IN (SELECT seq,digest FROM checkpoint_archive_roots WHERE ns=? AND seq<? ORDER BY seq DESC,digest LIMIT 1)
+   AND EXISTS (SELECT 1 FROM service_witness_heads WHERE witness=? AND service_id=? AND scope_digest=? AND sequence=? AND digest=?)`,
+   ns,cutoff,ref.sequence,ref.digest,ns,ref.sequence,witness,ref.service_id,scope,ref.sequence,ref.digest),
+  statement(db,`DELETE FROM checkpoint_archive_refs WHERE ns=? AND NOT EXISTS (SELECT 1 FROM checkpoint_archive_roots r WHERE
+   r.ns=checkpoint_archive_refs.ns AND r.seq=checkpoint_archive_refs.seq AND r.digest=checkpoint_archive_refs.root)`,ns),
+  statement(db,`UPDATE checkpoint_archive_packs SET retiring=1 WHERE key IN
+   (SELECT p.key FROM checkpoint_archive_packs p WHERE p.ns=? AND p.created<? AND p.retiring=0 AND
+    NOT EXISTS (SELECT 1 FROM checkpoint_archive_roots r WHERE r.pack=p.key) AND NOT EXISTS
+    (SELECT 1 FROM checkpoint_archive_blocks b JOIN checkpoint_archive_refs r ON r.ns=b.ns AND r.digest=b.digest WHERE b.pack=p.key)
+    LIMIT 100)`,ns,cutoff),
+  statement(db,'DELETE FROM checkpoint_archive_blocks WHERE ns=? AND pack IN (SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1)',ns,ns)
+ ]);
+ const pages=await statement(db,'SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1 LIMIT 100',ns).all();
+ const keys=pages.results.map(row=>row.key);
+ if(keys.length){
+  await env.JOURNAL_ARCHIVE.delete(keys);
+  await statement(db,'DELETE FROM checkpoint_archive_packs WHERE retiring=1 AND key IN (SELECT value FROM json_each(?))',JSON.stringify(keys)).run();
+ }
+ return {collected:keys.length};
+}
+
+export async function checkpointArchive(req,env){
+ try{
+  await principal(req,env);
+  const op=new URL(req.url).pathname.slice('/internal/controller-checkpoint/v1/'.length);
+  if(!operations.has(op))fail(404,'Unknown archive operation');
+  const value=await body(req),{binding,scope,ref,ns}=envelope(value);
+  await validate(req,env,binding);
+  if(!env.DB||!env.JOURNAL_ARCHIVE)fail(503,'Checkpoint archive unavailable');
+  const db=env.DB;
+  await prepare(db);
+  const head=await statement(db,'SELECT scope_digest,sequence,digest FROM service_witness_heads WHERE witness=? AND service_id=?',
+   env.DURABLE_WITNESS_ID??'biomerte-services',ref.service_id).first();
+  if(head&&head.scope_digest!==scope)fail(409,'Checkpoint scope changed');
+  const exact=head&&head.sequence===ref.sequence&&head.digest===ref.digest;
+  if(['blocks','root','collect'].includes(op)&&!exact)fail(409,'Current witnessed checkpoint required');
+  if(!exact&&head&&ref.sequence<=head.sequence)fail(409,'Checkpoint is stale');
+  if(op==='missing'){
+   const wanted=digests(value.digests),known=await lookup(db,ns,wanted),present=new Set(known.results.map(row=>row.digest));
+   return respond({missing:wanted.filter(digest=>!present.has(digest))});
+  }
+  if(op==='put')return respond(await storeBlocks(env,ns,value.blocks));
+  if(op==='seal')return respond(await seal(env,ns,ref,value.root,value.blocks));
+  if(op==='collect')return respond(await collect(env,ns,ref,scope));
+  const sealed=await statement(db,'SELECT pack FROM checkpoint_archive_roots WHERE ns=? AND seq=? AND digest=?',ns,ref.sequence,ref.digest).first();
+  if(!sealed)fail(404,'Witnessed checkpoint has no archive');
+  if(op==='root')return respond(await rowsFrom(env,sealed.pack));
+  const wanted=digests(value.digests);
+  const result=await statement(db,`SELECT b.digest,b.bytes,b.pack FROM checkpoint_archive_refs r JOIN checkpoint_archive_blocks b
+   ON b.ns=r.ns AND b.digest=r.digest WHERE r.ns=? AND r.seq=? AND r.root=? AND r.digest IN (SELECT value FROM json_each(?))`,
+   ns,ref.sequence,ref.digest,JSON.stringify(wanted)).all();
+  if(result.results.length!==wanted.length)fail(404,'Digest outside witnessed checkpoint');
+  if(result.results.reduce((sum,row)=>sum+row.bytes,0)>batchBytes)fail(413,'Archive read batch too large');
+  const wantedSet=new Set(wanted),rows=new Map();
+  // At most four 1 MiB packs are decoded concurrently.
+  const packs=[...new Set(result.results.map(row=>row.pack))];
+  for(let i=0;i<packs.length;i+=4){
+   const group=await Promise.all(packs.slice(i,i+4).map(key=>rowsFrom(env,key)));
+   for(const pack of group)for(const row of pack)if(wantedSet.has(row.digest))rows.set(row.digest,row);
+  }
+  if(rows.size!==wanted.length)fail(503,'Archived bytes incomplete');
+  return respond({blocks:wanted.map(digest=>rows.get(digest))});
+ }catch(error){return respond({error:error.status?error.message:'Checkpoint archive unavailable'},error.status??503)}
+}

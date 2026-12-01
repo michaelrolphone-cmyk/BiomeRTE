@@ -189,6 +189,22 @@ class ControllerAuthority:
         return self.app.call(name, args, envelope["id"], "site", auth=auth,
                              controller=envelope.get("controller"))
 
+    def call_status_group(self, envelopes):
+        def read(tx):
+            view = tx, {}
+            replies = []
+            for envelope in envelopes:
+                try:
+                    name, args, auth = self._check(envelope, False)
+                    if name != "cap.status":
+                        raise Fault("Expected a status read", 400)
+                    replies.append(self.app.call(name, args, envelope["id"], "site", auth=auth,
+                                                 controller=envelope.get("controller"), status_view=view))
+                except (ValueError, Fault, TypeError, KeyError) as error:
+                    replies.append(error)
+            return replies
+        return self.app.stores["site"].execute(read, read_only=True)
+
     def pair(self, operation, payload, preparing=False):
         if preparing:
             raise Fault("Controller pairing is unavailable during preparation", 503)

@@ -73,6 +73,7 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         daemon.events = Mock()
         daemon.last_generation = None
         daemon.execution = Mock(active_phase=True, read=asyncio.to_thread,
+            status_read=AsyncMock(return_value={"state": "succeeded"}),
             wait_for=AsyncMock(return_value=True), dirty=Mock(return_value=17))
         async def write(key, work, **options):
             result = await asyncio.to_thread(work)
@@ -195,12 +196,12 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         helper.transport = types.SimpleNamespace(request=AsyncMock(return_value=reply))
         helper.store = types.SimpleNamespace(published=Mock())
 
-        self.assertEqual(reply, await helper.publish_packet(binding, packet))
+        from biomerte.checkpoint_archive import CustodyPending
+        with self.assertRaises(CustodyPending):
+            await helper.publish_packet(binding, packet)
         helper.status.assert_not_awaited()
-        helper.transport.request.assert_awaited_once_with("/api/service-checkpoints/replicate", {
-            "binding": binding, "local_durable": True,
-            "checkpoint": dict(ref, package=packet), "targets": []})
-        helper.store.published.assert_called_once_with(ref)
+        helper.transport.request.assert_not_awaited()
+        helper.store.published.assert_not_called()
         self.assertEqual("degraded", helper.replication)
 
     async def test_compact_publication_negotiates_then_reverts_to_full_for_returning_peer(self):
@@ -227,7 +228,7 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         request = AsyncMock(return_value=response)
         helper.transport = types.SimpleNamespace(request=request)
 
-        await helper.publish_packet(binding, packet)  # Negotiate with a full packet.
+        await helper.publish_packet(binding, packet, reaffirm=ref)  # Reaffirm the verified baseline.
         self.assertIs(packet, request.await_args.args[1]["checkpoint"]["package"])
         await helper.publish_packet(binding, packet)
         compact = request.await_args.args[1]
@@ -252,7 +253,7 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         request.return_value = {**response, "head":dict(ref, boot_epoch="other"), "binding":binding}
         del request.return_value["owner_only_witness_reference"]
         for _ in range(2):
-            await helper.publish_packet(binding, packet, owner)
+            await helper.publish_packet(binding, packet, owner, reaffirm=ref)
             self.assertIs(packet, request.await_args.args[1]["checkpoint"]["package"])
 
     async def test_unchanged_root_reuses_ack_but_failed_dirty_publication_retries(self):
@@ -576,6 +577,8 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
                 site="integration-site", shards=shards), self.binding)
         packet = await asyncio.to_thread(create_root)
         ref = checkpoint_ref(packet)
+        from tests.test_checkpoint_archive import ArchiveObjects
+        primary.archive = ArchiveObjects().connect(primary)
         await primary.publish_packet(self.binding, packet, {"pi": primary.connection})
         self.start_helper("mac")
         await asyncio.wait_for(entered.wait(), 4)
@@ -1128,17 +1131,16 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIn("mac", (await primary.transport.candidates())[1])
         # The disconnected replica misses this deletion and must catch up on rejoin.
         same_state = primary.store.advance(dict(controller_state, shards=[]), controller_binding)
-        published = await primary.publish_packet(controller_binding, same_state)
-        self.assertEqual(checkpoint_ref(same_state), published["checkpoint"])
-        self.assertEqual([], published["acknowledgements"])
+        from biomerte.checkpoint_archive import CustodyPending
+        prior = self.workers.head(controller_service)
+        with self.assertRaises(CustodyPending):
+            await primary.publish_packet(controller_binding, same_state)
+        self.assertEqual(prior, self.workers.head(controller_service))
         self.assertEqual("degraded", primary.replication)
         self.assertEqual(relay_head, self.workers.head(SERVICE))
 
         body = dict(binding=controller_binding, state=same_state["payload"]["state"])
         with patch.object(primary, "publish_packet", wraps=primary.publish_packet) as republish:
-            cached = await primary.publish(body)
-            self.assertEqual(checkpoint_ref(same_state), cached["checkpoint"])
-            republish.assert_not_awaited()
             # An unchanged root must still catch up a newly registered helper.
             start_controller("mac")
             await self.eventually(lambda: ("mac", controller_service) in self.workers.links,

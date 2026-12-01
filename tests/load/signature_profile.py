@@ -1,7 +1,6 @@
 """Compare the two envelope verification paths using identical OpenSSL signatures."""
 import argparse
 import json
-import math
 import pathlib
 import ssl
 import tempfile

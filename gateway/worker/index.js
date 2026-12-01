@@ -1,3 +1,4 @@
+import {checkpointArchive} from '../lib/checkpoint-archive.mjs';
 import {durableWitness} from '../lib/durable-witness.mjs';
 import {controllerRuntimeEvent} from '../lib/controller-runtime.mjs';
 import {controllerEventAuthorization} from '../lib/controller-event-auth.mjs';
@@ -22,6 +23,7 @@ const protocols=['2026-07-28','2025-11-25','2025-06-18','2025-03-26','2024-11-05
 async function dispatch(req,env) {
  const url=new URL(req.url), path=url.pathname;
  const conf={...env,ownerPrincipal:r=>ownerPrincipal(r,env)};
+ if(path.startsWith('/internal/controller-checkpoint/v1/'))return checkpointArchive(req,env);
  if(path==='/internal/service-witness/v1')return durableWitness(req,env);
  if(path==='/internal/controller-events/authorize')return controllerEventAuthorization(req,env);
  if(path==='/api/stream/inspect')return inspectStream(req,env);

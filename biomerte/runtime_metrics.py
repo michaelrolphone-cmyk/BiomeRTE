@@ -10,7 +10,7 @@ from time import monotonic
 # Noncumulative histogram buckets. Memory depends on the fixed admission bands,
 # never on the number of requests, resources, peers or message identifiers.
 WAIT_MS = (1, 5, 10, 25, 50, 100, 200, 300, 600, 1000, 2000, 5000, 10000, 20000, 30000)
-_read_dispatch = ContextVar('managed_read_dispatch', default=False)
+_dispatch = ContextVar('managed_dispatch', default=('background', False))
 
 
 class RuntimeMetrics:
@@ -18,6 +18,7 @@ class RuntimeMetrics:
         self.lock = Lock()
         self.inflight = Counter()
         self.wait = {}
+        self.writer_wait = {}
         self.http = Counter()
         self.publications = self.read_publications = self.blocks = 0
         self.first_dirty = self.next_dirty = None
@@ -25,7 +26,7 @@ class RuntimeMetrics:
 
     @contextmanager
     def dispatch(self, band, received_at, read_only=False):
-        token = _read_dispatch.set(read_only)
+        token = _dispatch.set((band, read_only))
         wait_ms = max(0, (monotonic() - received_at) * 1000)
         with self.lock:
             self.inflight[band] += 1
@@ -35,7 +36,16 @@ class RuntimeMetrics:
         finally:
             with self.lock:
                 self.inflight[band] -= 1
-            _read_dispatch.reset(token)
+            _dispatch.reset(token)
+
+    @staticmethod
+    def current_band():
+        return _dispatch.get()[0]
+
+    def writer_started(self, band, queued_at):
+        wait_ms = max(0, (monotonic() - queued_at) * 1000)
+        with self.lock:
+            self.writer_wait.setdefault(band, [0] * (1 + len(WAIT_MS)))[bisect_left(WAIT_MS, wait_ms)] += 1
 
     def request(self, path):
         # Caller passes fixed coordinator route templates, never full URLs.
@@ -58,7 +68,7 @@ class RuntimeMetrics:
     def publish_attempt(self):
         with self.lock:
             self.publications += 1
-            self.read_publications += int(_read_dispatch.get())
+            self.read_publications += int(_dispatch.get()[1])
             self.attempt_seq = self.latest_seq
             self.next_dirty = None
 
@@ -74,6 +84,8 @@ class RuntimeMetrics:
             return dict(dispatch_inflight=dict(self.inflight),
                         queue_wait_ms=dict(upper_bounds=[*WAIT_MS, None],
                                            counts={key: list(v) for key, v in self.wait.items()}),
+                        writer_queue_wait_ms=dict(upper_bounds=[*WAIT_MS, None],
+                                                  counts={k: list(v) for k, v in self.writer_wait.items()}),
                         publishes_total=self.publications,
                         publishes_on_read_total=self.read_publications,
                         heroku_requests_total=dict(self.http),

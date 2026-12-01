@@ -154,7 +154,8 @@ class Application:
             raise Fault('Site responsibility is managed by logical authority ' +
                         marker['authority_id'] + '; native site writes are frozen', 409)
 
-    def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None):
+    def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None,
+             *, status_view=None):
         # Verify the original addressed controller below; never rewrite signed input.
         accepted = self.controller_aliases if realm == 'site' else frozenset()
         if controller is not None and controller != self.node and controller not in accepted:
@@ -191,6 +192,17 @@ class Application:
 
         def transaction(tx):
             ctx = authorize(tx)
+            if status_view is not None:
+                # This cache exists only inside one read transaction, and all
+                # callers still authorize their own full signed envelope. The
+                # key excludes only request identity and signature.
+                if not ctx.allowed(name):
+                    raise Fault('Permission denied', 403)
+                _, answers = status_view
+                key = encode([auth['actor'], controller, ctx.actor, args])
+                if key not in answers:
+                    answers[key] = command(tx, ctx, name, args, request_id)
+                return answers[key]
             if operation is not None and operation[2] and self.config.get('operational_retention', {}).get('enabled', True):
                 with retention.tracking(tx):
                     return command(tx, ctx, name, args, request_id)
@@ -206,7 +218,13 @@ class Application:
                 raise Fault('Cached site view is read-only', 409)
             return session_api.dispatch(self, name, args, request_id, realm, authorize)
         read_only = operation is not None and not operation[2]
-        result = self.stores[realm].execute(transaction, cached=cached, read_only=read_only)
+        if status_view is not None:
+            if (name != 'cap.status' or realm != 'site' or cached or not auth
+                    or not read_only or not status_view[0].read_only):
+                raise Fault('Expected a signed read-only status snapshot', 400)
+            result = transaction(status_view[0])
+        else:
+            result = self.stores[realm].execute(transaction, cached=cached, read_only=read_only)
         if realm == 'site' and not passive:
             self._site_write_allowed()
         return result

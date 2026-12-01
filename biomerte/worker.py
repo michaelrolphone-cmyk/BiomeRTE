@@ -384,6 +384,7 @@ class Worker:
                          'activation': a['id'], 'success': ret == 0, 'evidence': info})
 
     def perform(self, a):
+        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         from . import supervised_commands
         if supervised_commands.resume(self, a):
             return
@@ -453,6 +454,7 @@ class Worker:
                     request = {'operation': a['id'], 'inputs': a['inputs']}
                     if a['contract'] == 'robot.session.control:1':
                         request['session_fence'] = {key: claimed[key] for key in ('lease', 'generation', 'created_at')}
+                        request['session_fence']['operation_id'] = a['id']
                     if adapter.get('configuration', {}).get('lease_class') == 'long_command' or adapter.get('lease_class') == 'long_command':
                         from .command_watch import communicate
                         request['progress_path'] = os.path.join(os.path.dirname(self.path), 'progress-' + digest(a['id']) + '.json')

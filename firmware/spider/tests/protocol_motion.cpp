@@ -77,6 +77,7 @@ static void verifyCompleteCycles() {
             assert(std::memcmp(tap.angles(), gait.frames[i].angles, jointCount)==0);
         }
         assert(tap.state()==State::Returning);
+        assert(tap.completedWalkCycles()==1);
         tap.tick(time + stand[0].durationMs);
         assert(tap.state()==State::Idle && tap.action()==Action::Stand);
         MotionEngine hold;
@@ -85,6 +86,7 @@ static void verifyCompleteCycles() {
             hold.tick(t);
             assert(hold.keyframe()==(t/200)%gait.length && hold.state()==State::Walking);
         }
+        assert(hold.completedWalkCycles()==2);
         assert(hold.command({Kind::Stop,Action::None},time*2+100));
         assert(hold.state()==State::Returning);
     }

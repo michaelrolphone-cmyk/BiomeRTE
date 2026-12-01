@@ -16,6 +16,8 @@ class RobotOdometry:
         self.model = locomotion
         self.lock = threading.RLock()
         self.tick = self.control = None
+        self.last_neutral = None
+        self.wheel_origin = 0
         self.sequence = 0
         self.value = {"availability": "unavailable", "continuity": False,
                       "reason": "awaiting_calibrated_odometry", "sequence": 0, "source": None,
@@ -26,6 +28,8 @@ class RobotOdometry:
             return copy.deepcopy(self.value)
 
     def _record(self, pose, epoch, source, observed, covariance=None):
+        if source == "applied_pulse_model":
+            epoch = (*epoch, self.wheel_origin)
         same = self.value.get("epoch") == list(epoch) and self.value["availability"] == "available"
         delta = local_delta(self.value["body_pose"], pose) if same else None
         self.sequence += 1
@@ -77,16 +81,33 @@ class RobotOdometry:
             old = self.control
             if old and epoch == old[0] and seq <= old[1]:
                 return
+            self.last_neutral = now if mask == 0 else None
             if not old or old[0] != epoch or old[1] + 1 != seq or timestamp < old[3]:
                 self.value.update(availability="unavailable", continuity=False, reason="awaiting_control_baseline")
                 self.control = (epoch, seq, mask, timestamp)
-                if mask & 3 == 0:
+                if mask == 0:
                     self._record([0., 0., 0.], epoch, "applied_pulse_model", now)
                 return
             if mask == old[2]:
                 self.control = (epoch, seq, mask, old[3])
                 return
             self.control = (epoch, seq, mask, timestamp)
+            if self.model.get("kind") == "wheeled_diff":
+                if old[2] == 0:
+                    return
+                rows = self.model.get("output_pulses", {}).get(str(old[2]), [])
+                duration_ms = timestamp-old[3]
+                measurement = next((m for m in rows if m.get("qualification") == "measured"
+                                    and m["min_ms"] <= duration_ms <= m["max_ms"]), None)
+                if measurement is None or self.value.get("availability") != "available":
+                    self.value.update(availability="unavailable",continuity=False,reason="pulse_measurement_required")
+                    return
+                x,y,yaw = self.value["body_pose"]
+                dx,dy,dh = measurement["delta_body_pose"]
+                c,s = math.cos(yaw),math.sin(yaw)
+                self._record([x+c*dx-s*dy,y+s*dx+c*dy,yaw+dh],epoch,"applied_pulse_model",now,
+                             measurement.get("covariance"))
+                return
             drive = old[2] & 3
             if not drive:
                 return
@@ -111,3 +132,15 @@ class RobotOdometry:
                 x += d*math.cos(h)
                 y += d*math.sin(h)
             self._record([x, y, h+yaw], epoch, "applied_pulse_model", now, None if steer else bucket.get("covariance"))
+
+    def reset_wheeled_origin(self, after):
+        """Zero this model only on fresh applied neutral from the same control epoch."""
+        with self.lock:
+            if (self.control is None or self.control[2] != 0 or self.last_neutral is None
+                    or not after <= self.last_neutral <= time.monotonic()
+                    or self.value.get("availability") != "available"
+                    or self.value.get("source") != "applied_pulse_model"):
+                return False
+            self.wheel_origin += 1
+            self._record([0.,0.,0.], self.control[0], "applied_pulse_model", self.last_neutral)
+            return True

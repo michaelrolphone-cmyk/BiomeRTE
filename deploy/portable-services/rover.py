@@ -22,7 +22,7 @@ from biomerte.rover import Rover
 from biomerte.service_routing import ServiceOwnerResolver
 from biomerte.stream_router import decode
 from camera_light import CameraLight
-from rover_service import FreshRover, LocalAuthority, RoutedRemote, map_snapshot
+from rover_service import FreshRover, LocalAuthority, RoutedRemote, map_snapshot, start_drive_owner
 from rover_transport import Outbound, derived, local_router
 from site_bridge import SiteBridge
 from portable_common import absolute_path, endpoint, read_json, stop_event
@@ -212,10 +212,13 @@ async def run(config):
             raise web.HTTPConflict(text="Stream authority unavailable")
     application.router.add_post("/internal/stream/inspect", inspect_stream)
     runner = web.AppRunner(application)
+    drive = None
     stopped = stop_event()
     transport = waiter = None
     try:
         await runner.setup()
+        if config.get("navigation_state"):
+            drive = await start_drive_owner(rover, absolute_path(config["navigation_state"], "navigation_state"))
         # Loopback remains sufficient: the outbound bridge is in this process.
         port = config.get("port", 8093)
         await web.TCPSite(runner, "127.0.0.1", port).start()
@@ -232,6 +235,8 @@ async def run(config):
             if task:
                 task.cancel()
         await asyncio.gather(*(task for task in (transport, waiter) if task), return_exceptions=True)
+        if drive:
+            await drive.close()
         await runner.cleanup()
         await clock.close()
 

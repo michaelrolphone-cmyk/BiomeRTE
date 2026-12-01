@@ -140,6 +140,21 @@ def model_definition(state, identity, *, use_builtin=True):
             from navigation_frames import compose, rigid_transform
             cameras[1].update(T_robot_sensor=compose(cameras[0]["T_robot_sensor"], rigid_transform(mount)),
                               qualification=rear.get("mount_qualification", "installed_provisional_mount"))
+    if cameras:
+        primary = cameras[0]
+        camera = model.setdefault("camera", {})
+        camera.update(role=primary["facing"], T_robot_camera=primary["T_robot_sensor"],
+                      mounting_qualification=primary["qualification"])
+    for sensor in sensors(model["rig"], "sonar"):
+        measured = sensor["T_robot_sensor"]
+        if measured is not None:
+            model.setdefault("sonar_poses", {}).setdefault(sensor["facing"], {
+                "position_body_m": [row[3] for row in measured[:3]],
+                "direction_body": [row[0] for row in measured[:3]], "qualification":sensor["qualification"]})
+    imus = sensors(model["rig"], "imu")
+    if imus and imus[0]["T_robot_sensor"] is not None:
+        model.setdefault("ahrs_mounting", {}).setdefault("R_body_imu", [
+            row[:3] for row in imus[0]["T_robot_sensor"][:3]])
     json.dumps(model, allow_nan=False)
     return model
 

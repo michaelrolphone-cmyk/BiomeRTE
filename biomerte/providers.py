@@ -1,4 +1,5 @@
 """Capability contracts, mutable offers, leases, fences and durable dispatch."""
+import json
 import math
 import time
 from .api import OPERATIONS, op, ident, validate, schema
@@ -541,6 +542,7 @@ def acquire(tx, ctx, task, contract, resource='', enqueue=True, reply_to='', pla
         batch_full = promote(tx, ctx)
     req = {'id': key, 'task': task, 'contract': contract, 'resource': resource,
            'requested_resource': resource, 'generation': old.get('generation', 0), 'owner': ctx.actor,
+           'authenticated_owner': getattr(ctx, 'authenticated_actor', ctx.actor),
            'provider': '', 'reply_to': reply_to}
     if placement:
         req['placement'] = placement
@@ -993,8 +995,22 @@ def status(tx, ctx, operation, recovery=False):
 @op('cap.lease.list', write=False)
 def owned_leases(tx, ctx):
     """List the signed actor's outstanding reservations, including unbound grants."""
-    return [lease for lease in tx.matching('leases', ('queued', 'fencing', 'bound', 'held'))
-            if lease.get('owner') == ctx.actor]
+    actor = getattr(ctx, 'authenticated_actor', ctx.actor)
+    leases = [lease for lease in tx.matching('leases', ('queued', 'fencing', 'bound', 'held'))
+              if lease.get('owner') == ctx.actor]
+    legacy = {l['id']: set() for l in leases if 'authenticated_owner' not in l and actor != ctx.actor}
+    if legacy:
+        # Operator aliases share a logical receipt namespace. An older lease
+        # identifies its signer only when an exact acquisition receipt survives.
+        for (raw,) in tx.db.execute("SELECT value FROM records WHERE kind='_receipt'"):
+            receipt = json.loads(raw)
+            result = receipt.get('result')
+            if (receipt.get('operation') == 'cap.acquire' and isinstance(result, dict)
+                    and result.get('id') in legacy and receipt.get('authenticated_actor')):
+                legacy[result['id']].add((result.get('generation'), receipt['authenticated_actor']))
+    return [l for l in leases if l.get('authenticated_owner', l['owner']) == actor
+            or l['id'] in legacy and {signer for generation, signer in legacy[l['id']]
+                                      if generation == l.get('generation')} == {actor}]
 
 
 @op('cap.leases', 'task?:str', False)
