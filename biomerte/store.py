@@ -357,7 +357,7 @@ def _close_connections(key):
 
 
 class Store:
-    def __init__(self, directory, realm, remote=None, *, rollback_journal=False):
+    def __init__(self, directory, realm, remote=None, *, rollback_journal=False, restore_target=False):
         mkdir(directory)
         self.path = os.path.join(directory, realm + '.sqlite')
         self.remote = remote
@@ -387,21 +387,23 @@ class Store:
             db.executescript("CREATE TRIGGER IF NOT EXISTS lifecycle_insert AFTER INSERT ON records BEGIN INSERT OR REPLACE INTO record_lifecycle VALUES(NEW.kind,NEW.id,'@dirty','',NULL,0); END;"
                              "CREATE TRIGGER IF NOT EXISTS lifecycle_update AFTER UPDATE ON records BEGIN INSERT OR REPLACE INTO record_lifecycle VALUES(NEW.kind,NEW.id,'@dirty','',NULL,0); END;"
                              "CREATE TRIGGER IF NOT EXISTS lifecycle_delete AFTER DELETE ON records BEGIN DELETE FROM record_lifecycle WHERE kind=OLD.kind AND id=OLD.id; END;")
-            db.execute('BEGIN IMMEDIATE')
-            # Local derived index only: replay still goes through Records.put/drop.
-            # Stream rows instead of materializing historical result bodies.
-            tx = Records(db)
-            for kind, key, raw in db.execute("SELECT r.kind,r.id,r.value FROM records r LEFT JOIN record_lifecycle m ON r.kind=m.kind AND r.id=m.id WHERE m.id IS NULL"):
-                value = json.loads(raw)
-                tx.metadata(kind, key, value)
-            db.commit()
+            # A restore validates and replaces canonical state before projections consume it.
+            if not restore_target:
+                db.execute('BEGIN IMMEDIATE')
+                # Local derived index only: replay still goes through Records.put/drop.
+                # Stream rows instead of materializing historical result bodies.
+                tx = Records(db)
+                for kind, key, raw in db.execute("SELECT r.kind,r.id,r.value FROM records r LEFT JOIN record_lifecycle m ON r.kind=m.kind AND r.id=m.id WHERE m.id IS NULL"):
+                    value = json.loads(raw)
+                    tx.metadata(kind, key, value)
+                db.commit()
 
-            self._initialize_lookup(db)
+            self._initialize_lookup(db, restore_target=restore_target)
             from .retention_index import initialize
             initialize(db)
             db.commit()
 
-    def _initialize_lookup(self, db):
+    def _initialize_lookup(self, db, *, restore_target=False):
         # One transactional backfill per mirror, then only dirty records on
         # startup. Triggers keep downgrade/direct-SQL writes detectable.
         schema = [
@@ -435,10 +437,11 @@ class Store:
                            "WHERE kind IN ('assistant_background','assistant_learning_outbox')")
             if not db.execute('SELECT 1 FROM record_lookup_version WHERE version=3').fetchone():
                 db.execute("INSERT OR IGNORE INTO record_lookup_dirty SELECT kind,id FROM records WHERE kind='offers'")
-            dirty = db.execute('SELECT kind,id FROM record_lookup_dirty').fetchall()
-            tx = Records(db)
-            for kind, key in dirty:
-                tx._index(kind, key, tx.get(kind, key))
+            if not restore_target:
+                dirty = db.execute('SELECT kind,id FROM record_lookup_dirty').fetchall()
+                tx = Records(db)
+                for kind, key in dirty:
+                    tx._index(kind, key, tx.get(kind, key))
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(1)')
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(2)')
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(3)')

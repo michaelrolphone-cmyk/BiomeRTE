@@ -430,6 +430,107 @@ class ControllerRestoreModes(unittest.TestCase):
             self.assertIn(("artifacts", "remove"),
                           db.execute("SELECT * FROM retention_ref_dirty").fetchall())
 
+    def test_warm_verified_base_hashes_all_bytes_but_decodes_only_dirty_and_changed_shards(self):
+        from biomerte import controller_restore
+        rows = [["runs", "old", {"n": 1}], ["actions", "keep", {"n": 2}],
+                ["artifacts", "same", {"n": 3}], ["removed", "gone", True]]
+        baseline = self.packet(rows)
+        self.apply(baseline)
+        updated = self.packet([rows[0], ["actions", "keep", {"n": 4}], rows[2]])
+        with contextlib.closing(self.database()) as db:
+            db.execute("UPDATE records SET value='{}' WHERE kind='runs'")
+            db.execute("INSERT OR REPLACE INTO records VALUES('foreign','extra','1')")
+        counts, reads = [], []
+        parse = controller_restore.canonical_shard_rows
+        def record(shard, raw):
+            counts.append(shard["kind"])
+            return parse(shard, raw)
+        def read(key):
+            reads.append(key)
+            return self.chunks.get(key)
+        with patch.object(controller_restore, 'canonical_shard_rows', record):
+            self.apply(updated, read)
+            self.assertEqual(["actions", "runs"], sorted(counts))
+            self.assertEqual(sum(len(s["blocks"]) for s in updated["payload"]["state"]["shards"]), len(reads))
+            counts.clear()
+            self.apply(updated, read)
+            self.assertEqual([], counts)
+        self.assert_rows([rows[0], ["actions", "keep", {"n": 4}], rows[2]])
+
+    def test_warm_unchanged_corrupt_shard_aborts_changed_rows_and_retains_dirty_proof(self):
+        rows = [["actions", "first", 1], ["runs", "last", {"z": 3}]]
+        self.apply(self.packet(rows))
+        with contextlib.closing(self.database()) as db:
+            db.execute("UPDATE records SET value='99' WHERE kind='actions'")
+        packet = self.packet([["actions", "first", 2], rows[1]])
+        bad = packet["payload"]["state"]["shards"][-1]["blocks"][0]["digest"]
+        before = self.snapshot()
+        with self.assertRaises(ChunkError):
+            self.apply(packet, lambda key: b"bad" if key == bad else self.chunks.get(key))
+        self.assertEqual(before, self.snapshot())
+        self.apply(packet)
+        self.assert_rows([["actions", "first", 2], rows[1]])
+
+    def test_replaced_rowid_broken_tracker_or_invalid_baseline_cannot_hide_local_edits(self):
+        expected = [["runs", "original", 1], ["artifacts", "other", 2]]
+        packet = self.packet(expected)
+        self.apply(packet)
+        with contextlib.closing(self.database()) as db:
+            rowid = db.execute("SELECT rowid FROM records WHERE kind='runs'").fetchone()[0]
+            db.execute("INSERT OR REPLACE INTO records(rowid,kind,id,value) VALUES(?,'injected','new','9')", (rowid,))
+        self.apply(packet)
+        self.assert_rows(expected)
+        with contextlib.closing(self.database()) as db:
+            db.execute("CREATE TABLE destination(id TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO destination VALUES('original')")
+            db.execute("CREATE TRIGGER fail_move AFTER UPDATE ON records BEGIN INSERT INTO destination VALUES(OLD.id); END")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE OR FAIL records SET kind='displaced' WHERE kind='runs'")
+            db.execute("DROP TRIGGER fail_move")
+        self.apply(packet)
+        self.assert_rows(expected)
+        with contextlib.closing(self.database()) as db:
+            db.execute("UPDATE controller_restore_base SET manifest='[]'")
+            db.execute("INSERT INTO records VALUES('extra','old','7')")
+        self.apply(packet)
+        self.assert_rows(expected)
+
+    def test_writable_incremental_blob_edits_are_repaired_from_the_witnessed_bytes(self):
+        expected = [["artifacts", "record", {"n": 100}]]
+        self.apply(self.packet(expected))
+        with contextlib.closing(self.database()) as db:
+            rowid = db.execute("SELECT rowid FROM records").fetchone()[0]
+            if hasattr(db, "blobopen"):
+                with db.blobopen("records", "value", rowid, readonly=False) as blob:
+                    blob.write(b'{"n":999}')
+                self.assertEqual('{"n":999}', db.execute("SELECT value FROM records").fetchone()[0])
+            else:
+                db.execute("UPDATE records SET value='{}'")
+        self.apply(self.packet(expected))
+        self.assert_rows(expected)
+
+    def test_legacy_and_new_nullable_keys_are_removed_from_the_complete_canonical_state(self):
+        local = self.Store(str(self.home), "site")
+        local.close()
+        expected = [["artifacts", "known", {"value": 1}]]
+        for key in (None, None, sqlite3.Binary(b"key")):
+            with contextlib.closing(self.database()) as db:
+                db.execute("INSERT INTO records VALUES('legacy',?,'1')", (key,))
+            self.apply(self.packet(expected))
+            self.assert_rows(expected)
+
+    def test_noncanonical_input_never_becomes_a_materialized_base(self):
+        import hashlib
+        key = 'pretty'
+        prefix = hashlib.sha256(key.encode()).hexdigest()[:2]
+        for raw in (b'[["runs","pretty",{"a": 1}]]', b'[["runs","pretty",1], ]',
+                    b'[["runs","pretty",{"a":1,"a":1}]]', b'[["runs","pretty",1] ]'):
+            with self.subTest(raw=raw):
+                shard = self.chunks.write_shard('runs', prefix, raw)
+                with self.assertRaises(ChunkError):
+                    self.apply({"payload":{"state":root([shard])}})
+                self.assertFalse(self.marker.exists())
+
     def test_null_raw_value_cannot_be_mistaken_for_unchanged_canonical_data(self):
         rows = [["artifacts", "nullable", None]]
         self.apply(self.packet(rows))

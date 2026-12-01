@@ -226,33 +226,61 @@ class ChunkStore:
             return removed
 
 
+def verified_shard(shard, read_chunk):
+    """Verify every signed block and the complete shard, even for a warm restore."""
+    raw = bytearray()
+    digest = hashlib.sha256()
+    total = 0
+    for block in shard["blocks"]:
+        value = read_chunk(block["digest"])
+        if (not isinstance(value, bytes) or len(value) != block["bytes"] or
+                hashlib.sha256(value).hexdigest() != block["digest"]):
+            raise ChunkError("Checkpoint block does not match signed root")
+        total += len(value)
+        digest.update(value)
+        raw.extend(value)
+    if total != shard["bytes"] or digest.hexdigest() != shard["digest"]:
+        raise ChunkError("Checkpoint shard digest mismatch")
+    return raw
+
+
+def canonical_shard_rows(shard, raw):
+    """Yield parsed rows and exact canonical SQL values without encoding the body twice."""
+    try:
+        rows = json.loads(raw)
+    except (ValueError, UnicodeError) as exc:
+        raise ChunkError("Malformed canonical controller shard") from exc
+    if not isinstance(rows, list) or not raw.startswith(b"[") or not raw.endswith(b"]"):
+        raise ChunkError("Canonical controller record list required")
+    offset = 1
+    previous = None
+    kind_header = b"[" + json.encoder.encode_basestring(shard["kind"]).encode("utf-8") + b","
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 3 or row[0] != shard["kind"] or
+                not isinstance(row[1], str) or not row[1] or
+                hashlib.sha256(row[1].encode("utf-8")).hexdigest()[:2] != shard["prefix"] or
+                (previous is not None and row[1] <= previous)):
+            raise ChunkError("Record identity, shard custody or ordering mismatch")
+        key = json.encoder.encode_basestring(row[1]).encode("utf-8")
+        header = (b"," if previous is not None else b"") + kind_header + key + b","
+        try:
+            value = canonical(row[2])
+        except (ValueError, UnicodeError) as exc:
+            raise ChunkError("Canonical controller record value required") from exc
+        for part in (header, value, b"]"):
+            if not raw.startswith(part, offset):
+                raise ChunkError("Canonical controller record list required")
+            offset += len(part)
+        previous = row[1]
+        yield row, value
+    if offset != len(raw) - 1:
+        raise ChunkError("Canonical controller record list required")
+
+
 def iter_records(state, read_chunk):
     """Verify one shard at a time; never materialize a complete controller state."""
     if state_blocks(state) is None:
         raise ChunkError("Controller shard root required")
     for shard in state["shards"]:
-        raw = bytearray()
-        for block in shard["blocks"]:
-            value = read_chunk(block["digest"])
-            if (not isinstance(value, bytes) or len(value) != block["bytes"] or
-                    hashlib.sha256(value).hexdigest() != block["digest"]):
-                raise ChunkError("Checkpoint block does not match signed root")
-            raw.extend(value)
-        if len(raw) != shard["bytes"] or hashlib.sha256(raw).hexdigest() != shard["digest"]:
-            raise ChunkError("Checkpoint shard digest mismatch")
-        try:
-            rows = json.loads(raw)
-        except (ValueError, UnicodeError):
-            raise ChunkError("Malformed canonical controller shard")
-        if not isinstance(rows, list) or canonical(rows) != raw:
-            raise ChunkError("Canonical controller record list required")
-        del raw
-        previous = None
-        for row in rows:
-            if (not isinstance(row, list) or len(row) != 3 or row[0] != shard["kind"] or
-                    not isinstance(row[1], str) or not row[1] or
-                    hashlib.sha256(row[1].encode("utf-8")).hexdigest()[:2] != shard["prefix"] or
-                    (previous is not None and row[1] <= previous)):
-                raise ChunkError("Record identity, shard custody or ordering mismatch")
-            previous = row[1]
-            yield row
+        rows = [row for row, _ in canonical_shard_rows(shard, verified_shard(shard, read_chunk))]
+        yield from rows

@@ -28,8 +28,9 @@ from .service_checkpoint import (
     select_current)
 from .service_authority import ScopedAuthority
 from .controller_authority import ControllerAuthority
+from .controller_restore import materialize
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
-                                UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest, iter_records)
+                                UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest)
 from .managed_execution import ManagedExecution, hands_out_work, read_only, resource_key
 from .docker_services import container_name
 
@@ -235,7 +236,6 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
         if state.get("format") != STATE_FORMAT or chunk_reader is None:
             raise CheckpointError("Complete controller shard root and block reader required")
         state_blocks(state)
-        rows = iter_records(state, chunk_reader)
     else:
         rows = state.get("records")
         if not isinstance(rows,list) or any(not isinstance(row,list) or len(row)!=3 for row in rows):
@@ -261,7 +261,7 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
             raise CheckpointError("Controller authority marker differs from prepared identity")
     # The runner calls prepare before child creation. The helper owns this replace.
     rollback_journal = controller and config.get("site_rollback_journal") is True
-    store = Store(str(directory), "site", rollback_journal=rollback_journal)
+    store = Store(str(directory), "site", rollback_journal=rollback_journal, restore_target=controller)
     try:
         if controller:
             # Restore canonical values directly in one transaction. Using an
@@ -291,36 +291,15 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
                         raise CheckpointError("Disk-backed controller restore keys required")
                     db.execute("PRAGMA temp_store=FILE")
                     db.execute("PRAGMA temp.cache_size=-2048")
-                    db.execute("CREATE TEMP TABLE controller_restore_seen("
-                               "kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id)) WITHOUT ROWID")
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     if empty and db.execute("SELECT 1 FROM records LIMIT 1").fetchone() is not None:
                         raise CheckpointError("Controller restore target changed before transaction")
-                    for kind,key,value in rows:
-                        if len(key) > 512:
-                            raise CheckpointError("Invalid canonical controller record ID")
-                        raw_value = canonical(value).decode("utf-8")
-                        if empty:
-                            db.execute("INSERT INTO records VALUES(?,?,?)", (kind,key,raw_value))
-                        else:
-                            # A delta must not conceal a duplicate input identity.
-                            db.execute("INSERT INTO temp.controller_restore_seen VALUES(?,?)", (kind,key))
-                            # Ordinary statements preserve conflict policies in
-                            # the dirty-index triggers; UPSERT's DO UPDATE does not.
-                            same = db.execute("SELECT value IS ? FROM records WHERE kind=? AND id=?",
-                                              (raw_value,kind,key)).fetchone()
-                            if same is None:
-                                db.execute("INSERT INTO records VALUES(?,?,?)", (kind,key,raw_value))
-                            elif not same[0]:
-                                db.execute("UPDATE records SET value=? WHERE kind=? AND id=?",
-                                           (raw_value,kind,key))
+                    materialize(db, state, chunk_reader, canonical(expected_marker).decode("utf-8"), empty)
                     if not empty:
-                        # Missing records may be removed only after every signed
-                        # block/shard/record has passed the input iterator.
-                        db.execute("DELETE FROM records WHERE NOT EXISTS("
-                                   "SELECT 1 FROM temp.controller_restore_seen AS seen "
-                                   "WHERE seen.kind=records.kind AND seen.id=records.id)")
+                        db.execute("INSERT INTO record_lifecycle SELECT kind,id,'@dirty','',NULL,0 "
+                                   "FROM records AS r WHERE NOT EXISTS(SELECT 1 FROM record_lifecycle AS m "
+                                   "WHERE m.kind=r.kind AND m.id=r.id)")
                         # Full replacement previously dirtied all lifecycle
                         # metadata. Preserve its fallback-expiry/default behavior
                         # without rewriting unchanged canonical record bodies.
@@ -702,7 +681,9 @@ class CheckpointHelper:
         if getattr(self, "catching_up", ()) and not require_all:
             self.replication = "catching_up"
         await self.validate(b)
-        if (reply.get("binding")!=b or not same_ref(reply.get("head"),checkpoint_ref(packet))
+        reference = checkpoint_ref(packet)
+        if (reply.get("binding")!=b or not same_ref(reply.get("head"),reference)
+                or not same_ref(reply.get("checkpoint"), reference)
                 or reply["head"].get("boot_epoch")!=b["boot_epoch"]):
             raise Fault("Witness did not acknowledge this exact durable checkpoint",503)
         acknowledgements = reply.get("acknowledgements", [])
@@ -712,7 +693,7 @@ class CheckpointHelper:
         for acknowledgement in acknowledgements:
             key = (acknowledgement.get("worker_id"), acknowledgement.get("worker_incarnation"))
             if (key in actual or acknowledgement.get("durable") is not True or
-                    not same_ref(acknowledgement.get("checkpoint"), checkpoint_ref(packet))):
+                    not same_ref(acknowledgement.get("checkpoint"), reference)):
                 raise Fault("Witness returned an invalid durable replica acknowledgement", 503)
             actual.add(key)
         if actual != expected:
@@ -724,10 +705,10 @@ class CheckpointHelper:
             self.replica_blocks = {self.replica_key(b, target): set(refs)
                                    for target in acknowledged_targets}
         archived = (not acknowledged_targets and getattr(self, "archive_recoverable", None)
-                    == (b, reply["checkpoint"]))
+                    == (b, reference))
         if archived and reply.get("owner_only_witness_reference") is not True:
             raise CustodyPending()
-        await asyncio.to_thread(self.store.published,checkpoint_ref(packet))
+        await asyncio.to_thread(self.store.published,reference)
         if controller:
             self.witness_reference_epoch = (b["boot_epoch"]
                 if reply.get("owner_only_witness_reference") is True else None)
@@ -736,9 +717,9 @@ class CheckpointHelper:
                 if self.archive_gc is None or self.archive_gc.done():
                     async def collect():
                         with contextlib.suppress(Fault, ClientError, ValueError, OSError, asyncio.TimeoutError):
-                            await self.archive.request("collect", b, reply["checkpoint"])
+                            await self.archive.request("collect", b, reference)
                     self.archive_gc = asyncio.create_task(collect())
-            self.confirmed_controller_checkpoint = (b, reply["checkpoint"])
+            self.confirmed_controller_checkpoint = (b, reference)
             if self.config.get("checkpoint_archive_seed") is True and self.archive:
                 self.archive.seed_candidate = (b, packet) if acknowledged_targets else None
             # Recheck even an idle root so a returning helper can catch up.
@@ -804,14 +785,15 @@ class CheckpointHelper:
                 await self.archive.restore(b, head)
                 packet = await asyncio.to_thread(self.store.get, ref)
             await self.validate(b)
+            await asyncio.to_thread(lambda: restore_state(
+                self.config["authority_home"], self.config["private_dir"],
+                packet, self.config, self.store.chunks.get))
+            await self.validate(b)
             await asyncio.to_thread(self.store.select_witnessed,ref)
             if self.config.get("authority_kind") == "controller":
                 await self.seed_verified_blocks(b, observed, workers)
             await self.publish_packet(b,packet,workers,require_all=selected["reestablish"],
                                       reaffirm=ref if head and same_ref(head, ref) else None)
-            await asyncio.to_thread(lambda: restore_state(
-                self.config["authority_home"], self.config["private_dir"],
-                packet, self.config, self.store.chunks.get))
             await self.validate(b)
             return await asyncio.to_thread(self.store.prepare,request,ref)
 

@@ -119,6 +119,45 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(result["result"], {"missing": []})
 
+    async def test_invalid_signed_rows_cannot_publish_or_record_a_prepare_receipt(self):
+        import hashlib
+        from biomerte.checkpoint_chunks import ChunkError, STATE_FORMAT
+        key = "row"
+        shard = self.store.chunks.write_shard("objects", hashlib.sha256(key.encode()).hexdigest()[:2],
+            b'[["objects","row",{"n": 1}]]')
+        self.store.bootstrap({"format":STATE_FORMAT, "authority":"authority", "site":"test", "shards":[shard]},
+                             {"source_receipt":"isolated"})
+        root = pathlib.Path(self.directory.name)
+        self.helper.config.update(authority_id="authority", site="test",
+                                  authority_home=str(root/"authority"), private_dir=str(root/"private"))
+        self.helper.status = AsyncMock(return_value=({"head":dict(self.store.head(),boot_epoch="epoch"),"workers":[]}, {}))
+        self.helper.fetch_chunks = AsyncMock()
+        self.helper.publish_packet = AsyncMock()
+        request = dict(protocol="biomerte-service-adapter/1",operation="prepare",id="malformed",binding=BINDING)
+        with self.assertRaises(ChunkError):
+            await self.helper.prepare(request)
+        self.helper.publish_packet.assert_not_awaited()
+        self.assertIsNone(self.store.receipt(request))
+        self.assertIsNone(self.store.phase())
+        self.assertFalse((root/"authority"/"controller-authority.json").exists())
+
+    async def test_witness_reply_with_conflicting_checkpoint_cannot_mark_a_root_confirmed(self):
+        from biomerte.checkpoint_chunks import STATE_FORMAT
+        from biomerte.store import Fault
+        packet = self.store.bootstrap({"format":STATE_FORMAT, "authority":"authority", "site":"test", "shards":[]},
+                                      {"source_receipt":"isolated"})
+        ref = self.store.head()
+        self.helper.confirmed_controller_checkpoint = None
+        self.helper.witness_reference_epoch = None
+        self.helper.ensure_remote_custody = AsyncMock()
+        self.helper.transport.request = AsyncMock(return_value={
+            "binding":BINDING,"head":dict(ref,boot_epoch="epoch"),"checkpoint":dict(ref,digest="e"*64),
+            "acknowledgements":[]})
+        with patch.object(self.store, "published") as published, self.assertRaisesRegex(Fault, "exact durable checkpoint"):
+            await self.helper.publish_packet(BINDING, packet, {})
+        self.assertIsNone(self.helper.confirmed_controller_checkpoint)
+        published.assert_not_called()
+
     async def test_prepare_defers_restore_reader_lookup_to_worker(self):
         packet = {"payload": {"state": {}}, "digest": self.reference["digest"]}
         request = dict(protocol="biomerte-service-adapter/1",
