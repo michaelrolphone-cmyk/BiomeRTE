@@ -205,11 +205,8 @@ test('MCP timing spans bearer auth and each completed result before serializatio
  try{
   let now=100,lookups=0,bodyReads=0;
   const DB={...f.env.DB,prepare(sql){
-   if(sql.startsWith('SELECT principal,resource'))return {bind(){return this},async first(){
-    lookups++;now+=2;return {principal:'owner',resource:origin+'/api/mcp'};
-   }};
-   if(sql.startsWith('SELECT user_id FROM biome_owner'))return {async first(){
-    lookups++;now+=3;return {user_id:'owner'};
+   if(sql.startsWith('SELECT t.principal FROM biome_oauth_tokens'))return {bind(){return this},async first(){
+    lookups++;now+=2;return {principal:'owner'};
    }};
    now+=1;
    return f.env.DB.prepare(sql);
@@ -226,7 +223,7 @@ test('MCP timing spans bearer auth and each completed result before serializatio
    const elapsed=now-started;
    now+=50; // A client's response read is outside the measured interval.
    const {result}=await response.json();
-   assert.deepEqual(result._meta['biomerte/worker-timing'],{auth_ms:5,total_ms:elapsed});
+   assert.deepEqual(result._meta['biomerte/worker-timing'],{auth_ms:2,total_ms:elapsed});
    return result;
   };
   const error=await call({section:'invalid'});
@@ -234,7 +231,7 @@ test('MCP timing spans bearer auth and each completed result before serializatio
   assert.equal(typeof error.content[0].text,'string');
   const discovered=await call({section:'controllers'});
   assert.deepEqual(JSON.parse(discovered.content[0].text).controllers.map(c=>c.controller),[a,b]);
-  assert.equal(lookups,4);
+  assert.equal(lookups,2);
   assert.equal(bodyReads,2);
  }finally{f.sql.close()}
 });

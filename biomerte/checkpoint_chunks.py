@@ -204,23 +204,41 @@ class ChunkStore:
             self.put(raw[index * BLOCK_BYTES:(index + 1) * BLOCK_BYTES], block["digest"])
         return descriptor
 
-    def prune(self, keep, grace_s=600):
+    def prune(self, keep, grace_s=600, *, staging_budget=None):
         """Published roots protect their blocks; recent partial uploads get grace."""
         keep = set(keep)
         with self.lock:
-            removed, cutoff = 0, time.time() - grace_s
+            removed, cutoff, recent = 0, time.time() - grace_s, []
             for name in os.listdir(self.directory):
-                if name in keep or DIGEST.fullmatch(name) is None:
+                partial = name.startswith(".upload-")
+                if name in keep or (not partial and DIGEST.fullmatch(name) is None):
                     continue
-                path = self._path(name)
+                path = os.path.join(self.directory, name)
                 try:
-                    if os.stat(path, follow_symlinks=False).st_mtime >= cutoff:
+                    status = os.stat(path, follow_symlinks=False)
+                    if status.st_mtime >= cutoff:
+                        recent.append((status.st_mtime, name, status.st_blocks * 512, partial))
                         continue
                     os.unlink(path)
                     self.verified.pop(name, None)
                     removed += 1
                 except FileNotFoundError:
                     pass
+            self.staged_bytes = sum(row[2] for row in recent)
+            self.staged_temporary_bytes = sum(row[2] for row in recent if row[3])
+            if staging_budget is not None:
+                for _, name, size, partial in sorted(recent):
+                    if self.staged_bytes <= staging_budget:
+                        break
+                    if partial:
+                        continue  # A live writer may have this temporary file open.
+                    try:
+                        os.unlink(self._path(name))
+                        self.verified.pop(name, None)
+                        removed += 1
+                    except FileNotFoundError:
+                        pass
+                    self.staged_bytes -= size
             if removed:
                 self._sync_directory()
             return removed

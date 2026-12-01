@@ -77,20 +77,29 @@ export async function controllerRuntimeConfig(env){
   const table=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='controller_runtime_scopes'").first();
   if(!table)return null;
  }
- const config=await env.DB.prepare('SELECT site FROM controller_config WHERE id=1').first();
+ // A request may carry a freshly wrapped environment even in a warm isolate.
+ // Read both authoritative rows together. Only first enrollment needs a write.
+ const select=()=>env.DB.prepare(`SELECT site,(SELECT declaration FROM controller_runtime_scopes s
+    WHERE s.site=c.site) AS declaration FROM controller_config c WHERE c.id=1`).first();
+ let config;
+ try{config=await select()}catch(error){
+  if(!/no such table: (?:main\.)?controller_runtime_scopes\b/i.test(String(error?.message)))throw error;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS controller_runtime_scopes(site TEXT PRIMARY KEY,declaration TEXT NOT NULL)').run();
+  config=await select();
+ }
  if(!config?.site)throw fault('Controller site is unavailable');
- await env.DB.prepare('CREATE TABLE IF NOT EXISTS controller_runtime_scopes(site TEXT PRIMARY KEY,declaration TEXT NOT NULL)').run();
- let retained=await env.DB.prepare('SELECT declaration FROM controller_runtime_scopes WHERE site=?').bind(config.site).first();
  let declared;
- try{declared=raw?validDeclaration(JSON.parse(raw)):retained?validDeclaration(JSON.parse(retained.declaration)):null}
+ try{declared=raw?validDeclaration(JSON.parse(raw)):config.declaration?validDeclaration(JSON.parse(config.declaration)):null}
  catch{throw fault('Invalid controller runtime declaration')}
  if(!declared){if(!raw&&!env.CONTROLLER_RUNTIME_REQUIRED)return null;throw fault('Required controller runtime has no retained declaration');}
  const encoded=JSON.stringify(declared);
- if(retained&&JSON.stringify(validDeclaration(JSON.parse(retained.declaration)))!==encoded)
-  throw fault('Controller runtime custody changed; explicit migration is required',409);
- await env.DB.prepare('INSERT INTO controller_runtime_scopes(site,declaration) VALUES(?,?) ON CONFLICT(site) DO NOTHING').bind(config.site,encoded).run();
- retained=await env.DB.prepare('SELECT declaration FROM controller_runtime_scopes WHERE site=?').bind(config.site).first();
- if(!retained||retained.declaration!==encoded)throw fault('Controller runtime declaration changed concurrently',409);
+ if(config.declaration!==null&&config.declaration!==undefined){
+  if(config.declaration!==encoded)throw fault('Controller runtime custody changed; explicit migration is required',409);
+ }else{
+  await env.DB.prepare('INSERT INTO controller_runtime_scopes(site,declaration) VALUES(?,?) ON CONFLICT(site) DO NOTHING').bind(config.site,encoded).run();
+  const retained=await select();
+  if(retained?.site!==config.site||retained.declaration!==encoded)throw fault('Controller runtime declaration changed concurrently',409);
+ }
  const value={...declared,site:config.site,origin:serviceOrigin(env)};
  configured.set(env,{raw,value});return value;
 }

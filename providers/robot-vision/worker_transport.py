@@ -54,13 +54,15 @@ def post(target, envelope):
 class WorkerTransport:
     def __init__(self, gateway, cfg):
         self.gateway, self.node, self.site = gateway, cfg["provider"], cfg["site"]
-        self.path = Path(cfg["state"]) / "provider" / "worker-route.json"
+        self.path = Path(cfg["state"]) / "provider" / "worker-route.json" if cfg.get("state") else None
         self.lock = threading.Lock()
-        self.value, self.target, self.retry_after = None, None, 0.
+        self.target, self.retry_after = None, 0.
+        if self.path is None:
+            return
         try:
             saved = json.loads(self.path.read_text())
             if saved["scope"] == [self.site, self.node]:
-                self.value, self.target = saved["endpoint"], route(saved["endpoint"])
+                self.target = route(saved["endpoint"])
         except (KeyError, OSError, ValueError, TypeError):
             pass
 
@@ -70,7 +72,9 @@ class WorkerTransport:
         with self.lock:
             if target == self.target:
                 return
-            self.value, self.target, self.retry_after = value, target, 0.
+            self.target, self.retry_after = target, 0.
+            if self.path is None:
+                return
             # An unavailable cache never prevents serving through this authenticated response.
             try:
                 if target is None:

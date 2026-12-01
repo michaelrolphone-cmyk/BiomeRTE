@@ -552,7 +552,7 @@ class CheckpointHelper:
         await self.validate(b)
         return result
 
-    def store_block(self, block):
+    def store_block(self, block, *, peer=False):
         if not isinstance(block, dict) or not isinstance(block.get("data"), str):
             raise CheckpointError("Encoded controller block required")
         if len(block["data"]) > ((BLOCK_BYTES + 2) // 3) * 4:
@@ -561,7 +561,8 @@ class CheckpointHelper:
             raw = base64.b64decode(block["data"], validate=True)
         except (ValueError, TypeError):
             raise CheckpointError("Invalid controller block encoding")
-        return self.store.chunks.put(raw, valid_digest(block.get("digest")))
+        put = self.store.stage_peer_block if peer else self.store.chunks.put
+        return put(raw, valid_digest(block.get("digest")))
 
     async def chunk_put_many(self, body):
         b = binding(body.get("binding"))
@@ -570,7 +571,7 @@ class CheckpointHelper:
         await self.validate(b)
         return {"receipts": receipts}
 
-    async def store_batch(self, blocks):
+    async def store_batch(self, blocks, *, peer=False):
         if not isinstance(blocks, list) or not 1 <= len(blocks) <= UPLOAD_BATCH_BLOCKS:
             raise CheckpointError("Bounded nonempty checkpoint block batch required")
         # Account for per-block base64 padding without decoding an oversized batch.
@@ -588,7 +589,7 @@ class CheckpointHelper:
             if digest in seen or size > UPLOAD_BATCH_BYTES:
                 raise CheckpointError("Duplicate or oversized checkpoint block batch")
             seen.add(digest)
-        return await asyncio.to_thread(lambda: [self.store_block(block) for block in blocks])
+        return await asyncio.to_thread(lambda: [self.store_block(block, peer=peer) for block in blocks])
 
     async def replicate_chunks(self, b, packet, targets):
         refs = state_blocks(packet["payload"]["state"])
@@ -680,7 +681,7 @@ class CheckpointHelper:
             self.replication="complete" if len(targets)+1==len(self.config["replica_workers"]) else "degraded"
         except CustodyPending:
             raise
-        except (Fault,asyncio.TimeoutError,OSError):
+        except (Fault,asyncio.TimeoutError,OSError) as failure:
             self.replica_blocks.clear()
             if require_all:
                 raise
@@ -690,8 +691,9 @@ class CheckpointHelper:
                 # Refresh exact identities. Retry regular members. A peer that
                 # is still catching up may use independent custody for this root.
                 current_workers = await self.publication_workers(b, refresh=True)
+                full_peer = targets[0] if len(targets) == 1 and getattr(failure, "status", 0) == 507 else None
                 acknowledged_targets = [row for worker,row in current_workers.items()
-                                        if worker != self.config["worker_id"] and not (
+                                        if worker != self.config["worker_id"] and row != full_peer and not (
                                             (worker, row["worker_incarnation"]) in joining and
                                             (worker, row["worker_incarnation"]) in self.catching_up)]
                 await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
@@ -1049,11 +1051,9 @@ class CheckpointHelper:
                     if (not isinstance(block, dict) or not isinstance(block.get("data"), str) or
                             len(block["data"]) > ((BLOCK_BYTES + 2) // 3) * 4):
                         raise CheckpointError("Invalid bounded block upload")
-                    raw = base64.b64decode(block["data"], validate=True)
-                    reply["result"] = await self._chunk_call(
-                        "put", raw, valid_digest(block.get("digest")))
+                    reply["result"] = await asyncio.to_thread(self.store_block, block, peer=True)
                 elif message["type"] == "checkpoint.chunk.put_many":
-                    reply["result"] = {"receipts": await self.store_batch(message.get("blocks"))}
+                    reply["result"] = {"receipts": await self.store_batch(message.get("blocks"), peer=True)}
                 elif message["type"] == "checkpoint.chunk.get_many":
                     reply["result"] = {"blocks": await asyncio.to_thread(
                         checkpoint_peer.read_batch, self, message.get("blocks"))}
@@ -1078,7 +1078,8 @@ class CheckpointHelper:
                 packet=ref["package"]
                 if not same_ref(ref,checkpoint_ref(packet)):
                     raise Fault("Checkpoint payload reference mismatch",409)
-                await asyncio.to_thread(self.store.retain,packet)
+                await asyncio.to_thread(self.store.retain, packet,
+                    peer=self.config.get("authority_kind") == "controller")
                 await self.transport.validate(binding(b))
                 reply["checkpoint"]=checkpoint_ref(packet)
             elif message["type"]=="checkpoint.get":
@@ -1811,6 +1812,7 @@ async def run(config,role):
             values = metrics.snapshot()
             if role == "helper":
                 values["checkpoint_catchup"] = dict(instance.catchup_progress)
+                values["checkpoint_storage"] = await asyncio.to_thread(instance.store.staging_status)
             return web.json_response(dict(role=role, **values),
                                      headers={"Cache-Control": "no-store"})
 

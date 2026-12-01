@@ -19,7 +19,7 @@ from biomerte.checkpoint_chunks import (
     BLOCK_BYTES, STATE_FORMAT, ChunkStore, ChunkError, canonical,
     describe_shard, iter_records, state_blocks)
 from biomerte.controller_checkpoint import publish_controller
-from biomerte.service_checkpoint import CheckpointStore, CheckpointError, checkpoint_ref
+from biomerte.service_checkpoint import CheckpointStore, CheckpointError, ReplicaStorageFull, checkpoint_ref
 
 B = dict(service_id="controller", manifest_revision="r1", worker_id="mac",
     worker_incarnation="mac-1", boot_epoch="epoch-1", grant_token="grant-1")
@@ -250,6 +250,72 @@ class Blocks(unittest.TestCase):
         for ref in self.store.retained():
             self.store.require_chunks(self.store.get(ref)["payload"]["state"])
         self.assertEqual(len(self.store.retained()), 2)
+
+    def test_peer_staging_and_disk_reserve_survive_reopen_and_preserve_existing_bytes(self):
+        packet = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+        def put(store, value):
+            return store.stage_peer_block(value, hashlib.sha256(value).hexdigest())
+        with patch("biomerte.service_checkpoint.REPLICA_STAGING_BYTES", 8192):
+            put(self.store, b"a" * 4096)
+            put(self.store, b"b" * 4096)
+            with self.assertRaises(ReplicaStorageFull):
+                put(self.store, b"c")
+            with contextlib.closing(CheckpointStore(self.path, "controller", "scope", b"k"*32)) as reopened:
+                with self.assertRaises(ReplicaStorageFull):
+                    put(reopened, b"c")
+                full = types.SimpleNamespace(f_bavail=1, f_frsize=4096)
+                with patch("biomerte.service_checkpoint.os.statvfs", return_value=full):
+                    self.assertEqual(4096, put(reopened, b"a"*4096)["bytes"])
+                    with self.assertRaisesRegex(ReplicaStorageFull, "reserve"):
+                        put(reopened, b"d")
+                self.assertEqual(checkpoint_ref(packet), reopened.head())
+                reopened.require_chunks(packet["payload"]["state"])
+
+    def test_witnessed_pull_preserves_verified_fallback_and_bounds_unpublished_root_receipts(self):
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+        def version(i):
+            desc = shard(self.store.chunks, i)
+            return self.store._sign(dict(base["payload"], state=root([desc]), binding=B, sequence=i,
+                                         previous_digest=base["digest"]))
+        versions = [version(i) for i in range(1, 6)]
+        for packet in versions[:3]:
+            self.store.retain(packet, peer=True)
+        with self.assertRaisesRegex(ReplicaStorageFull, "outstanding"):
+            self.store.retain(versions[3], peer=True)
+        latest = versions[-1]
+        before = self.store.retained()
+        for invalid, wrong in [(dict(latest, signature="bad"), checkpoint_ref(latest)),
+                               (latest, checkpoint_ref(versions[3]))]:
+            with self.assertRaises(CheckpointError):
+                self.store.begin_witnessed_pull(invalid, wrong)
+            self.assertEqual(before, self.store.retained())
+        self.store.begin_witnessed_pull(latest, checkpoint_ref(latest))
+        fallback = checkpoint_ref(versions[2])
+        self.assertEqual([fallback], self.store.retained())
+        self.assertEqual(fallback, self.store.head())
+        # An interrupted attempt leaves the fallback entirely readable.
+        self.store.prune_failed_pull()
+        self.store.require_chunks(self.store.get(fallback)["payload"]["state"])
+        self.store.retain_witnessed_offer(latest)
+        self.assertEqual([checkpoint_ref(latest)], self.store.retained())
+
+    def test_damaged_fallback_preserves_older_valid_roots_and_cancelled_pins_cannot_bypass_quota(self):
+        import threading
+        genesis = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+        damaged = self.store.advance(root([shard(self.store.chunks, "broken")]), B)
+        key = next(iter(state_blocks(damaged["payload"]["state"])))
+        (pathlib.Path(self.store.chunks.directory) / key).write_bytes(b"bad")
+        raw = canonical([["artifacts", "artifact-1", "a" * 8000]])
+        wanted = describe_shard("artifacts", hashlib.sha256(b"artifact-1").hexdigest()[:2], raw)
+        packet = self.store._sign(dict(damaged["payload"], sequence=2, state=root([wanted])))
+        cancelled = threading.Event()
+        self.store.begin_witnessed_pull(packet, checkpoint_ref(packet), cancelled)
+        self.assertIn(checkpoint_ref(genesis), self.store.retained())
+        cancelled.set()
+        with patch("biomerte.service_checkpoint.REPLICA_STAGING_BYTES", 4096):
+            with self.assertRaises(ReplicaStorageFull):
+                self.store.stage_peer_block(raw, wanted["blocks"][0]["digest"])
+        self.store.require_chunks(genesis["payload"]["state"])
 
     def test_restore_is_exact_and_corruption_rolls_back_the_whole_replacement(self):
         try:

@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: michaelrolphone-cmyk/BiomeRTE-Heorku-Gateway-Stream
-          ref: 2c24a4554c5eb7f968c4e75520a7fd50df863be4
+          ref: 65985af2321e5761815192dead1f6b3498617d8a
           path: gateway-fixture
           persist-credentials: false
       - uses: actions/setup-python@v5

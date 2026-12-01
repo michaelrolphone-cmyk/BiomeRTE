@@ -751,6 +751,20 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("complete", primary.replication)
             self.assertGreaterEqual(standby.catchup_progress["completed"], 1)
             self.assertEqual(initial["sequence"], standby.catchup_progress["verified_sequence"])
+            # A full, registered healthy Pi cannot certify a new write. Only a
+            # separately sealed archive permits D1 to then move to this root.
+            from biomerte.service_checkpoint import ReplicaStorageFull
+            full = await asyncio.to_thread(next_packet, 16)
+            with patch.object(standby.store, "stage_peer_block", side_effect=ReplicaStorageFull("test reserve")):
+                primary.archive = None
+                with self.assertRaises(CustodyPending):
+                    await primary.publish_packet(self.binding, full, targets)
+                self.assertTrue(same_ref(witness.head(SERVICE), ref))
+                primary.archive = archive
+                await primary.publish_packet(self.binding, full, targets)
+                self.assertTrue(archived(checkpoint_ref(full)))
+                self.assertTrue(same_ref(witness.head(SERVICE), checkpoint_ref(full)))
+                self.assertNotEqual(checkpoint_ref(full), standby.store.head())
         finally:
             resume.set()
             finish.set()

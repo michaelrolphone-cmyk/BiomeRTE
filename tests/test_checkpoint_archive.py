@@ -101,6 +101,24 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await archive.collect({},{}))
         self.assertEqual(archive.request.await_count,2)
 
+    async def test_transient_seal_failure_preserves_last_durable_block_cache(self):
+        store = types.SimpleNamespace(key=b"k" * 32, service_id="runtime", scope_digest="a" * 64)
+        archive = CheckpointArchive(types.SimpleNamespace(store=store), "https://archive.test")
+        packet = {"digest": "b" * 64, "payload": {"service_id": "runtime", "sequence": 2}}
+        previous = {"service_id": "runtime", "digest": "c" * 64, "sequence": 1}
+        block = "d" * 64
+        archive.sealed_blocks = {block}
+        archive.sealed_reference = previous
+        archive.request = AsyncMock(side_effect=[Fault("Overloaded", 503), Fault("Missing blocks", 409)])
+        with self.assertRaises(Fault):
+            await archive.seal_root({}, packet, {block: 9})
+        self.assertEqual(archive.sealed_reference, previous)
+        self.assertEqual(archive.sealed_blocks, {block})
+        with self.assertRaises(Fault):
+            await archive.seal_root({}, packet, {block: 9})
+        self.assertIsNone(archive.sealed_reference)
+        self.assertFalse(archive.sealed_blocks)
+
     async def test_background_seed_is_bounded_and_foreground_reuses_sealed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             store = CheckpointStore(str(pathlib.Path(directory) / "checkpoint.db"), "runtime", "a"*64, b"k"*32)

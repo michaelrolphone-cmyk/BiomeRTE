@@ -64,9 +64,9 @@ export async function logicalServiceCall(env,selector,raw){
   await schema(env.DB);
   let retained=await env.DB.prepare('SELECT service_id,authority FROM logical_service_scopes WHERE site=? AND kind=? AND identity=?').bind(config.site,kind,identity).first();
   const declared=declaredScope(env,kind,identity);
-  if(declared){
-   if(retained&&(retained.service_id!==declared.service_id||retained.authority!==declared.authority))
-    throw fail('Logical service scope changed; reconcile its existing authority',409);
+  if(declared&&retained&&(retained.service_id!==declared.service_id||retained.authority!==declared.authority))
+   throw fail('Logical service scope changed; reconcile its existing authority',409);
+  if(declared&&!retained){
    await env.DB.prepare('INSERT INTO logical_service_scopes(site,kind,identity,service_id,authority) VALUES(?,?,?,?,?) ON CONFLICT(site,kind,identity) DO NOTHING').bind(config.site,kind,identity,declared.service_id,declared.authority).run();
    retained=await env.DB.prepare('SELECT service_id,authority FROM logical_service_scopes WHERE site=? AND kind=? AND identity=?').bind(config.site,kind,identity).first();
    if(!retained||retained.service_id!==declared.service_id||retained.authority!==declared.authority)
@@ -91,7 +91,7 @@ export async function logicalServiceCall(env,selector,raw){
    throw fail('Invalid logical service route');
   if(retained&&(retained.service_id!==route.service_id||retained.authority!==route.authority))
    throw fail('Logical service scope changed; reconcile its existing authority',409);
-  await env.DB.prepare('INSERT INTO logical_service_scopes(site,kind,identity,service_id,authority) VALUES(?,?,?,?,?) ON CONFLICT(site,kind,identity) DO NOTHING').bind(config.site,kind,identity,route.service_id,route.authority).run();
+  if(!retained)await env.DB.prepare('INSERT INTO logical_service_scopes(site,kind,identity,service_id,authority) VALUES(?,?,?,?,?) ON CONFLICT(site,kind,identity) DO NOTHING').bind(config.site,kind,identity,route.service_id,route.authority).run();
   const current=await env.DB.prepare('SELECT service_id,authority FROM logical_service_scopes WHERE site=? AND kind=? AND identity=?').bind(config.site,kind,identity).first();
   if(!current||current.service_id!==route.service_id||current.authority!==route.authority)
    throw fail('Logical service scope changed concurrently',409);

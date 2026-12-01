@@ -125,9 +125,12 @@ class CheckpointArchive:
                                        blocks=[dict(digest=k, bytes=n) for k, n in refs.items()])
             if reply.get("durable") is not True or reply.get("checkpoint") != ref:
                 raise CheckpointError("Archive did not seal the exact recoverable root")
-        except BaseException:
-            self.sealed_blocks.clear()
-            self.sealed_reference = None
+        except Fault as error:
+            # A transport or overload retry cannot invalidate a prior independent
+            # seal. Only an actual conflict requires reproving block presence.
+            if error.status == 409:
+                self.sealed_blocks.clear()
+                self.sealed_reference = None
             raise
         self.sealed_blocks = set(refs)
         self.sealed_reference = ref

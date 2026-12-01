@@ -257,7 +257,7 @@ test('aged collection retains the current head and its predecessor and removes u
     assert.ok(stored);
     assert.equal((await stored.json()).root, roots[row.seq].seal.root);
   }
-  const refs = f.sql.prepare('SELECT DISTINCT seq FROM checkpoint_archive_refs ORDER BY seq').all();
+  const refs = f.sql.prepare('SELECT DISTINCT seq FROM checkpoint_archive_root_pages ORDER BY seq').all();
   assert.deepEqual(refs.map(row => row.seq), [1, 2]);
   assert.deepEqual((await f.ok('missing', latest, {digests: [shared.digest, blocks[1].digest, blocks[2].digest,
     orphan.digest]})).missing, [orphan.digest]);
@@ -289,7 +289,8 @@ test('a collector bounds old root deletion and only removes their indexed member
   const pass=await f.ok('collect',latest);
   assert.equal(pass.more,more);
   assert.equal(count('checkpoint_archive_roots'),remaining);
-  assert.equal(count('checkpoint_archive_refs'),remaining);
+  assert.equal(count('checkpoint_archive_root_pages'),remaining);
+  assert.equal(count('checkpoint_archive_pages'),1);
  }
  assert.deepEqual((await f.ok('blocks',latest,{digests:[shared.digest]})).blocks,[shared]);
 });

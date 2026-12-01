@@ -7,6 +7,7 @@ import ipaddress
 import pathlib
 import sqlite3
 import ssl
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -71,7 +72,7 @@ async def call(helper, target, op, binding, **payload):
                     headers={"Authorization": "Bearer " + auth}, allow_redirects=False,
                     timeout=ClientTimeout(total=min(5, helper.config.get("request_timeout_s", 15)),
                                           connect=2)) as response:
-                if response.status == 200:
+                if response.status in (200, 507):
                     value = await response.json()
                     if (value.get("binding") == binding and value.get("boot_epoch") == binding["boot_epoch"]
                             and value.get("service_id") == helper.config["service_id"]
@@ -114,6 +115,8 @@ async def replicate(helper, target, binding, sizes, metrics):
             raw = await helper._chunk_call("get", key)
             blocks.append({"digest": key, "data": base64.b64encode(raw).decode("ascii")})
         reply = await call(helper, target, "chunk-put-many", binding, blocks=blocks)
+        if reply.get("status") == 507:
+            raise Fault("Replica has insufficient checkpoint staging space", 507)
         receipts = reply.get("result", {}).get("receipts")
         if reply.get("status") != 200 or not isinstance(receipts, list) or len(receipts) != len(page):
             raise CheckpointError("Incomplete replica batch acknowledgement")
@@ -167,9 +170,14 @@ def read_batch(helper, descriptors):
     return result
 
 
-async def pull_blocks(helper, b, packet, source, *, legacy_restore=False, progress=None):
-    payload = await asyncio.to_thread(helper.store.verify, packet)
-    refs = state_blocks(payload["state"])
+async def pull_blocks(helper, b, packet, source, *, legacy_restore=False, progress=None, offered_ref=None,
+                      cancelled=None):
+    if progress is not None:
+        # The helper authenticated the exact root before granting its referenced
+        # bytes space beyond the uncommitted peer-upload allowance.
+        refs = await asyncio.to_thread(helper.store.begin_witnessed_pull, packet, offered_ref, cancelled)
+    else:
+        refs = await asyncio.to_thread(lambda: state_blocks(helper.store.verify(packet)["state"]))
     if refs is None:
         return
     keys = await helper._chunk_call("missing", refs)
@@ -198,7 +206,7 @@ async def pull_blocks(helper, b, packet, source, *, legacy_restore=False, progre
                 or not all(isinstance(block, dict) and block.get("digest") == key
                            and block.get("bytes") == refs[key] for block, key in zip(blocks, page))):
             raise CheckpointError("Invalid replica block batch")
-        receipts = await helper.store_batch(blocks)
+        receipts = await helper.store_batch(blocks, peer=progress is not None)
         for descriptor, receipt in zip(descriptors, receipts, strict=True):
             check_receipt(descriptor, receipt)
 
@@ -212,7 +220,7 @@ async def pull_blocks(helper, b, packet, source, *, legacy_restore=False, progre
                 raise result
 
 
-async def catch_up(helper, head, worker, epoch):
+async def catch_up(helper, head, worker, epoch, cancelled):
     b = exact_binding(head.get("binding"))
     service = helper.config["service_id"]
     source = {k: b[k] for k in ("worker_id", "worker_incarnation")}
@@ -237,7 +245,7 @@ async def catch_up(helper, head, worker, epoch):
     if not same_ref(checkpoint_ref(packet), ref):
         raise CheckpointError("Signed root differs from witness offer")
     progress["phase"] = "verify_and_diff"
-    await pull_blocks(helper, b, packet, source, progress=progress)
+    await pull_blocks(helper, b, packet, source, progress=progress, offered_ref=ref, cancelled=cancelled)
     progress["phase"] = "retain"
     await helper.transport.validate(b)
     # The coordinator offered this already-witnessed exact root. Its bytes are
@@ -258,9 +266,10 @@ async def catch_up_loop(helper, ws, worker, epoch, changed, latest):
             started = time.monotonic()
             progress = helper.catchup_progress
             progress.update(phase="validate", missing_blocks=None, missing_bytes=None)
+            cancelled = threading.Event()
             try:
                 progress["offered_sequence"] = head["checkpoint"]["sequence"]
-                receipt = await catch_up(helper, head, worker, epoch)
+                receipt = await catch_up(helper, head, worker, epoch, cancelled)
                 progress["phase"] = "acknowledge"
                 await ws.send_json(receipt)
             except (CheckpointError, ChunkError, Fault, ClientError, KeyError, TypeError, ValueError,
@@ -278,6 +287,10 @@ async def catch_up_loop(helper, ws, worker, epoch, changed, latest):
                     pass
                 delay = min(30, 2 * delay)
                 continue
+            finally:
+                # A dropped socket can reconnect without waiting for filesystem
+                # GC; the next inbound block invalidates the abandoned pull budget.
+                cancelled.set()
             progress.update(phase="acknowledged", completed=progress["completed"] + 1, last_error=None,
                             last_attempt_ms=round(1000 * (time.monotonic() - started)))
             if not changed.is_set():

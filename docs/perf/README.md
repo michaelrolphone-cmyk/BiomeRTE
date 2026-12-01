@@ -137,3 +137,13 @@ A second full scan occurred when a new controller process discarded its previous
 The one-time legacy index migration took 1.771 s in the same Linux fixture. Wall times include the authority constructor and first snapshot with a warm operating-system file cache. `checkpoint-restart-comparison.json` records the source revisions, per-phase bytes and root digests. Physical owner-loss detection, promotion and storage restore are separate measurements.
 
 The verified-shard restore compared every stored SQLite value to signed canonical bytes and rehashed all input blocks. On the physical Pi, an unchanged 1,598-row, 93-block sample restored in 0.344–0.395 s versus 1.081–1.139 s on `4ebf781`. With one local edit, the ranges were 0.331–0.376 s and 1.060–1.280 s respectively. Empty-store wall times varied and the unchanged-store improvement cannot be applied to total promotion time. The shaped desktop fixture used 75,852 rows and 4,565 blocks, with 2.785 s to 1.035 s for the unchanged comparison. See `pi-restore-tmpfs-strict.json`, `restore-pi-shape-strict.json` and the actual deployment transitions in `production-rollout.json`.
+
+## Standby disk use while the witness advances
+
+```sh
+python -m tests.load.replica_storage --report docs/perf/replica-staging-scale.json
+```
+
+The disposable Linux run stored 4,608 fsynced blocks and advanced sixteen signed roots, changing 82 blocks per root. Five transfers stopped partway and the store reopened four times. The final verified head occupied 270 MiB of allocated chunk blocks. An independent upload burst filled the 64 MiB uncommitted allowance, received the native storage refusal (status 507), and remained blocked after reopening the store. After a simulated 601 seconds of idle time, cleanup had removed all surplus blocks from the preceding interrupted transfers.
+
+The allowance covers uncommitted staging outside retained manifests and the exact authenticated pull currently in progress. The receiver reserves another 64 MiB of free space and admits at most four outstanding replica roots, including the retained head. The authenticated helper metrics expose free space, accounted staging bytes and the active pull’s block count. SQLite can reuse pages in its checkpoint database after deleting old manifests. The report records the SQLite file size separately.

@@ -15,7 +15,10 @@ class DB{
   bind(...values){args=values;return this},
   async first(){
    if(sql.startsWith('SELECT name FROM sqlite_master'))return db.created?{name:'controller_runtime_scopes'}:null;
-   if(sql.startsWith('SELECT site'))return {site:'site'};
+   if(sql.startsWith('SELECT site,')){
+    if(!db.created)throw Error('D1_ERROR: no such table: controller_runtime_scopes: SQLITE_ERROR');
+    return {site:'site',declaration:db.retained.get('site')??null};
+   }
    if(sql.startsWith('SELECT declaration'))return db.retained.has(args[0])?{declaration:db.retained.get(args[0])}:null;
    throw Error('Unexpected query: '+sql);
   },
@@ -456,4 +459,17 @@ test('timed owner RPC preserves the entire native result and its placement metad
   return Response.json({result:[{id:'lease'}]}, {headers:{
    'X-Biome-Boot-Epoch':'timing-epoch','X-Biome-Grant-Generation':'7'}});
  });
+});
+
+test('twenty independently authenticated request contexts validate retained routing with twenty reads',async()=>{
+ const e=env();
+ await controllerRuntimeConfig(e);
+ const statements=[],prepare=e.DB.prepare.bind(e.DB);
+ e.DB.prepare=sql=>{statements.push(sql);return prepare(sql)};
+ const results=await Promise.all(Array.from({length:20},()=>controllerRuntimeConfig({...e})));
+ assert.ok(results.every(result=>result.authority===authority));
+ assert.equal(statements.length,20);
+ assert.ok(statements.every(sql=>sql.startsWith('SELECT site,')));
+ e.DB.retained.set('site',JSON.stringify({...declaration,authority:other}));
+ await assert.rejects(controllerRuntimeConfig({...e}),error=>error.status===409);
 });

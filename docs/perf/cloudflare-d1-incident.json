@@ -156,5 +156,31 @@
         "worker_wall_p95_ms": 802
       }
     ]
+  },
+  "retained_controller_declaration_fixture": {
+    "samples": 20,
+    "method": "Actual SQLite, one fresh Worker environment wrapper per managed call, retaining the same enrolled site. All 20 resolved the original authority before and after.",
+    "before_statements": {
+      "select": 60,
+      "create_table_if_not_exists": 20,
+      "insert_on_conflict_do_nothing": 20
+    },
+    "after_statements": {
+      "select": 20
+    },
+    "external_oauth": {
+      "before_reads_per_call": 2,
+      "after_reads_per_call": 1,
+      "fresh_authorization": true
+    }
+  },
+  "later_v110_error_window": {
+    "start": "2026-12-01T08:38:51.264Z",
+    "end": "2026-12-01T08:51:06.461Z",
+    "counts": {
+      "cf-worker-event 503  /api/provider/call": 1,
+      "cf-worker-event 409  /internal/controller-checkpoint/v1/missing": 89,
+      "cf-worker-event 409  /internal/controller-checkpoint/v1/collect": 10
+    }
   }
 }

@@ -119,3 +119,27 @@ test('wrong site and unsafe origin fail without forwarding',async()=>{
   assert.equal((await logicalServiceCall({...env(),SERVICE_AUTHORITY_ORIGIN:'http://service.example'},{provider:actor},raw)).status,503);
  }finally{globalThis.fetch=before}
 });
+
+test('enrolled provider avoids D1 writer admission and detects scope change during lookup',async()=>{
+ const e=env(),before=globalThis.fetch;
+ const key='site|provider|'+actor;
+ e.DB.rows.set(key,{service_id:'relay-authority',authority});
+ const sql=[],prepare=e.DB.prepare.bind(e.DB);
+ e.DB.prepare=query=>{sql.push(query);return prepare(query)};
+ let forwarded=0,change=false;
+ globalThis.fetch=async url=>{
+  if(url.endsWith('/resolve')){
+   if(change)e.DB.rows.set(key,{service_id:'other',authority:native});
+   return route();
+  }
+  forwarded++;
+  return Response.json({result:{}});
+ };
+ try{
+  assert.equal((await logicalServiceCall(e,{provider:actor},raw)).status,200);
+  change=true;
+  assert.equal((await logicalServiceCall(e,{provider:actor},raw)).status,409);
+  assert.equal(forwarded,1);
+  assert.equal(sql.filter(query=>query.startsWith('INSERT')).length,0);
+ }finally{globalThis.fetch=before}
+});
