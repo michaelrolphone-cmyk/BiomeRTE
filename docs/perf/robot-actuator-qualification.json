@@ -30,5 +30,16 @@
     "physical_ota": false,
     "motion_commanded": false,
     "c3_drivetrain": "separate device; no live enrollment demonstrated by these measurements"
+  },
+  "host_regression": {
+    "source": "3e237c8c685d12e786119143c5ee453d72b33ca5",
+    "machine": "enrolled Mac",
+    "suite_tests": 924,
+    "skipped": 29,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 37.178,
+    "previous_behavior": "When delivery completed during cancellation the stale sender could block on the next input queue. The prior Mac run hung during lane teardown.",
+    "fixed_case_seconds": 0.097
   }
 }

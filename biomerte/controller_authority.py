@@ -189,6 +189,28 @@ class ControllerAuthority:
         return self.app.call(name, args, envelope["id"], "site", auth=auth,
                              controller=envelope.get("controller"))
 
+    def fresh_authorize(self, groups):
+        def check(tx):
+            verified = {}
+            replies = []
+            for envelopes in groups:
+                try:
+                    values = []
+                    for envelope in envelopes:
+                        # The same signed provider observation can serve multiple
+                        # subscribers within this committed snapshot.
+                        key = id(envelope)
+                        if key not in verified:
+                            name, args, auth = self._check(envelope, False)
+                            verified[key] = self.app.call(name, args, envelope["id"], "site", auth=auth,
+                                controller=envelope.get("controller"), fresh_view=tx)
+                        values.append(verified[key])
+                    replies.append(values)
+                except (Fault, ValueError, KeyError, TypeError) as error:
+                    replies.append(error)
+            return replies
+        return self.app.stores["site"].execute(check, read_only=True)
+
     def call_status_group(self, envelopes):
         def read(tx):
             view = tx, {}

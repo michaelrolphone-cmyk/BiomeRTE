@@ -1106,3 +1106,61 @@ bounded to 20 seconds at no more than 5 Hz, with one request at a time; the
 first timeout or invalid response ends sampling instead of queuing retries.
 Connection cleanup and final private-file serialization occur after the
 bounded request interval. No service is started or modified by the sampler.
+
+## Fresh camera and attitude samples on a held lease
+
+With the managed controller, Worker gateway and vision provider on a release supporting
+`biome_sensor_read`, set `"fresh_sensor_reads": true` in the vision provider's
+`provider-manifest.json` and restart the provider. Its normal registration advertises
+`configuration.fresh_samples: true` on the ready `robot.vision.status:1` and
+`robot.ahrs.status:1` offers. The provider uses its installed local gateway's
+enrolled machine key for that exact resource and contract. Check for the new offer
+flag in discovery before requesting a sample.
+
+Acquire the desired contract and wait for the generation to be bound. Using the
+same authenticated caller, invoke the MCP tool with the held lease ID, its current
+generation, and the UTC millisecond cutoff recorded when the observation was requested.
+
+```json
+{"lease":"camera-lease-example","generation":1,"not_before_ms":1796106808505}
+```
+
+The native API accepts the same arguments on `cap.read`. Its `sample` field contains
+the original signed `provider.read.sample` site envelope. In `sample.arguments`,
+`observed_at_ms` is the conservative lower bound on acquisition time. `source_id`
+identifies receiver, device boot and measurement tick. `result.result` contains a
+`camera_capture` frame summary or an `attitude_report` with quaternion and report
+metadata. Camera time denotes the receiver's capture event. AHRS uses the measured
+device report age. A missing frame, stale AHRS report or unavailable sensor can
+expire the request. Controller, provider and caller clocks must agree on UTC.
+
+Concurrent calls on one lease generation can share a new measurement. Each
+caller's cutoff and both signatures are rechecked before delivery. Successful
+reads leave no action row or extension of lease lifetime. `cap.invoke` continues
+to return the ordinary full provider output and durable action history. To allow
+that path for a read-only offer without the sampling flag, supply a unique
+`fallback_operation` to the MCP tool. The resulting action uses the ordinary
+`cap.status` completion flow and retains the lease.
+
+Providers learn the private HTTPS `/v1/sensor` endpoint and its leaf certificate
+fingerprint from their existing signed `provider.poll`. This uses the controller's
+`controller_read_lan` listener. Only private LAN connections carry standing
+provider waits. Without a reachable LAN listener, outstanding demand appears on the
+next ordinary provider poll. The adapter sends one immediate signed fetch and a
+signed sample for that demand. One further fetch is possible after a lost handoff,
+using the same nonce. Idle time produces zero hosted sensor requests or pending
+hosted sensor waits. Relay latency includes the existing poll cadence and can exceed
+the three-second read deadline.
+
+The [measurement record](../../docs/perf/fresh-held-sensors.json) includes first
+and subsequent signed native/MCP waves, a shared-lease wave, and a physical socket
+check. Across three fresh processes the first 20-subscriber OAuth MCP wave took
+202–215 ms (1.47–1.57× solo). The six warm OAuth MCP waves took 146–168 ms
+(1.26–1.49× solo). First native waves reached 2.01× solo. Twenty subscribers
+on a single warmed lease required one new capture in 121–139 ms.
+
+The latency fixture uses five independently enrolled machine keys and real
+TLS with a 100 ms delayed capture source per sensor. It covers an established
+lease and private waiters. Device startup, enrollment and lease fencing are outside these timings.
+Against the running Spider socket the same adapter returned a timestamp-qualified
+camera observation in 399 ms and a valid BNO report in 867 ms.

@@ -678,10 +678,21 @@ def release_lease(tx, ctx, lease, generation=None):
     return l
 
 
-@op('cap.invoke', 'lease:str inputs:obj operation:str destination?:str release_after_result?:bool generation?:int')
-def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_result=None, generation=None):
+def read_only_offer(offer):
+    settings = offer.get('configuration') or {}
+    return ((settings.get('write') is False or settings.get('effect_class') == 'read')
+            and settings.get('write') is not True and settings.get('effect_class') in (None, 'read'))
+
+
+@op('cap.invoke', 'lease:str inputs:obj operation:str destination?:str release_after_result?:bool generation?:int require_read_only?:bool')
+def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_result=None, generation=None, require_read_only=False):
     """Submit once with a unique operation ID. Read cap.status with that ID for the result; the lease remains held until released."""
     l = tx.need('leases', lease)
+    if require_read_only:
+        if (inputs or generation is None or l.get('owner') != ctx.actor or
+                l.get('authenticated_owner', l['owner']) != getattr(ctx, 'authenticated_actor', ctx.actor) or
+                not read_only_offer(tx.need('offers', l['offer']))):
+            raise Fault('Audited sensor fallback requires an owned, current read-only offer', 403)
     if ctx.permissions is not None and l.get('owner') != ctx.actor:
         raise Fault('Lease belongs to another task owner', 403)
     if generation is not None and generation != l['generation']:
@@ -692,6 +703,7 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
         from .retention import require_payload
         require_payload(prev)
         if (prev['lease'] != lease or prev['inputs'] != inputs or prev.get('destination', '') != destination or
+                require_read_only and (not prev.get('require_read_only') or prev['generation'] != generation) or
                 release_after_result is not None and prev.get('release_after_result') != release_after_result):
             raise Fault('Operation identity conflict', 409)
         return prev
@@ -722,6 +734,8 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
          'destination': destination, 'release_after_result': (reservation_policy(tx, l).get('release_after_result', False) if release_after_result is None else release_after_result), 'created_at': time.time(), 'expires_at': None,
          'queue_seq': tx.get('_meta', 'events', 0) + 1,
          'status_query': {'operation': 'cap.status', 'arguments': {'operation': key}}}
+    if require_read_only:
+        a['require_read_only'] = True
     if hold:
         a.update(redeployment=hold['id'], held_at=time.time())
     return activate_action(tx, ctx, a)
@@ -829,6 +843,8 @@ def claim(tx, ctx, provider, operation, generation):
     if a['state'] in lifecycle.TERMINAL or a['state'] == 'held':
         raise Fault('Superseded or held generation', 409)
     l = tx.need('leases', a['lease'])
+    if a.get('require_read_only') and not read_only_offer(tx.need('offers', l['offer'])):
+        raise Fault('Audited sensor offer changed its effect class', 409)
     a['lease_policy'] = lifecycle.policy(tx, l)
     g = tx.get('guards', l['guard'], {'holder':'','generation':0})
     if (a['provider'], l['state'], a['generation'], g['holder'], g['generation']) != (

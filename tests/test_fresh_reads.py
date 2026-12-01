@@ -1,0 +1,277 @@
+import asyncio
+import pathlib
+import tempfile
+import time
+import unittest
+from unittest.mock import AsyncMock
+from collections import Counter
+from types import SimpleNamespace
+import sys
+
+from biomerte.app import Application, initialize
+from biomerte.controller_authority import ControllerAuthority
+from biomerte.identity import fingerprint, generate, sign
+from biomerte.managed_execution import ManagedExecution
+from biomerte.service_daemon import AuthorityDaemon
+from biomerte.store import Fault, uid
+
+
+class FreshReads(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.keys, cls.actors, cls.public = {}, {}, {}
+        for who in ('holder', 'other', 'sensor', 'machine'):
+            key = str(pathlib.Path(directory.name, who))
+            public = generate(key)
+            cls.keys[who], cls.actors[who], cls.public[who] = key, fingerprint(public), public
+
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        identity = initialize(tmp.name, 'fresh-site')
+        config = dict(authority_kind='controller', site=identity['site'], authority_id=identity['node'],
+                      service_id='controller', operator_actors=[self.actors[k] for k in ('holder','other')],
+                      operator_actor_aliases={self.actors[k]:'admin' for k in ('holder','other')})
+        self.binding = dict(service_id='controller', boot_epoch='e-2', worker_id='one', worker_incarnation='b',
+                            manifest_revision='head', grant_token='private')
+        daemon = self.daemon = AuthorityDaemon.__new__(AuthorityDaemon)
+        daemon.config, daemon.binding = config, self.binding
+        daemon.app = Application(tmp.name, controller_runtime=config)
+        for store in daemon.app.stores.values(): self.addCleanup(store.close)
+        daemon.authority = ControllerAuthority(daemon.app,config,self.binding)
+        daemon.execution = ManagedExecution(daemon)
+        self.addAsyncCleanup(daemon.execution.close)
+        daemon.execution.active_phase = True
+        daemon.require_effect = lambda: {'grant_generation':7}
+        daemon.last_generation = 7
+        daemon.publish = AsyncMock(side_effect=AssertionError('A read triggered publication'))
+        self.store = daemon.app.stores['site']
+        for who,actor in self.actors.items():
+            if who == 'machine':
+                continue
+            scopes = ['cap.fenced','provider.claim','provider.poll','provider.read.wait','provider.read.sample'] if who == 'sensor' else []
+            self.store.execute(lambda tx:tx.put('peers',actor,dict(id=actor, key=self.public[who], enabled=True, scopes=scopes)))
+        self.provider = self.actors['sensor']
+        self.offer = dict(provider=self.provider, resource='thermometer', contract='temp:1')
+        daemon.app.call('cap.define',dict(name='temp',inputs={},outputs={'value':'int'}), uid())
+        self.offer_row=daemon.app.call('cap.offer', dict(self.offer, lease_class='persistent',
+                  configuration={'write':False,'fresh_samples':True}), uid())
+        self.lease = daemon.authority.call(self.signed('holder','cap.acquire',
+              dict(task='mine',resource='thermometer',contract='temp:1')),False)
+        daemon.authority.call(self.signed('sensor','cap.fenced',dict(provider=self.provider,
+              lease=self.lease['id'],generation=self.lease['generation'])),False)
+        self.read_args = dict(lease=self.lease['id'],generation=self.lease['generation'],not_before_ms=1)
+
+    def signed(self, who, operation, args):
+        body=dict(site=self.daemon.app.site, realm='site', operation=operation, arguments=args, id=uid())
+        return dict(body,auth=dict(actor=self.actors[who],signature=sign(self.keys[who],body)))
+
+    async def call(self, who, operation, args):
+        envelope=self.signed(who,operation,args)
+        return await self.daemon.dispatch(dict(type='call',id=envelope['id'],binding=self.binding,envelope=envelope))
+
+    async def challenge(self):
+        self.reader=asyncio.create_task(self.call('holder','cap.read',self.read_args))
+        async def cleanup():
+            self.reader.cancel()
+            await asyncio.gather(self.reader,return_exceptions=True)
+        self.addAsyncCleanup(cleanup)
+        async with asyncio.timeout(1):
+            while not getattr(getattr(self.daemon,'fresh_samples',None),'requests',{}):
+                await asyncio.sleep(.001)
+        got=await self.call('sensor','provider.read.wait',self.offer)
+        self.assertEqual(got['status'],200,got)
+        return got['result']
+
+    def response(self, challenge, **changes):
+        args={k:v for k,v in challenge.items() if k != 'issued_at_ms'}
+        return dict(dict(args, observed_at_ms=time.time_ns()//1_000_000, source_id='sensor-boot-9:1',result={'value':42}),**changes)
+
+    async def test_signed_current_read_and_replay_protection(self):
+        c=await self.challenge()
+        args=self.response(c)
+        self.assertEqual((await self.call('sensor','provider.read.sample',args))['status'],200)
+        report=await self.reader
+        self.assertEqual(report['result']['sample']['arguments'],args)
+        self.assertEqual(report['result']['sample']['auth']['actor'],self.provider)
+        self.assertEqual((await self.call('sensor','provider.read.sample',args))['status'],409)
+        self.assertEqual(self.store.execute(lambda tx:tx.rows('actions'),read_only=True),[])
+        self.daemon.publish.assert_not_awaited()
+
+    async def test_freshness_scope_and_stale_generation(self):
+        self.assertEqual((await self.call('other','cap.read',self.read_args))['status'],403)
+        self.assertEqual((await self.call('holder','cap.read',dict(self.read_args,generation=7)))['status'],409)
+        c=await self.challenge()
+        stale=self.response(c, observed_at_ms=c['issued_at_ms']-1)
+        self.assertEqual((await self.call('sensor','provider.read.sample',stale))['status'],409)
+        self.assertEqual((await self.call('holder','provider.read.sample',self.response(c)))['status'],403)
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c,nonce='a'*32)))['status'],409)
+        self.assertFalse(self.reader.done())
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+
+    async def test_subscribers_cutoff_rechecked_against_same_valid_sample(self):
+        c=await self.challenge()
+        sampled = self.response(c)
+        while time.time_ns()//1_000_000 <= sampled['observed_at_ms']:
+            await asyncio.sleep(.001)
+        later=asyncio.create_task(self.call('holder','cap.read',dict(self.read_args,not_before_ms=time.time_ns()//1_000_000)))
+        async with asyncio.timeout(1):
+            while self.daemon.fresh_samples.requests[(c['lease'],c['generation'])]['subscribers'] < 2:
+                await asyncio.sleep(.001)
+        self.assertEqual((await self.call('sensor','provider.read.sample',sampled))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+        self.assertEqual((await later)['status'],409)
+
+    async def test_revoke_caller_while_sensor_is_observing(self):
+        c=await self.challenge()
+        who=self.actors['holder']
+        self.store.execute(lambda tx:tx.put('peers',who,dict(tx.need('peers',who),enabled=False)))
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],200)
+        self.assertEqual((await self.reader)['status'],403)
+
+    async def test_grant_expiry_and_lease_release_block_inflight_sample(self):
+        c=await self.challenge()
+        self.daemon.require_effect=lambda: (_ for _ in ()).throw(Fault('Service placement grant_expired',503))
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],503)
+        self.daemon.require_effect=lambda: {'grant_generation':7}
+        self.daemon.authority.call(self.signed('holder','cap.release',dict(lease=c['lease'],generation=c['generation'])),False)
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],409)
+
+    async def test_effectful_untrusted_and_protected_offers(self):
+        for config in ({}, {'write':True,'fresh_samples':True}, {'write':False,'fresh_samples':False},
+                       {'write':False,'effect_class':'actuate','fresh_samples':True}):
+            self.store.execute(lambda tx:tx.put('offers',self.offer_row['id'],dict(self.offer_row,configuration=config)))
+            self.assertEqual((await self.call('holder','cap.read',self.read_args))['status'],409)
+        self.store.execute(lambda tx:tx.put('offers',self.offer_row['id'],self.offer_row))
+        self.daemon.app.call('authorization.protect',dict(resource='thermometer',contract='temp:1'),uid())
+        self.assertEqual((await self.call('holder','cap.read',self.read_args))['status'],403)
+
+    async def test_machine_key_scope_and_revocation(self):
+        self.daemon.app.call('peer.bind_provider_key',dict(public_key=self.public['machine'],
+                            provider=self.provider,resources=['thermometer'],contracts=['temp:1']),uid())
+        self.assertEqual((await self.call('machine','provider.read.wait',dict(self.offer,resource='other')))['status'],403)
+        c=await self.challenge()
+        self.daemon.app.call('peer.revoke_provider_key',dict(actor=self.actors['machine']),uid())
+        self.assertEqual((await self.call('machine','provider.read.sample',self.response(c)))['status'],403)
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+
+    async def test_audited_fallback_rechecks_effect_class_after_queuing(self):
+        self.store.execute(lambda tx:tx.put('offers',self.offer_row['id'],
+            dict(self.offer_row,configuration={'write':False})))
+        invalid = await self.call('holder','cap.read',dict(self.read_args, not_before_ms=time.time_ns()//1_000_000+100000))
+        self.assertEqual(invalid['status'],400)
+        args=dict(lease=self.lease['id'],generation=self.lease['generation'],inputs={},operation='audited',
+                  release_after_result=False,require_read_only=True)
+        queued=self.daemon.authority.call(self.signed('holder','cap.invoke',args),False)
+        self.assertEqual(queued['state'],'queued')
+        self.store.execute(lambda tx:tx.put('offers',self.offer_row['id'],dict(self.offer_row,configuration={'write':True})))
+        with self.assertRaisesRegex(Fault,'changed its effect class'):
+            self.daemon.authority.call(self.signed('sensor','provider.claim',dict(provider=self.provider,
+                              operation='audited',generation=self.lease['generation'])),False)
+
+    async def test_lost_private_handout_can_be_relayed_once_on_demand(self):
+        from biomerte.fresh_reads import RELAY_REDELIVERY_S
+        c = await self.challenge()
+        # Simulate an unacknowledged handout across a broken connection.
+        pending = self.daemon.fresh_samples.requests[(c['lease'],c['generation'])]
+        self.assertFalse(self.daemon.fresh_samples.hints(self.provider))
+        pending['sent_at'] -= RELAY_REDELIVERY_S
+        poll = await self.call('sensor','provider.poll',{'provider':self.provider})
+        self.assertEqual(len(poll['result']['fresh_sample_work']),1)
+        duplicate = await self.call('sensor','provider.read.wait',self.offer)
+        self.assertEqual(duplicate['result'],c)
+        self.assertFalse(self.daemon.fresh_samples.hints(self.provider))
+        self.assertEqual((await self.call('sensor','provider.read.wait',self.offer))['result'],{})
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+
+    async def test_cloud_fetch_never_holds_idle_slot(self):
+        for _ in range(3):
+            reply=await asyncio.wait_for(self.call('sensor','provider.read.wait',self.offer),.3)
+            self.assertEqual(reply['result'],{})
+            self.assertEqual(self.daemon.fresh_samples.waiting,{})
+
+    async def test_unavailable_lan_relays_only_on_existing_poll_demand(self):
+        sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1] / 'providers/robot-vision'))
+        self.addCleanup(sys.path.pop,0)
+        from fresh_provider import ProviderSamples
+        loop=asyncio.get_running_loop()
+        cloud=Counter()
+        def relay(url, envelope):
+            self.assertEqual(url, 'https://gateway.test/v1/call')
+            cloud[envelope['operation']] += 1
+            call = self.daemon.dispatch(dict(type='call', id=envelope['id'], binding=self.binding, envelope=envelope))
+            response = asyncio.run_coroutine_threadsafe(call,loop).result(2)
+            if response['status'] != 200:
+                raise ValueError(response['error'])
+            return {'result': response['result']}
+        remote = SimpleNamespace(node=self.provider, gateway=SimpleNamespace(
+            request=relay, ORIGIN='https://gateway.test',
+            machine_identity=lambda _: (self.daemon.app.site,self.provider,self.keys['sensor'])))
+        # The production vision adapter only executes its two supported physical projections.
+        contract='robot.vision.status:1'
+        self.daemon.app.call('cap.define',dict(name='robot.vision.status',inputs={},outputs={'result':'obj'}),uid())
+        new_scope=dict(provider=self.provider,resource='camera',contract=contract)
+        self.daemon.app.call('cap.offer',dict(new_scope,lease_class='persistent',
+                                         configuration={'write':False,'fresh_samples':True}),uid())
+        lease=self.daemon.authority.call(self.signed('holder','cap.acquire',dict(task='camera',
+                                        resource='camera',contract=contract)),False)
+        self.daemon.authority.call(self.signed('sensor','cap.fenced',dict(provider=self.provider,
+                                  lease=lease['id'],generation=lease['generation'])),False)
+        def measure(operation, args):
+            earlier=time.monotonic()
+            return {'snapshot':{'frame':{'capture_host_monotonic_interval_s':[earlier,earlier],
+                    'frame_id':'camera:1','sensor_packet':{'boot_id':'boot','receiver_id':'camera','capture_monotonic_us':1}}}}
+        responder=ProviderSamples(remote, SimpleNamespace(query=measure),'camera',(contract,))
+        self.addCleanup(responder.stop)
+        dead={'url':'https://127.0.0.1:1/v1/sensor','cert_sha256':'ab'*32}
+        responder.update({'fresh_sensor_lan':dead})
+        await asyncio.sleep(.1)
+        self.assertEqual(cloud,{})
+        waiter=asyncio.create_task(self.call('holder','cap.read',dict(
+            lease=lease['id'],generation=lease['generation'],not_before_ms=1)))
+        async with asyncio.timeout(1):
+            while not getattr(getattr(self.daemon,'fresh_samples',None),'requests',{}):
+                await asyncio.sleep(.001)
+        poll=await self.call('sensor','provider.poll',{'provider':self.provider})
+        self.assertEqual(poll['status'],200,poll)
+        self.assertEqual(len(poll['result']['fresh_sample_work']),1)
+        responder.update(dict(poll['result'],fresh_sensor_lan=dead))
+        report=await asyncio.wait_for(waiter,2)
+        self.assertEqual(report['status'],200,report)
+        responder.update(dict(poll['result'],fresh_sensor_lan=dead))
+        await asyncio.sleep(.1)
+        self.assertEqual(cloud,{'provider.read.wait':1,'provider.read.sample':1})
+        self.assertFalse(self.daemon.fresh_samples.waiting)
+
+
+class SourceFreshness(unittest.TestCase):
+    def test_old_camera_interval_keeps_its_original_timestamp(self):
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'providers/robot-vision'))
+        self.addCleanup(sys.path.pop, 0)
+        from fresh_observation import camera
+        frame = {'frame_id': 'boot:1', 'capture_host_monotonic_interval_s': [21, 22],
+                 'sensor_packet': {'capture_monotonic_us': 1, 'receiver_id': 'cam', 'boot_id': 'boot'}}
+        observation = camera({'frame': frame}, queried_at=30, received=31)
+        self.assertEqual(observation[:2], (21, 'cam:boot:1'))
+        self.assertIsNone(camera({'frame': dict(frame, capture_host_monotonic_interval_s=[29, 32])},
+                                 queried_at=30, received=31))
+
+    def test_attitude_uses_report_age_and_requires_a_valid_measurement(self):
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'providers/robot-vision'))
+        self.addCleanup(sys.path.pop, 0)
+        from fresh_observation import attitude
+        data = {'receiver_id': 'imu', 'boot_id': 'boot', 'observed_monotonic_us': 12,
+                'quaternion_wxyz': [1, 0, 0, 0]}
+        report = {'effective_age_ms': 92, 'valid': True, 'data': data}
+        sample = {'fresh': True, 'sensors': {'attitude': report}}
+        when, identity, result = attitude(sample, queried_at=10, received=10.150)
+        self.assertEqual(identity, 'imu:boot:12')
+        self.assertAlmostEqual(when, 9.908)
+        self.assertIsNone(attitude(dict(sample, fresh=False), 10, 10.150))
+        report['valid'] = False
+        self.assertIsNone(attitude(sample, 10, 10.150))

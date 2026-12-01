@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from .runtime_metrics import metrics
-from . import checkpoint_peer
+from . import checkpoint_peer, fresh_reads
 from .checkpoint_archive import CheckpointArchive, CustodyPending
 from .app import Application
 from .store import Store, Fault
@@ -1192,8 +1192,10 @@ class ControllerAdmission:
 
     def reserve(self, message, band, key):
         limit = min(self.limit, self.daemon.config.get("admission_band_limits", {}).get(band, 32))
-        if (self.outstanding[band] >= limit or key is not None and
-                self.resources[key] >= self.daemon.config.get("admission_resource_limit", 8)):
+        per_key = self.daemon.config.get('admission_resource_limit', 8)
+        if band == 'fresh_consumer':
+            per_key = self.daemon.config.get('fresh_subscribers_per_lease', 24)
+        if self.outstanding[band] >= limit or key is not None and self.resources[key] >= per_key:
             reply = self.daemon.authority_response(message, self.daemon.binding)
             reply.update(status=429, error="Managed controller is busy", band=band, retry_after=1)
             return reply
@@ -1213,7 +1215,10 @@ class ControllerAdmission:
         deadline = received + timeout
         reading = read_only(message)
         try:
-            if reading:
+            if band in ('fresh_consumer', 'fresh_provider_wait', 'fresh_provider_sample'):
+                # Sleeping subscribers and provider waits never occupy SQLite read slots.
+                semaphore = self.semaphores.setdefault(band, asyncio.Semaphore(32))
+            elif reading:
                 semaphore = self.readers
             else:
                 semaphore = self.semaphores.setdefault(band, asyncio.Semaphore(
@@ -1399,6 +1404,14 @@ class AuthorityDaemon:
                     execution.active_phase = True
         if message.get("preparation") or not execution.active_phase:
             raise Fault("Service effect admission is unavailable during preparation", 503)
+        envelope = message.get('envelope') or {}
+        if message.get('type') == 'call' and envelope.get('operation') in fresh_reads.OPERATIONS:
+            self.require_effect()
+            if not hasattr(self, 'fresh_samples'):
+                self.fresh_samples = fresh_reads.Rendezvous()
+            reply['result'] = await self.fresh_samples.call(
+                self, envelope, deadline or time.monotonic() + 10, channel=message.get('sensor_channel'))
+            return
         passive = read_only(message) and not hands_out_work(message)
         if not passive:
             self.require_effect()
@@ -1458,6 +1471,16 @@ class AuthorityDaemon:
                 if operation in ("provider.poll", "provider.claim") and isinstance(reply.get("result"), dict):
                     reply["result"] = dict(reply["result"],
                         controller_fence=dict(reply["fence"], service_id=self.binding["service_id"]))
+                    if operation == 'provider.poll' and self.config.get('authority_kind') == 'controller':
+                        target = (message['envelope'].get('arguments') or {}).get('provider')
+                        samples = getattr(self, 'fresh_samples', None)
+                        if samples and (hints := samples.hints(target)):
+                            reply['result']['fresh_sample_work'] = hints
+                        endpoint = getattr(self.app, 'controller_read_endpoint', None)
+                        if endpoint:
+                            reply['result']['fresh_sensor_lan'] = dict(endpoint,
+                                url=endpoint['url'].removesuffix('/v1/call') + '/v1/sensor')
+
         except (Fault, CheckpointError, KeyError, TypeError, ValueError) as error:
             reply.update(status=getattr(error, "status", 409), error=str(error))
             reply.pop("result", None)
@@ -1467,7 +1490,10 @@ class AuthorityDaemon:
             reply.pop("result", None)
             reply.pop("grant", None)
         stages.mark("operation")
-        stages.report(self.authority_request_band(message))
+        # An empty private sensor long poll completes at its normal idle timeout.
+        if not (message.get('sensor_channel') and message.get('envelope', {}).get('operation') == 'provider.read.wait'
+                and reply.get('status') == 200 and reply.get('result') == {}):
+            stages.report(self.authority_request_band(message))
         return reply
 
     async def fence(self,request):
@@ -1579,6 +1605,12 @@ class AuthorityDaemon:
     def authority_request_band(message):
         envelope = message.get("envelope") or {}
         operation = envelope.get("operation", "")
+        if operation == 'cap.read':
+            return 'fresh_consumer'
+        if operation == 'provider.read.wait':
+            return 'fresh_provider_wait'
+        if operation == 'provider.read.sample':
+            return 'fresh_provider_sample'
         if message.get("type") == "capability_demand":
             return "lease_demand"
         if message.get("type") == "inspect" or operation == "stream.inspect":

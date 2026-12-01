@@ -545,6 +545,8 @@ def offer(cfg, contract, state):
                  service="robot-vision", capacity=cfg["slots"], state=state, usage=usage)
     if read_only:
         value["configuration"] = {"write": False}
+    if cfg.get('fresh_sensor_reads') is True and contract in ('robot.vision.status:1', 'robot.ahrs.status:1'):
+        value["configuration"]["fresh_samples"] = True
     if contract == "robot.descriptor:1":
         value["configuration"] = {"robot_id": cfg.get("robot_id", "rover"), "model": cfg.get("model", "rover"),
                                   "robot_descriptor": cfg.get("robot_descriptor", {}), "write": False}
@@ -902,9 +904,16 @@ def serve(cfg):
             advertised[name] = state
             registered.add(name)
         stopping = threading.Event()
+        fresh = None
+        if cfg.get('fresh_sensor_reads') is True:
+            from fresh_provider import ProviderSamples
+            fresh = ProviderSamples(remote, client, cfg['resource'])
+            worker.fresh_sample_handler = fresh.update
 
         def stop(_sig, _frame):
             stopping.set()
+            if fresh:
+                fresh.stop()
 
         def advertise():
             retired_withdrawn=set()

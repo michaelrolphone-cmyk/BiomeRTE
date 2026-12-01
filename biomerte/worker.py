@@ -402,6 +402,11 @@ class Worker:
         claimed = self.remote.call('provider.claim', args)
         if claimed['state'] != 'claimed':
             return
+        if claimed.get('require_read_only'):
+            from .providers import read_only_offer
+            if not any((o['resource'], o['contract']) == (a['resource'], a['contract']) and read_only_offer(o)
+                       for o in self.offers):
+                raise Fault('Local sensor implementation is not read-only', 409)
         self.accept_controller_fence(guard, claimed.get('controller_fence'))
         sig = digest([a['contract'], a['inputs'], a['resource'], a['generation'], a['lease']])
         row = self.db.execute(
@@ -675,6 +680,8 @@ class Worker:
         if reconcile_receipts and receipt_maintenance is None:
             self.recover_result_acknowledgements()
         queue = self.remote.call('provider.poll', dict(self.lease_binding, provider=self.remote.node))
+        if callable(getattr(self, 'fresh_sample_handler', None)):
+            self.fresh_sample_handler(queue)
         for name in ('fences', 'actions', 'activations', 'streams'):
             for item in queue.get(name, []):
                 guard = item.get('guard', item.get('resource'))

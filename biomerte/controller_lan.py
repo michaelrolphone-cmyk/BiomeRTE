@@ -41,12 +41,15 @@ async def start(daemon):
     if address is None:
         return None
     host, port, tls, advertisement = address
-    app = web.Application(client_max_size=64 * 1024)
+    from .fresh_reads import LAN_CHANNEL, MAX_BYTES
+    app = web.Application(client_max_size=MAX_BYTES + 8192)
     async def read(request):
         def reply(value, status=200):
             return web.json_response(value, status=status, headers={"Cache-Control": "no-store"})
         if not request.secure or request.headers.get("Origin"):
             return reply({"error": "Private HTTPS required"}, 403)
+        if request.path == '/v1/call':
+            request = request.clone(client_max_size=64 * 1024)
         try:
             envelope = await request.json()
         except (json.JSONDecodeError, UnicodeError):
@@ -54,7 +57,11 @@ async def start(daemon):
         if not isinstance(envelope, dict) or not isinstance(envelope.get("auth"), dict):
             return reply({"error": "Signed site envelope required"}, 403)
         message = {"type": "call", "id": envelope.get("id"), "binding": daemon.binding, "envelope": envelope}
-        if not read_only(message) or hands_out_work(message):
+        if request.path == '/v1/sensor':
+            if envelope.get('operation') not in ('provider.read.wait', 'provider.read.sample'):
+                return reply({'error': 'Private signed sensor operation required'}, 403)
+            message['sensor_channel'] = LAN_CHANNEL
+        elif not read_only(message) or hands_out_work(message):
             return reply({"error": "Operation is outside the controller LAN read surface"}, 403)
         if daemon.transport.is_revoked(daemon.binding):
             return reply({"error": "Controller placement revoked"}, 503)
@@ -75,7 +82,9 @@ async def start(daemon):
         freshness = "current"
         try:
             daemon.require_effect()
-        except Fault:
+        except Fault as error:
+            if request.path == '/v1/sensor':
+                return reply({'error': str(error)}, 503)
             freshness = "degraded_snapshot"
         result = {"result": value["result"], "freshness": freshness}
         if "fence" in value:
@@ -83,7 +92,8 @@ async def start(daemon):
         return reply(result)
 
     app.router.add_post("/v1/call", read)
-    runner = web.AppRunner(app, access_log=None)
+    app.router.add_post("/v1/sensor", read)
+    runner = web.AppRunner(app, access_log=None, handler_cancellation=True)
     await runner.setup()
     try:
         await web.TCPSite(runner, host, port, ssl_context=tls).start()

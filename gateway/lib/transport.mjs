@@ -155,7 +155,7 @@ export async function providerInboxReply(args,{invoke,authorize,signal,active=()
   let empty=false;
   if(polling&&!result.isError){
    const value=toolValue(result);
-   empty=!value.actions?.length&&!value.fences?.length&&!value.activations?.length&&!value.streams?.length;
+   empty=!value.actions?.length&&!value.fences?.length&&!value.activations?.length&&!value.streams?.length&&!value.fresh_sample_work?.length;
   }
   if(!empty)return await allowed()?result:null;
 

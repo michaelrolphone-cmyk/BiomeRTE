@@ -23,6 +23,11 @@ def resource_key(message):
     args = (message.get("envelope") or {}).get("arguments") or message.get("scope") or {}
     if not isinstance(args, dict):
         return None
+    operation = (message.get("envelope") or {}).get("operation")
+    if operation == 'cap.read' and isinstance(args.get('lease'), str):
+        return ('fresh_lease', args['lease'])
+    if operation in ('provider.read.wait', 'provider.read.sample') and isinstance(args.get('resource'), str):
+        return ('fresh_provider', args['resource'])
     for field in ("resource_id", "resource", "lease_id", "lease", "stream_session", "session",
                   "provider_id", "provider"):
         value = args.get(field)
@@ -42,7 +47,8 @@ def requires_witness(message, result):
 
 def hands_out_work(message):
     operation = (message.get("envelope") or {}).get("operation")
-    return (message.get("type") in ("inspect", "capability_demand")
+    from .fresh_reads import OPERATIONS as fresh_operations
+    return (operation in fresh_operations or message.get("type") in ("inspect", "capability_demand")
             or operation in ("provider.poll", "provider.claim", "stream.inspect", "stream.attach", "stream.resume"))
 
 

@@ -7,7 +7,7 @@ from .store import Fault
 
 
 PROVIDER_OPERATIONS = frozenset((
-    'provider.auth_status', 'provider.poll', 'provider.claim', 'provider.result',
+    'provider.read.wait', 'provider.read.sample', 'provider.auth_status', 'provider.poll', 'provider.claim', 'provider.result',
     'provider.custody', 'provider.reconcile', 'cap.offer', 'cap.fenced',
     'cap.configured', 'cap.heartbeat', 'cap.command.state', 'cap.status',
     'cap.registrations', 'cap.publish', 'cap.withdraw', 'cap.define',
@@ -75,7 +75,7 @@ def authorize(app, realm, key, signature, envelope, binding):
             raise Fault('Contract outside machine provider grant', 403)
     if name == 'cap.discover' and args.get('contract') not in contracts:
         raise Fault('Contract outside machine provider grant', 403)
-    if name == 'cap.offer' and '{}/{}'.format(args.get('resource'), args.get('contract')) not in binding['offers']:
+    if name in ('cap.offer', 'provider.read.wait', 'provider.read.sample') and '{}/{}'.format(args.get('resource'), args.get('contract')) not in binding['offers']:
         raise Fault('Offer outside machine provider grant', 403)
     if name == 'cap.publish' and isinstance(args.get('offers'), list):
         for entry in args['offers']:
