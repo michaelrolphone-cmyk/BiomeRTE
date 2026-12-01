@@ -28,7 +28,9 @@ from .service_checkpoint import (
     select_current)
 from .service_authority import ScopedAuthority
 from .controller_authority import ControllerAuthority
-from .controller_restore import materialize
+from .controller_restore import materialize, reset_restore_projections
+from .controller_seed_seal import open_verified
+from .controller_prestage import authority_files, claim_seed, record_validated_seed, verify_replayed_prepare
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
                                 UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest)
 from .managed_execution import ManagedExecution, hands_out_work, read_only, resource_key
@@ -243,23 +245,20 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
             raise CheckpointError("Canonical scoped records required")
     directory = pathlib.Path(home)
     directory.mkdir(parents=True,exist_ok=True,mode=0o700)
-    for name in ("node.json","node.key"):
-        target = directory/name
-        expected = str(pathlib.Path(private_dir)/name)
-        if target.is_symlink():
-            if os.readlink(target) != expected:
-                raise CheckpointError("Unexpected service private material link")
-        elif target.exists():
-            raise CheckpointError("Service private material must use its read-only binding")
-        else:
-            target.symlink_to(expected)
-    marker = directory/"controller-authority.json"
-    expected_marker = {"format":1, "mode":"managed-authority", "site":config["site"],
-        "service_id":config["service_id"], "authority_id":config["authority_id"],
-        "controller_aliases":config.get("controller_aliases", [])}
-    if controller and marker.exists():
-        if marker.is_symlink() or json.loads(marker.read_text()) != expected_marker:
-            raise CheckpointError("Controller authority marker differs from prepared identity")
+    marker = directory / "controller-authority.json"
+    if controller:
+        expected_marker = authority_files(directory, private_dir, config, create_links=True, require_marker=False)
+    else:
+        for name in ("node.json","node.key"):
+            target = directory/name
+            expected = str(pathlib.Path(private_dir)/name)
+            if target.is_symlink():
+                if os.readlink(target) != expected:
+                    raise CheckpointError("Unexpected service private material link")
+            elif target.exists():
+                raise CheckpointError("Service private material must use its read-only binding")
+            else:
+                target.symlink_to(expected)
     # The runner calls prepare before child creation. The helper owns this replace.
     rollback_journal = controller and config.get("site_rollback_journal") is True
     store = Store(str(directory), "site", rollback_journal=rollback_journal, restore_target=controller)
@@ -297,19 +296,7 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
                     if empty and db.execute("SELECT 1 FROM records LIMIT 1").fetchone() is not None:
                         raise CheckpointError("Controller restore target changed before transaction")
                     materialize(db, state, chunk_reader, canonical(expected_marker).decode("utf-8"), empty)
-                    if not empty:
-                        db.execute("INSERT INTO record_lifecycle SELECT kind,id,'@dirty','',NULL,0 "
-                                   "FROM records AS r WHERE NOT EXISTS(SELECT 1 FROM record_lifecycle AS m "
-                                   "WHERE m.kind=r.kind AND m.id=r.id)")
-                        # Full replacement previously dirtied all lifecycle
-                        # metadata. Preserve its fallback-expiry/default behavior
-                        # without rewriting unchanged canonical record bodies.
-                        db.execute("UPDATE record_lifecycle SET state='@dirty',lease='',expires_at=NULL,delivery=0 "
-                                   "WHERE (state IS NOT '@dirty' OR lease IS NOT '' OR expires_at IS NOT NULL "
-                                   "OR delivery IS NOT 0) AND EXISTS("
-                                   "SELECT 1 FROM records WHERE records.kind=record_lifecycle.kind "
-                                   "AND records.id=record_lifecycle.id)")
-                    db.execute("UPDATE position SET seq=0,hash='' WHERE id=1")
+                    reset_restore_projections(db, not empty)
                     db.commit()
                     if empty and not rollback_journal:
                         # Bulk data is now durable in the main database. Return
@@ -769,6 +756,8 @@ class CheckpointHelper:
             prior=await asyncio.to_thread(self.store.receipt,request)
             phase=await asyncio.to_thread(self.store.phase)
             if prior and phase and phase["binding"]==b:
+                if self.config.get("authority_kind") == "controller":
+                    await asyncio.to_thread(verify_replayed_prepare, self.config["authority_home"], b, phase["checkpoint"])
                 await self.validate(b)
                 return prior
             observed,workers=await self.status()
@@ -821,17 +810,32 @@ class CheckpointHelper:
                 await self.archive.restore(b, head)
                 packet = await asyncio.to_thread(self.store.get, ref)
             await self.validate(b)
-            await asyncio.to_thread(lambda: restore_state(
-                self.config["authority_home"], self.config["private_dir"],
-                packet, self.config, self.store.chunks.get))
-            await self.validate(b)
-            await asyncio.to_thread(self.store.select_witnessed,ref)
-            if self.config.get("authority_kind") == "controller":
-                await self.seed_verified_blocks(b, observed, workers)
-            await self.publish_packet(b,packet,workers,require_all=selected["reestablish"],
-                                      reaffirm=ref if head and same_ref(head, ref) else None)
-            await self.validate(b)
-            return await asyncio.to_thread(self.store.prepare,request,ref)
+            seeded = self.config.get("authority_kind") == "controller" and await asyncio.to_thread(
+                claim_seed, self.config["authority_home"])
+            locked = await asyncio.to_thread(open_verified, self.config, ref["digest"]) if seeded else None
+            try:
+                if not locked:
+                    await asyncio.to_thread(lambda: restore_state(
+                        self.config["authority_home"], self.config["private_dir"],
+                        packet, self.config, self.store.chunks.get))
+                await self.validate(b)
+                await asyncio.to_thread(self.store.select_witnessed,ref)
+                if self.config.get("authority_kind") == "controller":
+                    await self.seed_verified_blocks(b, observed, workers)
+                if locked:
+                    await asyncio.to_thread(locked.check)
+                await self.publish_packet(b,packet,workers,require_all=selected["reestablish"],
+                                          reaffirm=ref if head and same_ref(head, ref) else None)
+                await self.validate(b)
+                if locked:
+                    await asyncio.to_thread(locked.check)
+                if seeded:
+                    await asyncio.to_thread(record_validated_seed, self.config["authority_home"], b, ref["digest"])
+                    await self.validate(b)
+                return await asyncio.to_thread(self.store.prepare,request,ref)
+            finally:
+                if locked:
+                    await asyncio.to_thread(locked.close)
 
     async def confirm_read_baseline(self, body):
         b = binding(body.get("binding"))

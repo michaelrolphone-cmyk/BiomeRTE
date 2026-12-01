@@ -111,7 +111,7 @@ async def run(site, targets, bundle, expected, output):
         raise ValueError('Qualification requires assertions enabled')
     report = {'format':'qualified-live-fresh-sensor/1','started_at_ms':clock_ms(),
               'timing':'client send to complete response, excludes offline public-key verification',
-              'first_burst':'first 20 after a matched solo on held leases; earlier setup includes discovery and fencing',
+              'first_burst':'first 20 on a newly held lease, before this probe has requested any sample; transport and provider may already be active. Its matched solo follows the burst.',
               'transport':site.transport,'expected_commit':expected,'offers':{},'acquires':{},
               'waves':[],'releases':{},'targets':{k:v['resource'] for k,v in targets.items()}}
     save(output, report)
@@ -259,12 +259,16 @@ async def run(site, targets, bundle, expected, output):
             await asyncio.gather(*(acquire(n,s,contract,tasks,leases) for n,s in candidates.items()))
             active=[n for n,v in leases.items() if v.get('state')=='bound']
             if active:
+                # The Spider has independently qualified camera and BNO sources.
+                # Keep the initial burst on one untouched lease so an unavailable
+                # second robot does not consume half of this comparison.
+                first_target = next((name for name in active if name.startswith('spider-')),active[0])
+                await wave('first_20_for_contract',[first_target]*20,leases,keys,contract)
                 answers=[]
                 for name in active:
                     answers.extend(await wave('first_solo',[name],leases,keys,contract))
                 if answers:
                     order=[answers[i%len(answers)] for i in range(20)]
-                    await wave('first_20_for_contract',order,leases,keys,contract)
                     for _ in range(2):
                         for name in answers:
                             await wave('warm_solo',[name],leases,keys,contract)
@@ -280,6 +284,9 @@ async def run(site, targets, bundle, expected, output):
         bands = {}
         for scenario, burst in (('first_solo','first_20_for_contract'),('warm_solo','warm_20')):
             solos, bursts, comparisons = {}, [], []
+            if scenario == 'first_solo':
+                solos = {row['records'][0]['target']:row['duration_ms'] for row in rows
+                         if row['scenario']==scenario and row['verified']==1}
             for row in rows:
                 if row['scenario'] == scenario and row['verified'] == 1:
                     solos[row['records'][0]['target']] = row['duration_ms']

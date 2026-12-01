@@ -410,3 +410,28 @@ SQLite snapshot with `freshness: degraded_snapshot` after its grant expires.
 A known superseded placement or a controller still preparing returns 503.
 Saturated read admission returns 429. Use the existing controller connection
 for writes, provider work polling and stream attachments.
+
+### Prebuilding a private controller standby
+
+The helper and authority can mount an offline SQLite seed during a planned host transition. Keep the private seed on a separately provisioned ext4 filesystem, outside the current authority home and outside any served file directory. The example paths below are container paths. The operator obtains the exact digest from the authenticated checkpoint witness. A retained historical digest works as a starting point while the replica catches up.
+
+```sh
+python -m biomerte.controller_prestage --config /config/service.json \
+  --standby-home /standby/controller --checkpoint-digest "$WITNESS_DIGEST" \
+  --initialize --reserve-mib 512
+```
+
+If a closed SQLite copy from an earlier standby is available, add `--source-database /offline-copy/site.sqlite` during initialization. The command copies it through SQLite's backup API, then reconciles every local row against the signed root. A successful bootstrap creates a private seed and its own shard catalogue. The reference helper and its checkpoint database remain readable throughout. The source replica must already hold the selected signed manifest and the referenced immutable blocks.
+
+To refresh, run the command with a newly selected digest and omit `--initialize`. Each call admits up to 128 changed or removed shards and 8 MiB of combined old and new shard bytes by default. Use `--batch-shards` and `--batch-mib` to choose the budget. A single shard larger than the byte allowance requires a higher explicit budget. Repeat while `remaining_shards` is positive. A newer signed target can supersede an unfinished older target. With an unchanged target, the command reads the signed manifest and reads zero block bodies. The operation produces no worker custody, readiness, freshness, or activation receipt.
+
+After checking free space and fencing the previous owner through normal deployment, mount the completed private seed directory as the configured authority home for **both** the updated helper and authority, with the original private-identity binding at its configured absolute path. Use a fresh controller grant at handover. Ordinary preparation claims the directory against future offline writers, restores the currently selected witness with full signed-block and actual-SQL-byte verification, rechecks the grant and exact witness acknowledgement, and records the ordinary prepare receipt. A staged catalog alone cannot authorize service. The initial bootstrap, bounded private refresh, and complete verification during ordinary preparation have separate costs.
+
+For a planned exact-root handoff, configure `controller_seed_seal_dir` as a separate, private mode-0700 directory outside the seed. The offline command needs write access there. The helper needs read access to the same receipts and the enrolled checkpoint credential.
+
+```sh
+python -m biomerte.controller_prestage --config /config/service.json \
+  --standby-home /standby/controller --checkpoint-digest "$WITNESS_DIGEST" --seal
+```
+
+Sealing reconciles the normal lifecycle and position projections, closes the WAL, and verifies every signed block, shard and actual SQLite record under an exclusive writer lock. It writes an HMAC-authenticated receipt for the whole closed SQLite byte image and exact scoped checkpoint. During ordinary prepare, a matching seed is hashed again in ordered 1 MiB groups with up to four hashing workers and six buffers. The helper holds the SQLite exclusive lock until the witness acknowledges the selected checkpoint and the prepare receipt is durable. Changed database bytes, an invalid seal, or a different witness select ordinary full reconciliation. A failed binding, grant, or witness check cannot establish readiness. Keep the private seed offline until the deployment handover and give both helper and authority a writable mount after claiming it.

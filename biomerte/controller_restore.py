@@ -63,6 +63,23 @@ def _rows(shard, raw):
         yield key, value
 
 
+
+def reset_restore_projections(db, populated):
+    if populated:
+        db.execute("INSERT INTO record_lifecycle SELECT kind,id,'@dirty','',NULL,0 "
+                   "FROM records AS r WHERE NOT EXISTS(SELECT 1 FROM record_lifecycle AS m "
+                   "WHERE m.kind=r.kind AND m.id=r.id)")
+        # Full replacement previously dirtied all lifecycle
+        # metadata. Preserve its fallback-expiry/default behavior
+        # without rewriting unchanged canonical record bodies.
+        db.execute("UPDATE record_lifecycle SET state='@dirty',lease='',expires_at=NULL,delivery=0 "
+                   "WHERE (state IS NOT '@dirty' OR lease IS NOT '' OR expires_at IS NOT NULL "
+                   "OR delivery IS NOT 0) AND EXISTS("
+                   "SELECT 1 FROM records WHERE records.kind=record_lifecycle.kind "
+                   "AND records.id=record_lifecycle.id)")
+    db.execute("UPDATE position SET seq=0,hash='' WHERE id=1")
+
+
 def materialize(db, state, read_chunk, scope, empty):
     """Only skip row reconstruction if both the verified shard and SQL bytes match."""
     verified = _verified_manifest(db, scope)
