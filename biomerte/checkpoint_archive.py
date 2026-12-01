@@ -5,9 +5,10 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from urllib.parse import urlsplit
 
-from aiohttp import ClientTimeout
+from aiohttp import ClientError, ClientTimeout
 
 from .checkpoint_chunks import state_blocks
 from .checkpoint_peer import batches
@@ -33,6 +34,11 @@ class CheckpointArchive:
         self.url = origin.rstrip("/") + "/internal/controller-checkpoint/v1/"
         self.helper = helper
         self.sealed_blocks = set()
+        self.sealed_reference = None
+        self.seed_candidate = None
+        self.seed_known = set()
+        self.seed_reference = None
+        self.seed_retry_at = self.seed_collect_at = 0
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         self.cipher = AESGCM(hmac.digest(helper.store.key, b"biomerte/checkpoint-archive/v1", "sha256"))
 
@@ -72,33 +78,28 @@ class CheckpointArchive:
                 raise Fault("Checkpoint archive returned HTTP" + str(response.status), response.status)
             return await response.json()
 
-    async def seal(self, binding, packet):
+    async def stage_page(self, binding, ref, refs, page):
+        reply = await self.request("missing", binding, ref, digests=page)
+        missing = reply.get("missing")
+        if (not isinstance(missing, list) or not all(isinstance(key, str) for key in missing)
+                or len(missing) != len(set(missing)) or not set(missing).issubset(page)):
+            raise CheckpointError("Invalid archive missing-block receipt")
+        def encode(group):
+            blocks = []
+            for key in group:
+                raw = self.helper.store.chunks.get(key)
+                if len(raw) != refs[key] or hashlib.sha256(raw).hexdigest() != key:
+                    raise CheckpointError("Local bytes differ from signed root")
+                blocks.append(dict(digest=key, bytes=len(raw), data=self.encrypt("block", key, raw)))
+            return blocks
+        for group in batches(missing, refs):
+            blocks = await asyncio.to_thread(encode, group)
+            ack = await self.request("put", binding, ref, blocks=blocks)
+            if ack.get("durable") is not True or ack.get("digests") != group:
+                raise CheckpointError("Partial archive block acknowledgement")
+
+    async def seal_root(self, binding, packet, refs):
         ref = checkpoint_ref(packet)
-        refs = state_blocks(packet["payload"]["state"])
-        if refs is None:
-            raise CheckpointError("Complete controller shard root required")
-        keys = [key for key in refs if key not in self.sealed_blocks]
-        async def stage(page):
-            reply = await self.request("missing", binding, ref, digests=page)
-            missing = reply.get("missing")
-            if (not isinstance(missing, list) or not all(isinstance(key, str) for key in missing)
-                    or len(missing) != len(set(missing)) or not set(missing).issubset(page)):
-                raise CheckpointError("Invalid archive missing-block receipt")
-            def encode(group):
-                blocks = []
-                for key in group:
-                    raw = self.helper.store.chunks.get(key)
-                    if len(raw) != refs[key] or hashlib.sha256(raw).hexdigest() != key:
-                        raise CheckpointError("Local bytes differ from signed root")
-                    blocks.append(dict(digest=key, bytes=len(raw), data=self.encrypt("block", key, raw)))
-                return blocks
-            for group in batches(missing, refs):
-                blocks = await asyncio.to_thread(encode, group)
-                ack = await self.request("put", binding, ref, blocks=blocks)
-                if ack.get("durable") is not True or ack.get("digests") != group:
-                    raise CheckpointError("Partial archive block acknowledgement")
-        for start in range(0, len(keys), 256):
-            await stage(keys[start:start + 256])
         root = await asyncio.to_thread(lambda: self.encrypt("root", ref["digest"], canonical(packet)))
         try:
             reply = await self.request("seal", binding, ref, root=root,
@@ -107,8 +108,68 @@ class CheckpointArchive:
                 raise CheckpointError("Archive did not seal the exact recoverable root")
         except BaseException:
             self.sealed_blocks.clear()
+            self.sealed_reference = None
             raise
         self.sealed_blocks = set(refs)
+        self.sealed_reference = ref
+
+    async def seal(self, binding, packet):
+        ref = checkpoint_ref(packet)
+        refs = state_blocks(packet["payload"]["state"])
+        if refs is None:
+            raise CheckpointError("Complete controller shard root required")
+        keys = [key for key in refs if key not in self.sealed_blocks]
+        for start in range(0, len(keys), 256):
+            await self.stage_page(binding, ref, refs, keys[start:start + 256])
+        await self.seal_root(binding, packet, refs)
+
+    async def seed_step(self):
+        candidate = self.seed_candidate
+        if not candidate:
+            return
+        binding, packet = candidate
+        ref = checkpoint_ref(packet)
+        now = time.monotonic()
+        if now < self.seed_retry_at:
+            return
+        if now >= self.seed_collect_at:
+            self.seed_collect_at = now + 30
+            await self.request("collect", binding, ref)
+            return
+        if self.sealed_reference == ref:
+            return
+        if self.seed_reference != ref:
+            refs = state_blocks(packet["payload"]["state"])
+            if refs is None:
+                raise CheckpointError("Complete controller shard root required")
+            self.seed_reference, self.seed_refs = ref, refs
+            self.seed_known.intersection_update(refs)
+        refs = self.seed_refs
+        outstanding = (k for k in refs if k not in self.seed_known and k not in self.sealed_blocks)
+        group = next(batches(outstanding, refs), None)
+        if group:
+            await self.stage_page(binding, ref, refs, group)
+            self.seed_known.update(group)
+            return
+        # Sealing independently checks all referenced objects at the Site. A
+        # receipt from a superseded head never advances the coordinator witness.
+        try:
+            await self.seal_root(binding, packet, refs)
+        except Exception:
+            self.seed_known.clear()
+            raise
+        self.seed_retry_at = now + 300
+        self.seed_known.clear()
+
+    async def seed_loop(self):
+        while True:
+            await asyncio.sleep(1)
+            try:
+                await self.seed_step()
+            except (Fault, CheckpointError, ClientError, OSError, ValueError, KeyError, asyncio.TimeoutError):
+                # The live witness may advance during a batch. The next confirmed
+                # packet reuses all immutable blocks that were already staged.
+                await asyncio.sleep(2)
 
     async def restore(self, binding, head):
         ref = {k: head[k] for k in ("service_id", "sequence", "digest")}

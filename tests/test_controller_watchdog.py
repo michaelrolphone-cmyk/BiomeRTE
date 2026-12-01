@@ -71,6 +71,10 @@ s.serve_forever()
             plist.write_bytes(plistlib.dumps({'Label': label,
                 'ProgramArguments': [sys.executable, '-S', str(script), str(root)],
                 'EnvironmentVariables': runtime_env, 'RunAtLoad': True,
+                # This fixture deliberately restarts a subsecond-old process.
+                # launchd otherwise imposes a 10 s minimum interval between
+                # starts, consuming the entire independent MCP recovery budget.
+                'ThrottleInterval': 1,
                 'StandardOutPath': str(root / 'stdout'),
                 'StandardErrorPath': str(root / 'stderr')}))
             def endpoint(deadline, previous=None):

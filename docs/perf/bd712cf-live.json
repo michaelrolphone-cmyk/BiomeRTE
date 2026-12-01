@@ -251,5 +251,49 @@
     "The live mix reads cached/submitted action results. The original vision status submission returned 503 but its result was observed under the same operation ID.",
     "The AHRS setup submission returned 503 and its action was not observed. Do not interpret the 404s as read availability failures.",
     "Four distinct known-idle disposable resources were not identified on the live deployment. Reservation bursts and fault injection run on loopback replicas."
-  ]
+  ],
+  "bands": {
+    "cap.resource.status": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 31006,
+      "p95_ms": 56371
+    },
+    "cap.status:robot.ahrs.status": {
+      "count": 4,
+      "statuses": {
+        "404": 3,
+        "503": 1
+      },
+      "p50_ms": 101663,
+      "p95_ms": 121991
+    },
+    "cap.status:robot.vision.status": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 60475,
+      "p95_ms": 119728
+    },
+    "system.discovery": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 54308,
+      "p95_ms": 118360
+    },
+    "system.info": {
+      "count": 4,
+      "statuses": {
+        "503": 2,
+        "200": 2
+      },
+      "p50_ms": 48516,
+      "p95_ms": 81111
+    }
+  }
 }

@@ -372,6 +372,20 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
         store.close()
 
 
+def controller_read_state(state, read_shard):
+    # Logical grant ownership changes during promotion. Every other canonical
+    # shard, including all grants, resources and release generations, must match.
+    shards = []
+    for shard in state["shards"]:
+        if shard["kind"] != "_controller_authority":
+            shards.append(shard)
+            continue
+        rows = json.loads(read_shard(shard))
+        if len(rows) != 1 or rows[0][:2] != ["_controller_authority", "current"]:
+            raise Fault("Unexpected records in the private controller ownership shard", 409)
+    return digest(dict(state, shards=shards))
+
+
 class CheckpointHelper:
     def __init__(self, config, session):
         if config.get("authority_kind") == "controller" and "BIOME_SITE_ROLLBACK_JOURNAL" in os.environ:
@@ -616,6 +630,7 @@ class CheckpointHelper:
             return  # Re-attaching an independently confirmed immutable head.
         archive = getattr(self, "archive", None)
         if archive:
+            archive.seed_candidate = None
             try:
                 await archive.seal(b, packet)
             except (Fault, ClientError, OSError, ValueError, KeyError, asyncio.TimeoutError):
@@ -724,6 +739,8 @@ class CheckpointHelper:
                             await self.archive.request("collect", b, reply["checkpoint"])
                     self.archive_gc = asyncio.create_task(collect())
             self.confirmed_controller_checkpoint = (b, reply["checkpoint"])
+            if self.config.get("checkpoint_archive_seed") is True and self.archive:
+                self.archive.seed_candidate = (b, packet) if acknowledged_targets else None
             # Recheck even an idle root so a returning helper can catch up.
             self.controller_checkpoint_refresh_at = time.monotonic() + 60
         return reply
@@ -797,6 +814,34 @@ class CheckpointHelper:
                 packet, self.config, self.store.chunks.get))
             await self.validate(b)
             return await asyncio.to_thread(self.store.prepare,request,ref)
+
+    async def confirm_read_baseline(self, body):
+        b = binding(body.get("binding"))
+        await self.validate(b)
+        async with self.lock:
+            phase = await asyncio.to_thread(self.store.phase)
+            if (self.config.get("authority_kind") != "controller" or not phase or phase["binding"] != b
+                    or phase["checkpoint"] != body.get("checkpoint")):
+                raise Fault("Read activation lacks its exact prepared controller checkpoint", 409)
+            observed, _ = await self.status()
+            head = observed.get("head") or {}
+            if head.get("binding") != b or head.get("boot_epoch") != b["boot_epoch"]:
+                raise Fault("Read activation requires a current bound witness head", 409)
+
+            def verify():
+                packet = self.store.get(head)
+                payload = self.store.verify(packet)
+                def read_shard(shard):
+                    return b"".join(self.store.chunks.get(block["digest"]) for block in shard["blocks"])
+                if (not same_ref(checkpoint_ref(packet), head) or payload["state"].get("format") != STATE_FORMAT
+                        or controller_read_state(payload["state"], read_shard) != body.get("read_state")):
+                    raise Fault("Restored controller data differs from the witnessed state", 409)
+                self.store.require_chunks(payload["state"])
+                return checkpoint_ref(packet)
+
+            ref = await asyncio.to_thread(verify)
+            await self.validate(b)
+            return {"checkpoint": ref, "binding": b}
 
     async def publish(self,body):
         b=binding(body.get("binding"))
@@ -928,6 +973,8 @@ class CheckpointHelper:
                 value=await self.prepare(body)
             elif body.get("operation")=="activate":
                 value=await self.activate(body)
+            elif body.get("operation") == "confirm_read_baseline":
+                value = await self.confirm_read_baseline(body)
             elif body.get("operation")=="publish":
                 value=await self.publish(body)
             elif body.get("operation")=="chunk_missing":
@@ -1212,6 +1259,7 @@ class AuthorityDaemon:
         self.connected=False
         self.events=None
         self.confirmed_controller_publication = None
+        self.read_only_checkpoint = None
         self.controller_publication_refresh_at = 0
         self.execution = ManagedExecution(self) if controller else None
         self.last_generation = None
@@ -1255,6 +1303,7 @@ class AuthorityDaemon:
             for publisher in getattr(self.authority, "stream_publishers", {}).values():
                 publisher.published(self.authority.checkpoint_streams)
             self.confirmed_controller_publication = result
+            self.read_only_checkpoint = None
             self.controller_publication_refresh_at = time.monotonic() + 60
             return result
         state, streams = await asyncio.to_thread(self.authority.publication_snapshot)
@@ -1262,6 +1311,23 @@ class AuthorityDaemon:
         for publisher in self.authority.stream_publishers.values():
             publisher.published(streams)
         return result
+
+    async def publish_fence(self, checkpoint):
+        try:
+            await self.publish()
+        except CustodyPending:
+            if self.config.get("authority_kind") != "controller":
+                raise
+            def read_state():
+                return controller_read_state(self.authority.snapshot(),
+                                             lambda shard: self.authority.snapshot_chunk(shard["digest"]))
+            fingerprint = await asyncio.get_running_loop().run_in_executor(self.execution.writer, read_state)
+            proof = await self.helper("confirm_read_baseline", checkpoint=checkpoint, read_state=fingerprint)
+            if proof.get("binding") != self.binding or not (proof.get("checkpoint") or {}).get("digest"):
+                raise Fault("Controller read activation lacks a bound witness receipt", 409)
+            self.read_only_checkpoint = proof["checkpoint"]
+            self.execution.custody_unavailable = True
+            self.execution.dirty(witnessed=True)
 
     async def start_fences(self):
         # Controller phase reads already validate this grant with the coordinator.
@@ -1274,9 +1340,11 @@ class AuthorityDaemon:
         async with self.lock:
             await asyncio.to_thread(self.authority.prepare_fences,checkpoint,
                                     phase.get("generation_floors",{}))
-            await self.publish()
+            await self.publish_fence(checkpoint)
 
     def require_effect(self):
+        if getattr(self, "read_only_checkpoint", None):
+            raise Fault("Controller is serving its witnessed checkpoint read-only", 503)
         return self.transport.cached_grant(self.binding)
 
     async def renew_controller_grant(self):
@@ -1413,7 +1481,7 @@ class AuthorityDaemon:
             await self.transport.validate(self.binding)
             async with self.lock:
                 evidence=await asyncio.to_thread(self.authority.finish_fences)
-                await self.publish()
+                await self.publish_fence(evidence["checkpoint"])
                 await self.transport.validate(self.binding)
             return web.json_response(evidence)
         except (Fault,CheckpointError) as error:
@@ -1740,6 +1808,8 @@ async def run(config,role):
                     tasks.append(asyncio.create_task(instance.event_loop()))
             elif config.get("authority_kind") == "controller":
                 tasks.append(asyncio.create_task(instance.watch_checkpoint_health()))
+                if instance.archive and config.get("checkpoint_archive_seed") is True:
+                    tasks.append(asyncio.create_task(instance.archive.seed_loop()))
             await asyncio.gather(*tasks)
         finally:
             for task in tasks:

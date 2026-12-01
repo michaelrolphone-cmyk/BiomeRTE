@@ -5,9 +5,9 @@
       "sensor_delay_ms": 0,
       "trial": 1,
       "solo": {
-        "elapsed_ms": 8.756,
+        "elapsed_ms": 11.296,
         "individual_ms": [
-          8.689
+          11.168
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -21,12 +21,12 @@
         }
       },
       "four_on_one_lease": {
-        "elapsed_ms": 38.898,
+        "elapsed_ms": 36.88,
         "individual_ms": [
-          26.302,
-          30.768,
-          36.0,
-          38.011
+          25.533,
+          29.959,
+          34.237,
+          36.103
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -40,28 +40,28 @@
         }
       },
       "twenty_across_five_leases": {
-        "elapsed_ms": 213.495,
+        "elapsed_ms": 227.896,
         "individual_ms": [
-          132.738,
-          136.779,
-          140.824,
-          145.092,
-          149.955,
-          162.435,
-          165.102,
-          167.896,
-          170.679,
-          173.308,
-          187.175,
-          190.209,
-          192.931,
-          195.906,
-          198.774,
-          201.393,
-          203.867,
-          206.39,
-          209.073,
-          210.983
+          130.847,
+          136.242,
+          141.938,
+          147.411,
+          153.026,
+          168.584,
+          171.828,
+          175.142,
+          178.413,
+          181.715,
+          197.142,
+          200.705,
+          204.036,
+          207.316,
+          210.504,
+          213.739,
+          216.892,
+          220.199,
+          223.644,
+          225.587
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -78,15 +78,15 @@
           "cap.status 200": 20
         }
       },
-      "fleet_vs_solo": 24.383
+      "fleet_vs_solo": 20.175
     },
     {
       "sensor_delay_ms": 0,
       "trial": 2,
       "solo": {
-        "elapsed_ms": 7.687,
+        "elapsed_ms": 8.244,
         "individual_ms": [
-          7.606
+          8.166
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -100,12 +100,12 @@
         }
       },
       "four_on_one_lease": {
-        "elapsed_ms": 28.655,
+        "elapsed_ms": 77.167,
         "individual_ms": [
-          17.809,
-          21.849,
-          26.223,
-          28.031
+          32.594,
+          42.256,
+          68.205,
+          76.386
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -119,28 +119,28 @@
         }
       },
       "twenty_across_five_leases": {
-        "elapsed_ms": 305.737,
+        "elapsed_ms": 331.146,
         "individual_ms": [
-          143.159,
-          153.172,
-          163.194,
-          172.023,
-          180.698,
-          205.124,
-          208.971,
-          213.171,
-          219.211,
-          223.629,
-          244.536,
-          248.801,
-          255.093,
-          260.047,
-          265.65,
-          269.283,
-          273.498,
-          279.353,
-          284.013,
-          302.809
+          136.877,
+          146.586,
+          157.019,
+          170.52,
+          181.718,
+          205.265,
+          211.319,
+          217.948,
+          223.732,
+          229.79,
+          259.66,
+          266.076,
+          272.114,
+          282.259,
+          291.191,
+          295.964,
+          302.879,
+          310.198,
+          324.626,
+          329.093
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -157,15 +157,15 @@
           "cap.status 200": 20
         }
       },
-      "fleet_vs_solo": 39.773
+      "fleet_vs_solo": 40.168
     },
     {
       "sensor_delay_ms": 0,
       "trial": 3,
       "solo": {
-        "elapsed_ms": 26.994,
+        "elapsed_ms": 29.864,
         "individual_ms": [
-          26.784
+          29.675
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -179,12 +179,12 @@
         }
       },
       "four_on_one_lease": {
-        "elapsed_ms": 91.228,
+        "elapsed_ms": 96.483,
         "individual_ms": [
-          65.976,
-          75.848,
-          84.851,
-          90.511
+          69.419,
+          80.18,
+          90.773,
+          95.716
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -198,28 +198,28 @@
         }
       },
       "twenty_across_five_leases": {
-        "elapsed_ms": 319.891,
+        "elapsed_ms": 334.621,
         "individual_ms": [
-          133.734,
-          148.347,
-          157.089,
-          161.407,
-          169.525,
-          221.045,
-          225.585,
-          230.234,
-          235.527,
-          241.242,
-          272.819,
-          278.27,
-          284.831,
-          289.92,
-          294.241,
-          297.954,
-          301.723,
-          307.048,
-          313.299,
-          317.649
+          140.196,
+          150.173,
+          158.894,
+          173.624,
+          205.864,
+          235.041,
+          242.205,
+          248.268,
+          254.878,
+          260.531,
+          286.871,
+          292.03,
+          297.137,
+          302.708,
+          307.818,
+          313.791,
+          318.282,
+          323.329,
+          327.445,
+          332.241
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -236,15 +236,15 @@
           "cap.status 200": 20
         }
       },
-      "fleet_vs_solo": 11.85
+      "fleet_vs_solo": 11.205
     },
     {
       "sensor_delay_ms": 100,
       "trial": 1,
       "solo": {
-        "elapsed_ms": 123.202,
+        "elapsed_ms": 121.508,
         "individual_ms": [
-          123.004
+          121.297
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -258,12 +258,12 @@
         }
       },
       "four_on_one_lease": {
-        "elapsed_ms": 174.241,
+        "elapsed_ms": 167.108,
         "individual_ms": [
-          148.533,
-          152.29,
-          167.905,
-          173.359
+          133.273,
+          161.495,
+          164.172,
+          166.401
         ],
         "peak_sensor_calls": 4,
         "per_resource_peak": {
@@ -277,36 +277,36 @@
         }
       },
       "twenty_across_five_leases": {
-        "elapsed_ms": 296.905,
+        "elapsed_ms": 324.536,
         "individual_ms": [
-          173.162,
-          184.083,
-          192.689,
-          199.529,
-          206.433,
-          213.354,
-          219.521,
-          225.543,
-          230.96,
-          237.349,
-          244.124,
-          251.562,
-          258.564,
-          269.787,
-          277.068,
-          277.045,
-          280.18,
-          285.162,
-          289.58,
-          294.835
+          214.868,
+          220.686,
+          226.95,
+          233.362,
+          240.249,
+          246.207,
+          251.992,
+          255.315,
+          262.538,
+          271.583,
+          272.732,
+          279.038,
+          283.575,
+          288.6,
+          294.853,
+          300.227,
+          306.737,
+          312.393,
+          320.527,
+          322.515
         ],
-        "peak_sensor_calls": 16,
+        "peak_sensor_calls": 14,
         "per_resource_peak": {
-          "isolated-sensor-0": 4,
-          "isolated-sensor-1": 4,
-          "isolated-sensor-2": 4,
-          "isolated-sensor-3": 4,
-          "isolated-sensor-4": 4
+          "isolated-sensor-0": 3,
+          "isolated-sensor-1": 3,
+          "isolated-sensor-2": 3,
+          "isolated-sensor-3": 3,
+          "isolated-sensor-4": 3
         },
         "rpc_statuses": {
           "cap.invoke 200": 20,
@@ -315,15 +315,15 @@
           "cap.status 200": 20
         }
       },
-      "fleet_vs_solo": 2.41
+      "fleet_vs_solo": 2.671
     },
     {
       "sensor_delay_ms": 100,
       "trial": 2,
       "solo": {
-        "elapsed_ms": 118.04,
+        "elapsed_ms": 121.88,
         "individual_ms": [
-          117.902
+          121.79
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -337,12 +337,12 @@
         }
       },
       "four_on_one_lease": {
-        "elapsed_ms": 123.86,
+        "elapsed_ms": 125.948,
         "individual_ms": [
-          114.797,
-          118.28,
-          121.373,
-          123.199
+          113.887,
+          117.654,
+          123.242,
+          125.241
         ],
         "peak_sensor_calls": 4,
         "per_resource_peak": {
@@ -356,34 +356,34 @@
         }
       },
       "twenty_across_five_leases": {
-        "elapsed_ms": 316.84,
+        "elapsed_ms": 331.537,
         "individual_ms": [
-          169.624,
-          176.135,
-          184.183,
-          191.207,
-          197.248,
-          209.438,
-          216.09,
-          222.051,
-          228.284,
-          233.01,
-          254.484,
-          262.483,
-          268.592,
-          274.768,
-          280.657,
-          293.085,
-          299.976,
-          304.876,
-          311.393,
-          314.993
+          181.796,
+          190.855,
+          199.472,
+          213.743,
+          217.209,
+          221.805,
+          228.853,
+          247.816,
+          253.834,
+          260.382,
+          268.134,
+          272.441,
+          283.962,
+          293.032,
+          297.956,
+          303.195,
+          310.078,
+          317.604,
+          324.232,
+          328.633
         ],
-        "peak_sensor_calls": 17,
+        "peak_sensor_calls": 16,
         "per_resource_peak": {
-          "isolated-sensor-0": 4,
-          "isolated-sensor-1": 4,
-          "isolated-sensor-2": 4,
+          "isolated-sensor-0": 3,
+          "isolated-sensor-1": 3,
+          "isolated-sensor-2": 3,
           "isolated-sensor-3": 4,
           "isolated-sensor-4": 4
         },
@@ -394,15 +394,15 @@
           "cap.status 200": 20
         }
       },
-      "fleet_vs_solo": 2.684
+      "fleet_vs_solo": 2.72
     },
     {
       "sensor_delay_ms": 100,
       "trial": 3,
       "solo": {
-        "elapsed_ms": 141.678,
+        "elapsed_ms": 117.007,
         "individual_ms": [
-          141.582
+          116.885
         ],
         "peak_sensor_calls": 1,
         "per_resource_peak": {
@@ -416,12 +416,12 @@
         }
       },
       "four_on_one_lease": {
-        "elapsed_ms": 125.491,
+        "elapsed_ms": 126.622,
         "individual_ms": [
-          116.126,
-          118.677,
-          122.708,
-          124.834
+          116.322,
+          120.383,
+          124.218,
+          126.016
         ],
         "peak_sensor_calls": 4,
         "per_resource_peak": {
@@ -435,33 +435,33 @@
         }
       },
       "twenty_across_five_leases": {
-        "elapsed_ms": 297.662,
+        "elapsed_ms": 329.635,
         "individual_ms": [
-          176.965,
-          176.887,
-          184.055,
-          191.307,
-          197.807,
-          204.641,
-          212.804,
-          216.803,
-          226.813,
-          228.95,
-          236.612,
-          241.743,
-          247.764,
-          254.894,
-          261.67,
-          268.872,
-          274.22,
-          280.93,
-          286.843,
-          295.395
+          189.92,
+          197.534,
+          204.751,
+          211.674,
+          218.571,
+          224.676,
+          232.122,
+          238.35,
+          245.135,
+          251.662,
+          258.438,
+          265.234,
+          274.427,
+          294.903,
+          299.313,
+          303.681,
+          308.345,
+          313.414,
+          318.694,
+          327.407
         ],
-        "peak_sensor_calls": 18,
+        "peak_sensor_calls": 17,
         "per_resource_peak": {
-          "isolated-sensor-0": 4,
-          "isolated-sensor-1": 4,
+          "isolated-sensor-0": 3,
+          "isolated-sensor-1": 3,
           "isolated-sensor-2": 4,
           "isolated-sensor-3": 4,
           "isolated-sensor-4": 4
@@ -473,17 +473,17 @@
           "cap.status 200": 20
         }
       },
-      "fleet_vs_solo": 2.101
+      "fleet_vs_solo": 2.817
     }
   ],
   "transport": "Real signed gateway HTTPS, authority WS and WAL transactions on loopback",
   "sensor": "Five scoped provider identities; 0 and 100 ms per independently claimed sample",
   "controller_source": {
-    "commit": "f97ea0b4a0d3052d72c1526ad1f50f74dc6fa9df",
+    "commit": "6561ca7f177d9514768d6197b355f849321205c7",
     "modified": false,
-    "python_tree_sha256": "3aedf54cb1c9226b316f0ffe9f4d707eb16010e62db12e09704e6bedfd3f554e",
-    "git_tree": "be3fe3ba98e4e97267fe037b81b5d1c38b915a44",
-    "published_commit": "b001f2f0dbd1c29d1d5e6fbf21ffd55f8aa299d4"
+    "python_tree_sha256": "d23acb9f722eb99284ce48c6675d3fe3d2b09dce701756a29a878edaf0238b8f",
+    "git_tree": "d7db2f7c6f77a1e5f856aaf1875cf36b856b7fed",
+    "published_commit": "b8142b9fcf9521911189cf08a5e28139d62799ab"
   },
   "gateway_source": {
     "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",

@@ -13,6 +13,7 @@ from biomerte.checkpoint_archive import CheckpointArchive
 from biomerte.checkpoint_chunks import STATE_FORMAT, canonical, iter_records
 from biomerte.service_checkpoint import CheckpointError, CheckpointStore, checkpoint_ref, same_ref, select_current
 from biomerte.service_daemon import CheckpointHelper
+from biomerte.store import Fault
 
 
 class ArchiveObjects:
@@ -50,6 +51,43 @@ class ArchiveObjects:
 
 
 class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_background_seed_is_bounded_and_foreground_reuses_sealed_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = CheckpointStore(str(pathlib.Path(directory) / "checkpoint.db"), "runtime", "a"*64, b"k"*32)
+            self.addCleanup(store.close)
+            binding = dict(service_id="runtime", boot_epoch="epoch", worker_id="mac", worker_incarnation="one",
+                           manifest_revision="b"*64, grant_token="token")
+            archive = CheckpointArchive(types.SimpleNamespace(store=store), "https://archive.test")
+            objects = ArchiveObjects()
+            archive.request = AsyncMock(side_effect=objects.request)
+            def shard(index):
+                kind = "data" + str(index)
+                raw = canonical([[kind, "row", {"value": "x"*210000}]])
+                return store.chunks.write_shard(kind, hashlib.sha256(b"row").hexdigest()[:2], raw)
+            state = dict(format=STATE_FORMAT, site="test", authority="runtime", shards=[shard(i) for i in range(11)])
+            packet = store.bootstrap(state, {"source_receipt": "paired"})
+            objects.head = checkpoint_ref(packet)
+            archive.seed_candidate = (binding, packet)
+            for _ in range(10):
+                before = sum(block["bytes"] for block in objects.blocks.values())
+                await archive.seed_step()
+                growth = sum(block["bytes"] for block in objects.blocks.values()) - before
+                self.assertLessEqual(growth, 1024*1024)
+                if archive.sealed_reference:
+                    break
+            self.assertEqual(archive.sealed_reference, objects.head)
+            self.assertEqual(len(objects.blocks), 11)
+            archive.request.reset_mock()
+            await archive.seed_step()
+            archive.request.assert_not_awaited()
+            newer = store.advance(dict(state, shards=state["shards"]+[shard(12)]), binding)
+            await archive.seal(binding, newer)
+            pending = [op.kwargs["digests"] for op in archive.request.await_args_list if op.args[0] == "missing"]
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(len(pending[0]), 1)
+            self.assertEqual(len(objects.blocks), 12)
+            self.assertEqual(objects.head, checkpoint_ref(packet))
+
     async def test_offline_release_recovers_after_owner_storage_is_removed(self):
         with tempfile.TemporaryDirectory() as directory:
             def helper(host):
@@ -104,6 +142,57 @@ class OfflineReleaseFailover(unittest.IsolatedAsyncioTestCase):
         from tests.load.replica import Replica
         Replica.setUpClass()
         cls.addClassCleanup(Replica.tearDownClass)
+
+    async def test_survivor_serves_only_confirmed_reads_until_a_second_copy_returns(self):
+        import asyncio
+        import uuid
+        from tests.load.replica import Replica, SERVICE
+        site = Replica()
+
+        async def call(op, args):
+            return await site.call_measured(op, args, uuid.uuid4().hex)
+
+        try:
+            await site.setup_cluster()
+            args = dict(task="survivor", contract="core.echo:1", resource="load.0", enqueue=False)
+            status, lease, _ = await call("cap.acquire", args)
+            self.assertEqual(status, 200)
+            status, release, _ = await call("cap.release", dict(lease=lease["id"], generation=lease["generation"]))
+            self.assertEqual(status, 200)
+            head = site.workers.head(SERVICE)
+            await site.stop_authority("mac")
+            await site.daemon.execution.close()
+            await site.stop_helper("mac")
+            site.clock.advance(31)
+            grant = site.heartbeat("pi")["assignments"][0]
+            await site.promote("pi", grant)
+            self.assertTrue(same_ref(site.daemon.read_only_checkpoint, head))
+            status, rows, _ = await call("cap.leases", {"task": "survivor"})
+            self.assertEqual((status, rows[0]["state"], rows[0]["generation"]), (200, "released", release["generation"]))
+            for op, arguments in (("cap.acquire", args), ("knowledge.put", {"key": "new", "body": {"x": 1}}),
+                                  ("provider.poll", {"provider": "builtin"})):
+                status, _, _ = await call(op, arguments)
+                self.assertEqual(status, 503, op)
+            self.assertTrue(same_ref(head, site.workers.head(SERVICE)))
+            helper = site.helpers["pi"]
+            with self.assertRaisesRegex(Fault, "differs"):
+                await helper.confirm_read_baseline(dict(binding=site.binding, checkpoint=head["digest"],
+                                                        read_state="0"*64))
+            site.heartbeat("mac")
+            site.start_helper("mac")
+            await site.eventually(lambda: ("mac", SERVICE) in site.workers.links, "peer did not reconnect")
+            async with asyncio.timeout(15):
+                while site.daemon.read_only_checkpoint is not None:
+                    await asyncio.sleep(.1)
+            status, new_lease, _ = await call("cap.acquire", args)
+            self.assertEqual(status, 200)
+            self.assertGreater(new_lease["generation"], release["generation"])
+            self.assertGreater(site.workers.head(SERVICE)["sequence"], head["sequence"])
+        finally:
+            await site.cleanup()
+            if getattr(site, "daemon", None) and site.daemon.execution:
+                await site.daemon.execution.close()
+            site.directory.cleanup()
 
     async def test_signed_release_is_recoverable_after_owner_is_destroyed(self):
         import asyncio

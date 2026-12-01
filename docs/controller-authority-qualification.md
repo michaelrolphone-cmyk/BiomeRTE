@@ -106,10 +106,17 @@ no standby can acknowledge its bytes. Each block and the signed root are
 encrypted locally with AES-256-GCM. The associated data binds the object
 kind, digest, service, and checkpoint scope. The archive uses the existing
 private bucket and coordinator authentication. Helpers with a standby
-acknowledgement bypass the archive. Configure `checkpoint_archive_origin`
+acknowledgement complete their foreground publication through that standby. Configure `checkpoint_archive_origin`
 as the HTTPS origin of the trusted Site that hosts the durable witness.
 The existing production event-authorization URL selects its Git-pinned
 witness origin. An empty string disables archive access on that helper.
+
+Set `checkpoint_archive_seed` to `true` to warm that archive while both
+helpers are online. The helper stages up to 1 MiB per second from a
+peer-acknowledged head, seals it outside the request, and waits at least
+five minutes before sealing another. The witness sequence stays unchanged.
+An archive that has never been seeded may require a full upload on the
+first outage. Warm-up time depends on referenced bytes and available bandwidth.
 
 The new helper reports `recoverable_checkpoint` in its authenticated phase
 response. Upgrade helpers before admitting the new authority. A witnessed
@@ -121,7 +128,11 @@ stale local bytes restores the exact witness head from the archive, checks
 the signature, scope and each block digest, then resumes normal preparation.
 An already-active runtime continues serving reads and local-durability writes
 during a loss of independent custody. Fresh preparation requires its signed
-baseline and the existing fencing checks.
+baseline and the existing fencing checks. When the only surviving helper
+holds the confirmed baseline and the archive is unavailable, the replacement
+compares every application shard against the signed witness head and can serve
+it read-only. Writes and provider work handouts return HTTP 503 until an
+independent copy acknowledges the replacement's logical fence.
 
 The private logical `node.json` can contain:
 

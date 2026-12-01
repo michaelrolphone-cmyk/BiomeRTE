@@ -21,7 +21,7 @@ Use `--mode` for one condition. Use `--lan` on builds supporting peer TLS to adv
 
 ## Observed comparison
 
-All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `f97ea0b` with gateway `2a817eb`. The published controller commit `b001f2f0dbd1c29d1d5e6fbf21ffd55f8aa299d4` carries the same Git tree `be3fe3ba98e4e97267fe037b81b5d1c38b915a44`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
+All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `6561ca7` with gateway `2a817eb`. The published controller commit `b8142b9fcf9521911189cf08a5e28139d62799ab` carries the same Git tree `d7db2f7c6f77a1e5f856aaf1875cf36b856b7fed`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
 
 | One mixed burst, Pi online | `bd712cf` | `1945974` (#299) | Candidate |
 | --- | ---: | ---: | ---: |
@@ -31,9 +31,9 @@ All three online runs completed the same 46 managed RPCs. The first two used gat
 | Full checkpoint status requests | 17 | 0 | 0 |
 | Single-block uploads / bulk uploads | 161 / 0 | 160 / 0 | 0 / 2 |
 | Root commits requested | 17 | 16 | 2 |
-| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 29.0 ms |
-| Acquire p95, including witness wait | 190 ms | 176 ms | 1,095 ms |
-| Release p95, including witness wait | 127 ms | 149 ms | 1,062 ms |
+| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 28.3 ms |
+| Acquire p95, including witness wait | 190 ms | 176 ms | 1,064 ms |
+| Release p95, including witness wait | 127 ms | 149 ms | 1,075 ms |
 
 The independent stage capture (`dispatch-stages.json`) shows that on `bd712cf`, the result publication of a request batch took 63.85 ms at p50 and 95.04 ms at p95 on loopback. Executing the batch operations took 16.34 ms at p50 and 42.08 ms at p95. PR #299 still had a 99.55 ms p95 result publication. The candidate removes both publication stages from reads.
 
@@ -50,6 +50,8 @@ To isolate the remaining read overhead, `status-read-comparison.json` runs three
 | Gateway HTTPS, wave time / solo time | 11.37× | 4.83× |
 
 The measured wave-to-solo ratios exceed the 1.5× target. The direct-socket comparison removes HTTPS routing while retaining 20 independent frames, signature checks and replies. The signature profile measured p95 of 5.37 ms via CLI and 0.040 ms for the in-process verifier. These waves query a completed telemetry result; the mixed burst separately drives the complete synthetic telemetry provider lifecycle.
+
+The original candidate's new concurrency check in `provider.claim` also scanned completed actions while looking for a competing claim. On a lease with 4,000 completed actions, the single claim executed at least 100,000 SQLite instructions. The corrected check begins at the existing active-state index and completed the same query and claim in fewer than 1,000 instructions; a stale index entry still enforced the read cap. Reproduce with `python -m unittest tests.test_bounded_lifecycle.BoundedLifecycle.test_read_claim_uses_active_index_and_still_observes_dirty_siblings`.
 
 ## Reading measurements
 
@@ -93,10 +95,10 @@ python tests/load/telemetry.py --out docs/perf/telemetry-fresh.json
 The history test checks responses against every real-time-compatible serialization within each independent resource window, then verifies guard and lease rows. It runs under a fixed placement at the transaction boundary. The failover test stops both processes on the owner one second after a local write following a witnessed release, continues the standby's one-second heartbeats, then verifies release generation and an older local write on the promoted node. The batch test verifies fifty independently stored blocks on the destination, first through advertised peer TLS and then after taking that listener offline. The signature profile measures one hundred identical OpenSSL-generated signatures with each verifier in serial and on sixteen threads.
 
 
-The fresh telemetry probe runs six trials with four signed HTTP calls per operation (`cap.invoke`, `provider.claim`, `provider.result`, `cap.status`). Each sensor returns its own action and resource ID. The probe measures one fresh sample, four on one lease, and twenty spread over five exclusive leases. It runs three trials with zero sensor delay, then three with a controlled 100 ms delay, and reports actual simultaneous sensor work and every RPC status. See `telemetry-fresh.json` for individual samples.
+The fresh telemetry probe runs six trials with four signed HTTP calls per operation (`cap.invoke`, `provider.claim`, `provider.result`, `cap.status`). Each sensor returns its own action and resource ID. The probe measures one fresh sample, four on one lease, and twenty spread over five exclusive leases. It runs three trials with zero sensor delay, then three with a controlled 100 ms delay, and reports actual simultaneous sensor work and every RPC status. On the final source, all 600 individual signed RPCs completed. With a 100 ms simulated sensor, all four calls on one lease overlapped in each trial. Across five leases, 14–17 samples overlapped and twenty completed in 325–332 ms versus 117–122 ms solo (2.67–2.82×). Both the single-fresh-result and twenty-fresh-result trials retained full action and receipt histories. See `telemetry-fresh.json` for individual samples.
 
 
-With the Pi offline and a recoverable archive present, the separate `r2-archive-failover.json` run exercised the production Python helper and Cloudflare Worker protocol over loopback TLS, with a filesystem R2 binding and SQLite D1 binding. Twenty-one witnessed writes had a 1.078 s p95. The owner was lost 1.002 s after release; the promoted standby restored the release at generation 22. The placement deadline was advanced in this test. The linked standby test in `failover.json` measures actual elapsed detection and recovery time.
+With the Pi offline and a recoverable archive present, the separate `r2-archive-failover.json` run exercised the production Python helper and Cloudflare Worker protocol over loopback TLS, with a filesystem R2 binding and SQLite D1 binding. Twenty-one witnessed writes had a 1.078 s p95. The owner was lost 1.002 s after release; the promoted standby restored the release at generation 22. The placement deadline was advanced in this test. The linked standby test in `failover.json` killed the only other helper with no archive configured. The Pi served the previously witnessed released lease in 31.19 s of actual elapsed time, including 30.12 s of failure detection. It retained the older local commit and lost the write from the final local window.
 
 ## Isolation across logical services
 

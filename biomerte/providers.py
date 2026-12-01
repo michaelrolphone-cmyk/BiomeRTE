@@ -852,8 +852,11 @@ def claim(tx, ctx, provider, operation, generation):
             raise Fault('Dispatch paused by availability, mission or redeployment', 409)
         offer = tx.need('offers', l['offer'])
         configuration = offer.get('configuration') or {}
-        siblings = [item for item in tx.matching('actions', ('queued', 'claimed', 'uncertain'), lease=l['id'])
-                    if item['id'] != operation and item.get('generation') == generation]
+        # Start from the indexed active states. A lease can outlive an
+        # arbitrarily large history of already completed sensor reads.
+        active = tx.matching('actions', 'state', ('queued', 'claimed', 'uncertain'))
+        siblings = [item for item in active if item.get('lease', item.get('destination', '')) == l['id']
+                    and item['id'] != operation and item.get('generation') == generation]
         reads = configuration.get('write') is False or configuration.get('effect_class') == 'read'
         if reads:
             if sum(item['state'] in ('claimed', 'uncertain') for item in siblings) >= configuration.get('max_concurrent_reads', 4):

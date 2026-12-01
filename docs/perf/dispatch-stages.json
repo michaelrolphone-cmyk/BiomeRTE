@@ -416,9 +416,11 @@
     },
     {
       "controller_source": {
-        "commit": "f97ea0b4a0d3052d72c1526ad1f50f74dc6fa9df",
+        "commit": "6561ca7f177d9514768d6197b355f849321205c7",
         "modified": false,
-        "python_tree_sha256": "3aedf54cb1c9226b316f0ffe9f4d707eb16010e62db12e09704e6bedfd3f554e"
+        "python_tree_sha256": "d23acb9f722eb99284ce48c6675d3fe3d2b09dce701756a29a878edaf0238b8f",
+        "git_tree": "d7db2f7c6f77a1e5f856aaf1875cf36b856b7fed",
+        "published_commit": "b8142b9fcf9521911189cf08a5e28139d62799ab"
       },
       "gateway_source": {
         "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
@@ -430,49 +432,49 @@
           "activity": "diagnostic",
           "stage": "operation",
           "count": 4,
-          "p50": 5.405,
-          "p95": 9.858,
-          "max": 9.858
+          "p50": 2.032,
+          "p95": 7.549,
+          "max": 7.549
         },
         {
           "activity": "discovery",
           "stage": "operation",
           "count": 3,
-          "p50": 8.278,
-          "p95": 10.477,
-          "max": 10.477
+          "p50": 6.115,
+          "p95": 7.096,
+          "max": 7.096
         },
         {
           "activity": "general",
           "stage": "operation",
           "count": 9,
-          "p50": 18.647,
-          "p95": 36.504,
-          "max": 36.504
+          "p50": 16.05,
+          "p95": 31.197,
+          "max": 31.197
         },
         {
           "activity": "provider_progress",
           "stage": "operation",
           "count": 12,
-          "p50": 12.144,
-          "p95": 17.538,
-          "max": 17.538
+          "p50": 13.31,
+          "p95": 17.474,
+          "max": 17.474
         },
         {
           "activity": "reservation",
           "stage": "operation",
           "count": 8,
-          "p50": 1059.072,
-          "p95": 1079.218,
-          "max": 1079.218
+          "p50": 1050.537,
+          "p95": 1072.779,
+          "max": 1072.779
         },
         {
           "activity": "result_status",
           "stage": "operation",
           "count": 10,
-          "p50": 0.812,
-          "p95": 15.676,
-          "max": 15.676
+          "p50": 0.958,
+          "p95": 15.344,
+          "max": 15.344
         }
       ]
     }

@@ -5,7 +5,7 @@
   "controller_app_commit": "1945974196401a750c9c01d548a7cf179c77a1e4",
   "service_daemon_commit": "1945974196401a750c9c01d548a7cf179c77a1e4",
   "checkpoint_helper_commit": "1945974196401a750c9c01d548a7cf179c77a1e4",
-  "heroku_gateway_commit": null,
+  "heroku_gateway_commit": "2c24a4554c5eb7f968c4e75520a7fd50df863be4",
   "authority_image_digest": "sha256:19534239da4b45b10fd854093d2611021d8e0d9fe0b145d4a80cb6244fdc150b",
   "mode": "Both checkpoint helpers confirmed online at start; Mac owns authority",
   "route": "ChatGPT Work Mode connected MCP → site; concurrent connector scheduling included in elapsed_ms",
@@ -249,5 +249,52 @@
     "This release does not expose per-process metrics.",
     "Both read-only telemetry setup submissions returned 503. Seven subsequent status queries returned 404 for unavailable operation results. Three independent lookups returned 503.",
     "Reservation bursts on four disposable resources and fault injection run on the isolated replica."
-  ]
+  ],
+  "bands": {
+    "ahrs.result": {
+      "count": 4,
+      "statuses": {
+        "503": 1,
+        "404": 3
+      },
+      "p50_ms": 76226,
+      "p95_ms": 107609
+    },
+    "cap.resource.status": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 106791,
+      "p95_ms": 110615
+    },
+    "system.discovery": {
+      "count": 4,
+      "statuses": {
+        "503": 1,
+        "200": 3
+      },
+      "p50_ms": 94640,
+      "p95_ms": 103975
+    },
+    "system.info": {
+      "count": 4,
+      "statuses": {
+        "200": 3,
+        "503": 1
+      },
+      "p50_ms": 91966,
+      "p95_ms": 101549
+    },
+    "vision.result": {
+      "count": 4,
+      "statuses": {
+        "404": 4
+      },
+      "p50_ms": 92775,
+      "p95_ms": 109673
+    }
+  },
+  "cf_gateway_commit": "80e015f5a97b085b396e1dece86e5001f00c011b",
+  "gateway_release_evidence": "Live biome_status during the #299 measurement window returned both gateway component commits even when system.status timed out."
 }

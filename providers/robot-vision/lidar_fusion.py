@@ -12,6 +12,9 @@ from navigation_frames import rigid_transform
 from vision_config import atomic_json
 from sensor_profile import installed_mounts, profile_packet, sensors, validate_rig
 
+# ST DS13754, sections 7.2.4 and 7.3.3, characterizes metric accuracy from 20 mm.
+VL53L5CX_MIN_METRIC_DISTANCE_MM = 20
+
 def defaults():
     front=np.eye(4);front[1,3]=-.02
     rear=np.diag([-1.,1.,-1.,1.]);rear[1,3]=-.02;rear[2,3]=-.0762
@@ -89,7 +92,9 @@ def zone_points(row,mount,capture_us):
     ty=math.tan(math.radians(mount["fov_vertical_deg"])/2)
     out=[]
     for i,(distance,status) in enumerate(zip(distances,statuses)):
-        if type(distance) not in (int,float) or not math.isfinite(distance) or distance<=0 or status not in mount["valid_statuses"]:continue
+        if (type(distance) not in (int, float) or not math.isfinite(distance)
+                or distance < VL53L5CX_MIN_METRIC_DISTANCE_MM or status not in mount["valid_statuses"]):
+            continue
         x=(2*((i%side+.5)/side)-1)*tx;y=(2*((i//side+.5)/side)-1)*ty
         if mount["flip_x"]:x=-x
         if mount["flip_y"]:y=-y
