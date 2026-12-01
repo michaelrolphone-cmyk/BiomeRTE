@@ -51,7 +51,7 @@ def connection_origin(config, target, peer):
     origin = endpoint(peer["url"])
     routes = config.get("checkpoint_lan_routes", {})
     route = routes.get(target["worker_id"]) if isinstance(routes, dict) else None
-    if (isinstance(route, dict) and route.get("advertised_url") == origin
+    if (isinstance(route, dict) and isinstance(route.get("via"), str) and route.get("advertised_url") == origin
             and route.get("cert_sha256") == peer["cert_sha256"]):
         return endpoint(route["via"])
     return origin

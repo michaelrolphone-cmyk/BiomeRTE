@@ -77,7 +77,8 @@ port bindings, and host settings. For example, a configured `SSL_CERT_FILE` and
 the bind mount containing its combined CA bundle survive the replacement. The
 installer retains `runner.json`, the enrollment key, and existing manifests on an
 image-only update. If the replacement cannot start it restores the original
-container. Use the existing `--config-dir` and `--state-dir` for an upgrade.
+container. Re-running the installer completes or rolls back an interrupted swap
+using its private journal and the immutable container IDs. Use the existing `--config-dir` and `--state-dir` for an upgrade.
 
 ## Placement and failure behavior
 

@@ -52,13 +52,31 @@ class UpgradeTests(unittest.TestCase):
                                                'MULTILINE=secret\n=value','EMPTY=','REMOVED'})
         self.assertNotIn('Entrypoint',desired)
         self.assertNotIn('Hostname',desired)
-        self.assertEqual(desired['Labels'], {upgrade.OWNER:'pi','operator.label':'keep'})
+        self.assertEqual({k:v for k,v in desired['Labels'].items() if k != upgrade.OVERRIDES},
+                         {upgrade.OWNER:'pi','operator.label':'keep'})
+        provenance = json.loads(desired['Labels'][upgrade.OVERRIDES])
+        self.assertIn('SSL_CERT_FILE',provenance['env'])
+        self.assertNotIn('secret',desired['Labels'][upgrade.OVERRIDES])
         self.assertEqual(desired['NetworkingConfig']['EndpointsConfig'], {'trusted':{'Aliases':['supervisor']}})
         self.assertEqual(extra,[('helper',{'Aliases':['stable-helper'],'IPAMConfig':{'IPv4Address':'10.0.1.2'}})])
         self.assertEqual(desired['HostConfig']['PortBindings']['80/tcp'][0]['HostPort'],'49160')
         self.assertEqual(desired['HostConfig']['PortBindings']['443/tcp'][0]['HostPort'],'9443')
         self.assertIn('generated-volume:/cache:rw',desired['HostConfig']['Binds'])
         self.assertEqual(original,incumbent())
+
+    def test_site_override_survives_an_intermediate_image_with_the_same_default(self):
+        original = incumbent()
+        first, _ = upgrade.plan(original,old_image(),'sha256:intermediate')
+        base = old_image()
+        base['Config']['Env'] = ['UNCHANGED=one','SITE=override','SSL_CERT_FILE=/config/controller-combined-ca-bundle.pem']
+        base['Config']['Labels']['operator.label'] = 'keep'
+        original['Config']['Labels'].update(first['Labels'])
+        update, _ = upgrade.plan(original,base,'sha256:next')
+        self.assertIn('SITE=override',update['Env'])
+        self.assertIn('SSL_CERT_FILE=/config/controller-combined-ca-bundle.pem',update['Env'])
+        self.assertIn('REMOVED',update['Env'])
+        self.assertEqual(update['Labels']['operator.label'],'keep')
+        self.assertNotIn('UNCHANGED=one',update['Env'])
 
     def test_failed_start_restores_original_container_and_private_files(self):
         previous = incumbent()
@@ -81,6 +99,41 @@ class UpgradeTests(unittest.TestCase):
         update.apply.assert_called_once_with()
         update.restore.assert_called_once_with()
 
+    def test_rerun_recovers_interrupted_rename_and_restores_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            path = root/'runner.json'
+            path.write_bytes(b'original private configuration')
+            update = install.ConfigurationUpdate({str(path):b'replacement configuration'})
+            journal = install.UpgradeJournal(folder,'runner')
+            original = incumbent()
+            journal.arm('runner','pi',original['Id'],True,'staging',update)
+            journal.created('new')
+            update.apply()
+            original.update(Name='/previous',State={'Running':False})
+            engine = Mock()
+            candidate = dict(Id='new',Name='/runner',State={'Running':False},Config={'Labels':{upgrade.OWNER:'pi'}})
+            engine.inspect.side_effect = lambda key: original if key == original['Id'] else candidate
+            # A new installer process has no in-memory state from the interrupted run.
+            with patch.dict(sys.modules,supervisor_upgrade=upgrade):
+                install.UpgradeJournal(folder,'runner').recover(engine,'runner','pi')
+            self.assertEqual(path.read_bytes(),b'original private configuration')
+            self.assertFalse(pathlib.Path(journal.path).exists())
+            self.assertEqual([c.args for c in engine.request.call_args_list], [
+                ('DELETE','/v1.24/containers/new?force=1'),
+                ('POST','/v1.24/containers/'+original['Id']+'/rename?name=runner'),
+                ('POST','/v1.24/containers/'+original['Id']+'/start')])
+
+    def test_rerun_finishes_interrupted_success_without_restarting_candidate(self):
+        original = incumbent()
+        candidate = dict(Id='new',Name='/runner',State={'Running':True},Config={'Labels':{upgrade.OWNER:'pi'}})
+        engine = Mock()
+        engine.inspect.side_effect = lambda key: original if key == original['Id'] else candidate
+        update = Mock()
+        upgrade.recover(engine,dict(name='runner',worker='pi',old=original['Id'],candidate='new',staging='staged',running=True),update)
+        engine.request.assert_called_once_with('DELETE','/v1.24/containers/'+original['Id'])
+        update.restore.assert_not_called()
+
     def test_reinstall_keeps_operator_configuration_key_and_extra_manifests(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
@@ -94,7 +147,7 @@ class UpgradeTests(unittest.TestCase):
             previous = incumbent()
             previous['Mounts'] = [dict(Type='bind',Source=str(path),Destination='/'+path.name) for path in (config,state)]
             argv = ['install','--controller-home',folder,'--config-dir',str(config),'--state-dir',str(state)]
-            def replace(_engine,_name,_previous,_image,update): update.apply()
+            def replace(_engine,_name,_previous,_image,update,_journal): update.apply()
             with patch.dict(sys.modules,supervisor_upgrade=upgrade), patch.object(sys,'argv',argv), \
                     patch.object(install,'command',return_value='sha256:new'), patch.object(upgrade,'inspect_named',return_value=previous), \
                     patch.object(upgrade,'replace',side_effect=replace), patch.object(upgrade,'selected_engine'), \
@@ -116,7 +169,9 @@ class RealDockerUpgrade(unittest.TestCase):
             return subprocess.check_output(['docker']+list(args), stderr=subprocess.DEVNULL, **kw).decode().strip()
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            ca = root/'controller-combined-ca-bundle.pem'
+            config = root/'config'
+            config.mkdir()
+            ca = config/'controller-combined-ca-bundle.pem'
             subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(root/'ca.key'),
                             '-out',str(ca),'-days','1','-subj','/CN=Disposable supervisor CA'],
                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
@@ -131,7 +186,7 @@ class RealDockerUpgrade(unittest.TestCase):
             before = docker('run','-d','--name',token,'--label',upgrade.OWNER+'=fixture',
                             '--label','operator.label=retained','--network',network,'--network-alias','supervisor',
                             '-p','127.0.0.1::13456','-e','OPERATOR=retained','-e','SSL_CERT_FILE=/config/'+ca.name,
-                            '-v',td+':/config:ro',token+':before')
+                            '-v',str(config)+':/config:ro',token+':before')
             self.addCleanup(docker,'rm','-fv',token)
             docker('network','connect','--alias','trusted-supervisor',extra,before)
             engine = upgrade.selected_engine('docker')

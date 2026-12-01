@@ -115,3 +115,17 @@ on relay6ch. The report includes each service's independent 429 capacity check.
 The physical spider sent three fresh 64-zone frames from its one forward head on the rear-wired board (I²C address 43). Each frame in the first capture contained 15 positive driver-accepted ranges of 1–9 mm. None passed the mapper’s 20 mm metric threshold. The front sonar independently measured about 0.70 m. The record does not establish the cause of the short LiDAR returns.
 
 After the descriptor change, the live provider reported `lidar.front` with `streaming: true`, `ready: false`, `qualified_zones: 0` and `reason: no_qualified_ranges`. Its frame was 0.235 s old, the front sonar measured 0.701 m, and the BNO085 reported angular accuracy of 1.80 radians. The surveyed body transform remains unmeasured. The original capture, post-filter observation, and corrected live descriptor are in `spider-stationary-lidar.json`, `spider-stationary-lidar-qualified.json`, and `spider-live-qualified-readiness.json`. The actuator reported the same command and joint targets before and after the captures.
+
+## Restarting a populated authority
+
+The first planned Raspberry Pi promotion exceeded its four-minute preparation deadline. The Pi held the independently witnessed root at sequence 47775, comprising 4,217 shards and 202,643,860 bytes. Its 317 MB site database contained 75,852 canonical rows. A read-only sample of 2,124 rows across 111 shards matched the signed input after the failed preparation. The sample in `pi-cold-restore.json` breaks out hashing, decoding, re-encoding and SQLite comparisons. Its extrapolations describe raw scan work and exclude write and checkpoint costs.
+
+A second full scan occurred when a new controller process discarded its previously durable shard index. `tests/load/authority_restart.py` starts a fresh Python process for each phase, preserves its SQLite database, and checks the complete canonical roots before and after each restart. The deterministic fixture has 24,576 records of 8 KiB, with insert, update and delete operations in the dirty trial. Run with `PYTHONPATH=.` and a scratch directory large enough for the database. `--seed-source` exercises migration from an older checkout.
+
+| Local authority initialization and first snapshot | Previous behavior | Reused index |
+| --- | ---: | ---: |
+| Clean restart | 2.103 s, 202.1 MB rebuilt | 0.0072 s, zero bytes rebuilt |
+| Restart after three changed records | 2.050 s, 202.1 MB rebuilt | 0.027 s, 2.60 MB rebuilt |
+| Next clean restart | 2.012 s, 202.1 MB rebuilt | 0.0063 s, zero bytes rebuilt |
+
+The one-time legacy index migration took 1.771 s in the same Linux fixture. Wall times include the authority constructor and first snapshot with a warm operating-system file cache. `checkpoint-restart-comparison.json` records the source revisions, per-phase bytes and root digests. Physical owner-loss detection, promotion and storage restore are separate measurements.

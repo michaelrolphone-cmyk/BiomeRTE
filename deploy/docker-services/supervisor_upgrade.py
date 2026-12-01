@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import re
 import subprocess
 import uuid
 from urllib.parse import quote, urlsplit, unquote
@@ -12,6 +13,7 @@ from biomerte.docker_services import DockerEngine, DockerError
 
 API = '/v1.24/'
 OWNER = 'org.biomerte.service.supervisor'
+OVERRIDES = OWNER + '.override-keys'
 
 
 def inspect_named(docker, name):
@@ -74,17 +76,21 @@ def selected_engine(docker):
     host = host or 'unix:///var/run/docker.sock'  # Docker 17.06 predates contexts.
     endpoint = urlsplit(host)
     engine = DockerEngine(unquote(endpoint.path), timeout=45) if endpoint.scheme == 'unix' else ContextEngine(docker)
-    engine.version()
+    # Inspect/create on the same Engine API revision so modern structured mounts
+    # and network settings are present even when the daemon also supports 1.24.
+    version = engine.version().get('ApiVersion', '')
+    if re.fullmatch(r'[0-9]+\.[0-9]+', version):
+        engine.api_prefix = '/v'+version+'/'
     return engine
 
 
-def environment_delta(installed, inherited):
+def environment_delta(installed, inherited, pinned):
     def entries(values):
         return {item.split('=', 1)[0]: item for item in values or []}
     current, base = entries(installed), entries(inherited)
     # A key without '=' asks the Engine to remove an inherited variable.
-    return ([entry for key, entry in current.items() if base.get(key) != entry] +
-            [key for key in base if key not in current])
+    return ([entry for key, entry in current.items() if key in pinned or base.get(key) != entry] +
+            sorted((set(base) | set(pinned)) - set(current)))
 
 
 def endpoint_config(endpoint, old_id):
@@ -99,10 +105,18 @@ def endpoint_config(endpoint, old_id):
 def plan(previous, old_image, image_id):
     installed, inherited = previous['Config'], old_image['Config']
     host = copy.deepcopy(previous['HostConfig'])
-    desired = {'Image':image_id, 'HostConfig':host,
-               'Env':environment_delta(installed.get('Env'), inherited.get('Env')),
-               'Labels':{k:v for k,v in (installed.get('Labels') or {}).items()
-                         if k == OWNER or (inherited.get('Labels') or {}).get(k) != v}}
+    labels = installed.get('Labels') or {}
+    image_labels = inherited.get('Labels') or {}
+    pinned = json.loads(labels.get(OVERRIDES, '{}'))
+    environment = environment_delta(installed.get('Env'), inherited.get('Env'), pinned.get('env', []))
+    overrides = {k:v for k,v in labels.items() if k not in (OWNER,OVERRIDES) and
+                 (k in pinned.get('labels', []) or image_labels.get(k) != v)}
+    # The Engine exposes a merged Config. Keep only override *names* as provenance
+    # so a future image default matching an operator's value cannot erase that pin.
+    provenance = {'env':sorted(entry.split('=',1)[0] for entry in environment), 'labels':sorted(overrides)}
+    overrides[OWNER] = labels[OWNER]
+    overrides[OVERRIDES] = json.dumps(provenance,separators=(',',':'))
+    desired = {'Image':image_id, 'HostConfig':host, 'Env':environment, 'Labels':overrides}
     for key in ('Entrypoint', 'Cmd', 'User', 'WorkingDir', 'Healthcheck', 'StopSignal', 'StopTimeout',
                 'Domainname', 'Tty', 'OpenStdin', 'StdinOnce', 'NetworkDisabled', 'MacAddress'):
         if key in installed and installed[key] != inherited.get(key) and installed[key] is not None:
@@ -146,7 +160,35 @@ def plan(previous, old_image, image_id):
     return desired, extra
 
 
-def replace(engine, name, previous, image_id, update):
+def recover(engine, record, update):
+    """Resolve a process death using only the original and staged immutable IDs."""
+    name, old_id = record['name'], record['old']
+    original = engine.inspect(old_id)
+    candidate = engine.inspect(record.get('candidate', record['staging']))
+    current = engine.inspect(name)
+    ids = {item['Id'] for item in (original, candidate) if item}
+    if current and current['Id'] not in ids:
+        raise RuntimeError('Another container took the supervisor name during recovery')
+    for item in (original, candidate):
+        if item and (item['Config'].get('Labels') or {}).get(OWNER) != record['worker']:
+            raise RuntimeError('Supervisor recovery container no longer has its ownership label')
+    if candidate and current and current['Id'] == candidate['Id'] and current['State'].get('Running') and not current['State'].get('Restarting'):
+        if original:
+            engine.request('DELETE', API+'containers/'+quote(old_id, safe=''))
+        return
+    if not original:
+        raise RuntimeError('Original supervisor is missing and replacement is not running')
+    if candidate:
+        engine.request('DELETE', API+'containers/'+quote(candidate['Id'], safe='')+'?force=1')
+    update.restore()
+    path = API+'containers/'+quote(old_id, safe='')
+    if original['Name'].lstrip('/') != name:
+        engine.request('POST', path+'/rename?name='+quote(name, safe=''))
+    if record['running'] and not original['State'].get('Running'):
+        engine.request('POST', path+'/start')
+
+
+def replace(engine, name, previous, image_id, update, journal=None):
     old = previous['Id']
     suffix = uuid.uuid4().hex[:12]
     staging, backup = name + '-upgrade-' + suffix, name + '-previous-' + suffix
@@ -165,8 +207,12 @@ def replace(engine, name, previous, image_id, update):
     original_running = bool(current.get('State', {}).get('Running'))
     stage = 'creating the replacement'
     cutover = False
+    if journal:
+        journal.arm(name, current['Config']['Labels'][OWNER], old, original_running, staging, update)
     try:
         candidate = engine.request('POST', API+'containers/create?name='+quote(staging, safe=''), desired)['Id']
+        if journal:
+            journal.created(candidate)
         stage = 'replacing the supervisor'
         cutover = True
         if original_running:
@@ -186,6 +232,9 @@ def replace(engine, name, previous, image_id, update):
         # Docker errors may contain private environment or diagnostic arguments.
         # Address only verified immutable IDs and keep the original volumes.
         try:
+            if not candidate and journal:
+                staged = engine.inspect(staging)
+                candidate = staged['Id'] if staged else None
             if candidate:
                 engine.request('DELETE', container(candidate, '?force=1'))
             if cutover:
@@ -195,7 +244,11 @@ def replace(engine, name, previous, image_id, update):
                     rename(old, name)
                 if original_running and not original['State'].get('Running'):
                     engine.request('POST', container(old, '/start'))
+            if journal:
+                journal.clear()
         except Exception:
             raise RuntimeError('Supervisor upgrade and automatic rollback failed; original ID ' + old) from None
         raise RuntimeError('Supervisor upgrade failed while ' + stage + '; original retained') from None
     engine.request('DELETE', container(old))
+    if journal:
+        journal.clear()

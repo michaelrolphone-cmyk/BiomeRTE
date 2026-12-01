@@ -564,6 +564,8 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["chunk-missing"])
         self.assertEqual(checkpoint_peer.advertisement(peer.config)["checkpoint_lan"], ad)
         self.assertEqual(checkpoint_peer.connection_origin({}, target, ad), declared)
+        broken = dict(source.config["checkpoint_lan_routes"]["pi"], via=37)
+        self.assertEqual(checkpoint_peer.connection_origin({"checkpoint_lan_routes": {"pi": broken}}, target, ad), declared)
         self.assertEqual(checkpoint_peer.connection_origin(source.config, {"worker_id": "other"}, ad), declared)
         changed = dict(ad, cert_sha256="1"*64)
         self.assertEqual(checkpoint_peer.connection_origin(source.config, target, changed), declared)
