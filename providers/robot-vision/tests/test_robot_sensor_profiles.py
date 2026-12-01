@@ -94,6 +94,18 @@ class ProfileTests(unittest.TestCase):
                          [("third-resource","rear")])
         self.assertNotIn("robot.ahrs.status:1",supported_contracts(health))
 
+    def test_disconnected_drivetrain_preserves_historical_identity_only_on_its_instance(self):
+        service = self.service({"robot_id": "rover", "model": "rover"})
+        self.assertNotIn("drivetrain_verification", service.query("robot.descriptor"))
+        history = dict(device_id="fixture", board="fixture-board", last_verified_build="v6",
+                       last_verified_at="2026-11-29T06:05:37Z", verification_source="enrolled_mac_usb",
+                       last_presence_check="unreachable", last_presence_check_at="2026-12-01T09:11:57Z")
+        service.config["drivetrain_verification"] = dict(history, private_configuration="local only")
+        for _ in range(2):
+            descriptor = service.query("robot.descriptor")
+            self.assertEqual(descriptor["drivetrain_verification"], history)
+            self.assertFalse(descriptor["motion"]["ready"])
+
     def test_camera_free_alignment_and_firmware_game_rotation(self):
         service=self.service(self.identity)
         args=dict(stationary_up_imu=[0,0,1],left_turn_axis_imu=[0,0,1],provenance="fixture axes")

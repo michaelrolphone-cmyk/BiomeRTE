@@ -70,3 +70,18 @@ class RobotDiscovery(unittest.TestCase):
             db.execute("DELETE FROM record_lookup_version WHERE version=3")
         self.store = Store(self.home.name, 'site')
         self.assertEqual(self.page(section='robots')['section_total'], 2)
+
+    def test_retained_drive_evidence_does_not_restore_stale_readiness(self):
+        history = dict(device_id='recorded-board', last_presence_check='unreachable',
+                       last_presence_check_at='2026-12-01T09:11:57Z')
+        self.robot('rover', 4, 90, fresh=False)
+        def publish(tx):
+            offer = tx.get('offers', 'rover.read')
+            offer['configuration']['robot_descriptor']['drivetrain_verification'] = history
+            tx.put('offers', 'rover.read', offer)
+        self.store.execute(publish)
+        rows = {row['robot_id']: row for row in self.page(section='robots')['items']}
+        self.assertEqual(rows['rover']['drivetrain_verification'], history)
+        self.assertFalse(rows['rover']['eligible'])
+        self.assertFalse(rows['rover']['motion']['ready'])
+        self.assertNotIn('drivetrain_verification', rows['spider'])

@@ -2,6 +2,17 @@
 import time
 
 
+def drivetrain_verification(config):
+    record = config.get("drivetrain_verification")
+    if not isinstance(record, dict):
+        return {}
+    keys = ("device_id", "board", "last_verified_build", "last_verified_at",
+            "verification_source", "last_presence_check", "last_presence_check_at")
+    if not all(isinstance(record.get(k), str) and 0 < len(record[k]) <= 160 for k in keys):
+        return {}
+    return {"drivetrain_verification": {k: record[k] for k in keys}}
+
+
 def descriptor(service):
     now = time.monotonic()
     profile = service.robot_definition
@@ -47,4 +58,4 @@ def descriptor(service):
             "pose": location.get("T_world_body") if localized else None,
             "covariance": location.get("covariance") if localized else None,
             "power": "unknown", "battery": None, **service.robot_sessions.occupancy(), "docked": "unknown",
-            "observed_at": time.time()}
+            **drivetrain_verification(service.config), "observed_at": time.time()}

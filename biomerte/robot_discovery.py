@@ -56,6 +56,9 @@ def robot_rows(tx, ctx, requirements, goal):
         fresh = (descriptor.get('robot_id') == robot and providers.admitted(tx, offer) and
                  finite(observed) and 0 <= now - observed <= MAX_DESCRIPTOR_AGE_S)
         row = {k: descriptor.get(k) for k in ('class', 'locomotion', 'power', 'docked')}
+        verification = descriptor.get('drivetrain_verification')
+        if descriptor.get('robot_id') == robot and isinstance(verification, dict):
+            row['drivetrain_verification'] = verification
         row.update(id=offer['id'], robot_id=robot, provider=offer['provider'], resource=offer['resource'],
                    observed_at=observed, fresh=fresh, offer_state=offer['state'])
         sensors = descriptor.get('sensors')

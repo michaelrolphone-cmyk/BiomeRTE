@@ -15,21 +15,32 @@ import uuid
 
 # Executed only inside the named container. The adapter bearer stays inside it.
 METRICS = """
-import json,pathlib,ssl,sys,urllib.request
-role=sys.argv[1]
-args=pathlib.Path('/proc/1/cmdline').read_bytes().decode().split(chr(0))
-cfg=json.loads(pathlib.Path(args[args.index('--config')+1]).read_text())
-port=cfg.get(role+'_port',8870 if role=='helper' else 8871)
-tls=role=='helper' and str(cfg.get('adapter_url','')).startswith('https:')
-if role=='helper' and cfg.get('adapter_ca_file'):tls=True
-context=None
-if tls:
-    context=ssl.create_default_context(cafile=cfg.get('adapter_ca_file') or cfg['helper_tls_cert_file'])
-    context.check_hostname=False
-token=pathlib.Path(cfg['helper_key_file']).read_text().strip()
-url=('https' if tls else 'http')+'://127.0.0.1:'+str(port)+'/metrics'
-req=urllib.request.Request(url,headers={'Authorization':'Bearer '+token})
-with urllib.request.urlopen(req,timeout=4,context=context) as r:print(json.dumps(json.load(r)))
+import json, pathlib, ssl, sys, urllib.request
+from urllib.parse import urlsplit, urlunsplit
+role = sys.argv[1]
+argv = pathlib.Path('/proc/1/cmdline').read_bytes().decode().split(chr(0))
+path = argv[argv.index('--config')+1] if '--config' in argv else '/config/service.json'
+cfg = json.loads(pathlib.Path(path).read_text())
+port = cfg.get(role + '_port', 8870 if role == 'helper' else 8871)
+adapter = urlsplit(cfg.get('adapter_url', ''))
+secure = role == 'helper' and cfg.get('helper_tls_cert_file') and (
+    not cfg.get('checkpoint_lan_url') or adapter.scheme == 'https')
+ctx = None
+url = 'http://127.0.0.1:' + str(port) + '/metrics'
+if secure:
+    if adapter.scheme == 'https' and adapter.hostname:
+        # Use the same Docker DNS identity and service CA that the authority trusts.
+        url = urlunsplit(('https', adapter.netloc, '/metrics', '', ''))
+        ctx = ssl.create_default_context(cafile=cfg.get('adapter_ca_file'))
+    else:
+        url = 'https://127.0.0.1:' + str(port) + '/metrics'
+        ctx = ssl.create_default_context(cafile=cfg['helper_tls_cert_file'])
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        ctx.check_hostname = False  # Trust the serving container's own certificate.
+token = pathlib.Path(cfg['helper_key_file']).read_text().strip()
+request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
+with urllib.request.urlopen(request, timeout=3, context=ctx) as response:
+    print(json.dumps(json.load(response)))
 """
 
 
@@ -74,11 +85,12 @@ def run(args):
     def fetch(prepared):
         envelope, signature_ms = prepared
         t = time.monotonic()
-        row = {"request_id": envelope["id"], "signature_ms": signature_ms}
+        row = {"request_id": envelope["id"], "signature_ms": signature_ms, "started_ms": round(time.time()*1000)}
         try:
             # The installed native client uses macOS curl and its configured
             # gateway headers. Its transport has exactly one HTTP attempt.
-            response = client.request(client.ORIGIN + "/v1/call", envelope)
+            response = client.request(client.ORIGIN + "/v1/call", envelope,
+                                      headers={"X-Biome-Perf-Request": envelope["id"]})
             row.update(status=200, serialized_response_bytes=len(json.dumps(response, separators=(",", ":")).encode()),
                        scope_verified=response.get("result")==expected)
         except Exception as exc:
@@ -89,6 +101,7 @@ def run(args):
 
     report = dict(format="native-enrolled-machine-perf/1", route="Mac → Cloudflare /v1/call → managed authority",
                   operation="provider.auth_status", principal="existing enrolled machine provider",
+                  log_correlation_header="x-biome-perf-request",
                   observed_at=datetime.datetime.now(datetime.timezone.utc).isoformat(), samples={})
     report["samples"]["solo"] = [fetch(prepare()) for _ in range(3)]
     if not all(s.get("scope_verified") for s in report["samples"]["solo"]):
