@@ -1,3 +1,4 @@
+import {handleMcpRequest} from '../worker/index.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,createHash,verify,webcrypto} from 'node:crypto';
@@ -430,5 +431,29 @@ test('robots discovery forwards requirements and the world coordinate goal to th
   const args={section:'robots',requirements:{sensors:['lidar'],localized_in:'house'},goal:{world_id:'house',x_m:1,y_m:2}};
   const result=await discoverPage(env(),args);assert.equal(result.isError,undefined);
   assert.deepEqual(JSON.parse(calls[0].body).arguments,args);
+ });
+});
+
+test('timed owner RPC preserves the entire native result and its placement metadata',async()=>{
+ const conf=env(),db=conf.DB,origin='https://bus.test';
+ conf.BIOME_OWNER_EMAIL='owner@example.test';
+ let now=100;
+ const prepare=db.prepare.bind(db);
+ db.prepare=sql=>sql.startsWith('SELECT user_id FROM biome_owner')?
+  {async first(){now+=9;return {user_id:'owner'}}}:prepare(sql);
+ const args={operation:'cap.leases',arguments:{},request_id:'timed-owner',controller:pi};
+ await fetched(async()=>{
+  const original=await controllerRuntimeTool(conf,'biome_invoke',args);
+  const request=new Request(origin+'/mcp',{method:'POST',headers:{
+   'oai-authenticated-user-id':'owner','oai-authenticated-user-email':conf.BIOME_OWNER_EMAIL},
+   body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'biome_invoke',arguments:args}})});
+  const response=await handleMcpRequest(request,conf,()=>now);
+  const {result}=await response.json();
+  assert.deepEqual(result,{...original,_meta:{...original._meta,'biomerte/worker-timing':{auth_ms:9,total_ms:29}}});
+  assert.ok(Array.isArray(JSON.parse(result.content[0].text)));
+ },()=>{
+  now+=20;
+  return Response.json({result:[{id:'lease'}]}, {headers:{
+   'X-Biome-Boot-Epoch':'timing-epoch','X-Biome-Grant-Generation':'7'}});
  });
 });

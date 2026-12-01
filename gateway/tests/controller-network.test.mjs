@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {sqliteD1} from './sqlite-d1.mjs';
-import gateway from '../worker/index.js';
+import gateway,{handleMcpRequest} from '../worker/index.js';
 import {controllerCatalog} from '../lib/discovery.mjs';
 import {controllerNetworkSchema,controllerNetworkUpdate,controllerNetworkRegistration} from '../lib/controller-network.mjs';
 const origin='https://biome.test', a='a'.repeat(64), b='b'.repeat(64);
@@ -198,4 +198,43 @@ test('IPv6 special-purpose boundaries distinguish public exceptions from documen
   const update=controllerNetworkUpdate(new Request(origin),{network:report([{address:ip,family:'ipv6',interface:'en1',scope:'public'}])},100);
   assert.equal(JSON.parse(update.parameters[0]).addresses[0].scope,scope,ip);
  }
+});
+
+test('MCP timing spans bearer auth and each completed result before serialization',async()=>{
+ const f=fixture();
+ try{
+  let now=100,lookups=0,bodyReads=0;
+  const DB={...f.env.DB,prepare(sql){
+   if(sql.startsWith('SELECT principal,resource'))return {bind(){return this},async first(){
+    lookups++;now+=2;return {principal:'owner',resource:origin+'/api/mcp'};
+   }};
+   if(sql.startsWith('SELECT user_id FROM biome_owner'))return {async first(){
+    lookups++;now+=3;return {user_id:'owner'};
+   }};
+   now+=1;
+   return f.env.DB.prepare(sql);
+  }};
+  const env={...f.env,DB};
+  const call=async args=>{
+   const started=now;
+   const req=new Request(origin+'/api/mcp',{method:'POST',
+    headers:{authorization:'Bearer '+'x'.repeat(43)},body:JSON.stringify({
+     jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'biome_discover',arguments:args}})});
+   const read=req.json.bind(req);
+   req.json=async()=>{bodyReads++;now+=7;return read()};
+   const response=await handleMcpRequest(req,env,()=>now);
+   const elapsed=now-started;
+   now+=50; // A client's response read is outside the measured interval.
+   const {result}=await response.json();
+   assert.deepEqual(result._meta['biomerte/worker-timing'],{auth_ms:5,total_ms:elapsed});
+   return result;
+  };
+  const error=await call({section:'invalid'});
+  assert.equal(error.isError,true);
+  assert.equal(typeof error.content[0].text,'string');
+  const discovered=await call({section:'controllers'});
+  assert.deepEqual(JSON.parse(discovered.content[0].text).controllers.map(c=>c.controller),[a,b]);
+  assert.equal(lookups,4);
+  assert.equal(bodyReads,2);
+ }finally{f.sql.close()}
 });

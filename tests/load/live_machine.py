@@ -9,11 +9,8 @@ import json
 import math
 import os
 import pathlib
-import ssl
 import subprocess
 import time
-import urllib.error
-import urllib.request
 import uuid
 
 # Executed only inside the named container. The adapter bearer stays inside it.
@@ -72,28 +69,21 @@ def run(args):
         signer = subprocess.run(["/usr/bin/openssl", "dgst", "-sha256", "-sign", str(key)], input=raw, capture_output=True, check=True)
         signature_ms = round(1000*(time.monotonic()-t), 3)
         envelope["auth"] = dict(actor=actor, signature=base64.b64encode(signer.stdout).decode())
-        return urllib.request.Request(client.ORIGIN + "/v1/call", data=json.dumps(envelope).encode(),
-                                      headers={"Content-Type": "application/json"}), envelope["id"], signature_ms
+        return envelope, signature_ms
 
     def fetch(prepared):
-        req, rid, signature_ms = prepared
+        envelope, signature_ms = prepared
         t = time.monotonic()
-        row = {"request_id": rid, "signature_ms": signature_ms}
+        row = {"request_id": envelope["id"], "signature_ms": signature_ms}
         try:
-            try:
-                response = urllib.request.urlopen(req, timeout=25)
-            except urllib.error.HTTPError as exc:
-                response = exc
-            with response:
-                raw = response.read()
-                row.update(status=response.status, response_bytes=len(raw),
-                           scope_verified=json.loads(raw).get("result")==expected)
-                epoch = response.headers.get("X-Biome-Boot-Epoch")
-                generation = response.headers.get("X-Biome-Grant-Generation")
-                if epoch and generation and generation.isdecimal():
-                    row["controller_fence"] = {"boot_epoch": epoch, "grant_generation": int(generation)}
-        except (OSError, ValueError) as exc:
-            row["status"] = type(exc).__name__
+            # The installed native client uses macOS curl and its configured
+            # gateway headers. Its transport has exactly one HTTP attempt.
+            response = client.request(client.ORIGIN + "/v1/call", envelope)
+            row.update(status=200, serialized_response_bytes=len(json.dumps(response, separators=(",", ":")).encode()),
+                       scope_verified=response.get("result")==expected)
+        except Exception as exc:
+            status = getattr(exc, "status", None)
+            row["status"] = status if isinstance(status, int) else type(exc).__name__
         row["http_ms"] = round(1000*(time.monotonic()-t), 3)
         return row
 

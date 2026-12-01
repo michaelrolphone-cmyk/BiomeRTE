@@ -7,9 +7,9 @@
   "checkpoint_helper_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
   "authority_image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d",
   "mode": "Both helpers online. Active owner Mac on local ext4 WAL.",
-  "overlap": "One rollout provider.auth_status observer stopped at 07:35:27.735 UTC. A separate appliance regression ran briefly on the same Mac during the broader measurement window.",
+  "overlap": "The first rollout observer last queried at 07:35:27.365Z, after the read wave ended. It may also have queried during the wave. The separate 07:39:45\u201307:40:23 UTC provider test did not overlap the 07:34:54\u201307:35:18 UTC mixed read wave.",
   "observed_system_info_app_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
-  "route": "ChatGPT Work Mode connected MCP → site; concurrent connector scheduling included in elapsed_ms",
+  "route": "ChatGPT Work Mode connected MCP \u2192 site; concurrent connector scheduling included in elapsed_ms",
   "clock": "client wall time",
   "read_clients": 20,
   "read_setup": [
@@ -270,5 +270,11 @@
   "limitations": [
     "Observer includes connector scheduling. The separate enrolled Mac managed HTTP wave records non-connector latency and daemon counters.",
     "Reservations and failure injection on physical household resources were excluded from this read wave."
-  ]
+  ],
+  "contemporaneous_telemetry_results": {
+    "queries": 8,
+    "terminal_results": 1,
+    "queued": 7
+  },
+  "followup_report": "4ebf781-action-results.json"
 }

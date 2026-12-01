@@ -1,0 +1,690 @@
+{
+  "format": "live-two-robot-telemetry/1",
+  "controller": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "base": "perf4eb-ahrs-retry-1796111513591",
+  "method": "Connected operator; footprint restricted to free, test-owned read-only AHRS leases.",
+  "acq": {
+    "spider": {
+      "state": "free",
+      "owners": 0,
+      "request": {
+        "label": "spider",
+        "operation": "cap.resource.status",
+        "request_id": "perf4eb-ahrs-retry-1796111513591-spider-free",
+        "start_ms": 1796111513592,
+        "elapsed_ms": 1106,
+        "status": 200,
+        "result_bytes": 7706
+      },
+      "grant": {
+        "label": "spider",
+        "operation": "cap.acquire",
+        "request_id": "perf4eb-ahrs-retry-1796111513591-spider-grant",
+        "start_ms": 1796111514698,
+        "elapsed_ms": 5759,
+        "status": 202,
+        "result_bytes": 1109
+      },
+      "id": "d4c5d0182cf6405e109a00119bb75635baf1c8898ad20f72cfd170aaff48d1eb",
+      "actual_state": "bound",
+      "generation": 25
+    },
+    "rover": {
+      "state": "held",
+      "owners": 1,
+      "request": {
+        "label": "rover",
+        "operation": "cap.resource.status",
+        "request_id": "perf4eb-ahrs-retry-1796111513591-rover-free",
+        "start_ms": 1796111513591,
+        "elapsed_ms": 1969,
+        "status": 200,
+        "result_bytes": 8379
+      }
+    }
+  },
+  "reads": [
+    {
+      "label": "solo",
+      "elapsed_ms": 27054,
+      "peak_claimed_actions": null,
+      "samples": [
+        {
+          "name": "spider",
+          "invoke": {
+            "label": "spider",
+            "operation": "cap.invoke",
+            "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-rpc",
+            "start_ms": 1796111534227,
+            "elapsed_ms": 664,
+            "status": 200,
+            "result_bytes": 611
+          },
+          "polls": [
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-0",
+              "start_ms": 1796111534891,
+              "elapsed_ms": 1126,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-1",
+              "start_ms": 1796111536319,
+              "elapsed_ms": 613,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-2",
+              "start_ms": 1796111537233,
+              "elapsed_ms": 2041,
+              "status": "error",
+              "result_bytes": 163,
+              "message": "tool call error: tool call failed for `codex_apps/biomerte_controller.biome_invoke`\n\nCaused by:\n    Mcp error: -32603: Internal error"
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-3",
+              "start_ms": 1796111539575,
+              "elapsed_ms": 942,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-4",
+              "start_ms": 1796111540818,
+              "elapsed_ms": 601,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-5",
+              "start_ms": 1796111541721,
+              "elapsed_ms": 709,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-6",
+              "start_ms": 1796111542731,
+              "elapsed_ms": 651,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-7",
+              "start_ms": 1796111543682,
+              "elapsed_ms": 743,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-8",
+              "start_ms": 1796111544726,
+              "elapsed_ms": 4293,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-9",
+              "start_ms": 1796111549320,
+              "elapsed_ms": 793,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-10",
+              "start_ms": 1796111550414,
+              "elapsed_ms": 671,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-11",
+              "start_ms": 1796111551385,
+              "elapsed_ms": 808,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-12",
+              "start_ms": 1796111552495,
+              "elapsed_ms": 777,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-13",
+              "start_ms": 1796111553573,
+              "elapsed_ms": 723,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-14",
+              "start_ms": 1796111554598,
+              "elapsed_ms": 1056,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-15",
+              "start_ms": 1796111555956,
+              "elapsed_ms": 561,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-16",
+              "start_ms": 1796111556818,
+              "elapsed_ms": 2307,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-17",
+              "start_ms": 1796111559427,
+              "elapsed_ms": 598,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-1-r-18",
+              "start_ms": 1796111560326,
+              "elapsed_ms": 653,
+              "status": 200,
+              "result_bytes": 611
+            }
+          ],
+          "action_state": "queued",
+          "returned_status": false,
+          "provider_available": null,
+          "claimed_at": null,
+          "result_at_from_terminal_expiry": null,
+          "elapsed_ms": 27053
+        }
+      ]
+    },
+    {
+      "label": "four_one_lease",
+      "elapsed_ms": 17201,
+      "peak_claimed_actions": 2,
+      "samples": [
+        {
+          "name": "spider",
+          "invoke": {
+            "label": "spider",
+            "operation": "cap.invoke",
+            "request_id": "perf4eb-ahrs-retry-1796111513591-op-2-rpc",
+            "start_ms": 1796111561281,
+            "elapsed_ms": 1484,
+            "status": 200,
+            "result_bytes": 611
+          },
+          "polls": [
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-2-r-0",
+              "start_ms": 1796111562765,
+              "elapsed_ms": 5068,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-2-r-1",
+              "start_ms": 1796111568134,
+              "elapsed_ms": 2859,
+              "status": 200,
+              "result_bytes": 915
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-2-r-2",
+              "start_ms": 1796111571295,
+              "elapsed_ms": 5091,
+              "status": 200,
+              "result_bytes": 3255
+            }
+          ],
+          "action_state": "succeeded",
+          "returned_status": true,
+          "provider_available": null,
+          "claimed_at": 1796111570.4482791,
+          "result_at_from_terminal_expiry": 1796111570.8328772,
+          "elapsed_ms": 15105
+        },
+        {
+          "name": "spider",
+          "invoke": {
+            "label": "spider",
+            "operation": "cap.invoke",
+            "request_id": "perf4eb-ahrs-retry-1796111513591-op-3-rpc",
+            "start_ms": 1796111561281,
+            "elapsed_ms": 591,
+            "status": 200,
+            "result_bytes": 611
+          },
+          "polls": [
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-3-r-0",
+              "start_ms": 1796111561872,
+              "elapsed_ms": 3707,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-3-r-1",
+              "start_ms": 1796111565881,
+              "elapsed_ms": 4557,
+              "status": 200,
+              "result_bytes": 2724
+            }
+          ],
+          "action_state": "succeeded",
+          "returned_status": true,
+          "provider_available": null,
+          "claimed_at": 1796111567.8279436,
+          "result_at_from_terminal_expiry": 1796111568.358293,
+          "elapsed_ms": 9157
+        },
+        {
+          "name": "spider",
+          "invoke": {
+            "label": "spider",
+            "operation": "cap.invoke",
+            "request_id": "perf4eb-ahrs-retry-1796111513591-op-4-rpc",
+            "start_ms": 1796111561281,
+            "elapsed_ms": 3703,
+            "status": 200,
+            "result_bytes": 610
+          },
+          "polls": [
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-4-r-0",
+              "start_ms": 1796111564984,
+              "elapsed_ms": 4649,
+              "status": 200,
+              "result_bytes": 610
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-4-r-1",
+              "start_ms": 1796111569934,
+              "elapsed_ms": 3279,
+              "status": 200,
+              "result_bytes": 911
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-4-r-2",
+              "start_ms": 1796111573514,
+              "elapsed_ms": 4968,
+              "status": 200,
+              "result_bytes": 3250
+            }
+          ],
+          "action_state": "succeeded",
+          "returned_status": true,
+          "provider_available": null,
+          "claimed_at": 1796111572.814397,
+          "result_at_from_terminal_expiry": 1796111573.2755966,
+          "elapsed_ms": 17201
+        },
+        {
+          "name": "spider",
+          "invoke": {
+            "label": "spider",
+            "operation": "cap.invoke",
+            "request_id": "perf4eb-ahrs-retry-1796111513591-op-5-rpc",
+            "start_ms": 1796111561281,
+            "elapsed_ms": 2902,
+            "status": 200,
+            "result_bytes": 611
+          },
+          "polls": [
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-5-r-0",
+              "start_ms": 1796111564183,
+              "elapsed_ms": 4840,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-5-r-1",
+              "start_ms": 1796111569325,
+              "elapsed_ms": 3171,
+              "status": 200,
+              "result_bytes": 3255
+            }
+          ],
+          "action_state": "succeeded",
+          "returned_status": true,
+          "provider_available": null,
+          "claimed_at": 1796111570.4300277,
+          "result_at_from_terminal_expiry": 1796111570.8291109,
+          "elapsed_ms": 11215
+        }
+      ]
+    },
+    {
+      "label": "solo",
+      "elapsed_ms": 4440,
+      "peak_claimed_actions": 1,
+      "samples": [
+        {
+          "name": "spider",
+          "invoke": {
+            "label": "spider",
+            "operation": "cap.invoke",
+            "request_id": "perf4eb-ahrs-retry-1796111513591-op-6-rpc",
+            "start_ms": 1796111578482,
+            "elapsed_ms": 1063,
+            "status": 200,
+            "result_bytes": 611
+          },
+          "polls": [
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-6-r-0",
+              "start_ms": 1796111579545,
+              "elapsed_ms": 1058,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-6-r-1",
+              "start_ms": 1796111580904,
+              "elapsed_ms": 569,
+              "status": 200,
+              "result_bytes": 611
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-6-r-2",
+              "start_ms": 1796111581773,
+              "elapsed_ms": 1149,
+              "status": 200,
+              "result_bytes": 3254
+            }
+          ],
+          "action_state": "succeeded",
+          "returned_status": true,
+          "provider_available": null,
+          "claimed_at": 1796111581.3229635,
+          "result_at_from_terminal_expiry": 1796111582.3710783,
+          "elapsed_ms": 4440
+        }
+      ]
+    },
+    {
+      "label": "solo",
+      "elapsed_ms": 6112,
+      "peak_claimed_actions": 1,
+      "samples": [
+        {
+          "name": "spider",
+          "invoke": {
+            "label": "spider",
+            "operation": "cap.invoke",
+            "request_id": "perf4eb-ahrs-retry-1796111513591-op-7-rpc",
+            "start_ms": 1796111582922,
+            "elapsed_ms": 558,
+            "status": 200,
+            "result_bytes": 610
+          },
+          "polls": [
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-7-r-0",
+              "start_ms": 1796111583480,
+              "elapsed_ms": 3416,
+              "status": 200,
+              "result_bytes": 914
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-7-r-1",
+              "start_ms": 1796111587198,
+              "elapsed_ms": 604,
+              "status": 200,
+              "result_bytes": 914
+            },
+            {
+              "label": "spider",
+              "operation": "cap.status",
+              "request_id": "perf4eb-ahrs-retry-1796111513591-op-7-r-2",
+              "start_ms": 1796111588103,
+              "elapsed_ms": 931,
+              "status": 200,
+              "result_bytes": 3255
+            }
+          ],
+          "action_state": "succeeded",
+          "returned_status": true,
+          "provider_available": null,
+          "claimed_at": 1796111586.1354802,
+          "result_at_from_terminal_expiry": 1796111588.1195493,
+          "elapsed_ms": 6112
+        }
+      ]
+    }
+  ],
+  "release": {
+    "spider": {
+      "state": "released",
+      "id": "d4c5d0182cf6405e109a00119bb75635baf1c8898ad20f72cfd170aaff48d1eb",
+      "row": {
+        "label": "spider",
+        "operation": "cap.release",
+        "request_id": "perf4eb-ahrs-retry-1796111513591-spider-release",
+        "start_ms": 1796111589034,
+        "elapsed_ms": 568,
+        "status": 202,
+        "result_bytes": 1236
+      }
+    }
+  },
+  "first_attempt": {
+    "format": "live-two-robot-telemetry/1",
+    "source": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "route": "Connected cloud MCP OAuth account",
+    "started_at": "2026-12-01T07:47:49.947Z",
+    "resource_preflight": {
+      "rover": {
+        "row": {
+          "label": "rover",
+          "operation": "cap.resource.status",
+          "request_id": "perf4eb-ahrs-1796111011070-rover-free",
+          "start_ms": 1796111011070,
+          "elapsed_ms": 2182,
+          "status": 200
+        },
+        "state": "held",
+        "owner_count": 1,
+        "keys": [
+          "resource",
+          "state",
+          "owners",
+          "providers",
+          "observed_at"
+        ]
+      },
+      "spider": {
+        "row": {
+          "label": "spider",
+          "operation": "cap.resource.status",
+          "request_id": "perf4eb-ahrs-1796111011070-spider-free",
+          "start_ms": 1796111011070,
+          "elapsed_ms": 3333,
+          "status": 200
+        },
+        "state": "free",
+        "owner_count": 0,
+        "keys": [
+          "resource",
+          "state",
+          "owners",
+          "providers",
+          "observed_at"
+        ]
+      }
+    },
+    "rover_recheck": {
+      "row": {
+        "label": "rover",
+        "operation": "cap.resource.status",
+        "request_id": "perf4eb-ahrs-1796111011070-rover-recheck",
+        "start_ms": 1796111079767,
+        "elapsed_ms": 1207,
+        "status": 200
+      },
+      "state": "held",
+      "owners": [
+        {
+          "state": "reserved",
+          "task_is_test": false
+        }
+      ]
+    },
+    "acquisitions": {
+      "spider": {
+        "row": {
+          "label": "spider",
+          "operation": "cap.acquire",
+          "request_id": "perf4eb-ahrs-1796111011070-spider-acquire",
+          "start_ms": 1796111080974,
+          "elapsed_ms": 5784,
+          "status": 202
+        },
+        "id": "0586d33ebfd20eed4ab42f1255747de8f160135dd7a2dd624287e3e4f6a9f9ef",
+        "generation": 23,
+        "state": "bound",
+        "task": "perf4eb-ahrs-1796111011070-spider",
+        "contract": "robot.ahrs.status:1",
+        "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider",
+        "priors": [
+          "id",
+          "task",
+          "contract",
+          "resource",
+          "requested_resource",
+          "generation",
+          "owner",
+          "authenticated_owner",
+          "provider",
+          "reply_to"
+        ]
+      }
+    },
+    "runs": [
+      {
+        "label": "solo",
+        "elapsed_ms": 766,
+        "peak_claimed_actions": null,
+        "samples": [
+          {
+            "robot": "spider",
+            "request": {
+              "label": "spider",
+              "operation": "cap.invoke",
+              "request_id": "perf4eb-ahrs-1796111011070-invoke-1-rpc",
+              "start_ms": 1796111269947,
+              "elapsed_ms": 766,
+              "status": 409,
+              "result_bytes": 185,
+              "dependency": "controller_runtime",
+              "reason": "upstream_response",
+              "error_code": "INVALID_ARGUMENT"
+            },
+            "polls": [],
+            "final_state": null,
+            "sensor": {},
+            "returned_status": false,
+            "result_at_from_terminal_expiry": null,
+            "claimed_at": null,
+            "elapsed_ms": 766
+          }
+        ]
+      }
+    ],
+    "release": {
+      "spider": {
+        "row": {
+          "label": "spider",
+          "operation": "cap.release",
+          "request_id": "perf4eb-ahrs-1796111011070-spider-release",
+          "start_ms": 1796111270713,
+          "elapsed_ms": 906,
+          "status": 409,
+          "result_bytes": 187,
+          "dependency": "controller_runtime",
+          "reason": "upstream_response",
+          "error_code": "INVALID_ARGUMENT"
+        },
+        "state": "absent_from_actor_list_after_release"
+      }
+    }
+  },
+  "scope": "The rover was held by an unrelated task on all three preflight reads and was not disturbed. Spider had 4 successful same-lease AHRS provider results; ledger-derived peak claimed overlap was 2. Its first solo invoke was queued through the observation deadline, but succeeded later.",
+  "followup_report": "4ebf781-action-results.json"
+}

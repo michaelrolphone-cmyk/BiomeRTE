@@ -1,0 +1,435 @@
+{
+  "schema": "biomerte.live_robot_discovery/1",
+  "source": "Managed OAuth authority calls. Provider descriptors are timestamped observations. An offered read contract can return unavailable when its sensor lacks a fresh physical observation.",
+  "captures": [
+    {
+      "controller_commit": "1945974196401a750c9c01d548a7cf179c77a1e4",
+      "provider_commits": {
+        "rover": "1ca80a9f021643ca7a1350002ab9d333283b5f99",
+        "spider": "1ca80a9f021643ca7a1350002ab9d333283b5f99"
+      },
+      "requests_started_utc": "2026-12-01T07:13:37.915Z",
+      "requests_finished_utc": "2026-12-01T07:14:01.739Z",
+      "observation_window_s": 45,
+      "actual_offers": [
+        {
+          "contract": "robot.descriptor:1",
+          "id": "3addb2830f2b103ecb03ae4d404da196ba0ffcc1ef30937a0ed24fe14fa4a95b",
+          "registration": "4d4ce988668a48ccb15ab669373e48f7",
+          "provider": "37f7673570a254ad2d5abf4d78ee1980a137100ee12d10e843b56f55895fe31e",
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc",
+          "state": "ready",
+          "write": false,
+          "observed_at": 1796109181.529449,
+          "age_s_at_request": 36.4,
+          "timestamp_within_45s_at_request": true,
+          "session_as_observed": "free",
+          "motion": {
+            "ready": false,
+            "reason": "fresh_applied_control_required"
+          },
+          "localized_in": null,
+          "sensors": [
+            {
+              "facing": "front",
+              "id": "camera.front",
+              "ready": false,
+              "type": "camera"
+            },
+            {
+              "facing": "front",
+              "id": "lidar.front",
+              "ready": false,
+              "reason": "no_range_observation",
+              "type": "lidar"
+            },
+            {
+              "facing": "rear",
+              "id": "camera.rear",
+              "ready": false,
+              "type": "camera"
+            },
+            {
+              "facing": "rear",
+              "id": "lidar.rear",
+              "ready": false,
+              "reason": "no_range_observation",
+              "type": "lidar"
+            },
+            {
+              "facing": "front",
+              "id": "ultrasonic.front",
+              "ready": false,
+              "type": "sonar"
+            },
+            {
+              "facing": "left",
+              "id": "ultrasonic.left",
+              "ready": false,
+              "type": "sonar"
+            },
+            {
+              "facing": "right",
+              "id": "ultrasonic.right",
+              "ready": false,
+              "type": "sonar"
+            },
+            {
+              "facing": "rear",
+              "id": "ultrasonic.rear",
+              "ready": false,
+              "type": "sonar"
+            },
+            {
+              "facing": "front",
+              "id": "imu.front",
+              "ready": false,
+              "type": "imu"
+            }
+          ]
+        },
+        {
+          "contract": "robot.descriptor:1",
+          "id": "734a6badda2236470aa1ed783985acd753697b647bc0d1e489bf177d026b3b4b",
+          "registration": "8c77c9258dba4cef9008a3c098df5228",
+          "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider",
+          "state": "ready",
+          "write": false,
+          "observed_at": 1796109191.350734,
+          "age_s_at_request": 26.6,
+          "timestamp_within_45s_at_request": true,
+          "session_as_observed": "free",
+          "motion": {
+            "ready": true
+          },
+          "localized_in": null,
+          "sensors": [
+            {
+              "facing": "front",
+              "id": "camera.front",
+              "ready": true,
+              "type": "camera"
+            },
+            {
+              "facing": "front",
+              "id": "lidar.front",
+              "qualified_zones": 0,
+              "ready": false,
+              "reason": "no_qualified_ranges",
+              "streaming": true,
+              "type": "lidar"
+            },
+            {
+              "facing": "front",
+              "id": "ultrasonic.front",
+              "ready": true,
+              "type": "sonar"
+            },
+            {
+              "facing": "front",
+              "id": "bno085.front",
+              "ready": false,
+              "type": "imu"
+            }
+          ]
+        },
+        {
+          "contract": "robot.vision.status:1",
+          "id": "6d2fe6ec9a1920eb45516f4cd97102b3df74e2862c513fc2ff59983a9dac7b72",
+          "registration": "e43f996cf5974cb398f7932cc732e833",
+          "provider": "37f7673570a254ad2d5abf4d78ee1980a137100ee12d10e843b56f55895fe31e",
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc",
+          "state": "ready",
+          "write": false
+        },
+        {
+          "contract": "robot.vision.status:1",
+          "id": "d35c56f48dc841770e4416876231cbfe20968de8fbe30fc658e89b92390f2cda",
+          "registration": "01d48b146abb4fbbb26cc982985b646c",
+          "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider",
+          "state": "ready",
+          "write": false
+        },
+        {
+          "contract": "robot.ahrs.status:1",
+          "id": "040542dfe79181e0ef995a647eb13d0412014a52355e908c87d55b931f6e6f28",
+          "registration": "f6ff92e9e9144302ac240de75bc1de5e",
+          "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider",
+          "state": "ready",
+          "write": false
+        },
+        {
+          "contract": "robot.ahrs.status:1",
+          "id": "ef71f12a40004c1163b7986405fa8912b79e44452e077171a337b363419057fa",
+          "registration": "17e5cdab22a14dc482fcbba0899e0b68",
+          "provider": "37f7673570a254ad2d5abf4d78ee1980a137100ee12d10e843b56f55895fe31e",
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc",
+          "state": "ready",
+          "write": false
+        },
+        {
+          "contract": "robot.session.control:1",
+          "id": "8b28746c22e0cd19f86907cfe1cf7abef2562aa1bb97d1b69f08745abb9fa017",
+          "registration": "b407565d56a04184916c5c8bbfef57e7",
+          "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+          "state": "ready",
+          "write": null
+        }
+      ],
+      "initial_stale_descriptor": {
+        "robot_id": "rover",
+        "registration": "b4ee3bf2b0df40ca97735970d72e5006",
+        "observed_at": 1796107780.101849,
+        "same_response_spider_observed_at": 1796108885.308182,
+        "note": "The first returned Rover observation was at least 1105 seconds older than the Spider observation in that same response. Its heartbeat-ready offer was not evidence of fresh Rover sensors. Both published timestamps advanced on repeat."
+      },
+      "queries": [
+        {
+          "operation": "discovery.page",
+          "arguments": {
+            "section": "robots",
+            "limit": 20
+          },
+          "result": "Unknown discovery section"
+        },
+        {
+          "operation": "discovery.page",
+          "arguments": {
+            "section": "robots",
+            "limit": 20,
+            "requirements": {
+              "sensors": [
+                "lidar"
+              ],
+              "localized_in": "8f2a45a8-2761-4980-a1f8-d5492537f929"
+            }
+          },
+          "result": "Unknown argument: requirements"
+        }
+      ]
+    },
+    {
+      "controller_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "provider_commits": {
+        "rover": "1ca80a9f021643ca7a1350002ab9d333283b5f99",
+        "spider": "1ca80a9f021643ca7a1350002ab9d333283b5f99"
+      },
+      "unfiltered_received_at_utc": "2026-12-01T08:00:24.559Z",
+      "queries": [
+        {
+          "operation": "discovery.page",
+          "arguments": {
+            "section": "robots",
+            "limit": 5
+          },
+          "controller": "ab83ff35d44e424652a874572a56eb246a68bc3649851127ab024375fed1cf73",
+          "complete": true,
+          "section_total": 2,
+          "items": [
+            {
+              "class": "rover",
+              "locomotion": "wheeled_ackermann",
+              "power": "unknown",
+              "docked": "unknown",
+              "id": "3addb2830f2b103ecb03ae4d404da196ba0ffcc1ef30937a0ed24fe14fa4a95b",
+              "robot_id": "rover",
+              "provider": "37f7673570a254ad2d5abf4d78ee1980a137100ee12d10e843b56f55895fe31e",
+              "resource": "robotvision.mac.ae3c74c06d1909a1ccdc",
+              "observed_at": 1796112015.736406,
+              "fresh": true,
+              "offer_state": "ready",
+              "sensors": [
+                {
+                  "age_s": null,
+                  "facing": "front",
+                  "id": "camera.front",
+                  "qualification": "owner_reported_dimensions",
+                  "ready": false,
+                  "type": "camera"
+                },
+                {
+                  "age_s": null,
+                  "facing": "front",
+                  "id": "lidar.front",
+                  "qualification": "provisional_20mm_above_corresponding_camera",
+                  "ready": false,
+                  "reason": "no_range_observation",
+                  "type": "lidar"
+                },
+                {
+                  "age_s": null,
+                  "facing": "rear",
+                  "id": "camera.rear",
+                  "qualification": "owner_provisional_same_height_opposite_heading_three_inches_behind",
+                  "ready": false,
+                  "type": "camera"
+                },
+                {
+                  "age_s": null,
+                  "facing": "rear",
+                  "id": "lidar.rear",
+                  "qualification": "provisional_20mm_above_corresponding_camera",
+                  "ready": false,
+                  "reason": "no_range_observation",
+                  "type": "lidar"
+                },
+                {
+                  "age_s": null,
+                  "facing": "front",
+                  "id": "ultrasonic.front",
+                  "qualification": "photo_measured_with_height_parallax_model",
+                  "ready": false,
+                  "type": "sonar"
+                },
+                {
+                  "age_s": null,
+                  "facing": "left",
+                  "id": "ultrasonic.left",
+                  "qualification": "photo_measured_with_height_parallax_model",
+                  "ready": false,
+                  "type": "sonar"
+                },
+                {
+                  "age_s": null,
+                  "facing": "right",
+                  "id": "ultrasonic.right",
+                  "qualification": "photo_measured_with_height_parallax_model",
+                  "ready": false,
+                  "type": "sonar"
+                },
+                {
+                  "age_s": null,
+                  "facing": "rear",
+                  "id": "ultrasonic.rear",
+                  "qualification": "photo_measured_with_height_parallax_model",
+                  "ready": false,
+                  "type": "sonar"
+                },
+                {
+                  "age_s": null,
+                  "facing": "front",
+                  "id": "imu.front",
+                  "qualification": "vertical_resting_orientation_and_owner_axis_checks",
+                  "ready": false,
+                  "type": "imu"
+                }
+              ],
+              "motion": {
+                "ready": false,
+                "reason": "fresh_applied_control_required"
+              },
+              "session": {
+                "state": "unknown",
+                "resource": null
+              },
+              "localized_in": null,
+              "pose": null,
+              "covariance": null,
+              "battery": null,
+              "distance_m": null,
+              "eligible": false
+            },
+            {
+              "class": "quadruped",
+              "locomotion": "legged_gait",
+              "power": "unknown",
+              "docked": "unknown",
+              "id": "734a6badda2236470aa1ed783985acd753697b647bc0d1e489bf177d026b3b4b",
+              "robot_id": "spider",
+              "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+              "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider",
+              "observed_at": 1796112015.552871,
+              "fresh": true,
+              "offer_state": "ready",
+              "sensors": [
+                {
+                  "age_s": 0.15410225000232458,
+                  "facing": "front",
+                  "id": "camera.front",
+                  "qualification": "add_on_mount_unmeasured",
+                  "ready": true,
+                  "type": "camera"
+                },
+                {
+                  "age_s": 0.16068633023527357,
+                  "facing": "front",
+                  "id": "lidar.front",
+                  "qualification": "owner_reported_forward_unmeasured",
+                  "qualified_zones": 0,
+                  "ready": false,
+                  "reason": "no_qualified_ranges",
+                  "streaming": true,
+                  "type": "lidar"
+                },
+                {
+                  "age_s": 692.2102652500034,
+                  "facing": "front",
+                  "id": "ultrasonic.front",
+                  "qualification": "owner_reported_forward_unmeasured",
+                  "ready": false,
+                  "type": "sonar"
+                },
+                {
+                  "age_s": 0.07936137499928009,
+                  "facing": "front",
+                  "id": "bno085.front",
+                  "qualification": "mount_axes_unmeasured",
+                  "ready": false,
+                  "type": "imu"
+                }
+              ],
+              "motion": {
+                "ready": false,
+                "reason": "actuator_observation_required"
+              },
+              "session": {
+                "state": "free",
+                "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session"
+              },
+              "localized_in": null,
+              "pose": null,
+              "covariance": null,
+              "battery": null,
+              "distance_m": null,
+              "eligible": false
+            }
+          ]
+        },
+        {
+          "operation": "discovery.page",
+          "arguments": {
+            "section": "robots",
+            "limit": 20,
+            "requirements": {
+              "sensors": [
+                "lidar"
+              ],
+              "localized_in": "8f2a45a8-2761-4980-a1f8-d5492537f929"
+            }
+          },
+          "controller": "ab83ff35d44e424652a874572a56eb246a68bc3649851127ab024375fed1cf73",
+          "complete": true,
+          "section_total": 0,
+          "items": []
+        }
+      ],
+      "spider_session_preflight": {
+        "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider.session",
+        "state": "free",
+        "owners": [],
+        "providers": [
+          {
+            "provider": "d11bd57cf2cbac49e98d84060583365b878989cdcdb1facc058253bad5729b9a",
+            "state": "ready",
+            "execution_custody": false
+          }
+        ],
+        "observed_at": 1796112040.781416
+      }
+    }
+  ]
+}

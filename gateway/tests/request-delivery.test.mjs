@@ -1,3 +1,4 @@
+import {stableToolResult} from './timed-tool-result.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -27,7 +28,7 @@ async function completeQueued(f,waiting,check){
  const answer={content:[{type:'text',text:JSON.stringify({accepted:true})}]};
  assert.equal((await f.link('/bridge/complete',{id:job.id,lease:'wrong',result:answer})).status,409);
  assert.equal((await f.link('/bridge/complete',{id:job.id,lease:job.lease,result:answer})).status,200);
- const response=await waiting;assert.equal(response.status,200);assert.deepEqual((await response.json()).result,answer);
+ const response=await waiting;assert.equal(response.status,200);assert.deepEqual(stableToolResult((await response.json()).result),answer);
  return job.id;
 }
 

@@ -117,7 +117,9 @@ async def run(site, targets, bundle, expected, output):
     save(output, report)
     code, listing = await site.rpc('tools/list',{},uid())
     report['tool_list_status'] = code
-    if code != 200 or 'biome_sensor_read' not in [v['name'] for v in listing.get('tools',[])]:
+    exported = 'biome_sensor_read' in [v['name'] for v in listing.get('tools',[])]
+    report['dedicated_tool_exported'] = exported
+    if code != 200 or not (exported or getattr(site,'same_native_operation',False)):
         report['blocked'] = 'sensor_tool_unavailable'
         save(output, report)
         return report
@@ -187,14 +189,33 @@ async def run(site, targets, bundle, expected, output):
         async def read(name, cutoff):
             row = leases[name]
             started=time.monotonic()
+            rid = uid()
             status, result = await site.rpc('tools/call', {'name':'biome_sensor_read','arguments':{
-                'lease':row['id'],'generation':row['generation'],'not_before_ms':cutoff}},uid())
-            return name, status, result, clock_ms(), round((time.monotonic()-started)*1000,3)
+                'lease':row['id'],'generation':row['generation'],'not_before_ms':cutoff}},rid)
+            arrival = clock_ms()
+            measured = getattr(site,'timings',{}).pop(rid,None)
+            elapsed = round((time.monotonic()-started)*1000,3)
+            if measured:
+                elapsed = measured['end'] - measured['start']
+                arrival = measured['end']
+            return name, status, result, arrival, elapsed, measured
+        async def refresh(name):
+            held = leases[name]
+            code, current = await site.call('cap.lease', {'lease':held['id']})
+            exact = (code == 200 and current.get('state') == 'bound' and
+                     all(current.get(k) == held.get(k) for k in ('id','task','contract','resource','provider','generation')))
+            return name, {'status':code, 'same_bound_lease':exact}
+        # The existing command-style vision reservations carry an ordinary idle
+        # heartbeat. Refresh once per owned lease, outside the timed read wave.
+        heartbeats = dict(await asyncio.gather(*(refresh(name) for name in sorted(set(names)))))
         cutoff, start = clock_ms(),time.monotonic()
         replies=await asyncio.gather(*(read(name,cutoff) for name in names))
         duration=round((time.monotonic()-start)*1000,3)
         records, accepted, counts = [],{},Counter()
-        for name,status,result,arrival,elapsed in replies:
+        intervals = [r[5] for r in replies if r[5]]
+        if len(intervals) == len(replies):
+            duration = max(r['end'] for r in intervals) - min(r['start'] for r in intervals)
+        for name,status,result,arrival,elapsed,_ in replies:
             record = {'target':name,'status':status,'elapsed_ms':elapsed}
             if status == 200:
                 try:
@@ -210,7 +231,7 @@ async def run(site, targets, bundle, expected, output):
             counts[f"{name}/{record.get('verified',False)}"]+=1
             records.append(record)
         tick_floor.update(accepted)
-        report['waves'].append({'scenario':label,'contract':contract,'cutoff_ms':cutoff,'duration_ms':duration,'requested':len(names),
+        report['waves'].append({'scenario':label,'contract':contract,'cutoff_ms':cutoff,'duration_ms':duration,'requested':len(names),'pre_wave_reservations':heartbeats,
              'verified':sum(r.get('verified') is True for r in records),'counts':dict(counts),
              'new_verified_captures':len({r['capture_id'] for r in records if r.get('verified')}),
              'records':records})

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ from aiohttp import ClientError, ClientTimeout
 
 from .checkpoint_chunks import state_blocks
 from .checkpoint_peer import batches
+from .runtime_metrics import metrics
 from .service_checkpoint import CheckpointError, canonical, checkpoint_ref, same_ref
 from .store import Fault
 
@@ -71,12 +73,29 @@ class CheckpointArchive:
 
     async def request(self, op, binding, checkpoint, **kwargs):
         body = dict(binding=binding, checkpoint=checkpoint, scope_digest=self.helper.store.scope_digest, **kwargs)
-        async with self.helper.session.post(self.url + op, json=body,
-                headers={"Authorization": "Bearer " + self.helper.transport.key},
-                allow_redirects=False, timeout=ClientTimeout(total=self.helper.config.get("request_timeout_s", 15))) as response:
-            if response.status != 200:
-                raise Fault("Checkpoint archive returned HTTP" + str(response.status), response.status)
-            return await response.json()
+        started_at = time.monotonic()
+        outcome = 'transport'
+        try:
+            async with self.helper.session.post(self.url + op, json=body,
+                    headers={"Authorization": "Bearer " + self.helper.transport.key},
+                    allow_redirects=False, timeout=ClientTimeout(total=self.helper.config.get("request_timeout_s", 15))) as response:
+                if response.status != 200:
+                    outcome = str(response.status)
+                    raise Fault("Checkpoint archive returned HTTP" + outcome, response.status)
+                outcome = 'invalid_response'
+                result = await response.json()
+                outcome = 'ok'
+                return result
+        except asyncio.TimeoutError:
+            outcome = 'timeout'
+            raise
+        except asyncio.CancelledError:
+            outcome = 'cancelled'
+            raise
+        finally:
+            if metrics.archive_request(op, outcome, started_at):
+                logging.getLogger(__name__).warning("Checkpoint archive %s failed (%s) after %.3fs",
+                                                     op, outcome, time.monotonic() - started_at)
 
     async def stage_page(self, binding, ref, refs, page):
         reply = await self.request("missing", binding, ref, digests=page)

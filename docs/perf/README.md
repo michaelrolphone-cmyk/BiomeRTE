@@ -76,6 +76,10 @@ After deploying `4ebf781`, the same twenty cloud connector reads all returned 20
 
 Connector scheduling contributes to these durations. The sensor setup and subsequent action lookups preserve the original action IDs so that a lost reply can be distinguished from a visible committed result.
 
+The canonical action events later confirmed success on both sensors. The Rover vision action spent 32.829 s between queueing and completion, and the Spider AHRS action spent 32.920 s. Four additional AHRS actions on the same held Spider lease completed with a peak of two provider claims in flight. The test released that lease and left the unrelated Rover reservation in place. See `4ebf781-action-results.json` and `4ebf781-two-robot.json`.
+
+The raw enrolled Mac benchmark used its existing signed `provider.auth_status` scope. Twenty concurrent native cloud HTTP calls completed with p95 **721.317 ms**, versus **451.190 ms** solo. Authority and helper counters showed zero additional outbound Heroku calls, zero publications and at most 1 ms admission wait for the concurrent reads. This benchmark runs a different operation and client from the connector mix. The separate legacy Mac OAuth client stopped locally with an expired access token and a pending refresh marker, so its attempt contributes no HTTP latency samples. See `4ebf781-machine-native.json` and `4ebf781-mac-live.json`.
+
 On an enrolled host, the live mode uses the installed provider's OAuth client, requests fresh vision and AHRS status results, then starts twenty concurrent managed reads. Supply the actual resource identifiers discovered on the target. To include the reservation component, add `--echo-resources` and four different test resources offering `core.echo:1`.
 
 ```sh
@@ -131,3 +135,5 @@ A second full scan occurred when a new controller process discarded its previous
 | Next clean restart | 2.012 s, 202.1 MB rebuilt | 0.0063 s, zero bytes rebuilt |
 
 The one-time legacy index migration took 1.771 s in the same Linux fixture. Wall times include the authority constructor and first snapshot with a warm operating-system file cache. `checkpoint-restart-comparison.json` records the source revisions, per-phase bytes and root digests. Physical owner-loss detection, promotion and storage restore are separate measurements.
+
+The verified-shard restore compared every stored SQLite value to signed canonical bytes and rehashed all input blocks. On the physical Pi, an unchanged 1,598-row, 93-block sample restored in 0.344–0.395 s versus 1.081–1.139 s on `4ebf781`. With one local edit, the ranges were 0.331–0.376 s and 1.060–1.280 s respectively. Empty-store wall times varied and the unchanged-store improvement cannot be applied to total promotion time. The shaped desktop fixture used 75,852 rows and 4,565 blocks, with 2.785 s to 1.035 s for the unchanged comparison. See `pi-restore-tmpfs-strict.json`, `restore-pi-shape-strict.json` and the actual deployment transitions in `production-rollout.json`.

@@ -20,6 +20,8 @@ class RuntimeMetrics:
         self.wait = {}
         self.writer_wait = {}
         self.http = Counter()
+        self.archive = {}
+        self.archive_warning_at = {}
         self.publications = self.read_publications = self.blocks = 0
         self.first_dirty = self.next_dirty = None
         self.latest_seq = self.attempt_seq = 0
@@ -56,6 +58,25 @@ class RuntimeMetrics:
         with self.lock:
             self.blocks += count
 
+    def archive_request(self, operation, outcome, started_at):
+        # Operation and outcome are protocol labels; never accept an object digest,
+        # credential, exception message or worker URL as a metric dimension.
+        now = monotonic()
+        elapsed_ms = round(max(0, now - started_at) * 1000, 2)
+        with self.lock:
+            row = self.archive.setdefault(operation, {'count': 0, 'errors': {}, 'max_ms': 0})
+            row['count'] += 1
+            row['last_ms'] = elapsed_ms
+            row['max_ms'] = max(row['max_ms'], elapsed_ms)
+            if outcome == 'ok':
+                return False
+            row['errors'][outcome] = row['errors'].get(outcome, 0) + 1
+            row['last_error'] = outcome
+            if now < self.archive_warning_at.get(operation, 0):
+                return False
+            self.archive_warning_at[operation] = now + 30
+            return True
+
     def dirty(self, seq):
         now = monotonic()
         with self.lock:
@@ -89,6 +110,8 @@ class RuntimeMetrics:
                         publishes_total=self.publications,
                         publishes_on_read_total=self.read_publications,
                         heroku_requests_total=dict(self.http),
+                        checkpoint_archive_requests={op: dict(row, errors=dict(row['errors']))
+                                                     for op, row in self.archive.items()},
                         blocks_replicated_total=self.blocks,
                         replication_lag_s=monotonic() - self.first_dirty if self.first_dirty is not None else 0)
 

@@ -1,0 +1,650 @@
+{
+  "schema": "biomerte-production-rollout/1",
+  "observed_at": "2026-12-01T07:34:44.954868+00:00",
+  "phase": "Original 4eb two-platform candidate active on preferred Mac; S0 enrolled load window running",
+  "release": {
+    "repository": "michaelrolphone-cmyk/BiomeRTE",
+    "standalone_299": "1945974196401a750c9c01d548a7cf179c77a1e4",
+    "candidate": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "candidate_tree": "723458765ac1c381c4929a13449d28401b6a6e4b",
+    "candidate_production": true
+  },
+  "standalone_299": {
+    "active_mac_child": "biome-site-controller-runtime-afb3af274e2644c2a5e178f3",
+    "running_app_and_daemon": "1945974196401a750c9c01d548a7cf179c77a1e4",
+    "mac_checkpoint_helper_container_id": "b3fc6d1e8bf1891346cb7ba5d728264cefe8a0f29e862a56245b1e8c0035bf5d",
+    "pi_checkpoint_helper_container_id": "5283a01fe6046036d1a6e2585968a81764ed7167b316493253a8ce802bbac358",
+    "active_container_started_at": "2026-12-01T05:24:07.98Z",
+    "observed_active_by": "2026-12-01T05:24:50Z",
+    "desired_manifest_revision": "25b003a6294309610094a4e504e026a7ac450903050708954c7640035e20d0d2",
+    "before_manifest_revision": "2df3ccb0b84f526e8b808fcbac3ca719a204bf3e4885c9b57267cf9b20b08f3b",
+    "registry_platform_manifests": {
+      "linux/arm64": "sha256:ece5d7c0172a8a20c3f6600c0900065b9f3ddf96fa715d27c4fc874dbedd75b6",
+      "linux/arm/v7": "sha256:feb6ee6d2b44e5415f5416609e9643530ecab704a1d73b5a1b43b4f0e6adee58"
+    },
+    "local_image_ids": {
+      "linux/arm64": "sha256:19534239da4b45b10fd854093d2611021d8e0d9fe0b145d4a80cb6244fdc150b",
+      "linux/arm/v7": "sha256:7871ff290043411d6958aceedbbaa0724ce45d3b3f962115283399ef30669ac4"
+    },
+    "dual_custody_before_switch": {
+      "sequence": 47603,
+      "digest": "4e5e8bf051a6bbca029b01e31092fc13aa0b4504c2e607bcd7e1ad32af60c394"
+    },
+    "evidence_jobs": [
+      "managed-rollout-299-running-child-attestation-20261201",
+      "managed-rollout-witness-cas-controller-299-20261201",
+      "managed-rollout-pi-checkpoint-helper-299-20261201",
+      "managed-rollout-mac-checkpoint-helper-299-20261201"
+    ]
+  },
+  "live_components": {
+    "heroku_gateway": {
+      "commit": "2c24a4554c5eb7f968c4e75520a7fd50df863be4",
+      "image_digest": null
+    },
+    "cf_gateway": {
+      "commit": "d9c5a25937179aab425af05a8041f0f4cbba06e2",
+      "image_digest": null,
+      "sites_saved_version": 107,
+      "deployment_id": "appgdep_6b0e695cd5d0819199ec12706dd3d6ef",
+      "deployment_status": "succeeded",
+      "confirmed_by_rollout_owner_at": "2026-12-01T06:30:15.703776+00:00",
+      "saved_artifact_kind": "deployable tar",
+      "saved_artifact_sha256": "21480d8d965f31ee692931cf059a57801c548997946f483b13154a2c4e2c4e45"
+    },
+    "controller_app": {
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d"
+    },
+    "service_daemon": {
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d"
+    },
+    "checkpoint_helper": {
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d"
+    }
+  },
+  "candidate_local_builds": {
+    "source": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "mac_authority": {
+      "platform": "linux/arm64",
+      "image_id": "sha256:671807a871a5b29e53da5438a5ab35ba64aa615308fe3e6bb9a8e20ddafdbedf",
+      "local_oci_manifest_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d",
+      "build_and_verify_seconds": 30
+    },
+    "mac_supervisor": {
+      "platform": "linux/arm64",
+      "image_id": "sha256:5ee3f6bc20abbedf440ce5a4b1f94c7c1148d3fb5f906dbb89ed9cb7fd49a1a5",
+      "local_oci_manifest_digest": "sha256:8457b3fe885816f63f2e608cfc41ee6d84304675da094be6bbb2cd454875aad7"
+    },
+    "pi_supervisor": {
+      "platform": "linux/arm/v7",
+      "image_id": "sha256:d654876d8172bdaef93ee032503e2ca9dc3330aab74a66182093e7557f106959",
+      "local_oci_manifest_digest": "sha256:3208df5adb78e173a02ad28b386428eafd6309f1c7adc44494d77d17385fd22b",
+      "docker_v2_delivery_digest": "sha256:5b5b9f1ba71e7c239da7cb5f092bc8a926941c2795505ac6d998d7e8866a2386"
+    },
+    "pi_authority": {
+      "platform": "linux/arm/v7",
+      "build_started_at": "2026-12-01T06:20:20.299544Z",
+      "build_verified_at": "2026-12-01T06:35:09.244147Z",
+      "image_id": "sha256:8d46dd37ac8778222ee74d60fc526d7da3a5d2223ccd8f9a2e1989e98371e6c8",
+      "local_oci_index_digest": "sha256:2c49ddbb659495a5ff9bab94f3dcd2322152d4fde9fdb0b15d3f2a46a287e9db",
+      "local_oci_manifest_digest": "sha256:94f4353d5cbd9d06d24646a3ddfba6313c667047646150a445b997496683175a",
+      "docker_v2_delivery_digest": "sha256:ba264d35118bcb5f44f71f69e30ebb5a8caae69bede146bc3cf277f5519efa0f",
+      "archive_sha256": "62cd3cea909cc036998a25b90c6c90bc81fe4248cc8659b245a802ffd131f238",
+      "archive_bytes": 53787648,
+      "delivery_note": "Native OCI platform manifest and legacy Docker v2 delivery describe identical executable configuration and verified uncompressed layer digests."
+    }
+  },
+  "archive": {
+    "production_site_authentication_check": {
+      "method": "POST",
+      "operation": "missing",
+      "status": 200,
+      "sequence": 47612,
+      "digest": "7257bc1e28e0cdcdf8d381825cf7369768361d49cadb21743a8dc8c33ebe42dd"
+    },
+    "warmup": {
+      "implementation": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "writer": "one-shot native candidate image on Mac; both #299 helpers retained custody",
+      "witness_sequence": 47675,
+      "witness_digest": "d4bcf481a6f125d9c4fb83978b865a17618857323826392e4b9b966cb2460eee",
+      "signed_root_verified": true,
+      "referenced_blocks": 4529,
+      "referenced_plaintext_bytes": 202541735,
+      "uploaded_plaintext_bytes_including_advancing_heads": 205052380,
+      "put_receipts": 252,
+      "genuine_head_attempts": 15,
+      "independently_fetched_decrypted_and_rehashed_blocks": 3,
+      "sample_selection": "first two and last sorted distinct digest",
+      "exit_code": 0,
+      "started_at": "2026-12-01T06:06:35.013034958Z",
+      "finished_at": "2026-12-01T06:14:00.495111262Z",
+      "elapsed_s": 445.482
+    },
+    "second_verified_root": {
+      "sequence": 47767,
+      "digest": "0c6b4b4f7e157863bd5b58dfba3542e80d7b502505afc5130ed628410ca4d700",
+      "blocks": 4564,
+      "sample_blocks_verified": 3,
+      "bytes": 202649495,
+      "uploaded_bytes": 12287778,
+      "batches": 21,
+      "finished_at": "2026-12-01T06:48:23.498961967Z"
+    }
+  },
+  "storage": {
+    "staged_mac_volume": "biomerte-site-controller-runtime-native-v1",
+    "source_filesystem": "fakeowner",
+    "destination_filesystem": "ext4",
+    "pi_filesystem": "ext4",
+    "verified_staged_root": {
+      "sequence": 47612,
+      "digest": "7257bc1e28e0cdcdf8d381825cf7369768361d49cadb21743a8dc8c33ebe42dd",
+      "blocks": 4532,
+      "bytes": 202513582
+    },
+    "original_mac_host_data_retained": true,
+    "mac_candidate_wal_verified": true,
+    "pre_cutover_sqlite_journal_modes": {
+      "mac": {
+        "checkpoints.sqlite": "delete",
+        "site.sqlite": "delete"
+      },
+      "pi": {
+        "checkpoints.sqlite": "wal",
+        "site.sqlite": "wal"
+      }
+    },
+    "pre_materialized_inactive_mac": {
+      "checkpoint_sequence": 47851,
+      "checkpoint_digest": "184dcb3cf97c0ca2d596ce2ee4dcec1777a0962bd3bdbc3655068df4da44ce5c",
+      "source_db_bytes": 364531712,
+      "source_intact": true,
+      "witness_verified_blocks": 4582,
+      "new_blocks_copied": 496,
+      "canonical_rows": 76026,
+      "online_sql_backup_s": 1.97,
+      "native_restore_s": 4.401,
+      "candidate_journal_mode": "wal",
+      "quick_check": "ok"
+    },
+    "installed_journal_modes": {
+      "mac": {
+        "site.sqlite": "wal",
+        "checkpoints.sqlite": "wal",
+        "shared_named_volume": "biomerte-site-controller-runtime-native-v1"
+      },
+      "pi": {
+        "site.sqlite": "wal",
+        "checkpoints.sqlite": "wal",
+        "mount": "host ext4"
+      }
+    }
+  },
+  "checks": {
+    "baseline_cloud_enrolled_provider_auth_status": {
+      "status": 200,
+      "elapsed_ms": 861,
+      "request_id": "managed-installed-read-signer-908ddff0521541f4b0b55d36d0544ff2"
+    },
+    "docker_lan_port_preflight": {
+      "mac": [
+        "8872/tcp",
+        "8873/tcp"
+      ],
+      "pi": [
+        "8872/tcp",
+        "8873/tcp"
+      ],
+      "strict_lan_address_binding": true,
+      "application_listener_test": false
+    },
+    "stream_ingress_before": {
+      "state": "ready",
+      "observed_at": "2026-12-01T05:55:02.295Z",
+      "session_owner": "mac_bridge",
+      "protocol": "leased-stream-inspect-v1",
+      "native_owner_connected": true,
+      "rover_bridge": true,
+      "owner_inspection_configured": true,
+      "owner_inspection_connected": true,
+      "service_durable_witness_ready": true,
+      "sessions": 0,
+      "connected_peers": 0
+    },
+    "candidate_direct_signed_lan": [],
+    "candidate_cloud": [],
+    "stream_ingress_after": {
+      "state": "ready",
+      "observed_at": "2026-12-01T07:32:40.279Z",
+      "session_owner": "mac_bridge",
+      "native_owner_connected": true,
+      "rover_bridge": true,
+      "owner_inspection_connected": true,
+      "service_durable_witness_ready": true,
+      "sessions": 0,
+      "connected_peers": 0
+    },
+    "unrelated_services_after": {
+      "stream_router": {
+        "state": "active",
+        "revision": "db9434e9a12458865ce05f32f92e229a39bb9e3864aa1d8e632b43306e4a53eb",
+        "unavailable_or_starting_observed_s": 5.511,
+        "latest_docker_health": "healthy",
+        "last_exit_code": 0,
+        "latest_health_at": "2026-12-01T07:34:11.529135669Z"
+      },
+      "relay6ch_authority": {
+        "state": "active",
+        "revision": "9cd9d1488a63dbcc307528036978aee2f61cfb423318210b0e8e37fd1acf8bb7",
+        "unavailable_or_starting_observed_s": 73.606,
+        "latest_docker_health": "healthy",
+        "last_exit_code": 0,
+        "latest_health_at": "2026-12-01T07:34:09.50716896Z"
+      }
+    }
+  },
+  "planned_transitions": [
+    {
+      "operation": "Mac #299 to 4eb Pi",
+      "cas_at": "2026-12-01T06:53:06.134Z",
+      "accepted_at": "2026-12-01T06:53:07.008Z",
+      "revision": "de8b58a285c16b9ae68ba275f453c70ba823ccb39b7165814f4fa61b37451f80",
+      "draining_at": "2026-12-01T06:53:08.301Z",
+      "no_owner_at": "2026-12-01T06:53:26.450Z",
+      "pi_preparation_grant_at": "2026-12-01T06:57:19.383Z",
+      "outcome": "state_preparation_timeout",
+      "pi_active": false,
+      "signed_reads_200_in_first_observer_window": 0,
+      "signed_reads_503_in_first_observer_window": 144,
+      "observer_window": "06:51:37Z\u201306:58:37Z",
+      "unrelated_services": "relay and stream remained active on Mac throughout the observed interval",
+      "owner_loss": false
+    },
+    {
+      "operation": "Restore known working Mac #299",
+      "first_two_platform_cas_at": "2026-12-01T07:04:10.701Z",
+      "two_platform_cas_accepted_at": "2026-12-01T07:04:11.557Z",
+      "earliest_eligible_after_cas": "Pi",
+      "mac_only_cas_at": "2026-12-01T07:05:46.530Z",
+      "mac_only_cas_accepted_at": "2026-12-01T07:05:46.940Z",
+      "mac_only_revision": "d0abaae5a5895d4897a5f2b9ff255c4eec81a41722d4797dcc689b1ccf0f8b46",
+      "mac_preparing_at": "2026-12-01T07:06:07.318Z",
+      "mac_fencing_at": "2026-12-01T07:06:16.247Z",
+      "mac_starting_at": "2026-12-01T07:06:39.691Z",
+      "mac_active_at": "2026-12-01T07:06:43.256Z",
+      "active_after_mac_only_cas_s": 56.726,
+      "signed_read_200_example": "managed-handover-observe-a91afe2a1efc43649c08226289b2096f",
+      "owner_loss": false
+    },
+    {
+      "operation": "First guarded native Mac switch",
+      "cas_at": "2026-12-01T07:19:29.743Z",
+      "frozen_witness_sequence": 47932,
+      "outcome": "Restored original manifest after the archive API rejected stale placement credentials (409). Both live Mac containers stayed on original bind.",
+      "recovery_cas_at": "2026-12-01T07:19:46.717Z",
+      "pi_supervisor_resumed_at": "2026-12-01T07:19:48.890Z",
+      "owner_loss": false
+    },
+    {
+      "operation": "Preferred Mac original 4eb, native ext4 with two configured candidates",
+      "initial_checkpoint_cas_at": "2026-12-01T07:30:40.379Z",
+      "frozen_witness_at": "2026-12-01T07:30:41.522Z",
+      "frozen_witness_sequence": 48041,
+      "frozen_witness_digest": "3453f41d5fe0d81fe4e14d6b875ebad543308d10222b3f21c3fdd6ad26906f0a",
+      "independent_pi_copy_verified_at": "2026-12-01T07:31:18.170Z",
+      "independent_pi_copy": {
+        "blocks": 4583,
+        "bytes": 202785748,
+        "incremental_blocks_copied": 32,
+        "seconds": 36.648,
+        "verification": "signed root and every independent on-Pi object by SHA-256; private immutable custody, no helper head mutation"
+      },
+      "final_mac_restore_at": "2026-12-01T07:31:23.885Z",
+      "qualified_restore_s": 4.338,
+      "full_quiesced_copy_and_restore_s": 4.881,
+      "canonical_rows": 76174,
+      "native_helper_started_at": "2026-12-01T07:31:25.090351009Z",
+      "shared_supervisor_drain_began_at": "2026-12-01T07:31:25.229Z",
+      "shared_candidate_supervisor_started_at": "2026-12-01T07:31:25.874416468Z",
+      "two_platform_cas_at": "2026-12-01T07:31:27.814Z",
+      "two_platform_revision": "5322e0638eb9cc76e6f631c298b4f282c7d871ccaf2cfcaed7026b77b43e3d72",
+      "pi_supervisor_resumed_at": "2026-12-01T07:31:53.196418915Z",
+      "mac_authority_child_started_at": "2026-12-01T07:31:54.526536925Z",
+      "owner_loss": false,
+      "placement_observations": [
+        [
+          "2026-12-01T07:30:10.678Z",
+          {
+            "relay6ch-authority": "active",
+            "site-controller-runtime": "active",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:30:41.699Z",
+          {
+            "relay6ch-authority": "active",
+            "site-controller-runtime": "manifest_update_draining",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:00.267Z",
+          {
+            "relay6ch-authority": "active",
+            "site-controller-runtime": "waiting_for_prepared_worker",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:27.419Z",
+          {
+            "relay6ch-authority": "active",
+            "site-controller-runtime": "manifest_update_draining",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:29.252Z",
+          {
+            "relay6ch-authority": "active",
+            "site-controller-runtime": "waiting_for_prepared_worker",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:36.475Z",
+          {
+            "relay6ch-authority": "worker_unavailable",
+            "site-controller-runtime": "waiting_for_prepared_worker",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:42.105Z",
+          {
+            "relay6ch-authority": "worker_unavailable",
+            "site-controller-runtime": "waiting_for_prepared_worker",
+            "stream-router": "starting"
+          }
+        ],
+        [
+          "2026-12-01T07:31:45.764Z",
+          {
+            "relay6ch-authority": "waiting_for_prepared_worker",
+            "site-controller-runtime": "waiting_for_prepared_worker",
+            "stream-router": "starting"
+          }
+        ],
+        [
+          "2026-12-01T07:31:47.616Z",
+          {
+            "relay6ch-authority": "awaiting_state_preparation",
+            "site-controller-runtime": "awaiting_state_preparation",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:53.142Z",
+          {
+            "relay6ch-authority": "awaiting_external_fence",
+            "site-controller-runtime": "awaiting_state_preparation",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:54.922Z",
+          {
+            "relay6ch-authority": "awaiting_external_fence",
+            "site-controller-runtime": "awaiting_external_fence",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:31:56.722Z",
+          {
+            "relay6ch-authority": "waiting_for_external_fence",
+            "site-controller-runtime": "awaiting_external_fence",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:32:17.287Z",
+          {
+            "relay6ch-authority": "waiting_for_external_fence",
+            "site-controller-runtime": "starting",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:32:22.557Z",
+          {
+            "relay6ch-authority": "waiting_for_external_fence",
+            "site-controller-runtime": "active",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:32:44.607Z",
+          {
+            "relay6ch-authority": "starting",
+            "site-controller-runtime": "active",
+            "stream-router": "active"
+          }
+        ],
+        [
+          "2026-12-01T07:32:50.081Z",
+          {
+            "relay6ch-authority": "active",
+            "site-controller-runtime": "active",
+            "stream-router": "active"
+          }
+        ]
+      ],
+      "last_signed_read_before_cas": {
+        "elapsed_ms": 5951,
+        "id": "managed-handover-observe-c5e9c02e284e499682925c911852a5bc",
+        "kind": "signed_read",
+        "observed_at": "2026-12-01T07:30:36.170Z",
+        "started_at": "2026-12-01T07:30:30.218Z",
+        "status": 200
+      },
+      "first_signed_read_after_final_cas": {
+        "elapsed_ms": 360,
+        "id": "managed-handover-observe-3f4a22696bcc4f8394a55acc65e90b2a",
+        "kind": "signed_read",
+        "observed_at": "2026-12-01T07:32:22.636Z",
+        "started_at": "2026-12-01T07:32:22.276Z",
+        "status": 200
+      },
+      "mac_active_at": "2026-12-01T07:32:22.557Z",
+      "final_cas_to_signed_read_s": 54.822,
+      "first_cas_to_signed_read_s": 102.257,
+      "last_pre_to_first_post_signed_read_s": 106.466,
+      "observation_interference": {
+        "operation": "provider.auth_status",
+        "last_completed_at": "2026-12-01T07:35:27.735Z",
+        "last_started_at": "2026-12-01T07:35:27.365Z",
+        "cadence": "one signed read followed by two seconds idle",
+        "last_request_id": "managed-handover-observe-509f0cfa629d4fc196933c2c6cfe2ad0"
+      }
+    }
+  ],
+  "owner_loss_rto_measured": false,
+  "prior_cloudflare_deployments": [
+    {
+      "commit": "6f97a364b87027e4a7845e6c4c0d02b76e4fd903",
+      "image_digest": null,
+      "sites_saved_version": 106,
+      "deployment_id": "appgdep_6b0e60c69f308191b75fc70faedb27ae",
+      "deployment_succeeded_at": "2026-12-01T05:53:18.129566Z",
+      "saved_artifact_kind": "deployable tar",
+      "saved_artifact_bytes": 1361920,
+      "saved_artifact_sha256": "f23a471090fc01a1518f185902ec96a59be6249b563c2234d45451d01409423d"
+    }
+  ],
+  "host_rollouts": {
+    "pi_supervisor": {
+      "stop_started_at": "2026-12-01T06:42:43.869Z",
+      "new_running_at": "2026-12-01T06:43:00.908Z",
+      "new_container_id": "a7a4e7c02f263f772188fb322b8c957441d4309aef86f4690012734a52e64803",
+      "previous_container_retained": true,
+      "independent_verified_witness": {
+        "sequence": 47738,
+        "digest": "706b02f2ba5d6bc254bf2b319a1dd21d2ef972464cd966527a10ba898283aac9",
+        "blocks_hashed": 4552,
+        "bytes_hashed": 202583220
+      },
+      "corrected_container_id": "802fff90128afc6b62ded58825f1636cd54c12361f00064c96afccd672659e72",
+      "corrected_ca_ready_at": "2026-12-01T06:57:19.383Z",
+      "correction": "Restored original SSL_CERT_FILE operator setting. A verified HTTPS health GET from the runner returned 200."
+    },
+    "pi_checkpoint_helper": {
+      "stop_started_at": "2026-12-01T06:45:07.796Z",
+      "new_running_at": "2026-12-01T06:45:48.066Z",
+      "new_container_id": "ce35293262f5ec5125256dcd8fb56508141415b9a5fd7e72892718b7ab089072",
+      "previous_container_retained": true,
+      "independent_verified_witness": {
+        "sequence": 47762,
+        "digest": "f36a6b3db326291451c05d8b16777955b0dbcf2838ee4e840ef5583714e76242"
+      }
+    },
+    "mac_checkpoint_helper_shared": {
+      "stop_started_at": "2026-12-01T06:50:30.242Z",
+      "new_running_at": "2026-12-01T06:50:38.781Z",
+      "new_container_id": "2db6da8570d2cca90b934e4c1b375bd8c0284dfd541006e14f168946edebdf83",
+      "retained_original_bind": true,
+      "independent_pi_witness": {
+        "sequence": 47770,
+        "digest": "6507811e806833bbe64d033bbdf35fd60941929352e1886de25ea24281e7c565"
+      }
+    }
+  },
+  "live_signed_authority_aggregate": {
+    "observed_at": "2026-12-01T07:32:40Z",
+    "components": {
+      "controller_app": {
+        "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+        "image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d"
+      },
+      "service_daemon": {
+        "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+        "image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d"
+      },
+      "checkpoint_helper": {
+        "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+        "image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d"
+      },
+      "heroku_gateway": {
+        "commit": "2c24a4554c5eb7f968c4e75520a7fd50df863be4",
+        "image_digest": null
+      },
+      "cf_gateway": {
+        "commit": "d9c5a25937179aab425af05a8041f0f4cbba06e2",
+        "image_digest": null
+      }
+    },
+    "controller_read_lan": {
+      "url": "https://192.168.1.65:8873/v1/call",
+      "cert_sha256": "1df8a0aed5f1829a06d067e6806408cee1fea9a5cee325895d41b123ae068ced"
+    },
+    "worker": "mac",
+    "manifest_revision": "5322e0638eb9cc76e6f631c298b4f282c7d871ccaf2cfcaed7026b77b43e3d72"
+  },
+  "hardware_attestation": [
+    {
+      "host": "mac",
+      "container": "biomerte-service-runner",
+      "id": "77a709c8d31c8a9629649f1237f78258abdcff874811aca47403cac8d114515c",
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_config": "sha256:5ee3f6bc20abbedf440ce5a4b1f94c7c1148d3fb5f906dbb89ed9cb7fd49a1a5",
+      "image_ref": "sha256:5ee3f6bc20abbedf440ce5a4b1f94c7c1148d3fb5f906dbb89ed9cb7fd49a1a5",
+      "digest": null,
+      "running": true,
+      "health": null,
+      "started": "2026-12-01T07:31:25.874416468Z",
+      "state_mount": "bind:host",
+      "ports": {}
+    },
+    {
+      "host": "mac",
+      "container": "biomerte-controller-state",
+      "id": "10d07787718d059cac0f2ecf82f844fe690d167b554c1c7b67dafde7eb0292f7",
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_config": "sha256:671807a871a5b29e53da5438a5ab35ba64aa615308fe3e6bb9a8e20ddafdbedf",
+      "image_ref": "sha256:671807a871a5b29e53da5438a5ab35ba64aa615308fe3e6bb9a8e20ddafdbedf",
+      "digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d",
+      "running": true,
+      "health": null,
+      "started": "2026-12-01T07:31:25.090351009Z",
+      "state_mount": "volume:biomerte-site-controller-runtime-native-v1",
+      "ports": {
+        "8872/tcp": [
+          {
+            "HostIp": "192.168.1.65",
+            "HostPort": "8872"
+          }
+        ]
+      }
+    },
+    {
+      "host": "mac",
+      "container": "biome-site-controller-runtime-8e972b50b1ddf27ceff62498",
+      "id": "15d186a16ede7fa731e2ccb8548d7b8e35373b065e32c74dab339b79483068d1",
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_config": "sha256:671807a871a5b29e53da5438a5ab35ba64aa615308fe3e6bb9a8e20ddafdbedf",
+      "image_ref": "127.0.0.1:51873/qualified/service-authority@sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d",
+      "digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d",
+      "running": true,
+      "health": "healthy",
+      "started": "2026-12-01T07:31:54.526536925Z",
+      "state_mount": "volume:biomerte-site-controller-runtime-native-v1",
+      "ports": {
+        "8873/tcp": [
+          {
+            "HostIp": "192.168.1.65",
+            "HostPort": "8873"
+          }
+        ]
+      }
+    },
+    {
+      "host": "pi",
+      "container": "biomerte-service-runner",
+      "id": "802fff90128afc6b62ded58825f1636cd54c12361f00064c96afccd672659e72",
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_config": "sha256:d654876d8172bdaef93ee032503e2ca9dc3330aab74a66182093e7557f106959",
+      "image_ref": "sha256:d654876d8172bdaef93ee032503e2ca9dc3330aab74a66182093e7557f106959",
+      "digest": null,
+      "running": true,
+      "health": null,
+      "started": "2026-12-01T07:31:53.196418915Z",
+      "state_mount": "bind:host",
+      "ports": {}
+    },
+    {
+      "host": "pi",
+      "container": "biomerte-controller-state",
+      "id": "ce35293262f5ec5125256dcd8fb56508141415b9a5fd7e72892718b7ab089072",
+      "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+      "image_config": "sha256:8d46dd37ac8778222ee74d60fc526d7da3a5d2223ccd8f9a2e1989e98371e6c8",
+      "image_ref": "sha256:8d46dd37ac8778222ee74d60fc526d7da3a5d2223ccd8f9a2e1989e98371e6c8",
+      "digest": "sha256:ba264d35118bcb5f44f71f69e30ebb5a8caae69bede146bc3cf277f5519efa0f",
+      "running": true,
+      "health": null,
+      "started": "2026-12-01T06:45:44.371315995Z",
+      "state_mount": "bind:host",
+      "ports": {
+        "8872/tcp": [
+          {
+            "HostIp": "192.168.1.23",
+            "HostPort": "8872"
+          }
+        ]
+      }
+    }
+  ]
+}

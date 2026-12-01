@@ -1,0 +1,799 @@
+{
+  "format": "managed-runtime-load/1",
+  "environment": "live managed MCP from enrolled host",
+  "observed_at": 1796110403.6686232,
+  "controller_app_commit": null,
+  "setup": [
+    {
+      "label": "release",
+      "operation": "system.info",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-release",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 0.352
+    },
+    {
+      "label": "robot.vision.status",
+      "operation": "cap.submit",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-setup-0",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 0.393
+    },
+    {
+      "label": "robot.ahrs.status",
+      "operation": "cap.submit",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-setup-1",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 0.449
+    }
+  ],
+  "samples": [
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-0",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.865
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-1",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.618
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-2",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.6
+    },
+    {
+      "label": "robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-3",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.229,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-6",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 3.718
+    },
+    {
+      "label": "robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-4",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.751,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-5",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.595
+    },
+    {
+      "label": "robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-8",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 3.804,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-11",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 3.928
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-7",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.35
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-10",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.629
+    },
+    {
+      "label": "robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-9",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.726,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-12",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.519
+    },
+    {
+      "label": "robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-13",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.344,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-14",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.542,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-15",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.608
+    },
+    {
+      "label": "robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-19",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 3.71,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-16",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.517
+    },
+    {
+      "label": "robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-18",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.534,
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "s0-dfc4648befbf4a8db1b4acd58b47d05b-read-17",
+      "status": "OAuthAuthorizationLost",
+      "elapsed_ms": 4.572
+    }
+  ],
+  "bands": {
+    "cap.resource.status": {
+      "statuses": {
+        "OAuthAuthorizationLost": 4
+      },
+      "p50_ms": 3.928,
+      "p95_ms": 4.618,
+      "metric_scope": "local client preflight; no network attempt"
+    },
+    "robot.ahrs.status": {
+      "statuses": {
+        "OAuthAuthorizationLost": 4
+      },
+      "p50_ms": 4.542,
+      "p95_ms": 4.751,
+      "metric_scope": "local client preflight; no network attempt"
+    },
+    "robot.vision.status": {
+      "statuses": {
+        "OAuthAuthorizationLost": 4
+      },
+      "p50_ms": 4.229,
+      "p95_ms": 4.534,
+      "metric_scope": "local client preflight; no network attempt"
+    },
+    "system.discovery": {
+      "statuses": {
+        "OAuthAuthorizationLost": 4
+      },
+      "p50_ms": 4.519,
+      "p95_ms": 4.6,
+      "metric_scope": "local client preflight; no network attempt"
+    },
+    "system.info": {
+      "statuses": {
+        "OAuthAuthorizationLost": 4
+      },
+      "p50_ms": 4.608,
+      "p95_ms": 4.865,
+      "metric_scope": "local client preflight; no network attempt"
+    }
+  },
+  "read_clients": 20,
+  "statuses": {
+    "OAuthAuthorizationLost": 20
+  },
+  "all_ms": {
+    "p50": null,
+    "p95": null
+  },
+  "http_ms": {
+    "p50": null,
+    "p95": null
+  },
+  "daemon_metrics_before": {
+    "authority": {
+      "role": "authority",
+      "dispatch_inflight": {
+        "lease_demand": 0,
+        "result_status": 0,
+        "attachment": 0,
+        "discovery": 0,
+        "inspection": 0,
+        "read": 0,
+        "general": 0,
+        "registry": 0,
+        "diagnostic": 0
+      },
+      "queue_wait_ms": {
+        "upper_bounds": [
+          1,
+          5,
+          10,
+          25,
+          50,
+          100,
+          200,
+          300,
+          600,
+          1000,
+          2000,
+          5000,
+          10000,
+          20000,
+          30000,
+          null
+        ],
+        "counts": {
+          "lease_demand": [
+            66,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "result_status": [
+            75,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "attachment": [
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "discovery": [
+            28,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "inspection": [
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "read": [
+            77,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "general": [
+            30,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "registry": [
+            24,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "diagnostic": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "writer_queue_wait_ms": {
+        "upper_bounds": [
+          1,
+          5,
+          10,
+          25,
+          50,
+          100,
+          200,
+          300,
+          600,
+          1000,
+          2000,
+          5000,
+          10000,
+          20000,
+          30000,
+          null
+        ],
+        "counts": {
+          "background": [
+            63,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "registry": [
+            17,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "publishes_total": 11,
+      "publishes_on_read_total": 0,
+      "heroku_requests_total": {
+        "/api/service-coordinator/validate-preparation": 2,
+        "/api/service-coordinator/validate": 21
+      },
+      "blocks_replicated_total": 0,
+      "replication_lag_s": 0.41855820899945684,
+      "site_journal": {
+        "rollback_setting": "0",
+        "config_rollback": null,
+        "sqlite_journal_mode": "wal"
+      }
+    },
+    "helper": {
+      "unavailable": "CalledProcessError"
+    }
+  },
+  "daemon_metrics_after": {
+    "authority": {
+      "role": "authority",
+      "dispatch_inflight": {
+        "lease_demand": 0,
+        "result_status": 0,
+        "attachment": 0,
+        "discovery": 0,
+        "inspection": 0,
+        "read": 0,
+        "general": 0,
+        "registry": 0,
+        "diagnostic": 0
+      },
+      "queue_wait_ms": {
+        "upper_bounds": [
+          1,
+          5,
+          10,
+          25,
+          50,
+          100,
+          200,
+          300,
+          600,
+          1000,
+          2000,
+          5000,
+          10000,
+          20000,
+          30000,
+          null
+        ],
+        "counts": {
+          "lease_demand": [
+            66,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "result_status": [
+            75,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "attachment": [
+            3,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "discovery": [
+            28,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "inspection": [
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "read": [
+            77,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "general": [
+            30,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "registry": [
+            24,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "diagnostic": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "writer_queue_wait_ms": {
+        "upper_bounds": [
+          1,
+          5,
+          10,
+          25,
+          50,
+          100,
+          200,
+          300,
+          600,
+          1000,
+          2000,
+          5000,
+          10000,
+          20000,
+          30000,
+          null
+        ],
+        "counts": {
+          "background": [
+            63,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "registry": [
+            17,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "publishes_total": 11,
+      "publishes_on_read_total": 0,
+      "heroku_requests_total": {
+        "/api/service-coordinator/validate-preparation": 2,
+        "/api/service-coordinator/validate": 21
+      },
+      "blocks_replicated_total": 0,
+      "replication_lag_s": 0.5670038759999443,
+      "site_journal": {
+        "rollback_setting": "0",
+        "config_rollback": null,
+        "sqlite_journal_mode": "wal"
+      }
+    },
+    "helper": {
+      "unavailable": "CalledProcessError"
+    }
+  },
+  "lease_pair_attempts": 0,
+  "state": "blocked_by_local_legacy_oauth",
+  "http_attempts": 0,
+  "client_only_ms": {
+    "p50": 4.534,
+    "p95": 4.751
+  },
+  "limitations": [
+    "All 20 invocations stopped before HTTP. Measured times represent local OAuth preflight only. The independently verified native machine credential is scoped to provider.auth_status; see 4ebf781-machine-native.json."
+  ]
+}
