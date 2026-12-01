@@ -212,6 +212,41 @@ class PrivateControllerStandby(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(open_handoff(mounted,mismatch,self.store.chunks.get))
         self.assertEqual(self.rows(),{"a":1,"b":2,"c":3})
 
+    def assert_legacy_rule_refuses_recovery(self, rule, values):
+        from biomerte.controller_seed_seal import open_handoff, seal
+        from biomerte.service_daemon import restore_state
+        receipts = self.root / "seals"
+        receipts.mkdir(mode=0o700)
+        self.config.update(controller_seed_seal_dir=str(receipts), controller_standby_reserve_mib=1)
+        self.run_stage(self.initial, initialize=True)
+        with contextlib.closing(sqlite3.connect(self.home / "site.sqlite")) as db, db:
+            db.execute(rule)
+        seal(self.config, self.home, self.initial["digest"])
+        seed.claim_seed(self.home)
+        mounted = dict(self.config, authority_home=str(self.home))
+        new = self.store.advance(self.state(values), BINDING)
+        self.assertIsNone(open_handoff(mounted, new, self.store.chunks.get))
+        with self.assertRaises((CheckpointError, sqlite3.DatabaseError)):
+            restore_state(str(self.home), mounted["private_dir"], new, mounted, self.store.chunks.get)
+        self.assertEqual(self.rows(), {"a":1, "b":2, "c":3})
+        self.assertIsNone(self.store.phase())
+
+    def test_legacy_readonly_rule_cannot_silently_ignore_a_signed_edit(self):
+        self.assert_legacy_rule_refuses_recovery(
+            "CREATE TRIGGER immutable_jobs BEFORE UPDATE ON records BEGIN SELECT RAISE(IGNORE); END",
+            [("a",4),("b",2),("c",3)])
+
+    def test_legacy_archival_rule_cannot_silently_keep_removed_records(self):
+        self.assert_legacy_rule_refuses_recovery(
+            "CREATE TRIGGER retain_jobs BEFORE DELETE ON records BEGIN SELECT RAISE(IGNORE); END",
+            [("b",2),("c",3)])
+
+    def test_legacy_canonical_audit_writer_cannot_add_unsigned_rows(self):
+        self.assert_legacy_rule_refuses_recovery(
+            "CREATE TRIGGER audit_jobs AFTER UPDATE ON records BEGIN "
+            "INSERT OR REPLACE INTO records VALUES('audit','last_job',NEW.value); END",
+            [("a",4),("b",2),("c",3)])
+
     def test_target_or_sidecar_link_cannot_write_into_incumbent_authority(self):
         self.run_stage(self.initial,initialize=True)
         live=pathlib.Path(self.config["authority_home"])

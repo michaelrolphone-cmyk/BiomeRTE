@@ -86,6 +86,27 @@ class BulkQueries(unittest.TestCase):
         return (publisher or self.p).reconcile(self.states,self.revs,self.advertised,self.remember,self.stop,
                                                lambda revs:None)
 
+    def test_restored_own_descriptor_revision_is_refreshed_and_foreign_revision_preserved(self):
+        name = "robot.descriptor:1"
+        self.defs[name] = dict(name="robot.descriptor",version=1,inputs={},outputs={})
+        self.states = {name: "ready"}
+        self.revs[name] = "latest-local"
+        self.p.descriptor_receipts.parent.mkdir(parents=True, exist_ok=True)
+        self.p.remember_descriptor(name,"older-confirmed")
+        self.p.remember_descriptor(name,"latest-local")
+        self.remote.rows[name] = dict(status="found", registration="older-confirmed", state="ready")
+        self.assertFalse(self.update(self.publisher()))
+        published = [args["offers"] for op,args,_ in self.remote.calls if op == "cap.publish"]
+        self.assertEqual(published[0][0]["expected_registration"], "older-confirmed")
+        self.assertEqual(published[0][0]["offer"]["contract"], name)
+        self.assertEqual(self.remote.rows[name]["registration"], self.revs[name])
+        self.advertised.clear()
+        self.remote.calls.clear()
+        self.remote.rows[name] = dict(status="found", registration="another-publisher", state="ready")
+        self.assertFalse(self.update(self.publisher()))
+        self.assertEqual(self.remote.rows[name]["registration"], "another-publisher")
+        self.assertNotIn("cap.publish", [op for op,_,_ in self.remote.calls])
+
     def test_47_known_offline_queries_restore_in_three_pages_and_warm_ticks_do_no_registry_io(self):
         self.assertFalse(self.update())
         self.assertEqual(self.states,self.advertised)

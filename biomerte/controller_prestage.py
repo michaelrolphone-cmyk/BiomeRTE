@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from .checkpoint_chunks import STATE_FORMAT, canonical, canonical_shard_rows, valid_digest, verified_shard
+from .controller_restore import delete_obsolete, protect_canonical_writes, restore_record
 from .service_checkpoint import CheckpointError, CheckpointStore
 
 MARKER = "controller-standby.json"
@@ -170,6 +171,7 @@ def save_requested(db, packet):
 
 
 def stage_delta(db, packet, read, home, reserve, byte_limit, shard_limit, *, verified_descriptors=None):
+    protect_canonical_writes(db)
     current = db.execute("SELECT sequence,digest FROM standby_target WHERE singleton=1").fetchone()
     target = (packet["payload"]["sequence"], packet["digest"])
     if current and (target[0] < current[0] or target[0] == current[0] and target != current):
@@ -217,18 +219,12 @@ def stage_delta(db, packet, read, home, reserve, byte_limit, shard_limit, *, ver
                 if len(key) > 512:
                     raise CheckpointError("Invalid canonical controller record ID")
                 db.execute("DELETE FROM obsolete WHERE kind=? AND id=?", (kind, key))
-                value = encoded.decode()
-                row = db.execute("SELECT typeof(value)='text' AND value IS ? FROM records WHERE kind=? AND id=?",
-                                 (value, kind, key)).fetchone()
-                if row is None:
-                    db.execute("INSERT INTO records VALUES(?,?,?)", (kind, key, value))
-                elif not row[0]:
-                    db.execute("UPDATE records SET value=? WHERE kind=? AND id=?", (value, kind, key))
+                restore_record(db, kind, key, encoded)
             db.execute("INSERT OR REPLACE INTO standby_shards VALUES(?,?,?,?)",
                        (kind, prefix, shard["digest"], shard["bytes"]))
         else:
             db.execute("DELETE FROM standby_shards WHERE kind=? AND prefix=?", (kind, prefix))
-    db.execute("DELETE FROM records WHERE rowid IN (SELECT row_id FROM obsolete)")
+    delete_obsolete(db, "SELECT COUNT(*) FROM obsolete", "DELETE FROM records WHERE rowid IN (SELECT row_id FROM obsolete)")
     save_requested(db, packet)
     return dict(applied_shards=len(selected), remaining_shards=len(changes)-len(selected), charged_bytes=cost)
 

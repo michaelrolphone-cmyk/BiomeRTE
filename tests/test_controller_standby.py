@@ -117,6 +117,20 @@ class AutomaticControllerStandby(unittest.IsolatedAsyncioTestCase):
             await auto.cycle()
         self.assertEqual(auto.paused,0)
 
+    async def test_denied_grant_does_not_interrupt_passive_maintenance(self):
+        helper,_ = self.configure()
+        auto = helper.standby
+        helper.validate.side_effect = CheckpointError("superseded grant")
+        class PassiveProcess:
+            returncode = None
+            def terminate(self):
+                raise AssertionError("denied grant interrupted the private writer")
+        auto.process = PassiveProcess()
+        with self.assertRaisesRegex(CheckpointError,"superseded grant"):
+            await helper.prepare(self.request(1))
+        self.assertEqual(auto.revision,0)
+        self.assertEqual(auto.paused,0)
+
     async def test_cancelled_process_retirement_releases_passive_pause(self):
         helper,_ = self.configure()
         auto = helper.standby

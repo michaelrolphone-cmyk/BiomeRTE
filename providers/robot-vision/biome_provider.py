@@ -909,6 +909,7 @@ def serve(cfg):
             withdraw_registered_queries(remote, cfg, revisions, pending_withdrawals)
 
         def remember_query(name, state, revision):
+            fast_queries.remember_descriptor(name, revision)
             if name not in defined or (revision is not None and registrations.get(name) != revision):
                 updated = registrations.copy()
                 if revision is not None:

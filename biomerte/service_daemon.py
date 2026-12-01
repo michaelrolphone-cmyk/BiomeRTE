@@ -792,6 +792,8 @@ class CheckpointHelper:
     async def prepare(self,request):
         standby=getattr(self,"standby",None)
         if standby:
+            # A stale retry must not terminate current passive maintenance.
+            await self.validate(binding(request.get("binding")))
             async with standby.preparation():
                 return await self._prepare(request,standby)
         return await self._prepare(request,None)
