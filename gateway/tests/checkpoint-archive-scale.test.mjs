@@ -292,3 +292,47 @@ if (process.env.ARCHIVE_BASELINE_MODULE) {
     assert.deepEqual(forward.blocks.map(row=>hash(open(row.data))),[items[0].digest,items[4597].digest]);
   });
 }
+
+test('cold page pins use the namespace and exact digest for each block lookup', async t => {
+  const {establishMembership, membershipPages} = await import('../lib/checkpoint-membership.mjs');
+  const f = await fixture(t);
+  const item = block('check pin plan');
+  const head = root(0,[item]);
+  await f.ok('put', head.checkpoint, {blocks:[item]});
+  const membership = await membershipPages(new Map([[item.digest,item.bytes]]));
+  let packPlan;
+  const planner = {
+    prepare(sql) {
+      return {bind(...params) {
+        if (sql.includes('INSERT OR IGNORE INTO checkpoint_archive_page_packs')) {
+          packPlan = f.sql.prepare('EXPLAIN QUERY PLAN '+sql).all(...params).map(row=>row.detail);
+        }
+        return {all: async () => ({results:[]})};
+      }};
+    },
+    async batch(commands) { return commands.map(() => ({meta:{changes:1}})); }
+  };
+  await establishMembership(planner,ns,head.checkpoint,'plan-only pack',membership);
+  assert.ok(packPlan?.some(detail=>/SEARCH b USING .*\(ns=\? AND digest=\?\)/.test(detail)),JSON.stringify(packPlan));
+});
+
+test('idle collection checks the retiring pack index without scanning live block IDs', async t => {
+  const f = await fixture(t);
+  const item = block('only live archive data');
+  const head = root(0,[item]);
+  await f.ok('put',head.checkpoint,{blocks:[item]});
+  await f.ok('seal',head.checkpoint,head.seal);
+  await f.commit(head.checkpoint);
+  const prepare = f.sql.prepare.bind(f.sql);
+  let cleanup;
+  t.mock.method(f.sql,'prepare',sql=>{
+    if (sql.startsWith('DELETE FROM checkpoint_archive_blocks ')) cleanup=sql;
+    return prepare(sql);
+  });
+  const result = await f.ok('collect',head.checkpoint);
+  assert.equal(result.collected,0);
+  assert.ok(cleanup);
+  const plan = prepare('EXPLAIN QUERY PLAN '+cleanup).all(ns,ns).map(row=>row.detail);
+  assert.ok(plan.some(detail=>detail.includes('checkpoint_archive_blocks_pack (pack=?)')),JSON.stringify(plan));
+  await readAll(f,head.checkpoint,[item]);
+});

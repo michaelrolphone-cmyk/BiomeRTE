@@ -84,9 +84,12 @@ export async function establishMembership(db, ns, ref, rootKey, membership) {
         ON b.ns=? AND b.digest=e.value->>0 AND b.bytes=e.value->>1
         LEFT JOIN checkpoint_archive_packs p ON p.key=b.pack AND p.retiring=0 WHERE p.key IS NULL)`,
       ns, JSON.stringify(fresh), ns));
+    // Expand each page first. Joining the namespace before its member digest
+    // makes SQLite scan the historical block ledger for every fresh page.
     commands.push(statement(db, `INSERT OR IGNORE INTO checkpoint_archive_page_packs(ns,page,pack)
-      SELECT p.ns,p.id,b.pack FROM checkpoint_archive_pages p, json_each(p.members) e
-      JOIN checkpoint_archive_blocks b ON b.ns=p.ns AND b.digest=e.value->>0
+      SELECT p.ns,p.id,b.pack FROM checkpoint_archive_pages p
+      CROSS JOIN json_each(p.members) e
+      CROSS JOIN checkpoint_archive_blocks b ON b.ns=p.ns AND b.digest=e.value->>0
       WHERE p.ns=? AND p.id IN (SELECT value FROM json_each(?)) GROUP BY p.id,b.pack`,
       ns, JSON.stringify(fresh.map(page => page.id))));
   }

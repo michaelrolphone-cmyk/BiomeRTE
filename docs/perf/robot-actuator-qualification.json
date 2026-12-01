@@ -84,7 +84,16 @@
     },
     "physical_ota": false,
     "motion_commanded": false,
-    "c3_drivetrain": "separate device; no live enrollment demonstrated by these measurements"
+    "c3_drivetrain": {
+      "device_id": "14:63:93:94:0f:28",
+      "board": "Espressif ESP32-C3 SuperMini STEP",
+      "last_verified_build": "step-ota.6",
+      "last_verified_at": "2026-11-29T06:05:37Z",
+      "verification_source": "enrolled Mac USB flash receipt and retained PlatformIO build",
+      "last_presence_check": "unreachable_from_enrolled_mac",
+      "last_presence_check_at": "2026-12-01T09:11:57Z"
+    },
+    "c3_verification_record": "rover-step-c3-live.json"
   },
   "host_regression": {
     "source": "3e237c8c685d12e786119143c5ee453d72b33ca5",

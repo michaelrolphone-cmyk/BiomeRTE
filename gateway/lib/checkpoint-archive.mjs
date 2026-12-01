@@ -172,7 +172,10 @@ async function collect(env,ns,ref,scope){
     NOT EXISTS (SELECT 1 FROM checkpoint_archive_page_packs x WHERE x.pack=p.key) AND NOT EXISTS
     (SELECT 1 FROM checkpoint_archive_blocks b JOIN checkpoint_archive_refs r ON r.ns=b.ns AND r.digest=b.digest WHERE b.pack=p.key)
     LIMIT 100)`,ns,cutoff),
-  statement(db,'DELETE FROM checkpoint_archive_blocks WHERE ns=? AND pack IN (SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1)',ns,ns)
+  // The retiring set is small and usually empty. Walk its pack index so an
+  // idle collection never scans every live block in the namespace.
+  statement(db,`DELETE FROM checkpoint_archive_blocks INDEXED BY checkpoint_archive_blocks_pack
+    WHERE ns=? AND pack IN (SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1)`,ns,ns)
  ]);
  const pages=await statement(db,'SELECT key FROM checkpoint_archive_packs WHERE ns=? AND retiring=1 LIMIT 100',ns).all();
  const keys=pages.results.map(row=>row.key);

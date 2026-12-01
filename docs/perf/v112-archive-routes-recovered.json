@@ -1,0 +1,224 @@
+{
+  "sampled_at_ms": [
+    1796116963593,
+    1796116969311,
+    1796116975046,
+    1796116980634,
+    1796116986279,
+    1796116991789,
+    1796116997440,
+    1796117003146
+  ],
+  "events": [
+    {
+      "timestamp_ms": 1796116939418,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 5,
+      "wall_ms": 150
+    },
+    {
+      "timestamp_ms": 1796116939616,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 1,
+      "wall_ms": 132
+    },
+    {
+      "timestamp_ms": 1796116939841,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 148
+    },
+    {
+      "timestamp_ms": 1796116940692,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 790
+    },
+    {
+      "timestamp_ms": 1796116940889,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 3,
+      "wall_ms": 138
+    },
+    {
+      "timestamp_ms": 1796116941648,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 710
+    },
+    {
+      "timestamp_ms": 1796116941854,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 147
+    },
+    {
+      "timestamp_ms": 1796116942040,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 131
+    },
+    {
+      "timestamp_ms": 1796116943114,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 18,
+      "wall_ms": 722
+    },
+    {
+      "timestamp_ms": 1796116944135,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 16,
+      "wall_ms": 701
+    },
+    {
+      "timestamp_ms": 1796116945420,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 14,
+      "wall_ms": 772
+    },
+    {
+      "timestamp_ms": 1796116946511,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 15,
+      "wall_ms": 749
+    },
+    {
+      "timestamp_ms": 1796116946712,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 130
+    },
+    {
+      "timestamp_ms": 1796116947709,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 23,
+      "wall_ms": 706
+    },
+    {
+      "timestamp_ms": 1796116948612,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 17,
+      "wall_ms": 663
+    },
+    {
+      "timestamp_ms": 1796116949446,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 7,
+      "wall_ms": 672
+    },
+    {
+      "timestamp_ms": 1796116949631,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 127
+    },
+    {
+      "timestamp_ms": 1796116950375,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 6,
+      "wall_ms": 645
+    },
+    {
+      "timestamp_ms": 1796116950563,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 132
+    },
+    {
+      "timestamp_ms": 1796116950753,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 132
+    },
+    {
+      "timestamp_ms": 1796116950945,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 1,
+      "wall_ms": 134
+    },
+    {
+      "timestamp_ms": 1796116951254,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 162
+    },
+    {
+      "timestamp_ms": 1796116951461,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 152
+    },
+    {
+      "timestamp_ms": 1796116952184,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 4,
+      "wall_ms": 665
+    },
+    {
+      "timestamp_ms": 1796116952378,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 139
+    },
+    {
+      "timestamp_ms": 1796116953156,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 4,
+      "wall_ms": 677
+    },
+    {
+      "timestamp_ms": 1796116953346,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 127
+    },
+    {
+      "timestamp_ms": 1796116954087,
+      "path": "/internal/controller-checkpoint/v1/put",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 678
+    },
+    {
+      "timestamp_ms": 1796116954289,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 2,
+      "wall_ms": 131
+    },
+    {
+      "timestamp_ms": 1796116954476,
+      "path": "/internal/controller-checkpoint/v1/missing",
+      "http_status": 200,
+      "cpu_ms": 1,
+      "wall_ms": 138
+    }
+  ]
+}
