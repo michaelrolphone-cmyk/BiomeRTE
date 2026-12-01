@@ -205,6 +205,22 @@ test('a signed runtime redirect is rejected without sending the envelope to anot
  },()=>new Response(null,{status:307,headers:{Location:'https://other.example/forward'}}));
 });
 
+test('native and MCP preserve the same locally committed pending lease without retry',async()=>{
+ const lease={id:'owned-lease',state:'released',generation:7},id='same-release';
+ await fetched(async calls=>{
+  const native=await controllerRuntimeNative(env(),JSON.stringify(envelope(pi)));
+  assert.equal(native.status,202);
+  assert.deepEqual(await native.json(),{result:lease,durability:'durability_pending'});
+  const result=await controllerRuntimeTool(env(),'biome_invoke',{operation:'cap.release',
+    arguments:{lease:lease.id},request_id:id});
+  const expected={...lease,status:202,durability:'durability_pending',request_id:id};
+  assert.deepEqual(result.structuredContent,expected);
+  assert.deepEqual(JSON.parse(result.content[0].text),expected);
+  assert.equal(result.isError,undefined);
+  assert.equal(calls.length,2);
+ },()=>Response.json({result:lease,durability:'durability_pending'},{status:202}));
+});
+
 test('signed result and lease reads preserve plain upstream overload and outage responses',async()=>{
  for(const [status,operation,message] of [
   [429,'cap.status','The shared controller runtime is busy'],

@@ -207,7 +207,7 @@ async function forward(config,raw,path='call',timeoutMs=30000){
   const timeout=['TimeoutError','AbortError'].includes(error.name);
   throw Object.assign(fault('Controller runtime reply unavailable',503,'authority_gateway',timeout?'reply_timeout':'connection_failed'),{retrySameId:true});
  }
- if(![200,400,401,403,404,409,410,413,429,503].includes(response.status))
+ if(![200,202,400,401,403,404,409,410,413,429,503].includes(response.status))
   throw fault('Controller runtime reply unavailable',503,'authority_gateway','http_'+response.status);
  // Older transport releases report admission, disconnects and deadlines as plain text.
  // Expose only known messages from a non-JSON upstream.
@@ -251,7 +251,7 @@ async function operatorCall(env,config,operation,args,id,controller,timeoutMs=30
    const response=await forward(config,raw,'call',timeout);
    let body;
    try{body=await response.json()}catch{throw fault('Invalid controller runtime reply',503,'authority_gateway','invalid_reply')}
-   if(response.status!==200){
+   if(response.status!==200&&response.status!==202){
     const error=upstreamFault(response.status,body?.error);
     admissionDetails(error,body);
     if(typeof body?.retry_same_id==='boolean')error.retrySameId=body.retry_same_id;
@@ -260,6 +260,10 @@ async function operatorCall(env,config,operation,args,id,controller,timeoutMs=30
    if(!object(body)||!Object.hasOwn(body,'result'))throw fault('Invalid controller runtime result');
    const result=body.result;
    if(object(result)&&result.next_call)result.next_call={...result.next_call,controller:envelope.controller};
+   if(response.status===202){
+    if(body.durability!=='durability_pending')throw fault('Invalid controller runtime result');
+    return {...(object(result)?result:{result}),status:202,durability:body.durability,request_id:id};
+   }
    return result;
   }catch(error){
    error.requestId=id;
@@ -357,7 +361,12 @@ export async function controllerRuntimeTool(env,name,args){
  try{
   const config=await controllerRuntimeConfig(env);
   if(!config||!addresses(config,args.controller))return null;
-  if(name==='biome_invoke')return success(await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller));
+  if(name==='biome_invoke'){
+   const value=await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller);
+   const reply=success(value);
+   if(value?.status===202&&value.durability==='durability_pending')reply.structuredContent=value;
+   return reply;
+  }
   if(name==='biome_work_list')return success(await operatorCall(env,config,'work.list',{},'runtime-work-'+crypto.randomUUID(),args.controller));
   if(name==='biome_status')return success(await statusSnapshot(env,config,args.controller,30000));
   return null;
