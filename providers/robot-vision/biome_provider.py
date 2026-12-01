@@ -435,6 +435,11 @@ def execute(action, cfg, remote, client=None):
         if not isinstance(fence, dict):
             raise ServiceError("missing_session_fence", "A fenced provider action is required.")
         return {"result": client.query(operation, {"request": inputs, "fence": fence})}
+    if operation == "robot.motion.command":
+        if set(inputs) & {"controller_fence", "session_id", "generation"}:
+            raise ServiceError("invalid_request", "Motion custody is assigned by the controller.")
+        if action.get("controller_fence") is not None:
+            inputs = dict(inputs, controller_fence=action["controller_fence"])
     if operation in OWNED:
         raise ServiceError("session_required", "Submit this action on the robot.session.control:1 lease.")
     if operation in ("robot.video.import.read", "robot.video.import.write"):
@@ -473,10 +478,14 @@ class Remote:
     def __init__(self, cfg, gateway=None):
         self.node, self.site = cfg["provider"], cfg["site"]
         self.gateway = gateway or load_gateway(cfg["gateway_state"])
+        self.robot_sessions = None
 
     def call(self, name, args, rid=None):
         if name != "cap.fenced":
-            return self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
+            result = self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
+            if name == "provider.poll" and self.robot_sessions is not None and result.get("controller_fence") is not None:
+                self.robot_sessions.observe_placement(result["controller_fence"])
+            return result
         # The worker has already durably installed this generation. Retry the
         # exact acknowledgement even when the next inbox poll is delayed.
         if rid is None:
@@ -834,6 +843,8 @@ def serve(cfg):
     worker_state.mkdir(mode=0o700, parents=True, exist_ok=True)
     worker_state.chmod(0o700)
     remote = Remote(cfg)
+    from robot_sessions import RobotSessions
+    remote.robot_sessions = RobotSessions(cfg["state"])
     from leased_streams import VisionStreams
     stream_options = {
         "sequence_path": worker_state / "stream-sequences.sqlite",

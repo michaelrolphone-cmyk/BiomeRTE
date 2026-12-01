@@ -70,7 +70,8 @@ class PublisherGrant:
     def observe(self, grant):
         # provider.poll returns only current, revalidated grants. A saved resume
         # hint never reaches this method and cannot extend a live attachment.
-        if any(self.hint.get(k) != grant.get(k) for k in PUBLISHER_BINDING + ADDITIONAL_BINDING):
+        if (self.hint.get('controller_fence') != grant.get('controller_fence') or
+                any(self.hint.get(k) != grant.get(k) for k in PUBLISHER_BINDING + ADDITIONAL_BINDING)):
             return False
         expiry = grant.get('expires_at')
         now = time.time()
@@ -175,7 +176,8 @@ class VisionStreams:
     def update(self,grants, *, resume_hint=False):
         wanted={g['id']:g for g in grants if g['contract']=='robot.vision.stream:1'}
         wanted = {id+':'+lane:dict(grant, lane=lane) for id,grant in wanted.items() for lane in ('vision','map')}
-        if self.motion_binding:
+        if self.motion_binding and not resume_hint:
+            # Only a current provider.poll supplies the placement for actuator commands.
             from spider_control_stream import CONTRACT
             for grant in grants:
                 if grant["contract"] == CONTRACT and grant.get("resource") == self.motion_binding[0]:

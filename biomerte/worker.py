@@ -453,9 +453,13 @@ class Worker:
                                         start_new_session=adapter.get('configuration', {}).get('lease_class') == 'long_command')
                 try:
                     request = {'operation': a['id'], 'inputs': a['inputs']}
+                    if a['contract'] == 'robot.motion.command:1' and claimed.get('controller_fence') is not None:
+                        request['controller_fence'] = claimed['controller_fence']
                     if a['contract'] == 'robot.session.control:1':
                         request['session_fence'] = {key: claimed[key] for key in ('lease', 'generation', 'created_at')}
                         request['session_fence']['operation_id'] = a['id']
+                        if claimed.get('controller_fence') is not None:
+                            request['session_fence']['controller_fence'] = claimed['controller_fence']
                     if adapter.get('configuration', {}).get('lease_class') == 'long_command' or adapter.get('lease_class') == 'long_command':
                         from .command_watch import communicate
                         request['progress_path'] = os.path.join(os.path.dirname(self.path), 'progress-' + digest(a['id']) + '.json')

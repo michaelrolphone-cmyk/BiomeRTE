@@ -49,6 +49,16 @@ class SpiderControlStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent[0]['response']['id'],'sample')
         self.assertEqual(sent[0]['response']['result']['sequence'],42)
 
+    def test_only_verified_attachment_can_supply_manual_placement(self):
+        token = {"service_id":"site", "boot_epoch":"boot-21", "grant_generation":2}
+        grant = dict(self.grant, controller_fence=token)
+        query = lambda _, inputs, **kw: {"robot_id":"spider", "placement":inputs["controller_fence"]}
+        result = dispatch(query,self.intent,grant,"spider",time.time)
+        self.assertEqual(result["result"]["placement"],token)
+        self.intent["outputs"]["controller_fence"] = dict(token, grant_generation=99)
+        deny = dispatch(lambda *args,**kw:self.fail("untrusted placement"),self.intent,grant,"spider",time.time)
+        self.assertEqual(deny["reason"],"stream_cannot_assert_session_custody")
+
     def test_reject_expiry_wrong_robot_and_stale_epoch(self):
         for mutate in ({'expires_at':time.time()-1},{'epoch':'old'},
                        {'outputs':{**self.intent['outputs'],'robot_id':'rover'}}):

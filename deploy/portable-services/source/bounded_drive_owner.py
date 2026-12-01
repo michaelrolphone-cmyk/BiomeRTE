@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import math
 import os
+import secrets
 from pathlib import Path
 import sqlite3
 import time
@@ -27,10 +28,77 @@ class DriveOwner:
             raise ValueError("drive_resource_mismatch")
         self.path = self.directory / SOCKET
         self.custody = self.directory / "robot-session.sqlite"
+        self.prepared = self.pending = None
+        self.rover.drive_owner = self
+
+    def detach(self):
+        self.prepared = None
+        if self.pending:
+            self.pending[2].set()
+        self.pending = None
+
+    def observe(self, meta):
+        if not self.pending:
+            return
+        fence, challenge, ready = self.pending
+        descriptor = self.rover.descriptors.get(CONTRACT, {})
+        if (descriptor and all(meta.get(k) == descriptor.get(k) for k in ('authority', 'epoch', 'generation'))
+                and meta.get('type') == 'ack' and meta.get('stage') == 'applied' and meta.get('commanded_mask') == 0
+                and meta.get('placement_fence_v1') is True and meta.get('controller_fence') == fence
+                and meta.get('fence_challenge') == challenge):
+            self.prepared = fence
+            ready.set()
+
+    async def prepare(self, data):
+        fence = data.get('controller_fence')
+        if (data.get('operation') != 'pulse' or data.get('mask') == 0 or fence is None or self.prepared == fence):
+            return
+        # Validate the entire requested pulse before attempting a neutral handoff.
+        owner, _, deadline = self.pulse_inputs(data)
+        await self.prepare_owner(owner, deadline)
+
+    async def prepare_owner(self, owner, deadline):
+        self.check_owner(owner)
+        if owner is None or len(owner) != 3 or self.prepared == owner[2]:
+            return
+        fence = owner[2]
+        if self.pending is None or self.pending[0] != fence:
+            self.detach()
+            challenge = secrets.token_hex(12)
+            ready = asyncio.Event()
+            self.rover.desired(0, int((deadline-time.monotonic())*1000), custody=owner, fence_challenge=challenge)
+            self.pending = (fence, challenge, ready)
+        pending = self.pending
+        try:
+            await asyncio.wait_for(pending[2].wait(), max(0, deadline-time.monotonic()-.020))
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            if self.pending is pending:
+                self.pending = None
+        if self.prepared != fence:
+            raise ValueError('receiver_placement_fence_unconfirmed')
 
     def authorize(self, mask, owner):
         if mask == 0:
             return
+        remaining = self.check_owner(owner)
+        if owner and len(owner) == 3 and self.prepared != owner[2]:
+            raise ValueError('receiver_placement_fence_unconfirmed')
+        return remaining
+
+    def manual_binding(self):
+        # Capture once per authenticated operator socket. Never upgrade an attached
+        # browser to a replacement controller placement just because it sends again.
+        if not self.custody.is_file():
+            return None
+        with closing(sqlite3.connect(self.custody.as_uri()+"?mode=ro", uri=True, timeout=.02)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='placement'").fetchone():
+                return None
+            high = db.execute('SELECT fence FROM placement WHERE slot=1').fetchone()
+        return [None, 0, json.loads(high[0])] if high else None
+
+    def check_owner(self, owner):
         if not self.custody.is_file():
             if owner is None:
                 return
@@ -38,15 +106,27 @@ class DriveOwner:
         # A read-only operation on the provider's local custody database. A busy
         # or unavailable authority cannot grant movement.
         with closing(sqlite3.connect(self.custody.as_uri()+"?mode=ro", uri=True, timeout=.02)) as db:
-            row = db.execute("SELECT lease,generation,opened,until,closed FROM custody WHERE slot=1").fetchone()
-        live = row and not row[4] and row[2] <= time.time() < row[3]
-        if owner is None:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN')
+            row = db.execute("SELECT * FROM custody WHERE slot=1").fetchone()
+            high = None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='placement'").fetchone():
+                high = db.execute('SELECT fence FROM placement WHERE slot=1').fetchone()
+        if high and (owner is None or len(owner) != 3 or json.loads(high[0]) != owner[2]):
+            raise ValueError('robot_session_expired_or_superseded')
+        live = row and not row["closed"] and row["opened"] <= time.time() < row["until"]
+        stored = row['controller_fence'] if row and 'controller_fence' in row.keys() else None
+        placement = json.loads(stored) if stored is not None else None
+        if owner is None or (len(owner) == 3 and owner[:2] == [None, 0]):
             if live:
                 raise ValueError("robot_session_held")
+            if (owner[2] if owner else None) != (json.loads(high[0]) if high else placement):
+                raise ValueError('robot_session_expired_or_superseded')
             return
-        if not live or tuple(owner) != row[:2]:
+        if (not live or tuple(owner[:2]) != (row["lease"], row["generation"]) or
+                (owner[2] if len(owner) == 3 else None) != placement):
             raise ValueError("robot_session_expired_or_superseded")
-        return row[3]-time.time()
+        return row["until"]-time.time()
 
     def request(self, data):
         if data.get("robot_id") != self.robot_id or data.get("resource") != self.resource:
@@ -56,11 +136,30 @@ class DriveOwner:
             motion = {"battery_percent": power[1]} if power and time.monotonic()-power[0] <= 1. else {}
             return dict(command_route_ready=self.rover.control_ready and self.rover.require_provider_ready,
                         availability="available",resource=self.resource,motion=motion)
+        owner, mask, deadline = self.pulse_inputs(data)
+        custody_remaining = self.authorize(mask, owner)
+        remaining = deadline-time.monotonic()
+        ttl = int(min(remaining,custody_remaining if custody_remaining is not None else remaining)*1000)
+        if ttl < 20:
+            raise ValueError("robot_session_expiring")
+        receipt = self.rover.desired(mask, ttl, custody=owner)
+        return dict(receipt,availability="available",delivery="queued",resource=self.resource)
+
+    def pulse_inputs(self, data):
+        if data.get("robot_id") != self.robot_id or data.get("resource") != self.resource:
+            raise ValueError("drive_resource_mismatch")
         if data.get("operation") != "pulse":
             raise ValueError("invalid_drive_operation")
         owner = [data.get("session_id"), data.get("generation")]
         if not isinstance(owner[0],str) or not owner[0] or type(owner[1]) is not int:
             raise ValueError("active_robot_session_required")
+        fence = data.get('controller_fence')
+        if fence is not None:
+            if (not isinstance(fence, dict) or set(fence) != {'service_id','boot_epoch','grant_generation'}
+                    or not isinstance(fence['service_id'], str) or not isinstance(fence['boot_epoch'], str)
+                    or type(fence['grant_generation']) is not int or fence['grant_generation'] < 1):
+                raise ValueError('invalid_controller_fence')
+            owner.append(fence)
         mask, deadline = data.get("mask"), data.get("deadline")
         if type(mask) is not int or mask not in self.allowed_masks or type(deadline) not in (int,float) or not math.isfinite(deadline):
             raise ValueError("invalid_bounded_drive_pulse")
@@ -68,17 +167,14 @@ class DriveOwner:
         remaining = deadline-now
         if not .020 <= remaining <= .250:
             raise ValueError("expired_or_unbounded_drive_pulse")
-        custody_remaining = self.authorize(mask, owner)
-        ttl = int(min(remaining,custody_remaining if custody_remaining is not None else remaining)*1000)
-        if ttl < 20:
-            raise ValueError("robot_session_expiring")
-        receipt = self.rover.desired(mask, ttl, custody=owner)
-        return dict(receipt,availability="available",delivery="queued",resource=self.resource)
+        return owner, mask, deadline
 
     async def _handle(self, reader, writer):
         try:
             raw = await asyncio.wait_for(reader.readline(), .3)
-            result = {"result": self.request(json.loads(raw))}
+            data = json.loads(raw)
+            await self.prepare(data)
+            result = {"result": self.request(data)}
         except (OSError, ValueError, RuntimeError, sqlite3.Error, asyncio.TimeoutError) as exc:
             result = {"error": str(exc)[:128]}
         try:

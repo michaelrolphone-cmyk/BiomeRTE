@@ -205,6 +205,59 @@ test('a signed runtime redirect is rejected without sending the envelope to anot
  },()=>new Response(null,{status:307,headers:{Location:'https://other.example/forward'}}));
 });
 
+test('native and MCP preserve trusted placement fences without changing operation data',async()=>{
+ const headers={'X-Biome-Boot-Epoch':'boot-42','X-Biome-Grant-Generation':'7'};
+ const fence={service_id:'site-controller',boot_epoch:'boot-42',grant_generation:7};
+ for(const [status,body] of [[200,{result:[{id:'lease'}]}],[202,{result:{id:'lease'},durability:'durability_pending'}],
+      [429,{error:'Managed controller busy',band:'read',retry_after:1}]]){
+  await fetched(async()=>{
+   const raw=await controllerRuntimeNative(env(),JSON.stringify(envelope(pi)));
+   assert.equal(raw.status,status);
+   assert.equal(raw.headers.get('X-Biome-Boot-Epoch'),'boot-42');
+   assert.equal(raw.headers.get('X-Biome-Grant-Generation'),'7');
+   const response=await controllerRuntimeTool(env(),'biome_invoke',{
+    operation:'cap.lease.list',arguments:{},request_id:'checked-'+status});
+   assert.deepEqual(response._meta['biomerte/controller_fence'],fence);
+   if(status===200){
+    assert.deepEqual(JSON.parse(response.content[0].text),body.result);
+    assert.equal(response.structuredContent,undefined);
+   }else if(status===202){
+    assert.deepEqual(response.structuredContent,{id:'lease',status:202,durability:'durability_pending',request_id:'checked-202'});
+   }else{
+    assert.equal(response.structuredContent.status,429);
+    assert.equal(response.structuredContent.retry_after,1);
+   }
+  },()=>Response.json(body,{status,headers}));
+ }
+});
+test('older or incomplete fence headers do not produce a synthetic placement token',async()=>{
+ for(const headers of [{},{'X-Biome-Boot-Epoch':'boot-42'},
+     {'X-Biome-Boot-Epoch':'boot-42','X-Biome-Grant-Generation':'9007199254740993'}]){
+  await fetched(async()=>{
+   const native=await controllerRuntimeNative(env(),JSON.stringify(envelope(pi)));
+   assert.equal(native.headers.has('X-Biome-Boot-Epoch'),false);
+   assert.equal(native.headers.has('X-Biome-Grant-Generation'),false);
+   const mcp=await controllerRuntimeTool(env(),'biome_work_list',{});
+   assert.equal(mcp._meta,undefined);
+   assert.deepEqual(JSON.parse(mcp.content[0].text),{ok:true});
+  },()=>Response.json({result:{ok:true}},{headers}));
+ }
+});
+test('MCP status combines only identical observed fences across legacy reads',async()=>{
+ const body={result:{}};
+ for(const mixed of [false,true]){
+  let gen=2;
+  await fetched(async()=>{
+   const mcp=await controllerRuntimeTool(env(),'biome_status',{});
+   assert.equal(mcp._meta?.['biomerte/controller_fence']?.grant_generation,mixed?undefined:2);
+  },(_url,init)=>{
+   const {operation}=JSON.parse(init.body);
+   if(['system.status','system.health'].includes(operation))return Response.json({error:'Unknown operation'},{status:404});
+   return Response.json(body,{headers:{'X-Biome-Boot-Epoch':'boot-42','X-Biome-Grant-Generation':String(mixed?gen++:gen)}});
+  });
+ }
+});
+
 test('native and MCP preserve the same locally committed pending lease without retry',async()=>{
  const lease={id:'owned-lease',state:'released',generation:7},id='same-release';
  await fetched(async calls=>{

@@ -7,6 +7,7 @@ try{
 }catch{} // Source exports can supply CF_GATEWAY_COMMIT in their release environment.
 const modules=["lib/checkpoint-archive.mjs","lib/durable-witness.mjs", "lib/controller-event-auth.mjs", "lib/controller-runtime.mjs", "lib/controller-network.mjs", "lib/capability-map.mjs", "lib/leased-stream.mjs", "lib/provider-topology.mjs", "lib/diagnostics.mjs", "lib/journal-retirement.mjs", "lib/coordination-session.mjs", "lib/journal-checkpoint.mjs", "lib/journal-upload.mjs", "lib/journal-storage.mjs", "lib/maintenance.mjs", "lib/access.mjs", "lib/oauth.mjs", "lib/bridge.mjs", "lib/ownership-transfer.mjs", "lib/ha.mjs", "lib/recovery.mjs", "lib/discovery.mjs", "lib/events.mjs", "lib/grok.mjs", "lib/agent-inbox.mjs", "lib/transport.mjs", "lib/decisions.mjs", "lib/service-authorities.mjs", "lib/native-call.mjs", "lib/dashboard-assets.mjs", "lib/dashboard-defaults.mjs", "lib/dashboard-data.mjs", "lib/dashboard.mjs", "lib/provider.mjs", "lib/console-metrics.mjs", "lib/console-read.mjs", "worker/index.js"];
 const isolated=new Set(['lib/checkpoint-archive.mjs','lib/durable-witness.mjs','lib/controller-event-auth.mjs','lib/controller-runtime.mjs','lib/controller-network.mjs','lib/service-authorities.mjs','lib/capability-map.mjs','lib/ownership-transfer.mjs','lib/provider-topology.mjs','lib/console-read.mjs','lib/console-metrics.mjs']);
+modules.unshift('lib/authority-fence.mjs');
 const chunks=[];
 for(const file of modules){
  let source=await readFile(file,'utf8');

@@ -109,7 +109,7 @@ class ActuatorControl:
                 "motion_sample_fresh": bool(packet and 0 <= now - self.interval[0] <= MAX_SAMPLE_AGE_S),
                 "capture_age_lower_s": now - self.interval[1] if packet else None,
                 "capture_age_upper_s": now - self.interval[0] if packet else None,
-                "receive_age_s": age, "command_route_ready": current and command_ready(packet, "walk")}
+                "receive_age_s": age, "command_route_ready": current and command_ready(packet, "route")}
 
     def notify(self):
         for event in self.subscribers:
@@ -157,19 +157,21 @@ class ActuatorControl:
             frames = None
             if inputs.get("mode") == "routine":
                 name = inputs.get("action")
-                if (set(inputs) != {"robot_id", "mode", "action"} or
+                if (set(inputs) - {"controller_fence"} != {"robot_id", "mode", "action"} or
                         inputs["robot_id"] != self.identity["robot_id"] or
                         not isinstance(name, str) or name not in self.routines):
                     raise ValueError("unknown_factory_routine")
-                if not current or not command_ready(packet, "joint_pose"):
+                if not current or not command_ready(packet, "joint_pose", inputs.get("controller_fence")):
                     return {**self.identity, "availability": "unavailable", "reason": "actuator_connection_required"}
                 if name not in self.available_routines(packet["spider_motion"]):
                     raise ValueError("factory_frames_require_actuator_update")
                 frames = self.routines[name]
+                if inputs.get("controller_fence") is not None:
+                    frames = [dict(frame, controller_fence=inputs["controller_fence"]) for frame in frames]
                 desired = frames[0]
             else:
                 desired = validate_intent(inputs, self.identity, self.control)
-            if not current or not command_ready(packet, desired["mode"]):
+            if not current or not command_ready(packet, desired["mode"], desired.get("controller_fence")):
                 return {**self.identity, "availability": "unavailable", "reason": "actuator_connection_required"}
             if self.routine_task is not None:
                 self.routine_task.cancel()
@@ -222,7 +224,7 @@ class ActuatorControl:
                             self.packet["spider_motion"].get("control_source") != "socket"):
                         return
                     if self.sessions is not None:
-                        with self.sessions.motion_guard({}):
+                        with self.sessions.motion_guard(frames[index + 1]):
                             reply = await self.send_frame(frames[index + 1], now, None)
                     else:
                         reply = await self.send_frame(frames[index + 1], now, None)

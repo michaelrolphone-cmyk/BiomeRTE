@@ -6,6 +6,7 @@
 #include <bearssl/bearssl.h>
 
 #include "control.h"
+#include "controller_placement.h"
 #if __has_include("actuator_config.h")
 #include "actuator_config.h"
 #elif __has_include("site_config.h")
@@ -30,6 +31,7 @@ constexpr uint32_t tickPeriodMs = 50;
 
 struct ActuatorCommand {
     Message message;
+    Placement placement{};
     bool saveCalibration = false;
     bool countedWalk = false, countedStart = false;
     uint32_t cycleTarget = 0;
@@ -61,11 +63,24 @@ inline bool matchSignature(const String& canonical, const char* signature) {
 
 inline bool readActuatorCommand(const JsonDocument& request, const char* session,
                                 uint32_t lastSequence, int64_t now, ActuatorCommand& out) {
-    if (strcmp(request["type"] | "", "spider_command.v1") ||
+    const char* wire = request["type"] | "";
+    const bool managed = !strcmp(wire, "spider_command.v2");
+    if ((!managed && strcmp(wire, "spider_command.v1")) ||
         strcmp(request["session"] | "", session) ||
         strcmp(request["receiver_id"] | "", actuatorId) ||
         !request["sequence"].is<uint32_t>() || !request["issued_monotonic_us"].is<int64_t>() ||
         !request["expires_monotonic_us"].is<int64_t>()) return false;
+    if (managed) {
+        const JsonObjectConst fence = request["controller_fence"].as<JsonObjectConst>();
+        const JsonString service = fence["service_id"].as<JsonString>();
+        const JsonString epoch = fence["boot_epoch"].as<JsonString>();
+        if (fence.size() != 3 || !placementName(service.c_str(), service.size()) ||
+            !placementName(epoch.c_str(), epoch.size()) || !fence["grant_generation"].is<uint32_t>()) return false;
+        strcpy(out.placement.service, service.c_str());
+        strcpy(out.placement.epoch, epoch.c_str());
+        out.placement.generation = fence["grant_generation"].as<uint32_t>();
+        if (!out.placement.generation) return false;
+    }
     const uint32_t sequence = request["sequence"];
     const int64_t issued = request["issued_monotonic_us"], expires = request["expires_monotonic_us"];
     if (sequence <= lastSequence || issued < 0 || issued > now || now >= expires ||
@@ -94,8 +109,8 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
     else return false;
 
     char header[210];
-    const int length = snprintf(header, sizeof(header), "spider_command.v1\n%s\n%s\n%lu\n%s\n%s\n%lld\n%lld",
-                                session, actuatorId, static_cast<unsigned long>(sequence), mode, action,
+    const int length = snprintf(header, sizeof(header), "%s\n%s\n%s\n%lu\n%s\n%s\n%lld\n%lld",
+                                wire, session, actuatorId, static_cast<unsigned long>(sequence), mode, action,
                                 static_cast<long long>(issued), static_cast<long long>(expires));
     if (length <= 0 || size_t(length) >= sizeof(header)) return false;
     String canonical(header);
@@ -127,6 +142,11 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
             canonical += i ? ',' : '\n';
             canonical += value;
         }
+    }
+    if (managed) {
+        canonical += '\n'; canonical += out.placement.service;
+        canonical += '\n'; canonical += out.placement.epoch;
+        canonical += '\n'; canonical += static_cast<unsigned long>(out.placement.generation);
     }
     return (out.saveCalibration || kind == Kind::Origin || isCommand(out.message)) &&
            matchSignature(canonical, request["signature"] | "");

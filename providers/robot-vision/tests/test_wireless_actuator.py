@@ -56,6 +56,24 @@ class WirelessActuatorTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 validate_intent(dict(source, cycle_target=target, cycle_start=True), identity, control)
 
+    def test_controller_placement_is_signed_and_requires_firmware_support(self):
+        packet = tick(1)
+        fence = dict(service_id="site", boot_epoch="boot-12", grant_generation=9)
+        action = dict(robot_id="spider", mode="walk", action="forward", controller_fence=fence)
+        desired = validate_intent(action, {"robot_id":"spider"}, {"modes":{"walk":["forward"]}})
+        self.assertFalse(command_ready(packet, "walk", fence))
+        packet["spider_motion"]["controller_placement_v1"] = True
+        self.assertTrue(command_ready(packet, "walk", fence))
+        signed = sign(packet, desired, 42, SECRET, issued=100, expires=200)
+        self.assertEqual(signed["type"], "spider_command.v2")
+        canonical = f"spider_command.v2\n{SESSION}\n{SOURCE}\n42\nwalk\nforward\n100\n200\nsite\nboot-12\n9"
+        self.assertEqual(signed["signature"], hmac.digest(SECRET.encode(),canonical.encode(),"sha256").hex())
+        changed = sign(packet,dict(desired,controller_fence=dict(fence,grant_generation=10)),42,SECRET,issued=100,expires=200)
+        self.assertNotEqual(signed["signature"],changed["signature"])
+        for invalid in (dict(fence,service_id="injected\nvalue"),dict(fence,grant_generation=True)):
+            with self.assertRaises(ValueError):
+                validate_intent(dict(action,controller_fence=invalid), {"robot_id":"spider"}, {"modes":{"walk":["forward"]}})
+
     async def test_reconnect_while_previous_tcp_connection_is_half_open(self):
         samples = []
         stream = SimpleNamespace(service=SimpleNamespace(config={"robot": {"id": "spider"}}),

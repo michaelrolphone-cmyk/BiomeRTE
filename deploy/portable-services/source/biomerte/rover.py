@@ -29,6 +29,8 @@ class Rover:
     @control_ready.setter
     def control_ready(self, value):
         self._control_ready = value
+        if not value and getattr(self, 'drive_owner', None) is not None:
+            self.drive_owner.detach()
 
     async def call(self, operation, **args):
         return await asyncio.to_thread(self.remote.call, operation, args)
@@ -80,6 +82,8 @@ class Rover:
     def broadcast(self, lane, message):
         if lane == "control" and getattr(self, "drive_guard", None) is not None:
             metadata, _ = decode(message)
+            if getattr(self, 'drive_owner', None) is not None:
+                self.drive_owner.observe(metadata)
             battery = metadata.get("battery_percent")
             descriptor = self.descriptors.get("device.outputs.stream:1", {})
             if (descriptor and all(metadata.get(k) == descriptor.get(k) for k in ("authority","epoch","generation"))
@@ -115,7 +119,7 @@ class Rover:
                 inbox.get_nowait()
             inbox.put_nowait(message)
 
-    def desired(self, mask, ttl_ms=250, *, custody=None):
+    def desired(self, mask, ttl_ms=250, *, custody=None, fence_challenge=None):
         if type(mask) is not int or not 0 <= mask <= 63 or type(ttl_ms) is not int or not 20 <= ttl_ms <= 1000:
             raise ValueError('Invalid desired output state')
         guard = getattr(self, "drive_guard", None)
@@ -129,6 +133,10 @@ class Rover:
                      issued_at=now, expires_at=now + ttl_ms/1000)
         if custody is not None:
             value["_robot_custody"] = list(custody)
+            if len(custody) == 3:
+                value["controller_fence"] = dict(custody[2])
+                if fence_challenge is not None:
+                    value["fence_challenge"] = fence_challenge
         if self.intent.full():self.intent.get_nowait()
         self.intent.put_nowait(value)
         return {'accepted_sequence':self.sequence,'received_or_applied':False}
@@ -306,6 +314,10 @@ class Rover:
                         if descriptor.get('contract') != 'robot.motion.stream:1':
                             now = self.clock.upper() if self.clock else time.time()
                             if intent['expires_at'] <= now:continue
+                        # Legacy relay firmware only understands outputs.mask. It may
+                        # accept neutral, but cannot energize from a managed frame.
+                        if owner is not None and len(owner) == 3 and intent['outputs']['mask']:
+                            intent['outputs'] = {'fenced_mask': intent['outputs']['mask']}
                         intent.update(authority=descriptor['authority'],generation=descriptor['generation'],epoch=descriptor['epoch'])
                         await asyncio.wait_for(socket.send(json.dumps(intent)),.1)
                 task=asyncio.create_task(send())

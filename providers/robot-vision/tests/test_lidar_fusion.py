@@ -49,6 +49,35 @@ class LidarTests(unittest.TestCase):
   points=zone_points(raw,mount,1000000)
   self.assertEqual([(p["zone"],p["depth_m"]) for p in points], [(4,.02),(5,.02)])
   self.assertEqual(original,raw)
+ def test_readiness_requires_metric_ranges_and_expires_each_head_independently(self):
+  with TemporaryDirectory() as d:
+   fusion = LidarFusion(NS(state_dir=Path(d), map_id="map"))
+   self.addCleanup(fusion.close)
+   front = {"facing":"front"}
+   rear = {"facing":"rear"}
+   p = packet(8)
+   p["lidar"]["sensors"][0]["distance_mm"][0] = 704
+   p["lidar"]["sensors"][0]["target_status"][0] = 13
+   fusion.enqueue(p, [10.,10.])
+   quality = fusion.head_readiness(front, 10.)
+   self.assertEqual((quality["streaming"], quality["ready"], quality["qualified_zones"], quality["reason"]),
+                    (True, False, 0, "no_qualified_ranges"))
+   p["lidar"]["sensors"] = [dict(scan(740),id="rear")]
+   fusion.enqueue(p,[10.5,10.5])
+   self.assertEqual(fusion.head_readiness(rear,10.55)["qualified_zones"],64)
+   self.assertFalse(fusion.head_readiness(front,10.55)["ready"])
+   p["lidar"]["sensors"] = [dict(scan(600),observed_monotonic_us=1000001)]
+   p["capture_monotonic_us"] = 1000001
+   fusion.enqueue(p,[10.6,10.6])
+   self.assertTrue(fusion.head_readiness(front,10.7)["ready"])
+   self.assertTrue(fusion.head_readiness(rear,10.7)["ready"])
+   fusion.enqueue(p,[12.,12.])
+   self.assertFalse(fusion.head_readiness(front,12.)["ready"])
+   self.assertFalse(fusion.head_readiness(rear,12.)["ready"])
+ def test_malformed_resolution_is_unavailable(self):
+  mount=defaults()["lidar"]["front"]
+  for size in (None, -1, 64.0, [], 9):
+   self.assertEqual(zone_points(dict(scan(),resolution=size),mount,1000000),[])
  def test_invalid_rigid_mount_is_rejected(self):
   c=defaults();c["lidar"]["front"]["T_front_camera_sensor_m"][0][0]=2
   with self.assertRaises(ValueError):validate_config(c)

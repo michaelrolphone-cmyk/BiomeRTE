@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import json
+import sqlite3
 import sys
 import tempfile
 import time
@@ -15,6 +16,7 @@ import numpy as np
 
 sys.path.append(str(Path(__file__).resolve().parents[3]/"deploy/portable-services/source"))
 from bounded_drive_owner import DriveOwner
+from site_bridge import SiteBridge
 from biomerte.bounded_drive import CONTRACT
 from biomerte.rover import Rover
 from biomerte.stream_router import Session
@@ -26,6 +28,104 @@ from robot_sessions import RobotSessions
 
 
 class DriveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_managed_owner_requires_receiver_ack_and_rechecks_queued_placement(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            control = Rover(None, {CONTRACT: 'board'}, require_provider_ready=True)
+            owner = DriveOwner(control, directory, 'rover', 'board', {'forward':1, 'turn_left':5, 'turn_right':9})
+            control.drive_guard = owner.authorize
+            old = dict(service_id='controller', boot_epoch='boot-12', grant_generation=2)
+            new = dict(old, grant_generation=3)
+            with contextlib.closing(sqlite3.connect(owner.custody)) as db:
+                db.execute('CREATE TABLE custody(slot,lease,generation,opened,until,closed,controller_fence)')
+                db.execute('INSERT INTO custody VALUES(1,?,?,?,?,0,?)',
+                           ('same-lease', 3, time.time()-1, time.time()+60, json.dumps(old)))
+                db.execute('CREATE TABLE placement(slot,fence)')
+                db.execute('INSERT INTO placement VALUES(1,?)',(json.dumps(old),))
+                db.commit()
+                operator = SiteBridge(control, 'x'*32, dict(forward=1,reverse=2,left=3,right=4))
+                old_browser = owner.manual_binding()
+                def press():
+                    operator.synchronize()
+                    return dict(type='intent',sequence=7,epoch=operator.epoch,stop_generation=operator.stop_generation,
+                                issued_at=time.time(),directions=dict(forward=True,reverse=False,left=False,right=False))
+                def pulse(fence, ttl=.19, mask=1):
+                    return dict(robot_id='rover', resource='board', operation='pulse', session_id='same-lease',
+                                generation=3, mask=mask, deadline=time.monotonic()+ttl, controller_fence=fence)
+                binding = dict(authority='relay-authority',epoch='relay-boot',generation=6)
+                descriptor = dict(binding,contract=CONTRACT,lanes=['control'],direction='bidirectional',
+                    limits={'max_message_bytes':4096},url='wss://fixture.invalid',attachment_credential='fixture')
+                control.descriptors[CONTRACT] = descriptor
+                router = Session(descriptor)
+                incoming, outgoing = asyncio.Queue(), asyncio.Queue()
+                connected = asyncio.Event()
+                class DeviceSocket:
+                    async def __aenter__(self): return self
+                    async def __aexit__(self,*args): pass
+                    async def __aiter__(self):
+                        yield json.dumps(dict(binding,type='stream_status',provider_connected=True,server_connected=True))
+                        connected.set()
+                        while True: yield await incoming.get()
+                    async def send(self,wire):
+                        meta,_ = router.check('server','control',wire)
+                        await outgoing.put(meta)
+                def ack(neutral):
+                    return dict(binding, type='ack', stage='applied', commanded_mask=0, placement_fence_v1=True,
+                        controller_fence=neutral['controller_fence'],fence_challenge=neutral['fence_challenge'])
+                with patch('websockets.asyncio.client.connect',return_value=DeviceSocket()):
+                    lane = asyncio.create_task(control.lane(descriptor,'control'))
+                    try:
+                        await asyncio.wait_for(connected.wait(),.5)
+                        first = asyncio.create_task(owner.prepare(pulse(old,.07)))
+                        neutral = await asyncio.wait_for(outgoing.get(),.3)
+                        self.assertEqual(neutral['outputs'], {'mask':0})
+                        # Legacy ACK, wrong placement, and replayed challenge all fail quiet.
+                        for invalid in ({'placement_fence_v1':False}, {'controller_fence':new}, {'fence_challenge':'old'}):
+                            await incoming.put(json.dumps(dict(ack(neutral), **invalid)))
+                        with self.assertRaisesRegex(ValueError,'receiver_placement_fence_unconfirmed'): await first
+                        self.assertTrue(outgoing.empty())
+                        prepared = asyncio.create_task(owner.prepare(pulse(old)))
+                        neutral = await asyncio.wait_for(outgoing.get(),.3)
+                        await incoming.put(json.dumps(ack(neutral)))
+                        await prepared
+                        owner.request(pulse(old))
+                        wire = await asyncio.wait_for(outgoing.get(),.3)
+                        self.assertEqual(wire['outputs'], {'fenced_mask':1})
+                        self.assertEqual(wire['controller_fence'],old)
+                        # The same lease ID and resource generation survive checkpoint transfer.
+                        # Swap the controller placement after enqueue but before dispatch.
+                        owner.request(pulse(old))
+                        db.execute('UPDATE custody SET controller_fence=?', (json.dumps(new),))
+                        db.execute('UPDATE placement SET fence=?',(json.dumps(new),));db.commit()
+                        await asyncio.sleep(.01)
+                        self.assertTrue(outgoing.empty())
+                        with self.assertRaisesRegex(ValueError,'superseded'): owner.request(pulse(old))
+                        with self.assertRaisesRegex(ValueError,'unconfirmed'): owner.request(pulse(new))
+                        prepared = asyncio.create_task(owner.prepare(pulse(new)))
+                        neutral = await outgoing.get()
+                        await incoming.put(json.dumps(ack(neutral)))
+                        await prepared
+                        owner.request(pulse(new))
+                        self.assertEqual((await outgoing.get())['controller_fence'],new)
+                        # An operator socket captures the placement once. Neither an
+                        # active session nor a later placement can be borrowed.
+                        with self.assertRaisesRegex(ValueError,'Browser controller placement changed'):
+                            await operator.accept(press(), 0, old_browser)
+                        browser = owner.manual_binding()
+                        with self.assertRaisesRegex(ValueError,'robot_session_held'):
+                            await operator.accept(press(), 0, browser)
+                        db.execute('UPDATE custody SET closed=1');db.commit()
+                        with self.assertRaisesRegex(ValueError,'Browser controller placement changed'):
+                            await operator.accept(press(), 0, old_browser)
+                        await operator.accept(press(), 0, browser)
+                        manual = await outgoing.get()
+                        self.assertEqual((manual['outputs'],manual['controller_fence']),({'fenced_mask':1},new))
+                        await operator.accept({'type':'stop','sequence':8},7,old_browser)
+                        self.assertEqual((await outgoing.get())['outputs'],{'mask':0})
+                    finally:
+                        lane.cancel()
+                        with contextlib.suppress(asyncio.CancelledError): await lane
+
     async def test_return_home_from_fenced_drive_queue_to_applied_neutral(self):
         with tempfile.TemporaryDirectory() as td:
             directory = Path(td)

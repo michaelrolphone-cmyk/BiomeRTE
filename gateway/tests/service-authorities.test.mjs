@@ -46,6 +46,26 @@ test('declared provisional authority forwards exact original signed bytes',async
   assert.equal(calls[1].url,'https://service.example/api/service-authorities/call');
  }finally{globalThis.fetch=before}
 });
+test('logical service returns the replying grant on native success, pending and errors',async()=>{
+ const before=globalThis.fetch;
+ try{
+  for(const [status,body,epoch,generation] of [
+   [200,'{"result":42}','boot-3','7'],
+   [202,'{"result":{"lease":"l1"},"durability":"durability_pending"}','boot-3','8'],
+   [409,'{"error":"held"}','boot-4','1'],
+   [200,'{"result":false}','boot-3','-1'],
+  ]){
+   globalThis.fetch=async url=>url.endsWith('/resolve')?route():new Response(body,{status,headers:{
+    'X-Biome-Boot-Epoch':epoch,'X-Biome-Grant-Generation':generation,'X-Private-Header':'hidden'
+   }});
+   const response=await logicalServiceCall(env(),{provider:actor},raw);
+   assert.equal(response.status,status);assert.equal(await response.text(),body);
+   assert.equal(response.headers.get('X-Biome-Boot-Epoch'),generation==='-1'?null:epoch);
+   assert.equal(response.headers.get('X-Biome-Grant-Generation'),generation==='-1'?null:generation);
+   assert.equal(response.headers.get('X-Private-Header'),null);
+  }
+ }finally{globalThis.fetch=before}
+});
 test('known logical scope stays unavailable after witness404',async()=>{
  const before=globalThis.fetch,e=env();let count=0;
  globalThis.fetch=async()=>++count===1?route():Response.json({result:{}});

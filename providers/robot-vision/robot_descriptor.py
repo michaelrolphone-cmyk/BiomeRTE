@@ -15,20 +15,11 @@ def descriptor(service):
         if sensor["type"] == "imu":
             from robot_alignment import status
             ready = status(service)["sample_fresh"] and service.body_rotation is not None
+        health = {"ready": ready, "age_s": age}
         if sensor["type"] == "lidar":
-            raw = getattr(service.lidar, "raw_latest", None)
-            if raw:
-                packet, interval, _ = raw
-                for row in packet["lidar"].get("sensors", ()):
-                    if row.get("id") != sensor["facing"]:
-                        continue
-                    tick = row.get("observed_monotonic_us")
-                    if type(tick) is int and 0 <= tick <= packet["capture_monotonic_us"]:
-                        age = now - interval[0] + (packet["capture_monotonic_us"]-tick)/1e6
-                        ready = bool(0 <= age <= 1 and row.get("valid") and row.get("ready") is not False)
-                    break
+            health = service.lidar.head_readiness(sensor, now)
         instruments.append({"id": sensor["id"], "type": sensor["type"], "facing": sensor["facing"],
-                            "ready": ready, "age_s": age, "qualification": sensor["qualification"]})
+                            "qualification": sensor["qualification"], **health})
     sensors = service.sensor_ticks
     actuator = getattr(sensors, "latest_actuator", None) or sensors._push_snapshot
     motion = {"ready": False, "reason": "actuator_observation_required"}
