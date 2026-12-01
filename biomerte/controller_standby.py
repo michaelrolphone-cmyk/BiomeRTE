@@ -15,7 +15,7 @@ from aiohttp import ClientError
 
 from .checkpoint_chunks import canonical
 from .controller_prestage import BOOTSTRAPPED, CLAIMED, MARKER, MIB, check_free, durable_replace, exclusive, stage
-from .controller_seed_seal import seal
+from .controller_seed_seal import receipt_path, seal
 from .store import Fault
 from .service_checkpoint import CheckpointError, binding as checked_binding, same_ref
 
@@ -178,10 +178,8 @@ def stage_passive(config, reference):
         # A checkpoint is sealed once per completed target. Normal prepare
         # always authenticates the receipt and actual bytes independently.
         last = home/"controller-standby-last-sealed"
-        if (not last.exists() or last.read_text()!=reference or not (root/"seals"/(reference+".json")).is_file()):
+        if not last.exists() or last.read_text()!=reference or not receipt_path(config,home,reference).is_file():
             seal(config,home,reference)
-            with exclusive(home) as fd:
-                durable_replace(last,reference.encode(),fd)
         result["sealed"] = True
     return dict(result,slot=slot)
 

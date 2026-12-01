@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientTimeout
 
-from .checkpoint_chunks import state_blocks
+from .checkpoint_chunks import UPLOAD_BATCH_BYTES, state_blocks
 from .checkpoint_peer import batches
 from .runtime_metrics import metrics
 from .service_checkpoint import CheckpointError, canonical, checkpoint_ref, same_ref
@@ -37,6 +37,7 @@ class CheckpointArchive:
         self.helper = helper
         self.sealed_blocks = set()
         self.sealed_reference = None
+        self.sparse_seal = False
         self.seed_candidate = None
         self.seed_known = set()
         self.seed_reference = None
@@ -97,32 +98,35 @@ class CheckpointArchive:
                 logging.getLogger(__name__).warning("Checkpoint archive %s failed (%s) after %.3fs",
                                                      op, outcome, time.monotonic() - started_at)
 
+    def encode_blocks(self, refs, group):
+        blocks = []
+        for key in group:
+            raw = self.helper.store.chunks.get(key)
+            if len(raw) != refs[key] or hashlib.sha256(raw).hexdigest() != key:
+                raise CheckpointError("Local bytes differ from signed root")
+            blocks.append(dict(digest=key, bytes=len(raw), data=self.encrypt("block", key, raw)))
+        return blocks
+
     async def stage_page(self, binding, ref, refs, page):
         reply = await self.request("missing", binding, ref, digests=page)
         missing = reply.get("missing")
         if (not isinstance(missing, list) or not all(isinstance(key, str) for key in missing)
                 or len(missing) != len(set(missing)) or not set(missing).issubset(page)):
             raise CheckpointError("Invalid archive missing-block receipt")
-        def encode(group):
-            blocks = []
-            for key in group:
-                raw = self.helper.store.chunks.get(key)
-                if len(raw) != refs[key] or hashlib.sha256(raw).hexdigest() != key:
-                    raise CheckpointError("Local bytes differ from signed root")
-                blocks.append(dict(digest=key, bytes=len(raw), data=self.encrypt("block", key, raw)))
-            return blocks
         for group in batches(missing, refs):
-            blocks = await asyncio.to_thread(encode, group)
+            blocks = await asyncio.to_thread(self.encode_blocks, refs, group)
             ack = await self.request("put", binding, ref, blocks=blocks)
             if ack.get("durable") is not True or ack.get("digests") != group:
                 raise CheckpointError("Partial archive block acknowledgement")
 
-    async def seal_root(self, binding, packet, refs):
+    async def seal_root(self, binding, packet, refs, delta=None):
         ref = checkpoint_ref(packet)
         root = await asyncio.to_thread(lambda: self.encrypt("root", ref["digest"], canonical(packet)))
         try:
-            reply = await self.request("seal", binding, ref, root=root,
-                                       blocks=[dict(digest=k, bytes=n) for k, n in refs.items()])
+            options = dict(root=root, blocks=[dict(digest=k, bytes=n) for k, n in refs.items()])
+            if delta:
+                options["delta"] = await asyncio.to_thread(self.encode_blocks, refs, delta)
+            reply = await self.request("seal-delta" if delta else "seal", binding, ref, **options)
             if reply.get("durable") is not True or reply.get("checkpoint") != ref:
                 raise CheckpointError("Archive did not seal the exact recoverable root")
         except Fault as error:
@@ -134,6 +138,7 @@ class CheckpointArchive:
             raise
         self.sealed_blocks = set(refs)
         self.sealed_reference = ref
+        self.sparse_seal = reply.get("sparse_seal") is True
 
     async def seal(self, binding, packet):
         ref = checkpoint_ref(packet)
@@ -141,6 +146,17 @@ class CheckpointArchive:
         if refs is None:
             raise CheckpointError("Complete controller shard root required")
         keys = [key for key in refs if key not in self.sealed_blocks]
+        if self.sparse_seal and 0 < len(keys) <= 256 and sum(refs[k] for k in keys) <= UPLOAD_BATCH_BYTES:
+            try:
+                await self.seal_root(binding, packet, refs, delta=keys)
+                return
+            except Fault as error:
+                if error.status not in (404, 413):
+                    raise
+                # A rolling downgrade or a large encrypted root still uses
+                # the original paged protocol, with no weaker receipt.
+                if error.status == 404:
+                    self.sparse_seal = False
         for start in range(0, len(keys), 256):
             await self.stage_page(binding, ref, refs, keys[start:start + 256])
         await self.seal_root(binding, packet, refs)

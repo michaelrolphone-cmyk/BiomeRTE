@@ -10,7 +10,7 @@ import pathlib
 import sqlite3
 
 from .checkpoint_chunks import canonical, canonical_shard_rows, valid_digest, verified_shard
-from .controller_prestage import BOOTSTRAPPED, CLAIMED, MARKER, authority_files, check_database_files, durable_replace, exclusive, packet_for
+from .controller_prestage import BOOTSTRAPPED, CLAIMED, MARKER, MIB, authority_files, check_database_files, durable_replace, exclusive, packet_for, stage_delta
 from .controller_restore import _index_local_keys, _matches_local, reset_restore_projections
 from .service_checkpoint import CheckpointError
 
@@ -25,6 +25,16 @@ def seal_directory(config, home):
     if not folder.is_dir() or folder.stat().st_mode & 0o077 or home.exists() and folder.samefile(home):
         raise CheckpointError("Separate private controller seed seal directory required")
     return folder
+
+
+def receipt_path(config, home, digest):
+    folder = seal_directory(config, home)
+    if config.get("controller_standby_root"):
+        slots = pathlib.Path(config["controller_standby_root"]).resolve()/"slots"
+        if home.parent != slots or home.name not in ("a","b"):
+            raise CheckpointError("Automatic seed seal is outside its managed slots")
+        return folder/("slot-"+home.name+".json")
+    return folder/(valid_digest(digest)+".json")
 
 
 def signature(config, record):
@@ -46,6 +56,7 @@ class SealedDatabase:
     """Hold the SQLite exclusive writer lock through the witness acknowledgment and receipt."""
     def __init__(self, home, config=None):
         self.config = config
+        self.delta_committed = False
         check_database_files(home)
         self.path = home / "site.sqlite"
         if not clean_sidecars(self.path):
@@ -56,6 +67,9 @@ class SealedDatabase:
         try:
             if self.db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                 raise CheckpointError("Controller seed is not in closed rollback-journal mode")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA journal_size_limit=0")
+            self.db.execute("PRAGMA locking_mode=EXCLUSIVE")
             self.db.execute("BEGIN EXCLUSIVE")
             self.stamp = identity(self.path)
             self.check()
@@ -66,7 +80,13 @@ class SealedDatabase:
     def check(self):
         if self.config is not None:
             authority_files(self.path.parent, self.config["private_dir"], self.config)
-        if self.stamp != identity(self.path) or not clean_sidecars(self.path) or self.path.stat().st_nlink != 1:
+        safe_files = clean_sidecars(self.path)
+        if self.delta_committed and not safe_files:
+            journal = pathlib.Path(str(self.path)+"-journal")
+            safe_files = (journal.is_file() and not journal.is_symlink() and journal.stat().st_nlink == 1
+                          and journal.stat().st_size == 0 and not os.path.lexists(str(self.path)+"-wal")
+                          and not os.path.lexists(str(self.path)+"-shm"))
+        if self.stamp != identity(self.path) or not safe_files or self.path.stat().st_nlink != 1:
             raise CheckpointError("Controller seed changed during its verified handoff")
 
     def hash(self):
@@ -119,11 +139,19 @@ def seal(config, home, digest):
                 raise CheckpointError("Cannot close private controller standby WAL")
             db.execute("BEGIN IMMEDIATE")
             reset_restore_projections(db, True)
+            db.execute("CREATE TABLE IF NOT EXISTS standby_sealed_shards(kind TEXT,prefix TEXT,descriptor TEXT,"
+                       "PRIMARY KEY(kind,prefix)) WITHOUT ROWID")
+            db.execute("DELETE FROM standby_sealed_shards")
+            db.executemany("INSERT INTO standby_sealed_shards VALUES(?,?,?)",
+                           ((s["kind"],s["prefix"],hashlib.sha256(canonical(s)).hexdigest()) for s in shards))
             db.commit()
         with contextlib.closing(SealedDatabase(home)) as locked:
             db = locked.db
             if db.execute("SELECT digest FROM standby_target WHERE singleton=1").fetchone() != (digest,):
                 raise CheckpointError("Private standby has a different requested target")
+            recorded = {(k,p):(d,n) for k,p,d,n in db.execute("SELECT * FROM standby_shards")}
+            if recorded != {(s["kind"],s["prefix"]):(s["digest"],s["bytes"]) for s in shards}:
+                raise CheckpointError("Standby shard catalogue differs from the signed checkpoint")
             if db.execute("SELECT seq,hash FROM position WHERE id=1").fetchone() != (0, ""):
                 raise CheckpointError("Private standby has an unreconciled controller position")
             db.execute("PRAGMA temp.cache_size=-2048")
@@ -146,8 +174,14 @@ def seal(config, home, digest):
             record = dict(format=1, algorithm="sha256-1MiB-tree/1", scope=scope_digest(config), checkpoint=digest,
                           bytes=locked.stamp[2], sha256=locked.hash())
             with exclusive(folder) as fd:
-                durable_replace(folder/(digest+".json"), canonical({"record":record,"hmac":signature(config, record)}), fd)
+                durable_replace(receipt_path(config,home,digest), canonical({"record":record,"hmac":signature(config, record)}), fd)
             locked.check()
+        with_last = home/"controller-standby-last-sealed"
+        with_last_fd = os.open(home,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            durable_replace(with_last,digest.encode(),with_last_fd)
+        finally:
+            os.close(with_last_fd)
     return dict(state="sealed_private_seed", checkpoint=digest, sqlite_bytes=record["bytes"])
 
 
@@ -160,7 +194,7 @@ def open_verified(config, digest):
     locked = None
     try:
         folder = seal_directory(config, home)
-        envelope = json.loads((folder/(valid_digest(digest)+".json")).read_bytes())
+        envelope = json.loads(receipt_path(config,home,digest).read_bytes())
         record = envelope["record"]
         if (record.get("format") != 1 or record.get("algorithm") != "sha256-1MiB-tree/1"
                 or record.get("scope") != scope_digest(config)
@@ -175,3 +209,38 @@ def open_verified(config, digest):
     if locked:
         locked.close()
     return None
+
+
+def open_handoff(config, packet, read):
+    """Try exact sealed bytes, then one fully verified and durably committed root delta."""
+    new_digest = packet["digest"]
+    exact = open_verified(config,new_digest)
+    if exact is not None or not config.get("controller_seed_seal_dir"):
+        return exact
+    home = pathlib.Path(config["authority_home"]).resolve()
+    locked = None
+    try:
+        old_digest = valid_digest((home/"controller-standby-last-sealed").read_text())
+        if old_digest == new_digest:
+            return None
+        locked = open_verified(config,old_digest)
+        if not locked:
+            return None
+        db = locked.db
+        descriptors = {(k,p):d for k,p,d in db.execute("SELECT kind,prefix,descriptor FROM standby_sealed_shards")}
+        stage_delta(db,packet,read,home,int(config.get("controller_standby_reserve_mib",512))*MIB,
+                    int(config.get("controller_standby_batch_mib",8))*MIB,
+                    int(config.get("controller_standby_batch_shards",128)),verified_descriptors=descriptors)
+        reset_restore_projections(db,True)
+        # Exclusive locking mode retains SQLite's cross-process lock across this
+        # durable commit and the witness acknowledgment. A lost ack may retry the
+        # full path, since the previous immutable file digest no longer matches.
+        db.commit()
+        locked.delta_committed = True
+        locked.stamp = identity(locked.path)
+        locked.check()
+        return locked
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+        if locked:
+            locked.close()
+        return None

@@ -162,15 +162,21 @@ def save_requested(db, packet):
                (packet["payload"]["sequence"], packet["digest"]))
 
 
-def stage_delta(db, packet, read, home, reserve, byte_limit, shard_limit):
+def stage_delta(db, packet, read, home, reserve, byte_limit, shard_limit, *, verified_descriptors=None):
     current = db.execute("SELECT sequence,digest FROM standby_target WHERE singleton=1").fetchone()
     target = (packet["payload"]["sequence"], packet["digest"])
     if current and (target[0] < current[0] or target[0] == current[0] and target != current):
         raise CheckpointError("Private standby target would regress or fork")
     previous = {(k, p): (d, n) for k, p, d, n in db.execute("SELECT * FROM standby_shards")}
     desired = {(s["kind"], s["prefix"]): s for s in packet["payload"]["state"]["shards"]}
-    changes = sorted(key for key in previous.keys() | desired.keys()
-                     if previous.get(key, (None, 0))[0] != desired.get(key, {}).get("digest"))
+    if verified_descriptors is None:
+        changes = sorted(key for key in previous.keys() | desired.keys()
+                         if previous.get(key, (None, 0))[0] != desired.get(key, {}).get("digest"))
+    else:
+        hashes = {key: hashlib.sha256(canonical(shard)).hexdigest() for key,shard in desired.items()}
+        changes = sorted(key for key in verified_descriptors.keys() | hashes.keys()
+                         if verified_descriptors.get(key) != hashes.get(key))
+
     selected = []
     cost = 0
     for key in changes:
@@ -181,6 +187,8 @@ def stage_delta(db, packet, read, home, reserve, byte_limit, shard_limit):
             break
         selected.append(key)
         cost += charge
+    if verified_descriptors is not None and len(selected) != len(changes):
+        raise CheckpointError("Moving witness exceeds the bounded controller handoff batch")
     check_free(home, reserve, 3 * cost)
     if not selected and current == target:
         return dict(applied_shards=0, remaining_shards=0, charged_bytes=0)

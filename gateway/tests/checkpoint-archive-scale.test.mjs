@@ -73,9 +73,12 @@ test('4598-block heads reuse pages on replay, unchanged roots and sparse changes
       items[seq]=changed;
     }
     current=root(seq,items);
-    if(changed)await f.ok('put',current.checkpoint,{blocks:seq===2?[changed,foreign]:[changed]});
+    if(seq===2)await f.ok('put',current.checkpoint,{blocks:[changed,foreign]});
     const initial=changes(f);
-    await f.ok('seal',current.checkpoint,current.seal);
+    const calls=f.validations.length;
+    if(changed&&seq!==2)await f.ok('seal-delta',current.checkpoint,{...current.seal,delta:[changed]});
+    else await f.ok('seal',current.checkpoint,current.seal);
+    assert.equal(f.validations.length-calls,1);
     const logicalRows=changes(f)-initial;
     writes.push({sequence:seq,changed_blocks:Number(!!changed),logical_sqlite_rows:logicalRows});
     // total_changes() includes trigger writes but excludes separate B-tree index entries.

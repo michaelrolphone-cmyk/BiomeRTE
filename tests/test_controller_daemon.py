@@ -203,6 +203,45 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((202, reply["result"]), (replay["status"], replay["result"]))
         self.assertEqual(0, self.daemon.execution.published)
 
+    async def test_witness_preempts_idle_delay_but_later_commits_wait_for_their_own_publication(self):
+        execution = self.daemon.execution
+        self.config.update(publish_debounce_s=.45, witness_wait_s=2)
+        starts = []
+        first_started, second_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        async def publish():
+            starts.append(time.monotonic())
+            if len(starts) == 1:
+                first_started.set()
+                await release.wait()
+            else:
+                second_started.set()
+        self.daemon.publish.side_effect = publish
+        await self.start_publisher()
+        execution.dirty()
+        await asyncio.sleep(.08)
+        self.assertFalse(first_started.is_set())
+        group = [execution.dirty(witnessed=True) for _ in range(20)]
+        await asyncio.wait_for(first_started.wait(), .29)
+        later = execution.dirty(witnessed=True)
+        release.set()
+        self.assertTrue(await execution.wait_for(group[-1]))
+        self.assertLess(execution.published, later)
+        await asyncio.wait_for(second_started.wait(), 1)
+        self.assertTrue(await execution.wait_for(later))
+        self.assertGreaterEqual(starts[1] - starts[0], .44)
+        self.assertEqual(len(starts), 2)
+
+    async def test_includes_commits_finished_while_waiting_for_snapshot_lock(self):
+        execution = self.daemon.execution
+        await self.start_publisher()
+        async with self.daemon.lock:
+            execution.dirty(witnessed=True)
+            await asyncio.sleep(.04)
+            latest = execution.dirty(witnessed=True)
+        self.assertTrue(await execution.wait_for(latest))
+        await asyncio.sleep(.04)
+        self.assertEqual(self.daemon.publish.await_count, 1)
+
     async def test_pending_witness_returns_committed_lease_original_id_and_recovery(self):
         self.config["witness_wait_s"] = .02
         msg = self.signed("cap.acquire", {"task": "sample", "contract": "core.echo:1"})

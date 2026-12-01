@@ -69,6 +69,7 @@ class ManagedExecution:
         self.transaction_finished = None
         self.keys = {}
         self.changed = asyncio.Event()
+        self.witness_requested = asyncio.Event()
         self.acknowledged = asyncio.Condition()
         self.sequence = self.published = self.unscoped_witness = 0
         self.pending_witness = {}
@@ -85,6 +86,7 @@ class ManagedExecution:
     def dirty(self, witnessed=False, keys=()):
         self.sequence += 1
         if witnessed:
+            self.witness_requested.set()
             if keys:
                 for key in keys:
                     self.pending_witness[key] = self.sequence
@@ -255,6 +257,7 @@ class ManagedExecution:
 
     async def publisher(self):
         delay = 1
+        last_start = float("-inf")
         while True:
             try:
                 try:
@@ -265,12 +268,25 @@ class ManagedExecution:
                     await asyncio.sleep(1)
                     continue
                 if self.dirty_since is not None:
-                    due = self.dirty_since + min(2, self.daemon.config.get("publish_debounce_s", 1))
-                    await asyncio.sleep(max(0, due - time.monotonic()))
-                self.changed.clear()
-                self.dirty_since = None
-                sequence = self.sequence
+                    interval = max(0, min(2, self.daemon.config.get("publish_debounce_s", 1)))
+                    due = self.dirty_since + interval
+                    if not self.witness_requested.is_set():
+                        try:
+                            await asyncio.wait_for(self.witness_requested.wait(), max(0, due - time.monotonic()))
+                        except asyncio.TimeoutError:
+                            pass
+                    if self.witness_requested.is_set():
+                        # Give simultaneous grants one batch while respecting
+                        # the normal start rate even during a sustained burst.
+                        due = self.dirty_since + min(.05, interval)
+                    await asyncio.sleep(max(0, max(last_start + interval, due) - time.monotonic()))
                 async with self.daemon.lock:
+                    sequence = self.sequence
+                    if sequence > self.published:
+                        last_start = time.monotonic()
+                    self.changed.clear()
+                    self.witness_requested.clear()
+                    self.dirty_since = None
                     await asyncio.wait_for(self.daemon.publish(), 30)
                 async with self.acknowledged:
                     self.custody_unavailable = False

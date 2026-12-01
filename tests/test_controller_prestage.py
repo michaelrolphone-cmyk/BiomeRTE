@@ -165,6 +165,53 @@ class PrivateControllerStandby(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.execute("SELECT state FROM record_lifecycle ORDER BY id").fetchall(),[("@dirty",)]*3)
             self.assertEqual(db.execute("SELECT seq,hash FROM position").fetchone(), (0,""))
 
+    async def test_moving_head_handoff_applies_only_changed_signed_shard_and_holds_lock_through_ack(self):
+        import asyncio
+        from biomerte.controller_seed_seal import seal
+        receipts=self.root/"seals";receipts.mkdir(mode=0o700)
+        self.config.update(controller_seed_seal_dir=str(receipts),controller_standby_reserve_mib=1)
+        self.run_stage(self.initial,initialize=True)
+        seal(self.config,self.home,self.initial["digest"])
+        new=self.store.advance(self.state([("a",77),("b",2),("c",3)]),BINDING)
+        helper=CheckpointHelper.__new__(CheckpointHelper);helper.store=self.store;helper.archive=None
+        helper.config=dict(self.config,authority_home=str(self.home),worker_id="mac",replica_workers=["mac"])
+        helper.lock=asyncio.Lock();helper.validate=AsyncMock(); helper.fetch_chunks=AsyncMock();helper.seed_verified_blocks=AsyncMock()
+        ref=self.store.head();helper.status=AsyncMock(return_value=({"head":dict(ref,boot_epoch="epoch"),"workers":[]},{}))
+        async def acknowledge(*_,**kwargs):
+            changed=subprocess.run([sys.executable,"-c","import sqlite3,sys; "
+                "db=sqlite3.connect(sys.argv[1],timeout=0);db.execute('BEGIN IMMEDIATE')",str(self.home/"site.sqlite")],
+                capture_output=True,text=True)
+            self.assertIn("database is locked",changed.stderr)
+            self.assertIsNone(self.store.phase())
+        helper.publish_packet=AsyncMock(side_effect=acknowledge)
+        req=dict(protocol="biomerte-service-adapter/1", operation="prepare",id="move",binding=BINDING)
+        with patch("biomerte.service_daemon.restore_state",side_effect=AssertionError("full restore")), \
+                patch.object(seed,"verified_shard",wraps=seed.verified_shard) as checked:
+            receipt=await helper.prepare(req)
+        self.assertEqual(checked.call_count,1)
+        self.assertEqual(receipt["state"]["checkpoint"],new["digest"])
+        self.assertEqual(self.rows(),{"a":77,"b":2,"c":3})
+
+    def test_moving_receipt_requires_exact_descriptors_and_rolls_back_over_budget_or_false_blocks(self):
+        from biomerte.controller_seed_seal import open_handoff,seal
+        receipts=self.root/"seals";receipts.mkdir(mode=0o700)
+        self.config.update(controller_seed_seal_dir=str(receipts),controller_standby_reserve_mib=1)
+        self.run_stage(self.initial,initialize=True);seal(self.config,self.home,self.initial["digest"]);seed.claim_seed(self.home)
+        mounted=dict(self.config,authority_home=str(self.home))
+        over=self.store.advance(self.state([("x",9),("y",8)]),BINDING)
+        self.assertIsNone(open_handoff(dict(mounted,controller_standby_batch_shards=1),over,self.store.chunks.get))
+        self.assertEqual(self.rows(),{"a":1,"b":2,"c":3})
+        # Same claimed body digest with a different, independently valid block must be re-read.
+        import copy
+        forged=copy.deepcopy(self.initial["payload"]["state"])
+        desc=forged["shards"][0]
+        raw=self.store.chunks.get(desc["blocks"][0]["digest"])
+        bad=self.store.chunks.put(b"x"*len(raw))
+        desc["blocks"][0]=bad
+        mismatch=self.store.advance(forged,BINDING)
+        self.assertIsNone(open_handoff(mounted,mismatch,self.store.chunks.get))
+        self.assertEqual(self.rows(),{"a":1,"b":2,"c":3})
+
     def test_target_or_sidecar_link_cannot_write_into_incumbent_authority(self):
         self.run_stage(self.initial,initialize=True)
         live=pathlib.Path(self.config["authority_home"])

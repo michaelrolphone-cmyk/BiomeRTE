@@ -2,6 +2,33 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {binding, block, blockSize, fixture, hash, root, scope, secret, service} from './checkpoint-archive-fixture.mjs';
 
+test('one authenticated sparse seal persists both delta and exact root with recoverable original pack format', async t => {
+  const f = await fixture(t), shared=block('previous'), updated=block('changed'), unrelated=block('other');
+  const initial=root(0,[shared]);
+  await f.ok('put',initial.checkpoint,{blocks:[shared]});
+  assert.equal((await f.ok('seal',initial.checkpoint,initial.seal)).sparse_seal,true);
+  await f.commit(initial.checkpoint);
+  const next=root(1,[shared,updated]),ref=next.checkpoint;
+  const before=f.validations.length;
+  const ack=await f.ok('seal-delta',ref,{...next.seal,delta:[updated]});
+  assert.equal(ack.durable,true);
+  assert.equal(f.validations.length,before+1);
+  const objects=f.bucket.objects.size;
+  await f.ok('seal-delta',ref,{...next.seal,delta:[updated]});
+  assert.equal(f.bucket.objects.size,objects);
+  await f.denied('seal-delta',ref,{...next.seal,delta:[unrelated]});
+  await f.denied('seal-delta',ref,{...next.seal,delta:[updated,updated]});
+  await f.denied('seal-delta',ref,{...next.seal,delta:[{...updated,data:'abcd'}]});
+  await f.denied('seal-delta',ref,{...next.seal,blocks:[{digest:updated.digest,bytes:updated.bytes}],delta:[updated]});
+  await f.denied('root',ref);
+  await f.commit(ref,initial.checkpoint);
+  assert.deepEqual((await f.ok('blocks',ref,{digests:[updated.digest,shared.digest]})).blocks,[updated,shared]);
+  assert.equal((await f.ok('root',ref)).root,next.seal.root);
+  const absent=block('never stored'),incomplete=root(2,[updated,unrelated,absent]);
+  await f.denied('seal-delta',incomplete.checkpoint,{...incomplete.seal,delta:[unrelated]});
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM checkpoint_archive_roots WHERE seq=2').get().n,0);
+});
+
 test('sealed ciphertext restores only from the exact witnessed head and original block receipt', async t => {
   const f = await fixture(t);
   const one = block('the old block'), shared = block('shared between roots'), newer = block('the new block');

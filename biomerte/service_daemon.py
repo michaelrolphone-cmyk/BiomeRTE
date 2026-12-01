@@ -30,7 +30,7 @@ from .service_authority import ScopedAuthority
 from .controller_authority import ControllerAuthority
 from .controller_restore import materialize, reset_restore_projections
 from .controller_standby import AutomaticStandby
-from .controller_seed_seal import open_verified
+from .controller_seed_seal import open_handoff
 from .controller_prestage import authority_files, claim_seed, record_validated_seed, verify_replayed_prepare
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
                                 UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest)
@@ -824,7 +824,7 @@ class CheckpointHelper:
             target, routing = (await asyncio.to_thread(standby.choose,b,ref,packet) if standby else (self.config,None))
             seeded = target.get("authority_kind") == "controller" and await asyncio.to_thread(
                 claim_seed, target["authority_home"])
-            locked = await asyncio.to_thread(open_verified, target, ref["digest"]) if seeded else None
+            locked = await asyncio.to_thread(lambda: open_handoff(target, packet, self.store.chunks.get)) if seeded else None
             try:
                 if not locked:
                     await asyncio.to_thread(lambda: restore_state(
