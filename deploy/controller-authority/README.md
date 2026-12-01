@@ -435,3 +435,22 @@ python -m biomerte.controller_prestage --config /config/service.json \
 ```
 
 Sealing reconciles the normal lifecycle and position projections, closes the WAL, and verifies every signed block, shard and actual SQLite record under an exclusive writer lock. It writes an HMAC-authenticated receipt for the whole closed SQLite byte image and exact scoped checkpoint. During ordinary prepare, a matching seed is hashed again in ordered 1 MiB groups with up to four hashing workers and six buffers. The helper holds the SQLite exclusive lock until the witness acknowledges the selected checkpoint and the prepare receipt is durable. Changed database bytes, an invalid seal, or a different witness select ordinary full reconciliation. A failed binding, grant, or witness check cannot establish readiness. Keep the private seed offline until the deployment handover and give both helper and authority a writable mount after claiming it.
+
+### Install a shared private standby mount
+
+Both the always-running helper and the supervisor's grant-owned child must see the same local standby directory. The shared service manifest names a logical binding. Each host supplies its own storage behind that binding. On the Mac this can be a named native Linux Docker volume. On the Pi it can be a private directory on a provisioned ext4 filesystem.
+
+Generate the host's deployment inputs from its enrolled service config and the current shared manifest. The command writes a new private staging directory under the chosen parent and prints its path.
+
+```sh
+python deploy/controller-authority/standby_config.py \
+  --service-config /private/controller/service.json \
+  --manifest /private/controller/manifest.json \
+  --host-settings /private/supervisor/host-settings.json \
+  --volume controller-standby-private \
+  --output-parent /private/staging
+```
+
+For a host bind, use `--source /mnt/controller-standby/private` in place of `--volume`. Provision the volume or directory on that host first. The generated `helper-mount.json` and `manifest.json` select the same writable `/controller-standby`. The original authority home remains the recovery fallback. `service.json` enables standby selection for that host. Existing local controller settings and unrelated supervisor bindings are preserved.
+
+Stage the matching helper image and mount on every eligible host before declaring the new manifest. Apply the generated host settings through the existing supervisor installer and use the ordinary manifest declaration with its current expected revision. Use a helper and authority image from the same qualified release. A declaration can then move between hosts without changing a mount by hand.

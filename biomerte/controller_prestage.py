@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 
 from .checkpoint_chunks import STATE_FORMAT, canonical, canonical_shard_rows, valid_digest, verified_shard
 from .service_checkpoint import CheckpointError, CheckpointStore
@@ -227,10 +228,48 @@ def copy_offline_database(source, target, live, reserve, max_bytes):
     if target.exists() or source.stat().st_size > max_bytes:
         raise CheckpointError("Offline source exceeds its bootstrap budget or target exists")
     check_free(target.parent, reserve, source.stat().st_size)
-    with contextlib.closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
-        with contextlib.closing(sqlite3.connect(target)) as dst:
+    fd, temporary_name = tempfile.mkstemp(prefix=".standby-import-", dir=target.parent)
+    os.close(fd)
+    temporary = pathlib.Path(temporary_name)
+    try:
+        with source.open("rb") as original, contextlib.closing(sqlite3.connect(source.as_uri()+"?mode=ro", uri=True)) as src:
             src.execute("PRAGMA query_only=ON")
-            src.backup(dst, pages=256, progress=lambda *_: check_free(target.parent, reserve))
+            src.execute("BEGIN")
+            src.execute("SELECT rootpage FROM sqlite_master LIMIT 1").fetchone()
+            def stamp():
+                info = source.stat()
+                return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+            def tails():
+                return any(p.exists() and p.stat().st_size for p in (
+                    pathlib.Path(str(source)+"-wal"),pathlib.Path(str(source)+"-journal")))
+            before = stamp()
+            if not tails():
+                # A closed, stable image can be copied sequentially on an SD card.
+                # Hold the raw descriptor until the source SQLite transaction closes.
+                with temporary.open("wb") as out:
+                    for block in iter(lambda: original.read(MIB), b""):
+                        check_free(target.parent,reserve)
+                        out.write(block)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if stamp()!=before or tails() or temporary.stat().st_size!=before[2]:
+                    raise CheckpointError("Offline SQLite source changed during its image copy")
+            else:
+                # A live WAL needs SQLite's pinned read snapshot. Abort a repeatedly
+                # restarted or locked backup instead of spinning on the same pages.
+                progress_time, best_remaining = time.monotonic(), None
+                def progress(status, remaining, _total):
+                    nonlocal progress_time, best_remaining
+                    check_free(target.parent,reserve)
+                    if status not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and (best_remaining is None or remaining < best_remaining):
+                        best_remaining, progress_time = remaining, time.monotonic()
+                    if time.monotonic()-progress_time > 15:
+                        raise CheckpointError("Offline SQLite backup made no progress")
+                with contextlib.closing(sqlite3.connect(temporary)) as dst:
+                    src.backup(dst,pages=256,progress=progress)
+        os.replace(temporary,target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def stage(config, home, digest, *, initialize=False, source_database=None,

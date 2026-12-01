@@ -29,6 +29,7 @@ from .service_checkpoint import (
 from .service_authority import ScopedAuthority
 from .controller_authority import ControllerAuthority
 from .controller_restore import materialize, reset_restore_projections
+from .controller_standby import AutomaticStandby
 from .controller_seed_seal import open_verified
 from .controller_prestage import authority_files, claim_seed, record_validated_seed, verify_replayed_prepare
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
@@ -369,6 +370,7 @@ class CheckpointHelper:
         self.archive_gc = None
         self.unsettled_root = False
         self.lock = asyncio.Lock()
+        self.standby = AutomaticStandby(self) if config.get("authority_kind") == "controller" and config.get("controller_standby_root") else None
         self.connection = None
         self.registered_epoch = None
         self.lan_peers = {}
@@ -750,13 +752,22 @@ class CheckpointHelper:
         return reply
 
     async def prepare(self,request):
+        standby=getattr(self,"standby",None)
+        if standby:
+            async with standby.preparation():
+                return await self._prepare(request,standby)
+        return await self._prepare(request,None)
+
+    async def _prepare(self,request,standby):
         b=binding(request.get("binding"))
         await self.validate(b)
         async with self.lock:
             prior=await asyncio.to_thread(self.store.receipt,request)
             phase=await asyncio.to_thread(self.store.phase)
             if prior and phase and phase["binding"]==b:
-                if self.config.get("authority_kind") == "controller":
+                if standby:
+                    await asyncio.to_thread(standby.replay,b,phase["checkpoint"])
+                elif self.config.get("authority_kind") == "controller":
                     await asyncio.to_thread(verify_replayed_prepare, self.config["authority_home"], b, phase["checkpoint"])
                 await self.validate(b)
                 return prior
@@ -810,14 +821,15 @@ class CheckpointHelper:
                 await self.archive.restore(b, head)
                 packet = await asyncio.to_thread(self.store.get, ref)
             await self.validate(b)
-            seeded = self.config.get("authority_kind") == "controller" and await asyncio.to_thread(
-                claim_seed, self.config["authority_home"])
-            locked = await asyncio.to_thread(open_verified, self.config, ref["digest"]) if seeded else None
+            target, routing = (await asyncio.to_thread(standby.choose,b,ref,packet) if standby else (self.config,None))
+            seeded = target.get("authority_kind") == "controller" and await asyncio.to_thread(
+                claim_seed, target["authority_home"])
+            locked = await asyncio.to_thread(open_verified, target, ref["digest"]) if seeded else None
             try:
                 if not locked:
                     await asyncio.to_thread(lambda: restore_state(
-                        self.config["authority_home"], self.config["private_dir"],
-                        packet, self.config, self.store.chunks.get))
+                        target["authority_home"], target["private_dir"],
+                        packet, target, self.store.chunks.get))
                 await self.validate(b)
                 await asyncio.to_thread(self.store.select_witnessed,ref)
                 if self.config.get("authority_kind") == "controller":
@@ -830,9 +842,14 @@ class CheckpointHelper:
                 if locked:
                     await asyncio.to_thread(locked.check)
                 if seeded:
-                    await asyncio.to_thread(record_validated_seed, self.config["authority_home"], b, ref["digest"])
+                    await asyncio.to_thread(record_validated_seed, target["authority_home"], b, ref["digest"])
                     await self.validate(b)
-                return await asyncio.to_thread(self.store.prepare,request,ref)
+                if standby:
+                    await asyncio.to_thread(standby.intent,routing)
+                response=await asyncio.to_thread(self.store.prepare,request,ref)
+                if standby:
+                    await asyncio.to_thread(standby.finish,routing)
+                return response
             finally:
                 if locked:
                     await asyncio.to_thread(locked.close)
@@ -1807,6 +1824,16 @@ class AuthorityDaemon:
 
 
 async def run(config,role):
+    if role == "authority" and config.get("authority_kind") == "controller" and config.get("controller_standby_root"):
+        from .controller_standby import hold_authority_home
+        # Keep this slot unavailable to the passive builder until the daemon,
+        # its thread pools and every SQLite connection are closed.
+        with hold_authority_home(config, env_binding()) as home:
+            return await serve(dict(config, authority_home=home), role)
+    return await serve(config, role)
+
+
+async def serve(config,role):
     async with ClientSession() as session, ClientSession() as publications:
         instance=CheckpointHelper(config,session) if role=="helper" else AuthorityDaemon(config,session)
         async def read_metrics(request):
@@ -1816,6 +1843,8 @@ async def run(config,role):
             values = metrics.snapshot()
             if role == "helper":
                 values["checkpoint_catchup"] = dict(instance.catchup_progress)
+                if instance.standby:
+                    values["checkpoint_standby"] = dict(instance.standby.status)
                 values["checkpoint_storage"] = await asyncio.to_thread(instance.store.staging_status)
             return web.json_response(dict(role=role, **values),
                                      headers={"Cache-Control": "no-store"})
@@ -1876,6 +1905,8 @@ async def run(config,role):
                     tasks.append(asyncio.create_task(instance.event_loop()))
             elif config.get("authority_kind") == "controller":
                 tasks.append(asyncio.create_task(instance.watch_checkpoint_health()))
+                if instance.standby:
+                    tasks.append(asyncio.create_task(instance.standby.loop()))
                 if instance.archive and config.get("checkpoint_archive_seed") is True:
                     tasks.append(asyncio.create_task(instance.archive.seed_loop()))
             await asyncio.gather(*tasks)
