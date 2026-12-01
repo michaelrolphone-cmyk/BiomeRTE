@@ -160,7 +160,10 @@ A counted Spider walk uses the same session with action `robot.motion.command`
 and arguments such as `{"robot_id":"spider","mode":"walk","action":"forward","steps":10}`.
 It returns a run ID. The native provider renews short walks while the robot
 session, obstacle evidence and requested bounds permit motion. The actuator
-must report `completed_walk_cycles` and fresh boot-scoped motion status. A
-step denotes one complete firmware gait cycle. The terminal result includes
+must advertise `bounded_walk_cycles_v1` and report `completed_walk_cycles` in fresh
+boot-scoped motion status. A step denotes one complete firmware gait cycle.
+Each signed renewal carries the original absolute cycle target. At that boundary
+the actuator returns to stand and reports `reached_walk_target`, including
+when the provider is delayed. The terminal result includes
 the observed number of cycles and stop evidence. Replaying the same controller
 operation returns the original run.

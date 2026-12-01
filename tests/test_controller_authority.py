@@ -522,7 +522,7 @@ class ControllerTests(unittest.TestCase):
         value=self.app.call("cluster.status")
         self.assertEqual(value["mode"],"managed-controller")
         self.assertEqual(value["service_id"],B["service_id"])
-        self.assertEqual(value["placement_binding"],B)
+        self.assertEqual(value["placement_binding"], {k:v for k,v in B.items() if k != "grant_token"})
         self.marker("frozen-source")
         passive=Application(self.tmp.name)
         self.addCleanup(self.close_app,passive)

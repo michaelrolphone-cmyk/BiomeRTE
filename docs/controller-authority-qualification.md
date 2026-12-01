@@ -99,6 +99,30 @@ exact signed root and its missing blocks. Its health moves from `catching_up`
 to `complete` after it retains the verified bytes. Initial custody continues to
 require the configured replicas.
 
+#### Independent checkpoint custody during an outage
+
+The controller helper seals a checkpoint in the Site's private archive when
+no standby can acknowledge its bytes. Each block and the signed root are
+encrypted locally with AES-256-GCM. The associated data binds the object
+kind, digest, service, and checkpoint scope. The archive uses the existing
+private bucket and coordinator authentication. Helpers with a standby
+acknowledgement bypass the archive. Configure `checkpoint_archive_origin`
+as the HTTPS origin of the trusted Site that hosts the durable witness.
+The existing production event-authorization URL selects its Git-pinned
+witness origin. An empty string disables archive access on that helper.
+
+The new helper reports `recoverable_checkpoint` in its authenticated phase
+response. Upgrade helpers before admitting the new authority. A witnessed
+operation returns success after independent byte custody and witness commit.
+If neither an eligible standby nor the archive can acknowledge a new root,
+the caller receives `202 durability_pending` and the previous recoverable
+head remains current. Retry with the original request ID. A replacement with
+stale local bytes restores the exact witness head from the archive, checks
+the signature, scope and each block digest, then resumes normal preparation.
+An already-active runtime continues serving reads and local-durability writes
+during a loss of independent custody. Fresh preparation requires its signed
+baseline and the existing fencing checks.
+
 The private logical `node.json` can contain:
 
 ```json

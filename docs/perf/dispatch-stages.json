@@ -1,0 +1,480 @@
+{
+  "format": "managed-runtime-dispatch-stages/1",
+  "boundary": "Real daemon StageTimes from a separate signed Pi-online workload on loopback; per-stage nearest-rank durations in milliseconds. Concurrent batches may serve more than one request.",
+  "measurements": [
+    {
+      "controller_source": {
+        "commit": "bd712cf4eb8d4c9fbcb7d40f943ef554c0e992ad",
+        "modified": false,
+        "python_tree_sha256": "0df4ddf80215c96a1d6d42669016caaea50c9557880dab6d9155f853ce688f86"
+      },
+      "gateway_source": {
+        "commit": "f6553c4a7a3efd327400b331f9035df55209d45f",
+        "modified": false,
+        "python_tree_sha256": "8d81c3a4eaeea67f18ad5cc10232c5fc7d55112778949b497fcfe3fc484ffb8a"
+      },
+      "stage_times_ms": [
+        {
+          "activity": "batch",
+          "stage": "lock_wait",
+          "count": 6,
+          "p50": 0.003,
+          "p95": 0.005,
+          "max": 0.005
+        },
+        {
+          "activity": "batch",
+          "stage": "operations",
+          "count": 6,
+          "p50": 16.34,
+          "p95": 42.08,
+          "max": 42.08
+        },
+        {
+          "activity": "batch",
+          "stage": "phase",
+          "count": 6,
+          "p50": 1.705,
+          "p95": 3.656,
+          "max": 3.656
+        },
+        {
+          "activity": "batch",
+          "stage": "prior_publish",
+          "count": 6,
+          "p50": 0.244,
+          "p95": 0.629,
+          "max": 0.629
+        },
+        {
+          "activity": "batch",
+          "stage": "result_publish",
+          "count": 6,
+          "p50": 63.846,
+          "p95": 95.041,
+          "max": 95.041
+        },
+        {
+          "activity": "batch",
+          "stage": "validate",
+          "count": 6,
+          "p50": 0.613,
+          "p95": 0.738,
+          "max": 0.738
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "lock_wait",
+          "count": 1,
+          "p50": 0.007,
+          "p95": 0.007,
+          "max": 0.007
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "operation",
+          "count": 1,
+          "p50": 7.669,
+          "p95": 7.669,
+          "max": 7.669
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "phase",
+          "count": 1,
+          "p50": 32.604,
+          "p95": 32.604,
+          "max": 32.604
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "prior_publish",
+          "count": 1,
+          "p50": 3.582,
+          "p95": 3.582,
+          "max": 3.582
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "result_publish",
+          "count": 1,
+          "p50": 0.227,
+          "p95": 0.227,
+          "max": 0.227
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "validate",
+          "count": 1,
+          "p50": 0.517,
+          "p95": 0.517,
+          "max": 0.517
+        },
+        {
+          "activity": "general",
+          "stage": "lock_wait",
+          "count": 9,
+          "p50": 0.006,
+          "p95": 0.006,
+          "max": 0.006
+        },
+        {
+          "activity": "general",
+          "stage": "operation",
+          "count": 9,
+          "p50": 5.924,
+          "p95": 7.55,
+          "max": 7.55
+        },
+        {
+          "activity": "general",
+          "stage": "phase",
+          "count": 9,
+          "p50": 1.795,
+          "p95": 2.484,
+          "max": 2.484
+        },
+        {
+          "activity": "general",
+          "stage": "prior_publish",
+          "count": 9,
+          "p50": 0.287,
+          "p95": 0.449,
+          "max": 0.449
+        },
+        {
+          "activity": "general",
+          "stage": "result_publish",
+          "count": 9,
+          "p50": 51.599,
+          "p95": 68.829,
+          "max": 68.829
+        },
+        {
+          "activity": "general",
+          "stage": "validate",
+          "count": 9,
+          "p50": 0.627,
+          "p95": 1.212,
+          "max": 1.212
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "lock_wait",
+          "count": 8,
+          "p50": 0.006,
+          "p95": 0.008,
+          "max": 0.008
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "operation",
+          "count": 8,
+          "p50": 6.343,
+          "p95": 10.9,
+          "max": 10.9
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "phase",
+          "count": 8,
+          "p50": 1.858,
+          "p95": 2.415,
+          "max": 2.415
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "prior_publish",
+          "count": 8,
+          "p50": 0.282,
+          "p95": 0.405,
+          "max": 0.405
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "result_publish",
+          "count": 8,
+          "p50": 44.134,
+          "p95": 57.573,
+          "max": 57.573
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "validate",
+          "count": 8,
+          "p50": 0.687,
+          "p95": 1.051,
+          "max": 1.051
+        }
+      ]
+    },
+    {
+      "controller_source": {
+        "commit": "1945974196401a750c9c01d548a7cf179c77a1e4",
+        "modified": false,
+        "python_tree_sha256": "5fd03cb903e5bdac7c89b02154cb9e16b9fc722944d6b65a0e51214967431832"
+      },
+      "gateway_source": {
+        "commit": "f6553c4a7a3efd327400b331f9035df55209d45f",
+        "modified": false,
+        "python_tree_sha256": "8d81c3a4eaeea67f18ad5cc10232c5fc7d55112778949b497fcfe3fc484ffb8a"
+      },
+      "stage_times_ms": [
+        {
+          "activity": "batch",
+          "stage": "lock_wait",
+          "count": 7,
+          "p50": 0.002,
+          "p95": 0.003,
+          "max": 0.003
+        },
+        {
+          "activity": "batch",
+          "stage": "operations",
+          "count": 7,
+          "p50": 17.956,
+          "p95": 46.23,
+          "max": 46.23
+        },
+        {
+          "activity": "batch",
+          "stage": "phase",
+          "count": 7,
+          "p50": 2.188,
+          "p95": 4.235,
+          "max": 4.235
+        },
+        {
+          "activity": "batch",
+          "stage": "prior_publish",
+          "count": 7,
+          "p50": 0.249,
+          "p95": 0.731,
+          "max": 0.731
+        },
+        {
+          "activity": "batch",
+          "stage": "result_publish",
+          "count": 7,
+          "p50": 63.902,
+          "p95": 99.553,
+          "max": 99.553
+        },
+        {
+          "activity": "batch",
+          "stage": "validate",
+          "count": 7,
+          "p50": 0.687,
+          "p95": 1.77,
+          "max": 1.77
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "lock_wait",
+          "count": 1,
+          "p50": 0.006,
+          "p95": 0.006,
+          "max": 0.006
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "operation",
+          "count": 1,
+          "p50": 4.976,
+          "p95": 4.976,
+          "max": 4.976
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "phase",
+          "count": 1,
+          "p50": 47.676,
+          "p95": 47.676,
+          "max": 47.676
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "prior_publish",
+          "count": 1,
+          "p50": 0.85,
+          "p95": 0.85,
+          "max": 0.85
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "result_publish",
+          "count": 1,
+          "p50": 0.185,
+          "p95": 0.185,
+          "max": 0.185
+        },
+        {
+          "activity": "diagnostic",
+          "stage": "validate",
+          "count": 1,
+          "p50": 0.54,
+          "p95": 0.54,
+          "max": 0.54
+        },
+        {
+          "activity": "general",
+          "stage": "lock_wait",
+          "count": 9,
+          "p50": 0.005,
+          "p95": 0.018,
+          "max": 0.018
+        },
+        {
+          "activity": "general",
+          "stage": "operation",
+          "count": 9,
+          "p50": 5.627,
+          "p95": 10.266,
+          "max": 10.266
+        },
+        {
+          "activity": "general",
+          "stage": "phase",
+          "count": 9,
+          "p50": 1.982,
+          "p95": 2.596,
+          "max": 2.596
+        },
+        {
+          "activity": "general",
+          "stage": "prior_publish",
+          "count": 9,
+          "p50": 0.316,
+          "p95": 1.048,
+          "max": 1.048
+        },
+        {
+          "activity": "general",
+          "stage": "result_publish",
+          "count": 9,
+          "p50": 39.252,
+          "p95": 75.243,
+          "max": 75.243
+        },
+        {
+          "activity": "general",
+          "stage": "validate",
+          "count": 9,
+          "p50": 0.573,
+          "p95": 1.597,
+          "max": 1.597
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "lock_wait",
+          "count": 5,
+          "p50": 0.004,
+          "p95": 0.007,
+          "max": 0.007
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "operation",
+          "count": 5,
+          "p50": 6.43,
+          "p95": 7.502,
+          "max": 7.502
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "phase",
+          "count": 5,
+          "p50": 1.976,
+          "p95": 2.905,
+          "max": 2.905
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "prior_publish",
+          "count": 5,
+          "p50": 0.295,
+          "p95": 0.371,
+          "max": 0.371
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "result_publish",
+          "count": 5,
+          "p50": 45.419,
+          "p95": 52.305,
+          "max": 52.305
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "validate",
+          "count": 5,
+          "p50": 0.848,
+          "p95": 1.116,
+          "max": 1.116
+        }
+      ]
+    },
+    {
+      "controller_source": {
+        "commit": "f97ea0b4a0d3052d72c1526ad1f50f74dc6fa9df",
+        "modified": false,
+        "python_tree_sha256": "3aedf54cb1c9226b316f0ffe9f4d707eb16010e62db12e09704e6bedfd3f554e"
+      },
+      "gateway_source": {
+        "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+        "modified": false,
+        "python_tree_sha256": "00efe2e6ee89c33dc1122b507d2413367977a996116b52e2ed072abc5c3fb121"
+      },
+      "stage_times_ms": [
+        {
+          "activity": "diagnostic",
+          "stage": "operation",
+          "count": 4,
+          "p50": 5.405,
+          "p95": 9.858,
+          "max": 9.858
+        },
+        {
+          "activity": "discovery",
+          "stage": "operation",
+          "count": 3,
+          "p50": 8.278,
+          "p95": 10.477,
+          "max": 10.477
+        },
+        {
+          "activity": "general",
+          "stage": "operation",
+          "count": 9,
+          "p50": 18.647,
+          "p95": 36.504,
+          "max": 36.504
+        },
+        {
+          "activity": "provider_progress",
+          "stage": "operation",
+          "count": 12,
+          "p50": 12.144,
+          "p95": 17.538,
+          "max": 17.538
+        },
+        {
+          "activity": "reservation",
+          "stage": "operation",
+          "count": 8,
+          "p50": 1059.072,
+          "p95": 1079.218,
+          "max": 1079.218
+        },
+        {
+          "activity": "result_status",
+          "stage": "operation",
+          "count": 10,
+          "p50": 0.812,
+          "p95": 15.676,
+          "max": 15.676
+        }
+      ]
+    }
+  ]
+}

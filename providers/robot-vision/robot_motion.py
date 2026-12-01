@@ -15,7 +15,7 @@ LEASE_US = 400000
 
 
 def validate_intent(inputs, identity, control):
-    allowed = {"robot_id", "mode", "action", "angles_deg", "duration_ms", "stance_mask", "offsets_deg"}
+    allowed = {"robot_id", "mode", "action", "angles_deg", "duration_ms", "stance_mask", "offsets_deg", "cycle_target", "cycle_start"}
     if set(inputs) - allowed or inputs.get("robot_id") != identity["robot_id"]:
         raise ValueError("motion_robot_identity_required")
     mode, action = inputs.get("mode"), inputs.get("action")
@@ -23,6 +23,12 @@ def validate_intent(inputs, identity, control):
             action not in control["modes"].get(mode, ())):
         raise ValueError("unknown_motion_mode_or_action")
     additional = set(inputs) - {"robot_id", "mode", "action"}
+    if mode == "walk" and additional == {"cycle_target", "cycle_start"}:
+        target = inputs["cycle_target"]
+        if type(target) is not int or not 0 <= target < 2**32 or type(inputs["cycle_start"]) is not bool:
+            raise ValueError("invalid_gait_cycle_target")
+        return {"mode": "walk_counted_start" if inputs["cycle_start"] else "walk_counted_renew",
+                "action": action, "cycle_target": target}
     if mode == "calibration":
         from spider_actuator import valid_offsets
         if additional != {"offsets_deg"} or not valid_offsets(inputs["offsets_deg"]):
@@ -59,6 +65,8 @@ def capture_binding(packet):
 def command_ready(packet, mode):
     motion = packet["spider_motion"]
     ready = motion.get("actuator_ready") if packet.get("type") == "spider_actuator.v1" else motion.get("uart_ready")
+    if mode in ("walk_counted_start","walk_counted_renew") and motion.get("bounded_walk_cycles_v1") is not True:
+        return False
     if mode == "gait" and motion.get("timed_gaits") is not True:
         return False
     return (mode == "origin" or ready is True) and (
@@ -77,6 +85,8 @@ def sign(packet, desired, sequence, secret, *, issued=None, expires=None):
     result = {"type": WIRE, "session": session, "receiver_id": receiver, "sequence": sequence,
               **desired, "issued_monotonic_us": issued, "expires_monotonic_us": expires}
     fields = [WIRE, session, receiver, sequence, desired["mode"], desired["action"], issued, expires]
+    if desired["mode"] in ("walk_counted_start","walk_counted_renew"):
+        fields.append(desired["cycle_target"])
     if desired["mode"] in ("joint_pose", "factory_frame"):
         fields += [desired["duration_ms"], desired["stance_mask"], ",".join(map(str, desired["angles_deg"]))]
     if desired["mode"] == "calibration":

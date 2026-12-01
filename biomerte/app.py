@@ -328,10 +328,13 @@ def approve(tx, ctx, fingerprint, scopes):
 
 @op('system.info', write=False)
 def info(tx, ctx):
-    return {'node': ctx.app.node, 'site': ctx.app.site, 'realm': ctx.scope, 'version': '0.1.0',
+    result = {'node': ctx.app.node, 'site': ctx.app.site, 'realm': ctx.scope, 'version': '0.1.0',
             'release': release_identity(),
             'shared_backend': 'etcd' if ctx.app.stores['site'].remote else 'sqlite',
             'position': tx.db.execute('SELECT seq FROM position WHERE id=1').fetchone()[0]}
+    if ctx.scope == 'site' and getattr(ctx.app, 'controller_read_endpoint', None):
+        result['controller_read_lan'] = dict(ctx.app.controller_read_endpoint)
+    return result
 
 
 @op('cluster.status', write=False)
@@ -344,7 +347,8 @@ def cluster_status(tx, ctx):
                 'controller_aliases':sorted(ctx.app.controller_aliases),
                 'replica_workers':managed.get('replica_workers',[]),
                 'replication_policy':managed.get('replication_policy','available-peers'),
-                'placement_binding':getattr(ctx.app,'controller_binding',None),
+                'placement_binding':{k:v for k,v in (getattr(ctx.app,'controller_binding',None) or {}).items()
+                                     if k != 'grant_token'},
                 'freshness_evidence':'Current grant and exact durable head are checked by the service helper and coordinator.'}
     marker = ctx.app._controller_management() if ctx.scope == 'site' else None
     if marker:

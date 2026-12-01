@@ -90,3 +90,21 @@ class GrantTests(unittest.IsolatedAsyncioTestCase):
         worker.accept_controller_fence("sensor", dict(token, boot_epoch="bootB-12", grant_generation=1))
         with self.assertRaises(Fault):
             worker.accept_controller_fence("sensor", token)
+
+    def test_stream_only_poll_and_configuration_reject_a_superseded_controller(self):
+        remote = types.SimpleNamespace(node="provider", site="site", realm="site")
+        worker = Worker(str(pathlib.Path(self.tmp.name, "stream-worker.sqlite")), remote, [])
+        self.addCleanup(worker.db.close)
+        current = dict(service_id="site", boot_epoch="boot-2", grant_generation=5)
+        previous = dict(current, grant_generation=4)
+        worker.accept_controller_fence("robot:1", current)
+        remote.call = lambda *args: dict(fences=[], actions=[], activations=[],
+            streams=[dict(id="control", resource="robot", guard="robot:1")], controller_fence=previous)
+        worker.stream_handler = lambda _: self.fail("Superseded poll handed out a stream")
+        with self.assertRaisesRegex(Fault, "Superseded controller grant"):
+            worker.once(reconcile_receipts=False)
+        worker.accept_controller_fence("robot", current)
+        with patch("biomerte.worker.subprocess.call") as run:
+            with self.assertRaisesRegex(Fault, "Superseded controller grant"):
+                worker.configure(dict(id="activation", resource="robot", controller_fence=previous), ["/bin/true"])
+            run.assert_not_called()

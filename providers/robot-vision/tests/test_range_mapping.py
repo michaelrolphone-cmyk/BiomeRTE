@@ -118,33 +118,55 @@ class RangeTests(unittest.TestCase):
         self.addCleanup(nav.close)
         fence = dict(lease="operator",generation=4,created_at=time.time(),operation_id="work-id")
         self.service.robot_sessions.apply({"action":"open"},fence)
-        origin, last, stopped, completed, gap = None, None, False, 0, False
+        origin, last, target, stopped, gap = None, None, None, False, False
+        baseline = 2**32-4  # The absolute target wraps during the walk.
+        completed = baseline
+        # A real scheduler can pause a heavily loaded runner past an entire gait.
+        # Drive sensor time and the provider's renewal waits from the same clock;
+        # actuator deadlines, counts, cancellation and session checks stay intact.
+        clock = SimpleNamespace(now=time.monotonic(),time=time.time)
+        clock.monotonic = lambda: clock.now
+        def wait_for_tick(seconds):
+            # The final target occurs during the in-flight lease while the provider is descheduled.
+            if origin is not None and not stopped and clock.now-origin >= 4.85:
+                seconds += 1.
+            clock.now += seconds
+            return nav.cancel.is_set()
         pulses = []
         def actuator(_, operation, inputs, deadline=None):
-            nonlocal origin, last, stopped, completed, gap
-            now = time.monotonic()
+            nonlocal origin, last, target, stopped, completed, gap
+            now = clock.monotonic()
             if operation.endswith(".status"):
                 if origin and not stopped:
-                    completed = int((now-origin)/.13)
-                motion = dict(state=0 if origin is None or stopped else 1, action="forward",session="firmware-session",
-                    joints={"actuator_boot":"boot"}, completed_walk_cycles=completed,control_source="socket",battery_percent=90)
+                    count = min(int((min(last,now)-origin)/.5), (target-baseline) % 2**32)
+                    completed = (baseline+count) % 2**32
+                    stopped = completed == target or now >= last
+                motion = dict(state=0 if origin is None or stopped else 1, action="stand" if stopped else "forward",
+                    session="firmware-session", joints={"actuator_boot":"boot"}, bounded_walk_cycles_v1=True,
+                    completed_walk_cycles=completed,control_source="socket",battery_percent=90)
+                if stopped and completed == target:
+                    motion["reached_walk_target"] = target
                 return dict(availability="available",motion_sample_fresh=True,command_route_ready=True,motion=motion)
             if inputs["mode"] == "stop":
                 stopped = True
             else:
                 if last is not None and now >= last:
                     gap = True
+                self.assertEqual(inputs["cycle_start"], origin is None)
+                self.assertEqual(inputs["cycle_target"], 6)
+                target = inputs["cycle_target"]
                 pulses.append(now)
                 origin = now if origin is None else origin
                 last = deadline
             return dict(availability="available",delivery="queued")
         def location():
-            now = time.monotonic()
+            now = clock.monotonic()
             self.graph.live_scan = (now,np.array([[1.,0,.06]]))
             return dict(valid=True,world_id="house",T_world_body=np.eye(4).tolist(),range_revision=1,observed_monotonic_s=now)
         req = {"action":"robot.motion.command","arguments":dict(robot_id="spider",mode="walk",action="forward",steps=10)}
         safe = {(i,j) for i in range(-3,4) for j in range(-3,4)}
-        with patch.object(self.graph,"location",location), patch("range_navigation.cells_for_route",return_value=(safe,safe)), \
+        with patch("range_navigation.time",clock), patch.object(nav.cancel,"wait",wait_for_tick), \
+                patch.object(self.graph,"location",location), patch("range_navigation.cells_for_route",return_value=(safe,safe)), \
                 patch("robot_motion.request",actuator):
             initial = self.service.robot_sessions.query(self.service,req,fence)
             nav.thread.join(3)
@@ -154,7 +176,9 @@ class RangeTests(unittest.TestCase):
         self.assertEqual(result["completed_steps"],10)
         self.assertEqual(result["stop_delivery"],"observed_gait_stopped")
         self.assertGreater(len(pulses),10)
+        self.assertLessEqual(max(b-a for a,b in zip(pulses,pulses[1:])), .101)
         self.assertFalse(gap)
+        self.assertGreater(clock.now-last, .5)
 
     def test_running_pulse_is_bounded_and_stops_on_cancel_and_session_loss(self):
         points, normals = walls()

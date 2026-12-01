@@ -92,6 +92,44 @@ static void verifyCompleteCycles() {
     }
 }
 
+static void verifyBoundedWalk() {
+    const Message walk{Kind::Walk, Action::Forward, 1, 320};
+    const uint32_t goal = 10, wrongGoal = 11, tooFar = 101, zero = 0;
+    MotionEngine motion;
+    assert(!motion.command(walk, 0, false, &goal, false));
+    assert(!motion.command(walk, 0, false, &tooFar, true));
+    assert(!motion.command(walk, 0, false, &zero, true));
+    assert(motion.command(walk, 0, false, &goal, true));
+    assert(!motion.command(walk, 1, false, &goal, true));
+    assert(!motion.command(walk, 1, false, &wrongGoal, false));
+    const Message turn{Kind::Walk, Action::TurnRight, 2, 320};
+    assert(!motion.command(turn, 1, false, &goal, false));
+    uint32_t cycleMs = 0;
+    for (const auto& frame : forward) cycleMs += frame.durationMs;
+    const uint32_t finish = goal * cycleMs;
+    for (uint32_t now = 1; now <= finish + cycleMs; ++now) {
+        if (now % 100 == 0 && now < finish) assert(motion.command(walk, now, false, &goal));
+        // The final 320 ms renewal crosses the target. The host may stay silent indefinitely.
+        motion.tick(now, false);
+        if (now == finish) {
+            assert(motion.state() == State::Returning && motion.action() == Action::Stand);
+            assert(motion.reachedWalkTarget() && motion.completedWalkCycles() == goal);
+        }
+    }
+    const uint32_t now = finish + cycleMs;
+    assert(motion.state() == State::Idle && motion.completedWalkCycles() == goal);
+    assert(!motion.command(walk, now, false, &goal));
+    assert(!motion.command(walk, now, false, &goal, true));
+    assert(motion.command({Kind::Stop, Action::None}, now, false));
+    assert(motion.reachedWalkTarget());
+    assert(motion.command(walk, now, false, &wrongGoal, true));
+    motion.tick(now + 320, false);  // Lost lease stops an incomplete walk.
+    assert(!motion.reachedWalkTarget() && motion.state() == State::Returning);
+    motion.tick(now + 320 + stand[0].durationMs, false);
+    assert(!motion.command(walk, now + 1000, false, &wrongGoal));
+    assert(motion.command(walk, now + 1000, false));  // Legacy streaming still works.
+}
+
 static void verifyStopsAndPoses() {
     MotionEngine motion;
     const auto wrap = std::numeric_limits<uint32_t>::max() - 50;
@@ -144,6 +182,7 @@ int main() {
     verifyWire();
     verifyGaits();
     verifyCompleteCycles();
+    verifyBoundedWalk();
     verifyStopsAndPoses();
     verifyCommandLeases();
 }

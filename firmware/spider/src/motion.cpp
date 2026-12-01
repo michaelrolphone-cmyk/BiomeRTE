@@ -302,7 +302,8 @@ void applyCommand(const JsonDocument& request, int64_t now) {
         const uint32_t nowMs = millis();
         if (command.message.kind != Kind::Stop && irPriority) return;
         if (command.message.kind == Kind::Stop) remote.reset();
-        if (!motion.command(command.message, nowMs, owner != ControlSource::Socket)) return;
+        if (!motion.command(command.message, nowMs, owner != ControlSource::Socket,
+                            command.countedWalk ? &command.cycleTarget : nullptr, command.countedStart)) return;
         owner = ControlSource::Socket;
     }
     acceptedSequence = command.message.sequence;
@@ -344,6 +345,8 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
 #endif
     status["timed_gaits"] = true;
     status["completed_walk_cycles"] = motion.completedWalkCycles();
+    status["bounded_walk_cycles_v1"] = true;
+    if (motion.reachedWalkTarget()) status["reached_walk_target"] = motion.completedWalkCycles();
     status["last_accepted_sequence"] = acceptedSequence;
     status["last_acknowledged_sequence"] = acceptedSequence;
     status["action"] = actionLabel(motion.action());

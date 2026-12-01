@@ -812,7 +812,8 @@ def pending(tx, ctx, provider, limit=64, lease='', generation=None):
             continue
         try:
             # Reconnection must use the same authority checks as stream.attach.
-            streams.append(valid_stream(tx, ctx, grant))
+            valid_stream(tx, ctx, grant)
+            streams.append(dict(grant, guard=tx.need('leases', grant['lease'])['guard']))
         except Fault:
             continue
     observe_contact(ctx, provider)

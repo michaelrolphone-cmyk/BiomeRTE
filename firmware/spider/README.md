@@ -205,6 +205,22 @@ verify a new boot ID, the requested `spider_motion.ota_release`, the stored
 trims, and a ready actuator socket. Firmware accepts password-authenticated,
 signed updates independently of the camera and control connection.
 
+Session-counted walks require the `lafvin-motion` actuator image that
+advertises `spider_motion.bounded_walk_cycles_v1` and publishes
+`spider_motion.completed_walk_cycles`. The counter increases
+once per completed factory walking program and resets with the actuator
+boot. Signed `walk_counted_start` and `walk_counted_renew` commands carry
+the same absolute target. At that cycle boundary the board returns to stand,
+reports `reached_walk_target`, and rejects stale renewals. Inspect
+`robot.motion.status` after enrollment for this feature flag, counter,
+`joints.actuator_boot`, the current motion session, fresh telemetry, and
+the expected signed `ota_release`. Test a short bounded walk on the
+qualified rig and compare its final counter and stop receipt to
+`robot.run.status`. The provider withholds counted walks when the
+feature flag or counter is absent. The ESP32 camera/BNO085 image supplies independent
+orientation and range telemetry and has its own build and qualification.
+
+
 Factory routines live in the provider's `spider_factory_routines.py`. After a
 button press the sender waits for each joint frame to finish on the ESP8266
 before starting the next. The actuator advertises `factory_frame_v1` for the

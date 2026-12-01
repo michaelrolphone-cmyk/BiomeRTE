@@ -9,23 +9,37 @@ import time
 import uuid
 
 import biomerte
+from biomerte.identity import fingerprint, generate, sign
 
 from managed import revision
 from replica import Replica
+
+
+def provider_envelope(site, actor, operation, arguments):
+    body = dict(site=site.daemon.app.site, realm='site', controller=site.identity['node'],
+                operation=operation, arguments=arguments, id=uuid.uuid4().hex)
+    return dict(body, auth=dict(actor=actor, signature=sign(site.sensor_keys[actor], body)))
 
 
 def prepare(site, lease):
     operation = uuid.uuid4().hex
     claim = dict(provider=lease['provider'], operation=operation, generation=lease['generation'])
     sample = dict(resource=lease['resource'], action=operation)
-    args = [
+    operations = [
         ('cap.invoke', dict(lease=lease['id'], generation=lease['generation'], operation=operation,
                             release_after_result=False, inputs={})),
         ('provider.claim', claim),
         ('provider.result', dict(claim, state='succeeded', result={'result': sample})),
         ('cap.status', dict(operation=operation)),
     ]
-    return sample, [(op, site.signed(op, body, consumer=True)) for op, body in args]
+    frames = []
+    for op, args in operations:
+        if op.startswith('provider.'):
+            envelope = provider_envelope(site, lease['provider'], op, args)
+        else:
+            envelope = site.signed(op, args, consumer=True)
+        frames.append((op, envelope))
+    return sample, frames
 
 
 async def wave(site, leases, count, delay_ms):
@@ -74,13 +88,21 @@ async def run():
         def seed(op, args):
             return site.daemon.app.call(op, args, uuid.uuid4().hex)
         leases = []
+        site.sensor_keys = {}
         for index in range(5):
-            resource, provider = f'isolated-sensor-{index}', f'sensor-worker-{index}'
+            resource = f'isolated-sensor-{index}'
+            key_path = str(site.root / (resource + '.key'))
+            public = generate(key_path)
+            provider = fingerprint(public)
+            site.sensor_keys[provider] = key_path
+            site.daemon.app.stores['site'].execute(lambda tx: tx.put('peers', provider, dict(
+                id=provider, key=public, enabled=True, scopes=['cap.fenced', 'provider.claim', 'provider.result'])))
             contract = 'robot.vision.status:1' if index % 2 == 0 else 'robot.ahrs.status:1'
             seed('cap.offer', dict(contract=contract, provider=provider, resource=resource, capacity=1,
                  lease_class='persistent', configuration={'effect_class':'read','max_concurrent_reads':4}))
             lease = seed('cap.acquire', dict(task=resource, resource=resource, contract=contract))
-            seed('cap.fenced', dict(provider=provider, lease=lease['id'], generation=lease['generation']))
+            fence = dict(provider=provider, lease=lease['id'], generation=lease['generation'])
+            site.daemon.authority.call(provider_envelope(site, provider, 'cap.fenced', fence), False)
             leases.append(lease)
         await site.daemon.publish()
         results = []
@@ -94,7 +116,7 @@ async def run():
                                     fleet_vs_solo=round(fleet['elapsed_ms'] / solo['elapsed_ms'], 3)))
         return dict(format='fresh-managed-telemetry/1', trials=results,
                     transport='Real signed gateway HTTPS, authority WS and WAL transactions on loopback',
-                    sensor='Controlled nonphysical service, 0 and 100 ms per independently claimed sample')
+                    sensor='Five scoped provider identities; 0 and 100 ms per independently claimed sample')
     finally:
         execution = getattr(getattr(site, 'daemon', None), 'execution', None)
         if execution is not None:

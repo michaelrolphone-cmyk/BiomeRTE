@@ -36,12 +36,30 @@ public:
     State state() const { return state_; }
     Action action() const { return action_; }
     uint32_t completedWalkCycles() const { return completedCycles_; }
+    bool reachedWalkTarget() const { return targetReached_; }
     uint8_t stance() const { return stance_; }
     uint8_t keyframe() const { return active_.length ? frame_ : 255; }
 
-    bool command(const Message& message, uint32_t now, bool requireHeartbeat = true) {
+    bool command(const Message& message, uint32_t now, bool requireHeartbeat = true,
+                 const uint32_t* cycleTarget = nullptr, bool countedStart = false) {
         if (!isCommand(message)) return false;
         tick(now, requireHeartbeat);
+        if (cycleTarget) {
+            const uint32_t remaining = *cycleTarget - completedCycles_;
+            if (message.kind != Kind::Walk || remaining == 0 || remaining > 100) return false;
+            if (countedStart) {
+                if (state_ != State::Idle) return false;
+            } else if (!boundedWalk_ || cycleTarget_ != *cycleTarget || action_ != message.action) {
+                return false;
+            }
+            boundedWalk_ = true;
+            cycleTarget_ = *cycleTarget;
+            targetReached_ = false;
+        } else if (message.kind == Kind::Walk || message.kind == Kind::Gait || message.kind == Kind::Pose ||
+                   message.kind == Kind::JointPose || message.kind == Kind::FactoryFrame) {
+            boundedWalk_ = false;
+            targetReached_ = false;
+        }
         lastLink_ = now;
         switch (message.kind) {
             case Kind::Walk:
@@ -102,6 +120,11 @@ public:
                 return;
             }
             ++completedCycles_;
+            if (boundedWalk_ && completedCycles_ == cycleTarget_) {
+                targetReached_ = true;
+                stop(now);
+                return;
+            }
             // A direction press owns one complete factory program. Renewals only
             // decide whether to wrap; they never truncate or rewind a keyframe.
             if (completeCycle_ && now - walkStart_ >= walkLease_) {
@@ -129,6 +152,7 @@ private:
     }
 
     void stop(uint32_t now) {
+        boundedWalk_ = false;
         if (state_ != State::Returning && (state_ != State::Idle || action_ != Action::Stand)) {
             start(Action::Stand, State::Returning, now);
         }
@@ -142,7 +166,8 @@ private:
     size_t frame_ = 0;
     uint32_t started_ = 0;
     uint32_t lastLink_ = 0;
-    uint32_t completedCycles_ = 0;
+    uint32_t completedCycles_ = 0, cycleTarget_ = 0;
+    bool boundedWalk_ = false, targetReached_ = false;
     uint32_t walkStart_ = 0;
     uint16_t walkLease_ = 0;
     bool completeCycle_ = false;

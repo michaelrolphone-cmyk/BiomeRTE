@@ -373,6 +373,7 @@ class Worker:
     def configure(self, a, argv):
         if not isinstance(argv, list) or not argv or not os.path.isabs(argv[0]):
             raise Fault('Invalid setup argv')
+        self.accept_controller_fence(a['resource'], a.get('controller_fence'))
         # Reconfiguration adapters must support repeated desired-state application.
         try:
             ret = subprocess.call(argv, timeout=self.timeout)
@@ -670,7 +671,7 @@ class Worker:
         if reconcile_receipts and receipt_maintenance is None:
             self.recover_result_acknowledgements()
         queue = self.remote.call('provider.poll', dict(self.lease_binding, provider=self.remote.node))
-        for name in ('fences', 'actions', 'activations'):
+        for name in ('fences', 'actions', 'activations', 'streams'):
             for item in queue.get(name, []):
                 guard = item.get('guard', item.get('resource'))
                 if guard:

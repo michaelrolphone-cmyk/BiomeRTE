@@ -93,6 +93,7 @@ class Transport:
         self.key = secret(config["coordinator_key_file"])
         self.grants = {}
         self.revoked = set()
+        self.denied_read_bindings = set()
         self.validation_lock = asyncio.Lock()
         self.membership = None
         self.membership_lock = asyncio.Lock()
@@ -116,6 +117,10 @@ class Transport:
 
     async def validate(self, current_binding, preparing=True):
         return await self.check_grant(current_binding, preparing)
+
+    def is_revoked(self, current_binding):
+        key = tuple(binding(current_binding).values())
+        return key in self.revoked or key in self.denied_read_bindings
 
     def revoke(self, current_binding):
         key = tuple(binding(current_binding).values())
@@ -149,6 +154,10 @@ class Transport:
                 if exc.status in (401, 403, 409):
                     self.grants.pop((key, preparing), None)
                 raise
+            if self.config.get("controller_read_lan") and not preparing and (
+                    value.get("reason") == "stale_or_revoked_grant" or
+                    value.get("boot_epoch") != current_binding["boot_epoch"]):
+                self.denied_read_bindings.add(key)
             ttl = value.get("lease_ttl_s", 0)
             if (value.get("valid") is not True or value.get("boot_epoch") != current_binding["boot_epoch"]
                     or type(ttl) not in (int, float) or not math.isfinite(ttl) or key in self.revoked):
@@ -163,6 +172,7 @@ class Transport:
                            if entry[0] > time.monotonic()}
             self.grants[(key, preparing)] = (deadline, value)
             if not preparing:
+                self.denied_read_bindings.discard(key)
                 self.grants[(key, True)] = (deadline, value)
             return value
 
@@ -757,18 +767,25 @@ class CheckpointHelper:
                                     self.config["replica_workers"],b["boot_epoch"])
             ref=selected["head"]
             try:
-                packet=await asyncio.to_thread(self.store.get,ref)
-            except CheckpointError:
-                source=workers.get(selected["source"])
-                if source is None:
-                    raise Fault("Current checkpoint source is unavailable",503)
-                reply=await self.transport.request("/api/service-checkpoints/get",{
-                    "service_id":self.config["service_id"],"worker":source,"checkpoint":ref})
-                if not same_ref(reply.get("checkpoint"),ref) or reply.get("status")!=200:
-                    raise Fault("Checkpoint reply does not match selected witness",503)
-                packet=reply["result"]["package"]
-            await self.fetch_chunks(b, packet, workers.get(selected["source"]))
-            await asyncio.to_thread(self.store.retain,packet)
+                try:
+                    packet=await asyncio.to_thread(self.store.get,ref)
+                except CheckpointError:
+                    source=workers.get(selected["source"])
+                    if source is None:
+                        raise Fault("Current checkpoint source is unavailable",503)
+                    reply=await self.transport.request("/api/service-checkpoints/get",{
+                        "service_id":self.config["service_id"],"worker":source,"checkpoint":ref})
+                    if not same_ref(reply.get("checkpoint"),ref) or reply.get("status")!=200:
+                        raise Fault("Checkpoint reply does not match selected witness",503)
+                    packet=reply["result"]["package"]
+                await self.fetch_chunks(b, packet, workers.get(selected["source"]))
+                await asyncio.to_thread(self.store.retain,packet)
+            except (Fault, CheckpointError, ChunkError, ClientError, OSError, asyncio.TimeoutError):
+                # A peer can disconnect between its custody receipt and the download.
+                if not self.archive or not head or not same_ref(head, ref):
+                    raise
+                await self.archive.restore(b, head)
+                packet = await asyncio.to_thread(self.store.get, ref)
             await self.validate(b)
             await asyncio.to_thread(self.store.select_witnessed,ref)
             if self.config.get("authority_kind") == "controller":
@@ -798,7 +815,10 @@ class CheckpointHelper:
                     self.unsettled_root or self.confirmed_controller_checkpoint is None):
                 # An earlier CAS may have succeeded despite a lost reply. Rebase
                 # the snapshot on the exact witnessed root, never on a local draft.
-                observation, _ = await self.status()
+                observation, current = await self.status()
+                if (self.unsettled_root and not self.archive
+                        and not set(current).difference((self.config["worker_id"],))):
+                    raise CustodyPending()
                 base = observation.get("head")
                 if base:
                     draft = await asyncio.to_thread(self.store.packet)
@@ -825,7 +845,7 @@ class CheckpointHelper:
                     await self.validate(b)
                     self.controller_checkpoint_refresh_at = time.monotonic() + 60
                     self.replication = ("complete" if set(workers) == set(self.config["replica_workers"])
-                                        else "degraded")
+                                        else "archived" if self.archive_recoverable == (b, ref) else "degraded")
                     return {"checkpoint": ref, "replication": self.replication}
                 await self.seed_verified_blocks(b, status, workers)
             self.unsettled_root = True
@@ -1111,6 +1131,64 @@ class CheckpointHelper:
             finally:
                 self.connection=None
             await asyncio.sleep(1)
+
+
+class ControllerAdmission:
+    """Bound shared reader capacity and resource backlogs across local and cloud RPC."""
+    def __init__(self, daemon):
+        self.daemon = daemon
+        self.outstanding = Counter()
+        self.resources = Counter()
+        self.semaphores = {}
+        self.readers = asyncio.Semaphore(16)
+        self.limit = 64
+
+    def reserve(self, message, band, key):
+        limit = min(self.limit, self.daemon.config.get("admission_band_limits", {}).get(band, 32))
+        if (self.outstanding[band] >= limit or key is not None and
+                self.resources[key] >= self.daemon.config.get("admission_resource_limit", 8)):
+            reply = self.daemon.authority_response(message, self.daemon.binding)
+            reply.update(status=429, error="Managed controller is busy", band=band, retry_after=1)
+            return reply
+        self.outstanding[band] += 1
+        if key is not None:
+            self.resources[key] += 1
+        return None
+
+    def release(self, band, key):
+        self.outstanding[band] -= 1
+        if key is not None:
+            self.resources[key] -= 1
+            if not self.resources[key]:
+                del self.resources[key]
+
+    async def dispatch(self, message, band, received, timeout):
+        deadline = received + timeout
+        reading = read_only(message)
+        try:
+            if reading:
+                semaphore = self.readers
+            else:
+                semaphore = self.semaphores.setdefault(band, asyncio.Semaphore(
+                    1 if band == "event_management" else 16))
+            if semaphore.locked():
+                await asyncio.wait_for(semaphore.acquire(), max(0, deadline - time.monotonic()))
+            else:
+                await semaphore.acquire()
+            try:
+                with metrics.dispatch(band, received, read_only=reading):
+                    return await self.daemon.dispatch(message, deadline=deadline)
+            finally:
+                semaphore.release()
+        except asyncio.TimeoutError:
+            reply = self.daemon.authority_response(message, self.daemon.binding)
+            reply.update(status=503, error="Managed controller request expired before dispatch")
+            return reply
+        except Exception:
+            LOG.exception("Controller dispatch failed for band=%s", band)
+            reply = self.daemon.authority_response(message, self.daemon.binding)
+            reply.update(status=500, error="Controller request failed")
+            return reply
 
 
 class AuthorityDaemon:
@@ -1478,37 +1556,18 @@ class AuthorityDaemon:
                                  "grant_generation": self.last_generation}
         return response
 
+    @property
+    def admission(self):
+        if not hasattr(self, "_admission"):
+            self._admission = ControllerAdmission(self)
+        return self._admission
+
     async def serve_controller_socket(self, ws):
         runs, publishers = set(), []
-        outstanding, resources = Counter(), Counter()
-        semaphores = {}
-        timeout, limit = 20.0, 64
-        configured = self.config.get("admission_band_limits", {})
-        resource_limit = self.config.get("admission_resource_limit", 8)
-        async def serve(message, band, key, received):
-            deadline = received + timeout
-            try:
-                semaphore = semaphores.setdefault(band, asyncio.Semaphore(
-                    1 if band == "event_management" else 16))
-                await asyncio.wait_for(semaphore.acquire(), max(0, deadline - time.monotonic()))
-                try:
-                    with metrics.dispatch(band, received, read_only=read_only(message)):
-                        reply = await self.dispatch(message, deadline=deadline)
-                finally:
-                    semaphore.release()
-            except asyncio.TimeoutError:
-                reply = self.authority_response(message, self.binding)
-                reply.update(status=503, error="Managed controller request expired before dispatch")
-            except Exception:
-                LOG.exception("Controller dispatch failed for band=%s", band)
-                reply = self.authority_response(message, self.binding)
-                reply.update(status=500, error="Controller request failed")
-            finally:
-                outstanding[band] -= 1
-                if key is not None:
-                    resources[key] -= 1
-                    if not resources[key]:
-                        del resources[key]
+        admission = self.admission
+        timeout = 20.0
+        async def serve(message, band, received):
+            reply = await admission.dispatch(message, band, received, timeout)
             if not ws.closed:
                 await ws.send_json(reply)
 
@@ -1520,7 +1579,7 @@ class AuthorityDaemon:
                 if message.get("type") == "registered":
                     negotiated = message.get("rpc_limit", 64)
                     if type(negotiated) is int and negotiated > 0:
-                        limit = negotiated
+                        admission.limit = negotiated
                     negotiated = message.get("rpc_timeout_s", 20)
                     if type(negotiated) in (int, float) and math.isfinite(negotiated) and negotiated > 0:
                         timeout = negotiated
@@ -1534,18 +1593,18 @@ class AuthorityDaemon:
                         self.transport.revoke(self.binding)
                     continue
                 band, key = self.authority_request_band(message), resource_key(message)
-                band_limit = min(limit, configured.get(band, 32))
-                if outstanding[band] >= band_limit or key is not None and resources[key] >= resource_limit:
-                    reply = self.authority_response(message, self.binding)
-                    reply.update(status=429, error="Managed controller is busy", band=band, retry_after=1)
-                    await ws.send_json(reply)
+                busy = admission.reserve(message, band, key)
+                if busy:
+                    await ws.send_json(busy)
                     continue
-                outstanding[band] += 1
-                if key is not None:
-                    resources[key] += 1
-                task = asyncio.create_task(serve(message, band, key, time.monotonic()))
+                task = asyncio.create_task(serve(message, band, time.monotonic()))
                 runs.add(task)
-                task.add_done_callback(runs.discard)
+                def finished(task, band=band, key=key):
+                    # This also runs if disconnection cancelled the task before
+                    # its first instruction. The same capacity is reused on reconnect.
+                    admission.release(band, key)
+                    runs.discard(task)
+                task.add_done_callback(finished)
         finally:
             # Unstarted transactions are cancelled. The daemon-owned writer
             # completes its current transaction and dirty mark across reconnects.
@@ -1667,16 +1726,20 @@ async def run(config,role):
                               lan_port, ssl_context=tls).start()
         adapter_tls = tls if not lan_port or urlsplit(config.get("adapter_url", "")).scheme == "https" else None
         await web.TCPSite(runner,"0.0.0.0",port,ssl_context=adapter_tls).start()
-        tasks=[asyncio.create_task(loop())]
-        if role=="authority":
-            if instance.execution is not None:
-                instance.publication_session = publications
-            tasks.append(asyncio.create_task(instance.maintenance_loop()))
-            if instance.events is not None:
-                tasks.append(asyncio.create_task(instance.event_loop()))
-        elif config.get("authority_kind") == "controller":
-            tasks.append(asyncio.create_task(instance.watch_checkpoint_health()))
+        read_runner = None
+        tasks = []
         try:
+            if role == "authority" and instance.execution is not None:
+                from . import controller_lan
+                read_runner = await controller_lan.start(instance)
+                instance.publication_session = publications
+            tasks.append(asyncio.create_task(loop()))
+            if role=="authority":
+                tasks.append(asyncio.create_task(instance.maintenance_loop()))
+                if instance.events is not None:
+                    tasks.append(asyncio.create_task(instance.event_loop()))
+            elif config.get("authority_kind") == "controller":
+                tasks.append(asyncio.create_task(instance.watch_checkpoint_health()))
             await asyncio.gather(*tasks)
         finally:
             for task in tasks:
@@ -1684,6 +1747,8 @@ async def run(config,role):
             for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            if read_runner is not None:
+                await read_runner.cleanup()
             if role == "authority" and instance.execution is not None:
                 await instance.execution.close()
             if role == "helper" and instance.archive_gc:

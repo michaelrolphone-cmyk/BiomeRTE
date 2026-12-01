@@ -21,7 +21,7 @@ Use `--mode` for one condition. Use `--lan` on builds supporting peer TLS to adv
 
 ## Observed comparison
 
-All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `6c7eb0c` with gateway `2a817eb`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
+All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `f97ea0b` with gateway `2a817eb`. The published controller commit `b001f2f0dbd1c29d1d5e6fbf21ffd55f8aa299d4` carries the same Git tree `be3fe3ba98e4e97267fe037b81b5d1c38b915a44`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
 
 | One mixed burst, Pi online | `bd712cf` | `1945974` (#299) | Candidate |
 | --- | ---: | ---: | ---: |
@@ -31,11 +31,13 @@ All three online runs completed the same 46 managed RPCs. The first two used gat
 | Full checkpoint status requests | 17 | 0 | 0 |
 | Single-block uploads / bulk uploads | 161 / 0 | 160 / 0 | 0 / 2 |
 | Root commits requested | 17 | 16 | 2 |
-| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 67.0 ms |
-| Acquire p95, including witness wait | 190 ms | 176 ms | 1,085 ms |
-| Release p95, including witness wait | 127 ms | 149 ms | 1,070 ms |
+| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 29.0 ms |
+| Acquire p95, including witness wait | 190 ms | 176 ms | 1,095 ms |
+| Release p95, including witness wait | 127 ms | 149 ms | 1,062 ms |
 
-The one-second debounce makes witnessed operations slower in this low-latency online fixture. With two seconds of delay per Pi message, both original versions returned 15 HTTP 503s among the first 24 calls. The candidate completed the full lifecycle with 38 HTTP 200s and eight HTTP 202s for the four committed acquires and their releases. With the Pi offline, all 46 RPCs completed with HTTP 200. A ten-second gateway stall delayed cloud-route calls on all versions, including the candidate. The authority-side timing starts when a message arrives at its WebSocket.
+The independent stage capture (`dispatch-stages.json`) shows that on `bd712cf`, the result publication of a request batch took 63.85 ms at p50 and 95.04 ms at p95 on loopback. Executing the batch operations took 16.34 ms at p50 and 42.08 ms at p95. PR #299 still had a 99.55 ms p95 result publication. The candidate removes both publication stages from reads.
+
+The one-second debounce makes witnessed operations slower in this low-latency online fixture. With two seconds of delay per Pi message, both original versions returned 15 HTTP 503s among the first 24 calls. The candidate completed the full lifecycle with 38 HTTP 200s and eight HTTP 202s for the four committed acquires and their releases. With the Pi offline and no independent byte archive provisioned, 38 calls returned HTTP 200. All four acquires and their releases returned HTTP 202 durability pending. The runtime withheld a durability acknowledgement while the only up-to-date bytes remained on the owner. A ten-second gateway stall delayed cloud-route calls on all versions, including the candidate. The authority-side timing starts when a message arrives at its WebSocket.
 
 To isolate the remaining read overhead, `status-read-comparison.json` runs three presigned comparisons at each boundary. Both variants verify every caller's original signature and return twenty distinct replies through the real authority WebSocket. The updated runtime groups identical, simultaneous `cap.status` result lookups only within one committed SQLite snapshot and signed actor/address/arguments. Later callers open a fresh snapshot.
 
@@ -60,7 +62,15 @@ The measured wave-to-solo ratios exceed the 1.5× target. The direct-socket comp
 
 ## Production baseline
 
-The live `bd712cf-live.json` report was captured through cloud MCP. Connector queuing is included in the sample durations. Check its setup records and follow-up operation states when interpreting a 404 or ambiguous 503. Its component release includes the running app commit. The two historical replica reports contain measurements from the specified Git trees. A live probe of PR #299 is still required to qualify its production behavior.
+The live `bd712cf-live.json` report was captured through cloud MCP. Connector queuing is included in the sample durations. Check its setup records and follow-up operation states when interpreting a 404 or ambiguous 503. Its component release includes the running app commit. The two historical replica reports contain measurements from the specified Git trees. The `1945974-live.json` probe ran after PR #299 was deployed and verified in the Mac authority and both checkpoint helpers. The signed runtime itself reported commit `1945974`. The following table uses twenty concurrent cloud reads for each release. Both runs included two separate read-only sensor setup submissions, each of which returned 503.
+
+| Production cloud MCP | `bd712cf` | `1945974` (#299) |
+| --- | ---: | ---: |
+| Successful reads / HTTP 503 / missing sensor results (404) | 14 / 3 / 3 | 10 / 3 / 7 |
+| All outcomes p50 / p95 | 56.37 s / 120.67 s | 94.64 s / 109.67 s |
+| Successful reads p50 / p95 | 55.17 s / 119.73 s | 101.55 s / 110.62 s |
+
+Connector scheduling contributes to these durations. The sensor setup and subsequent action lookups preserve the original action IDs so that a lost reply can be distinguished from a visible committed result.
 
 On an enrolled host, the live mode uses the installed provider's OAuth client, requests fresh vision and AHRS status results, then starts twenty concurrent managed reads. Supply the actual resource identifiers discovered on the target. To include the reservation component, add `--echo-resources` and four different test resources offering `core.echo:1`.
 
@@ -84,3 +94,16 @@ The history test checks responses against every real-time-compatible serializati
 
 
 The fresh telemetry probe runs six trials with four signed HTTP calls per operation (`cap.invoke`, `provider.claim`, `provider.result`, `cap.status`). Each sensor returns its own action and resource ID. The probe measures one fresh sample, four on one lease, and twenty spread over five exclusive leases. It runs three trials with zero sensor delay, then three with a controlled 100 ms delay, and reports actual simultaneous sensor work and every RPC status. See `telemetry-fresh.json` for individual samples.
+
+
+With the Pi offline and a recoverable archive present, the separate `r2-archive-failover.json` run exercised the production Python helper and Cloudflare Worker protocol over loopback TLS, with a filesystem R2 binding and SQLite D1 binding. Twenty-one witnessed writes had a 1.078 s p95. The owner was lost 1.002 s after release; the promoted standby restored the release at generation 22. The placement deadline was advanced in this test. The linked standby test in `failover.json` measures actual elapsed detection and recovery time.
+
+## Isolation across logical services
+
+Run `python tests/load/service_bulkheads.py --report docs/perf/service-bulkheads.json`
+with the same gateway checkout. The test holds 64 vision RPCs open and alternates
+solo and loaded relay6ch and site-controller requests over real registered sockets.
+All 24,800 healthy-service measurements succeeded across both runs. In the longer
+run, relay6ch p95 was 0.493 ms solo and 0.472 ms loaded. Site-controller p95 was
+0.470 ms solo and 0.467 ms loaded. The shorter run measured a 0.039 ms increase
+on relay6ch. The report includes each service's independent 429 capacity check.

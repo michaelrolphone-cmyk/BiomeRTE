@@ -310,6 +310,7 @@ class Navigation:
         previous = None
         visited = set()
         step_epoch = baseline = last_pulse = None
+        gait_observed = False
         counted = "requested_steps" in run
         try:
             while not self.cancel.is_set():
@@ -362,26 +363,36 @@ class Navigation:
                     motion = status.get("motion") or {}
                     epoch = (motion.get("session"), (motion.get("joints") or {}).get("actuator_boot"))
                     cycles = motion.get("completed_walk_cycles")
-                    if (not all(value is not None for value in epoch) or type(cycles) is not int or
+                    if (motion.get("bounded_walk_cycles_v1") is not True or
+                            not all(value is not None for value in epoch) or type(cycles) is not int or
                             not 0 <= cycles < 2**32 or status.get("motion_sample_fresh",True) is not True):
                         raise ValueError("fresh_gait_cycle_feedback_required")
                     if baseline is None:
                         if motion.get("state") != 0:
                             raise ValueError("idle_gait_baseline_required")
                         baseline, step_epoch = cycles, epoch
+                    target_count = (baseline + run["requested_steps"]) % 2**32
                     completed = (cycles-baseline) % 2**32
                     if epoch != step_epoch or completed > run["requested_steps"] or completed < run["completed_steps"]:
                         raise ValueError("gait_cycle_discontinuity")
-                    if completed > run["completed_steps"] and (motion.get("action") != run["action"] or
-                            motion.get("control_source") != "socket"):
-                        raise ValueError("gait_cycle_source_changed")
+                    at_target = completed == run["requested_steps"]
+                    walking = (motion.get("state") == 1 and motion.get("action") == run["action"]
+                               and motion.get("control_source") == "socket")
+                    if at_target:
+                        reached = motion.get("reached_walk_target")
+                        if (type(reached) is not int or reached != target_count or motion.get("state") not in (0,3)
+                                or motion.get("control_source") != "socket"):
+                            raise ValueError("gait_target_unconfirmed")
+                    elif not walking and (gait_observed or completed > run["completed_steps"]):
+                        raise ValueError("gait_interrupted")
+                    gait_observed = gait_observed or walking
                     with self.lock:
                         if run["completed_steps"] != completed:
                             run["completed_steps"] = completed
                             self.world.save_run(self.graph.robot, run)
-                        if completed == run["requested_steps"]:
+                        if at_target:
                             self._stop(run)
-                    if completed == run["requested_steps"]:
+                    if at_target:
                         self._confirm_counted_stop(run, epoch, cycles)
                         with self.lock:
                             self._finish(run,"finished")
@@ -442,9 +453,11 @@ class Navigation:
                         return
                     with self.service.robot_sessions.guard(*run["_owner"]):
                         run["_commanded"] = True
+                        intent = dict(robot_id=self.graph.robot, mode="walk", action=action, **dict(zip(SESSION,run["_owner"])))
+                        if counted:
+                            intent.update(cycle_target=target_count, cycle_start=last_pulse is None)
                         last_pulse = time.monotonic()+seconds
-                        receipt = self._motion(robot_motion.COMMAND,
-                             dict(robot_id=self.graph.robot, mode="walk", action=action, **dict(zip(SESSION,run["_owner"]))),last_pulse)
+                        receipt = self._motion(robot_motion.COMMAND, intent, last_pulse)
                     if receipt.get("availability") != "available":
                         raise ValueError("motion_pulse_unavailable")
                 self.cancel.wait(min(seconds/3,.10) if counted else seconds)
@@ -461,7 +474,9 @@ class Navigation:
             reply = self._motion(robot_motion.STATUS,{})
             motion = reply.get("motion") or {}
             observed = motion.get("session"), (motion.get("joints") or {}).get("actuator_boot")
-            if observed != epoch or motion.get("completed_walk_cycles") != cycles:
+            if (observed != epoch or motion.get("completed_walk_cycles") != cycles or
+                    type(motion.get("reached_walk_target")) is not int or motion["reached_walk_target"] != cycles or
+                    motion.get("bounded_walk_cycles_v1") is not True or motion.get("control_source") != "socket"):
                 raise ValueError("gait_stop_count_unconfirmed")
             if (reply.get("availability") == "available" and reply.get("motion_sample_fresh",True) is True
                     and motion.get("state") in (0,3)):

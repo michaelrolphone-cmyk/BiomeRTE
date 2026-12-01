@@ -32,6 +32,7 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
         self.block = self.store.chunks.put(self.raw)
         self.helper = CheckpointHelper.__new__(CheckpointHelper)
         self.helper.store = self.store
+        self.helper.archive = None
         self.helper.config = dict(authority_kind="controller",
             service_id="controller", worker_id="mac", replica_workers=["mac"],
             request_timeout_s=15, authority_home="/isolated/authority",
