@@ -258,6 +258,39 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         release = self.signed("cap.release", dict(lease=first["result"]["id"], generation=1))
         self.assertEqual((await self.daemon.dispatch(release))["result"]["generation"], 2)
 
+    async def test_witness_timing_tracks_pending_and_confirmed_receipt_without_envelope(self):
+        from biomerte.store import digest
+        from biomerte.witness_timing import TRACE_LIMIT, WitnessTiming, mark
+        msg = self.signed("cap.acquire", {"task":"private-load-name", "contract":"core.echo:1"})
+        expected = digest(["admin", msg["envelope"]["id"]])
+        self.config["witness_wait_s"] = .02
+        pending = await self.daemon.dispatch(msg)
+        self.assertEqual(pending['status'], 202)
+        await self.start_publisher()
+        await self.daemon.execution.wait_for(self.daemon.execution.sequence)
+        replay = await self.daemon.dispatch(msg)
+        self.assertEqual(replay['status'], 200)
+        diag = self.daemon.execution.witness_timing.snapshot()
+        wait, confirmed = diag['waits'][-2:]
+        self.assertEqual((wait['receipt_key'], confirmed['receipt_key']), (expected, expected))
+        self.assertEqual((wait['outcome'], confirmed['outcome']), ('timeout', 'confirmed'))
+        self.assertGreater(wait['required_seq'], wait['published_at_finish'])
+        self.assertGreaterEqual(confirmed['published_at_finish'], wait['required_seq'])
+        self.assertLessEqual(wait['writer_entered_ms'], wait['wait_started_ms'])
+        self.assertLessEqual(wait['wait_started_ms'], wait['ended_ms'])
+        self.assertTrue(any(w['snapshot_floor_seq'] >= wait['required_seq'] and w['outcome']=='confirmed'
+                            for w in diag['windows']))
+        for secret in ("private-load-name", msg['envelope']['auth']['signature'], self.actor):
+            self.assertNotIn(secret, str(diag))
+        isolated = WitnessTiming()
+        for i in range(TRACE_LIMIT + 3):
+            with isolated.window(checkpoint_sequence=i):
+                mark('snapshot')
+        recent = isolated.snapshot()['windows']
+        self.assertEqual((len(recent), recent[0]['checkpoint_sequence']), (TRACE_LIMIT, 3))
+        self.assertIn('snapshot', recent[-1]['stages_ms'])
+        self.assertLess(len(json.dumps(diag)), 4096)
+
     async def test_queued_write_rechecks_grant_and_commit_rolls_back_on_revocation(self):
         entered, proceed = threading.Event(), threading.Event()
         valid = True

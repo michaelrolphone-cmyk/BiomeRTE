@@ -89,11 +89,18 @@ def check_database_files(home, live=None):
             raise CheckpointError("Standby SQLite aliases a live controller file")
 
 
-def claim_seed(home):
-    """Fence offline writers before the normal helper opens this mounted database."""
+@contextlib.contextmanager
+def preparing_home(home):
     home = pathlib.Path(home)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     with exclusive(home) as fd:
+        yield fd
+
+
+def claim_seed(home, directory_fd=None):
+    """Fence offline writers before the normal helper opens this mounted database."""
+    home = pathlib.Path(home)
+    with (preparing_home(home) if directory_fd is None else contextlib.nullcontext(directory_fd)) as fd:
         seed = (home / MARKER).is_file()
         if not seed and (home / "site.sqlite").is_file():
             return False
@@ -125,9 +132,9 @@ def verify_replayed_prepare(home, binding, digest):
             raise CheckpointError("Newly mounted standby requires a new controller preparation grant")
 
 
-def record_validated_seed(home, binding, digest):
+def record_validated_seed(home, binding, digest, directory_fd=None):
     home = pathlib.Path(home)
-    with exclusive(home) as fd:
+    with (exclusive(home) if directory_fd is None else contextlib.nullcontext(directory_fd)) as fd:
         durable_replace(home / "controller-standby-prepared", seed_proof(home, binding, digest), fd)
 
 

@@ -112,6 +112,59 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],200)
         self.assertEqual((await self.reader)['status'],200)
 
+    async def test_group_of_twenty_subscribers_gets_one_new_signed_capture(self):
+        reads = [dict(self.read_args, not_before_ms=time.time_ns()//1_000_000) for _ in range(20)]
+        group = asyncio.create_task(self.call('holder', 'cap.read_many', {'reads':reads}))
+        async with asyncio.timeout(1):
+            while not getattr(getattr(self.daemon,'fresh_samples',None),'requests',{}):
+                await asyncio.sleep(.001)
+        challenge = (await self.call('sensor','provider.read.wait',self.offer))['result']
+        self.assertEqual((await self.call('sensor','provider.read.wait',self.offer))['result'], {})
+        signed = self.response(challenge)
+        self.assertEqual((await self.call('sensor','provider.read.sample',signed))['status'],200)
+        reply = await group
+        self.assertEqual(reply['status'],200,reply)
+        self.assertEqual(reply['result']['indices'],[0]*20)
+        sample, = reply['result']['observations']
+        self.assertEqual(sample['status'],200)
+        self.assertEqual(sample['sample']['arguments'],signed)
+        self.assertTrue(sample['signed_payload'])
+        self.daemon.publish.assert_not_awaited()
+
+    async def test_group_validates_every_signed_lease_before_acquiring_samples(self):
+        for actor, reads, expected in (
+            ('other', [self.read_args], 403),
+            ('holder', [self.read_args, dict(self.read_args, generation=0)], 409),
+            ('holder', [self.read_args, dict(self.read_args, not_before_ms=True)], 400),
+            ('holder', [self.read_args]*21, 400),
+        ):
+            reply = await self.call(actor,'cap.read_many',{'reads':reads})
+            self.assertEqual(reply['status'],expected,reply)
+            self.assertFalse(self.daemon.fresh_samples.requests)
+
+    async def test_group_keeps_the_signed_working_sensor_when_another_sensor_is_offline(self):
+        from unittest.mock import patch
+        other = dict(self.offer, resource='outdoor')
+        self.daemon.app.call('cap.offer', dict(other, lease_class='persistent',
+                        configuration={'write':False, 'fresh_samples':True}), uid())
+        second = self.daemon.authority.call(self.signed('holder','cap.acquire',
+                   dict(task='second', resource='outdoor', contract='temp:1')),False)
+        self.daemon.authority.call(self.signed('sensor','cap.fenced',
+                   dict(provider=self.provider, lease=second['id'], generation=second['generation'])),False)
+        reads = [dict(self.read_args, lease=second['id'], generation=second['generation']), self.read_args]
+        with patch('biomerte.fresh_reads.WAIT_S', .5):
+            task = asyncio.create_task(self.call('holder','cap.read_many',{'reads':reads}))
+            async with asyncio.timeout(1):
+                while len(getattr(getattr(self.daemon,'fresh_samples',None),'requests',{})) != 2:
+                    await asyncio.sleep(.001)
+            challenge = (await self.call('sensor','provider.read.wait',self.offer))['result']
+            self.assertEqual((await self.call('sensor','provider.read.sample',self.response(challenge)))['status'],200)
+            result = (await task)['result']
+        self.assertEqual(result['indices'], [0,1])
+        self.assertEqual([row['status'] for row in result['observations']], [503,200])
+        self.assertNotIn('sample', result['observations'][0])
+        self.assertEqual(result['observations'][1]['sample']['arguments']['resource'],'thermometer')
+
     async def test_subscribers_cutoff_rechecked_against_same_valid_sample(self):
         c=await self.challenge()
         sampled = self.response(c)

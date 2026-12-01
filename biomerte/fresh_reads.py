@@ -3,11 +3,11 @@ import asyncio
 import time
 import uuid
 
-from .api import op, validate
+from .api import OPERATIONS as DIRECTORY, op, validate
 from .store import Fault, digest, encode
 from . import providers, redeployment
 
-OPERATIONS = frozenset(('cap.read', 'provider.read.wait', 'provider.read.sample'))
+OPERATIONS = frozenset(('cap.read', 'cap.read_many', 'provider.read.wait', 'provider.read.sample'))
 MAX_PENDING = 32
 MAX_BYTES = 128 * 1024
 WAIT_S = 3
@@ -61,6 +61,27 @@ def read(tx, ctx, lease, generation, not_before_ms):
         raise Fault('Freshness cutoff must be a past UTC millisecond timestamp')
     scope(tx, ctx, row['provider'], row['resource'], row['contract'])
     return {k: row[k] for k in ('id', 'generation', 'provider', 'resource', 'contract')}
+
+
+@op('cap.read_many', 'reads:list', False)
+def read_many(tx, ctx, reads):
+    """Authorize one observation per held lease for up to twenty concurrent reads."""
+    if not 1 <= len(reads) <= 20:
+        raise Fault('Expected one to twenty held sensor reads')
+    unique, indices = {}, []
+    for item in reads:
+        validate(DIRECTORY['cap.read'][1], item)
+        cutoff = item['not_before_ms']
+        if not 0 < cutoff <= time.time_ns() // 1_000_000:
+            raise Fault('Freshness cutoff must be a past UTC millisecond timestamp')
+        key = (item['lease'], item['generation'])
+        if key not in unique:
+            admission = read(tx, ctx, **item)
+            unique[key] = dict(index=len(unique), admission=admission, cutoff=cutoff)
+        group = unique[key]
+        group['cutoff'] = max(group['cutoff'], cutoff)
+        indices.append(group['index'])
+    return {'groups':list(unique.values()), 'indices':indices}
 
 
 @op('provider.read.wait', 'provider:str resource:str contract:str', False)
@@ -201,12 +222,34 @@ class Rendezvous:
             signed_payload = encode({key: value for key, value in envelope.items() if key != 'auth'})
             request['sample'].set_result((envelope, signed_payload))
             return {'accepted': True}
+        if operation == 'cap.read_many':
+            async def observe(group):
+                try:
+                    value = await self.observe(daemon, envelope, deadline, group['admission'], group['cutoff'])
+                    return {'status': 200, **value}
+                except Fault as error:
+                    return {'status': error.status, 'error': str(error)}
+            samples = await asyncio.gather(*(observe(group) for group in admission['groups']))
+            # Recheck the whole signed request after the slowest group settles.
+            signed = [result['sample'] for result in samples if result['status'] == 200]
+            await self.authorize(daemon, (envelope, *signed))
+            return {'observations':samples, 'indices':admission['indices']}
+        return await self.observe(daemon, envelope, deadline, admission, args['not_before_ms'])
+
+    async def observe(self, daemon, envelope, deadline, admission, cutoff):
+        loop = asyncio.get_running_loop()
         key = (admission['id'], admission['generation'])
         required = daemon.execution.required_witness({('lease', key[0]), ('resource', admission['resource'])})
         if required > daemon.execution.published:
             if not await daemon.execution.wait_for(required):
                 raise Fault('Fresh sensor lease still awaits its durability fence', 503)
-            admission, = await self.authorize(daemon, (envelope,))
+            current, = await self.authorize(daemon, (envelope,))
+            if envelope['operation'] == 'cap.read_many':
+                authorized = [group['admission'] for group in current['groups']]
+            else:
+                authorized = [current]
+            if admission not in authorized:
+                raise Fault('Held sensor scope changed while waiting for its durability fence', 409)
         offer = (admission['provider'], admission['resource'], admission['contract'])
         request = self.requests.get(key)
         if request is None:
@@ -218,6 +261,8 @@ class Rendezvous:
             request = self.requests[key] = dict(scope=offer, challenge=challenge, sent_at=None, retried=False,
                                                 hint=uuid.uuid4().hex, retry_hint=uuid.uuid4().hex,
                                                 sample=loop.create_future(), subscribers=0)
+        if request['subscribers'] >= max(1, daemon.config.get('fresh_subscribers_per_lease', 24)):
+            raise Fault('Fresh sensor subscriber capacity reached', 429)
         request['subscribers'] += 1
         try:
             self.deliver(offer)
@@ -226,7 +271,7 @@ class Rendezvous:
                     sample, signed_payload = await asyncio.shield(request['sample'])
             except TimeoutError:
                 raise Fault('Fresh sample did not arrive before the deadline', 503)
-            if sample['arguments']['observed_at_ms'] < args['not_before_ms']:
+            if sample['arguments']['observed_at_ms'] < cutoff:
                 raise Fault('Observation is older than the requested freshness cutoff', 409)
             # One new committed snapshot rechecks both original signatures, site
             # scopes, the lease generation, provider membership and placement.

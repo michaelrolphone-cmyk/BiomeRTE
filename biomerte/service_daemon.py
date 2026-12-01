@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import base64
 import contextlib
+from functools import cached_property
 import hmac
 import json
 import logging
@@ -20,6 +21,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from .runtime_metrics import metrics
 from . import checkpoint_peer, fresh_reads
 from .checkpoint_archive import CheckpointArchive, CustodyPending
+from .witness_timing import WitnessTiming, epoch_ms, mark as witness_mark
 from .app import Application
 from .store import Store, Fault
 from .service_checkpoint import (
@@ -31,7 +33,7 @@ from .controller_authority import ControllerAuthority
 from .controller_restore import materialize, reset_restore_projections
 from .controller_standby import AutomaticStandby
 from .controller_seed_seal import open_handoff
-from .controller_prestage import authority_files, claim_seed, record_validated_seed, verify_replayed_prepare
+from .controller_prestage import authority_files, claim_seed, preparing_home, record_validated_seed, verify_replayed_prepare
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
                                 UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest)
 from .managed_execution import ManagedExecution, hands_out_work, read_only, resource_key
@@ -229,6 +231,26 @@ async def local_rpc(session, url, token, body, timeout=15, ca_file=None):
         if response.status != 200:
             raise Fault("Private adapter returned HTTP"+str(response.status),response.status)
         return await response.json()
+
+
+async def prepare_disk(function, *args):
+    """Finish an in-flight filesystem operation before releasing the preparation lock."""
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Cancelling to_thread's awaiter cannot stop the underlying OS thread.
+        # A repeated deadline/cancellation must not let a newer grant race it.
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
 
 
 def restore_state(home, private_dir, packet, config, chunk_reader=None):
@@ -629,7 +651,16 @@ class CheckpointHelper:
             self.replication = "degraded"
             raise CustodyPending()
 
+    @cached_property
+    def witness_timing(self):
+        return WitnessTiming()
+
     async def publish_packet(self,b,packet,workers=None,require_all=False,*,reaffirm=None):
+        ref = checkpoint_ref(packet)
+        with self.witness_timing.window(checkpoint_sequence=ref["sequence"]):
+            return await self._publish_packet(b,packet,workers,require_all,reaffirm=reaffirm)
+
+    async def _publish_packet(self,b,packet,workers,require_all,*,reaffirm):
         await self.validate(b)
         controller = self.config.get("authority_kind") == "controller"
         if workers is None:
@@ -650,11 +681,16 @@ class CheckpointHelper:
         async def replicate(publication, recipients):
             if recipients:
                 await self.replicate_chunks(b, packet, recipients)
-            return await self.transport.request("/api/service-checkpoints/replicate", publication)
+            witness_mark("peer_blocks")
+            result = await self.transport.request("/api/service-checkpoints/replicate", publication)
+            witness_mark("remote_witness")
+            return result
 
+        witness_mark("membership")
         acknowledged_targets = targets
         try:
             await self.ensure_remote_custody(b, packet, targets, reaffirm)
+            witness_mark("independent_custody")
             publication = body
             if (controller and not targets and not require_all and not getattr(self, "catching_up", ())
                     and self.witness_reference_epoch == b["boot_epoch"]):
@@ -686,6 +722,7 @@ class CheckpointHelper:
                                             (worker, row["worker_incarnation"]) in joining and
                                             (worker, row["worker_incarnation"]) in self.catching_up)]
                 await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
+                witness_mark("fallback_custody")
                 reply = await replicate(dict(body, targets=acknowledged_targets), acknowledged_targets)
                 self.replication = ("complete" if len(acknowledged_targets) + 1 ==
                     len(self.config["replica_workers"]) else "degraded")
@@ -734,6 +771,7 @@ class CheckpointHelper:
                                     lagging=bool(getattr(self, "catching_up", ())))
         else:
             await asyncio.to_thread(self.store.published, reference)
+        witness_mark("local_retention")
         if controller:
             self.witness_reference_epoch = (b["boot_epoch"]
                 if reply.get("owner_only_witness_reference") is True else None)
@@ -760,13 +798,13 @@ class CheckpointHelper:
 
     async def _prepare(self,request,standby):
         b=binding(request.get("binding"))
-        await self.validate(b)
         async with self.lock:
+            await self.validate(b)
             prior=await asyncio.to_thread(self.store.receipt,request)
             phase=await asyncio.to_thread(self.store.phase)
             if prior and phase and phase["binding"]==b:
                 if standby:
-                    await asyncio.to_thread(standby.replay,b,phase["checkpoint"])
+                    await prepare_disk(standby.replay,b,phase["checkpoint"])
                 elif self.config.get("authority_kind") == "controller":
                     await asyncio.to_thread(verify_replayed_prepare, self.config["authority_home"], b, phase["checkpoint"])
                 await self.validate(b)
@@ -822,37 +860,43 @@ class CheckpointHelper:
                 packet = await asyncio.to_thread(self.store.get, ref)
             await self.validate(b)
             target, routing = (await asyncio.to_thread(standby.choose,b,ref,packet) if standby else (self.config,None))
-            seeded = target.get("authority_kind") == "controller" and await asyncio.to_thread(
-                claim_seed, target["authority_home"])
-            locked = await asyncio.to_thread(lambda: open_handoff(target, packet, self.store.chunks.get)) if seeded else None
+            held = contextlib.ExitStack()
+            home = target["authority_home"]
             try:
+                directory_fd = await prepare_disk(held.enter_context, preparing_home(home)) if standby else None
+                seeded = target.get("authority_kind") == "controller" and await prepare_disk(claim_seed, home, directory_fd)
+                def open_sealed():
+                    locked = open_handoff(target, packet, self.store.chunks.get)
+                    if locked:
+                        held.callback(locked.close)
+                    return locked
+                locked = await prepare_disk(open_sealed) if seeded else None
                 if not locked:
-                    await asyncio.to_thread(lambda: restore_state(
+                    await prepare_disk(lambda: restore_state(
                         target["authority_home"], target["private_dir"],
                         packet, target, self.store.chunks.get))
                 await self.validate(b)
-                await asyncio.to_thread(self.store.select_witnessed,ref)
+                await prepare_disk(self.store.select_witnessed,ref)
                 if self.config.get("authority_kind") == "controller":
                     await self.seed_verified_blocks(b, observed, workers)
                 if locked:
-                    await asyncio.to_thread(locked.check)
+                    await prepare_disk(locked.check)
                 await self.publish_packet(b,packet,workers,require_all=selected["reestablish"],
                                           reaffirm=ref if head and same_ref(head, ref) else None)
                 await self.validate(b)
                 if locked:
-                    await asyncio.to_thread(locked.check)
+                    await prepare_disk(locked.check)
                 if seeded:
-                    await asyncio.to_thread(record_validated_seed, target["authority_home"], b, ref["digest"])
+                    await prepare_disk(record_validated_seed, target["authority_home"], b, ref["digest"], directory_fd)
                     await self.validate(b)
                 if standby:
-                    await asyncio.to_thread(standby.intent,routing)
-                response=await asyncio.to_thread(self.store.prepare,request,ref)
+                    await prepare_disk(standby.intent,routing)
+                response=await prepare_disk(self.store.prepare,request,ref)
                 if standby:
-                    await asyncio.to_thread(standby.finish,routing)
+                    await prepare_disk(standby.finish,routing)
                 return response
             finally:
-                if locked:
-                    await asyncio.to_thread(locked.close)
+                await prepare_disk(held.close)
 
     async def confirm_read_baseline(self, body):
         b = binding(body.get("binding"))
@@ -1475,12 +1519,13 @@ class AuthorityDaemon:
         elif self.authority_request_band(message) == "event_management":
             result = await asyncio.shield(self.event_operation(lambda: self.apply_controller_request(message)))
         else:
+            writer_entered_ms = epoch_ms()
             result, sequence, witnessed = await execution.write(resource_key(message),
                 lambda: self.apply_controller_request(message), message=message, deadline=deadline)
             if hands_out_work(message):
                 if not await execution.wait_for(execution.required_witness(execution.scope_keys(message, result))):
                     raise Fault("Witnessed work is pending", 503)
-            elif witnessed and not await execution.wait_for(sequence):
+            elif witnessed and not await execution.wait_for_write(sequence, envelope, writer_entered_ms):
                 reply.update(status=202, durability="durability_pending")
         if not passive:
             self.require_effect()
@@ -1654,7 +1699,7 @@ class AuthorityDaemon:
     def authority_request_band(message):
         envelope = message.get("envelope") or {}
         operation = envelope.get("operation", "")
-        if operation == 'cap.read':
+        if operation in ('cap.read', 'cap.read_many'):
             return 'fresh_consumer'
         if operation == 'provider.read.wait':
             return 'fresh_provider_wait'
@@ -1841,6 +1886,13 @@ async def serve(config,role):
                     request.headers.get("Authorization", ""), "Bearer " + instance.token):
                 raise web.HTTPUnauthorized()
             values = metrics.snapshot()
+            if request.query.get("witness") == "1":
+                if role == "helper":
+                    values["checkpoint_witness_timing"] = instance.witness_timing.snapshot()
+                elif instance.execution is not None:
+                    execution = instance.execution
+                    values["checkpoint_witness_timing"] = dict(execution.witness_timing.snapshot(),
+                                                              current_seq=execution.sequence, published_seq=execution.published)
             if role == "helper":
                 values["checkpoint_catchup"] = dict(instance.catchup_progress)
                 if instance.standby:

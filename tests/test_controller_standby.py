@@ -4,6 +4,7 @@ import json
 import pathlib
 import sqlite3
 import sys
+import threading
 from unittest.mock import AsyncMock, patch
 
 from biomerte import controller_standby as standby
@@ -115,6 +116,72 @@ class AutomaticControllerStandby(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(auto.paused,1)
             await auto.cycle()
         self.assertEqual(auto.paused,0)
+
+    async def test_cancelled_process_retirement_releases_passive_pause(self):
+        helper,_ = self.configure()
+        auto = helper.standby
+        waiting = asyncio.Event()
+        class SlowExit:
+            returncode = None
+            def terminate(self):
+                pass
+            async def wait(self):
+                waiting.set()
+                await asyncio.Future()
+        auto.process = SlowExit()
+        async def prepare():
+            async with auto.preparation():
+                self.fail("cancelled preparation entered")
+        preparing = asyncio.create_task(prepare())
+        await asyncio.wait_for(waiting.wait(),2)
+        preparing.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await preparing
+        self.assertEqual(auto.paused,0)
+
+    async def test_prior_child_cannot_reopen_the_same_slot_during_new_grant_preparation(self):
+        helper,_ = self.configure()
+        self.advertise(helper,self.store.head())
+        first,second = self.request(1),self.request(2)
+        await helper.prepare(first)
+        async def check_exclusive(*args,**kwargs):
+            with self.assertRaises(BlockingIOError):
+                with standby.hold_authority_home(self.config,first["binding"]):
+                    self.fail("stale child acquired a home being recovered for another grant")
+        helper.publish_packet.side_effect = check_exclusive
+        await helper.prepare(second)
+        with standby.hold_authority_home(self.config,second["binding"]) as home:
+            self.assertEqual(home,self.config["authority_home"])
+
+    async def test_cancelled_selection_cannot_overwrite_a_newer_grant(self):
+        helper,root = self.configure()
+        self.advertise(helper,self.store.head())
+        first, second = self.request(1), self.request(2)
+        entered = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        finish = helper.standby.finish
+        def delayed_finish(record):
+            if record["grant"] == standby.grant_id(first["binding"]):
+                loop.call_soon_threadsafe(entered.set)
+                if not release.wait(5):
+                    raise RuntimeError("test selection never released")
+            finish(record)
+        with patch.object(helper.standby,"finish",side_effect=delayed_finish):
+            pending = asyncio.create_task(helper.prepare(first))
+            await asyncio.wait_for(entered.wait(),2)
+            pending.cancel()
+            successor = asyncio.create_task(helper.prepare(second))
+            try:
+                await asyncio.sleep(.05)
+                self.assertTrue(helper.lock.locked())
+                self.assertFalse(successor.done())
+            finally:
+                release.set()
+                await asyncio.gather(pending,successor,return_exceptions=True)
+        self.assertTrue(pending.cancelled())
+        self.assertEqual(successor.result()["binding"],second["binding"])
+        self.assertEqual(standby.route(self.config,root,"active.json")["grant"],standby.grant_id(second["binding"]))
 
     async def test_fallback_uses_normal_preparation_and_rejects_low_space(self):
         helper,root=self.configure()

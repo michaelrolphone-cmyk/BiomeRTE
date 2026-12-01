@@ -258,12 +258,26 @@ export const toolsList = [
   inputSchema:{type:'object',properties:{lease:{type:'string'},generation:{type:'integer',minimum:1},not_before_ms:{type:'integer',minimum:1},
    controller:{type:'string',pattern:'^[a-f0-9]{64}$'},fallback_operation:{type:'string',minLength:1,maxLength:100}},
    required:['lease','generation','not_before_ms'],additionalProperties:false}},
+ {name:'biome_sensor_read_many',description:'Read held sensors together in one authenticated controller call. Each index selects a signed observation or per-sensor error. Requests on the same lease share a new observation meeting their latest UTC cutoff.',
+  inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'},reads:{type:'array',minItems:1,maxItems:20,
+   items:{type:'object',properties:{lease:{type:'string',minLength:1},generation:{type:'integer',minimum:1},not_before_ms:{type:'integer',minimum:1}},
+    required:['lease','generation','not_before_ms'],additionalProperties:false}}},required:['reads'],additionalProperties:false},annotations:{readOnlyHint:true}},
  {name:'biome_invoke',description:'Acquire a lease, invoke with a unique command ID, then read cap.status using that ID. Follow next_call for current state. provider.poll is the worker inbox. Cached schemas select an owner with operation controller.invoke and arguments {controller,operation,arguments,realm?}. Reuse a mutation request_id only for an identical retry.',inputSchema:{type:'object',properties:{provider_context:{type:'object',properties:{provider:{type:'string'},host:{type:'string'},addresses:{type:'array',items:{type:'string'}}},required:['provider','host'],additionalProperties:false},controller:{type:'string',pattern:'^[a-f0-9]{64}$'},operation:{type:'string'},arguments:{type:'object',additionalProperties:true},request_id:{type:'string',minLength:1,maxLength:128},realm:{type:'string',enum:['site','local']}},required:['operation','arguments','request_id'],additionalProperties:false}},
  ...sessionTools
 ];
 export async function runTool(env, name, args={}) {
  if (!toolsList.some(t=>t.name===name)) return toolError('Unknown tool');
  if (!args || typeof args!=='object' || Array.isArray(args)) return toolError('Expected an arguments object');
+ if(name==='biome_sensor_read_many'){
+  const {controller,reads}=args;
+  if(Object.keys(args).some(k=>k!=='controller'&&k!=='reads')||
+     !Array.isArray(reads)||reads.length<1||reads.length>20||
+     reads.some(item=>!item||typeof item.lease!=='string'||!item.lease||!Number.isSafeInteger(item.generation)||item.generation<1||
+       !Number.isSafeInteger(item.not_before_ms)||item.not_before_ms<1||
+       Object.keys(item).some(k=>!['lease','generation','not_before_ms'].includes(k))))
+   return toolError('Expected one to twenty held sensor reads with a lease, generation and UTC cutoff');
+  return runTool(env,'biome_invoke',{...(controller===undefined?{}:{controller}),operation:'cap.read_many',arguments:{reads},request_id:'sensor-group-'+crypto.randomUUID()});
+ }
  if(name==='biome_sensor_read'){
   const {lease,generation,not_before_ms,controller,fallback_operation}=args;
   if(typeof lease!=='string'||!lease||!Number.isSafeInteger(generation)||generation<1||

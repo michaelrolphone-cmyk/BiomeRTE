@@ -9,6 +9,7 @@ from .api import OPERATIONS
 from .checkpoint_archive import CustodyPending
 from .runtime_metrics import metrics
 from .store import Fault, encode
+from .witness_timing import WitnessTiming, epoch_ms, receipt_key
 
 
 def read_only(message):
@@ -73,6 +74,7 @@ class ManagedExecution:
         self.acknowledged = asyncio.Condition()
         self.sequence = self.published = self.unscoped_witness = 0
         self.pending_witness = {}
+        self.witness_timing = WitnessTiming()
         self.custody_unavailable = False
         self.activation_lock = asyncio.Lock()
         self.active_phase = False
@@ -255,6 +257,20 @@ class ManagedExecution:
             except asyncio.TimeoutError:
                 return False
 
+    async def wait_for_write(self, sequence, envelope, writer_entered_ms):
+        trace = dict(receipt_key=receipt_key(envelope, self.daemon.app.controller_actor_aliases),
+                     writer_entered_ms=writer_entered_ms, wait_started_ms=epoch_ms(), required_seq=sequence,
+                     published_at_start=self.published, outcome='waiting')
+        self.witness_timing.waits.append(trace)
+        try:
+            confirmed = await self.wait_for(sequence)
+            trace['outcome'] = 'confirmed' if confirmed else ('custody_unavailable' if self.custody_unavailable else 'timeout')
+            return confirmed
+        finally:
+            if trace['outcome'] == 'waiting':
+                trace['outcome'] = 'interrupted'
+            trace.update(ended_ms=epoch_ms(), published_at_finish=self.published)
+
     async def publisher(self):
         delay = 1
         last_start = float("-inf")
@@ -287,7 +303,11 @@ class ManagedExecution:
                     self.changed.clear()
                     self.witness_requested.clear()
                     self.dirty_since = None
-                    await asyncio.wait_for(self.daemon.publish(), 30)
+                    with self.witness_timing.window(snapshot_floor_seq=sequence, published_before=self.published) as trace:
+                        result = await asyncio.wait_for(self.daemon.publish(), 30)
+                        checkpoint = result.get('checkpoint') if isinstance(result, dict) else None
+                        if isinstance(checkpoint, dict) and type(checkpoint.get('sequence')) is int:
+                            trace['checkpoint_sequence'] = checkpoint['sequence']
                 async with self.acknowledged:
                     self.custody_unavailable = False
                     self.published = sequence

@@ -38,7 +38,7 @@ if secure:
         ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
         ctx.check_hostname = False  # Trust the serving container's own certificate.
 token = pathlib.Path(cfg['helper_key_file']).read_text().strip()
-request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
+request = urllib.request.Request(url + '?witness=1', headers={'Authorization': 'Bearer ' + token})
 with urllib.request.urlopen(request, timeout=3, context=ctx) as response:
     print(json.dumps(json.load(response)))
 """

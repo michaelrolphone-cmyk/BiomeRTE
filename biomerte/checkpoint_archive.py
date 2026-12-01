@@ -14,6 +14,7 @@ from aiohttp import ClientError, ClientTimeout
 from .checkpoint_chunks import UPLOAD_BATCH_BYTES, state_blocks
 from .checkpoint_peer import batches
 from .runtime_metrics import metrics
+from .witness_timing import mark
 from .service_checkpoint import CheckpointError, canonical, checkpoint_ref, same_ref
 from .store import Fault
 
@@ -94,6 +95,8 @@ class CheckpointArchive:
             outcome = 'cancelled'
             raise
         finally:
+            if op in ("missing", "put", "seal", "seal-delta"):
+                mark("archive_" + op)
             if metrics.archive_request(op, outcome, started_at):
                 logging.getLogger(__name__).warning("Checkpoint archive %s failed (%s) after %.3fs",
                                                      op, outcome, time.monotonic() - started_at)

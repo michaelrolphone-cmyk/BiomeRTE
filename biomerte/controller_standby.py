@@ -198,18 +198,21 @@ class AutomaticStandby:
         async with self.control:
             self.paused += 1
             self.revision += 1
-            if self.process and self.process.returncode is None:
-                self.process.terminate()
-                try:
-                    await asyncio.wait_for(self.process.wait(),3)
-                except asyncio.TimeoutError:
-                    self.process.kill()
-                    await self.process.wait()
+            process = self.process
         try:
+            if process and process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(),3)
+                except asyncio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
             yield
         finally:
-            async with self.control:
-                self.paused -= 1
+            # A cancelled wait for an exiting child must also re-enable standby work.
+            self.paused -= 1
 
     async def cycle(self):
         helper = self.helper
