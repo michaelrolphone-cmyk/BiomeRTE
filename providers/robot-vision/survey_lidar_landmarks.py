@@ -7,8 +7,9 @@ import numpy as np
 
 
 class SurveyLidarLandmarks:
-    def __init__(self, directory, atlas):
+    def __init__(self, directory, atlas, state_path=None):
         self.directory = directory
+        self.state_path = state_path or directory.parent / "biome-tof" / "latest.json"
         self.atlas = atlas
         self.key = None
         self.seen = {}
@@ -28,7 +29,7 @@ class SurveyLidarLandmarks:
         if wall-self.last_snapshot > .2 or self.snapshot is None:
             self.last_snapshot = wall
             try:
-                state = json.loads((self.directory.parent/'biome-tof'/'latest.json').read_text())
+                state = json.loads(self.state_path.read_text())
                 nav = state['inertial_navigation']
                 survey = json.loads((self.directory/'survey-world.json').read_text())
                 zero = json.loads((self.directory/'survey-pose-zero.json').read_text())

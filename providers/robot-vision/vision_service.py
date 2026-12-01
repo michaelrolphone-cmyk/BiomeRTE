@@ -29,8 +29,10 @@ from receiver_thread_stacks import thread_stack_snapshot
 import publication_trace
 from detector import ObjectDetector
 from ground_projection import calibration_errors, project_ground, visual_intrinsic_prior
-from vision_config import DEFAULT_STATE, atomic_json, load_config
+from vision_config import DEFAULT_STATE, atomic_json, load_config, sensor_transport
+from sensor_profile import bind_receivers, features, profile_packet, profile_streams, requirement, sensors
 from robot_profiles import bind_robot_state, model_definition, prepare_robot, robot_identity
+from range_contracts import RANGE_OPERATIONS
 import robot_motion
 from vision_store import VisionStore
 from metric_sessions import METRIC_CAPABILITIES, MetricCalibration
@@ -47,7 +49,7 @@ from metric_sensor_worker import MetricSensorWorker
 from rover_events import MotionEvents
 from applied_control_stream import AppliedControlStream
 from sensor_tick_stream import SensorTickStream
-from multisensor_mapping import AttitudePoseEstimator, sonar_observations, rover_sensor_mounts, SonarMetricOdometry, attitude_sample, ROVER_R_CAMERA_IMU
+from multisensor_mapping import AttitudePoseEstimator, sonar_observations, rover_sensor_mounts, SonarMetricOdometry, attitude_sample
 
 RADIO_CAPABILITIES = ["robot.radio.status", "robot.radio.localize", "robot.map.radio.read"]
 
@@ -61,8 +63,8 @@ CAPABILITIES = [
     "robot.tof.status", "robot.tof.localize",
     "robot.camera.light.status", "robot.camera.light.set",
     "robot.ahrs.status", "robot.ahrs.snapshot", "robot.ahrs.calibrate",
-    robot_motion.STATUS, robot_motion.COMMAND,
-] + ["robot.video.import.read", "robot.video.import.write", "robot.map.snapshot", "robot.vision.schemas", "robot.vision.rig.status","robot.vision.rig.configure"] + METRIC_CAPABILITIES + PORTABLE_OPERATIONS + RADIO_CAPABILITIES
+    robot_motion.STATUS, robot_motion.COMMAND, "robot.descriptor", "robot.odometry", "robot.ahrs.align",
+] + ["robot.video.import.read", "robot.video.import.write", "robot.map.snapshot", "robot.vision.schemas", "robot.vision.rig.status","robot.vision.rig.configure"] + METRIC_CAPABILITIES + PORTABLE_OPERATIONS + RADIO_CAPABILITIES + RANGE_OPERATIONS + ["robot.session.control"]
 LOG = logging.getLogger("robot-vision")
 
 
@@ -77,17 +79,26 @@ def unknown_localization(reason):
 class VisionService:
     def __init__(self, config, state_dir, *, camera=None, detector=None, backend_factory=None,
                  radio_source=None, radio_model=None, ahrs_source=None, defer_backend_start=False):
-        config = copy.deepcopy(config)
+        config = sensor_transport(copy.deepcopy(config))
         self.robot_identity = robot_identity(config)
-        self.legacy_rover = self.robot_identity["robot_id"] == "rover"
         self.state_dir = Path(state_dir)
         config = prepare_robot(config, self.state_dir, self.robot_identity)
         self.primary_camera_role = config["camera"].get("role", "front")
         bind_robot_state(self.state_dir, self.robot_identity)
-        self.robot_definition = {} if self.legacy_rover else model_definition(self.state_dir, self.robot_identity)
+        self.robot_definition = model_definition(self.state_dir, self.robot_identity)
+        ingress_path = self.state_dir / "sensor-push.json"
+        ingress = json.loads(ingress_path.read_text()) if ingress_path.is_file() else {}
+        bind_receivers(self.robot_definition, config["camera"], ingress)
+        self.profile_features = features(self.robot_definition)
+        self.legacy_rover = "legacy_rover_telemetry" in self.profile_features
+        self.sensor_profile = self.robot_definition["rig"]
+        self.stream_profile = profile_streams(self.robot_definition)
+        self.primary_camera_role = next(iter(self.stream_profile["camera_roles"]), self.primary_camera_role)
+        from robot_odometry import RobotOdometry
+        self.odometry = RobotOdometry(self.robot_definition.get("locomotion", {}))
         from shared_room import SharedRoom
         self.shared_room = (SharedRoom(config["shared_room_survey"], self.state_dir, self.robot_identity["robot_id"])
-                            if not self.legacy_rover and config.get("shared_room_survey") else None)
+                            if config.get("shared_room_survey") else None)
         from leased_publish import LiveFrames
         from dual_camera_feed import DualCameraFrames,RearCameraFrames
         from sensor_inventory import SensorInventory
@@ -99,7 +110,10 @@ class VisionService:
         self.motion_events = MotionEvents(config.get('motion_events'))
         from drive_response import CaptureDriveResponseMonitor
         self.drive_response = CaptureDriveResponseMonitor(None,config.get('drive_response',{}))
-        self.applied_controls = AppliedControlStream(self.motion_events,config.get('motion_control_stream'),self.drive_response.control)
+        def observe_control(value, received):
+            self.drive_response.control(value, received)
+            self.odometry.applied(value, received)
+        self.applied_controls = AppliedControlStream(self.motion_events, config.get('motion_control_stream'), observe_control)
         from leased_maps import LiveMap
         self.live_maps = LiveMap(world=True)
         from world_snapshot_stream import WorldSnapshotFeed
@@ -108,26 +122,27 @@ class VisionService:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.state_dir.chmod(0o700)
+        from robot_sessions import RobotSessions
+        self.robot_sessions = RobotSessions(self.state_dir)
         self.store = VisionStore(self.state_dir / "observations",
                                  max_observations=int(config.get("max_observations", 300)))
         radio_config = config.get("radio", {})
         self.radio = None
-        if radio_config.get("enabled") or radio_source is not None or radio_model is not None:
+        if "radio" in self.profile_features and (radio_config.get("enabled") or radio_source is not None or radio_model is not None):
             from radio_tracking import RadioTracking
             self.radio = RadioTracking(config["camera"], radio_config, self.state_dir,
                                        source=radio_source, model=radio_model)
-        self.capabilities = [name for name in CAPABILITIES
-                             if self.radio is not None or name not in RADIO_CAPABILITIES]
-        if not self.legacy_rover and config["camera"].get("capture_transport") == "websocket_push":
-            unsupported = {"robot.camera.light.status", "robot.camera.light.set",
-                           "robot.camera.exposure.status", "robot.camera.exposure.set"}
-            self.capabilities = [name for name in self.capabilities if name not in unsupported]
-        ingress_path = self.state_dir / "sensor-push.json"
-        if self.robot_definition.get("control", {}).get("transport") != robot_motion.WIRE:
-            self.capabilities.remove(robot_motion.STATUS)
+        conditional = {*RANGE_OPERATIONS, "robot.session.control"}
+        if self.radio is None:
+            conditional.update(RADIO_CAPABILITIES)
+        self.capabilities = [name for name in CAPABILITIES if name not in conditional]
+        self.capabilities = [op for op in self.capabilities
+                             if requirement(op) is None or requirement(op) in self.profile_features]
+        if (robot_motion.COMMAND in self.capabilities and
+                ingress.get("motion_enabled") is not True):
             self.capabilities.remove(robot_motion.COMMAND)
-        elif not ingress_path.is_file() or json.loads(ingress_path.read_text()).get("motion_enabled") is not True:
-            self.capabilities.remove(robot_motion.COMMAND)
+        if robot_motion.COMMAND in self.capabilities:
+            self.capabilities.append("robot.session.control")
         self.camera = camera or CameraSource({**config["camera"], "include_radio": self.radio is not None})
         from camera_telemetry import CameraHTTPClient
         self.camera_http = CameraHTTPClient(config["camera"])
@@ -136,7 +151,14 @@ class VisionService:
         self.ahrs = AHRSTracking(config["camera"], config.get("ahrs", {}), source=ahrs_source)
         self.ultrasonic = UltrasonicSource(config["camera"], config.get("ultrasonic", {}))
         mapping = config.get("multisensor_mapping") or {}
-        attitude_defaults = {"R_camera_imu": ROVER_R_CAMERA_IMU} if self.legacy_rover else {"level_camera_mount": False}
+        mounting = self.robot_definition.get("ahrs_mounting", {})
+        from robot_alignment import load_body_rotation
+        self.body_rotation = load_body_rotation(self.state_dir, mounting)
+        attitude_defaults = {"R_camera_imu": mounting.get("R_camera_imu"),
+                             "level_camera_mount": mounting.get("level_camera_mount", False)}
+        camera_mount = next(iter(sensors(self.sensor_profile, "camera")), {}).get("T_robot_sensor")
+        if self.body_rotation is not None and camera_mount is not None:
+            attitude_defaults["R_camera_imu"] = np.asarray(camera_mount)[:3, :3].T @ self.body_rotation
         self.pose_estimator = AttitudePoseEstimator({**attitude_defaults, **(mapping.get("ahrs") or {})})
         ahrs_settings = config.get("ahrs", {})
         self.auto_gyro = AutoGyroCalibration(self.ahrs.calibrate_gyro, enabled=bool(
@@ -146,7 +168,25 @@ class VisionService:
         self.metric_odometry = SonarMetricOdometry(self.state_dir / "sonar-metric-state.json", self.sonar_mounts)
         self.metric_worker = MetricSensorWorker(self.metric_odometry, self.pose_estimator.mount)
         self.detector = detector or ObjectDetector(config.get("detector", {}), self.state_dir)
-        if backend_factory is None:
+        mapping_config = config.get("mapping") or self.robot_definition.get("mapping") or {}
+        backends = mapping_config.get("backends", ["camera"])
+        if not isinstance(backends, list) or not backends or set(backends) - {"lidar", "camera"}:
+            raise ValueError("invalid_mapping_backends")
+        self.camera_mapping = "camera" in backends
+        self.range_world = None
+        self.range_graph = None
+        self.navigation = None
+        if "lidar" in backends:
+            from range_pose_graph import PoseGraph
+            from range_world import RangeWorld
+            from range_navigation import Navigation
+            world_db = mapping_config.get("world_db", self.state_dir / "range-world.sqlite3")
+            self.range_world = RangeWorld(world_db, mapping_config.get("world_id", self.robot_identity["robot_id"]),
+                                          mapping_config.get("resolution_m", .1))
+            self.range_graph = PoseGraph(self, self.range_world)
+            self.navigation = Navigation(self, self.range_graph, mapping_config.get("navigation", {}))
+            self.capabilities.extend(RANGE_OPERATIONS)
+        if self.camera_mapping and backend_factory is None:
             from slam_backend import SlamBackend
             backend_factory = SlamBackend
         self.backend_factory = backend_factory
@@ -197,6 +237,10 @@ class VisionService:
         else:
             info = self.store.create_map(self._map_metadata())
             map_id = info["map_id"]
+        if self.calibration.get("intrinsic_transfer"):
+            primary = next(iter(sensors(self.sensor_profile, "camera")), {})
+            self.calibration.update(facing=primary.get("facing"),
+                                    camera_to_robot=copy.deepcopy(primary.get("T_robot_sensor")))
         self.map_id = map_id
         self.revision = info["revision"]
         self.session_id = None
@@ -287,6 +331,9 @@ class VisionService:
         return data
 
     def _map_metadata(self, extra=None):
+        if not getattr(self, "camera_mapping", True):
+            return {**(extra or {}), **self.robot_identity, "kind": "metric_lidar_submap",
+                    "units": "m", "origin": "first_body_scan", "mapping_sources": ["lidar", "ahrs", "odometry"]}
         return {
             **(extra or {}),
             **self.robot_identity,
@@ -301,6 +348,8 @@ class VisionService:
         }
 
     def _prepare_backend(self, map_id, calibration, *, allow_load_failure=False):
+        if not getattr(self, "camera_mapping", True):
+            return None, None, None
         latest = self.store.latest_backend_checkpoint(map_id)
         artifact = latest.get("backend_artifact") if latest.get("availability") == "available" else None
         if artifact and artifact.get("availability") != "available":
@@ -338,8 +387,8 @@ class VisionService:
         if previous is not None:
             previous.close()
             # Observation production is excluded by the caller's pipeline lock.
-            if self.session_id is not None:
-                self.store.stop_session(self.session_id, reason="map_transition")
+        if self.session_id is not None:
+            self.store.stop_session(self.session_id, reason="map_transition")
         self.backend = None
         backend = None
         session = None
@@ -523,9 +572,15 @@ class VisionService:
             self.radio.start()
         self.ahrs.start()
         self.ultrasonic.start()
-        self.camera.start()
+        if self.camera_mapping:
+            self.camera.start()
         self.lidar.start()
         self.metric_worker.start()
+        if not self.camera_mapping:
+            if self._backend_start_pending:
+                self._start_backend_and_session()
+                self._backend_start_pending = False
+            return self
         self.camera_rig.start()
         from live_camera import LiveCamera
         self._live_camera = LiveCamera(self.camera, self.live_frames, self._raw_live_metadata).start()
@@ -860,6 +915,8 @@ class VisionService:
         if self.radio is not None:
             self.radio.record_pose(frame, localization)
         self.ahrs.record_pose(frame, localization)
+        if getattr(self, "range_graph", None) is not None and exact_anchor:
+            self.range_graph.observe_camera(snapshot, measurement_time)
         try:
             self.metric.offer(snapshot)
         except Exception as exc:
@@ -901,7 +958,17 @@ class VisionService:
             room = getattr(self, "shared_room", None)
             model = getattr(self, "robot_definition", {})
             camera = model.get("camera", {})
-            if camera.get("wire_role"):
+            if getattr(self, "sensor_profile", None) and not self.legacy_rover:
+                if isinstance(metadata.get("sensor_packet"), dict):
+                    source = metadata["sensor_packet"]
+                    metadata["sensor_packet"] = profile_packet(self.sensor_profile, source)
+                    if "camera_id" in source:
+                        metadata["sensor_packet"]["camera_id"] = (source["camera_id"] if source["camera_id"] in self.stream_profile["camera_roles"] else self.primary_camera_role)
+                if not metadata.get("sensor_tick") or "camera_id" in metadata:
+                    camera_faces = self.stream_profile["camera_roles"]
+                    if len(camera_faces) == 1 or metadata.get("camera_id") not in camera_faces:
+                        metadata["camera_id"] = self.primary_camera_role
+            elif camera.get("wire_role"):
                 metadata["camera_id"] = camera["role"]
             actuator_tick = metadata.get("sensor_delivery") == "actuator_websocket_push"
             if room and actuator_tick:
@@ -919,7 +986,7 @@ class VisionService:
                 mount = model.get("lidar_mounts", {}).get("front", {})
                 if model.get("camera", {}).get("wire_role"):
                     if interval and mount.get("wire_id") and packet.get("lidar"):
-                        scan = room.display_scan(packet, interval, mount, orientation)
+                        scan = room.display_scan(packet, interval, {**mount, "wire_id": "front"} if getattr(self, "sensor_profile", None) else mount, orientation)
                         if scan is not None:
                             metadata["lidar"] = scan
                     else:
@@ -1248,7 +1315,8 @@ class VisionService:
         self._checkpoint_cleanup_error = None
         try:
             try:
-                artifact = self.backend.checkpoint(target)
+                artifact = (self.backend.checkpoint(target) if self.backend is not None else
+                            {"availability": "unavailable", "reason": "camera_mapping_disabled"})
             except BackendNotReady as exc:
                 artifact = {"availability": "unavailable", "reason": str(exc), "path": None}
             if not isinstance(artifact, dict):
@@ -1296,8 +1364,7 @@ class VisionService:
     def _robot_model(self, *, summary=False):
         identity = getattr(self, "robot_identity", robot_identity({}))
         try:
-            definition = model_definition(self.state_dir, identity,
-                                          use_builtin=identity["robot_id"] != "rover")
+            definition = model_definition(self.state_dir, identity)
         except FileNotFoundError:
             return {"availability": "unavailable", "reason": "robot_model_not_configured"}
         except (OSError, ValueError, TypeError):
@@ -1314,7 +1381,7 @@ class VisionService:
             T = np.asarray(front["T_robot_camera"], float) if front.get("T_robot_camera") is not None else None
             rig=getattr(self,"camera_rig",None)
             definition["cameras"]={front.get("role", self.primary_camera_role):{**copy.deepcopy(front), "source_id": self.config["camera"].get("source_id")}}
-            if rig is not None and T is not None and (getattr(self, "legacy_rover", True) or rig.config["rear"]["enabled"]):
+            if rig is not None and T is not None and "rear" in self.stream_profile["camera_roles"][1:]:
                 rearT=T@np.asarray(rig.config["rear"]["T_front_camera_rear_camera_m"])
                 definition["cameras"]["rear"]={"source_id":rig.config["rear"]["camera"].get("source_id"),
                     "T_robot_camera":rearT.tolist(),"position_body_m":rearT[:3,3].tolist(),
@@ -1322,7 +1389,7 @@ class VisionService:
                     "module_size_m":[.025,.025,.012],"calibration":rig.config["rear"].get("calibration")}
             lidar=getattr(self,"lidar",None)
             if lidar is not None:
-                definition["sensor_rig"]=copy.deepcopy(lidar.config)
+                definition["sensor_rig"]=copy.deepcopy(self.sensor_profile)
                 definition["lidar_poses"]={}
                 for name,mount in lidar.config["lidar"].items():
                     pose = T @ np.asarray(mount["T_front_camera_sensor_m"]) if T is not None else None
@@ -1336,10 +1403,25 @@ class VisionService:
 
     def query(self, operation, inputs=None):
         inputs = inputs or {}
+        if operation == "robot.session.control" and operation in self.capabilities:
+            return self.robot_sessions.query(self, inputs["request"], inputs["fence"])
+        if operation == "robot.descriptor":
+            from robot_descriptor import descriptor
+            return descriptor(self)
+        if operation == "robot.odometry":
+            return self.odometry.snapshot()
+        if operation == "robot.ahrs.align" and operation in self.capabilities:
+            from robot_alignment import align
+            return align(self, inputs)
+        if (operation in PORTABLE_OPERATIONS or operation.startswith(("robot.ahrs.", "robot.camera.", "robot.tof.", "robot.radio."))) and operation not in self.capabilities:
+            raise KeyError("unsupported_operation")
         if operation == "robot.survey.zero":
             if not getattr(self, "shared_room", None):
                 raise ValueError("No shared room is configured for this robot")
             return self.shared_room.zero(inputs, self.sensor_ticks._push_snapshot)
+        navigation = getattr(self, "navigation", None)
+        if navigation is not None and operation in navigation.operations:
+            return navigation.query(operation, inputs)
         if operation == "robot.vision.trace":
             return publication_trace.command(inputs)
         if operation in (robot_motion.COMMAND, robot_motion.STATUS):
@@ -1360,7 +1442,7 @@ class VisionService:
         if rig is not None:
             if operation=="robot.vision.rig.status":return rig.status()
             if operation=="robot.vision.rig.configure":return rig.configure(inputs.get("configuration",inputs))
-            if inputs.get("camera_id")=="rear" and self.primary_camera_role != "rear" and operation in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):
+            if inputs.get("camera_id")=="rear" and "rear" in self.stream_profile["camera_roles"][1:] and operation in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):
                 return rig.query(operation,inputs)
         # FTM has its own clock and geometry. Do not route it through metric-map enrichment.
         if operation in ("robot.tof.status", "robot.tof.localize"):
@@ -1373,6 +1455,8 @@ class VisionService:
             return {"availability": "available",
                     "state": self._lifecycle_state if not self._stop.is_set() else "stopping",
                     "capabilities": self.capabilities,
+                    "profile_features": sorted(getattr(self, "profile_features", [])),
+                    **getattr(self, "stream_profile", {}),
                     **getattr(self, "robot_identity", {}),
                     "map_id": getattr(self,"map_id",None),
                     "streaming": {"available": not self._stop.is_set(),
@@ -1391,11 +1475,13 @@ class VisionService:
         if operation not in self.capabilities:
             raise KeyError("unsupported_operation")
         if operation == "robot.ahrs.status":
-            return {**self.ahrs.status(), "pose_estimation": dict(self.pose_estimator.status),
+            from robot_alignment import status
+            return {**self.ahrs.status(), **status(self), "pose_estimation": dict(self.pose_estimator.status),
                     "metric_pose_estimation": self.metric_worker.status(),
                     "automatic_calibration": self.auto_gyro.status()}
         if operation == "robot.ahrs.snapshot":
-            snapshot = self.ahrs.snapshot()
+            from robot_alignment import bno_snapshot
+            snapshot = bno_snapshot(self) or self.ahrs.snapshot()
             if snapshot is None:
                 return {"availability": "unavailable", "reason": "ahrs_snapshot_unavailable",
                         "status": self.ahrs.status()}
@@ -1448,8 +1534,15 @@ class VisionService:
             return self.metric.query(operation, inputs, map_id=self.map_id,
                                      calibration_id=self.calibration["calibration_id"])
         if operation == "robot.vision.status":
+            primary = self.primary_camera_role
+            camera_status = self.camera.status()
+            extra = {}
+            if not self.legacy_rover:
+                from portable_rover import sonar_snapshot
+                camera_status = {**camera_status, "facing": primary, "camera_id": primary}
+                extra = {"sensor_rig": self.sensor_profile, "sonar": sonar_snapshot(self)}
             return {
-                "availability": "available", "state": self._lifecycle_state if not self._stop.is_set() else "stopping",
+                **extra, "availability": "available", "state": self._lifecycle_state if not self._stop.is_set() else "stopping",
                 "capabilities": self.capabilities,
                 "lidar": self.lidar.status() if getattr(self,"lidar",None) else None,
                 "camera_rig": self.camera_rig.status() if getattr(self,"camera_rig",None) is not None else None,
@@ -1463,7 +1556,7 @@ class VisionService:
                 "skipped_camera_frames": self._skipped, "last_process_ms": self._last_process_ms,
                 "processing_performance": self.performance.summary,
                 "processing_fps_since_start": self._frames/max(time.monotonic()-self._started, 1e-6),
-                "error": self._error, "camera": self.camera.status(), "detector": self.detector.status(),
+                "error": self._error, "camera": camera_status, "detector": self.detector.status(),
                 "localization": self._backend_status(), "persistence": self.store.status(),
                 "checkpoint_error": self._checkpoint_error,
                 "checkpoint_running": self._checkpoint_future is not None and not self._checkpoint_future.done(),
@@ -1477,7 +1570,7 @@ class VisionService:
                 "metric_scale": self.metric.attachment_status(self.map_id),
                 "metric_calibration": self.metric.status(map_id=self.map_id),
                 **({"radio": self.radio.status()} if self.radio is not None else {}),
-                "tof": self._read_tof(),
+                **({"tof": self._read_tof()} if "ftm" in self.profile_features else {}),
                 "ahrs": self.ahrs.status(),
                 "motion_events": self.motion_events.snapshot(),
                 "ultrasonic": self._stream_ultrasonic(),
@@ -1554,6 +1647,12 @@ class VisionService:
                     "metric_localization": snapshot["metric_localization"],
                     "robot_localization": snapshot["robot_localization"],
                     "spatial_evidence": snapshot["spatial_evidence"]}
+        graph = getattr(self, "range_graph", None)
+        if graph and operation in ("robot.world.read", "robot.map.obstacles", "robot.world.status"):
+            if "world_id" in inputs and inputs["world_id"] != graph.world.world_id:
+                raise ValueError("unknown_range_world")
+            if not self.camera_mapping or "world_id" in inputs:
+                return self.navigation.read_world(operation, inputs)
         if operation == "robot.map.obstacles":
             return self._read_obstacles(inputs.get("map_id", self.map_id), inputs.get("revision"))
         if operation == "robot.world.read":
@@ -1656,9 +1755,8 @@ class VisionService:
 
     def _check_map_robot(self, info):
         identity = getattr(self, "robot_identity", robot_identity({}))
-        owner = (info.get("metadata") or {}).get("robot_id")
-        if owner is None and identity["robot_id"] == "rover":
-            return
+        # Unlabelled historical maps belong to the original, implicit instance.
+        owner = (info.get("metadata") or {}).get("robot_id") or robot_identity({})["robot_id"]
         if owner != identity["robot_id"]:
             raise ValueError("map_belongs_to_another_robot")
 
@@ -1668,6 +1766,10 @@ class VisionService:
                     "map_revision": self.revision, "backend": self._backend_status()}
         info = self.store.read_map(map_id, limit=1)["map"]
         self._check_map_robot(info)
+        if info["metadata"].get("kind") == "metric_lidar_submap" and not self.camera_mapping:
+            self._activate_map(map_id, info["revision"], self.calibration)
+            return {"map_id": map_id, "session_id": self.session_id, "map_revision": self.revision,
+                    "backend": self._backend_status()}
         calibration_id = info.get("metadata", {}).get("calibration_id")
         calibration = self.store.get_calibration(calibration_id)
         if calibration.get("availability") != "available":
@@ -1688,6 +1790,8 @@ class VisionService:
         publication_trace.shutdown()
         self.stream_derivations.close()
         if getattr(self,"camera_rig",None) is not None:self.camera_rig.close()
+        if getattr(self, "navigation", None) is not None:
+            self.navigation.close()
         self.sensor_ticks.close()
         if getattr(self,'lidar',None) is not None:self.lidar.close()
         self.applied_controls.close()
@@ -1696,6 +1800,8 @@ class VisionService:
             self.rig_samples.close()
         if getattr(self, "world_snapshots", None) is not None:
             self.world_snapshots.close()
+        if getattr(self, "range_world", None) is not None:
+            self.range_world.close()
         if getattr(self, "atlas", None) is not None:
             self.atlas.close()
         if self._live_camera is not None:

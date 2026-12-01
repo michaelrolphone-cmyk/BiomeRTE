@@ -232,6 +232,7 @@
         1
       ]
     ],
+    "R_body_imu": [[0, 0, -1], [1, 0, 0], [0, -1, 0]],
     "R_body_from_imu": [
       [
         0,
@@ -421,5 +422,405 @@
         0
       ]
     }
+  },
+  "class": "rover",
+  "features": [
+    "ftm",
+    "radio",
+    "camera_light",
+    "camera_exposure",
+    "fixed_floor_contact",
+    "legacy_rover_telemetry"
+  ],
+  "locomotion": {
+    "kind": "wheeled_ackermann",
+    "distance_per_pulse_m": {},
+    "turn_radius_m": {
+      "left": {
+        "value": null,
+        "qualification": "measurement_required",
+        "variance": null
+      },
+      "right": {
+        "value": null,
+        "qualification": "measurement_required",
+        "variance": null
+      }
+    },
+    "speed_m_s": {
+      "value": null,
+      "qualification": "measurement_required",
+      "variance": null
+    },
+    "stopping_distance_m": {
+      "value": null,
+      "qualification": "measurement_required",
+      "variance": null
+    },
+    "steering_response_s": {
+      "value": null,
+      "qualification": "measurement_required",
+      "variance": null
+    }
+  },
+  "rig": {
+    "schema": "robot.sensor-rig/2",
+    "sensors": [
+      {
+        "id": "camera.front",
+        "type": "camera",
+        "facing": "front",
+        "hardware": {
+          "board": "front",
+          "bus": "DVP",
+          "wire_ids": [
+            "front"
+          ]
+        },
+        "T_robot_sensor": [
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.047625
+          ],
+          [
+            -1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0,
+            0.0635
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "owner_reported_dimensions"
+      },
+      {
+        "id": "lidar.front",
+        "type": "lidar",
+        "facing": "front",
+        "hardware": {
+          "board": "front",
+          "bus": "i2c",
+          "model": "VL53L5CX",
+          "wire_ids": [
+            "front"
+          ],
+          "address_7bit": 42
+        },
+        "T_robot_sensor": [
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.047625
+          ],
+          [
+            -1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0,
+            0.0835
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "provisional_20mm_above_corresponding_camera"
+      },
+      {
+        "id": "camera.rear",
+        "type": "camera",
+        "facing": "rear",
+        "hardware": {
+          "board": "rear",
+          "bus": "DVP",
+          "wire_ids": [
+            "rear"
+          ]
+        },
+        "T_robot_sensor": [
+          [
+            0.0,
+            0.0,
+            -1.0,
+            -0.028575000000000003
+          ],
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0,
+            0.0635
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "owner_provisional"
+      },
+      {
+        "id": "lidar.rear",
+        "type": "lidar",
+        "facing": "rear",
+        "hardware": {
+          "board": "rear",
+          "bus": "i2c",
+          "model": "VL53L5CX",
+          "wire_ids": [
+            "rear"
+          ],
+          "address_7bit": 43
+        },
+        "T_robot_sensor": [
+          [
+            0.0,
+            0.0,
+            -1.0,
+            -0.028575000000000003
+          ],
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0,
+            0.0835
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "provisional_20mm_above_corresponding_camera"
+      },
+      {
+        "id": "ultrasonic.front",
+        "type": "sonar",
+        "facing": "front",
+        "hardware": {
+          "board": "front",
+          "bus": "gpio",
+          "wire_ids": [
+            "front"
+          ]
+        },
+        "T_robot_sensor": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.091625
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            -0.005
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0254
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "photo_measured_with_height_parallax_model"
+      },
+      {
+        "id": "ultrasonic.left",
+        "type": "sonar",
+        "facing": "left",
+        "hardware": {
+          "board": "left",
+          "bus": "gpio",
+          "wire_ids": [
+            "left"
+          ]
+        },
+        "T_robot_sensor": [
+          [
+            0.0,
+            -1.0,
+            0.0,
+            -0.0013750000000000012
+          ],
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.043
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0254
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "photo_measured_with_height_parallax_model"
+      },
+      {
+        "id": "ultrasonic.right",
+        "type": "sonar",
+        "facing": "right",
+        "hardware": {
+          "board": "right",
+          "bus": "gpio",
+          "wire_ids": [
+            "right"
+          ]
+        },
+        "T_robot_sensor": [
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0016250000000000014
+          ],
+          [
+            -1.0,
+            0.0,
+            0.0,
+            -0.043
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0254
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "photo_measured_with_height_parallax_model"
+      },
+      {
+        "id": "ultrasonic.rear",
+        "type": "sonar",
+        "facing": "rear",
+        "hardware": {
+          "board": "rear",
+          "bus": "gpio",
+          "wire_ids": [
+            "rear"
+          ]
+        },
+        "T_robot_sensor": [
+          [
+            -1.0,
+            0.0,
+            0.0,
+            -0.10472500000000001
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0,
+            -0.002
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0508
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "photo_measured_with_height_parallax_model"
+      },
+      {
+        "id": "imu.front",
+        "type": "imu",
+        "facing": "front",
+        "hardware": {
+          "board": "front",
+          "bus": "i2c",
+          "wire_ids": [
+            "imu"
+          ]
+        },
+        "T_robot_sensor": [
+          [
+            0.0,
+            0.0,
+            -1.0,
+            0.043625
+          ],
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0,
+            0.0635
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "qualification": "vertical_resting_orientation_and_owner_axis_checks"
+      }
+    ]
   }
 }

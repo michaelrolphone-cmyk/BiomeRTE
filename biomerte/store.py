@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 log = logging.getLogger('biomerte.store')
 
 # Disposable scalar projections; canonical values remain in records/journal.
-LOOKUP_FIELDS = {'runs': ('state',), 'leases': ('state', 'task'), 'actions': ('lease', 'state'),
+LOOKUP_FIELDS = {'offers': ('contract',), 'runs': ('state',), 'leases': ('state', 'task'), 'actions': ('lease', 'state'),
                  'assistant_background': ('state', 'settlement_checked'),
                  'assistant_learning_outbox': ('delivered',)}
 LOOKUP_DEFAULTS = {('assistant_background', 'settlement_checked'): False,
@@ -364,6 +364,7 @@ class Store:
         self.rollback_journal = rollback_journal
         # Opt-in controller custody check; derived indexes remain local.
         self.write_guard = None
+        self._writer_thread = threading.local()
         self._connection_key = object()
         self._connection_finalizer = weakref.finalize(self, _close_connections, self._connection_key)
         self._writer_diagnostic = None
@@ -411,12 +412,15 @@ class Store:
             'kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
             'CREATE TABLE IF NOT EXISTS record_lookup_version(version INTEGER PRIMARY KEY)']
         kinds = ','.join("'" + kind + "'" for kind in sorted(LOOKUP_FIELDS))
+        # v3 includes offers registered before robot discovery was installed.
+        for suffix in ('insert', 'delete', 'update', 'update_new'):
+            schema.append('DROP TRIGGER IF EXISTS record_lookup_v2_' + suffix)
         for event, prefix in (('INSERT', 'NEW'), ('DELETE', 'OLD'), ('UPDATE', 'OLD')):
-            schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v2_' + event.lower() +
+            schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v3_' + event.lower() +
                           ' AFTER ' + event + ' ON records WHEN ' + prefix + '.kind IN (' + kinds + ') '
                           'BEGIN INSERT OR REPLACE INTO record_lookup_dirty VALUES (' +
                           prefix + '.kind,' + prefix + '.id); END')
-        schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v2_update_new AFTER UPDATE ON records '
+        schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v3_update_new AFTER UPDATE ON records '
                       'WHEN NEW.kind IN (' + kinds + ') BEGIN INSERT OR REPLACE INTO record_lookup_dirty '
                       'VALUES (NEW.kind,NEW.id); END')
         try:
@@ -429,12 +433,15 @@ class Store:
             if not db.execute('SELECT 1 FROM record_lookup_version WHERE version=2').fetchone():
                 db.execute("INSERT OR IGNORE INTO record_lookup_dirty SELECT kind,id FROM records "
                            "WHERE kind IN ('assistant_background','assistant_learning_outbox')")
+            if not db.execute('SELECT 1 FROM record_lookup_version WHERE version=3').fetchone():
+                db.execute("INSERT OR IGNORE INTO record_lookup_dirty SELECT kind,id FROM records WHERE kind='offers'")
             dirty = db.execute('SELECT kind,id FROM record_lookup_dirty').fetchall()
             tx = Records(db)
             for kind, key in dirty:
                 tx._index(kind, key, tx.get(kind, key))
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(1)')
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(2)')
+            db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(3)')
             db.commit()
         except BaseException:
             db.rollback()
@@ -450,6 +457,36 @@ class Store:
         return con
 
 
+    def bind_reader(self):
+        """Keep a query-only connection in one managed reader until pool shutdown."""
+        db = self.connect()
+        db.execute('PRAGMA query_only=ON')
+        self._writer_thread.reader = db
+        return db
+
+    def bind_writer(self):
+        """Keep one connection in the managed controller's single writer thread."""
+        self._writer_thread.connection = self.connect()
+
+    def unbind_writer(self):
+        db = getattr(self._writer_thread, 'connection', None)
+        if db is not None:
+            db.close()
+            del self._writer_thread.connection
+
+    @contextlib.contextmanager
+    def effect_guard(self, check):
+        self._writer_thread.check = check
+        # A maintenance or provider result may release a lease inside an
+        # otherwise local operation. Observe guard changes in the same commit.
+        changed = dict(critical=False, changed=False, keys=set())
+        self._writer_thread.changed_fences = changed
+        try:
+            yield changed
+        finally:
+            self._writer_thread.check = None
+            self._writer_thread.changed_fences = None
+
     @contextlib.contextmanager
     def connection(self):
         """Lease one warm connection exclusively, with a fresh transaction.
@@ -459,6 +496,21 @@ class Store:
         The process-wide idle bound limits handles and page caches even when
         applications form reference cycles; concurrent requests remain unbounded.
         """
+        reader = getattr(self._writer_thread, 'reader', None)
+        if reader is not None:
+            try:
+                yield reader
+            finally:
+                reader.rollback()
+            return
+        private = getattr(self._writer_thread, 'connection', None)
+        if private is not None:
+            try:
+                yield private
+            finally:
+                private.rollback()
+                private.execute('PRAGMA query_only=OFF')
+            return
         db = None
         with _CONNECTIONS_LOCK:
             # A finalizer can shrink the pool while the RLock is re-entered.
@@ -579,7 +631,8 @@ class Store:
                     try:
                         if self.remote and not cached and previous != (head['hash'] if head else ''):
                             raise Fault('Shared journal history mismatch', 409)
-                        db.execute('PRAGMA query_only=ON')
+                        if getattr(self._writer_thread, 'reader', None) is not db:
+                            db.execute('PRAGMA query_only=ON')
                         result = fn(Records(db, 'Cached site view is read-only' if cached
                                             else 'Read-only operation changed records'))
                         db.commit()
@@ -647,15 +700,39 @@ class Store:
                     tx = Records(db, 'Read-only operation changed records')
                 if self.remote and not cached and not read_only:
                     db.execute('SAVEPOINT proposal')
-                if not (read_only or cached) and self.write_guard:
-                    self.write_guard()
+                if not (read_only or cached):
+                    if self.write_guard:
+                        self.write_guard()
+                    check = getattr(self._writer_thread, 'check', None)
+                    if check:
+                        check()
                 owner[1] = 'callback'
                 tx.journal_sequence = seq + 1 if self.remote and not cached and not read_only else None
                 result = fn(tx)
                 if (cached or read_only) and tx.changes:
                     raise Fault('Read-only operation changed records', 409)
-                if not (read_only or cached) and self.write_guard:
-                    self.write_guard()
+                if not (read_only or cached):
+                    if self.write_guard:
+                        self.write_guard()
+                    check = getattr(self._writer_thread, 'check', None)
+                    if check:
+                        check()
+                observed = getattr(self._writer_thread, 'changed_fences', None)
+                if observed is not None and tx.changes:
+                    observed['changed'] = True
+                    for (kind, key), row in tx.changes.items():
+                        if kind in ('guards', '_fence_generations'):
+                            observed['critical'] = True
+                            observed['keys'].add(('resource', key))
+                        if kind not in ('guards', 'leases', 'actions', '_stream_grants'):
+                            continue
+                        if kind != 'guards':
+                            field = {'leases': 'lease', 'actions': 'operation', '_stream_grants': 'session'}[kind]
+                            observed['keys'].add((field, key))
+                        if isinstance(row, dict):
+                            for field in ('resource', 'lease', 'session'):
+                                if row.get(field):
+                                    observed['keys'].add((field, row[field]))
                 if self.remote and tx.changes:
                     owner[1] = 'encode-proposal'
                     changes = [[k, i, v] for (k, i), v in sorted(tx.changes.items())]
@@ -707,8 +784,12 @@ class Store:
                         raise Fault('Shared journal history mismatch', 409)
                     # A caller already at or beyond this entry has replayed a
                     # validated journal chain. Do not overwrite its newer state.
-                if not (read_only or cached) and self.write_guard:
-                    self.write_guard()
+                if not (read_only or cached):
+                    if self.write_guard:
+                        self.write_guard()
+                    check = getattr(self._writer_thread, 'check', None)
+                    if check:
+                        check()
                 owner[1] = 'commit'
                 db.commit()
                 return result

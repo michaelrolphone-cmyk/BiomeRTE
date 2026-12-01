@@ -1,0 +1,493 @@
+{
+  "format": "fresh-managed-telemetry/1",
+  "trials": [
+    {
+      "sensor_delay_ms": 0,
+      "trial": 1,
+      "solo": {
+        "elapsed_ms": 11.296,
+        "individual_ms": [
+          11.168
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 1,
+          "provider.claim 200": 1,
+          "provider.result 200": 1,
+          "cap.status 200": 1
+        }
+      },
+      "four_on_one_lease": {
+        "elapsed_ms": 36.88,
+        "individual_ms": [
+          25.533,
+          29.959,
+          34.237,
+          36.103
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 4,
+          "provider.claim 200": 4,
+          "provider.result 200": 4,
+          "cap.status 200": 4
+        }
+      },
+      "twenty_across_five_leases": {
+        "elapsed_ms": 227.896,
+        "individual_ms": [
+          130.847,
+          136.242,
+          141.938,
+          147.411,
+          153.026,
+          168.584,
+          171.828,
+          175.142,
+          178.413,
+          181.715,
+          197.142,
+          200.705,
+          204.036,
+          207.316,
+          210.504,
+          213.739,
+          216.892,
+          220.199,
+          223.644,
+          225.587
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1,
+          "isolated-sensor-1": 1,
+          "isolated-sensor-2": 1,
+          "isolated-sensor-3": 1,
+          "isolated-sensor-4": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 20,
+          "provider.claim 200": 20,
+          "provider.result 200": 20,
+          "cap.status 200": 20
+        }
+      },
+      "fleet_vs_solo": 20.175
+    },
+    {
+      "sensor_delay_ms": 0,
+      "trial": 2,
+      "solo": {
+        "elapsed_ms": 8.244,
+        "individual_ms": [
+          8.166
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 1,
+          "provider.claim 200": 1,
+          "provider.result 200": 1,
+          "cap.status 200": 1
+        }
+      },
+      "four_on_one_lease": {
+        "elapsed_ms": 77.167,
+        "individual_ms": [
+          32.594,
+          42.256,
+          68.205,
+          76.386
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 4,
+          "provider.claim 200": 4,
+          "provider.result 200": 4,
+          "cap.status 200": 4
+        }
+      },
+      "twenty_across_five_leases": {
+        "elapsed_ms": 331.146,
+        "individual_ms": [
+          136.877,
+          146.586,
+          157.019,
+          170.52,
+          181.718,
+          205.265,
+          211.319,
+          217.948,
+          223.732,
+          229.79,
+          259.66,
+          266.076,
+          272.114,
+          282.259,
+          291.191,
+          295.964,
+          302.879,
+          310.198,
+          324.626,
+          329.093
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1,
+          "isolated-sensor-1": 1,
+          "isolated-sensor-2": 1,
+          "isolated-sensor-3": 1,
+          "isolated-sensor-4": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 20,
+          "provider.claim 200": 20,
+          "provider.result 200": 20,
+          "cap.status 200": 20
+        }
+      },
+      "fleet_vs_solo": 40.168
+    },
+    {
+      "sensor_delay_ms": 0,
+      "trial": 3,
+      "solo": {
+        "elapsed_ms": 29.864,
+        "individual_ms": [
+          29.675
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 1,
+          "provider.claim 200": 1,
+          "provider.result 200": 1,
+          "cap.status 200": 1
+        }
+      },
+      "four_on_one_lease": {
+        "elapsed_ms": 96.483,
+        "individual_ms": [
+          69.419,
+          80.18,
+          90.773,
+          95.716
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 4,
+          "provider.claim 200": 4,
+          "provider.result 200": 4,
+          "cap.status 200": 4
+        }
+      },
+      "twenty_across_five_leases": {
+        "elapsed_ms": 334.621,
+        "individual_ms": [
+          140.196,
+          150.173,
+          158.894,
+          173.624,
+          205.864,
+          235.041,
+          242.205,
+          248.268,
+          254.878,
+          260.531,
+          286.871,
+          292.03,
+          297.137,
+          302.708,
+          307.818,
+          313.791,
+          318.282,
+          323.329,
+          327.445,
+          332.241
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1,
+          "isolated-sensor-1": 1,
+          "isolated-sensor-2": 1,
+          "isolated-sensor-3": 1,
+          "isolated-sensor-4": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 20,
+          "provider.claim 200": 20,
+          "provider.result 200": 20,
+          "cap.status 200": 20
+        }
+      },
+      "fleet_vs_solo": 11.205
+    },
+    {
+      "sensor_delay_ms": 100,
+      "trial": 1,
+      "solo": {
+        "elapsed_ms": 121.508,
+        "individual_ms": [
+          121.297
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 1,
+          "provider.claim 200": 1,
+          "provider.result 200": 1,
+          "cap.status 200": 1
+        }
+      },
+      "four_on_one_lease": {
+        "elapsed_ms": 167.108,
+        "individual_ms": [
+          133.273,
+          161.495,
+          164.172,
+          166.401
+        ],
+        "peak_sensor_calls": 4,
+        "per_resource_peak": {
+          "isolated-sensor-0": 4
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 4,
+          "provider.claim 200": 4,
+          "provider.result 200": 4,
+          "cap.status 200": 4
+        }
+      },
+      "twenty_across_five_leases": {
+        "elapsed_ms": 324.536,
+        "individual_ms": [
+          214.868,
+          220.686,
+          226.95,
+          233.362,
+          240.249,
+          246.207,
+          251.992,
+          255.315,
+          262.538,
+          271.583,
+          272.732,
+          279.038,
+          283.575,
+          288.6,
+          294.853,
+          300.227,
+          306.737,
+          312.393,
+          320.527,
+          322.515
+        ],
+        "peak_sensor_calls": 14,
+        "per_resource_peak": {
+          "isolated-sensor-0": 3,
+          "isolated-sensor-1": 3,
+          "isolated-sensor-2": 3,
+          "isolated-sensor-3": 3,
+          "isolated-sensor-4": 3
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 20,
+          "provider.claim 200": 20,
+          "provider.result 200": 20,
+          "cap.status 200": 20
+        }
+      },
+      "fleet_vs_solo": 2.671
+    },
+    {
+      "sensor_delay_ms": 100,
+      "trial": 2,
+      "solo": {
+        "elapsed_ms": 121.88,
+        "individual_ms": [
+          121.79
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 1,
+          "provider.claim 200": 1,
+          "provider.result 200": 1,
+          "cap.status 200": 1
+        }
+      },
+      "four_on_one_lease": {
+        "elapsed_ms": 125.948,
+        "individual_ms": [
+          113.887,
+          117.654,
+          123.242,
+          125.241
+        ],
+        "peak_sensor_calls": 4,
+        "per_resource_peak": {
+          "isolated-sensor-0": 4
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 4,
+          "provider.claim 200": 4,
+          "provider.result 200": 4,
+          "cap.status 200": 4
+        }
+      },
+      "twenty_across_five_leases": {
+        "elapsed_ms": 331.537,
+        "individual_ms": [
+          181.796,
+          190.855,
+          199.472,
+          213.743,
+          217.209,
+          221.805,
+          228.853,
+          247.816,
+          253.834,
+          260.382,
+          268.134,
+          272.441,
+          283.962,
+          293.032,
+          297.956,
+          303.195,
+          310.078,
+          317.604,
+          324.232,
+          328.633
+        ],
+        "peak_sensor_calls": 16,
+        "per_resource_peak": {
+          "isolated-sensor-0": 3,
+          "isolated-sensor-1": 3,
+          "isolated-sensor-2": 3,
+          "isolated-sensor-3": 4,
+          "isolated-sensor-4": 4
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 20,
+          "provider.claim 200": 20,
+          "provider.result 200": 20,
+          "cap.status 200": 20
+        }
+      },
+      "fleet_vs_solo": 2.72
+    },
+    {
+      "sensor_delay_ms": 100,
+      "trial": 3,
+      "solo": {
+        "elapsed_ms": 117.007,
+        "individual_ms": [
+          116.885
+        ],
+        "peak_sensor_calls": 1,
+        "per_resource_peak": {
+          "isolated-sensor-0": 1
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 1,
+          "provider.claim 200": 1,
+          "provider.result 200": 1,
+          "cap.status 200": 1
+        }
+      },
+      "four_on_one_lease": {
+        "elapsed_ms": 126.622,
+        "individual_ms": [
+          116.322,
+          120.383,
+          124.218,
+          126.016
+        ],
+        "peak_sensor_calls": 4,
+        "per_resource_peak": {
+          "isolated-sensor-0": 4
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 4,
+          "provider.claim 200": 4,
+          "provider.result 200": 4,
+          "cap.status 200": 4
+        }
+      },
+      "twenty_across_five_leases": {
+        "elapsed_ms": 329.635,
+        "individual_ms": [
+          189.92,
+          197.534,
+          204.751,
+          211.674,
+          218.571,
+          224.676,
+          232.122,
+          238.35,
+          245.135,
+          251.662,
+          258.438,
+          265.234,
+          274.427,
+          294.903,
+          299.313,
+          303.681,
+          308.345,
+          313.414,
+          318.694,
+          327.407
+        ],
+        "peak_sensor_calls": 17,
+        "per_resource_peak": {
+          "isolated-sensor-0": 3,
+          "isolated-sensor-1": 3,
+          "isolated-sensor-2": 4,
+          "isolated-sensor-3": 4,
+          "isolated-sensor-4": 4
+        },
+        "rpc_statuses": {
+          "cap.invoke 200": 20,
+          "provider.claim 200": 20,
+          "provider.result 200": 20,
+          "cap.status 200": 20
+        }
+      },
+      "fleet_vs_solo": 2.817
+    }
+  ],
+  "transport": "Real signed gateway HTTPS, authority WS and WAL transactions on loopback",
+  "sensor": "Five scoped provider identities; 0 and 100 ms per independently claimed sample",
+  "controller_source": {
+    "commit": "6561ca7f177d9514768d6197b355f849321205c7",
+    "modified": false,
+    "python_tree_sha256": "d23acb9f722eb99284ce48c6675d3fe3d2b09dce701756a29a878edaf0238b8f",
+    "git_tree": "d7db2f7c6f77a1e5f856aaf1875cf36b856b7fed",
+    "published_commit": "b8142b9fcf9521911189cf08a5e28139d62799ab"
+  },
+  "gateway_source": {
+    "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+    "modified": false,
+    "python_tree_sha256": "00efe2e6ee89c33dc1122b507d2413367977a996116b52e2ed072abc5c3fb121"
+  }
+}

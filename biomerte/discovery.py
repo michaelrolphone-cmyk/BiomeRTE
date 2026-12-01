@@ -8,9 +8,12 @@ from . import providers
 SECTIONS = ('operations', 'contracts', 'offers', 'guide')
 DEFAULT_DISCOVERY_LIMIT = 25
 
-@op('system.discovery', 'section?:str cursor?:str limit?:int', False)
-@op('discovery.page', 'section?:str cursor?:str limit?:int', False)
-def page(tx, ctx, section='', cursor='', limit=None):
+PAGE_FIELDS = 'section?:str cursor?:str limit?:int requirements?:obj goal?:obj'
+
+
+@op('system.discovery', PAGE_FIELDS, False)
+@op('discovery.page', PAGE_FIELDS, False)
+def page(tx, ctx, section='', cursor='', limit=None, requirements=None, goal=None):
     from .mcp import CALLER_GUIDE
     after = ''
     if cursor:
@@ -19,6 +22,11 @@ def page(tx, ctx, section='', cursor='', limit=None):
             if section and section != value['section']:
                 raise ValueError('section mismatch')
             section, after = value['section'], value['after']
+            if section == 'robots':
+                if ((requirements is not None and requirements != value.get('requirements', {})) or
+                        (goal is not None and goal != value.get('goal'))):
+                    raise ValueError('changed robot selection')
+                requirements, goal = value.get('requirements', {}), value.get('goal')
             if limit is None:
                 limit = value.get('limit', DEFAULT_DISCOVERY_LIMIT)
             if not isinstance(after, str):
@@ -30,6 +38,24 @@ def page(tx, ctx, section='', cursor='', limit=None):
     if type(limit) is not int or limit < 1:
         raise Fault('Discovery limit must be a positive integer')
     section = section or 'operations'
+    if section != 'robots' and (requirements is not None or goal is not None):
+        raise Fault('Robot requirements and goal require the robots discovery section')
+    if section == 'robots':
+        from .robot_discovery import robot_rows
+        rows = robot_rows(tx, ctx, requirements if requirements is not None else {}, goal)
+        if after:
+            index = next((i for i, row in enumerate(rows) if row['id'] == after), None)
+            if index is None:
+                raise Fault('Robot inventory changed; restart discovery')
+            remaining = rows[index + 1:]
+        else:
+            remaining = rows
+        items = remaining[:limit]
+        following = None
+        if len(remaining) > limit:
+            following = dict(section='robots', after=items[-1]['id'], limit=limit,
+                             requirements=requirements or {}, goal=goal)
+        return discovery_page(section, rows, items, following)
     if section not in SECTIONS:
         raise Fault('Unknown discovery section')
     if section == 'operations':
@@ -52,6 +78,10 @@ def page(tx, ctx, section='', cursor='', limit=None):
         following = {'section': SECTIONS[SECTIONS.index(section)+1], 'after': ''}
     if following:
         following['limit'] = limit
+    return discovery_page(section, rows, items, following)
+
+
+def discovery_page(section, rows, items, following):
     cursor = base64.urlsafe_b64encode(encode(following).encode('utf8')).decode('ascii') if following else None
     result = {'section': section, 'items': items, 'section_total': len(rows),
               'next_cursor': cursor, 'complete': following is None,

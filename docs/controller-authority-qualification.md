@@ -75,6 +75,65 @@ Each host receives the same logical scope and credentials, with its own worker I
 
 The current controller scope digest binds authority kind, service, logical identity, site, sorted controller aliases, explicit operator actors/mappings, replication policy and event default alias. Generate bootstrap state using the same release and exact scope configuration that the helpers will load. Do not compute the bootstrap digest with the old physical-service scope function.
 
+#### Checkpoint LAN transport
+
+Use a stable private IP for each helper. In that host's `service.json`, set
+`checkpoint_lan_url` to its reachable HTTPS origin, for example
+`https://192.168.1.23:8872`. The helper uses the configured TLS certificate and
+private key and registers the SHA-256 fingerprint of its leaf certificate with
+the authenticated coordinator. Peers authenticate with the scoped checkpoint
+key, the intended worker incarnation and the current coordinator epoch.
+
+For Docker bridge networking, set `checkpoint_lan_bind` to `0.0.0.0` inside
+the container and publish the port on the host's LAN interface, for example
+`-p 192.168.1.23:8872:8872/tcp`. A separate LAN port serves the peer block API.
+A deployment can also advertise the existing HTTPS helper port. In both cases,
+each service keeps its host-specific LAN address in its helper configuration.
+
+After registration, POST `{"service_id":"SERVICE","workers":[],"membership_only":true}`
+to the coordinator's authenticated `/api/service-checkpoints/status` endpoint.
+Check the URL and certificate fingerprint for each intended worker incarnation.
+The helper retries block transfers through the coordinator after a LAN failure.
+An upgraded standby that joins behind an established durable witness pulls the
+exact signed root and its missing blocks. Its health moves from `catching_up`
+to `complete` after it retains the verified bytes. Initial custody continues to
+require the configured replicas.
+
+#### Independent checkpoint custody during an outage
+
+The controller helper seals a checkpoint in the Site's private archive when
+no standby can acknowledge its bytes. Each block and the signed root are
+encrypted locally with AES-256-GCM. The associated data binds the object
+kind, digest, service, and checkpoint scope. The archive uses the existing
+private bucket and coordinator authentication. Helpers with a standby
+acknowledgement complete their foreground publication through that standby. Configure `checkpoint_archive_origin`
+as the HTTPS origin of the trusted Site that hosts the durable witness.
+The existing production event-authorization URL selects its Git-pinned
+witness origin. An empty string disables archive access on that helper.
+
+Set `checkpoint_archive_seed` to `true` to warm that archive while both
+helpers are online. The helper stages up to 1 MiB per second from a
+peer-acknowledged head, seals it outside the request, and waits at least
+five minutes before sealing another. The witness sequence stays unchanged.
+An archive that has never been seeded may require a full upload on the
+first outage. Warm-up time depends on referenced bytes and available bandwidth.
+
+The new helper reports `recoverable_checkpoint` in its authenticated phase
+response. Upgrade helpers before admitting the new authority. A witnessed
+operation returns success after independent byte custody and witness commit.
+If neither an eligible standby nor the archive can acknowledge a new root,
+the caller receives `202 durability_pending` and the previous recoverable
+head remains current. Retry with the original request ID. A replacement with
+stale local bytes restores the exact witness head from the archive, checks
+the signature, scope and each block digest, then resumes normal preparation.
+An already-active runtime continues serving reads and local-durability writes
+during a loss of independent custody. Fresh preparation requires its signed
+baseline and the existing fencing checks. When the only surviving helper
+holds the confirmed baseline and the archive is unavailable, the replacement
+compares every application shard against the signed witness head and can serve
+it read-only. Writes and provider work handouts return HTTP 503 until an
+independent copy acknowledges the replacement's logical fence.
+
 The private logical `node.json` can contain:
 
 ```json

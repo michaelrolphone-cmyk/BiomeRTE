@@ -1,3 +1,4 @@
+import {checkpointArchive} from '../lib/checkpoint-archive.mjs';
 import {durableWitness} from '../lib/durable-witness.mjs';
 import {controllerRuntimeEvent} from '../lib/controller-runtime.mjs';
 import {controllerEventAuthorization} from '../lib/controller-event-auth.mjs';
@@ -22,6 +23,7 @@ const protocols=['2026-07-28','2025-11-25','2025-06-18','2025-03-26','2024-11-05
 async function dispatch(req,env) {
  const url=new URL(req.url), path=url.pathname;
  const conf={...env,ownerPrincipal:r=>ownerPrincipal(r,env)};
+ if(path.startsWith('/internal/controller-checkpoint/v1/'))return checkpointArchive(req,env);
  if(path==='/internal/service-witness/v1')return durableWitness(req,env);
  if(path==='/internal/controller-events/authorize')return controllerEventAuthorization(req,env);
  if(path==='/api/stream/inspect')return inspectStream(req,env);
@@ -71,8 +73,8 @@ async function dispatch(req,env) {
  const owner=bearerOwner||await ownerPrincipal(req,env);
  if(!owner)return reply({error:'Owner sign-in required'},403);
  const args=params.arguments??{};
- if(params.name==='biome_discover')return ok(await discoverPage(env,args));
- if(params.name==='biome_invoke' && ['discovery.page','system.discovery'].includes(args.operation))return ok(await discoverPage(env,{...(args.arguments??{}),...(args.controller===undefined?{}:{controller:args.controller})},args.realm??'site'));
+ if(params.name==='biome_discover')return ok(await discoverPage({...env,maintenanceActor:owner},args));
+ if(params.name==='biome_invoke' && ['discovery.page','system.discovery'].includes(args.operation))return ok(await discoverPage({...env,maintenanceActor:owner},{...(args.arguments??{}),...(args.controller===undefined?{}:{controller:args.controller})},args.realm??'site'));
  const grok=grokCall(params);
  if(grok){
   const grant=await eventGrant(req,env,external);

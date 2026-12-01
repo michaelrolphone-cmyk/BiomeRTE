@@ -61,7 +61,13 @@ def register_scan(xyz,pose,reference,normals,stationary=False):
         if np.linalg.norm(dx)<1e-4:break
     error=float(np.median(np.abs(r)))
     if error>.04:return
-    return T,dict(inliers=len(q),observable_dof=int(good.sum()),median_plane_residual_m=error,stationary_pose_held=bool(stationary))
+    covariance = None
+    if good.all():
+        # Residual floor accounts for the finite depth-grid resolution.
+        variance = max(.012**2, float(np.mean(r*r)))
+        covariance = (vt.T @ np.diag(variance / (s*s)) @ vt).tolist()
+    return T,dict(inliers=len(q),observable_dof=int(good.sum()),median_plane_residual_m=error,
+                  stationary_pose_held=bool(stationary), covariance_xy_yaw=covariance)
 
 
 class LocalLidarSlam:

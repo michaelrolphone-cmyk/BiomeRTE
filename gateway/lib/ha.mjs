@@ -8,6 +8,12 @@ import {expireUncommittedJournalUpload} from './journal-upload.mjs';
 import {reply,limitedJSON,hexHash,resolveControllerOwner,enqueue} from './bridge.mjs';
 import {sealGrokJob,openGrokJob} from './grok.mjs';
 
+export function defaultController(config,nodes,preferred,now=Date.now()/1000) {
+ const live=nodes.filter(node=>config?.enabled&&node.enabled&&node.ready&&node.seen>now-config.heartbeat_seconds);
+ const first=live.map(node=>node.id).sort()[0];
+ if(live.some(node=>node.id===preferred))return {primary:preferred,default_reason:'configured_preference'};
+ return first?{primary:first,default_reason:'live_fallback'}:{primary:null,default_reason:'no_live_controller'};
+}
 export async function controllerRoutingState(db,env={}) {
  await controllerNetworkSchema(db);
  const [config,nodeRows]=await Promise.all([db.prepare('SELECT * FROM controller_config WHERE id=1').first(),db.prepare('SELECT id,priority,capacity,enabled,seen,ready,position,load,host,network FROM controller_nodes ORDER BY priority,id').all()]);
@@ -15,10 +21,10 @@ export async function controllerRoutingState(db,env={}) {
  const now=Date.now()/1000;
  const nodes=nodeRows.results.map(node=>({...node,network:controllerNetworkRegistration(env,node,config.heartbeat_seconds,now,!!config.enabled)}));
  const live=nodes.filter(n=>n.enabled&&n.ready&&n.seen>now-config.heartbeat_seconds);
- const primary=env.CONTROLLER_COORDINATION_MODE==='local'
-  ?(live.some(n=>n.id===env.LOCAL_CONTROLLER_ID)?env.LOCAL_CONTROLLER_ID:null)
-  :(live[0]?.id??null);
- return {...config,enabled:!!config.enabled,primary,nodes};
+ const route=env.CONTROLLER_COORDINATION_MODE==='local'
+  ?defaultController(config,nodes,env.LOCAL_CONTROLLER_ID??'mac',now)
+  :{primary:live[0]?.id??null};
+ return {...config,enabled:!!config.enabled,...route,nodes};
 }
 export async function controllerStatus(db,env={}) {
  const state=await controllerRoutingState(db,env);

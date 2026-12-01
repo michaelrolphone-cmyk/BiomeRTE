@@ -302,7 +302,8 @@ void applyCommand(const JsonDocument& request, int64_t now) {
         const uint32_t nowMs = millis();
         if (command.message.kind != Kind::Stop && irPriority) return;
         if (command.message.kind == Kind::Stop) remote.reset();
-        if (!motion.command(command.message, nowMs, owner != ControlSource::Socket)) return;
+        if (!motion.command(command.message, nowMs, owner != ControlSource::Socket,
+                            command.countedWalk ? &command.cycleTarget : nullptr, command.countedStart)) return;
         owner = ControlSource::Socket;
     }
     acceptedSequence = command.message.sequence;
@@ -343,6 +344,9 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["ota_hostname"] = ArduinoOTA.getHostname();
 #endif
     status["timed_gaits"] = true;
+    status["completed_walk_cycles"] = motion.completedWalkCycles();
+    status["bounded_walk_cycles_v1"] = true;
+    if (motion.reachedWalkTarget()) status["reached_walk_target"] = motion.completedWalkCycles();
     status["last_accepted_sequence"] = acceptedSequence;
     status["last_acknowledged_sequence"] = acceptedSequence;
     status["action"] = actionLabel(motion.action());
@@ -375,6 +379,14 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
         odom["continuous_from_origin"] = state.continuous;
         odom["x_mm"] = state.xMm; odom["y_mm"] = state.yMm;
         odom["heading_rad"] = state.yawRad; odom["integrated_travel_mm"] = state.travelMm;
+        odom["rejected_steps"] = state.rejected;
+        if (state.tracking == Tracking::Estimated) {
+            auto delta = odom["latest_body_delta"].to<JsonObject>();
+            delta["x_mm"] = state.stepXMm;
+            delta["y_mm"] = state.stepYMm;
+            delta["yaw_rad"] = state.stepYawRad;
+            odom["fit_residual_mm"] = state.residualMm;
+        }
         odom["displacement_mm"] = hypotf(state.xMm, state.yMm);
         auto legs = status["legs_body_mm"].to<JsonObject>();
         const char* names[] = {"front_right","rear_right","front_left","rear_left"};

@@ -1,0 +1,389 @@
+{
+  "format": "managed-status-read-comparison/1",
+  "environment": "Loopback TLS gateway and authority WebSocket; same signed actor, operation and arguments, 21 distinct envelopes per trial. Each caller obtains a separate RPC response.",
+  "measurement": "One solo RPC followed by twenty concurrently scheduled RPCs. The authority socket span starts at the first request received and ends at the final reply sent.",
+  "individual_transactions": {
+    "controller_source": {
+      "commit": "6c7eb0c03a56d800e6f1af0edefa872033462354",
+      "modified": false,
+      "python_tree_sha256": "b00c49b9605f7fd3ccc0d40f749a75e32c1cf8daac59cc15d9da6e4ce3f5ec05"
+    },
+    "gateway_source": {
+      "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+      "modified": false,
+      "python_tree_sha256": "00efe2e6ee89c33dc1122b507d2413367977a996116b52e2ed072abc5c3fb121"
+    },
+    "pi_online_trials": {
+      "gateway_https": [
+        {
+          "solo": {
+            "elapsed_ms": 2.899,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 1.27,
+            "authority_rpc_ms": {
+              "p50": 1.27,
+              "p95": 1.27,
+              "max": 1.27
+            }
+          },
+          "wave": {
+            "elapsed_ms": 28.856,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 22.308,
+            "authority_rpc_ms": {
+              "p50": 18.684,
+              "p95": 21.606,
+              "max": 21.668
+            }
+          },
+          "ratio": 9.95
+        },
+        {
+          "solo": {
+            "elapsed_ms": 2.07,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.64,
+            "authority_rpc_ms": {
+              "p50": 0.64,
+              "p95": 0.64,
+              "max": 0.64
+            }
+          },
+          "wave": {
+            "elapsed_ms": 28.796,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 22.382,
+            "authority_rpc_ms": {
+              "p50": 21.214,
+              "p95": 22.125,
+              "max": 22.17
+            }
+          },
+          "ratio": 13.91
+        },
+        {
+          "solo": {
+            "elapsed_ms": 2.137,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.682,
+            "authority_rpc_ms": {
+              "p50": 0.682,
+              "p95": 0.682,
+              "max": 0.682
+            }
+          },
+          "wave": {
+            "elapsed_ms": 24.302,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 18.814,
+            "authority_rpc_ms": {
+              "p50": 17.607,
+              "p95": 18.374,
+              "max": 18.53
+            }
+          },
+          "ratio": 11.37
+        }
+      ],
+      "authority_websocket": [
+        {
+          "solo": {
+            "elapsed_ms": 1.653,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.721,
+            "authority_rpc_ms": {
+              "p50": 0.721,
+              "p95": 0.721,
+              "max": 0.721
+            }
+          },
+          "wave": {
+            "elapsed_ms": 18.534,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 17.121,
+            "authority_rpc_ms": {
+              "p50": 14.851,
+              "p95": 16.839,
+              "max": 16.899
+            }
+          },
+          "ratio": 11.21
+        },
+        {
+          "solo": {
+            "elapsed_ms": 1.485,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.804,
+            "authority_rpc_ms": {
+              "p50": 0.804,
+              "p95": 0.804,
+              "max": 0.804
+            }
+          },
+          "wave": {
+            "elapsed_ms": 16.978,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 15.957,
+            "authority_rpc_ms": {
+              "p50": 13.391,
+              "p95": 15.416,
+              "max": 15.674
+            }
+          },
+          "ratio": 11.43
+        },
+        {
+          "solo": {
+            "elapsed_ms": 1.38,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.697,
+            "authority_rpc_ms": {
+              "p50": 0.697,
+              "p95": 0.697,
+              "max": 0.697
+            }
+          },
+          "wave": {
+            "elapsed_ms": 19.527,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 17.996,
+            "authority_rpc_ms": {
+              "p50": 13.754,
+              "p95": 17.472,
+              "max": 17.693
+            }
+          },
+          "ratio": 14.15
+        }
+      ]
+    }
+  },
+  "shared_status_snapshot": {
+    "controller_source": {
+      "commit": "6c7eb0c03a56d800e6f1af0edefa872033462354",
+      "modified": true,
+      "python_tree_sha256": "c353d16b61c4d3855d5d2187a38c32476b9bc369f36ad3f8da909059d171e20a"
+    },
+    "gateway_source": {
+      "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+      "modified": false,
+      "python_tree_sha256": "00efe2e6ee89c33dc1122b507d2413367977a996116b52e2ed072abc5c3fb121"
+    },
+    "pi_online_trials": {
+      "gateway_https": [
+        {
+          "solo": {
+            "elapsed_ms": 5.286,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 1.872,
+            "authority_rpc_ms": {
+              "p50": 1.872,
+              "p95": 1.872,
+              "max": 1.872
+            }
+          },
+          "wave": {
+            "elapsed_ms": 10.711,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 6.056,
+            "authority_rpc_ms": {
+              "p50": 2.522,
+              "p95": 5.475,
+              "max": 5.494
+            }
+          },
+          "ratio": 2.03
+        },
+        {
+          "solo": {
+            "elapsed_ms": 2.277,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.673,
+            "authority_rpc_ms": {
+              "p50": 0.673,
+              "p95": 0.673,
+              "max": 0.673
+            }
+          },
+          "wave": {
+            "elapsed_ms": 10.997,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 6.437,
+            "authority_rpc_ms": {
+              "p50": 2.391,
+              "p95": 6.092,
+              "max": 6.113
+            }
+          },
+          "ratio": 4.83
+        },
+        {
+          "solo": {
+            "elapsed_ms": 2.012,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.718,
+            "authority_rpc_ms": {
+              "p50": 0.718,
+              "p95": 0.718,
+              "max": 0.718
+            }
+          },
+          "wave": {
+            "elapsed_ms": 10.375,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 5.626,
+            "authority_rpc_ms": {
+              "p50": 2.162,
+              "p95": 5.257,
+              "max": 5.278
+            }
+          },
+          "ratio": 5.16
+        }
+      ],
+      "authority_websocket": [
+        {
+          "solo": {
+            "elapsed_ms": 1.462,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.849,
+            "authority_rpc_ms": {
+              "p50": 0.849,
+              "p95": 0.849,
+              "max": 0.849
+            }
+          },
+          "wave": {
+            "elapsed_ms": 5.528,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 4.522,
+            "authority_rpc_ms": {
+              "p50": 2.983,
+              "p95": 4.182,
+              "max": 4.206
+            }
+          },
+          "ratio": 3.78
+        },
+        {
+          "solo": {
+            "elapsed_ms": 1.665,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.888,
+            "authority_rpc_ms": {
+              "p50": 0.888,
+              "p95": 0.888,
+              "max": 0.888
+            }
+          },
+          "wave": {
+            "elapsed_ms": 5.093,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 3.965,
+            "authority_rpc_ms": {
+              "p50": 2.302,
+              "p95": 3.623,
+              "max": 3.638
+            }
+          },
+          "ratio": 3.06
+        },
+        {
+          "solo": {
+            "elapsed_ms": 1.494,
+            "statuses": {
+              "200": 1
+            },
+            "authority_received": 1,
+            "authority_socket_span_ms": 0.735,
+            "authority_rpc_ms": {
+              "p50": 0.735,
+              "p95": 0.735,
+              "max": 0.735
+            }
+          },
+          "wave": {
+            "elapsed_ms": 4.952,
+            "statuses": {
+              "200": 20
+            },
+            "authority_received": 20,
+            "authority_socket_span_ms": 3.974,
+            "authority_rpc_ms": {
+              "p50": 2.357,
+              "p95": 3.601,
+              "max": 3.622
+            }
+          },
+          "ratio": 3.31
+        }
+      ]
+    }
+  }
+}

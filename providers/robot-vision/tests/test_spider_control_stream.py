@@ -24,7 +24,8 @@ class SpiderControlStreamTests(unittest.IsolatedAsyncioTestCase):
         cfg = dict(resource='robotvision.mac.test.spider',provider='test',slots=2,robot_id='spider',model='lafvin-spider')
         status = dict(state='running',streaming=dict(available=True,lanes=['vision','map']),
                       capabilities=['robot.motion.command'])
-        vision, rear, motion = stream_offers(cfg,status)
+        vision, motion = stream_offers(cfg,status)
+        self.assertEqual(vision["resource"], cfg["resource"])
         self.assertEqual(vision['configuration']['stream']['direction'],'provider_to_server')
         self.assertEqual((motion['contract'],motion['resource'],motion['state']),
                          (CONTRACT,cfg['resource']+'.motion','ready'))

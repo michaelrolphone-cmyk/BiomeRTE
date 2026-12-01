@@ -4,7 +4,7 @@ import {routeCapabilityInvocation,federatedCatalog} from './capability-map.mjs';
 import {activeQueueDiagnostics} from './diagnostics.mjs';
 import {journalText,journalRecord} from './journal-storage.mjs';
 import {maintenanceCall} from './maintenance.mjs';
-import {controllerDevice,claimControllerJob,controllerStatus} from './ha.mjs';
+import {controllerDevice,claimControllerJob,controllerStatus,defaultController} from './ha.mjs';
 import {openGrokJob} from './grok.mjs';
 import {canDeliver} from './events.mjs';
 import {sameSecret} from './access.mjs';
@@ -221,15 +221,48 @@ function retryableJournalError(result) {
   /^(?:Gateway journal HTTP 5\d\d|Gateway journal unavailable)$/.test(result.content[0].text);
 }
 export const DEFAULT_DISCOVERY_LIMIT = 25;
+const robotRequirements={type:'object',properties:{
+ sensors:{type:'array',items:{type:'string'},maxItems:64},locomotion:{type:'string'},localized_in:{type:'string'}
+},additionalProperties:false};
+const robotGoal={type:'object',properties:{world_id:{type:'string'},x_m:{type:'number'},y_m:{type:'number'}},
+ required:['world_id','x_m','y_m'],additionalProperties:false};
+const sessionToolDefinitions={
+ acquire:{description:'Reserve a robot session for a task and purpose.',required:['robot','task','purpose'],fields:['robot','task','purpose','ttl_s']},
+ renew:{description:'Renew a robot session at its current fence generation.',required:['session_id','generation'],fields:['session_id','generation','ttl_s']},
+ release:{description:'Release a robot session at its current fence generation.',required:['session_id','generation'],fields:['session_id','generation']},
+ status:{description:'Read the current robot session and provider acknowledgement.',required:['session_id'],fields:['session_id']}
+};
+const sessionFields={
+ session_id:{type:'string',minLength:1},generation:{type:'integer',minimum:1},ttl_s:{type:'integer',minimum:1,maximum:90},
+ robot:{type:'string',minLength:1},task:{type:'string',minLength:1},purpose:{type:'string',minLength:1,maxLength:512},
+ controller:{type:'string',pattern:'^[a-f0-9]{64}$'},realm:{type:'string',enum:['site','local']},request_id:{type:'string',minLength:1,maxLength:128}
+};
+const sessionTools=Object.entries(sessionToolDefinitions).map(([action,definition])=>({
+ name:'biome_session_'+action,description:definition.description,
+ inputSchema:{type:'object',properties:Object.fromEntries([...definition.fields,'controller','realm','request_id'].map(k=>[k,sessionFields[k]])),
+  required:action==='status'?definition.required:[...definition.required,'request_id'],additionalProperties:false},
+ annotations:{readOnlyHint:action==='status'}
+}));
 export const toolsList = [
  {name:'biome_status',description:'Verify connectivity to the running physical controller and read its health.',inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'}},additionalProperties:false},annotations:{readOnlyHint:true}},
- {name:'biome_discover',description:'Discover the system capability map. Contracts and offers aggregate all controllers unless an explicit controller is selected. Implementation placement is optional per request. Discover controller operations, contracts, offers and caller guidance. In local mode section controllers lists routable controllers even when the default is offline. Pages default to 25 items. Pass a positive integer limit to change the page size, section to filter, or cursor to continue. Cached clients can call discovery.page via biome_invoke.',inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'},section:{type:'string',enum:['operations','contracts','offers','guide','controllers']},cursor:{type:'string'},limit:{type:'integer',minimum:1,default:DEFAULT_DISCOVERY_LIMIT}},additionalProperties:false},annotations:{readOnlyHint:true}},
+ {name:'biome_discover',description:'Discover the system capability map. Contracts and offers aggregate all controllers unless an explicit controller is selected. Implementation placement is optional per request. Discover controller operations, contracts, offers and caller guidance. The robots section accepts requirements for ready sensors, locomotion and localized_in, and an optional world-coordinate goal (x_m, y_m) for ranking. In local mode section controllers lists routable controllers even when the default is offline. Pages default to 25 items. Pass a positive integer limit to change the page size, section to filter, or cursor to continue. Cached clients can call discovery.page via biome_invoke.',inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'},section:{type:'string',enum:['operations','contracts','offers','guide','controllers','robots']},requirements:robotRequirements,goal:robotGoal,cursor:{type:'string'},limit:{type:'integer',minimum:1,default:DEFAULT_DISCOVERY_LIMIT}},additionalProperties:false},annotations:{readOnlyHint:true}},
  {name:'biome_work_list',description:'List work stored on the running controller.',inputSchema:{type:'object',properties:{controller:{type:'string',pattern:'^[a-f0-9]{64}$'}},additionalProperties:false},annotations:{readOnlyHint:true}},
- {name:'biome_invoke',description:'Acquire a lease, invoke with a unique command ID, then read cap.status using that ID. Follow next_call for current state. provider.poll is the worker inbox. Cached schemas select an owner with operation controller.invoke and arguments {controller,operation,arguments,realm?}. Reuse a mutation request_id only for an identical retry.',inputSchema:{type:'object',properties:{provider_context:{type:'object',properties:{provider:{type:'string'},host:{type:'string'},addresses:{type:'array',items:{type:'string'}}},required:['provider','host'],additionalProperties:false},controller:{type:'string',pattern:'^[a-f0-9]{64}$'},operation:{type:'string'},arguments:{type:'object',additionalProperties:true},request_id:{type:'string',minLength:1,maxLength:128},realm:{type:'string',enum:['site','local']}},required:['operation','arguments','request_id'],additionalProperties:false}}
+ {name:'biome_invoke',description:'Acquire a lease, invoke with a unique command ID, then read cap.status using that ID. Follow next_call for current state. provider.poll is the worker inbox. Cached schemas select an owner with operation controller.invoke and arguments {controller,operation,arguments,realm?}. Reuse a mutation request_id only for an identical retry.',inputSchema:{type:'object',properties:{provider_context:{type:'object',properties:{provider:{type:'string'},host:{type:'string'},addresses:{type:'array',items:{type:'string'}}},required:['provider','host'],additionalProperties:false},controller:{type:'string',pattern:'^[a-f0-9]{64}$'},operation:{type:'string'},arguments:{type:'object',additionalProperties:true},request_id:{type:'string',minLength:1,maxLength:128},realm:{type:'string',enum:['site','local']}},required:['operation','arguments','request_id'],additionalProperties:false}},
+ ...sessionTools
 ];
 export async function runTool(env, name, args={}) {
  if (!toolsList.some(t=>t.name===name)) return toolError('Unknown tool');
  if (!args || typeof args!=='object' || Array.isArray(args)) return toolError('Expected an arguments object');
+ if(name.startsWith('biome_session_')){
+  const action=name.slice('biome_session_'.length);
+  const {controller,realm,request_id,...inputs}=args;
+  const definition=sessionToolDefinitions[action];
+  if(Object.keys(inputs).some(k=>!definition.fields.includes(k))||definition.required.some(k=>!Object.hasOwn(inputs,k)))
+   return toolError('Invalid robot session arguments');
+  return runTool(env,'biome_invoke',{operation:'session.'+action,arguments:inputs,
+   request_id:action==='status'&&request_id===undefined?'session-status-'+crypto.randomUUID():request_id,
+   ...(controller===undefined?{}:{controller}),...(realm===undefined?{}:{realm})});
+ }
  if (name==='biome_invoke') {
   if (typeof args.operation!=='string' || !args.arguments || typeof args.arguments!=='object' || Array.isArray(args.arguments) ||
       typeof args.request_id!=='string' || !args.request_id.trim() || args.request_id.length>128 ||
@@ -290,7 +323,7 @@ export async function runTool(env, name, args={}) {
  // outlasts the HTTP waiter. A new request_id requests fresh discovery.
  // A status read must see later transitions even when a client repeats the
  // exact next_call returned in a queued receipt. Mutation retries stay durable.
- const liveRead=name==='biome_invoke' && ['cap.status','cap.submission','cap.lease','cap.leases','bus.inbox','provider.poll'].includes(args.operation);
+ const liveRead=name==='biome_invoke' && ['cap.status','cap.submission','cap.lease','cap.lease.list','session.status','cap.leases','bus.inbox','provider.poll'].includes(args.operation);
  const key = name==='biome_invoke' && !liveRead ? 'invoke-'+await hexHash((args.realm||'site')+'\n'+args.request_id) : crypto.randomUUID();
  if(name==='biome_invoke'&&args.operation==='cap.discover'&&args.controller===undefined&&env.CONTROLLER_COORDINATION_MODE==='local'){
   try{if(Object.keys(args.arguments).some(k=>k!=='contract')||(args.arguments.contract!==undefined&&typeof args.arguments.contract!=='string'))return toolError('Invalid capability discovery arguments');const catalog=await federatedCatalog(env,(await hexHash(args.request_id)).slice(0,32),args.arguments.contract??'',runTool,args.realm??'site');return {content:[{type:'text',text:JSON.stringify(catalog)}]};}catch(error){return toolError(error.message)}
@@ -316,8 +349,13 @@ export async function resolveControllerOwner(env,controller){
   return owner;
  }
  if(env.CONTROLLER_COORDINATION_MODE==='local'){
-  if(!env.LOCAL_CONTROLLER_ID)throw Object.assign(Error('Local controller owner is not configured'),{status:503});
-  return env.LOCAL_CONTROLLER_ID;
+  const [config,nodes]=await Promise.all([
+   env.DB.prepare('SELECT enabled,heartbeat_seconds FROM controller_config WHERE id=1').first(),
+   env.DB.prepare('SELECT id,enabled,ready,seen FROM controller_nodes WHERE enabled=1').all()
+  ]);
+  const {primary}=defaultController(config,nodes.results,env.LOCAL_CONTROLLER_ID??'mac');
+  if(!primary)throw Object.assign(Error('No live local controller is available'),{status:503});
+  return primary;
  }
  return null;
 }
@@ -330,7 +368,31 @@ export async function enqueue(env,name,args,key,diagnostic=null){
   return value;
  };
  let owner;
- try{owner=await resolveControllerOwner(env,args.controller);}catch(error){return toolError(error.message)}
+ try{
+  // An already admitted, ambiguous write belongs to its original native receipt,
+  // including when that controller loses its heartbeat before the caller retries.
+  if(env.CONTROLLER_COORDINATION_MODE==='local'&&args.controller===undefined&&key.startsWith('invoke-')){
+   await env.DB.prepare('CREATE TABLE IF NOT EXISTS bridge_unrouted_owners(id TEXT PRIMARY KEY,owner TEXT NOT NULL,expires REAL NOT NULL)').run();
+   const now=epoch();
+   await env.DB.prepare('DELETE FROM bridge_unrouted_owners WHERE expires<=?').bind(now).run();
+   const lookup=()=>env.DB.prepare('SELECT owner FROM bridge_unrouted_owners WHERE id=?').bind(key).first();
+   owner=(await lookup())?.owner;
+   if(!owner){
+    // Jobs admitted before this table existed are keyed by the physical owner.
+    // Search those primary keys before routing an uncertain retry anywhere else.
+    const nodes=(await env.DB.prepare('SELECT id FROM controller_nodes').all()).results;
+    const keys=await Promise.all(nodes.map(async n=>'invoke-'+await hexHash(n.id+'\n'+key)));
+    const retained=(await env.DB.prepare('SELECT request FROM bridge_jobs WHERE id IN (SELECT value FROM json_each(?)) AND updated>?')
+     .bind(JSON.stringify(keys),now-3600).all()).results.map(row=>JSON.parse(row.request).arguments)
+     .filter(prior=>prior?.controller===undefined&&prior?.request_id===args.request_id&&prior?.controller_owner);
+    if(retained.length>1)throw Error('Found more than one controller receipt for this request_id');
+    owner=retained[0]?.controller_owner??await resolveControllerOwner(env);
+    const bound=await env.DB.prepare('INSERT INTO bridge_unrouted_owners VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET expires=MAX(expires,excluded.expires) RETURNING owner')
+     .bind(key,owner,now+3600).first();
+    owner=bound.owner;
+   }
+  }else owner=await resolveControllerOwner(env,args.controller);
+ }catch(error){return toolError(error.message)}
  args={...args};delete args.controller_owner;
  if(owner){args.controller_owner=owner;key=key.startsWith('invoke-')?'invoke-'+await hexHash(owner+'\n'+key):key;}
 

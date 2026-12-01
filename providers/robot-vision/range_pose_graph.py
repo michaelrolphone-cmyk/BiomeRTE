@@ -1,0 +1,311 @@
+"""Camera-independent planar range graph in a gravity-aligned metric frame."""
+import copy
+import math
+import threading
+import time
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from bno_capture import observation
+from local_lidar_slam import register_scan, plane_normals
+from multisensor_mapping import attitude_sample, sonar_observations
+from navigation_frames import rigid_transform
+from range_world import transform_points
+
+
+def planar(x=0., y=0., yaw=0.):
+    p = np.eye(4)
+    c, s = math.cos(yaw), math.sin(yaw)
+    p[:2, :2] = [[c, -s], [s, c]]
+    p[:2, 3] = [x, y]
+    return p
+
+
+def coordinates(p):
+    return np.array([p[0, 3], p[1, 3], math.atan2(p[1, 0], p[0, 0])])
+
+
+def angle(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+
+def relative(a, b):
+    return np.linalg.solve(a, b)
+
+
+def optimize(frames):
+    """Optimize relative SE(2) factors with a fixed gauge. Preserve measured roll/pitch."""
+    initial = [coordinates(np.asarray(f["pose"])) for f in frames]
+    def residual(parameters):
+        poses = np.vstack([initial[0], parameters.reshape(-1, 3)])
+        errors = []
+        for i, frame in enumerate(frames):
+            for edge in frame.get("edges", ()):
+                j = edge["from"]
+                x, y, yaw = poses[j]
+                dx, dy = poses[i, :2] - [x, y]
+                c, s = math.cos(yaw), math.sin(yaw)
+                r = np.array([c*dx+s*dy, -s*dx+c*dy, poses[i, 2]-yaw]) - edge["delta"]
+                r[2] = angle(r[2])
+                errors.extend(r / np.asarray(edge["sigma"]) * edge.get("weights",1))
+        return errors
+    from scipy.sparse import lil_matrix
+    rows = sum(len(frame.get("edges", ())) for frame in frames)
+    sparsity = lil_matrix((3*rows, 3*(len(frames)-1)), dtype=bool)
+    k = 0
+    for i, frame in enumerate(frames):
+        for edge in frame.get("edges", ()):
+            for j in (i, edge["from"]):
+                if j > 0:
+                    sparsity[3*k:3*k+3,3*j-3:3*j] = True
+            k += 1
+    solution = least_squares(residual, np.asarray(initial[1:]).ravel(), loss="soft_l1",
+                             jac_sparsity=sparsity.tocsr(), max_nfev=16)
+    for frame, old, new in zip(frames[1:], initial[1:], solution.x.reshape(-1, 3)):
+        adjusted = planar(*new) @ relative(planar(*old), np.asarray(frame["pose"]))
+        frame["pose"] = adjusted.tolist()
+
+
+class PoseGraph:
+    def __init__(self, service, world):
+        self.service, self.world = service, world
+        self.robot = service.robot_identity["robot_id"]
+        self.lock = threading.RLock()
+        self.map_id = None
+        self.state = dict(valid=False, status="awaiting_lidar")
+        self.pose = np.eye(4)
+        self.frames = []
+        self.seen = {}
+        self.attitude = self.odom = None
+        self.odom_factor = self.attitude_factor = None
+        self.live_scan = None
+        self.last_scan_time = -math.inf
+        self.visual = None
+
+    def _activate(self, map_id):
+        rows = self.world.frames(self.world.revision, self.robot, map_id)
+        self.frames = [v for _, v in sorted(rows.items())]
+        self.pose = np.array(self.frames[-1]["pose"]) if self.frames else np.eye(4)
+        self.map_id, self.attitude, self.odom = map_id, None, None
+        self.state = dict(valid=False, status="awaiting_relocalization")
+        self.seen = {}
+        self.odom_factor = self.attitude_factor = None
+        self.live_scan = None
+        self.last_scan_time = -math.inf
+
+    def observe_camera(self, snapshot, observed):
+        mount = next((sensor for sensor in self.service.robot_definition["rig"]["sensors"]
+                      if sensor["type"] == "camera" and sensor["facing"] == self.service.primary_camera_role
+                      and sensor["qualification"] in ("validated","calibrated","measured")), None)
+        if mount is None or mount.get("T_robot_sensor") is None:
+            return
+        loc = self.service.metric.metric_localization(snapshot)
+        if loc.get("valid") and loc.get("units") == "m":
+            T_camera_body = np.linalg.inv(rigid_transform(mount["T_robot_sensor"]))
+            body = np.asarray(rigid_transform(loc["T_map_camera"])) @ T_camera_body
+            # The camera thread only publishes this immutable tuple. It never waits on graph optimization.
+            self.visual = (observed, snapshot["map_id"], loc["solution_id"], body.tolist())
+
+    def _prior(self, packet, stamp):
+        prior = self.pose.copy()
+        self.odom_factor = self.attitude_factor = None
+        odometry = getattr(self.service, "odometry", None)
+        odom = odometry.snapshot() if odometry is not None else {}
+        body = odom.get("body_pose")
+        if (body is not None and odom.get("availability") == "available" and
+                abs(stamp - odom.get("observed_monotonic_s", -math.inf)) < .35):
+            current = planar(*body)
+            if self.odom is not None and self.odom[0] == odom["epoch"] and odom["continuity"]:
+                prior = prior @ relative(self.odom[1], current)
+            self.odom = odom["epoch"], current
+            raw_cov = odom.get("covariance")
+            if raw_cov is not None:
+                covariance = np.asarray(raw_cov, dtype=float)
+                if (covariance.shape == (3,3) and np.isfinite(covariance).all()
+                        and np.all(np.diag(covariance) > 0)):
+                    self.odom_factor = dict(epoch=odom["epoch"],pose=current.tolist(),
+                                            variance=np.diag(covariance).tolist())
+        imu_mount = getattr(self.service, "body_rotation", None)
+        sample = attitude_sample(dict(sensor_packet=packet, bno085_observation=observation(packet)))
+        if imu_mount is not None and sample:
+            measured = sample["R"] @ np.asarray(imu_mount).T
+            if self.attitude is not None and self.attitude[0] == sample["epoch"]:
+                prior[:3, :3] = self.pose[:3, :3] @ self.attitude[1].T @ measured
+            elif not self.frames:
+                # Preserve gravity; a local submap has arbitrary heading.
+                prior[:3, :3] = planar(yaw=-math.atan2(measured[1, 0], measured[0, 0]))[:3, :3] @ measured
+            self.attitude = sample["epoch"], measured
+            accuracy = (sample.get("observation") or {}).get("accuracy_rad")
+            if type(accuracy) in (int,float) and .001 <= accuracy < math.pi:
+                self.attitude_factor = dict(epoch=list(sample["epoch"]),rotation=measured.tolist(),sigma=accuracy)
+        return prior
+
+    def observe(self, packet, interval, map_id, config):
+        if len(interval) != 2 or interval[1] < interval[0] or interval[1]-interval[0] > .25:
+            return
+        stamp = sum(interval) / 2
+        if not -.05 <= time.monotonic()-stamp <= 1.0:
+            return
+        from lidar_fusion import defaults, zone_points
+        profile = config if config.get("schema") == "robot.sensor-rig/2" else self.service.robot_definition.get("rig", {})
+        rig = profile.get("sensors", ())
+        sensors = {s["facing"]: s for s in rig if s.get("type") == "lidar"}
+        points, origins, zones, sides, heads = [], [], [], [], []
+        with self.lock:
+            if map_id != self.service.map_id:
+                return
+            if self.map_id != map_id:
+                self._activate(map_id)
+            if stamp < self.last_scan_time:
+                return
+            for raw in packet["lidar"].get("sensors", ()):
+                sensor = sensors.get(raw.get("id"), {})
+                mount = config["lidar"].get(raw.get("id"), {})
+                transform = mount.get("T_body_sensor") if mount.get("validated") is True else None
+                if transform is None and sensor.get("qualification") in ("measured", "validated", "calibrated"):
+                    transform = sensor.get("T_robot_sensor")
+                if transform is None:
+                    continue
+                matrix = np.asarray(rigid_transform(transform))
+                optics = dict(defaults()["lidar"]["front"], **(mount or sensor.get("depth", {})))
+                tick = raw.get("observed_monotonic_us")
+                stream = packet["receiver_id"], packet["boot_id"], raw["id"]
+                if type(tick) is not int or self.seen.get(stream, -1) >= tick:
+                    continue
+                if not 0 <= packet["capture_monotonic_us"]-tick <= 250000:
+                    continue
+                self.seen[stream] = tick
+                for point in zone_points(raw, optics, packet["capture_monotonic_us"]):
+                    xyz = np.array(point["xyz_sensor_m"])
+                    if np.linalg.norm(xyz) > 4.1:  # VL53L5CX operating range
+                        continue
+                    points.append(matrix[:3, :3] @ xyz + matrix[:3, 3])
+                    origins.append(matrix[:3, 3])
+                    zones.append(point["zone"])
+                    sides.append(math.isqrt(raw.get("resolution", 64)))
+                    heads.append(raw["id"])
+            if len(points) < 8:
+                return
+            prior = self._prior(packet, stamp)
+            normals = plane_normals(points, zones, sides, heads)
+            self.live_scan = (stamp, np.asarray(points))
+            self.last_scan_time = stamp
+            sonar = []
+            sonar_mounts = {row["facing"]: row for row in rig if row["type"] == "sonar"}
+            for sample in sonar_observations({"sensor_packet": packet}, max_age_s=.15):
+                mount = sonar_mounts.get(sample["sensor_id"], {})
+                if mount.get("qualification") not in ("measured", "validated", "calibrated") or not mount.get("T_robot_sensor"):
+                    continue
+                body = np.asarray(rigid_transform(mount["T_robot_sensor"]))
+                origin = body[:3,3]
+                end = origin + sample["distance_m"] * body[:3,0]
+                sonar.append({"id": sample["id"], "origin": origin.tolist(), "end": end.tolist()})
+            self.register(points, origins, normals, prior, stamp, sorted(set(heads)), sonar)
+
+    def register(self, points, origins, normals, prior, stamp, heads, sonar=()):
+        """Match a body-frame scan, reject deficient geometry, and persist accepted keyframes."""
+        fit = None
+        pose = prior
+        if self.frames:
+            # Local keyframes also bound the work of one scan on long runs.
+            nearest = sorted(self.frames, key=lambda f: np.linalg.norm(np.asarray(f["pose"])[:2, 3]-prior[:2, 3]))[:12]
+            reference = np.concatenate([transform_points(f["pose"], f["ends"]) for f in nearest])
+            ref_normals = np.concatenate([np.asarray(f["normals"]) @ np.asarray(f["pose"])[:3, :3].T for f in nearest])
+            match = register_scan(points, prior, reference, ref_normals)
+            if match is None or match[1]["observable_dof"] < 3:
+                self.state = dict(valid=False, status="insufficient_scan_constraints", observed_monotonic_s=stamp)
+                self.pose = prior
+                return
+            pose, fit = match
+        self.pose = pose
+        self.state = dict(valid=fit is not None, status="tracking" if fit else "submap_origin",
+                          source="lidar_scan_match" if fit else "first_lidar_scan", T_submap_body=pose.tolist(),
+                          covariance=fit.get("covariance_xy_yaw") if fit else None, observed_monotonic_s=stamp,
+                          robot_id=self.robot, map_id=self.map_id, units="m", fit=fit)
+        last = self.frames[-1] if self.frames else None
+        edges = []
+        if last:
+            delta = coordinates(relative(last["pose"], pose))
+            if (np.linalg.norm(delta[:2]) < .10 and abs(delta[2]) < math.radians(8)
+                    and 0 <= time.time()-last["observed_at"] < 3):
+                return
+            edges.append(dict(source="scan_to_submap", **{"from": last["key"]},
+                              delta=delta.tolist(), sigma=[.04, .04, .035]))
+        if last:
+            old, new = last.get("odometry"), self.odom_factor
+            if old and new and old["epoch"] == new["epoch"]:
+                delta = coordinates(relative(old["pose"],new["pose"]))
+                sigma = np.sqrt(np.asarray(old["variance"])+new["variance"])
+                edges.append(dict(source="body_odometry", **{"from": last["key"]}, delta=delta.tolist(),
+                                  sigma=sigma.tolist()))
+            old, new = last.get("ahrs"), self.attitude_factor
+            if old and new and old["epoch"] == new["epoch"]:
+                increment = np.asarray(old["rotation"]).T @ new["rotation"]
+                yaw = math.atan2(increment[1,0],increment[0,0])
+                edges.append(dict(source="mounted_ahrs_yaw", **{"from": last["key"]}, delta=[0.,0.,yaw],
+                                  sigma=[1.,1.,math.hypot(old["sigma"],new["sigma"])], weights=[0.,0.,1.]))
+        visual = self.visual
+        camera = ({"solution_id": visual[2], "pose": visual[3]}
+                  if visual and visual[1] == self.map_id and 0 <= stamp-visual[0] <= .2 else None)
+        if camera and last and last.get("camera") and camera["solution_id"] == last["camera"]["solution_id"]:
+            displacement = coordinates(relative(last["camera"]["pose"], camera["pose"]))
+            # Admit only compatible translation/heading in the independent scan fit's basin.
+            difference = displacement - np.asarray(edges[0]["delta"])
+            if np.linalg.norm(difference[:2]) < .12 and abs(angle(difference[2])) < .14:
+                edges.append(dict(source="camera_metric_delta", **{"from": last["key"]},
+                                  delta=displacement.tolist(), sigma=[.08,.08,.08]))
+        key = len(self.frames)
+        frame = dict(key=key, pose=pose.tolist(), origins=np.asarray(origins).tolist(),
+                     ends=np.asarray(points).tolist(), normals=np.asarray(normals).tolist(),
+                     observed_at=time.time(), heads=heads, edges=edges, sonar=list(sonar), camera=camera,
+                     odometry=self.odom_factor, ahrs=self.attitude_factor)
+        changed = [frame]
+        if key >= 5:
+            candidates = [f for f in self.frames[:-4] if np.linalg.norm(np.asarray(f["pose"])[:2, 3]-pose[:2, 3]) <= .4]
+            if candidates:
+                ref = candidates[0]
+                target = transform_points(ref["pose"], ref["ends"])
+                normal = np.asarray(ref["normals"]) @ np.asarray(ref["pose"])[:3, :3].T
+                closure = register_scan(points, pose, target, normal)
+                if closure and closure[1]["observable_dof"] == 3 and closure[1]["inliers"] >= 16:
+                    delta = coordinates(relative(ref["pose"], closure[0]))
+                    edges.append(dict(source="lidar_loop_closure", **{"from": ref["key"]},
+                                      delta=delta.tolist(), sigma=[.02,.02,.02]))
+                    changed = copy.deepcopy(self.frames) + [frame]
+                    optimize(changed)
+        settings = getattr(self.service, "config", {}).get("mapping", {})
+        anchor = settings.get("survey_anchor")
+        if anchor and anchor.get("map_id") != self.map_id:
+            anchor = None
+        writes = [f for f in changed if f["key"] >= key or not np.allclose(
+            f["pose"],self.frames[f["key"]]["pose"],rtol=0.,atol=1e-8)]
+        self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor)
+        self.frames = changed if len(changed) > 1 else self.frames + [frame]
+        self.pose = np.array(frame["pose"])
+        self.state["T_submap_body"] = self.pose.tolist()
+        if key in (0, 1) or key % 5 == 0:
+            self.world.try_link(self.robot, self.map_id)
+
+    def reanchor_home(self, home):
+        """Reset odometry/IMU increment baselines after a confirmed return to the stored world pose."""
+        with self.lock:
+            loc = self.location()
+            if not loc.get("valid") or "T_world_body" not in loc:
+                raise ValueError("lost_localization")
+            link = self.world.links(self.world.revision)[self.robot, self.map_id]
+            self.pose = np.linalg.solve(link["T_world_submap"], home)
+            self.attitude = self.odom = None
+            self.state.update(valid=False, status="awaiting_home_scan_match", T_submap_body=self.pose.tolist())
+
+    def location(self):
+        with self.lock:
+            result = dict(self.state)
+            if self.map_id != self.service.map_id or time.monotonic()-result.get("observed_monotonic_s", -math.inf) > 1.:
+                result.update(valid=False, status="awaiting_fresh_scan")
+            revision = self.world.revision
+            link = self.world.links(revision).get((self.robot, self.map_id))
+            if result["valid"] and link:
+                result.update(world_id=self.world.world_id, T_world_body=(
+                    np.asarray(link["T_world_submap"]) @ self.pose).tolist())
+            return dict(result, range_revision=revision)

@@ -1,0 +1,17 @@
+{
+  "format": "managed-failover/1",
+  "owner_loss_after_release_s": 1.0161773090003408,
+  "owner_loss_after_local_commit_s": 1.0018198260004283,
+  "standby_lease_state": "released",
+  "standby_generation": 2,
+  "retained_local_write": true,
+  "last_window_write_recovered": false,
+  "failure_detection_elapsed_s": 30.121,
+  "recovery_elapsed_wall_s": 31.191,
+  "route": "signed managed runtime over TLS; standby SQLite and in-process gateway high water; owner helper and authority stopped",
+  "source": {
+    "base_commit": "6561ca7f177d9514768d6197b355f849321205c7",
+    "modified": true,
+    "qualification": "isolated two-helper run with grant-bound read-only survivor promotion patch; no archive configured"
+  }
+}

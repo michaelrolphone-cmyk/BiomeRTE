@@ -26,7 +26,7 @@ test('external discovery challenges, native tools enforce owner, a device cannot
  assert.equal((await send('/api/mcp',rpc('tools/list'),{Authorization:'Bearer '+deviceKey})).status,401);
  assert.equal((await send('/bridge/next',{})).status,401);
  assert.equal((await send('/mcp',rpc('initialize'),{Origin:'https://untrusted.test'})).status,403);
- const list=await (await send('/mcp',rpc('tools/list'))).json();assert.deepEqual(list.result.tools.map(t=>t.name),['biome_status','biome_discover','biome_work_list','biome_invoke','biome_register_grok_webhook','biome_list_grok_webhooks','biome_unregister_grok_webhook']);
+ const list=await (await send('/mcp',rpc('tools/list'))).json();assert.deepEqual(list.result.tools.map(t=>t.name),['biome_status','biome_discover','biome_work_list','biome_invoke','biome_session_acquire','biome_session_renew','biome_session_release','biome_session_status','biome_register_grok_webhook','biome_list_grok_webhooks','biome_unregister_grok_webhook']);
  assert.deepEqual(list.result.tools.find(t=>t.name==='biome_discover').inputSchema.properties.limit,{type:'integer',minimum:1,default:25});
  sql.close();
 });

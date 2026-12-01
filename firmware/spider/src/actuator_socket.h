@@ -31,6 +31,8 @@ constexpr uint32_t tickPeriodMs = 50;
 struct ActuatorCommand {
     Message message;
     bool saveCalibration = false;
+    bool countedWalk = false, countedStart = false;
+    uint32_t cycleTarget = 0;
     int8_t offsets[jointCount]{};
 };
 
@@ -74,6 +76,13 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
     for (const auto& pair : actions) if (!strcmp(pair.name, action)) selected = pair.action;
     Kind kind{};
     if (!strcmp(mode, "walk") && isWalk(selected)) kind = Kind::Walk;
+    else if ((!strcmp(mode, "walk_counted_start") || !strcmp(mode, "walk_counted_renew")) && isWalk(selected)) {
+        if (!request["cycle_target"].is<uint32_t>()) return false;
+        kind = Kind::Walk;
+        out.countedWalk = true;
+        out.countedStart = !strcmp(mode, "walk_counted_start");
+        out.cycleTarget = request["cycle_target"].as<uint32_t>();
+    }
     else if (!strcmp(mode, "gait") && isWalk(selected)) kind = Kind::Gait;
     else if (!strcmp(mode, "gait") && !strcmp(action, "finish")) kind = Kind::FinishGait;
     else if (!strcmp(mode, "pose") && isPose(selected)) kind = Kind::Pose;
@@ -90,6 +99,10 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
                                 static_cast<long long>(issued), static_cast<long long>(expires));
     if (length <= 0 || size_t(length) >= sizeof(header)) return false;
     String canonical(header);
+    if (out.countedWalk) {
+        canonical += '\n';
+        canonical += static_cast<unsigned long>(out.cycleTarget);
+    }
     out.message = {kind, selected, sequence, uint16_t((kind == Kind::Walk || kind == Kind::Gait) ? (expires - now) / 1000 : 0)};
     if (kind == Kind::JointPose || kind == Kind::FactoryFrame || out.saveCalibration) {
         const auto values = request[out.saveCalibration ? "offsets_deg" : "angles_deg"].as<JsonArrayConst>();

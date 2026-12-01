@@ -40,6 +40,15 @@ class LidarTests(unittest.TestCase):
   self.assertEqual(63,len(zone_points(s,m,1000000)))
   self.assertEqual([],zone_points(s,m,999999));self.assertEqual([],zone_points(s,m,2000001))
   s["distance_mm"][1]=-1;self.assertEqual(62,len(zone_points(s,m,1000000)))
+ def test_metric_projection_rejects_uncharacterized_near_ranges_and_preserves_raw_zones(self):
+  mount=defaults()["lidar"]["front"]
+  raw=scan(8)
+  raw["distance_mm"][:8]=[0,1,9,19,20,20,716,804]
+  raw["target_status"][:8]=[5,5,9,5,5,9,13,4]
+  original=copy.deepcopy(raw)
+  points=zone_points(raw,mount,1000000)
+  self.assertEqual([(p["zone"],p["depth_m"]) for p in points], [(4,.02),(5,.02)])
+  self.assertEqual(original,raw)
  def test_invalid_rigid_mount_is_rejected(self):
   c=defaults();c["lidar"]["front"]["T_front_camera_sensor_m"][0][0]=2
   with self.assertRaises(ValueError):validate_config(c)

@@ -72,7 +72,7 @@ export async function federatedCatalog(env,snapshot=crypto.randomUUID(),contract
  const merged=mergeCapabilityCatalog(sources,owners);
  return {...merged,scope:'system',snapshot,site:config.site,
   coverage:{complete:sources.every(s=>!s.error)&&!merged.conflicts.length,
-   controllers:sources.map(({controller,label,ready,error})=>({controller,label,ready,...(error?{error}:{})}))}};
+   controllers:sources.map(({controller,label,ready,default:isDefault,error})=>({controller,label,ready,default:isDefault,...(error?{error}:{})}))}};
 }
 
 export async function masterDiscovery(env,args={},realm='site',read=runTool){
@@ -161,7 +161,7 @@ export async function routeCapabilityInvocation(env,args,read=runTool){
   return !leases||leases.filter(l=>l.resource===o.resource&&['bound','fencing'].includes(l.state)&&!l.shared_parent).length<o.capacity;
  });
  const options=available.length?available:matches;
- const defaults=new Set(catalog.coverage.controllers.filter(c=>c.label===env.LOCAL_CONTROLLER_ID).map(c=>c.controller));
+ const defaults=new Set(catalog.coverage.controllers.filter(c=>c.default).map(c=>c.controller));
  options.sort((a,b)=>Number(defaults.has(b.controller))-Number(defaults.has(a.controller))||a.controller.localeCompare(b.controller)||a.provider.localeCompare(b.provider)||a.resource.localeCompare(b.resource));
  const target=options[0],selection={controller:target.controller,resource:target.resource,provider:target.provider};
  // Keep only current, expiring resolution state. This is not execution history.

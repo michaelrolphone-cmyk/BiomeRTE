@@ -323,6 +323,7 @@ class DockerEngine:
         environment.update({
             "BIOME_SERVICE_ID": manifest["id"],
             "BIOME_SERVICE_REVISION": manifest["revision"],
+            "BIOME_SERVICE_IMAGE_DIGEST": image_ref.rsplit("@", 1)[-1],
             "BIOME_SERVICE_BOOT_EPOCH": grant["boot_epoch"],
             "BIOME_SERVICE_GRANT": grant["grant_token"],
             "BIOME_SERVICE_WORKER": worker_id,
@@ -341,6 +342,8 @@ class DockerEngine:
             if adapter_url is not None:
                 environment["BIOME_SERVICE_ADAPTER_URL"] = adapter_url
         mounts = adapters.resolve_mounts(manifest, mount_bindings or {})
+        if any(m.get("sqlite_journal") == "wal" for m in mounts):
+            environment["BIOME_SITE_ROLLBACK_JOURNAL"] = "0"
         host = {"RestartPolicy": {"Name": "no"},
                 "LogConfig": {"Type": "json-file", "Config": {
                     "max-size": str(manifest.get("log_max_size", "8m")),

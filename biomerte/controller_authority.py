@@ -2,8 +2,8 @@
 
 Physical provider generations and assistant ownership epochs belong to their
 existing protocols. Moving this database never invents physical quiescence or
-replays an uncertain command. The daemon validates its current grant before
-dispatch and again after durably publishing the resulting state.
+replays an uncertain command. Effect admission is fenced before dispatch. SQLite supplies transaction isolation
+for concurrent signed reads and the controller writer.
 
 Only changed hash buckets are read for checkpoints. The local bucket index and
 dirty set are disposable projections, not a shared or historical journal.
@@ -38,7 +38,6 @@ class ControllerAuthority:
         if self.binding["service_id"] != config["service_id"]:
             raise Fault("Wrong controller service grant binding", 403)
         self.shards = {}
-        self._by_digest = {}
         self.snapshot_reads = 0
         self.events = None
         self.stream_publishers = {}
@@ -73,6 +72,11 @@ class ControllerAuthority:
                     AFTER DELETE ON records BEGIN
                     INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES(OLD.kind,OLD.id);
                     END;
+                CREATE TABLE IF NOT EXISTS controller_checkpoint_payloads(
+                    kind TEXT,prefix TEXT,digest TEXT,payload BLOB,PRIMARY KEY(kind,prefix));
+                CREATE INDEX IF NOT EXISTS controller_checkpoint_payload_digest
+                    ON controller_checkpoint_payloads(digest);
+                DELETE FROM controller_checkpoint_payloads;
                 DELETE FROM controller_checkpoint_rows;
                 INSERT OR REPLACE INTO controller_checkpoint_dirty SELECT kind,id FROM records;
                 COMMIT;
@@ -88,11 +92,10 @@ class ControllerAuthority:
 
     def checkpoint_is_dirty(self):
         # Canonical record triggers also cover writes made outside this object.
-        with self.lock:
-            return self.app.stores["site"].execute(
-                lambda tx: tx.db.execute(
-                    "SELECT 1 FROM controller_checkpoint_dirty LIMIT 1").fetchone() is not None,
-                read_only=True)
+        return self.app.stores["site"].execute(
+            lambda tx: tx.db.execute(
+                "SELECT 1 FROM controller_checkpoint_dirty LIMIT 1").fetchone() is not None,
+            read_only=True)
 
     def snapshot(self):
         with self.lock:
@@ -113,7 +116,14 @@ class ControllerAuthority:
                                   (prefix, kind, key))
                 for kind, prefix in sorted(affected):
                     raw, count = self._read_shard(tx, kind, prefix)
-                    updates[(kind, prefix)] = describe_shard(kind, prefix, raw) if count else None
+                    entry = describe_shard(kind, prefix, raw) if count else None
+                    updates[(kind, prefix)] = entry
+                    if entry:
+                        tx.db.execute("INSERT OR REPLACE INTO controller_checkpoint_payloads "
+                                      "VALUES(?,?,?,?)", (kind, prefix, entry["digest"], raw))
+                    else:
+                        tx.db.execute("DELETE FROM controller_checkpoint_payloads "
+                                      "WHERE kind=? AND prefix=?", (kind, prefix))
                 if self.stream_publishers:
                     from .controller_stream_lifecycle import ADMISSION_RECORDS, snapshot_streams
                     if lifecycle is None or any(kind in ADMISSION_RECORDS for kind, _ in affected):
@@ -128,27 +138,23 @@ class ControllerAuthority:
                     self.shards.pop(key, None)
                 else:
                     self.shards[key] = entry
-            self._by_digest = {entry["digest"]: key for key, entry in self.shards.items()}
             shards = [dict(shard, blocks=[dict(block) for block in shard["blocks"]])
                       for _, shard in sorted(self.shards.items())]
             return dict(format=FORMAT, authority=self.app.node, site=self.app.site,
                         shards=shards)
 
     def snapshot_chunk(self, shard_digest):
-        """Return one exact current shard while the daemon's dispatch lock is held."""
-        with self.lock:
-            key = self._by_digest.get(shard_digest)
-            if key is None:
-                raise Fault("Checkpoint shard is not in the current root", 409)
-            raw, unused = self.app.stores["site"].execute(
-                lambda tx: self._read_shard(tx, *key), read_only=True)
-            if hashlib.sha256(raw).hexdigest() != shard_digest:
-                raise Fault("Checkpoint shard changed before publication", 409)
-            return raw
+        """Read the captured root even while newer canonical transactions commit."""
+        def read(tx):
+            row = tx.db.execute("SELECT payload FROM controller_checkpoint_payloads "
+                                "WHERE digest=?", (shard_digest,)).fetchone()
+            if row is None:
+                raise Fault("Checkpoint shard is not in the captured root", 409)
+            return row[0]
+        return self.app.stores["site"].execute(read, read_only=True)
 
     def maintain(self):
-        with self.lock:
-            return self.app.tick("site")
+        return self.app.tick("site")
 
     def _check(self, envelope, preparing):
         if preparing:
@@ -180,36 +186,49 @@ class ControllerAuthority:
             # The daemon serializes calls. Do not hold the snapshot lock during
             # a callback barrier that must publish committed event state.
             return self.events.call(envelope)
-        with self.lock:
-            return self.app.call(name, args, envelope["id"], "site", auth=auth,
-                                 controller=envelope.get("controller"))
+        return self.app.call(name, args, envelope["id"], "site", auth=auth,
+                             controller=envelope.get("controller"))
+
+    def call_status_group(self, envelopes):
+        def read(tx):
+            view = tx, {}
+            replies = []
+            for envelope in envelopes:
+                try:
+                    name, args, auth = self._check(envelope, False)
+                    if name != "cap.status":
+                        raise Fault("Expected a status read", 400)
+                    replies.append(self.app.call(name, args, envelope["id"], "site", auth=auth,
+                                                 controller=envelope.get("controller"), status_view=view))
+                except (ValueError, Fault, TypeError, KeyError) as error:
+                    replies.append(error)
+            return replies
+        return self.app.stores["site"].execute(read, read_only=True)
 
     def pair(self, operation, payload, preparing=False):
         if preparing:
             raise Fault("Controller pairing is unavailable during preparation", 503)
         if not isinstance(payload, dict):
             raise Fault("Exact pairing payload required")
-        with self.lock:
-            if operation == "begin" and set(payload) == {"public_key","label"}:
-                if not all(isinstance(payload[k], str) for k in payload):
-                    raise Fault("Pairing public key and label must be strings")
-                return self.app.begin_pair(payload["public_key"],payload["label"])
-            if operation == "finish" and set(payload) == {"proof"}:
-                proof = payload["proof"]
-                if (not isinstance(proof, dict) or set(proof) != {"key","signature"}
-                        or not all(isinstance(proof[k], str) for k in proof)):
-                    raise Fault("Exact signed pairing proof required")
-                return self.app.finish_pair(proof)
-            raise Fault("Only pairing begin and finish are public operations", 403)
+        if operation == "begin" and set(payload) == {"public_key","label"}:
+            if not all(isinstance(payload[k], str) for k in payload):
+                raise Fault("Pairing public key and label must be strings")
+            return self.app.begin_pair(payload["public_key"],payload["label"])
+        if operation == "finish" and set(payload) == {"proof"}:
+            proof = payload["proof"]
+            if (not isinstance(proof, dict) or set(proof) != {"key","signature"}
+                    or not all(isinstance(proof[k], str) for k in proof)):
+                raise Fault("Exact signed pairing proof required")
+            return self.app.finish_pair(proof)
+        raise Fault("Only pairing begin and finish are public operations", 403)
 
     def inspect(self, session, authority=None):
-        with self.lock:
-            grant = self.app.call("stream.inspect", {"session": session},
-                                 "controller-inspect-" + session, "site")
-            if authority is not None and grant["authority"] != authority:
-                raise Fault("Stream grant belongs to another authority",403)
-            from .controller_stream_lifecycle import advertised_grant
-            return advertised_grant(grant, self.stream_publishers)
+        grant = self.app.call("stream.inspect", {"session": session},
+                             "controller-inspect-" + session, "site")
+        if authority is not None and grant["authority"] != authority:
+            raise Fault("Stream grant belongs to another authority",403)
+        from .controller_stream_lifecycle import advertised_grant
+        return advertised_grant(grant, self.stream_publishers)
 
     def capability_demand(self, scope):
         """Snapshot one fenced capacity slot without refreshing its lease."""
@@ -246,8 +265,7 @@ class ControllerAuthority:
                 return {"slots": {str(index): inspect_slot(tx, index) for index in slots}}
             return {"lease": inspect_slot(tx, slots[0])}
 
-        with self.lock:
-            return self.app.stores["site"].execute(read, read_only=True)
+        return self.app.stores["site"].execute(read, read_only=True)
 
     def prepare_fences(self, prepared_checkpoint, retained_floors=None):
         # This is logical write ownership, not a physical resource-generation
@@ -260,8 +278,7 @@ class ControllerAuthority:
                 return old
             return tx.put("_controller_authority", "current",
                 dict(binding=self.binding, checkpoint=prepared_checkpoint, phase="prepared"))
-        with self.lock:
-            return self.app.stores["site"].execute(prepare)
+        return self.app.stores["site"].execute(prepare)
 
     def finish_fences(self):
         def finish(tx):
@@ -276,5 +293,4 @@ class ControllerAuthority:
                 row.update(phase="fenced", evidence=evidence)
                 tx.put("_controller_authority", "current", row)
             return evidence
-        with self.lock:
-            return self.app.stores["site"].execute(finish)
+        return self.app.stores["site"].execute(finish)

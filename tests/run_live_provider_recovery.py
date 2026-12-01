@@ -91,8 +91,12 @@ class Site:
                     diagnostics["retry_same_id"] = value["retry_same_id"]
                 status = value.get("status")
                 return (status if type(status) is int and 400 <= status < 600 else "site_error"), diagnostics
+            if operation == "cap.lease.list" and isinstance(value, list):
+                return 200, value
             if not isinstance(value, dict):
                 return "invalid_result", {}
+            if value.get("status") == 202 and value.get("durability") == "durability_pending":
+                return 202, value
             return 200, value
         except Exception as error:
             status = getattr(error, "status", None)

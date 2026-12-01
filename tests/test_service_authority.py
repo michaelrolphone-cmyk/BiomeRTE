@@ -205,7 +205,8 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual(ack,self.authority.finish_fences())
         state=self.app.stores["site"].execute(lambda tx:(
             tx.need("_fence_generations",self.resource),tx.need("guards",self.resource)),read_only=True)
-        self.assertEqual(state[0],185)
+        self.assertEqual(state[0], ack["resources"][self.resource]["generation"] + 1)
+        self.assertEqual(state[1]["generation"], state[0])
         self.assertEqual(state[1]["holder"],"")
 
     def test_unknown_action_is_retained_without_replay(self):

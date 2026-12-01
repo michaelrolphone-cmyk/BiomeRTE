@@ -92,5 +92,221 @@
     "servo_mechanics": "https://towerpro.com.tw/product/mg90s-3/",
     "servo_reference_qualification": "manufacturer_nominal_for_type_exact_kit_supplier_unverified",
     "firmware_contract": "https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/262"
+  },
+  "class": "quadruped",
+  "features": [],
+  "ahrs_mounting": {
+    "R_body_imu": null,
+    "R_camera_imu": null,
+    "qualification": "mount_axes_unmeasured"
+  },
+  "locomotion": {
+    "kind": "legged_gait",
+    "actions": {
+      "forward": {
+        "stride_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "lateral_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "yaw_rad": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "period_s": {
+          "value": 2.2,
+          "qualification": "firmware_program_duration",
+          "variance": 0
+        }
+      },
+      "backward": {
+        "stride_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "lateral_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "yaw_rad": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "period_s": {
+          "value": 2.2,
+          "qualification": "firmware_program_duration",
+          "variance": 0
+        }
+      },
+      "shift_left": {
+        "stride_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "lateral_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "yaw_rad": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "period_s": {
+          "value": 2.2,
+          "qualification": "firmware_program_duration",
+          "variance": 0
+        }
+      },
+      "shift_right": {
+        "stride_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "lateral_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "yaw_rad": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "period_s": {
+          "value": 2.2,
+          "qualification": "firmware_program_duration",
+          "variance": 0
+        }
+      },
+      "turn_left": {
+        "stride_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "lateral_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "yaw_rad": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "period_s": {
+          "value": 1.6,
+          "qualification": "firmware_program_duration",
+          "variance": 0
+        }
+      },
+      "turn_right": {
+        "stride_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "lateral_m": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "yaw_rad": {
+          "value": null,
+          "qualification": "measurement_required",
+          "variance": null
+        },
+        "period_s": {
+          "value": 1.6,
+          "qualification": "firmware_program_duration",
+          "variance": 0
+        }
+      }
+    },
+    "slip_model": {
+      "qualification": "foot_mark_validation_required",
+      "covariance": null
+    }
+  },
+  "rig": {
+    "schema": "robot.sensor-rig/2",
+    "sensors": [
+      {
+        "id": "camera.front",
+        "type": "camera",
+        "facing": "front",
+        "hardware": {
+          "board": "rear",
+          "bus": "DVP",
+          "wire_ids": [
+            "rear"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "lidar.front",
+        "type": "lidar",
+        "facing": "front",
+        "hardware": {
+          "board": "rear",
+          "bus": "i2c",
+          "model": "VL53L5CX",
+          "wire_ids": [
+            "rear",
+            "spider-tof-1"
+          ],
+          "address_7bit": 43,
+          "mux_channel": 1,
+          "mux_address_7bit": 41
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "ultrasonic.front",
+        "type": "sonar",
+        "facing": "front",
+        "hardware": {
+          "board": "actuator",
+          "bus": "gpio",
+          "wire_ids": [
+            "front",
+            "rear"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "bno085.front",
+        "type": "imu",
+        "facing": "front",
+        "hardware": {
+          "board": "rear",
+          "bus": "spi",
+          "wire_ids": [
+            "bno085",
+            "bno"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "mount_axes_unmeasured"
+      }
+    ]
   }
 }

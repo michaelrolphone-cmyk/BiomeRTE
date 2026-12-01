@@ -26,6 +26,36 @@ class BoundedLifecycle(unittest.TestCase):
         return self.call('cap.offer', provider='test', contract='sample:1', resource='slot',
                          configuration=cfg)
 
+    def test_read_claim_uses_active_index_and_still_observes_dirty_siblings(self):
+        from biomerte.api import Context
+        from biomerte.providers import claim
+
+        self.offer('persistent', effect_class='read', max_concurrent_reads=1)
+        lease = self.acquire()
+        self.call('cap.fenced', provider='test', lease=lease['id'], generation=lease['generation'])
+        for operation in ('read-a', 'read-b'):
+            self.call('cap.invoke', lease=lease['id'], inputs={}, operation=operation,
+                      release_after_result=False)
+        store = self.app.stores['site']
+        def check(tx):
+            for index in range(4000):
+                key = 'historical-' + str(index)
+                tx.put('actions', key, dict(id=key, state='succeeded', lease=lease['id']))
+            instructions = []
+            tx.db.set_progress_handler(lambda: instructions.append(1) or 0, 1000)
+            try:
+                value = claim(tx, Context(self.app), 'test', 'read-a', lease['generation'])
+            finally:
+                tx.db.set_progress_handler(None, 0)
+            self.assertEqual(value['state'], 'claimed')
+            # A scan of the historical rows costs over 60k SQLite instructions.
+            self.assertLess(len(instructions), 15)
+            tx.db.execute("UPDATE records SET value=value WHERE kind='actions' AND id='read-a'")
+            with self.assertRaises(Fault) as full:
+                claim(tx, Context(self.app), 'test', 'read-b', lease['generation'])
+            self.assertEqual(full.exception.status, 429)
+        store.execute(check)
+
     def acquire(self, task='one'):
         return self.call('cap.acquire', task=task, contract='sample:1', resource='slot')
 

@@ -65,6 +65,9 @@ class ActuatorControl:
     def __init__(self, receiver, identity, control, enabled):
         self.receiver, self.identity, self.control = receiver, identity, control
         self.enabled = enabled
+        state = getattr(getattr(getattr(receiver, "stream", None), "service", None), "state_dir", None)
+        from robot_sessions import RobotSessions
+        self.sessions = RobotSessions(state) if state is not None else None
         self.clock = self.packet = self.interval = None
         self.binding, self.sequence = None, 0
         self.lock = asyncio.Lock()
@@ -148,6 +151,9 @@ class ActuatorControl:
             current = self.current(now)
             if operation == STATUS:
                 return self.status(now)
+            source_inputs = inputs
+            if self.sessions is not None:
+                inputs = self.sessions.allow_motion(source_inputs)
             frames = None
             if inputs.get("mode") == "routine":
                 name = inputs.get("action")
@@ -168,7 +174,13 @@ class ActuatorControl:
             if self.routine_task is not None:
                 self.routine_task.cancel()
                 self.routine_task = self.routine_progress = None
-            reply = await self.send_frame(desired, now, deadline)
+            if self.sessions is not None:
+                with self.sessions.motion_guard(source_inputs) as (_, limit):
+                    if limit is not None:
+                        deadline = min(limit, deadline if deadline is not None else limit)
+                    reply = await self.send_frame(desired, time.monotonic(), deadline)
+            else:
+                reply = await self.send_frame(desired, now, deadline)
             if frames and reply.get("delivery") == "queued":
                 self.routine_progress = {"name": name, "step": 1, "total": len(frames)}
                 self.routine_task = asyncio.create_task(self.play_routine(frames, reply["sequence"], self.binding,
@@ -209,12 +221,16 @@ class ActuatorControl:
                             now - self.packet["host_received_monotonic_s"] > ACTUATOR_IDLE_S or
                             self.packet["spider_motion"].get("control_source") != "socket"):
                         return
-                    reply = await self.send_frame(frames[index + 1], now, None)
+                    if self.sessions is not None:
+                        with self.sessions.motion_guard({}):
+                            reply = await self.send_frame(frames[index + 1], now, None)
+                    else:
+                        reply = await self.send_frame(frames[index + 1], now, None)
                     if reply.get("delivery") != "queued":
                         return
                     sequence = reply["sequence"]
                     self.routine_progress["step"] = index + 2
-        except (TimeoutError, OSError, ConnectionClosed):
+        except (TimeoutError, OSError, ConnectionClosed, ValueError):
             return
         finally:
             self.subscribers.discard(changed)

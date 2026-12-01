@@ -37,6 +37,9 @@ class WorldSnapshotFeed:
         self.thread.start()
 
     def version(self):
+        graph = getattr(self.service, "range_graph", None)
+        if graph and not self.service.camera_mapping:
+            return graph.world.world_id, graph.world.revision, None
         atlas = self.service.atlas
         with atlas.lock:
             map_id, revision = atlas.db.execute("SELECT id,revision FROM world").fetchone()

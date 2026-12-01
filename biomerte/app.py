@@ -8,12 +8,14 @@ import contextlib
 import hmac
 import json
 import os
+import sqlite3
 import time
 from .api import Context, OPERATIONS, command, op, ident
 from .store import Fault, Store, Etcd, uid, encode, mkdir, digest, text
 from .gateway_journal import GatewayJournal
 from .identity import secret, write_private, generate, fingerprint, verify
 from . import knowledge, work, process, providers, exchange, extensions, decisions, authorization, assistant_support, discovery
+from . import robot_session_api
 from . import streams
 from . import provider_keys, retention, session_api
 from .release import identity as release_identity
@@ -152,7 +154,8 @@ class Application:
             raise Fault('Site responsibility is managed by logical authority ' +
                         marker['authority_id'] + '; native site writes are frozen', 409)
 
-    def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None):
+    def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None,
+             *, status_view=None):
         # Verify the original addressed controller below; never rewrite signed input.
         accepted = self.controller_aliases if realm == 'site' else frozenset()
         if controller is not None and controller != self.node and controller not in accepted:
@@ -189,6 +192,17 @@ class Application:
 
         def transaction(tx):
             ctx = authorize(tx)
+            if status_view is not None:
+                # This cache exists only inside one read transaction, and all
+                # callers still authorize their own full signed envelope. The
+                # key excludes only request identity and signature.
+                if not ctx.allowed(name):
+                    raise Fault('Permission denied', 403)
+                _, answers = status_view
+                key = encode([auth['actor'], controller, ctx.actor, args])
+                if key not in answers:
+                    answers[key] = command(tx, ctx, name, args, request_id)
+                return answers[key]
             if operation is not None and operation[2] and self.config.get('operational_retention', {}).get('enabled', True):
                 with retention.tracking(tx):
                     return command(tx, ctx, name, args, request_id)
@@ -204,7 +218,13 @@ class Application:
                 raise Fault('Cached site view is read-only', 409)
             return session_api.dispatch(self, name, args, request_id, realm, authorize)
         read_only = operation is not None and not operation[2]
-        result = self.stores[realm].execute(transaction, cached=cached, read_only=read_only)
+        if status_view is not None:
+            if (name != 'cap.status' or realm != 'site' or cached or not auth
+                    or not read_only or not status_view[0].read_only):
+                raise Fault('Expected a signed read-only status snapshot', 400)
+            result = transaction(status_view[0])
+        else:
+            result = self.stores[realm].execute(transaction, cached=cached, read_only=read_only)
         if realm == 'site' and not passive:
             self._site_write_allowed()
         return result
@@ -308,10 +328,13 @@ def approve(tx, ctx, fingerprint, scopes):
 
 @op('system.info', write=False)
 def info(tx, ctx):
-    return {'node': ctx.app.node, 'site': ctx.app.site, 'realm': ctx.scope, 'version': '0.1.0',
+    result = {'node': ctx.app.node, 'site': ctx.app.site, 'realm': ctx.scope, 'version': '0.1.0',
             'release': release_identity(),
             'shared_backend': 'etcd' if ctx.app.stores['site'].remote else 'sqlite',
             'position': tx.db.execute('SELECT seq FROM position WHERE id=1').fetchone()[0]}
+    if ctx.scope == 'site' and getattr(ctx.app, 'controller_read_endpoint', None):
+        result['controller_read_lan'] = dict(ctx.app.controller_read_endpoint)
+    return result
 
 
 @op('cluster.status', write=False)
@@ -324,7 +347,8 @@ def cluster_status(tx, ctx):
                 'controller_aliases':sorted(ctx.app.controller_aliases),
                 'replica_workers':managed.get('replica_workers',[]),
                 'replication_policy':managed.get('replication_policy','available-peers'),
-                'placement_binding':getattr(ctx.app,'controller_binding',None),
+                'placement_binding':{k:v for k,v in (getattr(ctx.app,'controller_binding',None) or {}).items()
+                                     if k != 'grant_token'},
                 'freshness_evidence':'Current grant and exact durable head are checked by the service helper and coordinator.'}
     marker = ctx.app._controller_management() if ctx.scope == 'site' else None
     if marker:
@@ -358,6 +382,27 @@ def system_health(tx, ctx):
     return {'node': ctx.app.node,
             'health': {'realms': {ctx.scope: 'ready'}, 'consumer_health': discovery.progress(tx, ctx)},
             'controller': info(tx, ctx), 'cluster': cluster_status(tx, ctx)}
+
+
+@op('system.status', write=False)
+def runtime_status(tx, ctx):
+    """Return each permitted component from the same committed site view."""
+    from .provenance import runtime_components
+    result, errors = {}, {}
+    for key, component, read in (('controller', 'system.info', info),
+                                 ('progress', 'system.progress', discovery.progress),
+                                 ('cluster', 'cluster.status', cluster_status)):
+        try:
+            if not ctx.allowed(component):
+                raise Fault('Permission denied', 403)
+            result[key] = read(tx, ctx)
+        except (Fault, OSError, sqlite3.Error, ValueError) as exc:
+            errors[component] = str(exc)
+    result['errors'] = errors
+    result['components'] = (runtime_components(result.get('controller', {}),
+                            getattr(ctx.app, 'checkpoint_helper_release', None))
+                            if ctx.allowed('system.info') else {})
+    return result
 
 
 @op('system.snapshot', write=False)

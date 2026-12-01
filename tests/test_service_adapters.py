@@ -682,6 +682,20 @@ class BindingAndWireTests(unittest.TestCase):
         self.assertEqual("/srv/service-state", sa.resolve_mounts(value, pi["bindings"])[1]["source"])
         self.assertEqual(before, ds.revision(value))
 
+    def test_native_state_volume_can_select_wal_without_overriding_host_shared_files(self):
+        value = staged_manifest()
+        bindings = host_config()["bindings"]
+        state = bindings["state"]
+        state["sqlite_journal"] = "wal"
+        with self.assertRaises(ValueError):
+            sa.resolve_mounts(value, bindings)
+        del state["source"]
+        state["volume"] = "managed-state"
+        self.assertEqual(sa.resolve_mounts(value, bindings)[1]["source"], "managed-state")
+        state["volume"] = "../host/path"
+        with self.assertRaises(ValueError):
+            sa.resolve_mounts(value, bindings)
+
     def test_docker_stage_has_explicit_inert_phase_checkpoint_and_scoped_labels(self):
         value = staged_manifest()
         grant = dict(service_id=value["id"], manifest_revision=value["revision"],

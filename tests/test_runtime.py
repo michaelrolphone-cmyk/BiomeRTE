@@ -187,7 +187,7 @@ class Runtime(unittest.TestCase):
             args, state='succeeded', result={'v': 7}))['result'], {'v': 7})
         self.call('cap.release', {'lease': l['id']})
         l2 = self.call('cap.acquire', {'task': 'other', 'contract': c['id']})
-        self.assertEqual(l2['generation'], 2)
+        self.assertEqual(l2['generation'], 3)
         with self.assertRaises(Fault):
             self.call('cap.fenced', {'provider': 'board', 'lease': l['id'], 'generation': 1})
 

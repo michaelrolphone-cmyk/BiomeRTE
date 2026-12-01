@@ -1,0 +1,17 @@
+{
+  "format": "managed-signature-verification/1",
+  "cryptography": "50.0.0",
+  "python_ssl": "OpenSSL 3.5.8 25 Aug 2026",
+  "cli": {
+    "count": 100,
+    "serial_p50_ms": 4.4098,
+    "serial_p95_ms": 5.3682,
+    "concurrent_100_wall_ms": 112.8496
+  },
+  "in_process": {
+    "count": 100,
+    "serial_p50_ms": 0.0231,
+    "serial_p95_ms": 0.0396,
+    "concurrent_100_wall_ms": 10.6376
+  }
+}

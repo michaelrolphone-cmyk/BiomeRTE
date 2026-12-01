@@ -6,6 +6,7 @@ Physical dimensions and measured mounts are independent of monocular map scale.
 import copy
 import json
 import math
+import time
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -106,16 +107,32 @@ def sonar_snapshot(service):
         "assessed_at":datetime.now(timezone.utc).isoformat(),
         "age_semantics":"firmware_age_plus_request_duration_plus_host_monotonic_elapsed",
         "body_model_contract":"robot.body.model:1"}
+    rig = getattr(service, "sensor_profile", None)
+    declared = [s["facing"] for s in rig["sensors"] if s["type"] == "sonar"] if rig else ["front","rear","left","right"]
+    actuator = getattr(getattr(service, "sensor_ticks", None), "latest_actuator", None)
+    if actuator:
+        packet, observed = actuator
+        reading = (packet.get("spider_motion") or {}).get("front_sonar")
+        if isinstance(reading, dict) and reading.get("id") in declared:
+            age = 1000 * max(0., time.monotonic()-observed[0]) + reading.get("age_ms", 0)
+            cached = {"telemetry": {"boot_id":packet["boot_id"], "sequence":packet["stream_sequence"],
+                                    "ultrasonic":{"sensors":[reading]}}, "fresh":age <= 1000,
+                      "observations":[{"id":reading["id"], "effective_age_ms":age}]}
     if cached is None:
         return {**base,"availability":"unavailable","reason":"no_sonar_snapshot",
                 "sensors":[{"id":n,"range_m":None,"valid":False,"age_s":None,"fresh":False}
-                           for n in ("front","rear","left","right")]}
+                           for n in declared]}
     raw=cached["telemetry"]["ultrasonic"]
     ages={o["id"]:o.get("effective_age_ms") for o in cached.get("observations",[])}
     model=service._robot_model().get("definition",{})
     sensors=[]
-    for row in raw["sensors"]:
-        age=ages.get(row["id"])
+    rows = raw["sensors"]
+    if rig and not getattr(service, "legacy_rover", False):
+        from sensor_profile import matched_rows
+        rows = [dict(row, id=sensor["facing"], wire_id=row["id"]) for sensor, row in matched_rows(rig, "sonar", rows,
+                    actuator[0].get("receiver_id") if actuator else cached["telemetry"].get("receiver_id"))]
+    for row in rows:
+        age=ages.get(row.get("wire_id", row["id"]))
         valid=row.get("valid") is True
         fresh=bool(cached.get("fresh") and age is not None and age<=1000 and valid)
         sensors.append({"id":row["id"],"range_m":row.get("distance_m") if valid else None,
@@ -123,10 +140,14 @@ def sonar_snapshot(service):
             "status":row.get("status"),"sequence":row.get("sequence"),
             "observed_uptime_ms":row.get("observed_uptime_ms"),
             "pose":model.get("sonar_poses",{}).get(row["id"])})
+    for name in declared:
+        if not any(s["id"] == name for s in sensors):
+            sensors.append({"id":name, "range_m":None, "valid":False, "fresh":False, "age_s":None,
+                            "status":"absent", "pose":model.get("sonar_poses", {}).get(name)})
     trigger_ms=raw.get("trigger_interval_ms")
     base["update_rate"].update(firmware_trigger_interval_ms=trigger_ms,
-        nominal_per_sensor_period_s=None if trigger_ms is None else 4*trigger_ms/1000,
-        nominal_per_sensor_hz=None if not trigger_ms else 1000/(4*trigger_ms),
+        nominal_per_sensor_period_s=None if trigger_ms is None else len(declared)*trigger_ms/1000,
+        nominal_per_sensor_hz=None if not trigger_ms or not declared else 1000/(len(declared)*trigger_ms),
         rate_qualification="nominal_round_robin_schedule_actual_measurement_ages_are_per_sensor")
     fusion=getattr(service,"fusion",None)
     return {**base,"availability":"available","sensors":sensors,
@@ -134,7 +155,7 @@ def sonar_snapshot(service):
         "source_received_at":cached.get("received_at"),
         "source_sequence":cached["telemetry"].get("sequence"),
         "fusion_status":"metric_ranges_with_rigid_body_sensor_poses",
-        "all_fresh":all(s["fresh"] for s in sensors)}
+        "all_fresh":len(sensors) == len(declared) and all(s["fresh"] for s in sensors)}
 
 def enrich(service, operation, result):
     if not isinstance(result,dict):return result

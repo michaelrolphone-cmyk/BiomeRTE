@@ -7,9 +7,11 @@ const fault=(message,status=503,dependency='controller_configuration',reason='un
  Object.assign(Error(message),{status,runtimePublic:true,dependency,reason});
 const transportFaults=new Map([
  ['Authority RPC deadline exceeded',['authority_rpc','reply_timeout']],
+ ['Authority socket not connected',['authority_socket','not_connected']],
  ['Authority socket disconnected',['authority_socket','disconnected']],
  ['Authority placement is not admitted',['service_placement','not_admitted']],
  ['Service placement changed during request',['service_placement','changed']],
+ ['Service placement grant_expired',['service_placement','grant_expired']],
  ['Service discovery restart grace',['service_placement','restart_grace']],
  ['Service authority is unavailable',['authority_rpc','unavailable']],
  ['Service checkpoint transport unavailable',['checkpoint_transport','unavailable']],
@@ -25,8 +27,25 @@ function upstreamFault(status,message){
   status,'controller_runtime','upstream_response');
 }
 const failureDetails=error=>({error_code:'CONTROLLER_RUNTIME_UNAVAILABLE',status:error.status??503,
- dependency:error.dependency??'controller_configuration',reason:error.reason??'unavailable',...(error.placement?{placement:error.placement}:{}),retry_same_id:true});
+ dependency:error.dependency??'controller_configuration',reason:error.reason??'unavailable',...(error.placement?{placement:error.placement}:{}),retry_same_id:error.retrySameId??true,
+ ...(error.requestId?{request_id:error.requestId}:{}),
+ ...(error.band?{band:error.band}:{}),...(error.retryAfter!==undefined?{retry_after:error.retryAfter}:{})});
+function admissionDetails(error,body){
+ if(error.status!==429)return;
+ if(typeof body?.band==='string'&&/^[a-z_]{1,48}$/.test(body.band))error.band=body.band;
+ if(Number.isFinite(body?.retry_after)&&body.retry_after>=0)error.retryAfter=body.retry_after;
+}
 const configured=new WeakMap();
+const bundledCommit=null; // Stamped by the Worker bundler for a clean source checkout.
+const component=value=>({
+ commit:typeof value?.commit==='string'&&/^[a-f0-9]{40}$/.test(value.commit)?value.commit:null,
+ image_digest:typeof value?.image_digest==='string'&&/^sha256:[a-f0-9]{64}$/.test(value.image_digest)?value.image_digest:null
+});
+function componentReport(env,components={},heroku){
+ return {controller_app:component(components.controller_app),service_daemon:component(components.service_daemon),
+  checkpoint_helper:component(components.checkpoint_helper),heroku_gateway:component(heroku??components.heroku_gateway),
+  cf_gateway:component({commit:bundledCommit??env.CF_GATEWAY_COMMIT,image_digest:env.CF_GATEWAY_IMAGE_DIGEST})};
+}
 const success=value=>({content:[{type:'text',text:JSON.stringify(value)}]});
 const failure=error=>({isError:true,content:[{type:'text',text:error.runtimePublic?error.message:'Controller runtime unavailable'}],
  structuredContent:failureDetails(error)});
@@ -128,7 +147,8 @@ export async function controllerRuntimeStatus(env,args,timeoutMs=30000){
       statusFields(candidate.checkpoint,['service_id','sequence','digest','boot_epoch']):null};
    });
   }
-  return success({service_id:config.service_id,authority:config.authority,coordinator,service});
+  return success({service_id:config.service_id,authority:config.authority,coordinator,service,
+   heroku_gateway:component(status.heroku_gateway)});
  }catch(error){return failure(error)}
 }
 
@@ -175,19 +195,19 @@ async function signEnvelope(env,config,envelope){
  const signature=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,new TextEncoder().encode(pythonCanonical(envelope)));
  return {...envelope,auth:{actor:config.operator_actor,signature:btoa(String.fromCharCode(...new Uint8Array(signature)))}};
 }
-async function forward(config,raw,path='call'){
+async function forward(config,raw,path='call',timeoutMs=30000){
  let response,body;
  try{
   response=await fetch(config.origin+'/api/controller-runtimes/'+config.authority+'/'+path,{
    method:'POST',headers:{'Content-Type':'application/json'},body:raw,redirect:'manual',
-   signal:AbortSignal.timeout(30000)
+   signal:AbortSignal.timeout(timeoutMs)
   });
   body=await response.text();
  }catch(error){
   const timeout=['TimeoutError','AbortError'].includes(error.name);
-  throw fault('Controller runtime reply unavailable',503,'authority_gateway',timeout?'reply_timeout':'connection_failed');
+  throw Object.assign(fault('Controller runtime reply unavailable',503,'authority_gateway',timeout?'reply_timeout':'connection_failed'),{retrySameId:true});
  }
- if(![200,400,401,403,404,409,410,413,429,503].includes(response.status))
+ if(![200,202,400,401,403,404,409,410,413,429,503].includes(response.status))
   throw fault('Controller runtime reply unavailable',503,'authority_gateway','http_'+response.status);
  // Older transport releases report admission, disconnects and deadlines as plain text.
  // Expose only known messages from a non-JSON upstream.
@@ -197,48 +217,143 @@ async function forward(config,raw,path='call'){
   const message=typeof detail?.error==='string'?detail.error:
    transportFaults.has(body.trim())?body.trim():undefined;
   const error=upstreamFault(response.status,message);
+  admissionDetails(error,detail);
+  if(typeof detail?.retry_same_id==='boolean')error.retrySameId=detail.retry_same_id;
   return Response.json({error:error.message,...failureDetails(error)},{status:response.status,
    headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
  }
  return new Response(body,{status:response.status,headers:{
   'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 }
-async function operatorCall(env,config,operation,args,id,controller){
+async function placementDiagnosis(env,error){
+ if(!env.maintenanceActor||error.status!==503||
+    !['authority_rpc','authority_socket','checkpoint_transport','service_placement'].includes(error.dependency))return;
+ const report=await controllerRuntimeStatus(env,{arguments:{}},2000);
+ if(report.isError)return;
+ const {service,heroku_gateway}=JSON.parse(report.content[0].text);
+ const state=service?.state??'unconfigured',owner=service?.owner?.worker_id;
+ if(typeof state!=='string'||!/^[a-z_]{1,64}$/.test(state))return;
+ error.placement={state,...(typeof owner==='string'?{worker_id:owner}:{})};
+ error.herokuGateway=heroku_gateway;
+ if(error.dependency==='authority_rpc'&&error.reason==='unavailable'&&state!=='active'){
+  error.dependency='service_placement';error.reason=state;error.message='Controller placement: '+state;
+ }
+}
+async function operatorCall(env,config,operation,args,id,controller,timeoutMs=30000){
  const envelope={site:config.site,realm:'site',operation,arguments:args,id,
                  controller:controller??config.authority};
- const signed=await signEnvelope(env,config,envelope);
- const response=await forward(config,JSON.stringify(signed));
- let body;
- try{body=await response.json()}catch{
-  if(response.status===503)throw fault('The shared controller runtime is temporarily unavailable');
-  if(response.status===429)throw fault('The shared controller runtime is busy',429);
-  throw fault('Controller runtime reply unavailable');
+ const raw=JSON.stringify(await signEnvelope(env,config,envelope));
+ const replay=['cap.acquire','cap.release','cap.invoke','session.acquire','session.renew','session.release','session.invoke'].includes(operation)||operation.startsWith('stream.');
+ let deadline;
+ for(let attempt=1;;attempt++){
+  try{
+   const timeout=attempt===1?timeoutMs:Math.max(1,deadline-Date.now());
+   const response=await forward(config,raw,'call',timeout);
+   let body;
+   try{body=await response.json()}catch{throw fault('Invalid controller runtime reply',503,'authority_gateway','invalid_reply')}
+   if(response.status!==200&&response.status!==202){
+    const error=upstreamFault(response.status,body?.error);
+    admissionDetails(error,body);
+    if(typeof body?.retry_same_id==='boolean')error.retrySameId=body.retry_same_id;
+    throw error;
+   }
+   if(!object(body)||!Object.hasOwn(body,'result'))throw fault('Invalid controller runtime result');
+   const result=body.result;
+   if(object(result)&&result.next_call)result.next_call={...result.next_call,controller:envelope.controller};
+   if(response.status===202){
+    if(body.durability!=='durability_pending')throw fault('Invalid controller runtime result');
+    return {...(object(result)?result:{result}),status:202,durability:body.durability,request_id:id};
+   }
+   return result;
+  }catch(error){
+   error.requestId=id;
+   deadline??=Date.now()+10000; // Preserve the original RPC budget, then bound recovery after a lost reply.
+   const delay=100*attempt;
+   if(replay&&attempt<3&&error.status===503&&error.retrySameId===true&&Date.now()+delay<deadline){
+    await new Promise(resolve=>setTimeout(resolve,delay));
+    continue;
+   }
+   await placementDiagnosis(env,error);
+   throw error;
+  }
  }
- if(response.status!==200){
-  const error=upstreamFault(response.status,body?.error);
-  // The original v1 forwarder collapses a missing link, an expired grant and
-  // a reply timeout into the same error. Ask the independent placement service
-  // only on that ambiguous failure. Never dispatch the operation a second time.
-  if(error.status===503&&error.dependency==='authority_rpc'&&error.reason==='unavailable'&&env.maintenanceActor){
-   const report=await controllerRuntimeStatus(env,{arguments:{}},2000);
-   if(!report.isError){
-    const {service}=JSON.parse(report.content[0].text);
-    const state=service?.state??'unconfigured';
-    if(typeof state==='string'&&/^[a-z_]{1,64}$/.test(state)){
-     error.placement={state,...(hash(service?.owner?.worker_id)?{worker_id:service.owner.worker_id}:{})};
-     if(state!=='active'){
-      error.dependency='service_placement';error.reason=state;
-      error.message='Controller placement: '+state;
-     }
+}
+const healthSchemas=new WeakSet();
+async function lastHealthy(db,site,observedAt){
+ try{
+  if(!healthSchemas.has(db)){
+   await db.prepare('CREATE TABLE IF NOT EXISTS controller_runtime_health(site TEXT PRIMARY KEY,last_ok_at INTEGER NOT NULL)').run();
+   healthSchemas.add(db);
+  }
+  if(observedAt){
+   await db.prepare('INSERT INTO controller_runtime_health VALUES(?,?) ON CONFLICT(site) DO UPDATE SET last_ok_at=MAX(last_ok_at,excluded.last_ok_at)').bind(site,observedAt).run();
+   return observedAt;
+  }
+  return (await db.prepare('SELECT last_ok_at FROM controller_runtime_health WHERE site=?').bind(site).first())?.last_ok_at??null;
+ }catch{return observedAt??null}
+}
+function statusError(error){
+ return {message:error.runtimePublic?error.message:'Controller runtime unavailable',
+  dependency:error.dependency??'controller_runtime',reason:error.reason??'unavailable'};
+}
+async function statusSnapshot(env,config,controller,timeoutMs){
+ // The daemon collects its three parts in one read transaction and returns per-part errors.
+ // A transport failure still leaves gateway observations and release metadata available.
+ let value={},error;
+ try{
+  value=await operatorCall(env,config,'system.status',{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs);
+  if(!object(value)||!object(value.errors))throw fault('Invalid aggregate status response',503,'controller_runtime','invalid_reply');
+ }catch(e){
+  value={errors:{}};
+  if(e.status===404&&['Unknown operation','Unknown operation: system.status'].includes(e.message)){
+   // Rolling deployment: only an explicit unknown aggregate operation allows legacy reads.
+   let legacy;
+   try{
+    legacy=await operatorCall(env,config,'system.health',{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs);
+    if(!object(legacy)||!object(legacy.health))throw fault('Invalid legacy health response',503,'controller_runtime','invalid_reply');
+    value={controller:legacy.controller,progress:legacy.health.consumer_health,cluster:legacy.cluster,errors:{}};
+   }catch(legacyError){
+    if(legacyError.status!==404||!['Unknown operation','Unknown operation: system.health'].includes(legacyError.message)){
+     error=legacyError;
+    }else{
+     // Old releases share a single admission slot. Keep the other answers when one read fails.
+     const operations=['system.info','system.progress','cluster.status'],fields=['controller','progress','cluster'];
+     let previous=Promise.resolve();
+     const calls=operations.map(op=>{
+      const call=previous.then(()=>operatorCall(env,config,op,{},'runtime-status-'+crypto.randomUUID(),controller,timeoutMs));
+      previous=call.catch(()=>{});
+      return call;
+     });
+     const parts=await Promise.allSettled(calls);
+     parts.forEach((part,i)=>{
+      if(part.status==='fulfilled')value[fields[i]]=part.value;
+      else value.errors[operations[i]]=statusError(part.reason);
+     });
     }
    }
-  }
-  throw error;
+   value.components={controller_app:value.controller?.release};
+  }else error=e;
  }
- if(!object(body)||!Object.hasOwn(body,'result'))throw fault('Invalid controller runtime result');
- const result=body.result;
- if(object(result)&&result.next_call)result.next_call={...result.next_call,controller:envelope.controller};
- return result;
+ if(error&&[401,403].includes(error.status))throw error;
+ const errors=error?{'system.status':statusError(error)}:value.errors;
+ const degraded=Object.keys(errors).length>0;
+ const owner=value.cluster?.placement_binding?.worker_id??error?.placement?.worker_id??null;
+ const placementState=error?.placement?.state;
+ const state=placementState&&placementState!=='active'?placementState:degraded?'degraded':'active';
+ const last_ok_at=await lastHealthy(env.DB,config.site,degraded?null:Date.now());
+ const site_runtime={state,owner,last_error:degraded?errors:null,last_ok_at};
+ return {node:config.authority,health:{realms:{site:degraded?'degraded':'ready'},consumer_health:value.progress??null},
+  controller:value.controller??null,cluster:value.cluster??null,errors,site_runtime,
+  components:componentReport(env,value.components,error?.herokuGateway)};
+}
+export async function catalogRuntimeHealth(env){
+ try{
+  const config=await controllerRuntimeConfig(env);
+  if(!config)return {state:'unconfigured',owner:null,last_error:null,last_ok_at:null};
+  return (await statusSnapshot(env,config,undefined,2000)).site_runtime;
+ }catch(error){
+  return {state:'unavailable',owner:null,last_error:error.runtimePublic?error.message:'Controller runtime unavailable',last_ok_at:null};
+ }
 }
 export async function controllerRuntimeTool(env,name,args){
  if((args.realm??'site')!=='site'||name==='biome_invoke'&&/^(maintenance\.|controller\.)/.test(args.operation))return null;
@@ -246,16 +361,19 @@ export async function controllerRuntimeTool(env,name,args){
  try{
   const config=await controllerRuntimeConfig(env);
   if(!config||!addresses(config,args.controller))return null;
-  if(name==='biome_invoke')return success(await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller));
-  if(name==='biome_work_list')return success(await operatorCall(env,config,'work.list',{},'runtime-work-'+crypto.randomUUID(),args.controller));
-  if(name==='biome_status'){
-   const [info,progress,cluster]=await Promise.all(['system.info','system.progress','cluster.status'].map(operation=>
-    operatorCall(env,config,operation,{},'runtime-status-'+crypto.randomUUID(),args.controller)));
-   return success({node:config.authority,health:{realms:{site:'ready'},consumer_health:progress},
-                   controller:info,cluster});
+  if(name==='biome_invoke'){
+   const value=await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller);
+   const reply=success(value);
+   if(value?.status===202&&value.durability==='durability_pending')reply.structuredContent=value;
+   return reply;
   }
+  if(name==='biome_work_list')return success(await operatorCall(env,config,'work.list',{},'runtime-work-'+crypto.randomUUID(),args.controller));
+  if(name==='biome_status')return success(await statusSnapshot(env,config,args.controller,30000));
   return null;
- }catch(error){return failure(error)}
+ }catch(error){
+  if(name==='biome_invoke')error.requestId=args.request_id;
+  return failure(error);
+ }
 }
 // selected is a previously recorded dispatch origin, never a rewritten signature.
 export async function controllerRuntimeNative(env,raw,selected,req){

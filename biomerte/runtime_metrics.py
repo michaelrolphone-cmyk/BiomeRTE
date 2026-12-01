@@ -1,0 +1,96 @@
+"""Process-local counters for the managed authority and checkpoint helper."""
+from bisect import bisect_left
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import Lock
+from time import monotonic
+
+
+# Noncumulative histogram buckets. Memory depends on the fixed admission bands,
+# never on the number of requests, resources, peers or message identifiers.
+WAIT_MS = (1, 5, 10, 25, 50, 100, 200, 300, 600, 1000, 2000, 5000, 10000, 20000, 30000)
+_dispatch = ContextVar('managed_dispatch', default=('background', False))
+
+
+class RuntimeMetrics:
+    def __init__(self):
+        self.lock = Lock()
+        self.inflight = Counter()
+        self.wait = {}
+        self.writer_wait = {}
+        self.http = Counter()
+        self.publications = self.read_publications = self.blocks = 0
+        self.first_dirty = self.next_dirty = None
+        self.latest_seq = self.attempt_seq = 0
+
+    @contextmanager
+    def dispatch(self, band, received_at, read_only=False):
+        token = _dispatch.set((band, read_only))
+        wait_ms = max(0, (monotonic() - received_at) * 1000)
+        with self.lock:
+            self.inflight[band] += 1
+            self.wait.setdefault(band, [0] * (1 + len(WAIT_MS)))[bisect_left(WAIT_MS, wait_ms)] += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.inflight[band] -= 1
+            _dispatch.reset(token)
+
+    @staticmethod
+    def current_band():
+        return _dispatch.get()[0]
+
+    def writer_started(self, band, queued_at):
+        wait_ms = max(0, (monotonic() - queued_at) * 1000)
+        with self.lock:
+            self.writer_wait.setdefault(band, [0] * (1 + len(WAIT_MS)))[bisect_left(WAIT_MS, wait_ms)] += 1
+
+    def request(self, path):
+        # Caller passes fixed coordinator route templates, never full URLs.
+        with self.lock:
+            self.http[path.partition('?')[0]] += 1
+
+    def replicated(self, count):
+        with self.lock:
+            self.blocks += count
+
+    def dirty(self, seq):
+        now = monotonic()
+        with self.lock:
+            self.latest_seq = max(self.latest_seq, seq)
+            if self.first_dirty is None:
+                self.first_dirty = now
+            if seq > self.attempt_seq and self.next_dirty is None:
+                self.next_dirty = now
+
+    def publish_attempt(self):
+        with self.lock:
+            self.publications += 1
+            self.read_publications += int(_dispatch.get()[1])
+            self.attempt_seq = self.latest_seq
+            self.next_dirty = None
+
+    def published(self, seq):
+        with self.lock:
+            if seq >= self.latest_seq:
+                self.first_dirty = self.next_dirty = None
+            elif seq >= self.attempt_seq and self.next_dirty is not None:
+                self.first_dirty = self.next_dirty
+
+    def snapshot(self):
+        with self.lock:
+            return dict(dispatch_inflight=dict(self.inflight),
+                        queue_wait_ms=dict(upper_bounds=[*WAIT_MS, None],
+                                           counts={key: list(v) for key, v in self.wait.items()}),
+                        writer_queue_wait_ms=dict(upper_bounds=[*WAIT_MS, None],
+                                                  counts={k: list(v) for k, v in self.writer_wait.items()}),
+                        publishes_total=self.publications,
+                        publishes_on_read_total=self.read_publications,
+                        heroku_requests_total=dict(self.http),
+                        blocks_replicated_total=self.blocks,
+                        replication_lag_s=monotonic() - self.first_dirty if self.first_dirty is not None else 0)
+
+
+metrics = RuntimeMetrics()

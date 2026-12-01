@@ -52,19 +52,32 @@ def configured_sensors(service):
                 for kind in ("imu","ahrs","mag","barometer"):
                     add(kind+".front",kind,"front",mount,None,"ahrs.sensors."+("attitude" if kind=="ahrs" else kind),{"path":"ahrs.sensors."+("attitude" if kind=="ahrs" else kind)})
                 add("tof.front","tof","front",front.tolist() if front is not None else None,None,"tof",{"path":"tof"})
+            profile = getattr(service, "sensor_profile", None)
+            if profile and not getattr(service, "legacy_rover", True):
+                rows = []
+                # The canonical manifest has one row per physical, declared instrument.
+                for instrument in profile["sensors"]:
+                    kind, role = instrument["type"], instrument["facing"]
+                    channel_path = {"lidar": "lidar.latest.sensors", "imu": "bno085",
+                                    "sonar": "sensor_packet.ultrasonic.ultrasonic.sensors"}.get(kind)
+                    add(instrument["id"], "ultrasonic" if kind == "sonar" else kind, role,
+                        instrument["T_robot_sensor"], path=channel_path)
+                    rows[-1].update(hardware=instrument["hardware"], qualification=instrument["qualification"])
             for row in rows:row["native"]=True
-            custom=[row for row in config.get("sensors",[]) if not row.get("native")]
+            registry_key = "registry" if config.get("schema") == "robot.sensor-rig/2" else "sensors"
+            custom=[row for row in config.get(registry_key,[]) if not row.get("native")]
             by_id={row["id"]:row for row in rows}
             for row in custom:
                 if row.get("enabled") is False:by_id.pop(row["id"],None)
                 else:by_id[row["id"]]=row
             rows=list(by_id.values())
-            if config.get("sensors")!=rows:
-                config["sensors"]=rows
+            if config.get(registry_key)!=rows:
+                config[registry_key]=rows
                 from vision_config import atomic_json
-                atomic_json(rig.path,config)
+                if registry_key == "sensors":
+                    atomic_json(rig.path,config)
                 with rig.lock:rig.config=config
-        return copy.deepcopy(config["sensors"])
+        return copy.deepcopy(config[registry_key])
 
 def manifest(service, observations):
     from datetime import datetime,timezone

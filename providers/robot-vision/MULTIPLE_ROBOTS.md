@@ -82,11 +82,61 @@ to qualify servo-based foot positions and displacement.
    ground projection, and camera-to-body pose retain their measurement
    requirements.
 
-   The rig schema is `rover.sensor-rig/1` with the instance's `robot_id`, a
-   positive `revision` and a `lidar` dictionary keyed by the sensor wire ID.
+   Each body profile declares a `robot.sensor-rig/2` list of mounted instruments with
+   physical identities, facing, qualified body transforms and a stable sensor ID.
+   The forward spider LiDAR uses I²C address 43 on the rear board. Camera
+   intrinsics and receiver IDs remain tied to the hardware. Body orientation
+   comes from the target profile. Existing explicitly calibrated version 1
+   projection files remain readable.
    Use `STATE/sensor-rig.json` or `robot.vision.rig.configure:1` for a measured
    mapping mount. The ESP8266 independently publishes front HC-SR04 readings
    on its actuator socket, including timeouts and the original sample age.
+
+## Measuring motion and orientation
+
+`robot.odometry:1` returns the latest cumulative planar pose and body-frame delta
+in metres and radians. Check `epoch`, `continuity`, `observed_monotonic_s` and
+`covariance` before using a delta. Missing uncertainty remains null until measured.
+Servo odometry uses firmware kinematics and assumed stance. The wheel estimator
+integrates acknowledged relay-mask intervals that match measured pulse buckets.
+
+For wheel calibration, mark the chassis reference point and heading on the floor.
+Repeat straight runs for each direction and applied pulse duration. Count the
+pulses and measure the signed travel along the starting heading. For turns, trace
+the midpoint trajectory and measure arc length and cumulative yaw on each side.
+Capture at least two independent trials per condition. Record these fields in a JSON file:
+
+```json
+{
+  "robot_id": "rover",
+  "provenance": "example only, replace with the date, floor and tape log",
+  "straight": [
+    {"direction": "forward", "applied_pulse_ms": 200, "pulses": 5, "distance_m": 0.99},
+    {"direction": "forward", "applied_pulse_ms": 200, "pulses": 5, "distance_m": 1.01}
+  ],
+  "turn": [
+    {"side": "left", "arc_length_m": 0.90, "yaw_rad": 3.14},
+    {"side": "left", "arc_length_m": 1.00, "yaw_rad": 3.14}
+  ]
+}
+```
+
+Run `python measure_locomotion.py --state STATE --trials MEASURED.json` and restart the
+provider to load the updated model. Fit reports include the trial count, variance
+and provenance. Check independent 2 m and 360° runs on the intended floor.
+For a legged profile, replace `straight` and `turn` with `gaits`. For each action,
+record at least two trials containing `action`, `cycles`, `forward_m`, `lateral_m`,
+`yaw_rad` and `elapsed_s`. These fit stride, lateral travel, yaw and period per
+cycle and their empirical slip covariance. Wheel trials can additionally record
+lateral displacement and yaw to estimate a body-frame covariance for straight
+travel. Programmed gait periods remain available before measurement.
+
+For `robot.ahrs.align:1`, collect a stationary up vector and the gyro axis of a
+known left turn in native IMU coordinates. Include a measured body-forward axis
+or use the previously configured mount for that axis. A level turn and gravity
+alone do not resolve the forward direction. The provider stores the fitted rotation
+and measurement provenance in the robot state. Magnetic heading quality comes from
+the active sensor report and remains independent of this rigid mounting transform.
 
 ## Send a walk or pose
 
@@ -172,3 +222,26 @@ action described above. To save servo calibration use `mode: "calibration"`,
 `action: "save"`, and eight signed `offsets_deg` in servo order. Compare
 the queued receipt's session and sequence with fresh actuator feedback to
 confirm board application.
+
+## Selecting a robot
+
+Call `biome_discover` with `{"section":"robots"}` to see all published robot
+descriptors, including offline robots and motion faults. To select a free robot
+with current LiDAR and localization, use:
+
+```json
+{"section":"robots","requirements":{"sensors":["lidar"],"locomotion":"any","localized_in":"house"},"goal":{"world_id":"house","x_m":2.5,"y_m":1.2}}
+```
+
+The controller uses the actual session lease and the provider's latest
+descriptor. After 45 seconds an observation expires. A filtered request
+requires working motion and an available session resource. Required sensors
+can be named by type or declared ID. A goal ranks matching robots by known
+planar distance in the same world and then by known battery percentage.
+Unknown distance or battery stays null. A continuation preserves the query.
+
+`biome_session_acquire` accepts `robot`, `task`, `purpose`, an optional
+`ttl_s` and the caller's `request_id`. Keep the returned session ID and
+generation for the renew and release tools. `biome_session_status` reads
+the provider acknowledgement. Reuse a mutation's request ID only with the
+original arguments.

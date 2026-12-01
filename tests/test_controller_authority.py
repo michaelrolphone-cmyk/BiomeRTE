@@ -1,6 +1,7 @@
 """Controller ownership, exact signatures, complete state and incremental snapshots."""
 import asyncio
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -88,6 +89,41 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(len(raw), shard["bytes"])
             rows.extend(json.loads(raw))
         return {(kind, key): value for kind, key, value in rows}
+
+    def test_status_read_group_checks_every_signature_and_uses_one_committed_snapshot(self):
+        def update(state):
+            self.app.stores['site'].execute(lambda tx: tx.put('actions', 'vision',
+                dict(id='vision', provider='builtin', state=state, result={})))
+        update('running')
+        def status(request, **kwargs):
+            return self.envelope('cap.status', {'operation': 'vision'}, request, **kwargs)
+        first, second, forged = status('first'), status('second'), status('signed')
+        forged['id'] = 'tampered'
+        different_controller = status('other-address', controller='physical-mac')
+        denied_peer = status('other-actor', peer=True)
+        with self.assertRaises(Fault) as original_error:
+            self.authority.call(forged, False)
+        def read_then_commit(tx, ctx, name, args, request_id):
+            result = command(tx, ctx, name, args, request_id)
+            if request_id == 'first':
+                # The writer commits on a different SQLite connection before
+                # the second authorization and the differently addressed lookup.
+                with ThreadPoolExecutor(max_workers=1) as writer:
+                    writer.submit(update, 'succeeded').result(timeout=5)
+            return result
+        with patch('biomerte.app.command', side_effect=read_then_commit) as execute:
+            replies = self.authority.call_status_group([first, forged, denied_peer, second, different_controller])
+        self.assertEqual([replies[n]['state'] for n in (0, 3, 4)], ['running'] * 3)
+        self.assertEqual([replies[n].status for n in (1, 2)], [original_error.exception.status, 403])
+        self.assertEqual(execute.call_count, 2)
+        self.assertEqual(self.authority.call_status_group([first, second])[0]['state'], 'succeeded')
+        write = self.envelope('knowledge.put', dict(key='forbidden', body={'value': 1}), 'write')
+        self.assertIsInstance(self.authority.call_status_group([first, write])[1], Fault)
+        self.assertIsNone(self.app.stores['site'].execute(lambda tx: tx.get('documents', 'forbidden'), read_only=True))
+        def revoke(tx):
+            tx.put('peers', self.proxy, dict(tx.need('peers', self.proxy), enabled=False))
+        self.app.stores['site'].execute(revoke)
+        self.assertEqual([r.status for r in self.authority.call_status_group([first, second])], [403, 403])
 
     def test_checkpoint_dirty_check_observes_canonical_writes(self):
         self.authority.snapshot()
@@ -486,7 +522,7 @@ class ControllerTests(unittest.TestCase):
         value=self.app.call("cluster.status")
         self.assertEqual(value["mode"],"managed-controller")
         self.assertEqual(value["service_id"],B["service_id"])
-        self.assertEqual(value["placement_binding"],B)
+        self.assertEqual(value["placement_binding"], {k:v for k,v in B.items() if k != "grant_token"})
         self.marker("frozen-source")
         passive=Application(self.tmp.name)
         self.addCleanup(self.close_app,passive)

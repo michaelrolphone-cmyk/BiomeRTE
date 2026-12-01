@@ -48,7 +48,7 @@ DEFAULT_CONFIG = {
     },
     "tof": {},
     "ahrs": {
-        "enabled": False,
+        "enabled": True,
         "poll_interval_s": 0.1,
         "network_timeout_s": 2.0,
         "history_capacity": 256,
@@ -82,12 +82,23 @@ def atomic_json(path, value):
             os.unlink(temporary)
 
 
+def sensor_transport(config):
+    mapping = config.get("mapping") or {}
+    if mapping.get("backends") == ["lidar"] and "camera" not in config:
+        receiver = mapping.get("sensor_source")
+        if not isinstance(receiver, dict) or not isinstance(receiver.get("source_id"), str) or not receiver["source_id"]:
+            raise ValueError("lidar_sensor_source_required")
+        # Existing independent HTTP/push transports are keyed by receiver identity.
+        config["camera"] = dict(receiver)
+    return config
+
+
 def load_config(state_dir, config_path=None):
     state_dir = Path(state_dir)
     path = Path(config_path) if config_path else state_dir / "config.json"
     if not path.exists():
         atomic_json(path, DEFAULT_CONFIG)
-    value = json.loads(path.read_text())
+    value = sensor_transport(json.loads(path.read_text()))
     camera = value.get("camera")
     if not isinstance(camera, dict) or not (camera.get("url") or camera.get("capture_transport") == "websocket_push"):
         raise ValueError("camera.url is required for pull capture")

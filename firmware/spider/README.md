@@ -68,15 +68,15 @@ In this earlier profile the camera host forwards motion commands over its 3.3 V 
 | Motion UART TX | 38 | ESP8266 RX / GPIO3 |
 | Motion UART RX | 39 | ESP8266 TX / GPIO1 |
 | UART ground | GND | ESP8266 GND |
-| ToF I²C SDA / SCL | 41 / 42 | Both VL53L5CX SDA / SCL |
-| Forward / rearward ToF LPn | 1 / 21 | Enable pin on each VL53L5CX |
+| ToF I²C SDA / SCL | 41 / 42 | Forward VL53L5CX SDA / SCL |
+| Unpopulated / forward ToF LPn | 1 / 21 | Enable pin on the second harness port |
 | BNO085 SPI SCK / MISO / MOSI | 14 / 47 / 2 | SCL / SDA / ADD |
 | BNO085 SPI CS / INT / RST | 40 / 3 / 46 | CS / INT / RST |
 | BNO085 VCC / GND | 3.3 V / GND | Power / common ground |
 
 UART is 3.3 V logic, 115200 baud, 8N1. The LAFVIN kit uses the same RX/TX for the factory ultrasonic sensor and the onboard CP2102 USB bridge. Leave the factory ultrasonic sensor unplugged. Verify that the CP2102 TX cannot drive GPIO3 while the S3 TX is attached. Isolate the bridge TX if the board connects it directly. Disconnect the S3 UART leads for ESP8266 USB flashing and reconnect the bridge TX when flashing requires it. Use the kit's servo supply and an appropriately rated supply for the camera and sensors, with a shared ground.
 
-On the shared I²C bus, the firmware enables the ToF heads individually and assigns the forward head address `0x2a` and the rearward head address `0x2b`. An optional TCA9548A at `0x70` can still select modules at `0x29` on channels 0 and 1. The driver preserves the native zone order. Set both BNO085 mode pins, PS0 and PS1, high for SPI. GPIO46 is also an ESP32-S3 boot strap and must be low during reset to enter serial download mode. Keep the SD slot empty. Debug logs use USB CDC.
+The spider has one forward VL53L5CX on the second harness port, at `0x2b` on the direct bus. The first port remains disabled. An optional TCA9548A selects the module at `0x29` on channel 1. An absent module receives at most three initialization attempts per boot. The driver preserves the native zone order. Set both BNO085 mode pins, PS0 and PS1, high for SPI. GPIO46 is also an ESP32-S3 boot strap and must be low during reset to enter serial download mode. Keep the SD slot empty. Debug logs use USB CDC.
 
 The servo output order is GPIO14, 12, 13, 15, 16, 5, 4, 2. The motion target reads the factory EEPROM trim bytes at offsets 0–7 on boot. Use the factory calibration procedure with the legs supported before bench testing a gait. Flash a build with the same EEPROM layout and skip a full erase if you need to retain factory trim. A blank trim region uses zero trim. The boot pose is the factory calibration zero. The normal resting and stop pose is `stand`.
 
@@ -204,6 +204,22 @@ The first OTA-capable build is installed by USB. Subsequent uploads use
 verify a new boot ID, the requested `spider_motion.ota_release`, the stored
 trims, and a ready actuator socket. Firmware accepts password-authenticated,
 signed updates independently of the camera and control connection.
+
+Session-counted walks require the `lafvin-motion` actuator image that
+advertises `spider_motion.bounded_walk_cycles_v1` and publishes
+`spider_motion.completed_walk_cycles`. The counter increases
+once per completed factory walking program and resets with the actuator
+boot. Signed `walk_counted_start` and `walk_counted_renew` commands carry
+the same absolute target. At that cycle boundary the board returns to stand,
+reports `reached_walk_target`, and rejects stale renewals. Inspect
+`robot.motion.status` after enrollment for this feature flag, counter,
+`joints.actuator_boot`, the current motion session, fresh telemetry, and
+the expected signed `ota_release`. Test a short bounded walk on the
+qualified rig and compare its final counter and stop receipt to
+`robot.run.status`. The provider withholds counted walks when the
+feature flag or counter is absent. The ESP32 camera/BNO085 image supplies independent
+orientation and range telemetry and has its own build and qualification.
+
 
 Factory routines live in the provider's `spider_factory_routines.py`. After a
 button press the sender waits for each joint frame to finish on the ESP8266

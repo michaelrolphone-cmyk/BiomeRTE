@@ -492,7 +492,8 @@ class LifecycleTests(TemporaryTests):
         for item in offers:
             self.assertEqual(item["argv"][-2:], ["--contract", item["contract"]])
             self.assertEqual(item["argv"][0], cfg["python"])
-            self.assertEqual(item["resource"], cfg["resource"])
+            expected = cfg["resource"] + (".session" if item["contract"] == "robot.session.control:1" else "")
+            self.assertEqual(item["resource"], expected)
 
     def test_worker_takes_custody_of_spider_motion_stream(self):
         from biomerte.worker import Worker

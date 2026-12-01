@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import hmac
 import json
 from pathlib import Path
 import queue
@@ -13,7 +14,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from actuator_control import ActuatorControl
-from robot_motion import COMMAND, STATUS, request, sign
+from robot_motion import COMMAND, STATUS, command_ready, request, sign, validate_intent
 from sensor_push import ClockAlignment, SensorPushReceiver
 from spider_actuator import receive, validate_tick
 
@@ -35,6 +36,26 @@ def tick(seq):
 
 
 class WirelessActuatorTest(unittest.IsolatedAsyncioTestCase):
+    def test_signed_counted_walk_target_requires_capable_actuator(self):
+        packet = tick(1)
+        identity = {"robot_id": "spider"}
+        control = {"modes": {"walk": ["forward"]}}
+        source = {**identity, "mode": "walk", "action": "forward"}
+        self.assertTrue(command_ready(packet, "walk"))
+        for start, mode in ((True, "walk_counted_start"), (False, "walk_counted_renew")):
+            intent = validate_intent(dict(source, cycle_target=7, cycle_start=start), identity, control)
+            self.assertEqual(intent, {"mode": mode, "action": "forward", "cycle_target": 7})
+            self.assertFalse(command_ready(packet, mode))
+            capable = copy.deepcopy(packet)
+            capable["spider_motion"]["bounded_walk_cycles_v1"] = True
+            self.assertTrue(command_ready(capable, mode))
+            signed = sign(capable, intent, 1, SECRET, issued=100, expires=200)
+            data = f"spider_command.v1\n{SESSION}\n{SOURCE}\n1\n{mode}\nforward\n100\n200\n7".encode()
+            self.assertEqual(signed["signature"], hmac.digest(SECRET.encode(), data, "sha256").hex())
+        for target in (-1, True, 2**32):
+            with self.assertRaises(ValueError):
+                validate_intent(dict(source, cycle_target=target, cycle_start=True), identity, control)
+
     async def test_reconnect_while_previous_tcp_connection_is_half_open(self):
         samples = []
         stream = SimpleNamespace(service=SimpleNamespace(config={"robot": {"id": "spider"}}),

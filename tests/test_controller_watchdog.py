@@ -35,7 +35,7 @@ class RecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='biome-watchdog-test-') as root:
             root = Path(root)
             script = root / 'server.py'
-            script.write_text('''import pathlib,time,sys
+            script.write_text('''import json,os,pathlib,time,sys
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from socketserver import TCPServer
 class FixtureServer(ThreadingHTTPServer):
@@ -47,10 +47,15 @@ class H(BaseHTTPRequestHandler):
  def log_message(self,*a): pass
  def do_GET(self): self.send_response(200);self.end_headers();self.wfile.write(b'{"runtime":"up"}')
  def do_POST(self):
+  self.rfile.read(int(self.headers['Content-Length']))
   if not (root/'recover').exists(): time.sleep(60)
-  self.send_response(200);self.end_headers();self.wfile.write(b'{"ok":true}')
+  reply=json.dumps({"ok":True,"pid":os.getpid()}).encode()
+  self.send_response(200);self.send_header("Content-Length",str(len(reply)));self.end_headers();self.wfile.write(reply)
 s=FixtureServer(('127.0.0.1',0),H)
-(root/'port').write_text(str(s.server_port));s.serve_forever()
+port=root/('port.'+str(os.getpid()))
+port.write_text(json.dumps({"pid":os.getpid(),"port":s.server_port}))
+port.replace(root/'port')
+s.serve_forever()
 ''')
             label = 'org.biomerte.watchdog-qualification-' + str(os.getpid())
             domain = 'gui/' + str(os.getuid())
@@ -66,24 +71,35 @@ s=FixtureServer(('127.0.0.1',0),H)
             plist.write_bytes(plistlib.dumps({'Label': label,
                 'ProgramArguments': [sys.executable, '-S', str(script), str(root)],
                 'EnvironmentVariables': runtime_env, 'RunAtLoad': True,
+                # This fixture deliberately restarts a subsecond-old process.
+                # launchd otherwise imposes a 10 s minimum interval between
+                # starts, consuming the entire independent MCP recovery budget.
+                'ThrottleInterval': 1,
                 'StandardOutPath': str(root / 'stdout'),
                 'StandardErrorPath': str(root / 'stderr')}))
-            def port():
-                deadline = time.monotonic() + 10
-                while not (root / 'port').exists():
-                    if time.monotonic() > deadline:
-                        status = subprocess.run(['/bin/launchctl', 'print', domain + '/' + label],
-                                                capture_output=True, text=True)
-                        errors = (root / 'stderr').read_text() if (root / 'stderr').exists() else ''
-                        self.fail('Disposable launchd service did not start: ' + errors + status.stdout)
+            def endpoint(deadline, previous=None):
+                while time.monotonic() < deadline:
+                    try:
+                        published = json.loads((root / 'port').read_text())
+                    except FileNotFoundError:
+                        time.sleep(.05)
+                        continue
+                    if published['pid'] != previous:
+                        return 'http://127.0.0.1:' + str(published['port']), published['pid']
                     time.sleep(.05)
-                return 'http://127.0.0.1:' + (root / 'port').read_text()
+                status = subprocess.run(['/bin/launchctl', 'print', domain + '/' + label],
+                                        capture_output=True, text=True)
+                errors = (root / 'stderr').read_text() if (root / 'stderr').exists() else ''
+                self.fail('Disposable launchd service did not publish its port: ' + errors + status.stdout)
             try:
                 subprocess.run(['/bin/launchctl', 'bootstrap', domain, str(plist)], check=True, capture_output=True)
-                url = port()
+                url, old_pid = endpoint(time.monotonic() + 10)
                 self.assertEqual(watchdog.request_json(url + '/health')['runtime'], 'up')
                 recovery = watchdog.Recovery({'failure_threshold': 2})
+                recovery_deadline = None
                 def restart(service):
+                    nonlocal recovery_deadline
+                    recovery_deadline = time.monotonic() + 10
                     (root / 'port').unlink()
                     (root / 'recover').touch()
                     with patch.dict(watchdog.LABELS, {'controller': label}):
@@ -93,7 +109,20 @@ s=FixtureServer(('127.0.0.1',0),H)
                         watchdog.request_json(url + '/mcp', {}, timeout=.1)
                     recovery.observe(observation(local=False), restart, now)
                 self.assertEqual(recovery.state['last_action']['outcome'], 'restart_issued')
-                self.assertTrue(watchdog.request_json(port() + '/mcp', {})['ok'])
+                replacement, pid = endpoint(recovery_deadline, old_pid)
+                last_error = None
+                while time.monotonic() < recovery_deadline:
+                    try:
+                        remaining = max(.001, recovery_deadline-time.monotonic())
+                        reply = watchdog.request_json(replacement + '/mcp', {}, timeout=min(.25, remaining))
+                    except watchdog.ProbeError as error:
+                        last_error = error.kind
+                        time.sleep(.05)
+                        continue
+                    self.assertEqual(reply, {'ok': True, 'pid': pid})
+                    break
+                else:
+                    self.fail('Replacement did not answer the bounded MCP probe: ' + str(last_error))
                 self.assertEqual(recovery.observe(observation(), restart, 3)['status'], 'healthy')
             finally:
                 subprocess.run(['/bin/launchctl', 'bootout', domain + '/' + label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

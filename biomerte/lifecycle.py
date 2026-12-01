@@ -15,8 +15,12 @@ def configuration(value, builtin=False):
     cls = value.setdefault('lease_class', 'persistent' if builtin else 'command')
     if cls not in ('persistent', 'command', 'long_command'):
         raise Fault('Invalid lease class')
+    if 'max_concurrent_reads' in value and (type(value['max_concurrent_reads']) is not int or
+            not 1 <= value['max_concurrent_reads'] <= 64):
+        raise Fault('Invalid maximum concurrent reads')
+    read_contract = value.get('write') is False or value.get('effect_class') == 'read'
     for name, default, maximum in (
-            ('fence_ttl_seconds', 120, 900), ('watch_ttl_seconds', 120, 900),
+            ('fence_ttl_seconds', 15 if read_contract else 120, 900), ('watch_ttl_seconds', 120, 900),
             ('heartbeat_interval_seconds', 60, 300), ('missed_heartbeats_limit', 3, 10)):
         n = value.setdefault(name, default)
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n) or not 0 < n <= maximum:
@@ -171,7 +175,7 @@ def abandon(tx, ctx, lease, reason, now):
         observe(tx, action['id'], 'abandoned', action['result'])
         tx.emit('operation.abandoned', {'id': action['id'], 'reason': reason})
         settled(tx, action, now)
-    lease.update(state='released', released_at=now, expires_at=now + 300)
+    lease.update(state='released', generation=guard['generation'], released_at=now, expires_at=now + 300)
     tx.put('leases', lease['id'], lease)
     operation = tx.get('_submission_leases', lease['id'])
     if operation:

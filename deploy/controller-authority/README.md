@@ -337,3 +337,76 @@ Detached-transfer cases cover original signatures, corrupted/missing blocks,
 stream limits, exact receiver preservation, private manifest loading, interrupted
 copy resumption and stale helper/grant rejection. Runtime admission and two-host
 takeover tests remain separate requirements.
+
+
+## SQLite placement for concurrent managed reads
+
+The managed site database uses SQLite WAL by default. The host-shared Mac
+database uses `BIOME_SITE_ROLLBACK_JOURNAL=1` because WAL relies on SQLite
+shared memory. The adapter and child can instead share native Docker storage.
+For a staged service, a host's state binding accepts a Docker volume name and
+a WAL selection, for example:
+
+    {"role":"state","service_id":"site-controller","volume":"site-controller-mac","sqlite_journal":"wal"}
+
+Use the exact service ID and binding name from the desired manifest. Mount the
+same named volume at the authority state path in the host's checkpoint helper
+and set its `BIOME_SITE_ROLLBACK_JOURNAL=0`. The runner selects WAL for the
+child on that host. Existing host-path bindings keep their journal selection.
+During a move, drain the existing owner and restore the exact witnessed
+checkpoint through the helper before the supervisor admits the replacement.
+
+## Signed reads on the LAN
+
+A managed authority can serve site reads over HTTPS directly to an enrolled
+local client. Enable the listener on each eligible host in its service config.
+Use that host's private address for the advertised URL. For example, a service
+using the container's bridge network could use the following configuration.
+
+```json
+{
+  "controller_read_lan": {
+    "url": "https://192.168.1.65:8873",
+    "bind": "0.0.0.0",
+    "cert_file": "/config/tls.crt",
+    "key_file": "/config/tls.key"
+  }
+}
+```
+
+Publish container port 8873 on the intended private host interface, for example
+`{"container":8873,"host":8873,"listen":"192.168.1.65"}`. When running directly
+on the host, omit `bind` to bind the advertised IP. The certificate and key must
+be readable by the authority container. Omitting `controller_read_lan` leaves
+the optional listener disabled.
+
+Read `system.info.controller_read_lan` from the result of a signed `system.info`
+call through the existing trusted controller connection. The same object is
+available under `controller.controller_read_lan` in the `system.status` result.
+Use its full URL and SHA-256 certificate fingerprint together. Refresh discovery
+after a placement change or certificate rotation. The LAN handler accepts the
+same site envelope and requires an enabled peer enrolled for that operation.
+For example, inside an async Python client with an existing aiohttp session,
+site identity, actor fingerprint, and signing key:
+
+```python
+from uuid import uuid4
+from aiohttp import Fingerprint
+from biomerte.identity import sign
+
+endpoint = info_result["controller_read_lan"]
+body = dict(site=site_id, realm="site", operation="system.info", arguments={}, id=uuid4().hex)
+message = dict(body, auth=dict(actor=actor, signature=sign(signing_key_path, body)))
+async with session.post(endpoint["url"], json=message, allow_redirects=False,
+                        ssl=Fingerprint(bytes.fromhex(endpoint["cert_sha256"]))) as response:
+    response.raise_for_status()
+    snapshot = await response.json()
+```
+
+The response contains `result`, `freshness` and the last observed placement
+`fence`. An active grant produces `freshness: current`. On coordinator
+connection loss, an already activated controller can still return an authorized
+SQLite snapshot with `freshness: degraded_snapshot` after its grant expires.
+A known superseded placement or a controller still preparing returns 503.
+Saturated read admission returns 429. Use the existing controller connection
+for writes, provider work polling and stream attachments.

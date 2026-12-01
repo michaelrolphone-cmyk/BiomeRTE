@@ -1,0 +1,11 @@
+#!/bin/sh
+# Both runtime and gateway revisions are recorded in the output.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+export GATEWAY_SOURCE=${GATEWAY_SOURCE:-"$root/../BiomeRTE-Heorku-Gateway-Stream"}
+export PYTHONPATH=${BIOME_RUNTIME_SOURCE:-"$root"}
+if [ "${1:-}" = "--live" ]; then
+    shift
+    exec python3 "$root/tests/load/live.py" "$@"
+fi
+exec python3 "$root/tests/load/managed.py" "$@"

@@ -1,0 +1,32 @@
+{
+  "format": "managed-lease-history/1",
+  "seed": 712,
+  "operations": 10000,
+  "resources": 3,
+  "rounds": 834,
+  "call_counts": {
+    "cap.acquire 200": 985,
+    "cap.acquire 409": 3048,
+    "cap.invoke 200": 517,
+    "cap.invoke 409": 1472,
+    "cap.release 200": 983,
+    "cap.release 409": 1006,
+    "cap.renew 200": 1006,
+    "cap.renew 409": 983
+  },
+  "violations": 0,
+  "elapsed_s": 7.849,
+  "boundary": "ManagedExecution writer and SQLite WAL; trusted local operator; placement held constant; witness transport excluded",
+  "controller_source": {
+    "commit": "6561ca7f177d9514768d6197b355f849321205c7",
+    "modified": false,
+    "python_tree_sha256": "d23acb9f722eb99284ce48c6675d3fe3d2b09dce701756a29a878edaf0238b8f",
+    "git_tree": "d7db2f7c6f77a1e5f856aaf1875cf36b856b7fed",
+    "published_commit": "b8142b9fcf9521911189cf08a5e28139d62799ab"
+  },
+  "gateway_source": {
+    "commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+    "modified": false,
+    "python_tree_sha256": "00efe2e6ee89c33dc1122b507d2413367977a996116b52e2ed072abc5c3fb121"
+  }
+}

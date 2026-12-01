@@ -155,3 +155,24 @@ test('legacy omitted selector and modern explicit selector retain their existing
   }
  }finally{f.sql.close()}
 });
+
+test('unrouted local mutation fails over from a stale Pi and retries keep its first owner',async()=>{
+ const f=fixture();
+ try{
+  f.env.LOCAL_CONTROLLER_ID='pi';
+  f.sql.prepare("UPDATE controller_nodes SET seen=0 WHERE id='pi'").run();
+  const catalog=value((await(await f.invoke({operation:'system.discovery',arguments:{section:'controllers'},request_id:'catalog-default'})).json()).result);
+  assert.equal(catalog.controllers.find(c=>c.default).label,'mac');
+  assert.equal(catalog.controllers.find(c=>c.default).default_reason,'live_fallback');
+  const args={operation:'work.create',arguments:{title:'new'},realm:'local',request_id:'failover-write'};
+  const pending=f.invoke(args),job=await next(f,'mac');
+  assert.equal(job.request.arguments.controller_owner,'mac');
+  await complete(f,job,answer({id:'task'}),'mac');
+  assert.equal(value((await(await pending).json()).result).id,'task');
+  f.sql.exec("DELETE FROM bridge_unrouted_owners"); // Simulate a pre-upgrade cached reply.
+  f.sql.prepare("UPDATE controller_nodes SET seen=?,ready=1 WHERE id='pi'").run(Date.now()/1000);
+  f.sql.prepare("UPDATE controller_nodes SET seen=0 WHERE id='mac'").run();
+  assert.equal(value((await(await f.invoke(args)).json()).result).id,'task');
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM bridge_jobs').get().n,1);
+ }finally{f.sql.close()}
+});

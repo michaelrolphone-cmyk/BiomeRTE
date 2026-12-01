@@ -15,7 +15,7 @@ LEASE_US = 400000
 
 
 def validate_intent(inputs, identity, control):
-    allowed = {"robot_id", "mode", "action", "angles_deg", "duration_ms", "stance_mask", "offsets_deg"}
+    allowed = {"robot_id", "mode", "action", "angles_deg", "duration_ms", "stance_mask", "offsets_deg", "cycle_target", "cycle_start"}
     if set(inputs) - allowed or inputs.get("robot_id") != identity["robot_id"]:
         raise ValueError("motion_robot_identity_required")
     mode, action = inputs.get("mode"), inputs.get("action")
@@ -23,6 +23,12 @@ def validate_intent(inputs, identity, control):
             action not in control["modes"].get(mode, ())):
         raise ValueError("unknown_motion_mode_or_action")
     additional = set(inputs) - {"robot_id", "mode", "action"}
+    if mode == "walk" and additional == {"cycle_target", "cycle_start"}:
+        target = inputs["cycle_target"]
+        if type(target) is not int or not 0 <= target < 2**32 or type(inputs["cycle_start"]) is not bool:
+            raise ValueError("invalid_gait_cycle_target")
+        return {"mode": "walk_counted_start" if inputs["cycle_start"] else "walk_counted_renew",
+                "action": action, "cycle_target": target}
     if mode == "calibration":
         from spider_actuator import valid_offsets
         if additional != {"offsets_deg"} or not valid_offsets(inputs["offsets_deg"]):
@@ -59,6 +65,8 @@ def capture_binding(packet):
 def command_ready(packet, mode):
     motion = packet["spider_motion"]
     ready = motion.get("actuator_ready") if packet.get("type") == "spider_actuator.v1" else motion.get("uart_ready")
+    if mode in ("walk_counted_start","walk_counted_renew") and motion.get("bounded_walk_cycles_v1") is not True:
+        return False
     if mode == "gait" and motion.get("timed_gaits") is not True:
         return False
     return (mode == "origin" or ready is True) and (
@@ -77,6 +85,8 @@ def sign(packet, desired, sequence, secret, *, issued=None, expires=None):
     result = {"type": WIRE, "session": session, "receiver_id": receiver, "sequence": sequence,
               **desired, "issued_monotonic_us": issued, "expires_monotonic_us": expires}
     fields = [WIRE, session, receiver, sequence, desired["mode"], desired["action"], issued, expires]
+    if desired["mode"] in ("walk_counted_start","walk_counted_renew"):
+        fields.append(desired["cycle_target"])
     if desired["mode"] in ("joint_pose", "factory_frame"):
         fields += [desired["duration_ms"], desired["stance_mask"], ",".join(map(str, desired["angles_deg"]))]
     if desired["mode"] == "calibration":
@@ -95,6 +105,10 @@ def request(service, operation, inputs, deadline=None):
     if direct:
         from actuator_control import query
         return query(service.state_dir / "motion.sock", operation, inputs, deadline)
+    session_scope = {}
+    if operation == COMMAND and hasattr(service, "robot_sessions"):
+        session_scope = {key: inputs[key] for key in ("session_id", "generation") if key in inputs}
+        inputs = service.robot_sessions.allow_motion(inputs)
     snapshot = stream._push_snapshot
     outbox = getattr(receiver, "motion_outbox", None)
     packet, interval = snapshot if snapshot else ({}, None)
@@ -113,15 +127,15 @@ def request(service, operation, inputs, deadline=None):
         admission_deadline = min(deadline if deadline is not None else math.inf, now + MAX_SAMPLE_AGE_S)
         if admission_deadline <= now:
             raise ValueError("expired_intent")
-        outbox.put_nowait((binding, desired, admission_deadline, deadline))
+        outbox.put_nowait((binding, desired, admission_deadline, deadline, session_scope))
     except queue.Full:
         return {**identity, "availability": "unavailable", "reason": "motion_command_pending"}
     return {**identity, "availability": "available", "delivery": "queued"}
 
 
-async def deliver(socket, outbox, packet, interval, secret, last):
+async def deliver(socket, outbox, packet, interval, secret, last, sessions=None):
     try:
-        binding, desired, deadline, source_expiry = outbox.get_nowait()
+        binding, desired, deadline, source_expiry, *scope = outbox.get_nowait()
     except queue.Empty:
         return last
     current = capture_binding(packet)
@@ -141,5 +155,19 @@ async def deliver(socket, outbox, packet, interval, secret, last):
         expires = min(expires, issued + int((source_expiry - interval[1]) * 1e6))
         if expires <= issued:
             return last
-    await socket.send(json.dumps(sign(packet, desired, sequence, secret, issued=issued, expires=expires)))
+    async def send(expiry):
+        if expiry > issued:
+            await socket.send(json.dumps(sign(packet, desired, sequence, secret, issued=issued, expires=expiry)))
+    if sessions is None:
+        await send(expires)
+    else:
+        try:
+            with sessions.motion_guard({**desired, **(scope[0] if scope else {})}) as (_, limit):
+                if limit is not None:
+                    expires = min(expires, issued + int((limit - interval[1]) * 1e6))
+                if expires <= issued:
+                    return last
+                await send(expires)
+        except ValueError:
+            return last
     return binding, sequence
