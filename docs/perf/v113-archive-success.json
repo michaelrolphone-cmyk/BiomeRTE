@@ -1,0 +1,40 @@
+{
+  "format": "biomerte-native-archive-seal/1",
+  "prior": {
+    "version": 112,
+    "operation": "seal",
+    "http_status": 503,
+    "worker_wall_ms": 36952,
+    "worker_cpu_ms": 41,
+    "timestamp_ms": 1796117338941
+  },
+  "current": {
+    "version": 113,
+    "events": [
+      {
+        "t": 1796117467586,
+        "path": "seal",
+        "status": 200,
+        "wall": 786,
+        "cpu": 39
+      },
+      {
+        "t": 1796117465702,
+        "path": "collect",
+        "status": 200,
+        "wall": 2022,
+        "cpu": 2
+      },
+      {
+        "t": 1796117462886,
+        "path": "seal",
+        "status": 200,
+        "wall": 772,
+        "cpu": 28
+      }
+    ],
+    "parent_verified_witness_sequence": 48892,
+    "observed_compact_roots": 18
+  },
+  "note": "Existing production service traffic, no requests injected. Worker wall includes D1 queue and API roundtrips."
+}

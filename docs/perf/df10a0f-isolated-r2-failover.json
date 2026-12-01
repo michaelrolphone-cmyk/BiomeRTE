@@ -1,0 +1,107 @@
+{
+  "format": "managed-archive-failover/1",
+  "samples": [
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1106.57
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1105.86
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1066.88
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1070.12
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1071.67
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1075.03
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1086.89
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1073.95
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1070.63
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1060.45
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1056.11
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1062.35
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1062.61
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1065.83
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1062.31
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1062.54
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1077.09
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1068.22
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1069.52
+    },
+    {
+      "operation": "cap.acquire",
+      "elapsed_ms": 1068.41
+    },
+    {
+      "operation": "cap.release",
+      "elapsed_ms": 1084.44
+    }
+  ],
+  "witnessed_p95_ms": 1105.86,
+  "cold_release_ms": 1106.57,
+  "released_leases_recovered": 1,
+  "final_release_generation": 22,
+  "owner_loss_after_release_s": 1.002,
+  "archive_requests": {
+    "missing": 23,
+    "put": 23,
+    "seal": 23,
+    "collect": 2,
+    "root": 1,
+    "blocks": 1
+  },
+  "byte_custody": "filesystem R2 binding fixture, production Worker archive and D1 CAS handlers",
+  "transport": "signed managed runtime over loopback TLS with the Pi helper offline",
+  "owner_removed": true,
+  "expiry_simulated_s": 31,
+  "restored_from_current_witness": true
+}

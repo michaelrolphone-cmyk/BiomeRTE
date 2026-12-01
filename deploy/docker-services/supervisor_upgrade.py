@@ -104,7 +104,6 @@ def endpoint_config(endpoint, old_id):
 
 def plan(previous, old_image, image_id):
     installed, inherited = previous['Config'], old_image['Config']
-    host = copy.deepcopy(previous['HostConfig'])
     labels = installed.get('Labels') or {}
     image_labels = inherited.get('Labels') or {}
     pinned = json.loads(labels.get(OVERRIDES, '{}'))
@@ -116,13 +115,21 @@ def plan(previous, old_image, image_id):
     provenance = {'env':sorted(entry.split('=',1)[0] for entry in environment), 'labels':sorted(overrides)}
     overrides[OWNER] = labels[OWNER]
     overrides[OVERRIDES] = json.dumps(provenance,separators=(',',':'))
-    desired = {'Image':image_id, 'HostConfig':host, 'Env':environment, 'Labels':overrides}
+    desired = {'Image':image_id, 'Env':environment, 'Labels':overrides}
     for key in ('Entrypoint', 'Cmd', 'User', 'WorkingDir', 'Healthcheck', 'StopSignal', 'StopTimeout',
                 'Domainname', 'Tty', 'OpenStdin', 'StdinOnce', 'NetworkDisabled', 'MacAddress'):
         if key in installed and installed[key] != inherited.get(key) and installed[key] is not None:
             desired[key] = installed[key]
     if installed.get('Hostname') and installed['Hostname'] != previous['Id'][:12]:
         desired['Hostname'] = installed['Hostname']
+    return installed_layout(previous, desired, inherited)
+
+
+def installed_layout(previous, desired, inherited):
+    """Keep operator mounts, published ports and network endpoints across recreation."""
+    installed = previous['Config']
+    host = copy.deepcopy(previous['HostConfig'])
+    desired['HostConfig'] = host
     # Anonymous volumes have daemon-generated names. Reattach the same volume.
     # Explicit binds, tmpfs, and structured --mount options are already in HostConfig.
     binds = host.get('Binds') or []

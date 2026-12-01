@@ -203,6 +203,45 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((202, reply["result"]), (replay["status"], replay["result"]))
         self.assertEqual(0, self.daemon.execution.published)
 
+    async def test_witness_preempts_idle_delay_but_later_commits_wait_for_their_own_publication(self):
+        execution = self.daemon.execution
+        self.config.update(publish_debounce_s=.45, witness_wait_s=2)
+        starts = []
+        first_started, second_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        async def publish():
+            starts.append(time.monotonic())
+            if len(starts) == 1:
+                first_started.set()
+                await release.wait()
+            else:
+                second_started.set()
+        self.daemon.publish.side_effect = publish
+        await self.start_publisher()
+        execution.dirty()
+        await asyncio.sleep(.08)
+        self.assertFalse(first_started.is_set())
+        group = [execution.dirty(witnessed=True) for _ in range(20)]
+        await asyncio.wait_for(first_started.wait(), .29)
+        later = execution.dirty(witnessed=True)
+        release.set()
+        self.assertTrue(await execution.wait_for(group[-1]))
+        self.assertLess(execution.published, later)
+        await asyncio.wait_for(second_started.wait(), 1)
+        self.assertTrue(await execution.wait_for(later))
+        self.assertGreaterEqual(starts[1] - starts[0], .44)
+        self.assertEqual(len(starts), 2)
+
+    async def test_includes_commits_finished_while_waiting_for_snapshot_lock(self):
+        execution = self.daemon.execution
+        await self.start_publisher()
+        async with self.daemon.lock:
+            execution.dirty(witnessed=True)
+            await asyncio.sleep(.04)
+            latest = execution.dirty(witnessed=True)
+        self.assertTrue(await execution.wait_for(latest))
+        await asyncio.sleep(.04)
+        self.assertEqual(self.daemon.publish.await_count, 1)
+
     async def test_pending_witness_returns_committed_lease_original_id_and_recovery(self):
         self.config["witness_wait_s"] = .02
         msg = self.signed("cap.acquire", {"task": "sample", "contract": "core.echo:1"})
@@ -218,6 +257,39 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((confirmed["status"], confirmed["result"]), (200, first["result"]))
         release = self.signed("cap.release", dict(lease=first["result"]["id"], generation=1))
         self.assertEqual((await self.daemon.dispatch(release))["result"]["generation"], 2)
+
+    async def test_witness_timing_tracks_pending_and_confirmed_receipt_without_envelope(self):
+        from biomerte.store import digest
+        from biomerte.witness_timing import TRACE_LIMIT, WitnessTiming, mark
+        msg = self.signed("cap.acquire", {"task":"private-load-name", "contract":"core.echo:1"})
+        expected = digest(["admin", msg["envelope"]["id"]])
+        self.config["witness_wait_s"] = .02
+        pending = await self.daemon.dispatch(msg)
+        self.assertEqual(pending['status'], 202)
+        await self.start_publisher()
+        await self.daemon.execution.wait_for(self.daemon.execution.sequence)
+        replay = await self.daemon.dispatch(msg)
+        self.assertEqual(replay['status'], 200)
+        diag = self.daemon.execution.witness_timing.snapshot()
+        wait, confirmed = diag['waits'][-2:]
+        self.assertEqual((wait['receipt_key'], confirmed['receipt_key']), (expected, expected))
+        self.assertEqual((wait['outcome'], confirmed['outcome']), ('timeout', 'confirmed'))
+        self.assertGreater(wait['required_seq'], wait['published_at_finish'])
+        self.assertGreaterEqual(confirmed['published_at_finish'], wait['required_seq'])
+        self.assertLessEqual(wait['writer_entered_ms'], wait['wait_started_ms'])
+        self.assertLessEqual(wait['wait_started_ms'], wait['ended_ms'])
+        self.assertTrue(any(w['snapshot_floor_seq'] >= wait['required_seq'] and w['outcome']=='confirmed'
+                            for w in diag['windows']))
+        for secret in ("private-load-name", msg['envelope']['auth']['signature'], self.actor):
+            self.assertNotIn(secret, str(diag))
+        isolated = WitnessTiming()
+        for i in range(TRACE_LIMIT + 3):
+            with isolated.window(checkpoint_sequence=i):
+                mark('snapshot')
+        recent = isolated.snapshot()['windows']
+        self.assertEqual((len(recent), recent[0]['checkpoint_sequence']), (TRACE_LIMIT, 3))
+        self.assertIn('snapshot', recent[-1]['stages_ms'])
+        self.assertLess(len(json.dumps(diag)), 4096)
 
     async def test_queued_write_rechecks_grant_and_commit_rolls_back_on_revocation(self):
         entered, proceed = threading.Event(), threading.Event()

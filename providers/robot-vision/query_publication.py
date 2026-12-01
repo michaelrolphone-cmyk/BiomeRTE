@@ -19,9 +19,25 @@ class QueryPublications:
         self.definitions, self.offer, self.save, self.diagnostic = definitions, offer, atomic_json, diagnostic
         self.scope = dict(provider=cfg["provider"], resource=cfg["resource"], service="robot-vision")
         self.directory = Path(cfg["state"]) / "provider/query-publications"
+        self.descriptor_receipts = self.directory.parent / "descriptor-publication-receipts.json"
+        self.receipt_scope = [cfg.get("site"), cfg["provider"], cfg["resource"], self.scope["service"]]
+        self.previous_descriptors = []
+        if self.descriptor_receipts.is_file():
+            receipt = json.loads(self.descriptor_receipts.read_text())
+            if receipt.get("scope") == self.receipt_scope:
+                self.previous_descriptors = receipt["registrations"][-512:]
         self.legacy = False
         self.unclaimed = set()
         self.legacy_until = 0
+
+    def remember_descriptor(self, name, revision):
+        if name != "robot.descriptor:1" or not revision or revision in self.previous_descriptors:
+            return
+        # The authority mints a new opaque revision for each replacement. A restored
+        # snapshot may contain an older one we actually published on this same scope.
+        history = (self.previous_descriptors + [revision])[-512:]
+        self.save(self.descriptor_receipts, {"scope": self.receipt_scope, "registrations": history})
+        self.previous_descriptors = history
 
     def pending_names(self):
         names = set()
@@ -224,6 +240,8 @@ class QueryPublications:
                         continue
                     revision = row.get("registration")
                     ours = revisions.get(name)
+                    if name == "robot.descriptor:1" and revision in self.previous_descriptors:
+                        ours = revision
                     if row["status"] == "missing":
                         if desired == "offline":
                             remember(name, desired, None)

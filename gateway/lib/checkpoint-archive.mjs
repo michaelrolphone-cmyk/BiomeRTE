@@ -9,7 +9,7 @@ const validId=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(va
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};
 const respond=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
 const fields=['service_id','manifest_revision','worker_id','worker_incarnation','boot_epoch','grant_token'];
-const operations=new Set(['missing','put','seal','root','blocks','collect']);
+const operations=new Set(['missing','put','seal','seal-delta','root','blocks','collect']);
 
 async function prepare(db){
  let promise=schemas.get(db);
@@ -111,12 +111,15 @@ async function rowsFrom(env,key){
  return JSON.parse(await object.text());
 }
 
-async function storeBlocks(env,ns,blocks){
+function validateBlockBatch(blocks){
  if(!Array.isArray(blocks)||!blocks.length||blocks.length>256)fail(400,'Invalid archive block batch');
  let size=0;
  for(const row of blocks){blockSize(row);size+=row.bytes;encrypted(row.data,row.bytes)}
  if(size>batchBytes)fail(413,'Archive block batch too large');
- const wanted=digests(blocks.map(row=>row.digest)),known=await lookup(env.DB,ns,wanted);
+ return digests(blocks.map(row=>row.digest));
+}
+async function storeBlocks(env,ns,blocks,wanted=validateBlockBatch(blocks)){
+ const known=await lookup(env.DB,ns,wanted);
  const sizes=new Map(known.results.map(row=>[row.digest,row.bytes]));
  if(blocks.some(row=>sizes.has(row.digest)&&sizes.get(row.digest)!==row.bytes))fail(409,'Block size conflict');
  const fresh=blocks.filter(row=>!sizes.has(row.digest));
@@ -131,7 +134,7 @@ async function storeBlocks(env,ns,blocks){
  return {durable:true,digests:wanted};
 }
 
-async function seal(env,ns,ref,root,blocks){
+async function seal(env,ns,ref,root,blocks,delta){
  encrypted(root);
  if(!Array.isArray(blocks)||blocks.length>24000)fail(400,'Invalid archive root');
  const unique=new Map();
@@ -140,17 +143,25 @@ async function seal(env,ns,ref,root,blocks){
   if(unique.has(row.digest)&&unique.get(row.digest)!==row.bytes)fail(400,'Conflicting archive block sizes');
   unique.set(row.digest,row.bytes);
  }
+ let wanted;
+ if(delta!==undefined){
+  wanted=validateBlockBatch(delta);
+  if(delta.some(row=>unique.get(row.digest)!==row.bytes))fail(400,'Delta outside checkpoint membership');
+ }
  const db=env.DB,membership=await membershipPages(unique);
  let matches=await previousSeal(db,ns,ref,unique,membership);
  if(matches===null){
-  const key=await stage(env,ns,{root});
+  // Root bytes and new immutable blocks may be uploaded concurrently. Only
+  // the existing membership transaction can publish a complete durable root.
+  const [key]=await Promise.all([stage(env,ns,{root}),
+    delta===undefined?undefined:storeBlocks(env,ns,delta,wanted)]);
   if(!await establishMembership(db,ns,ref,key,membership)){
    matches=await previousSeal(db,ns,ref,unique,membership);
    if(matches===null)fail(409,'Checkpoint blocks are missing');
   }
  }
  if(matches===false)fail(409,'Conflicting archive seal');
- return {durable:true,checkpoint:ref};
+ return {durable:true,checkpoint:ref,sparse_seal:true};
 }
 
 async function collect(env,ns,ref,scope){
@@ -208,6 +219,10 @@ export async function checkpointArchive(req,env){
   }
   if(op==='put')return respond(await storeBlocks(env,ns,value.blocks));
   if(op==='seal')return respond(await seal(env,ns,ref,value.root,value.blocks));
+  if(op==='seal-delta'){
+   if(!Array.isArray(value.delta))fail(400,'Archive delta required');
+   return respond(await seal(env,ns,ref,value.root,value.blocks,value.delta));
+  }
   if(op==='collect')return respond(await collect(env,ns,ref,scope));
   const sealed=await statement(db,`SELECT r.pack,m.membership FROM checkpoint_archive_roots r LEFT JOIN checkpoint_archive_compact_roots m
    ON m.ns=r.ns AND m.seq=r.seq AND m.digest=r.digest WHERE r.ns=? AND r.seq=? AND r.digest=?`,ns,ref.sequence,ref.digest).first();

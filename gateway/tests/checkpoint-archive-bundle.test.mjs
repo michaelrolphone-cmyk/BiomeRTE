@@ -15,5 +15,9 @@ test('production Worker bundle stores, seals and reads compact archive membershi
   assert.deepEqual((await archive.ok('missing', head.checkpoint, wanted)).missing,[]);
   assert.equal((await archive.ok('root', head.checkpoint)).root,head.seal.root);
   assert.deepEqual((await archive.ok('blocks', head.checkpoint, wanted)).blocks,[item]);
-  await archive.ok('collect', head.checkpoint);
+  const changed=block('sparse bundled update'),next=root(1,[item,changed]);
+  await archive.ok('seal-delta',next.checkpoint,{...next.seal,delta:[changed]});
+  await archive.commit(next.checkpoint,head.checkpoint);
+  assert.deepEqual((await archive.ok('blocks',next.checkpoint,{digests:[changed.digest]})).blocks,[changed]);
+  await archive.ok('collect', next.checkpoint);
 });

@@ -1,0 +1,1141 @@
+{
+  "boundary": "Protected runtime gauges plus indexed read-only latest/root floor gauges; these are later natural publications, not a replay of original requests.",
+  "traces": [
+    {
+      "role": "authority",
+      "started_s": 1796119528.242645,
+      "ended_s": 1796119556.3723745,
+      "interval_s": 0.25,
+      "errors": 0,
+      "changes": [
+        {
+          "at_s": 1796119528.249881,
+          "local_request_ms": 7.24,
+          "publish_started": 118,
+          "read_publishes": 0
+        },
+        {
+          "at_s": 1796119530.0109687,
+          "local_request_ms": 1.23,
+          "publish_started": 119,
+          "read_publishes": 0
+        },
+        {
+          "at_s": 1796119538.122637,
+          "local_request_ms": 0.93,
+          "publish_started": 120,
+          "read_publishes": 0
+        },
+        {
+          "at_s": 1796119542.4277396,
+          "local_request_ms": 0.88,
+          "publish_started": 121,
+          "read_publishes": 0
+        },
+        {
+          "at_s": 1796119546.497369,
+          "local_request_ms": 1.03,
+          "publish_started": 122,
+          "read_publishes": 0
+        },
+        {
+          "at_s": 1796119550.803548,
+          "local_request_ms": 1.01,
+          "publish_started": 123,
+          "read_publishes": 0
+        },
+        {
+          "at_s": 1796119555.1069622,
+          "local_request_ms": 0.71,
+          "publish_started": 124,
+          "read_publishes": 0
+        }
+      ]
+    },
+    {
+      "role": "helper",
+      "started_s": 1796119528.2435398,
+      "ended_s": 1796119556.3721337,
+      "interval_s": 0.25,
+      "errors": 0,
+      "changes": [
+        {
+          "at_s": 1796119528.252785,
+          "local_request_ms": 9.24,
+          "root_created": 49234,
+          "oldest_retained": 49233,
+          "replicate_sent": 122,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 124,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              136,
+              460.15
+            ],
+            "put": [
+              141,
+              858.16
+            ],
+            "seal": [
+              120,
+              1134.2
+            ],
+            "collect": [
+              54,
+              946.94
+            ]
+          }
+        },
+        {
+          "at_s": 1796119529.0072043,
+          "local_request_ms": 3.15,
+          "root_created": 49234,
+          "oldest_retained": 49234,
+          "replicate_sent": 122,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 124,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              136,
+              460.15
+            ],
+            "put": [
+              141,
+              858.16
+            ],
+            "seal": [
+              120,
+              1134.2
+            ],
+            "collect": [
+              54,
+              946.94
+            ]
+          }
+        },
+        {
+          "at_s": 1796119530.0180235,
+          "local_request_ms": 7.41,
+          "root_created": 49235,
+          "oldest_retained": 49234,
+          "replicate_sent": 122,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 124,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              136,
+              460.15
+            ],
+            "put": [
+              141,
+              858.16
+            ],
+            "seal": [
+              120,
+              1134.2
+            ],
+            "collect": [
+              54,
+              946.94
+            ]
+          }
+        },
+        {
+          "at_s": 1796119530.2642047,
+          "local_request_ms": 3.43,
+          "root_created": 49235,
+          "oldest_retained": 49234,
+          "replicate_sent": 122,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              136,
+              460.15
+            ],
+            "put": [
+              141,
+              858.16
+            ],
+            "seal": [
+              120,
+              1134.2
+            ],
+            "collect": [
+              55,
+              1046.3
+            ]
+          }
+        },
+        {
+          "at_s": 1796119530.5164998,
+          "local_request_ms": 4.19,
+          "root_created": 49235,
+          "oldest_retained": 49234,
+          "replicate_sent": 122,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              141,
+              858.16
+            ],
+            "seal": [
+              120,
+              1134.2
+            ],
+            "collect": [
+              55,
+              1046.3
+            ]
+          }
+        },
+        {
+          "at_s": 1796119531.27952,
+          "local_request_ms": 4.15,
+          "root_created": 49235,
+          "oldest_retained": 49234,
+          "replicate_sent": 122,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              120,
+              1134.2
+            ],
+            "collect": [
+              55,
+              1046.3
+            ]
+          }
+        },
+        {
+          "at_s": 1796119532.7978747,
+          "local_request_ms": 3.18,
+          "root_created": 49235,
+          "oldest_retained": 49234,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              55,
+              1046.3
+            ]
+          }
+        },
+        {
+          "at_s": 1796119534.581512,
+          "local_request_ms": 5.77,
+          "root_created": 49235,
+          "oldest_retained": 49235,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              55,
+              1046.3
+            ]
+          }
+        },
+        {
+          "at_s": 1796119535.584249,
+          "local_request_ms": 4.61,
+          "root_created": 49235,
+          "oldest_retained": 49235,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 72,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119537.1138606,
+          "local_request_ms": 7.44,
+          "root_created": 49235,
+          "oldest_retained": 49235,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119538.2159574,
+          "local_request_ms": 92.8,
+          "root_created": 49236,
+          "oldest_retained": 49235,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 125,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119538.378593,
+          "local_request_ms": 4.16,
+          "root_created": 49236,
+          "oldest_retained": 49235,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 126,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              137,
+              175.98
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119538.6338365,
+          "local_request_ms": 9.2,
+          "root_created": 49236,
+          "oldest_retained": 49235,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 126,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              138,
+              182.75
+            ],
+            "put": [
+              142,
+              893.49
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119539.6417463,
+          "local_request_ms": 3.52,
+          "root_created": 49236,
+          "oldest_retained": 49235,
+          "replicate_sent": 123,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 126,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              138,
+              182.75
+            ],
+            "put": [
+              143,
+              960.78
+            ],
+            "seal": [
+              121,
+              1451.93
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119540.9165473,
+          "local_request_ms": 3.51,
+          "root_created": 49236,
+          "oldest_retained": 49235,
+          "replicate_sent": 124,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 126,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              138,
+              182.75
+            ],
+            "put": [
+              143,
+              960.78
+            ],
+            "seal": [
+              122,
+              1341.08
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119542.189526,
+          "local_request_ms": 19.72,
+          "root_created": 49236,
+          "oldest_retained": 49236,
+          "replicate_sent": 124,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 126,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              138,
+              182.75
+            ],
+            "put": [
+              143,
+              960.78
+            ],
+            "seal": [
+              122,
+              1341.08
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119542.4295242,
+          "local_request_ms": 2.68,
+          "root_created": 49237,
+          "oldest_retained": 49236,
+          "replicate_sent": 124,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 127,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              138,
+              182.75
+            ],
+            "put": [
+              143,
+              960.78
+            ],
+            "seal": [
+              122,
+              1341.08
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119542.9334846,
+          "local_request_ms": 3.07,
+          "root_created": 49237,
+          "oldest_retained": 49236,
+          "replicate_sent": 124,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 127,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              139,
+              375.64
+            ],
+            "put": [
+              143,
+              960.78
+            ],
+            "seal": [
+              122,
+              1341.08
+            ],
+            "collect": [
+              56,
+              1036.19
+            ]
+          }
+        },
+        {
+          "at_s": 1796119543.1973586,
+          "local_request_ms": 8.71,
+          "root_created": 49237,
+          "oldest_retained": 49236,
+          "replicate_sent": 124,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 127,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              139,
+              375.64
+            ],
+            "put": [
+              143,
+              960.78
+            ],
+            "seal": [
+              122,
+              1341.08
+            ],
+            "collect": [
+              57,
+              1000.42
+            ]
+          }
+        },
+        {
+          "at_s": 1796119543.9661374,
+          "local_request_ms": 21.26,
+          "root_created": 49237,
+          "oldest_retained": 49236,
+          "replicate_sent": 124,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 127,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              139,
+              375.64
+            ],
+            "put": [
+              144,
+              1048.39
+            ],
+            "seal": [
+              122,
+              1341.08
+            ],
+            "collect": [
+              57,
+              1000.42
+            ]
+          }
+        },
+        {
+          "at_s": 1796119545.4934936,
+          "local_request_ms": 14.62,
+          "root_created": 49237,
+          "oldest_retained": 49236,
+          "replicate_sent": 125,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 127,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              139,
+              375.64
+            ],
+            "put": [
+              144,
+              1048.39
+            ],
+            "seal": [
+              123,
+              1525.78
+            ],
+            "collect": [
+              57,
+              1000.42
+            ]
+          }
+        },
+        {
+          "at_s": 1796119546.540746,
+          "local_request_ms": 44.41,
+          "root_created": 49238,
+          "oldest_retained": 49237,
+          "replicate_sent": 125,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 127,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              139,
+              375.64
+            ],
+            "put": [
+              144,
+              1048.39
+            ],
+            "seal": [
+              123,
+              1525.78
+            ],
+            "collect": [
+              57,
+              1000.42
+            ]
+          }
+        },
+        {
+          "at_s": 1796119546.7573984,
+          "local_request_ms": 6.25,
+          "root_created": 49238,
+          "oldest_retained": 49237,
+          "replicate_sent": 125,
+          "coordinator_status_sent": 73,
+          "checkpoint_status_sent": 128,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              139,
+              375.64
+            ],
+            "put": [
+              144,
+              1048.39
+            ],
+            "seal": [
+              123,
+              1525.78
+            ],
+            "collect": [
+              57,
+              1000.42
+            ]
+          }
+        },
+        {
+          "at_s": 1796119547.272415,
+          "local_request_ms": 6.19,
+          "root_created": 49238,
+          "oldest_retained": 49237,
+          "replicate_sent": 125,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 128,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              140,
+              419.44
+            ],
+            "put": [
+              144,
+              1048.39
+            ],
+            "seal": [
+              123,
+              1525.78
+            ],
+            "collect": [
+              57,
+              1000.42
+            ]
+          }
+        },
+        {
+          "at_s": 1796119547.5249481,
+          "local_request_ms": 6.43,
+          "root_created": 49238,
+          "oldest_retained": 49237,
+          "replicate_sent": 125,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 128,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              140,
+              419.44
+            ],
+            "put": [
+              144,
+              1048.39
+            ],
+            "seal": [
+              123,
+              1525.78
+            ],
+            "collect": [
+              58,
+              1025.17
+            ]
+          }
+        },
+        {
+          "at_s": 1796119548.0223832,
+          "local_request_ms": 3.01,
+          "root_created": 49238,
+          "oldest_retained": 49237,
+          "replicate_sent": 125,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 128,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              140,
+              419.44
+            ],
+            "put": [
+              145,
+              923.64
+            ],
+            "seal": [
+              123,
+              1525.78
+            ],
+            "collect": [
+              58,
+              1025.17
+            ]
+          }
+        },
+        {
+          "at_s": 1796119549.538472,
+          "local_request_ms": 7.92,
+          "root_created": 49238,
+          "oldest_retained": 49237,
+          "replicate_sent": 126,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 128,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              140,
+              419.44
+            ],
+            "put": [
+              145,
+              923.64
+            ],
+            "seal": [
+              124,
+              1322.33
+            ],
+            "collect": [
+              58,
+              1025.17
+            ]
+          }
+        },
+        {
+          "at_s": 1796119550.8418858,
+          "local_request_ms": 39.16,
+          "root_created": 49239,
+          "oldest_retained": 49238,
+          "replicate_sent": 126,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 128,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              140,
+              419.44
+            ],
+            "put": [
+              145,
+              923.64
+            ],
+            "seal": [
+              124,
+              1322.33
+            ],
+            "collect": [
+              58,
+              1025.17
+            ]
+          }
+        },
+        {
+          "at_s": 1796119551.059878,
+          "local_request_ms": 3.1,
+          "root_created": 49239,
+          "oldest_retained": 49238,
+          "replicate_sent": 126,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 129,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              140,
+              419.44
+            ],
+            "put": [
+              145,
+              923.64
+            ],
+            "seal": [
+              124,
+              1322.33
+            ],
+            "collect": [
+              58,
+              1025.17
+            ]
+          }
+        },
+        {
+          "at_s": 1796119551.5775378,
+          "local_request_ms": 7.45,
+          "root_created": 49239,
+          "oldest_retained": 49238,
+          "replicate_sent": 126,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 129,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              141,
+              485.01
+            ],
+            "put": [
+              145,
+              923.64
+            ],
+            "seal": [
+              124,
+              1322.33
+            ],
+            "collect": [
+              58,
+              1025.17
+            ]
+          }
+        },
+        {
+          "at_s": 1796119551.8239853,
+          "local_request_ms": 2.85,
+          "root_created": 49239,
+          "oldest_retained": 49238,
+          "replicate_sent": 126,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 129,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              141,
+              485.01
+            ],
+            "put": [
+              145,
+              923.64
+            ],
+            "seal": [
+              124,
+              1322.33
+            ],
+            "collect": [
+              59,
+              1110.28
+            ]
+          }
+        },
+        {
+          "at_s": 1796119552.5850801,
+          "local_request_ms": 4.93,
+          "root_created": 49239,
+          "oldest_retained": 49238,
+          "replicate_sent": 126,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 129,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              141,
+              485.01
+            ],
+            "put": [
+              146,
+              963.49
+            ],
+            "seal": [
+              124,
+              1322.33
+            ],
+            "collect": [
+              59,
+              1110.28
+            ]
+          }
+        },
+        {
+          "at_s": 1796119554.1016347,
+          "local_request_ms": 4.79,
+          "root_created": 49239,
+          "oldest_retained": 49238,
+          "replicate_sent": 127,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 129,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              141,
+              485.01
+            ],
+            "put": [
+              146,
+              963.49
+            ],
+            "seal": [
+              125,
+              1460.06
+            ],
+            "collect": [
+              59,
+              1110.28
+            ]
+          }
+        },
+        {
+          "at_s": 1796119554.9115465,
+          "local_request_ms": 61.45,
+          "root_created": 49239,
+          "oldest_retained": 49239,
+          "replicate_sent": 127,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 129,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              141,
+              485.01
+            ],
+            "put": [
+              146,
+              963.49
+            ],
+            "seal": [
+              125,
+              1460.06
+            ],
+            "collect": [
+              59,
+              1110.28
+            ]
+          }
+        },
+        {
+          "at_s": 1796119555.3548284,
+          "local_request_ms": 3.71,
+          "root_created": 49240,
+          "oldest_retained": 49239,
+          "replicate_sent": 127,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 130,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              141,
+              485.01
+            ],
+            "put": [
+              146,
+              963.49
+            ],
+            "seal": [
+              125,
+              1460.06
+            ],
+            "collect": [
+              60,
+              272.66
+            ]
+          }
+        },
+        {
+          "at_s": 1796119555.615525,
+          "local_request_ms": 4.98,
+          "root_created": 49240,
+          "oldest_retained": 49239,
+          "replicate_sent": 127,
+          "coordinator_status_sent": 74,
+          "checkpoint_status_sent": 130,
+          "peer_blocks": 0,
+          "archive": {
+            "missing": [
+              142,
+              231.26
+            ],
+            "put": [
+              146,
+              963.49
+            ],
+            "seal": [
+              125,
+              1460.06
+            ],
+            "collect": [
+              60,
+              272.66
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "whole_publications": [
+    {
+      "sequence": 49235,
+      "start_counter": 119,
+      "publish_start_s": 1796119530.0109687,
+      "local_root_first_seen_s": 1796119530.0180235,
+      "missing_ms": 175.98,
+      "put_ms": 893.49,
+      "seal_ms": 1451.93,
+      "replicate_send_s": 1796119532.7978747,
+      "prune_s": 1796119534.581512,
+      "replicate_to_prune_s": 1.784,
+      "source_start_to_prune_s": 4.571
+    },
+    {
+      "sequence": 49236,
+      "start_counter": 120,
+      "publish_start_s": 1796119538.122637,
+      "local_root_first_seen_s": 1796119538.2159574,
+      "missing_ms": 182.75,
+      "put_ms": 960.78,
+      "seal_ms": 1341.08,
+      "replicate_send_s": 1796119540.9165473,
+      "prune_s": 1796119542.189526,
+      "replicate_to_prune_s": 1.273,
+      "source_start_to_prune_s": 4.067
+    },
+    {
+      "sequence": 49237,
+      "start_counter": 121,
+      "publish_start_s": 1796119542.4277396,
+      "local_root_first_seen_s": 1796119542.4295242,
+      "missing_ms": 375.64,
+      "put_ms": 1048.39,
+      "seal_ms": 1525.78,
+      "replicate_send_s": 1796119545.4934936,
+      "prune_s": 1796119546.540746,
+      "replicate_to_prune_s": 1.047,
+      "source_start_to_prune_s": 4.113
+    },
+    {
+      "sequence": 49238,
+      "start_counter": 122,
+      "publish_start_s": 1796119546.497369,
+      "local_root_first_seen_s": 1796119546.540746,
+      "missing_ms": 419.44,
+      "put_ms": 923.64,
+      "seal_ms": 1322.33,
+      "replicate_send_s": 1796119549.538472,
+      "prune_s": 1796119550.8418858,
+      "replicate_to_prune_s": 1.303,
+      "source_start_to_prune_s": 4.345
+    },
+    {
+      "sequence": 49239,
+      "start_counter": 123,
+      "publish_start_s": 1796119550.803548,
+      "local_root_first_seen_s": 1796119550.8418858,
+      "missing_ms": 485.01,
+      "put_ms": 963.49,
+      "seal_ms": 1460.06,
+      "replicate_send_s": 1796119554.1016347,
+      "prune_s": 1796119554.9115465,
+      "replicate_to_prune_s": 0.81,
+      "source_start_to_prune_s": 4.108
+    }
+  ],
+  "qualification": "Archive route milliseconds are produced internally. Sampled phase boundaries have approximately 250 ms resolution plus local request duration. The final phase includes Heroku witness and local post-ACK pruning. Natural background publications happened after the measured cloud wave."
+}

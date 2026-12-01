@@ -1,4 +1,5 @@
 import {handleMcpRequest} from '../worker/index.js';
+import {runTool} from '../lib/bridge.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,createHash,verify,webcrypto} from 'node:crypto';
@@ -43,6 +44,21 @@ test('disabled runtime preserves native routing without network calls',async()=>
   assert.equal(await controllerRuntimeConfig({}),null);
   assert.equal(await controllerRuntimeNative({DB:new DB()},JSON.stringify(envelope(pi))),null);
   assert.equal(calls.length,0);
+ });
+});
+test('grouped held sensors make one signed managed request and reject invalid members before forwarding',async()=>{
+ await fetched(async calls=>{
+  const reads=Array.from({length:20},()=>({lease:'owned',generation:4,not_before_ms:100}));
+  const result=await runTool(env(),'biome_sensor_read_many',{reads});
+  assert.ok(!result.isError);
+  assert.equal(calls.length,1);
+  const sent=JSON.parse(calls[0].body);
+  assert.equal(sent.operation,'cap.read_many');
+  assert.deepEqual(sent.arguments,{reads});
+  assert.equal(sent.auth.actor,actor);
+  const bad=await runTool(env(),'biome_sensor_read_many',{reads:[{...reads[0],fallback_operation:'effect'}]});
+  assert.ok(bad.isError);
+  assert.equal(calls.length,1);
  });
 });
 test('both aliases and an absent provider selector route to the same logical runtime without byte changes',async()=>{

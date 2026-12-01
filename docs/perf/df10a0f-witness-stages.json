@@ -1,0 +1,334 @@
+{
+  "started": "2026-12-01T09:57:36.516Z",
+  "ended": "2026-12-01T09:59:03.057Z",
+  "captured_at": "2026-12-01T10:04:04.941517+00:00",
+  "lease_receipts": [
+    {
+      "index": 0,
+      "lease": "56307894ee55ee8ed5c5a624a5979a8ce3622e7ad9e07a7a39e30aff71dd46be",
+      "lifecycle": {},
+      "receipts": {
+        "a": {
+          "request_id": "perf-s0-301-1796118936453-lease-0-acquire",
+          "created_at": 1796119098.521493,
+          "expires_at": 1796119998.5214953,
+          "operation": "cap.acquire",
+          "lease": "56307894ee55ee8ed5c5a624a5979a8ce3622e7ad9e07a7a39e30aff71dd46be",
+          "generation": 1,
+          "state": "bound"
+        },
+        "r": {
+          "request_id": "perf-s0-301-1796118936453-lease-0-release",
+          "created_at": 1796119121.8951578,
+          "expires_at": 1796120021.8951595,
+          "operation": "cap.release",
+          "lease": "56307894ee55ee8ed5c5a624a5979a8ce3622e7ad9e07a7a39e30aff71dd46be",
+          "generation": 2,
+          "state": "released"
+        }
+      }
+    },
+    {
+      "index": 1,
+      "lease": "8a2bb7a8aa0da8f0d3d0b9a5e872ee47e1eae7d2524ec25af3b438867ad10cb8",
+      "lifecycle": {},
+      "receipts": {
+        "a": {
+          "request_id": "perf-s0-301-1796118936453-lease-1-acquire",
+          "created_at": 1796119092.4293292,
+          "expires_at": 1796119992.4293323,
+          "operation": "cap.acquire",
+          "lease": "8a2bb7a8aa0da8f0d3d0b9a5e872ee47e1eae7d2524ec25af3b438867ad10cb8",
+          "generation": 1,
+          "state": "bound"
+        },
+        "r": {
+          "request_id": "perf-s0-301-1796118936453-lease-1-release",
+          "created_at": 1796119116.3968685,
+          "expires_at": 1796120016.39687,
+          "operation": "cap.release",
+          "lease": "8a2bb7a8aa0da8f0d3d0b9a5e872ee47e1eae7d2524ec25af3b438867ad10cb8",
+          "generation": 2,
+          "state": "released"
+        }
+      }
+    },
+    {
+      "index": 2,
+      "lease": "2647639daf7df20ce696c644c3725b6c34418d9b4f667d492c22b70f79fbf99d",
+      "lifecycle": {},
+      "receipts": {
+        "a": {
+          "request_id": "perf-s0-301-1796118936453-lease-2-acquire",
+          "created_at": 1796119102.8685224,
+          "expires_at": 1796120002.868525,
+          "operation": "cap.acquire",
+          "lease": "2647639daf7df20ce696c644c3725b6c34418d9b4f667d492c22b70f79fbf99d",
+          "generation": 1,
+          "state": "bound"
+        },
+        "r": {
+          "request_id": "perf-s0-301-1796118936453-lease-2-release",
+          "created_at": 1796119108.2709467,
+          "expires_at": 1796120008.27095,
+          "operation": "cap.release",
+          "lease": "2647639daf7df20ce696c644c3725b6c34418d9b4f667d492c22b70f79fbf99d",
+          "generation": 2,
+          "state": "released"
+        }
+      }
+    },
+    {
+      "index": 3,
+      "lease": "58633e97b38eae2636e71dc650e600123f66b60740aabacf74d21264c96d9bf9",
+      "lifecycle": {},
+      "receipts": {
+        "a": {
+          "request_id": "perf-s0-301-1796118936453-lease-3-acquire",
+          "created_at": 1796119081.786151,
+          "expires_at": 1796119981.7861521,
+          "operation": "cap.acquire",
+          "lease": "58633e97b38eae2636e71dc650e600123f66b60740aabacf74d21264c96d9bf9",
+          "generation": 1,
+          "state": "bound"
+        },
+        "r": {
+          "request_id": "perf-s0-301-1796118936453-lease-3-release",
+          "created_at": 1796119110.8726492,
+          "expires_at": 1796120010.8726535,
+          "operation": "cap.release",
+          "lease": "58633e97b38eae2636e71dc650e600123f66b60740aabacf74d21264c96d9bf9",
+          "generation": 2,
+          "state": "released"
+        }
+      }
+    }
+  ],
+  "helper_archive": {
+    "retained": [
+      [
+        49220,
+        "fd84515f075142ad37a56de0cdcbe0d20b8321abfa9ddc878d0408a045f597a0"
+      ],
+      [
+        49219,
+        "8231bde98e462184e0d5a2145f497ef225e00d96b94aa5fd3a2e0eb5cfa8555b"
+      ]
+    ],
+    "lineage_count": 3,
+    "stream_active": true
+  },
+  "authority_stages": [
+    {
+      "at": "2026-12-01T09:57:45.859896087Z",
+      "band": "submission",
+      "count": 1,
+      "elapsed": 4.938,
+      "stages": {
+        "operation": 4.938
+      }
+    },
+    {
+      "at": "2026-12-01T09:57:51.360225007Z",
+      "band": "submission",
+      "count": 1,
+      "elapsed": 4.666,
+      "stages": {
+        "operation": 4.666
+      }
+    },
+    {
+      "at": "2026-12-01T09:57:52.906647341Z",
+      "band": "fence",
+      "count": 1,
+      "elapsed": 5.004,
+      "stages": {
+        "operation": 5.004
+      }
+    },
+    {
+      "at": "2026-12-01T09:57:53.023207216Z",
+      "band": "attachment",
+      "count": 1,
+      "elapsed": 5.004,
+      "stages": {
+        "operation": 5.004
+      }
+    },
+    {
+      "at": "2026-12-01T09:57:57.909881051Z",
+      "band": "fence",
+      "count": 1,
+      "elapsed": 5.01,
+      "stages": {
+        "operation": 5.01
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:05.282284638Z",
+      "band": "provider_progress",
+      "count": 1,
+      "elapsed": 5.036,
+      "stages": {
+        "operation": 5.036
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:06.789179416Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 5.006,
+      "stages": {
+        "operation": 5.006
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:07.084320208Z",
+      "band": "provider_progress",
+      "count": 1,
+      "elapsed": 5.021,
+      "stages": {
+        "operation": 5.021
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:17.435134255Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 5.014,
+      "stages": {
+        "operation": 5.014
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:22.230523257Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 3.714,
+      "stages": {
+        "operation": 3.714
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:27.874193385Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 5.012,
+      "stages": {
+        "operation": 5.012
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:33.280267137Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 5.011,
+      "stages": {
+        "operation": 5.011
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:35.878690972Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 5.01,
+      "stages": {
+        "operation": 5.01
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:41.408953793Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 5.012,
+      "stages": {
+        "operation": 5.012
+      }
+    },
+    {
+      "at": "2026-12-01T09:58:46.903060463Z",
+      "band": "reservation",
+      "count": 1,
+      "elapsed": 5.009,
+      "stages": {
+        "operation": 5.009
+      }
+    }
+  ],
+  "helper_stages": [],
+  "correlation": [
+    {
+      "index": 0,
+      "request": "perf-s0-301-1796118936453-lease-0-acquire",
+      "client_start_ms": 1796119071516,
+      "receipt_at_s": 1796119098.521493,
+      "response_status": 200,
+      "before_local_receipt_ms": 27005.49,
+      "receipt_to_connector_ms": 3897.51
+    },
+    {
+      "index": 0,
+      "request": "perf-s0-301-1796118936453-lease-0-release",
+      "client_start_ms": 1796119102419,
+      "receipt_at_s": 1796119121.8951578,
+      "response_status": 202,
+      "before_local_receipt_ms": 19476.16,
+      "receipt_to_connector_ms": 5161.84
+    },
+    {
+      "index": 1,
+      "request": "perf-s0-301-1796118936453-lease-1-acquire",
+      "client_start_ms": 1796119071516,
+      "receipt_at_s": 1796119092.4293292,
+      "response_status": 202,
+      "before_local_receipt_ms": 20913.33,
+      "receipt_to_connector_ms": 5201.67
+    },
+    {
+      "index": 1,
+      "request": "perf-s0-301-1796118936453-lease-1-release",
+      "client_start_ms": 1796119097631,
+      "receipt_at_s": 1796119116.3968685,
+      "response_status": 202,
+      "before_local_receipt_ms": 18765.87,
+      "receipt_to_connector_ms": 5159.13
+    },
+    {
+      "index": 2,
+      "request": "perf-s0-301-1796118936453-lease-2-acquire",
+      "client_start_ms": 1796119071516,
+      "receipt_at_s": 1796119102.8685224,
+      "response_status": 202,
+      "before_local_receipt_ms": 31352.52,
+      "receipt_to_connector_ms": 5159.48
+    },
+    {
+      "index": 2,
+      "request": "perf-s0-301-1796118936453-lease-2-release",
+      "client_start_ms": 1796119108028,
+      "receipt_at_s": 1796119108.2709467,
+      "response_status": 202,
+      "before_local_receipt_ms": 242.95,
+      "receipt_to_connector_ms": 5170.05
+    },
+    {
+      "index": 3,
+      "request": "perf-s0-301-1796118936453-lease-3-acquire",
+      "client_start_ms": 1796119071516,
+      "receipt_at_s": 1796119081.786151,
+      "response_status": 202,
+      "before_local_receipt_ms": 10270.15,
+      "receipt_to_connector_ms": 5154.85
+    },
+    {
+      "index": 3,
+      "request": "perf-s0-301-1796118936453-lease-3-release",
+      "client_start_ms": 1796119086941,
+      "receipt_at_s": 1796119110.8726492,
+      "response_status": 202,
+      "before_local_receipt_ms": 23931.65,
+      "receipt_to_connector_ms": 5157.35
+    }
+  ],
+  "limitations": "Request receipt.created_at was set inside the committing transaction. Original per-request dirty/published sequence and publisher substage timestamps were not exported at df10. The 8 native reservation stage warnings were captured during the measured wave. Live checkpoint root history had advanced beyond the original receipts before inspection."
+}

@@ -23,6 +23,9 @@ class ArchiveObjects:
         self.head = None
 
     async def request(self, op, binding, checkpoint, **data):
+        if op == "seal-delta":
+            await self.request("put", binding, checkpoint, blocks=data["delta"])
+            op = "seal"
         if op == "missing":
             return {"missing": [key for key in data["digests"] if key not in self.blocks]}
         if op == "put":
@@ -33,7 +36,7 @@ class ArchiveObjects:
             for block in data["blocks"]:
                 assert self.blocks[block["digest"]]["bytes"] == block["bytes"]
             self.roots[checkpoint["digest"]] = data["root"]
-            return {"durable": True, "checkpoint": checkpoint}
+            return {"durable": True, "checkpoint": checkpoint, "sparse_seal": True}
         if op == "collect":
             return {}
         if not same_ref(checkpoint, self.head):
@@ -150,11 +153,22 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
             archive.request.assert_not_awaited()
             newer = store.advance(dict(state, shards=state["shards"]+[shard(12)]), binding)
             await archive.seal(binding, newer)
-            pending = [op.kwargs["digests"] for op in archive.request.await_args_list if op.args[0] == "missing"]
-            self.assertEqual(len(pending), 1)
-            self.assertEqual(len(pending[0]), 1)
+            self.assertEqual([call.args[0] for call in archive.request.await_args_list], ["seal-delta"])
+            self.assertEqual(len(archive.request.await_args.kwargs["delta"]), 1)
             self.assertEqual(len(objects.blocks), 12)
             self.assertEqual(objects.head, checkpoint_ref(packet))
+            next_packet = store.advance(dict(state, shards=state["shards"]+[shard(13)]), binding)
+            async def old_worker(op, binding, checkpoint, **data):
+                if op == "seal-delta":
+                    raise Fault("Unknown archive operation", 404)
+                reply = await objects.request(op, binding, checkpoint, **data)
+                reply.pop("sparse_seal", None)
+                return reply
+            archive.request = AsyncMock(side_effect=old_worker)
+            await archive.seal(binding, next_packet)
+            self.assertEqual([call.args[0] for call in archive.request.await_args_list],
+                             ["seal-delta", "missing", "put", "seal"])
+            self.assertFalse(archive.sparse_seal)
 
     async def test_offline_release_recovers_after_owner_storage_is_removed(self):
         with tempfile.TemporaryDirectory() as directory:

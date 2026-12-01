@@ -155,3 +155,31 @@ Twenty already-enrolled managed calls previously issued 60 configuration reads, 
 On a 4,598-block root, compact membership changed 131 logical SQLite rows per unchanged new seal compared with 4,600 previously. A single-block change cost 251–269 row changes, and replaying the exact seal cost zero. Preserving the independent archive after collection was tested by retrieving, decrypting and hashing every block. An older collector preserves compact packs, but older readers cannot authorize block reads on compact-only roots. Rollbacks therefore need a Worker build containing the compact reader. See `archive-membership-writes.json`.
 
 On the physically deployed 4ebf781 controller, a later mixed cloud wave measured client p95 of 16.546 seconds. Eighteen of those twenty calls matched a Worker event by timing, with Worker p95 of 1.072 seconds. Eight of the twenty lookups referred to expired historical sensor actions and returned 404. Timing correspondence cannot identify where the remaining delay occurred. The original successful twenty-call production wave and the time-matched wave are separate reports.
+
+## Deployed source with controlled failures
+
+The isolated run used controller `df10a0ff` and gateway `65985af2`, with pinned LAN, real SQLite, TLS, authenticated sockets and signed operations. Each scenario completed 46 calls.
+
+| Scenario | HTTP 200 | Committed HTTP 202 | HTTP 503 |
+| --- | ---: | ---: | ---: |
+| Both peers online | 46 | 0 | 0 |
+| Add 2 seconds to each Pi RPC | 38 | 8 | 0 |
+| Pi disconnected, fixture without independent archive | 38 | 8 | 0 |
+| Stall Heroku for 10 seconds | 46 | 0 | 0 |
+
+The separate Pi-offline fixture with independent archive custody completed 21 witnessed lease operations at p95 1.106 seconds. Killing the owner 1.002 seconds after the release recovered released generation 22 from the matched R2-backed D1 head. The coordinator expiry clock was advanced for this test, so it does not measure physical RTO. See `df10a0f-isolated-four-mode.json` and `df10a0f-isolated-r2-failover.json`.
+
+## Production measurement at df10a0f
+
+The Mac authority and both checkpoint helpers ran merged `df10a0f` on December 1. The enrolled OAuth client submitted 20 reads and four virtual one-slot acquire/release pairs together. The separate Mac machine client signed its own 20 HTTP requests to `provider.auth_status`. Each workload used its normal authentication path. All four test leases were released and all four temporary offers were withdrawn.
+
+| Boundary | Result |
+| --- | --- |
+| Connected MCP mixed reads | 20/20 HTTP 200. Client p50 7.846 s, p95 26.733 s, maximum 37.460 s. |
+| Enrolled Mac native HTTP | 20/20 scope-verified HTTP 200. Concurrent p50 504 ms, p95 579 ms. Solo p95 379 ms. |
+| Production lease durability | One of eight mutations returned a witnessed 200 and seven returned committed 202. Local receipt to connector reply on those seven ranged from 5.155 to 5.202 s. |
+| Sensor completion | The submitted Rover vision result completed in 19.334 s and Spider AHRS in 15.368 s. The completed vision status response was 408,872 bytes. Status lookups also returned queued and claimed states earlier in the wave. |
+| Online independent custody | Five later live background roots took 4.07–4.57 s from publication start to prior-root pruning. Local source preparation generally finished within one 250 ms sample. Archive missing, encrypted upload, seal and remote witness ran in sequence. |
+| Exact-source controlled faults | No read-triggered publication or request 503 under online, two-second Pi RPC, offline Pi, and a ten-second gateway stall. Offline without an archive returned 202. A separate offline run with encrypted R2 custody witnessed 21 mutations at p95 1.106 s and recovered released generation 22 after owner loss. |
+
+`df10a0f-cloud-live.json` contains each outcome and all end-to-end boundaries. `df10a0f-witness-stages.json` joins original request IDs to local transaction receipts. `df10a0f-witness-phase-probe.json` records protected process counters sampled against a later burst of natural publications. Process counters spanning a live wave include concurrent production activity. The connected platform stripped Worker response timing metadata, and the narrow raw HTTP interval had no independently identifiable Worker log events. `df10a0f-isolated-four-mode.json` contains the reproducible controlled four-mode comparison.

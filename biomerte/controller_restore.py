@@ -1,6 +1,7 @@
 """Materialize an authenticated controller checkpoint in the caller's SQLite transaction."""
 import hashlib
 import json
+import sqlite3
 
 from .checkpoint_chunks import canonical, canonical_shard_rows, verified_shard
 from .service_checkpoint import CheckpointError
@@ -63,8 +64,57 @@ def _rows(shard, raw):
         yield key, value
 
 
+
+def protect_canonical_writes(db):
+    # Imported schemas may have legacy triggers. Restore alone may change
+    # canonical records, including while derived projections are refreshed.
+    writes = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
+    def authorize(action, table, column, database, origin):
+        if origin and database == "main" and action in writes and table.lower() == "records":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+    db.set_authorizer(authorize)
+
+
+def restore_record(db, kind, key, encoded, *, empty=False):
+    value = encoded.decode("utf-8")
+    check = "SELECT typeof(value)='text' AND CAST(value AS BLOB)=? FROM records WHERE kind=? AND id=?"
+    exists = None if empty else db.execute(check, (encoded, kind, key)).fetchone()
+    if exists == (1,):
+        return
+    if exists is None:
+        db.execute("INSERT INTO records VALUES(?,?,?)", (kind, key, value))
+    else:
+        db.execute("UPDATE records SET value=? WHERE kind=? AND id=?", (value, kind, key))
+    if db.execute(check, (encoded, kind, key)).fetchone() != (1,):
+        raise CheckpointError("Controller database did not materialize its signed row")
+
+
+def delete_obsolete(db, count_sql, delete_sql):
+    expected = db.execute(count_sql).fetchone()[0]
+    if db.execute(delete_sql).rowcount != expected:
+        raise CheckpointError("Controller database retained an obsolete canonical row")
+
+
+def reset_restore_projections(db, populated):
+    if populated:
+        db.execute("INSERT INTO record_lifecycle SELECT kind,id,'@dirty','',NULL,0 "
+                   "FROM records AS r WHERE NOT EXISTS(SELECT 1 FROM record_lifecycle AS m "
+                   "WHERE m.kind=r.kind AND m.id=r.id)")
+        # Full replacement previously dirtied all lifecycle
+        # metadata. Preserve its fallback-expiry/default behavior
+        # without rewriting unchanged canonical record bodies.
+        db.execute("UPDATE record_lifecycle SET state='@dirty',lease='',expires_at=NULL,delivery=0 "
+                   "WHERE (state IS NOT '@dirty' OR lease IS NOT '' OR expires_at IS NOT NULL "
+                   "OR delivery IS NOT 0) AND EXISTS("
+                   "SELECT 1 FROM records WHERE records.kind=record_lifecycle.kind "
+                   "AND records.id=record_lifecycle.id)")
+    db.execute("UPDATE position SET seq=0,hash='' WHERE id=1")
+
+
 def materialize(db, state, read_chunk, scope, empty):
     """Only skip row reconstruction if both the verified shard and SQL bytes match."""
+    protect_canonical_writes(db)
     verified = _verified_manifest(db, scope)
     if not empty:
         _index_local_keys(db)
@@ -82,20 +132,13 @@ def materialize(db, state, read_chunk, scope, empty):
             db.execute("DELETE FROM temp.controller_restore_local WHERE kind=? AND prefix=?", (kind, prefix))
             continue
         for key, value in _rows(shard, raw):
-            value = value.decode("utf-8")
-            if empty:
-                db.execute("INSERT INTO records VALUES(?,?,?)", (kind, key, value))
-                continue
-            db.execute("DELETE FROM temp.controller_restore_local WHERE kind=? AND prefix=? AND id=?", (kind, prefix, key))
-            same = db.execute("SELECT typeof(value)='text' AND value IS ? FROM records WHERE kind=? AND id=?",
-                              (value, kind, key)).fetchone()
-            if same is None:
-                db.execute("INSERT INTO records VALUES(?,?,?)", (kind, key, value))
-            elif not same[0]:
-                db.execute("UPDATE records SET value=? WHERE kind=? AND id=?", (value, kind, key))
+            if not empty:
+                db.execute("DELETE FROM temp.controller_restore_local WHERE kind=? AND prefix=? AND id=?", (kind, prefix, key))
+            restore_record(db, kind, key, value, empty=empty)
     if not empty:
         # Remaining identities include absent kinds, removed keys, and invalid legacy NULL keys.
-        db.execute("DELETE FROM records WHERE rowid IN (SELECT record_rowid FROM temp.controller_restore_local)")
+        delete_obsolete(db, "SELECT COUNT(*) FROM temp.controller_restore_local",
+                        "DELETE FROM records WHERE rowid IN (SELECT record_rowid FROM temp.controller_restore_local)")
     encoded = canonical(sorted(manifest)).decode()
     db.execute("INSERT OR REPLACE INTO controller_restore_base VALUES(1,?,?,?)",
                (scope, encoded, hashlib.sha256(encoded.encode()).hexdigest()))

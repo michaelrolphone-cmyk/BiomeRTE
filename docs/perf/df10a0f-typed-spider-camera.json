@@ -1,0 +1,286 @@
+{
+  "format": "biome-live-typed-fresh/1",
+  "controller": "df10a0ff079c0fb437d7c1243487018079a908eb",
+  "gateway": "6192098f8186651570bed75e9238ac26a47387da",
+  "tool": "biome_sensor_read",
+  "robot": "spider",
+  "contract": "robot.vision.status:1",
+  "generation": 33,
+  "timing": "Concurrent calls submitted in a single Promise.allSettled from the connected authenticated client. The cutoff was taken immediately before each call. All hashes and signatures were independently checked against the enrolled Spider public key offline.",
+  "waves": [
+    {
+      "call_count": 1,
+      "valid_signatures": 1,
+      "distinct_device_captures": 1,
+      "client_wall_ms": 969,
+      "records": [
+        {
+          "kind": "camera_capture",
+          "tick_us": 19001090982,
+          "observed_at_ms": 1796119940788,
+          "capture_id": "3764fe70d81047b8",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "b1d502db324e",
+          "sent_at_ms": 1796119940229,
+          "received_at_ms": 1796119941198
+        }
+      ]
+    },
+    {
+      "call_count": 4,
+      "valid_signatures": 4,
+      "distinct_device_captures": 4,
+      "client_wall_ms": 4588,
+      "records": [
+        {
+          "kind": "camera_capture",
+          "tick_us": 19005512898,
+          "observed_at_ms": 1796119945209,
+          "capture_id": "8c14312a6985fa18",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "22e7ec1cfe11",
+          "sent_at_ms": 1796119942353,
+          "received_at_ms": 1796119945798
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19004134738,
+          "observed_at_ms": 1796119943831,
+          "capture_id": "cb2972ac8c3795ec",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "81658cd20f64",
+          "sent_at_ms": 1796119942353,
+          "received_at_ms": 1796119944321
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19006718994,
+          "observed_at_ms": 1796119946415,
+          "capture_id": "fef5475aceaa964e",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "42393c81f921",
+          "sent_at_ms": 1796119942353,
+          "received_at_ms": 1796119946941
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19003100953,
+          "observed_at_ms": 1796119942798,
+          "capture_id": "9092a1b1e5849024",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "3346b900931e",
+          "sent_at_ms": 1796119942353,
+          "received_at_ms": 1796119943397
+        }
+      ]
+    },
+    {
+      "call_count": 20,
+      "valid_signatures": 20,
+      "distinct_device_captures": 20,
+      "client_wall_ms": 22378,
+      "records": [
+        {
+          "kind": "camera_capture",
+          "tick_us": 19015735041,
+          "observed_at_ms": 1796119955424,
+          "capture_id": "5cfbea11499cc221",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "72aa49e0306d",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119955849
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19013898132,
+          "observed_at_ms": 1796119953589,
+          "capture_id": "697990e3217cf519",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "717b42d2fae9",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119954037
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19018721280,
+          "observed_at_ms": 1796119958407,
+          "capture_id": "0683352a761cb69a",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "9db54038a977",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119958935
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19008901164,
+          "observed_at_ms": 1796119948597,
+          "capture_id": "034f8ff21aff850e",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "5a8f518ff517",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119949057
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19012921153,
+          "observed_at_ms": 1796119952613,
+          "capture_id": "a9af3cb429f625da",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "359576cf0dc0",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119953054
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19010911209,
+          "observed_at_ms": 1796119950605,
+          "capture_id": "b7f8d29f0b38464c",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "e87c3659ddf6",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119951231
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19009934954,
+          "observed_at_ms": 1796119949631,
+          "capture_id": "03a4e7b04e4921af",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "fc95ea4ea53c",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119950013
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19011887544,
+          "observed_at_ms": 1796119951580,
+          "capture_id": "7372fb0d49a5de4d",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "da16f0b10fb0",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119952072
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19014701340,
+          "observed_at_ms": 1796119954391,
+          "capture_id": "0f2b24e5f8413b67",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "f1563fc58828",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119954982
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19016539079,
+          "observed_at_ms": 1796119956227,
+          "capture_id": "05156be1c398400f",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "57bd2b12b8a3",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119956688
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19017515299,
+          "observed_at_ms": 1796119957202,
+          "capture_id": "20f9cf1477163f48",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "90761e7ce2f5",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119957768
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19019927256,
+          "observed_at_ms": 1796119959615,
+          "capture_id": "0d2cce77779b17ab",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "3cad67831b13",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119960306
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19021937226,
+          "observed_at_ms": 1796119961625,
+          "capture_id": "6e66004ea790e9c4",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "5ad29ac4f7fb",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119962088
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19023487794,
+          "observed_at_ms": 1796119963174,
+          "capture_id": "de892e49e01425aa",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "899420e0588d",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119963682
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19024521472,
+          "observed_at_ms": 1796119964207,
+          "capture_id": "f5c48ed77e614011",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "dfb9a72bc45b",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119964774
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19026531440,
+          "observed_at_ms": 1796119966219,
+          "capture_id": "dd3c407d731cd12f",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "f5cd0eaacef7",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119967033
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19030321703,
+          "observed_at_ms": 1796119970007,
+          "capture_id": "30bcf6234842f9f3",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "41b73e8fe2bb",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119970476
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19025727458,
+          "observed_at_ms": 1796119965413,
+          "capture_id": "9d6b6dcd9408e623",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "9b594df63d7a",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119965848
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19027737533,
+          "observed_at_ms": 1796119967424,
+          "capture_id": "821322b9fba57903",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "f58196894e4d",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119968041
+        },
+        {
+          "kind": "camera_capture",
+          "tick_us": 19028943402,
+          "observed_at_ms": 1796119968629,
+          "capture_id": "dbef46c667af63ba",
+          "device_boot": "10003e049ccf",
+          "nonce_id": "ebd74833c5a1",
+          "sent_at_ms": 1796119948098,
+          "received_at_ms": 1796119969013
+        }
+      ]
+    }
+  ]
+}

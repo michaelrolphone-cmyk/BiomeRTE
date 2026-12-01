@@ -1,0 +1,23 @@
+{
+  "format": "managed-checkpoint-batch/1",
+  "results": [
+    {
+      "route": "lan",
+      "distinct_verified_blocks": 50,
+      "lan_requests": {
+        "/peer/blocks/chunk-missing": 1,
+        "/peer/blocks/chunk-put-many": 1
+      },
+      "relay_requests": {}
+    },
+    {
+      "route": "fallback",
+      "distinct_verified_blocks": 50,
+      "lan_requests": {},
+      "relay_requests": {
+        "/api/service-checkpoints/chunk-missing": 1,
+        "/api/service-checkpoints/chunk-put-many": 1
+      }
+    }
+  ]
+}

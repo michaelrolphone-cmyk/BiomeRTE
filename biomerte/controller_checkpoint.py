@@ -6,6 +6,7 @@ import hashlib
 from .checkpoint_chunks import (BLOCK_BYTES, STATE_FORMAT, UPLOAD_BATCH_BYTES, UPLOAD_BATCH_BLOCKS,
                                 describe_shard, state_blocks)
 from .service_checkpoint import CheckpointError
+from .witness_timing import mark
 
 CHECKPOINT_UPLOAD_CONCURRENCY = 4
 
@@ -59,6 +60,7 @@ async def publish_controller(daemon):
         else:
             state = await asyncio.get_running_loop().run_in_executor(
                 execution.writer, daemon.authority.snapshot)
+        mark("snapshot")
         if state.get("format") != STATE_FORMAT:
             raise CheckpointError("Controller authority did not return a shard root")
         cache = getattr(daemon, "_controller_shard_blocks", {})
@@ -84,6 +86,7 @@ async def publish_controller(daemon):
         manifest = dict(state, shards=shards)
         state_blocks(manifest)
 
+        mark("describe_root")
         keys, missing = list(unknown), set()
         for offset in range(0, len(keys), 256):
             asked = keys[offset:offset + 256]
@@ -96,6 +99,7 @@ async def publish_controller(daemon):
                 raise CheckpointError("Invalid helper missing-block response")
             missing.update(values)
 
+        mark("local_missing")
         # Re-read only shards needed for an upload, and recheck their exact
         # identity before sending any bytes. Shared blocks upload only once.
         batch = []
@@ -124,7 +128,9 @@ async def publish_controller(daemon):
             raise CheckpointError("Controller root still has unacknowledged blocks")
         if batch:
             await upload_batch(daemon, batch, bulk)
+        mark("local_blocks")
         result = await daemon.helper("publish", state=manifest)
+        mark("helper_confirmed")
         daemon._controller_shard_blocks = current
         return result
     except BaseException:

@@ -410,3 +410,97 @@ SQLite snapshot with `freshness: degraded_snapshot` after its grant expires.
 A known superseded placement or a controller still preparing returns 503.
 Saturated read admission returns 429. Use the existing controller connection
 for writes, provider work polling and stream attachments.
+
+### Prebuilding a private controller standby
+
+The helper and authority can mount an offline SQLite seed during a planned host transition. Keep the private seed on a separately provisioned ext4 filesystem, outside the current authority home and outside any served file directory. The example paths below are container paths. The operator obtains the exact digest from the authenticated checkpoint witness. A retained historical digest works as a starting point while the replica catches up.
+
+```sh
+python -m biomerte.controller_prestage --config /config/service.json \
+  --standby-home /standby/controller --checkpoint-digest "$WITNESS_DIGEST" \
+  --initialize --reserve-mib 512
+```
+
+If a closed SQLite copy from an earlier standby is available, add `--source-database /offline-copy/site.sqlite` during initialization. The command copies it through SQLite's backup API, then reconciles every local row against the signed root. A successful bootstrap creates a private seed and its own shard catalogue. The reference helper and its checkpoint database remain readable throughout. The source replica must already hold the selected signed manifest and the referenced immutable blocks.
+
+To refresh, run the command with a newly selected digest and omit `--initialize`. Each call admits up to 128 changed or removed shards and 8 MiB of combined old and new shard bytes by default. Use `--batch-shards` and `--batch-mib` to choose the budget. A single shard larger than the byte allowance requires a higher explicit budget. Repeat while `remaining_shards` is positive. A newer signed target can supersede an unfinished older target. With an unchanged target, the command reads the signed manifest and reads zero block bodies. The operation produces no worker custody, readiness, freshness, or activation receipt.
+
+After checking free space and fencing the previous owner through normal deployment, mount the completed private seed directory as the configured authority home for **both** the updated helper and authority, with the original private-identity binding at its configured absolute path. Use a fresh controller grant at handover. Ordinary preparation claims the directory against future offline writers, restores the currently selected witness with full signed-block and actual-SQL-byte verification, rechecks the grant and exact witness acknowledgement, and records the ordinary prepare receipt. A staged catalog alone cannot authorize service. The initial bootstrap, bounded private refresh, and complete verification during ordinary preparation have separate costs.
+
+For a planned exact-root handoff, configure `controller_seed_seal_dir` as a separate, private mode-0700 directory outside the seed. The offline command needs write access there. The helper needs read access to the same receipts and the enrolled checkpoint credential.
+
+```sh
+python -m biomerte.controller_prestage --config /config/service.json \
+  --standby-home /standby/controller --checkpoint-digest "$WITNESS_DIGEST" --seal
+```
+
+Sealing reconciles the normal lifecycle and position projections, closes the WAL, and verifies every signed block, shard and actual SQLite record under an exclusive writer lock. It writes an HMAC-authenticated receipt for the whole closed SQLite byte image and exact scoped checkpoint. During ordinary prepare, a matching seed is hashed again in ordered 1 MiB groups with up to four hashing workers and six buffers. The helper holds the SQLite exclusive lock until the witness acknowledges the selected checkpoint and the prepare receipt is durable. Changed database bytes, an invalid seal, or a different witness select ordinary full reconciliation. A failed binding, grant, or witness check cannot establish readiness. Keep the private seed offline until the deployment handover and give both helper and authority a writable mount after claiming it.
+
+### Install a shared private standby mount
+
+Both the always-running helper and the supervisor's grant-owned child must see the same local standby directory. The shared service manifest names a logical binding. Each host supplies its own storage behind that binding. On the Mac this can be a named native Linux Docker volume. On the Pi it can be a private directory on a provisioned ext4 filesystem.
+
+Generate the host's deployment inputs from its enrolled service config and the current shared manifest. The command writes a new private staging directory under the chosen parent and prints its path.
+
+```sh
+python deploy/controller-authority/standby_config.py \
+  --service-config /private/controller/service.json \
+  --manifest /private/controller/manifest.json \
+  --host-settings /private/supervisor/host-settings.json \
+  --volume controller-standby-private \
+  --output-parent /private/staging
+```
+
+For a host bind, use `--source /mnt/controller-standby/private` in place of `--volume`. Provision the volume or directory on that host first. The generated `helper-mount.json` and `manifest.json` select the same writable `/controller-standby`. The original authority home remains the recovery fallback. `service.json` enables standby selection for that host. Existing local controller settings and unrelated supervisor bindings are preserved.
+
+Stage the matching helper image and mount on every eligible host before declaring the new manifest. Apply the generated host settings through the existing supervisor installer and use the ordinary manifest declaration with its current expected revision. Use a helper and authority image from the same qualified release. A declaration can then move between hosts without changing a mount by hand.
+
+## Install the standby mount on an enrolled checkpoint helper
+
+Prepare one private bundle per host with `standby_config.py`. Provision the
+named volume or bind directory on that Docker host first. Use a release of
+the helper and authority that supports `controller_standby_root`. Stage the
+replacement against the enrolled helper's actual name and, for an image
+upgrade, the installed immutable helper image ID.
+
+    python3 deploy/controller-authority/helper_mount.py stage \
+      --name biomerte-controller-state --bundle /private/controller-standby-bundle \
+      --image sha256:<installed-helper-image-id>
+
+The stage checks the enrolled worker, service, authority, private configuration
+and the grant-owned child's host binding. It creates a stopped replacement,
+inspects its writable `/controller-standby` mount, and leaves the original
+helper and its configuration in service. The same-image default retains its
+current image. Run on the Docker host where the inspected private configuration
+bind is accessible. An older host can run the command inside its pinned Python
+runtime with `--socket /var/run/docker.sock`, the private configuration and
+bundle directories, and the standby bind source at their original host paths.
+
+Stage each host, then install its matching `host-settings.json` with the
+ordinary supervisor installer. In the coordinated rollout window, apply the
+helper change and the bundle's matching authority manifest using the normal
+desired-service update and its expected prior revision. The helper command
+only manages its local helper. Keep a deliberately held helper stopped until
+its disk and custody checks allow it to rejoin.
+
+    python3 deploy/controller-authority/helper_mount.py apply \
+      --name biomerte-controller-state --bundle /private/controller-standby-bundle
+
+Apply verifies that the staged configuration, image, mounts, ports, networks
+and original running state still match. The private bundle retains the exact
+original service configuration and container ID. The original container remains
+stopped with restart disabled. Keep both the original and the private bundle
+until rollback is no longer required. To discard staging or undo an interrupted
+or finished helper cutover, use the same bundle.
+
+    python3 deploy/controller-authority/helper_mount.py rollback \
+      --name biomerte-controller-state --bundle /private/controller-standby-bundle
+
+Rollback restores the original restart policy, running state and private
+configuration. If the desired authority manifest was also changed, coordinate
+that separate change through its supervisor and verify the current witnessed
+state before returning the earlier authority to service.
+
+Normal preparation stops the private update process before selecting a recovery target. It publishes a grant-bound home selection only after the ordinary exact checkpoint prepare has committed. On restart, a helper can complete an interrupted pointer installation from the matching durable prepare and signed intent. An authority holds its selected slot's shared directory lock throughout its lifetime. An old child still using a slot therefore prevents its reuse even after another grant is active. If a private slot is unavailable, the existing witness, archive and full restoration procedure can use the configured original authority home, subject to the filesystem reserve.
+
+If the witness advances just before handover, the helper can authenticate the prior sealed SQLite bytes and apply a bounded delta to the new signed checkpoint. Every unchanged shard must have the same complete signed descriptor, including its ordered block digests and sizes. Every changed shard is read and validated in full, and deleted shards remove the corresponding local rows. The exclusive SQLite writer lock survives the durable delta commit and the subsequent grant, witness and receipt checks. A changed-file fingerprint, missing prior proof, or delta beyond the configured batch size selects ordinary complete reconciliation. Automatic mode keeps one independent seal receipt per physical slot.

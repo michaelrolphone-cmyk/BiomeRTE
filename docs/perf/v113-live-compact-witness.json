@@ -1,0 +1,36 @@
+{
+  "format": "biomerte-production-archive-proof/1",
+  "previous_worker": "45ededf9daace102b8c8e87d32021c8d24026049",
+  "v112": "c05c673361a5d44ea3b0953fc582ad8e20ab36c6",
+  "v113": "a30d89270216bbc8414a41e5033b523f80d5885d",
+  "v112_http_seal": {
+    "status": 503,
+    "wall_ms": 36952,
+    "cpu_ms": 41
+  },
+  "v113_http_seals": [
+    {
+      "wall_ms": 772,
+      "status": 200,
+      "at_utc": "2026-12-01T09:31:02.886Z"
+    },
+    {
+      "wall_ms": 786,
+      "status": 200,
+      "at_utc": "2026-12-01T09:31:07.586Z"
+    }
+  ],
+  "exact_witness_and_independent_archive": {
+    "witness": {
+      "service": "site-controller-runtime",
+      "sequence": 48892,
+      "digest": "eb55dae4bb8835f8ef11912cb05fea33fde0d2d35c7e04d628275a3c6a93fe9f"
+    },
+    "match": {
+      "sequence": 48892,
+      "digest": "eb55dae4bb8835f8ef11912cb05fea33fde0d2d35c7e04d628275a3c6a93fe9f"
+    },
+    "at": "2026-12-01T09:32:01.884Z"
+  },
+  "limit": "A sealed matched root establishes archive custody at that sequence. Window lengths and samples do not establish future error rates, physical Pi failover, or actuator behavior."
+}
