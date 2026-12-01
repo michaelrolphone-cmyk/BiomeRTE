@@ -35,6 +35,9 @@ def descriptor(service):
             ready = bool(source.control_known and source.control_connected and source.last_control and
                          0 <= now-source.last_control <= 2)
         motion = {"ready": ready, "reason": None if ready else "fresh_applied_control_required"}
+        navigation = getattr(service, "navigation", None)
+        if ready and navigation is not None and navigation.drive is not None and not navigation.drive_session_ready():
+            motion = {"ready": False, "reason": "bounded_drive_session_unavailable"}
     graph = getattr(service, "range_graph", None)
     location = graph.location() if graph is not None else {}
     localized = location.get("valid") is True and location.get("T_world_body") is not None

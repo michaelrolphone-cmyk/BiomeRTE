@@ -270,6 +270,20 @@ class Navigation:
         return call_owner(self.service.state_dir, dict(message,operation="pulse",mask=mask,
                     deadline=deadline, **{k:inputs[k] for k in OWNER_FIELDS if k in inputs}), deadline)
 
+    def drive_session_ready(self, expected_placement=None):
+        """Qualify the fitted output resource using the paired owner's read-only status."""
+        if self.drive is None:
+            return False
+        try:
+            status = self._motion(robot_motion.STATUS, {})
+            placement = status.get("controller_fence")
+            return (status.get("resource") == self.drive["resource"] and
+                    status.get("command_route_ready") is True and
+                    (expected_placement is None or expected_placement == placement) and
+                    self.service.robot_sessions.placement_current(placement))
+        except (OSError, ValueError):
+            return False
+
     def _stop(self, run):
         if not run.get("_commanded"):
             return

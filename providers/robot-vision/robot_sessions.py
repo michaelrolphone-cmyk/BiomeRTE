@@ -110,6 +110,14 @@ class RobotSessions:
                 db.execute("UPDATE custody SET controller_fence=?", (placement,))
             db.commit()
 
+    def placement_current(self, token):
+        if token is None:
+            return False
+        expected = placement_key(token)
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT fence FROM placement WHERE slot=1").fetchone()
+        return bool(row and row[0] == expected)
+
     @contextmanager
     def motion_guard(self, inputs):
         data = dict(inputs)

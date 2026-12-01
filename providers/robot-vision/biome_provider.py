@@ -967,7 +967,8 @@ def serve(cfg):
                                          "description":"Leased Spider motion commands, calibration and acknowledgements"})
                         if stopping.is_set():return
                         session_name = "robot.session.control:1"
-                        if session_name in ready or cfg["resource"]+".session" in stream_offers_published:
+                        if (session_name in ready or status.get("paired_drive_configured") or
+                                cfg["resource"]+".session" in stream_offers_published):
                             define_once(CONTRACTS[session_name])
                             session_offer = offer(cfg, session_name, "ready" if session_name in ready else "offline")
                             publish_stream_offer(remote, session_offer, stream_offers_published, stream_offline_confirmation)

@@ -134,8 +134,10 @@ class DriveOwner:
         if data.get("operation") == "status":
             power = getattr(self.rover, "drive_battery", None)
             motion = {"battery_percent": power[1]} if power and time.monotonic()-power[0] <= 1. else {}
+            binding = self.manual_binding()
             return dict(command_route_ready=self.rover.control_ready and self.rover.require_provider_ready,
-                        availability="available",resource=self.resource,motion=motion)
+                        availability="available", resource=self.resource, motion=motion,
+                        controller_fence=binding[2] if binding else None)
         owner, mask, deadline = self.pulse_inputs(data)
         custody_remaining = self.authorize(mask, owner)
         remaining = deadline-time.monotonic()

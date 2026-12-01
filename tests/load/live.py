@@ -47,6 +47,13 @@ async def metrics_snapshot(args):
              zip(('authority', 'helper'), args.metrics_containers))
     return dict(await asyncio.gather(*calls))
 
+def latency(rows, field):
+    # Authentication can fail before the first HTTP request. Keep its outcome in
+    # the counts without reporting local credential lookup as controller latency.
+    values = sorted(row[field] for row in rows if 'http_ms' in row and field in row)
+    return {name: values[math.ceil(len(values) * q) - 1] if values else None
+            for name, q in [('p50', .5), ('p95', .95)]}
+
 
 async def run(args, site):
     run_id = 's0-' + uuid.uuid4().hex
@@ -64,7 +71,13 @@ async def run(args, site):
                 row[key] = result[key]
         rows.append(row)
         return status, result
-    _, info = await call('release', 'system.info', {}, run_id+'-release', setup)
+    preflight, info = await call('release', 'system.info', {}, run_id+'-release', setup)
+    report = dict(format='managed-runtime-load/1', environment='live managed MCP from enrolled host',
+                  observed_at=time.time(), controller_app_commit=(info.get('release') or {}).get('commit'),
+                  setup=setup, samples=samples)
+    if preflight != 200 and 'http_ms' not in setup[0]:
+        return dict(report, blocked='client_preflight', bands={}, read_clients=0, reads_dispatched=0, statuses={},
+                    all_ms=latency([], 'elapsed_ms'), http_ms=latency([], 'http_ms'), lease_pair_attempts=0)
     actions = [run_id+'-vision', run_id+'-ahrs']
     await asyncio.gather(*(call(label, 'cap.submit', dict(contract=label+':1', resource=resource,
                                       inputs={}, operation=actions[i]), run_id+'-setup-'+str(i), setup)
@@ -93,19 +106,14 @@ async def run(args, site):
     bands = {}
     for label in sorted({r['label'] for r in samples}):
         rows = [r for r in samples if r['label']==label]
-        elapsed = sorted(r['elapsed_ms'] for r in rows)
+        elapsed = latency(rows, 'elapsed_ms')
         bands[label] = dict(statuses=dict(Counter(str(r['status']) for r in rows)),
-                            p50_ms=elapsed[math.ceil(len(rows)*.50)-1], p95_ms=elapsed[math.ceil(len(rows)*.95)-1])
+                            p50_ms=elapsed['p50'], p95_ms=elapsed['p95'])
     reads = [r for r in samples if r['label'] != 'reservation']
-    def quantiles(field):
-        values = sorted(r[field] for r in reads if field in r)
-        return {k: values[math.ceil(len(values)*q)-1] if values else None
-                for k,q in [('p50',.5),('p95',.95)]}
-    return dict(format='managed-runtime-load/1', environment='live managed MCP from enrolled host',
-                observed_at=time.time(), controller_app_commit=(info.get('release') or {}).get('commit'),
-                setup=setup, samples=samples, bands=bands, read_clients=len(reads),
+    return dict(report, bands=bands, read_clients=len(reads),
+                reads_dispatched=sum('http_ms' in row for row in reads),
                 statuses=dict(Counter(str(r['status']) for r in reads)),
-                all_ms=quantiles('elapsed_ms'), http_ms=quantiles('http_ms'),
+                all_ms=latency(reads, 'elapsed_ms'), http_ms=latency(reads, 'http_ms'),
                 daemon_metrics_before=before, daemon_metrics_after=after,
                 lease_pair_attempts=len(args.echo_resources or []))
 
@@ -126,6 +134,8 @@ def main():
         result = asyncio.run(run(args, Site(args.gateway_home, executor=workers)))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2)+'\n')
+    if result.get('blocked'):
+        parser.exit(2, f"Load test blocked during client preflight ({result['setup'][0]['status']}). See {args.out}\n")
 
 
 if __name__=='__main__':

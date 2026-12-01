@@ -28,6 +28,72 @@ from robot_sessions import RobotSessions
 
 
 class DriveTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rover_session_offer_tracks_paired_native_owner_and_current_placement(self):
+        from biome_provider import supported_contracts
+        from vision_service import VisionService
+        token = dict(service_id="controller", boot_epoch="boot-5", grant_generation=3)
+        masks = dict(forward=1, turn_left=5, turn_right=9)
+        with tempfile.TemporaryDirectory(dir="/tmp") as td:
+            directory = Path(td)
+            config = {"robot":{"id":"rover", "model":"rover"},
+                      "camera":{"source_id":"fixture", "url":"http://camera"},
+                      "mapping":{"backends":["lidar"], "navigation":{"drive":{
+                         "contract":CONTRACT, "resource":"relay-board", "masks":masks}}}}
+            service = VisionService(config, directory, defer_backend_start=True)
+
+            async def advertised():
+                status = await asyncio.to_thread(service.query, "robot.vision.status", {"provider_only":True})
+                contracts = supported_contracts(status)
+                self.assertNotIn("robot.motion.command:1", contracts)
+                return "robot.session.control:1" in contracts
+
+            self.assertFalse(await advertised())
+            relay = Rover(None, {CONTRACT:"relay-board"}, require_provider_ready=True)
+            owner = DriveOwner(relay, directory, "rover", "relay-board", masks)
+            await owner.start()
+            try:
+                self.assertFalse(await advertised())
+                relay.control_ready = True
+                self.assertFalse(await advertised())
+                service.robot_sessions.observe_placement(token)
+                self.assertTrue(await advertised())
+                fence = dict(lease="fixture", generation=1, created_at=time.time(), controller_fence=token)
+                async def session(action, placement):
+                    return await asyncio.to_thread(service.query, "robot.session.control",
+                        {"request":{"action":action}, "fence":dict(fence, controller_fence=placement)})
+                with self.assertRaisesRegex(ValueError, "bounded_drive_session_unavailable"):
+                    await session("open", dict(token, grant_generation=2))
+                self.assertEqual((await session("open", token))["state"], "active")
+                service.motion_events.control(dict(stage="applied", commanded_mask=0, sequence=1))
+                self.assertTrue((await asyncio.to_thread(service.query, "robot.descriptor"))["motion"]["ready"])
+                relay.control_ready = False
+                self.assertFalse(await advertised())
+                self.assertEqual((await asyncio.to_thread(service.query, "robot.descriptor"))["motion"],
+                                 {"ready":False, "reason":"bounded_drive_session_unavailable"})
+                self.assertEqual((await session("close", token))["state"], "released")
+            finally:
+                await owner.close()
+                service.close()
+
+    async def test_spider_session_uses_its_existing_ingress_while_unfitted_rover_abstains(self):
+        from biome_provider import supported_contracts
+        from vision_service import VisionService
+        for robot, model, enabled in (("spider", "lafvin-spider", True),
+                                      ("spider", "lafvin-spider", False), ("rover", "rover", False)):
+            with self.subTest(robot=robot, motion_ingress=enabled), tempfile.TemporaryDirectory() as td:
+                state = Path(td)
+                (state/"sensor-push.json").write_text(json.dumps({"motion_enabled":enabled}))
+                config = {"robot":{"id":robot, "model":model},
+                          "camera":{"source_id":"fixture", "url":"http://camera"}}
+                service = VisionService(config, state, defer_backend_start=True)
+                try:
+                    status = service.query("robot.vision.status", {"provider_only":True})
+                    contracts = supported_contracts(status)
+                    self.assertEqual("robot.session.control:1" in contracts, enabled)
+                    self.assertEqual("robot.motion.command:1" in contracts, enabled)
+                finally:
+                    service.close()
+
     async def test_retiring_lane_exits_when_completed_send_consumes_cancellation(self):
         control = Rover(None, {})
         sending, consumed = asyncio.Event(), asyncio.Event()

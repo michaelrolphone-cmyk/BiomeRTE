@@ -186,6 +186,8 @@ class VisionService:
             self.range_graph = PoseGraph(self, self.range_world)
             self.navigation = Navigation(self, self.range_graph, mapping_config.get("navigation", {}))
             self.capabilities.extend(RANGE_OPERATIONS)
+            if self.navigation.drive is not None and "robot.session.control" not in self.capabilities:
+                self.capabilities.append("robot.session.control")
         if self.camera_mapping and backend_factory is None:
             from slam_backend import SlamBackend
             backend_factory = SlamBackend
@@ -1404,6 +1406,11 @@ class VisionService:
     def query(self, operation, inputs=None):
         inputs = inputs or {}
         if operation == "robot.session.control" and operation in self.capabilities:
+            if (inputs["request"].get("action") == "open" and self.navigation is not None and
+                    self.navigation.drive is not None and
+                    (not inputs["fence"].get("controller_fence") or
+                     not self.navigation.drive_session_ready(inputs["fence"]["controller_fence"]))):
+                raise ValueError("bounded_drive_session_unavailable")
             return self.robot_sessions.query(self, inputs["request"], inputs["fence"])
         if operation == "robot.descriptor":
             from robot_descriptor import descriptor
@@ -1452,9 +1459,14 @@ class VisionService:
         # Internal provider liveness must not acquire map/checkpoint/calibration locks.
         # The public status capability retains its complete response and empty input schema.
         if operation == "robot.vision.status" and inputs == {"provider_only": True}:
+            capabilities = self.capabilities
+            navigation = getattr(self, "navigation", None)
+            paired_drive = navigation is not None and navigation.drive is not None
+            if paired_drive and not navigation.drive_session_ready():
+                capabilities = [name for name in capabilities if name != "robot.session.control"]
             return {"availability": "available",
                     "state": self._lifecycle_state if not self._stop.is_set() else "stopping",
-                    "capabilities": self.capabilities,
+                    "capabilities": capabilities, "paired_drive_configured": paired_drive,
                     "profile_features": sorted(getattr(self, "profile_features", [])),
                     **getattr(self, "stream_profile", {}),
                     **getattr(self, "robot_identity", {}),
