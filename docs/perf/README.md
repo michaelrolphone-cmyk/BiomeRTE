@@ -21,7 +21,7 @@ Use `--mode` for one condition. Use `--lan` on builds supporting peer TLS to adv
 
 ## Observed comparison
 
-All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `6561ca7` with gateway `2a817eb`. The published controller commit `b8142b9fcf9521911189cf08a5e28139d62799ab` carries the same Git tree `d7db2f7c6f77a1e5f856aaf1875cf36b856b7fed`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
+All three online runs completed the same 46 managed RPCs. The first two used gateway `f6553c4`. The tested candidate pairs controller `e06f015` with gateway `2a817eb`. The merged controller commit `4ebf781b252150cef96390529806a45a9f534f6c` carries the same Git tree `723458765ac1c381c4929a13449d28401b6a6e4b`. Every number in the table comes from the corresponding checked-in JSON, with an in-memory gateway high water and LAN disabled.
 
 | One mixed burst, Pi online | `bd712cf` | `1945974` (#299) | Candidate |
 | --- | ---: | ---: | ---: |
@@ -31,9 +31,9 @@ All three online runs completed the same 46 managed RPCs. The first two used gat
 | Full checkpoint status requests | 17 | 0 | 0 |
 | Single-block uploads / bulk uploads | 161 / 0 | 160 / 0 | 0 / 2 |
 | Root commits requested | 17 | 16 | 2 |
-| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 28.3 ms |
-| Acquire p95, including witness wait | 190 ms | 176 ms | 1,064 ms |
-| Release p95, including witness wait | 127 ms | 149 ms | 1,075 ms |
+| Highest per-band p95 during the 20-client read-only wave | 156.0 ms | 132.6 ms | 23.9 ms |
+| Acquire p95, including witness wait | 190 ms | 176 ms | 1,068 ms |
+| Release p95, including witness wait | 127 ms | 149 ms | 1,057 ms |
 
 The independent stage capture (`dispatch-stages.json`) shows that on `bd712cf`, the result publication of a request batch took 63.85 ms at p50 and 95.04 ms at p95 on loopback. Executing the batch operations took 16.34 ms at p50 and 42.08 ms at p95. PR #299 still had a 99.55 ms p95 result publication. The candidate removes both publication stages from reads.
 
@@ -92,13 +92,13 @@ python tests/load/signature_profile.py --out docs/perf/signature-profile.json
 python tests/load/telemetry.py --out docs/perf/telemetry-fresh.json
 ```
 
-The history test checks responses against every real-time-compatible serialization within each independent resource window, then verifies guard and lease rows. It runs under a fixed placement at the transaction boundary. The failover test stops both processes on the owner one second after a local write following a witnessed release, continues the standby's one-second heartbeats, then verifies release generation and an older local write on the promoted node. The batch test verifies fifty independently stored blocks on the destination, first through advertised peer TLS and then after taking that listener offline. The signature profile measures one hundred identical OpenSSL-generated signatures with each verifier in serial and on sixteen threads.
+The history test checks responses against every real-time-compatible serialization within each independent resource window, then verifies guard and lease rows. On the merged controller tree, seeds 712 and 2489 each completed 10,000 operations across three resources with zero violations. `lease-history.json` includes both trials. It runs under a fixed placement at the transaction boundary. The failover test stops both processes on the owner one second after a local write following a witnessed release, continues the standby's one-second heartbeats, then verifies release generation and an older local write on the promoted node. The batch test verifies fifty independently stored blocks on the destination, first through advertised peer TLS and then after taking that listener offline. The signature profile measures one hundred identical OpenSSL-generated signatures with each verifier in serial and on sixteen threads.
 
 
-The fresh telemetry probe runs six trials with four signed HTTP calls per operation (`cap.invoke`, `provider.claim`, `provider.result`, `cap.status`). Each sensor returns its own action and resource ID. The probe measures one fresh sample, four on one lease, and twenty spread over five exclusive leases. It runs three trials with zero sensor delay, then three with a controlled 100 ms delay, and reports actual simultaneous sensor work and every RPC status. On the final source, all 600 individual signed RPCs completed. With a 100 ms simulated sensor, all four calls on one lease overlapped in each trial. Across five leases, 14–17 samples overlapped and twenty completed in 325–332 ms versus 117–122 ms solo (2.67–2.82×). Both the single-fresh-result and twenty-fresh-result trials retained full action and receipt histories. See `telemetry-fresh.json` for individual samples.
+The fresh telemetry probe runs six trials with four signed HTTP calls per operation (`cap.invoke`, `provider.claim`, `provider.result`, `cap.status`). Each sensor returns its own action and resource ID. The probe measures one fresh sample, four on one lease, and twenty spread over five exclusive leases. It runs three trials with zero sensor delay, then three with a controlled 100 ms delay, and reports actual simultaneous sensor work and every RPC status. On the final source, all 600 individual signed RPCs completed. With a 100 ms simulated sensor, all four calls on one lease overlapped in each trial. Across five leases, 17–18 samples overlapped and twenty completed in 302–323 ms versus 117–127 ms solo (2.38–2.76×). Both the single-fresh-result and twenty-fresh-result trials retained full action and receipt histories. See `telemetry-fresh.json` for individual samples.
 
 
-With the Pi offline and a recoverable archive present, the separate `r2-archive-failover.json` run exercised the production Python helper and Cloudflare Worker protocol over loopback TLS, with a filesystem R2 binding and SQLite D1 binding. Twenty-one witnessed writes had a 1.078 s p95. The owner was lost 1.002 s after release; the promoted standby restored the release at generation 22. The placement deadline was advanced in this test. The linked standby test in `failover.json` killed the only other helper with no archive configured. The Pi served the previously witnessed released lease in 31.19 s of actual elapsed time, including 30.12 s of failure detection. It retained the older local commit and lost the write from the final local window.
+With the Pi offline and a recoverable archive present, the separate `r2-archive-failover.json` run exercised the production Python helper and Cloudflare Worker protocol over loopback TLS, with a filesystem R2 binding and SQLite D1 binding. Twenty-one witnessed writes had a 1.078 s p95. The owner was lost 1.002 s after release; the promoted standby restored the release at generation 22. The placement deadline was advanced in this test. The linked standby test in `failover.json` killed the only other helper with no archive configured. The Pi served the previously witnessed released lease in 31.14 s of actual elapsed time, including 30.07 s of failure detection. It retained the older local commit and lost the write from the final local window.
 
 ## Isolation across logical services
 
@@ -109,3 +109,9 @@ All 24,800 healthy-service measurements succeeded across both runs. In the longe
 run, relay6ch p95 was 0.493 ms solo and 0.472 ms loaded. Site-controller p95 was
 0.470 ms solo and 0.467 ms loaded. The shorter run measured a 0.039 ms increase
 on relay6ch. The report includes each service's independent 429 capacity check.
+
+## Stationary spider sensor qualification
+
+The physical spider sent three fresh 64-zone frames from its one forward head on the rear-wired board (I²C address 43). Each frame in the first capture contained 15 positive driver-accepted ranges of 1–9 mm. None passed the mapper’s 20 mm metric threshold. The front sonar independently measured about 0.70 m. The record does not establish the cause of the short LiDAR returns.
+
+After the descriptor change, the live provider reported `lidar.front` with `streaming: true`, `ready: false`, `qualified_zones: 0` and `reason: no_qualified_ranges`. Its frame was 0.235 s old, the front sonar measured 0.701 m, and the BNO085 reported angular accuracy of 1.80 radians. The surveyed body transform remains unmeasured. The original capture, post-filter observation, and corrected live descriptor are in `spider-stationary-lidar.json`, `spider-stationary-lidar-qualified.json`, and `spider-live-qualified-readiness.json`. The actuator reported the same command and joint targets before and after the captures.

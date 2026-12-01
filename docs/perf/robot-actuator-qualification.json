@@ -1,0 +1,34 @@
+{
+  "scope": "Source, compiled artifacts and local hardware observations for the robot placement-fence change",
+  "controller_source": "c97e02f1cf36588fcd386ab4a8285d39f0759c5e",
+  "spider": {
+    "firmware_source": "3fa27d6bd64f0b02c28f75b7016ea74ec6704c40",
+    "source_base": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "platform": "ESP8266",
+    "qualified_on": "enrolled Mac using the device-specific firmware configuration",
+    "signed_image": {
+      "size_bytes": 511824,
+      "sha256": "2d26a718ba155c57279c8a4c32166128bb69f76747692e445870ba2f187ca7b9"
+    },
+    "observed_installed_release": "battery-boot.3",
+    "physical_ota": false,
+    "motion_commanded": false
+  },
+  "rover": {
+    "hardware_identified": "Waveshare ESP32-S3-RELAY-6CH",
+    "firmware_repo": "michaelrolphone-cmyk/RiscRTE-System-Apps",
+    "source_pr": 295,
+    "source_commit": "75005b092db139791f7b60cd7e363caa9bd1042e",
+    "target_build": "ESP-IDF 6.1 on ESP32-S3 without PSRAM",
+    "target_build_result": "success",
+    "workflow_run": "https://github.com/michaelrolphone-cmyk/RiscRTE-System-Apps/actions/runs/46590191560",
+    "workflow_artifact": {
+      "id": 15459541231,
+      "size_bytes": 3835263,
+      "sha256": "ae8c783aefd21ec3298ece29b45510469200e22565a4475402b2035449ef6314"
+    },
+    "physical_ota": false,
+    "motion_commanded": false,
+    "c3_drivetrain": "separate device; no live enrollment demonstrated by these measurements"
+  }
+}
