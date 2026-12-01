@@ -192,6 +192,65 @@ class Blocks(unittest.TestCase):
         self.assertEqual([["artifacts", "artifact-1", "new"]],
                          list(iter_records(packet["payload"]["state"], self.store.chunks.get)))
 
+    def test_transfer_history_is_bounded_by_scope_time_manifests_and_obsolete_bytes(self):
+        with patch("biomerte.service_checkpoint.TRANSFER_ROOTS", 3), \
+                patch("biomerte.service_checkpoint.time.monotonic", return_value=40) as clock:
+            base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})
+            ref = checkpoint_ref(base)
+            self.store.published(ref, transfer_binding=B)
+            self.store.transfer_blocks(ref, B)
+            def advance(i, binding=B):
+                packet = self.store.advance(root([shard(self.store.chunks, i)]), binding)
+                new = checkpoint_ref(packet)
+                self.store.published(new, transfer_binding=binding, lagging=True)
+                return new
+            first = advance(1)
+            for i in range(2, 7):
+                last = advance(i)
+            self.assertEqual([last], self.store.retained())
+            self.assertEqual(base, self.store.transfer_packet(ref, B))
+            self.assertEqual(set(state_blocks(base["payload"]["state"])), self.store.transfer_blocks(ref, B))
+            for wrong_ref, scope in [(first, B), (ref, dict(B, grant_token="changed")),
+                                     (dict(ref, sequence=999), B)]:
+                with self.assertRaises(CheckpointError):
+                    self.store.transfer_packet(wrong_ref, scope)
+            with patch("biomerte.service_checkpoint.TRANSFER_EXTRA_BLOCK_BYTES", 0):
+                last = advance(7)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(ref, B)
+            clock.return_value = 140
+            new = advance(8)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(last, B)
+            with patch("biomerte.service_checkpoint.TRANSFER_MANIFEST_BYTES", 1):
+                last = advance(9)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_blocks(new, B)
+            switched = dict(B, grant_token="new-generation")
+            advance(10, switched)
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(last, switched)
+
+    def test_failed_pull_gc_preserves_all_durable_roots_and_recent_partial_uploads(self):
+        old = shard(self.store.chunks)
+        self.store.bootstrap(root([old]), {"source_receipt": "test"})
+        draft = shard(self.store.chunks, "newer draft")
+        self.store.advance(root([draft]), B)
+        abandoned = self.store.chunks.put(b"abandoned")["digest"]
+        recent = self.store.chunks.put(b"fresh")["digest"]
+        directory = pathlib.Path(self.store.chunks.directory)
+        for key in [old["blocks"][0]["digest"], draft["blocks"][0]["digest"], abandoned]:
+            os.utime(directory / key, (0, 0))
+        with patch.object(self.store.chunks, "prune", wraps=self.store.chunks.prune) as gc:
+            self.store.prune_failed_pull()
+            self.store.prune_failed_pull()
+            gc.assert_called_once()
+        self.assertFalse((directory / abandoned).exists())
+        self.assertTrue((directory / recent).exists())
+        for ref in self.store.retained():
+            self.store.require_chunks(self.store.get(ref)["payload"]["state"])
+        self.assertEqual(len(self.store.retained()), 2)
+
     def test_restore_is_exact_and_corruption_rolls_back_the_whole_replacement(self):
         try:
             from biomerte.service_daemon import restore_state

@@ -1,6 +1,6 @@
 import {runTool,limitedJSON,reply,hexHash,resolveControllerOwner} from './bridge.mjs';
 import {bearerPrincipal} from './oauth.mjs';
-import {controllerStatus,claimControllerJob} from './ha.mjs';
+import {controllerStatus,claimControllerJob,localInboxNode} from './ha.mjs';
 import {openGrokJob} from './grok.mjs';
 
 const transportSleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -88,8 +88,10 @@ export function controllerSocket(req,env,node){
   })().catch(()=>{try{socket.close(1011,'Transport interrupted')}catch{};open=false});
  });
  (async()=>{
+  let idleDelay=100;
+  const local=env.CONTROLLER_COORDINATION_MODE==='local';
   while(open){
-   const live=await env.DB.prepare('SELECT * FROM controller_nodes WHERE id=? AND enabled=1').bind(node.id).first();
+   const live=local ? await localInboxNode(env.DB,node.id) : await env.DB.prepare('SELECT * FROM controller_nodes WHERE id=? AND enabled=1').bind(node.id).first();
    if(!live){socket.close(1008,'Credential revoked');break}
    // A lost reply or failed local dispatch must not permanently consume a
    // socket slot. Ownership lives in the durable lease, not this delivery map.
@@ -99,7 +101,7 @@ export function controllerSocket(req,env,node){
     for(const [id,lease] of inflight)if(owned.get(id)!==lease)inflight.delete(id);
    }
    // Match the same resource admission policy as the HTTP inbox.
-   if(inflight.size<live.capacity){
+   if(inflight.size<live.capacity&&live.has_work!==0){
     const job=await claimControllerJob(env.DB,live,env);
     if(job.id){
      let request=JSON.parse(job.request);
@@ -107,10 +109,12 @@ export function controllerSocket(req,env,node){
      if(request.name==='sealed_grok_receiver'){
       request={name:'grok_receiver_change',arguments:await openGrokJob(env,job.id,request.arguments)};
      }
+     idleDelay=100;
      inflight.set(job.id,job.lease);socket.send(JSON.stringify({type:'job',id:job.id,lease:job.lease,request}));continue;
     }
    }
-   await transportSleep(100);
+   await transportSleep(idleDelay);
+   if(local&&live.has_work===0)idleDelay=Math.min(400,idleDelay*2);
   }
  })().catch(()=>{try{socket.close(1011,'Reconnect')}catch{}});
  return new Response(null,{status:101,webSocket:client});

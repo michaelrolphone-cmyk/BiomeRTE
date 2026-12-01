@@ -4,7 +4,7 @@ import {routeCapabilityInvocation,federatedCatalog} from './capability-map.mjs';
 import {activeQueueDiagnostics} from './diagnostics.mjs';
 import {journalText,journalRecord} from './journal-storage.mjs';
 import {maintenanceCall} from './maintenance.mjs';
-import {controllerDevice,claimControllerJob,controllerStatus,defaultController} from './ha.mjs';
+import {controllerDevice,claimControllerJob,controllerStatus,defaultController,localInboxNode} from './ha.mjs';
 import {openGrokJob} from './grok.mjs';
 import {canDeliver} from './events.mjs';
 import {sameSecret} from './access.mjs';
@@ -102,8 +102,15 @@ async function resultFrame(db,node,d,path,time) {
 
 export async function device(req, env, path) {
  const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.get('Authorization')||'')?.[1];
- const legacy=!!token&&!!env.BIOME_BRIDGE_PIN&&sameSecret(await hexHash(await hexHash(token)+'\n'),env.BIOME_BRIDGE_PIN);
- const node=token?await env.DB.prepare('SELECT * FROM controller_nodes WHERE token_hash=? AND enabled=1').bind(await hexHash(token)).first():null;
+ const tokenHash=token&&await hexHash(token);
+ const legacy=!!tokenHash&&!!env.BIOME_BRIDGE_PIN&&sameSecret(await hexHash(tokenHash+'\n'),env.BIOME_BRIDGE_PIN);
+ let node=null;
+ if(tokenHash){
+  if(path==='/bridge/next'&&req.method==='POST'&&env.CONTROLLER_COORDINATION_MODE==='local'){
+   node=await localInboxNode(env.DB,tokenHash,true);
+   if(node&&!node.has_work)return reply({idle:true,primary:node.id});
+  }else node=await env.DB.prepare('SELECT * FROM controller_nodes WHERE token_hash=? AND enabled=1').bind(tokenHash).first();
+ }
  if(!legacy&&!node)return reply({error:'Invalid device credential'},401);
  if(path==='/bridge/connect')return controllerSocket(req,env,node);
  if(path.startsWith('/bridge/ha/'))return controllerDevice(req,env,path,node,legacy);

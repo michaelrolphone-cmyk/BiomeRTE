@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {claimControllerJob,controllerStatus} from '../lib/ha.mjs';
+import {device,hexHash} from '../lib/bridge.mjs';
 
 function fixture(){
  const sql=new DatabaseSync(':memory:');
@@ -46,4 +47,29 @@ test('lightweight admission still rejects unavailable and full controllers',asyn
   assert.equal((await claimControllerJob(f.DB,node)).idle,true);
   assert.equal(f.sql.prepare("SELECT lease FROM bridge_jobs WHERE id='direction'").get().lease,first.lease);
  }finally{f.sql.close()}
+});
+
+test('idle local device polls perform one authenticated read and retain atomic claim recovery',async t=>{
+ const f=fixture();t.after(()=>f.sql.close());
+ const key='4'.repeat(64),other='a'.repeat(64);
+ f.sql.prepare('UPDATE controller_nodes SET token_hash=?').run(await hexHash(key));
+ const env={DB:f.DB,CONTROLLER_COORDINATION_MODE:'local'};
+ async function poll(token){
+  f.queries.length=0;
+  const req=new Request('https://example.test/bridge/next',{method:'POST',headers:{Authorization:'Bearer '+token}});
+  const response=await device(req,env,'/bridge/next');
+  return [response.status,await response.json()];
+ }
+ assert.equal((await poll(other))[0],401);
+ assert.deepEqual(await poll(key),[200,{idle:true,primary:'pi'}]);
+ assert.equal(f.queries.length,1);
+ assert.match(f.queries[0],/^SELECT/);
+ f.sql.prepare("UPDATE bridge_jobs SET request=? WHERE id='direction'").run(JSON.stringify({arguments:{controller_owner:'pi'}}));
+ const [,first]=await poll(key);
+ assert.equal(first.id,'direction');assert.equal(typeof first.lease,'string');
+ assert.deepEqual(await poll(key),[200,{idle:true,primary:'pi'}]);
+ assert.equal(f.queries.length,1);
+ f.sql.exec("UPDATE bridge_jobs SET lease_until=0 WHERE id='direction'");
+ const [,next]=await poll(key);
+ assert.equal(next.id,first.id);assert.notEqual(next.lease,first.lease);
 });

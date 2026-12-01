@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import types
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from biomerte.checkpoint_archive import CheckpointArchive
 from biomerte.checkpoint_chunks import STATE_FORMAT, canonical, iter_records
@@ -50,7 +50,57 @@ class ArchiveObjects:
         return archive
 
 
+async def local_archive_worker(site, service, secret):
+    """Run real archive/witness handlers over TLS against disposable R2/D1 bindings."""
+    import asyncio
+    import importlib
+    import os
+    root = site.root / "worker"
+    root.mkdir()
+    witness_secret = "disposable-witness-credential-" * 2
+    config = dict(cert=str(site.cert), key=str(site.tls_key), env=dict(
+        SERVICE_AUTHORITY_ORIGIN=site.origin, STREAM_ROUTER_SECRET=secret,
+        DURABLE_WITNESS_SECRET=witness_secret, DURABLE_WITNESS_ID="archive-fixture",
+        CONTROLLER_RUNTIME=json.dumps(dict(service_id=service, authority=site.identity["node"],
+            operator_actor=site.consumer_actor, controller_aliases=["1" * 64, "2" * 64]))))
+    (root / "fixture.json").write_text(json.dumps(config))
+    program = pathlib.Path(__file__).parent / "load" / "archive-worker.mjs"
+    server = await asyncio.create_subprocess_exec("node", str(program), str(root),
+        stdout=asyncio.subprocess.PIPE, env=dict(os.environ, NODE_EXTRA_CA_CERTS=str(site.cert)))
+    try:
+        port = int(await asyncio.wait_for(server.stdout.readline(), 5))
+        origin = f"https://127.0.0.1:{port}"
+        for helper in site.helpers.values():
+            helper.archive = CheckpointArchive(helper, origin)
+        module = importlib.import_module(site.workers_module.__package__ + ".durable_witness")
+        clock = site.coordinator_module.Coordinator(secret)
+        witness = module.DurableWitness(site.client, clock, origin, witness_secret, witness_id="archive-fixture")
+        await witness.refresh()
+        return server, root, witness
+    except BaseException:
+        await stop_archive_worker(server)
+        raise
+
+
+async def stop_archive_worker(server):
+    if server and server.returncode is None:
+        server.terminate()
+        await server.wait()
+
+
 class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_archive_collection_is_shared_and_drains_bounded_backlog(self):
+        archive=CheckpointArchive(types.SimpleNamespace(store=types.SimpleNamespace(key=b'k'*32)),'https://archive.test')
+        archive.request=AsyncMock(side_effect=[{'more':True},{'more':False}])
+        with patch('biomerte.checkpoint_archive.time.monotonic',return_value=100) as clock:
+            self.assertTrue(await archive.collect({},{}))
+            self.assertFalse(await archive.collect({},{}))
+            clock.return_value=102
+            self.assertTrue(await archive.collect({},{}))
+            clock.return_value=150
+            self.assertFalse(await archive.collect({},{}))
+        self.assertEqual(archive.request.await_count,2)
+
     async def test_background_seed_is_bounded_and_foreground_reuses_sealed_bytes(self):
         with tempfile.TemporaryDirectory() as directory:
             store = CheckpointStore(str(pathlib.Path(directory) / "checkpoint.db"), "runtime", "a"*64, b"k"*32)
@@ -198,29 +248,12 @@ class OfflineReleaseFailover(unittest.IsolatedAsyncioTestCase):
         import asyncio
         import time
         import uuid
-        import importlib
-        import os
         from tests.load.replica import Replica, SERVICE, SECRET
         site = Replica()
         server = None
         try:
             await site.setup_cluster()
-            root = site.root / "worker"
-            root.mkdir()
-            witness_secret = "disposable-witness-credential-" * 2
-            config = dict(cert=str(site.cert), key=str(site.tls_key), env=dict(
-                SERVICE_AUTHORITY_ORIGIN=site.origin, STREAM_ROUTER_SECRET=SECRET,
-                DURABLE_WITNESS_SECRET=witness_secret, DURABLE_WITNESS_ID="archive-fixture",
-                CONTROLLER_RUNTIME=json.dumps(dict(service_id=SERVICE, authority=site.identity["node"],
-                    operator_actor=site.consumer_actor, controller_aliases=["1" * 64, "2" * 64]))))
-            (root / "fixture.json").write_text(json.dumps(config))
-            program = pathlib.Path(__file__).parent / "load" / "archive-worker.mjs"
-            server = await asyncio.create_subprocess_exec("node", str(program), str(root),
-                stdout=asyncio.subprocess.PIPE, env=dict(os.environ, NODE_EXTRA_CA_CERTS=str(site.cert)))
-            port = int(await asyncio.wait_for(server.stdout.readline(), 5))
-            origin = f"https://127.0.0.1:{port}"
-            for helper in site.helpers.values():
-                helper.archive = CheckpointArchive(helper, origin)
+            server, root, witness = await local_archive_worker(site, SERVICE, SECRET)
             async def signed(op, args):
                 status, result, details = await site.call_measured(op, args, uuid.uuid4().hex)
                 self.assertEqual(200, status, details)
@@ -230,10 +263,6 @@ class OfflineReleaseFailover(unittest.IsolatedAsyncioTestCase):
             base = site.workers.head(SERVICE)
             # Seed the fixture's durable witness with the already dual-custody
             # bootstrap head, then exercise the production CAS and archive handlers.
-            module = importlib.import_module(site.workers_module.__package__ + ".durable_witness")
-            clock = site.coordinator_module.Coordinator(SECRET)
-            witness = module.DurableWitness(site.client, clock, origin, witness_secret, witness_id="archive-fixture")
-            await witness.refresh()
             await witness.commit(site.helpers["mac"].store.get(base))
             site.workers.durable_witness = witness
             await site.set_fault("pi-offline")
@@ -284,9 +313,7 @@ class OfflineReleaseFailover(unittest.IsolatedAsyncioTestCase):
                 transport="signed managed runtime over loopback TLS with the Pi helper offline",
                 owner_removed=True, expiry_simulated_s=31, restored_from_current_witness=True)
         finally:
-            if server and server.returncode is None:
-                server.terminate()
-                await server.wait()
+            await stop_archive_worker(server)
             await site.cleanup()
             if getattr(site, "daemon", None) and site.daemon.execution:
                 await site.daemon.execution.close()

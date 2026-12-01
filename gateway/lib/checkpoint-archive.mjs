@@ -1,5 +1,6 @@
 // The witness selects the recoverable head. R2 holds encrypted bytes only.
 // Unique pack keys make collection and concurrent re-uploads independent.
+import {gatewayErrorKind} from './diagnostics.mjs';
 const batchBytes=1024*1024, blockBytes=256*1024, graceSeconds=3600;
 const schemas=new WeakMap();
 const validDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
@@ -18,8 +19,11 @@ async function prepare(db){
    'CREATE TABLE IF NOT EXISTS checkpoint_archive_blocks (ns TEXT NOT NULL,digest TEXT NOT NULL,bytes INTEGER NOT NULL,pack TEXT NOT NULL,PRIMARY KEY(ns,digest))',
    'CREATE INDEX IF NOT EXISTS checkpoint_archive_blocks_pack ON checkpoint_archive_blocks(pack)',
    'CREATE TABLE IF NOT EXISTS checkpoint_archive_roots (ns TEXT NOT NULL,seq INTEGER NOT NULL,digest TEXT NOT NULL,pack TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(ns,seq,digest))',
+   'CREATE INDEX IF NOT EXISTS checkpoint_archive_root_pack ON checkpoint_archive_roots(pack)',
    'CREATE TABLE IF NOT EXISTS checkpoint_archive_refs (ns TEXT NOT NULL,seq INTEGER NOT NULL,root TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(ns,seq,root,digest))',
-   'CREATE INDEX IF NOT EXISTS checkpoint_archive_ref_lookup ON checkpoint_archive_refs(ns,digest)'
+   'CREATE INDEX IF NOT EXISTS checkpoint_archive_ref_lookup ON checkpoint_archive_refs(ns,digest)',
+   `CREATE TRIGGER IF NOT EXISTS checkpoint_archive_remove_refs AFTER DELETE ON checkpoint_archive_roots
+    BEGIN DELETE FROM checkpoint_archive_refs WHERE ns=OLD.ns AND seq=OLD.seq AND root=OLD.digest; END`
   ];
   promise=db.batch(statements.map(query=>db.prepare(query)));schemas.set(db,promise);
  }
@@ -163,13 +167,14 @@ async function collect(env,ns,ref,scope){
  const db=env.DB,cutoff=Math.floor(Date.now()/1000)-graceSeconds,witness=env.DURABLE_WITNESS_ID??'biomerte-services';
  // Recheck the D1 head inside the mutation. Preserve all new staging plus the
  // latest archived predecessor in case the current head exists only on a peer.
- await db.batch([
-  statement(db,`DELETE FROM checkpoint_archive_roots WHERE ns=? AND created<? AND (seq,digest)<>(?,?) AND
+ const rootLimit=4;
+ const [retired]=await db.batch([
+  statement(db,`DELETE FROM checkpoint_archive_roots WHERE rowid IN (
+   SELECT rowid FROM checkpoint_archive_roots WHERE ns=? AND created<? AND (seq,digest)<>(?,?) AND
    (seq,digest) NOT IN (SELECT seq,digest FROM checkpoint_archive_roots WHERE ns=? AND seq<? ORDER BY seq DESC,digest LIMIT 1)
-   AND EXISTS (SELECT 1 FROM service_witness_heads WHERE witness=? AND service_id=? AND scope_digest=? AND sequence=? AND digest=?)`,
-   ns,cutoff,ref.sequence,ref.digest,ns,ref.sequence,witness,ref.service_id,scope,ref.sequence,ref.digest),
-  statement(db,`DELETE FROM checkpoint_archive_refs WHERE ns=? AND NOT EXISTS (SELECT 1 FROM checkpoint_archive_roots r WHERE
-   r.ns=checkpoint_archive_refs.ns AND r.seq=checkpoint_archive_refs.seq AND r.digest=checkpoint_archive_refs.root)`,ns),
+   AND EXISTS (SELECT 1 FROM service_witness_heads WHERE witness=? AND service_id=? AND scope_digest=? AND sequence=? AND digest=?)
+   ORDER BY seq,digest LIMIT ?)`,
+   ns,cutoff,ref.sequence,ref.digest,ns,ref.sequence,witness,ref.service_id,scope,ref.sequence,ref.digest,rootLimit),
   statement(db,`UPDATE checkpoint_archive_packs SET retiring=1 WHERE key IN
    (SELECT p.key FROM checkpoint_archive_packs p WHERE p.ns=? AND p.created<? AND p.retiring=0 AND
     NOT EXISTS (SELECT 1 FROM checkpoint_archive_roots r WHERE r.pack=p.key) AND NOT EXISTS
@@ -183,7 +188,7 @@ async function collect(env,ns,ref,scope){
   await env.JOURNAL_ARCHIVE.delete(keys);
   await statement(db,'DELETE FROM checkpoint_archive_packs WHERE retiring=1 AND key IN (SELECT value FROM json_each(?))',JSON.stringify(keys)).run();
  }
- return {collected:keys.length};
+ return {collected:keys.length,more:retired.meta?.changes>=rootLimit||keys.length===100};
 }
 
 export async function checkpointArchive(req,env){
@@ -227,5 +232,8 @@ export async function checkpointArchive(req,env){
   }
   if(rows.size!==wanted.length)fail(503,'Archived bytes incomplete');
   return respond({blocks:wanted.map(digest=>rows.get(digest))});
- }catch(error){return respond({error:error.status?error.message:'Checkpoint archive unavailable'},error.status??503)}
+ }catch(error){
+  if(!error.status)console.error('checkpoint_archive_failure',{error_kind:gatewayErrorKind(error)});
+  return respond({error:error.status?error.message:'Checkpoint archive unavailable'},error.status??503);
+ }
 }

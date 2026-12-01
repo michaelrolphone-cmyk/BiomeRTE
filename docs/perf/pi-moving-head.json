@@ -1,0 +1,340 @@
+{
+  "component_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "environment": "Physical site controller on preferred Mac, standby Pi, read-only helper SQLite and native metrics",
+  "samples": [
+    {
+      "mac": {
+        "local_head": [
+          48297,
+          "a6781d5170709a2ae03a7fbd602b8c5aeab025a0ff152ed1e04cc4a7b46ba666"
+        ],
+        "retained_tail": [
+          [
+            48297
+          ]
+        ],
+        "epoch_time": 1796112699.4354925,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 236,
+          "/api/service-coordinator/validate-preparation": 161,
+          "/api/service-checkpoints/status": 344,
+          "/api/service-checkpoints/replicate": 228,
+          "/api/service-coordinator/validate": 1
+        },
+        "blocks_replicated": 0
+      },
+      "pi": {
+        "local_head": [
+          48290,
+          "54ddef909615d42f2f6a6eee071463ee5281e9358e94b512e446f6fb88028aee"
+        ],
+        "retained_tail": [
+          [
+            48290
+          ],
+          [
+            48284
+          ],
+          [
+            48275
+          ],
+          [
+            48270
+          ]
+        ],
+        "epoch_time": 1796112703.2008805,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 503,
+          "/api/service-coordinator/validate-preparation": 96,
+          "/api/service-checkpoints/status": 4,
+          "/api/service-checkpoints/replicate": 5,
+          "/api/service-checkpoints/get": 55,
+          "/api/service-checkpoints/chunk-get-many": 6
+        },
+        "blocks_replicated": 0
+      }
+    },
+    {
+      "mac": {
+        "local_head": [
+          48297,
+          "a6781d5170709a2ae03a7fbd602b8c5aeab025a0ff152ed1e04cc4a7b46ba666"
+        ],
+        "retained_tail": [
+          [
+            48297
+          ]
+        ],
+        "epoch_time": 1796112708.5881007,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 237,
+          "/api/service-coordinator/validate-preparation": 161,
+          "/api/service-checkpoints/status": 344,
+          "/api/service-checkpoints/replicate": 228,
+          "/api/service-coordinator/validate": 1
+        },
+        "blocks_replicated": 0
+      },
+      "pi": {
+        "local_head": [
+          48290,
+          "54ddef909615d42f2f6a6eee071463ee5281e9358e94b512e446f6fb88028aee"
+        ],
+        "retained_tail": [
+          [
+            48290
+          ],
+          [
+            48284
+          ],
+          [
+            48275
+          ],
+          [
+            48270
+          ]
+        ],
+        "epoch_time": 1796112711.943201,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 503,
+          "/api/service-coordinator/validate-preparation": 96,
+          "/api/service-checkpoints/status": 4,
+          "/api/service-checkpoints/replicate": 5,
+          "/api/service-checkpoints/get": 55,
+          "/api/service-checkpoints/chunk-get-many": 6
+        },
+        "blocks_replicated": 0
+      }
+    },
+    {
+      "mac": {
+        "local_head": [
+          48297,
+          "a6781d5170709a2ae03a7fbd602b8c5aeab025a0ff152ed1e04cc4a7b46ba666"
+        ],
+        "retained_tail": [
+          [
+            48297
+          ]
+        ],
+        "epoch_time": 1796112716.316395,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 238,
+          "/api/service-coordinator/validate-preparation": 162,
+          "/api/service-checkpoints/status": 344,
+          "/api/service-checkpoints/replicate": 228,
+          "/api/service-coordinator/validate": 1
+        },
+        "blocks_replicated": 0
+      },
+      "pi": {
+        "local_head": [
+          48290,
+          "54ddef909615d42f2f6a6eee071463ee5281e9358e94b512e446f6fb88028aee"
+        ],
+        "retained_tail": [
+          [
+            48290
+          ],
+          [
+            48284
+          ],
+          [
+            48275
+          ],
+          [
+            48270
+          ]
+        ],
+        "epoch_time": 1796112718.7532506,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 504,
+          "/api/service-coordinator/validate-preparation": 96,
+          "/api/service-checkpoints/status": 4,
+          "/api/service-checkpoints/replicate": 5,
+          "/api/service-checkpoints/get": 55,
+          "/api/service-checkpoints/chunk-get-many": 6
+        },
+        "blocks_replicated": 0
+      }
+    },
+    {
+      "mac": {
+        "local_head": [
+          48298,
+          "3f8602eaad79f318416eb9b159978c0f9e412e2b6820e15475be7b7daf0090d4"
+        ],
+        "retained_tail": [
+          [
+            48298
+          ],
+          [
+            48297
+          ]
+        ],
+        "epoch_time": 1796112723.1394308,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 238,
+          "/api/service-coordinator/validate-preparation": 162,
+          "/api/service-checkpoints/status": 345,
+          "/api/service-checkpoints/replicate": 228,
+          "/api/service-coordinator/validate": 1
+        },
+        "blocks_replicated": 0
+      },
+      "pi": {
+        "local_head": [
+          48290,
+          "54ddef909615d42f2f6a6eee071463ee5281e9358e94b512e446f6fb88028aee"
+        ],
+        "retained_tail": [
+          [
+            48290
+          ],
+          [
+            48284
+          ],
+          [
+            48275
+          ],
+          [
+            48270
+          ]
+        ],
+        "epoch_time": 1796112724.976404,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 505,
+          "/api/service-coordinator/validate-preparation": 96,
+          "/api/service-checkpoints/status": 4,
+          "/api/service-checkpoints/replicate": 5,
+          "/api/service-checkpoints/get": 55,
+          "/api/service-checkpoints/chunk-get-many": 6
+        },
+        "blocks_replicated": 0
+      }
+    },
+    {
+      "mac": {
+        "local_head": [
+          48298,
+          "3f8602eaad79f318416eb9b159978c0f9e412e2b6820e15475be7b7daf0090d4"
+        ],
+        "retained_tail": [
+          [
+            48298
+          ],
+          [
+            48297
+          ]
+        ],
+        "epoch_time": 1796112729.3531733,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 239,
+          "/api/service-coordinator/validate-preparation": 163,
+          "/api/service-checkpoints/status": 345,
+          "/api/service-checkpoints/replicate": 228,
+          "/api/service-coordinator/validate": 1
+        },
+        "blocks_replicated": 0
+      },
+      "pi": {
+        "local_head": [
+          48290,
+          "54ddef909615d42f2f6a6eee071463ee5281e9358e94b512e446f6fb88028aee"
+        ],
+        "retained_tail": [
+          [
+            48290
+          ],
+          [
+            48284
+          ],
+          [
+            48275
+          ],
+          [
+            48270
+          ]
+        ],
+        "epoch_time": 1796112731.1509304,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 505,
+          "/api/service-coordinator/validate-preparation": 96,
+          "/api/service-checkpoints/status": 4,
+          "/api/service-checkpoints/replicate": 5,
+          "/api/service-checkpoints/get": 55,
+          "/api/service-checkpoints/chunk-get-many": 6
+        },
+        "blocks_replicated": 0
+      }
+    },
+    {
+      "mac": {
+        "local_head": [
+          48299,
+          "efdda8d9911069997749dd39cba1e6a8a6117891e196c0e2ed603b056ebb9b0d"
+        ],
+        "retained_tail": [
+          [
+            48299
+          ],
+          [
+            48298
+          ]
+        ],
+        "epoch_time": 1796112735.8191447,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 240,
+          "/api/service-coordinator/validate-preparation": 163,
+          "/api/service-checkpoints/status": 346,
+          "/api/service-checkpoints/replicate": 229,
+          "/api/service-coordinator/validate": 1
+        },
+        "blocks_replicated": 0
+      },
+      "pi": {
+        "local_head": [
+          48290,
+          "54ddef909615d42f2f6a6eee071463ee5281e9358e94b512e446f6fb88028aee"
+        ],
+        "retained_tail": [
+          [
+            48290
+          ],
+          [
+            48284
+          ],
+          [
+            48275
+          ],
+          [
+            48270
+          ]
+        ],
+        "epoch_time": 1796112737.547647,
+        "heroku_requests": {
+          "/api/service-coordinator/status": 506,
+          "/api/service-coordinator/validate-preparation": 96,
+          "/api/service-checkpoints/status": 4,
+          "/api/service-checkpoints/replicate": 5,
+          "/api/service-checkpoints/get": 55,
+          "/api/service-checkpoints/chunk-get-many": 6
+        },
+        "blocks_replicated": 0
+      }
+    }
+  ],
+  "physical_phase_observation": {
+    "mac_head": 48275,
+    "pi_head": 48262,
+    "full_status_ms": 5082,
+    "grant_validate_ms": 100,
+    "exact_root_relay_get_ms": 905,
+    "manifest_auth_and_local_block_diff_ms": 1387,
+    "block_count": 4598,
+    "missing_blocks": 82,
+    "missing_bytes": 4856412,
+    "pinned_lan_batch_get_ms": 129.3
+  },
+  "scope": "Samples are sequential by host. Source and standby are independent clocks. The block count is an owner push counter. The older release's pinned background pulls can complete without incrementing it."
+}

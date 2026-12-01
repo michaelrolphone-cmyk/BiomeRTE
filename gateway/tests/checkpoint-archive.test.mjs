@@ -272,3 +272,24 @@ test('aged collection retains the current head and its predecessor and removes u
   const next = root(3, [orphan]);
   await f.denied('seal', next.checkpoint, next.seal);
 });
+
+test('a collector bounds old root deletion and only removes their indexed memberships',async t=>{
+ const f=await fixture(t),shared=block('retained across all roots');
+ let latest;
+ for(let i=0;i<11;i++){
+  const item=root(i,[shared]);
+  if(!i)await f.ok('put',item.checkpoint,{blocks:[shared]});
+  await f.ok('seal',item.checkpoint,item.seal);
+  await f.commit(item.checkpoint,latest);
+  latest=item.checkpoint;
+ }
+ f.sql.exec('UPDATE checkpoint_archive_roots SET created=0');
+ const count=table=>f.sql.prepare('SELECT count(*) n FROM '+table).get().n;
+ for(const [remaining,more] of [[7,true],[3,true],[2,false]]){
+  const pass=await f.ok('collect',latest);
+  assert.equal(pass.more,more);
+  assert.equal(count('checkpoint_archive_roots'),remaining);
+  assert.equal(count('checkpoint_archive_refs'),remaining);
+ }
+ assert.deepEqual((await f.ok('blocks',latest,{digests:[shared.digest]})).blocks,[shared]);
+});

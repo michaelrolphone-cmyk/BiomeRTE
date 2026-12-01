@@ -138,7 +138,7 @@ class ControllerAuthority:
             raise Fault("External ownership sessions cannot move a managed controller domain", 409)
         return envelope["operation"], args, auth
 
-    def call(self, envelope, preparing):
+    def call(self, envelope, preparing, *, require_machine=False):
         name, args, auth = self._check(envelope, preparing)
         if name in ("gateway.events.change","gateway.events.grok"):
             if self.events is None:
@@ -147,7 +147,7 @@ class ControllerAuthority:
             # a callback barrier that must publish committed event state.
             return self.events.call(envelope)
         return self.app.call(name, args, envelope["id"], "site", auth=auth,
-                             controller=envelope.get("controller"))
+                             controller=envelope.get("controller"), require_machine=require_machine)
 
     def fresh_authorize(self, groups):
         def check(tx):

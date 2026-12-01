@@ -1,6 +1,6 @@
 {
   "schema": "biomerte-production-rollout/1",
-  "observed_at": "2026-12-01T07:34:44.954868+00:00",
+  "observed_at": "2026-12-01T08:17:12.590847+00:00",
   "phase": "Original 4eb two-platform candidate active on preferred Mac; S0 enrolled load window running",
   "release": {
     "repository": "michaelrolphone-cmyk/BiomeRTE",
@@ -214,7 +214,31 @@
       "sessions": 0,
       "connected_peers": 0
     },
-    "candidate_direct_signed_lan": [],
+    "candidate_direct_signed_lan": [
+      {
+        "authority": "mac",
+        "signer": "enrolled existing Mac provider machine identity",
+        "operation": "provider.auth_status",
+        "credential_scope": "original signed envelope, exact matched TLS leaf, no gateway bearer",
+        "from": "Mac house LAN host",
+        "to": "https://192.168.1.65:8873/v1/call",
+        "tls_pin_sha256": "1df8a0aed5f1829a06d067e6806408cee1fea9a5cee325895d41b123ae068ced",
+        "samples": 6,
+        "concurrency": 2,
+        "all_status": 200,
+        "all_freshness": "current",
+        "p50_ms": 5.79,
+        "p95_ms": 56.74,
+        "request_ids": [
+          "managed-lan-signed-read-206e267e0d9b4a3ca3372f9e96c95fcf",
+          "managed-lan-signed-read-ff6c0aaf630147f580d103b42d4980dc",
+          "managed-lan-signed-read-79ff13607fff442eb3be0ecee506ee0a",
+          "managed-lan-signed-read-73e02d5b445b41e8a3e32b776a22a342",
+          "managed-lan-signed-read-8bf854c2f7a74ab2ad84fd5f6d57d6e5",
+          "managed-lan-signed-read-d7d3867d2128405096e020f593ac2275"
+        ]
+      }
+    ],
     "candidate_cloud": [],
     "stream_ingress_after": {
       "state": "ready",
@@ -244,6 +268,72 @@
         "last_exit_code": 0,
         "latest_health_at": "2026-12-01T07:34:09.50716896Z"
       }
+    },
+    "original_managed_4eb_cloud_and_enrolled_native": {
+      "wave_files": [
+        "4ebf781-cloud-live.json",
+        "4ebf781-machine-native.json"
+      ],
+      "immutable_gateway_during_original_cloud_wave": "d9c5a25937179aab425af05a8041f0f4cbba06e2",
+      "cloud_reads_ok": 20,
+      "cloud_reads_total": 20,
+      "enrolled_native_signed_reads_ok": 20,
+      "enrolled_native_signed_reads_total": 20,
+      "native_solo_p95_ms": 451,
+      "native_burst_p95_ms": 721,
+      "native_burst_wall_ms": 765,
+      "native_new_heroku_requests": 0,
+      "native_read_triggered_publishes": 0,
+      "native_mixed_oauth_outcome": "OAuthAuthorizationLost before any HTTP send; enrolled machine principal exercised provider.auth_status separately"
+    },
+    "original_witness_diagnosis": {
+      "real_cap_submit_ids": [
+        "perf-main-1796110482449-setup-0",
+        "perf-main-1796110482449-setup-1"
+      ],
+      "real_submit_statuses": [
+        202,
+        202
+      ],
+      "external_submit_s": [
+        12.16,
+        6.433
+      ],
+      "authority_submission_stage_s": [
+        5.016,
+        5.013
+      ],
+      "authority_custody_pending_retry_utc": [
+        "07:34:27.723637594Z",
+        "07:35:03.404029930Z",
+        "07:35:21.090633632Z",
+        "07:36:01.010694637Z",
+        "07:36:35.575541541Z"
+      ],
+      "later_helper_snapshot": {
+        "ready": true,
+        "replication": "archived",
+        "sequence": 48227,
+        "mac_to_peer_new_blocks_total": 0,
+        "witness_replicate_requests_since_start": 177,
+        "connected_pi": true,
+        "pi_catching_up": true
+      },
+      "pi_readonly_probe": {
+        "witness_sequence": 48275,
+        "pi_local_sequence": 48262,
+        "full_status_s": 5.082,
+        "validate_s": 0.1,
+        "owner_root_get_s": 0.905,
+        "owner_root_get_status": 200,
+        "signed_root_blocks": 4598,
+        "physical_missing_blocks": 82,
+        "physical_missing_bytes": 4856412,
+        "verify_and_scan_s": 1.387,
+        "pinned_pi_to_mac_block_fetch_ms": 129.3,
+        "pinned_pi_to_mac_block_fetch_status": 200
+      },
+      "historical_archive_http_failure_code": null
     }
   },
   "planned_transitions": [

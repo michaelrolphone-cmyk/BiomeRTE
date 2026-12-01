@@ -21,6 +21,15 @@ class WorkerRecovery(unittest.TestCase):
         self.w=Worker(str(Path(self.tmp.name)/'worker.sqlite'),self.remote,
                       [{'resource':'terminal','contract':'terminal:1','argv':['/bin/true']}],None)
         self.addCleanup(self.w.db.close)
+
+    def test_completed_local_fence_wakes_the_next_worker_poll(self):
+        from biomerte.worker import ActionPool
+        pool = ActionPool(self.w, 1)
+        self.addCleanup(pool.executor.shutdown)
+        self.assertFalse(pool.fence_completed.is_set())
+        pool.dispatch([], [self.fence()])
+        self.assertTrue(pool.fence_completed.wait(1))
+        self.assertEqual(len(self.remote.ack), 1)
     def uncertain(self, state='uncertain', quiescent=False):
         a=dict(id='old',provider='worker',contract='terminal:1',inputs={'argv':['/bin/true']},
                resource='terminal',guard='slot-a',generation=1,lease='prior',state=state,

@@ -155,7 +155,7 @@ class Application:
                         marker['authority_id'] + '; native site writes are frozen', 409)
 
     def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None,
-             *, status_view=None, fresh_view=None):
+             *, status_view=None, fresh_view=None, require_machine=False):
         # Verify the original addressed controller below; never rewrite signed input.
         accepted = self.controller_aliases if realm == 'site' else frozenset()
         if controller is not None and controller != self.node and controller not in accepted:
@@ -192,6 +192,8 @@ class Application:
 
         def transaction(tx):
             ctx = authorize(tx)
+            if require_machine and not getattr(ctx, "machine_key", None):
+                raise Fault("Enrolled provider machine key required", 403)
             if fresh_view is not None:
                 ctx.fresh_admission = True
             if status_view is not None:

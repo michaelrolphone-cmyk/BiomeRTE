@@ -1107,6 +1107,16 @@ first timeout or invalid response ends sampling instead of queuing retries.
 Connection cleanup and final private-file serialization occur after the
 bounded request interval. No service is started or modified by the sampler.
 
+## Ordinary provider work on the local network
+
+An authenticated `provider.poll` can advertise the current controller's private
+HTTPS worker endpoint and certificate fingerprint. An enrolled provider reuses
+that endpoint for polls, fence acknowledgments, claims and results. The same
+managed dispatcher checks the machine scope, placement, durable witness and
+lease generation on both transports. An ambiguous transport failure retries
+the same request identity through the gateway. A pending fence wakes the worker
+to poll again, and its commands become visible after the witness commits.
+
 ## Fresh camera and attitude samples on a held lease
 
 With the managed controller, Worker gateway and vision provider on a release supporting

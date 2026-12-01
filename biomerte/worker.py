@@ -765,6 +765,11 @@ class ActionPool:
         self.base_guards = {}
         self.items = {}
         self.failures = {}
+        self.fence_completed = threading.Event()
+
+    def wake_after_fence(self, future):
+        if not future.cancelled() and future.exception() is None:
+            self.fence_completed.set()
 
     def perform(self, action, fence=False):
         w = self.worker
@@ -814,6 +819,8 @@ class ActionPool:
             item = (kind, action['id'], action.get('generation'))
             self.items[slot] = item
             self.running[slot] = self.executor.submit(self.perform, action, kind == 'fence')
+            if kind == 'fence':
+                self.running[slot].add_done_callback(self.wake_after_fence)
             previous = self.failures.get(slot)
             if previous is None or (previous['kind'], previous['id'], previous.get('generation')) != item:
                 started += 1

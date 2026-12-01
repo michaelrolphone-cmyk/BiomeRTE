@@ -40,7 +40,7 @@ class CheckpointArchive:
         self.seed_candidate = None
         self.seed_known = set()
         self.seed_reference = None
-        self.seed_retry_at = self.seed_collect_at = 0
+        self.seed_retry_at = self.collect_at = 0
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
         self.cipher = AESGCM(hmac.digest(helper.store.key, b"biomerte/checkpoint-archive/v1", "sha256"))
 
@@ -142,6 +142,18 @@ class CheckpointArchive:
             await self.stage_page(binding, ref, refs, keys[start:start + 256])
         await self.seal_root(binding, packet, refs)
 
+    async def collect(self, binding, ref):
+        now = time.monotonic()
+        if now < self.collect_at:
+            return False
+        # Move the deadline before the await so peer seeding and foreground
+        # publication cannot each start a sweep of the same namespace.
+        self.collect_at = now + 60
+        result = await self.request("collect", binding, ref)
+        if result.get("more") is True:
+            self.collect_at = time.monotonic() + 2
+        return True
+
     async def seed_step(self):
         candidate = self.seed_candidate
         if not candidate:
@@ -151,9 +163,7 @@ class CheckpointArchive:
         now = time.monotonic()
         if now < self.seed_retry_at:
             return
-        if now >= self.seed_collect_at:
-            self.seed_collect_at = now + 30
-            await self.request("collect", binding, ref)
+        if await self.collect(binding, ref):
             return
         if self.sealed_reference == ref:
             return

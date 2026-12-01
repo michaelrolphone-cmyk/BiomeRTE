@@ -10,10 +10,16 @@ import json
 import os
 import sqlite3
 import threading
+import time
 
 from .checkpoint_chunks import ChunkStore, ChunkError, STATE_FORMAT, state_blocks
 
 PROTOCOL = "biomerte-service-checkpoint/1"
+TRANSFER_SECONDS = 90
+TRANSFER_ROOTS = 64
+TRANSFER_MANIFEST_BYTES = 16 * 1024 * 1024
+TRANSFER_EXTRA_BLOCK_BYTES = 64 * 1024 * 1024
+
 ADAPTER_PROTOCOL = "biomerte-service-adapter/1"
 BINDING_FIELDS = ("service_id", "manifest_revision", "worker_id",
                   "worker_incarnation", "boot_epoch", "grant_token")
@@ -97,6 +103,9 @@ class CheckpointStore:
         self.scope_digest, self.key = scope_digest, key
         self.lock = threading.RLock()
         self._chunks = None
+        # Transfer history is disposable. It is never a custody receipt or a failover head.
+        self._transfer_roots = {}
+        self._orphan_scan_after = 0
         directory = os.path.dirname(os.path.abspath(path))
         os.makedirs(directory, mode=0o700, exist_ok=True)
         self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
@@ -240,6 +249,84 @@ class CheckpointStore:
                 raise CheckpointError("Requested retained checkpoint is unavailable")
             return json.loads(row[0])
 
+    def _offered(self, reference, current_binding):
+        entry = self._transfer_roots.get(reference.get("digest"))
+        now = time.monotonic()
+        if (entry and entry["binding"] == current_binding and entry["until"] > now
+                and same_ref(reference, entry["ref"])):
+            entry["served"] = now
+            return entry
+
+    def transfer_packet(self, reference, current_binding):
+        """Serve the exact offer within the authenticated owner's bounded transfer window."""
+        with self.lock:
+            entry = self._offered(reference, current_binding)
+            return json.loads(entry["raw"]) if entry else self.get(reference)
+
+    def transfer_blocks(self, reference, current_binding):
+        with self.lock:
+            entry = self._offered(reference, current_binding)
+            if entry:
+                return set(entry["sizes"])
+            packet = self.get(reference)
+            if not same_ref(checkpoint_ref(packet), reference):
+                raise CheckpointError("Transfer base mismatch")
+            return set(state_blocks(packet["payload"]["state"]))
+
+    def _protect_transfers(self, reference, current_binding, sizes, live_blocks, lagging):
+        now = time.monotonic()
+        key = reference["digest"]
+        if not lagging:
+            self._transfer_roots.clear()
+        cached = self._transfer_roots.get(key)
+        if current_binding is not None and (not cached or cached["binding"] != current_binding or cached["until"] <= now):
+            row = self.db.execute("SELECT packet FROM archive WHERE digest=? AND sequence=?",
+                                  (key, reference["sequence"])).fetchone()
+            if row:
+                raw = row[0].encode()
+                if len(raw) <= TRANSFER_MANIFEST_BYTES:
+                    self._transfer_roots[key] = dict(ref=reference, binding=dict(current_binding), raw=raw,
+                        sizes=sizes, until=now+TRANSFER_SECONDS, served=0)
+        # Recently requested roots get priority over unrequested offers. Bound
+        # both manifest RAM and the extra immutable block bytes retained on disk.
+        extras = set()
+        extra_bytes = metadata = 0
+        kept = {}
+        for digest, entry in sorted(self._transfer_roots.items(),
+                key=lambda item: (item[0] == key, item[1]["served"], item[1]["ref"]["sequence"]), reverse=True):
+            if (entry["binding"] != current_binding or entry["until"] <= now or len(kept) >= TRANSFER_ROOTS
+                    or metadata + len(entry["raw"]) > TRANSFER_MANIFEST_BYTES):
+                continue
+            new = entry["sizes"].keys() - live_blocks - extras
+            cost = sum(entry["sizes"][d] for d in new)
+            if extra_bytes + cost > TRANSFER_EXTRA_BLOCK_BYTES:
+                continue
+            kept[digest] = entry
+            extras.update(new)
+            extra_bytes += cost
+            metadata += len(entry["raw"])
+        self._transfer_roots = kept
+        return extras
+
+    def _archive_blocks(self, other_than=""):
+        blocks = set()
+        for (raw,) in self.db.execute("SELECT packet FROM archive WHERE digest!=?", (other_than,)):
+            blocks.update(state_blocks(json.loads(raw)["payload"]["state"]) or ())
+        return blocks
+
+    def prune_failed_pull(self):
+        """Reclaim expired partial uploads without treating a failed offer as a witness."""
+        with self.lock:
+            now = time.monotonic()
+            if self._orphan_scan_after > now:
+                return
+            self._orphan_scan_after = now + 60
+            keep = self._archive_blocks()
+            for entry in self._transfer_roots.values():
+                if entry["until"] > now:
+                    keep.update(entry["sizes"])
+            self.chunks.prune(keep)
+
     def retain(self, packet):
         """A replica ack certifies durable bytes, never publication or freshness."""
         payload=self.verify(packet)
@@ -263,6 +350,11 @@ class CheckpointStore:
                 self.db.execute("ROLLBACK")
                 raise
         return checkpoint_ref(packet)
+
+    def retain_witnessed_offer(self, packet):
+        with self.lock:
+            reference = self.retain(packet)
+            self.published(reference)
 
     def select_witnessed(self, reference):
         """Select an independently validated witness head, retaining newer drafts.
@@ -297,7 +389,7 @@ class CheckpointStore:
             self.db.execute("INSERT OR REPLACE INTO floors VALUES(?,?)",
                             (resource,max(generation,old[0] if old else 0)))
 
-    def published(self, reference):
+    def published(self, reference, *, transfer_binding=None, lagging=False):
         """Bound payload storage after independently observed witness publication."""
         with self.lock:
             packet = self.get(reference)
@@ -311,11 +403,10 @@ class CheckpointStore:
                                 (reference["sequence"], reference["digest"]))
                 self.db.execute("DELETE FROM lineage WHERE sequence<? AND digest NOT IN "
                                 "(SELECT digest FROM archive)", (reference["sequence"] - 1,))
-                references = set()
-                for (raw,) in self.db.execute("SELECT packet FROM archive"):
-                    refs = state_blocks(json.loads(raw)["payload"]["state"])
-                    if refs is not None:
-                        references.update(refs)
+                sizes = state_blocks(packet["payload"]["state"])
+                references = self._archive_blocks(reference["digest"])
+                references.update(sizes)
+                references.update(self._protect_transfers(reference, transfer_binding, sizes, references, lagging))
                 self.chunks.prune(references)
                 self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             else:

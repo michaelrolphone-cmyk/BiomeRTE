@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_STATE = Path.home() / ".local/share/biome-robot-vision"
@@ -479,10 +480,20 @@ class Remote:
         self.node, self.site = cfg["provider"], cfg["site"]
         self.gateway = gateway or load_gateway(cfg["gateway_state"])
         self.robot_sessions = None
+        from worker_transport import WorkerTransport
+        self.worker_route = WorkerTransport(self.gateway, cfg)
+
+    def provider_call(self, name, args, rid):
+        from worker_transport import OPERATIONS
+        if name in OPERATIONS:
+            return self.worker_route.call(name, args, rid or uuid.uuid4().hex)
+        return self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
 
     def call(self, name, args, rid=None):
         if name != "cap.fenced":
-            result = self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
+            result = self.provider_call(name, args, rid)
+            if name == "provider.poll":
+                self.worker_route.observe(result)
             if name == "provider.poll" and self.robot_sessions is not None and result.get("controller_fence") is not None:
                 self.robot_sessions.observe_placement(result["controller_fence"])
             return result
@@ -494,7 +505,7 @@ class Remote:
         delays = iter((.5, 1.5, 3., 5.))
         while True:
             try:
-                return self.gateway.invoke_provider(name, args, rid, self.realm, self.node)
+                return self.provider_call(name, args, rid)
             except RuntimeError as error:
                 message = str(error).lower()
                 if not any(reason in message for reason in (
@@ -912,6 +923,7 @@ def serve(cfg):
 
         def stop(_sig, _frame):
             stopping.set()
+            pool.fence_completed.set()
             if fresh:
                 fresh.stop()
 
@@ -1052,7 +1064,8 @@ def serve(cfg):
                 try:
                     resume_live_stream()
                     worker.once(pool, reconcile_receipts=False)
-                    stopping.wait(cfg.get("poll_seconds", 2))
+                    pool.fence_completed.wait(cfg.get("poll_seconds", 2))
+                    pool.fence_completed.clear()
                 except Exception as exc:
                     # Request/image bytes and gateway credential errors never enter logs.
                     print("Vision provider retry:", retry_diagnostic(exc), file=sys.stderr, flush=True)
