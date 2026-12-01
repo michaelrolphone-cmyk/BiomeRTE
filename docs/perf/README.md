@@ -155,3 +155,16 @@ Twenty already-enrolled managed calls previously issued 60 configuration reads, 
 On a 4,598-block root, compact membership changed 131 logical SQLite rows per unchanged new seal compared with 4,600 previously. A single-block change cost 251–269 row changes, and replaying the exact seal cost zero. Preserving the independent archive after collection was tested by retrieving, decrypting and hashing every block. An older collector preserves compact packs, but older readers cannot authorize block reads on compact-only roots. Rollbacks therefore need a Worker build containing the compact reader. See `archive-membership-writes.json`.
 
 On the physically deployed 4ebf781 controller, a later mixed cloud wave measured client p95 of 16.546 seconds. Eighteen of those twenty calls matched a Worker event by timing, with Worker p95 of 1.072 seconds. Eight of the twenty lookups referred to expired historical sensor actions and returned 404. Timing correspondence cannot identify where the remaining delay occurred. The original successful twenty-call production wave and the time-matched wave are separate reports.
+
+## Deployed source with controlled failures
+
+The isolated run used controller `df10a0ff` and gateway `65985af2`, with pinned LAN, real SQLite, TLS, authenticated sockets and signed operations. Each scenario completed 46 calls.
+
+| Scenario | HTTP 200 | Committed HTTP 202 | HTTP 503 |
+| --- | ---: | ---: | ---: |
+| Both peers online | 46 | 0 | 0 |
+| Add 2 seconds to each Pi RPC | 38 | 8 | 0 |
+| Pi disconnected, fixture without independent archive | 38 | 8 | 0 |
+| Stall Heroku for 10 seconds | 46 | 0 | 0 |
+
+The separate Pi-offline fixture with independent archive custody completed 21 witnessed lease operations at p95 1.106 seconds. Killing the owner 1.002 seconds after the release recovered released generation 22 from the matched R2-backed D1 head. The coordinator expiry clock was advanced for this test, so it does not measure physical RTO. See `df10a0f-isolated-four-mode.json` and `df10a0f-isolated-r2-failover.json`.

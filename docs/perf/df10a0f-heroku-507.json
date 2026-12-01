@@ -1,0 +1,20 @@
+{
+  "controller_git": "df10a0ff079c0fb437d7c1243487018079a908eb",
+  "gateway_git": "740b39c600704fc26f49dce9156862dee1de9352",
+  "gateway_modified": false,
+  "gateway_checkpoint_module_sha256": "2a21464d8e1eb0f05338d5238aba865765716e5d3da0d3eb43d48d8e549c3680",
+  "environment": "isolated signed TLS relay with no advertised LAN; real JS Worker archive and D1 CAS, filesystem R2 and SQLite D1 fixture",
+  "native_relay_refusals": [
+    [
+      "/api/service-checkpoints/chunk-put-many",
+      507
+    ],
+    [
+      "/api/service-checkpoints/chunk-put-many",
+      507
+    ]
+  ],
+  "no_archive_kept_prior_witness": true,
+  "standby_kept_prior_root": true,
+  "exact_recovered_archive": true
+}

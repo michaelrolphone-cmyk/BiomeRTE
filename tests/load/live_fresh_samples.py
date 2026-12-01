@@ -215,11 +215,15 @@ async def run(site, targets, bundle, expected, output):
         intervals = [r[5] for r in replies if r[5]]
         if len(intervals) == len(replies):
             duration = max(r['end'] for r in intervals) - min(r['start'] for r in intervals)
-        for name,status,result,arrival,elapsed,_ in replies:
-            record = {'target':name,'status':status,'elapsed_ms':elapsed}
+        for name,status,result,arrival,elapsed,measured in replies:
+            requested_cutoff = max(cutoff,(measured or {}).get('not_before_ms',cutoff))
+            record = {'target':name,'status':status,'elapsed_ms':elapsed,'not_before_ms':requested_cutoff,
+                      'received_at_ms':arrival}
+            if measured:
+                record['sent_at_ms'] = measured['start']
             if status == 200:
                 try:
-                    observation=verified(result,leases[name],bundle[expected_keys[name]],info['site'],cutoff,arrival)
+                    observation=verified(result,leases[name],bundle[expected_keys[name]],info['site'],requested_cutoff,arrival)
                     order = (name,observation['device_boot'])
                     assert observation['tick_us'] > tick_floor.get(order,0)
                     accepted[order] = max(accepted.get(order,0),observation['tick_us'])

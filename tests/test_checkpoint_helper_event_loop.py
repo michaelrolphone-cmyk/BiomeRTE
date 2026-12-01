@@ -35,8 +35,8 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
         self.helper.archive = None
         self.helper.config = dict(authority_kind="controller",
             service_id="controller", worker_id="mac", replica_workers=["mac"],
-            request_timeout_s=15, authority_home="/isolated/authority",
-            private_dir="/isolated/identity")
+            request_timeout_s=15, authority_home=str(pathlib.Path(self.directory.name) / "authority"),
+            private_dir=str(pathlib.Path(self.directory.name) / "identity"))
         self.worker = dict(worker_id="mac", worker_incarnation="boot1")
         self.helper.connection = self.worker
         self.helper.replication = "degraded"
@@ -180,7 +180,7 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, expected)
         restore.assert_called_once()
         self.assertEqual(restore.call_args.args[:4],
-            ("/isolated/authority", "/isolated/identity", packet, self.helper.config))
+            (self.helper.config["authority_home"], self.helper.config["private_dir"], packet, self.helper.config))
         self.helper.fetch_chunks.assert_awaited_once()
 
 

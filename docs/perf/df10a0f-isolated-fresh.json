@@ -1,0 +1,77 @@
+{
+  "native": [
+    {
+      "solo": {
+        "elapsed_ms": 107.889,
+        "callers": 1,
+        "new_captures": 1
+      },
+      "fleet": {
+        "elapsed_ms": 197.582,
+        "callers": 20,
+        "new_captures": 5
+      },
+      "ratio": 1.831
+    },
+    {
+      "solo": {
+        "elapsed_ms": 106.928,
+        "callers": 1,
+        "new_captures": 1
+      },
+      "fleet": {
+        "elapsed_ms": 131.355,
+        "callers": 20,
+        "new_captures": 5
+      },
+      "ratio": 1.228
+    },
+    {
+      "solo": {
+        "elapsed_ms": 107.1,
+        "callers": 1,
+        "new_captures": 1
+      },
+      "fleet": {
+        "elapsed_ms": 131.82,
+        "callers": 20,
+        "new_captures": 5
+      },
+      "ratio": 1.231
+    }
+  ],
+  "same_lease": {
+    "elapsed_ms": 121.339,
+    "callers": 20,
+    "new_captures": 1
+  },
+  "mcp": [
+    {
+      "solo_ms": 140.636,
+      "fleet_ms": 228.961,
+      "ratio": 1.628
+    },
+    {
+      "solo_ms": 112.323,
+      "fleet_ms": 158.886,
+      "ratio": 1.415
+    },
+    {
+      "solo_ms": 113.054,
+      "fleet_ms": 165.752,
+      "ratio": 1.466
+    }
+  ],
+  "numeric_roundtrip": {
+    "signed_body_exact": true,
+    "altered_numeric_token_http_status": 400,
+    "verified_both_routes": [
+      "/v1/call",
+      "/api/mcp"
+    ]
+  },
+  "initial_existing_provider_polls": 5,
+  "idle_observation_s": 8.1,
+  "hosted_idle_sensor_calls": 0,
+  "hosted_idle_sensor_waits": 0
+}
