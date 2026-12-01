@@ -1126,7 +1126,12 @@ generation, and the UTC millisecond cutoff recorded when the observation was req
 ```
 
 The native API accepts the same arguments on `cap.read`. Its `sample` field contains
-the original signed `provider.read.sample` site envelope. In `sample.arguments`,
+the parsed `provider.read.sample` site envelope. Verify its `auth.signature` with
+the trusted enrolled machine public key over the UTF-8 bytes of the adjacent
+`signed_payload` string. Use `JSON.parse(signed_payload)` as the authoritative
+envelope body and check its lease, generation, provider, resource and cutoff.
+This preserves the exact signed numeric representation across JSON runtimes.
+In the verified `arguments`,
 `observed_at_ms` is the conservative lower bound on acquisition time. `source_id`
 identifies receiver, device boot and measurement tick. `result.result` contains a
 `camera_capture` frame summary or an `attitude_report` with quaternion and report

@@ -268,5 +268,23 @@
       "report_sequence": 115454,
       "report": "SH2_ROTATION_VECTOR"
     }
+  },
+  "independent_numeric_signature_fixture": {
+    "signed_body_exact": true,
+    "altered_numeric_token_http_status": 400,
+    "verified_both_routes": [
+      "/v1/call",
+      "/api/mcp"
+    ],
+    "tokens": [
+      "1.0",
+      "-0.0",
+      "1e-07"
+    ],
+    "oauth_mcp_ratios_with_client_verification": [
+      1.64,
+      1.362,
+      1.381
+    ]
   }
 }

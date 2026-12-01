@@ -195,7 +195,11 @@ class Rendezvous:
                 raise Fault('Fresh sample challenge is no longer current', 409)
             if args['observed_at_ms'] < request['challenge']['issued_at_ms']:
                 raise Fault('Sensor observation predates this challenge', 409)
-            request['sample'].set_result(envelope)
+            # JSON intermediaries may rewrite 1.0, -0.0 or exponent notation.
+            # Keep the exact canonical UTF-8 signing input from the verified
+            # envelope so a client can verify it independently after transport.
+            signed_payload = encode({key: value for key, value in envelope.items() if key != 'auth'})
+            request['sample'].set_result((envelope, signed_payload))
             return {'accepted': True}
         key = (admission['id'], admission['generation'])
         required = daemon.execution.required_witness({('lease', key[0]), ('resource', admission['resource'])})
@@ -219,7 +223,7 @@ class Rendezvous:
             self.deliver(offer)
             try:
                 async with asyncio.timeout_at(min(deadline, loop.time() + WAIT_S)):
-                    sample = await asyncio.shield(request['sample'])
+                    sample, signed_payload = await asyncio.shield(request['sample'])
             except TimeoutError:
                 raise Fault('Fresh sample did not arrive before the deadline', 503)
             if sample['arguments']['observed_at_ms'] < args['not_before_ms']:
@@ -227,7 +231,7 @@ class Rendezvous:
             # One new committed snapshot rechecks both original signatures, site
             # scopes, the lease generation, provider membership and placement.
             await self.authorize(daemon, (envelope, sample))
-            return {'sample': sample}
+            return {'sample': sample, 'signed_payload': signed_payload}
         finally:
             request['subscribers'] -= 1
             if not request['subscribers']:
