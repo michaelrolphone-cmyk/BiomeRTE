@@ -47,12 +47,22 @@ def peer_token(helper, target, epoch):
     return hmac.new(helper.store.key, data, hashlib.sha256).hexdigest()
 
 
+def connection_origin(config, target, peer):
+    origin = endpoint(peer["url"])
+    routes = config.get("checkpoint_lan_routes", {})
+    route = routes.get(target["worker_id"]) if isinstance(routes, dict) else None
+    if (isinstance(route, dict) and route.get("advertised_url") == origin
+            and route.get("cert_sha256") == peer["cert_sha256"]):
+        return endpoint(route["via"])
+    return origin
+
+
 async def call(helper, target, op, binding, **payload):
     body = dict(service_id=helper.config["service_id"], worker=target, binding=binding, **payload)
     peer = getattr(helper, "lan_peers", {}).get((target["worker_id"], target["worker_incarnation"]))
     if peer:
         try:
-            url = endpoint(peer["url"]) + "/peer/blocks/" + op
+            url = connection_origin(helper.config, target, peer) + "/peer/blocks/" + op
             pin = Fingerprint(bytes.fromhex(peer["cert_sha256"]))
             auth = peer_token(helper, target, binding["boot_epoch"])
             async with helper.session.post(url, json=body, compress="gzip", ssl=pin,

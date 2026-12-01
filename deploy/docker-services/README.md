@@ -70,6 +70,15 @@ still be qualified on each host. Services have Docker restart policy `no`;
 only the grant-aware runner starts them. The supervisor itself may have
 `unless-stopped`.
 
+Re-running `install.py` for an installed supervisor stages the new image under a
+temporary name. It uses the installed container and its original image ID to
+carry forward operator environment and label overrides, network aliases, mounts,
+port bindings, and host settings. For example, a configured `SSL_CERT_FILE` and
+the bind mount containing its combined CA bundle survive the replacement. The
+installer retains `runner.json`, the enrollment key, and existing manifests on an
+image-only update. If the replacement cannot start it restores the original
+container. Use the existing `--config-dir` and `--state-dir` for an upgrade.
+
 ## Placement and failure behavior
 
 A new supervisor incarnation stops only orphaned containers labeled as managed

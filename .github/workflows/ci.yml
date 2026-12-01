@@ -79,7 +79,7 @@ jobs:
           BIOME_TEST_LEASE_IMAGE: biome-lease-ci
         run: |
           printf 'FROM python:3.12-alpine\nVOLUME /lease-tmp\n' | docker build -q -t "$BIOME_TEST_LEASE_IMAGE" -
-          python -m unittest -v tests.qualify_capability_lease_docker.RealLease.test_disposable_worker
+          python -m unittest -v tests.qualify_capability_lease_docker.RealLease.test_disposable_worker tests.test_supervisor_upgrade.RealDockerUpgrade
   replicated-recovery:
     runs-on: ubuntu-latest
     steps:

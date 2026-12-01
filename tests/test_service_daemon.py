@@ -537,6 +537,42 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         await primary.publish_packet(self.binding, packet, {"pi": primary.connection, "mac": target})
         self.assertEqual({"chunk-missing": 1, "chunk-put-many": 1}, requests)
 
+    async def test_source_specific_peer_route_keeps_pin_and_relay_fallback(self):
+        from biomerte import checkpoint_peer
+        source, peer = self.helpers["mac"], self.helpers["pi"]
+        calls = []
+        async def serve(request):
+            calls.append(request.match_info["op"])
+            return await peer.lan_blocks(request)
+        app = web.Application()
+        app.router.add_post("/peer/blocks/{op}", serve)
+        via, route_server = await self.server(app, tls=True)
+        declared, native_server = await self.server(web.Application(), tls=True)
+        await native_server.cleanup()  # Native LAN unreachable from this test source.
+        target = peer.connection
+        peer.config.update(checkpoint_lan_url=declared, helper_tls_cert_file=str(self.cert),
+                           helper_tls_key_file=str(self.tls_key))
+        ad = checkpoint_peer.advertisement(peer.config)["checkpoint_lan"]
+        source.lan_peers[(target["worker_id"], target["worker_incarnation"])] = ad
+        source.config["checkpoint_lan_routes"] = {"pi": dict(advertised_url=declared,
+            cert_sha256=ad["cert_sha256"], via=via)}
+        block = peer.store.chunks.put(b"peer-route-test")["digest"]
+        async def probe():
+            result = await checkpoint_peer.call(source, target, "chunk-missing", self.binding, digests=[block])
+            self.assertEqual((200, [], self.binding), (result["status"], result["result"]["missing"], result["binding"]))
+        await probe()
+        self.assertEqual(calls, ["chunk-missing"])
+        self.assertEqual(checkpoint_peer.advertisement(peer.config)["checkpoint_lan"], ad)
+        self.assertEqual(checkpoint_peer.connection_origin({}, target, ad), declared)
+        self.assertEqual(checkpoint_peer.connection_origin(source.config, {"worker_id": "other"}, ad), declared)
+        changed = dict(ad, cert_sha256="1"*64)
+        self.assertEqual(checkpoint_peer.connection_origin(source.config, target, changed), declared)
+        other_url = "https://127.0.0.1:18999"
+        self.assertEqual(checkpoint_peer.connection_origin(source.config, target, dict(ad, url=other_url)), other_url)
+        await route_server.cleanup()
+        await probe()
+        self.assertEqual(calls, ["chunk-missing"])
+
     async def test_reconnecting_standby_pulls_500_blocks_while_owner_serves_reads(self):
         from biomerte import checkpoint_peer
         from biomerte.checkpoint_chunks import STATE_FORMAT, canonical
