@@ -675,7 +675,17 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         url, _ = await self.server(app, tls=True)
         primary.config.update(authority_kind="controller", checkpoint_lan_url=url,
                               helper_tls_cert_file=str(self.cert), helper_tls_key_file=str(self.tls_key))
-        standby.config["authority_kind"] = "controller"
+        standby_errors = []
+        async def standby_peer(request):
+            response = await standby.lan_blocks(request)
+            if response.status >= 400:
+                standby_errors.append(response.status)
+            return response
+        standby_app = web.Application()
+        standby_app.router.add_post("/peer/blocks/{op}", standby_peer)
+        standby_url, _ = await self.server(standby_app, tls=True)
+        standby.config.update(authority_kind="controller", checkpoint_lan_url=standby_url,
+                              helper_tls_cert_file=str(self.cert), helper_tls_key_file=str(self.tls_key))
         server, archive_root, witness = await local_archive_worker(self, SERVICE, SECRET)
         self.addAsyncCleanup(stop_archive_worker, server)
         await witness.commit(primary.store.packet())
@@ -757,6 +767,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
             full = await asyncio.to_thread(next_packet, 16)
             with patch.object(standby.store, "stage_peer_block", side_effect=ReplicaStorageFull("test reserve")):
                 primary.archive = None
+                targets = await primary.publication_workers(self.binding, refresh=True)
                 with self.assertRaises(CustodyPending):
                     await primary.publish_packet(self.binding, full, targets)
                 self.assertTrue(same_ref(witness.head(SERVICE), ref))
@@ -765,6 +776,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(archived(checkpoint_ref(full)))
                 self.assertTrue(same_ref(witness.head(SERVICE), checkpoint_ref(full)))
                 self.assertNotEqual(checkpoint_ref(full), standby.store.head())
+                self.assertIn(507, standby_errors)
         finally:
             resume.set()
             finish.set()
