@@ -72,6 +72,8 @@ The live `bd712cf-live.json` report was captured through cloud MCP. Connector qu
 | All outcomes p50 / p95 | 56.37 s / 120.67 s | 94.64 s / 109.67 s |
 | Successful reads p50 / p95 | 55.17 s / 119.73 s | 101.55 s / 110.62 s |
 
+After deploying `4ebf781`, the same twenty cloud connector reads all returned 200. P50 was **11.574 s** and p95 was **20.743 s**, including connector scheduling. Of the eight sensor-result lookups, one returned a completed vision result and seven still showed queued actions. Successful status reads alone do not establish fresh sensor throughput. Setup for the two sensor actions returned 202 durability pending. Both helpers were online, the Mac held the controller grant, and both of its SQLite databases used WAL. The 600 ms cloud target remains open on this route. Individual calls, band timings and overlapping activity appear in `4ebf781-cloud-live.json`.
+
 Connector scheduling contributes to these durations. The sensor setup and subsequent action lookups preserve the original action IDs so that a lost reply can be distinguished from a visible committed result.
 
 On an enrolled host, the live mode uses the installed provider's OAuth client, requests fresh vision and AHRS status results, then starts twenty concurrent managed reads. Supply the actual resource identifiers discovered on the target. To include the reservation component, add `--echo-resources` and four different test resources offering `core.echo:1`.

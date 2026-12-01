@@ -15,18 +15,28 @@ from tests.run_live_provider_recovery import Site
 # Run inside the selected container. Only its bounded numeric metrics leave it.
 METRICS = """
 import json, pathlib, ssl, sys, urllib.request
+from urllib.parse import urlsplit, urlunsplit
 role = sys.argv[1]
 argv = pathlib.Path('/proc/1/cmdline').read_bytes().decode().split(chr(0))
 path = argv[argv.index('--config')+1] if '--config' in argv else '/config/service.json'
 cfg = json.loads(pathlib.Path(path).read_text())
 port = cfg.get(role + '_port', 8870 if role == 'helper' else 8871)
+adapter = urlsplit(cfg.get('adapter_url', ''))
 secure = role == 'helper' and cfg.get('helper_tls_cert_file') and (
-    not cfg.get('checkpoint_lan_url') or cfg.get('adapter_url', '').startswith('https:'))
-ctx = ssl.create_default_context(cafile=cfg['helper_tls_cert_file']) if secure else None
-if ctx is not None:
-    ctx.check_hostname = False  # Pin the container's own certificate on loopback.
+    not cfg.get('checkpoint_lan_url') or adapter.scheme == 'https')
+ctx = None
+url = 'http://127.0.0.1:' + str(port) + '/metrics'
+if secure:
+    if adapter.scheme == 'https' and adapter.hostname:
+        # Use the same Docker DNS identity and service CA that the authority trusts.
+        url = urlunsplit(('https', adapter.netloc, '/metrics', '', ''))
+        ctx = ssl.create_default_context(cafile=cfg.get('adapter_ca_file'))
+    else:
+        url = 'https://127.0.0.1:' + str(port) + '/metrics'
+        ctx = ssl.create_default_context(cafile=cfg['helper_tls_cert_file'])
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        ctx.check_hostname = False  # Trust the serving container's own certificate.
 token = pathlib.Path(cfg['helper_key_file']).read_text().strip()
-url = ('https' if secure else 'http') + '://127.0.0.1:' + str(port) + '/metrics'
 request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + token})
 with urllib.request.urlopen(request, timeout=3, context=ctx) as response:
     print(json.dumps(json.load(response)))

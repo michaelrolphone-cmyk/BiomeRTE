@@ -485,6 +485,26 @@ class ControllerTests(unittest.TestCase):
         repaired=ControllerAuthority(self.app,self.config,B)
         self.assertEqual(repaired.snapshot(),self.full_snapshot_from_records())
 
+    def test_same_name_incomplete_tracking_trigger_rebuilds_moved_key(self):
+        store = self.app.stores['site']
+        store.execute(lambda tx: tx.put('sensor','old-key',{'n':1}))
+        old = self.authority.snapshot()
+        def incomplete(tx):
+            tx.db.execute('DROP TRIGGER controller_checkpoint_update_old')
+            # Simulate an older schema that tracks the new key but misses its previous bucket.
+            tx.db.execute('CREATE TRIGGER controller_checkpoint_update_old AFTER UPDATE ON records BEGIN '
+                          'INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES(NEW.kind,NEW.id); END')
+            tx.db.execute("UPDATE records SET id='new-key' WHERE kind='sensor' AND id='old-key'")
+        store.execute(incomplete)
+        repaired = ControllerAuthority(self.app,self.config,B)
+        root = repaired.snapshot()
+        self.assertEqual(root, self.full_snapshot_from_records())
+        self.assertNotEqual(old, root)
+        self.assertGreaterEqual(repaired.snapshot_reads, len(root['shards']))
+        again = ControllerAuthority(self.app,self.config,B)
+        self.assertEqual(again.snapshot(), root)
+        self.assertEqual(again.snapshot_reads, 0)
+
     def test_direct_sql_dirty_tracking_and_restart_preserve_full_root(self):
         before = self.authority.snapshot()
         self.app.stores["site"].execute(lambda tx: tx.db.execute(

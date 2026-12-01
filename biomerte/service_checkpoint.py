@@ -137,8 +137,8 @@ class CheckpointStore:
     def require_chunks(self, state):
         try:
             refs = state_blocks(state)
-            if refs is not None:
-                self.chunks.require(state)
+            if refs is not None and self.chunks.missing(refs):
+                raise ChunkError("Controller root has missing or corrupt blocks")
             return refs
         except ChunkError as error:
             raise CheckpointError(str(error))
@@ -207,10 +207,11 @@ class CheckpointStore:
                                         (payload["sequence"],)).fetchone()
                 if known and known[0] != packet["digest"]:
                     raise CheckpointError("Checkpoint conflicts with retained lineage")
+                encoded = canonical(packet).decode()
                 self.db.execute("INSERT OR IGNORE INTO archive VALUES(?,?,?)",
-                                (packet["digest"],payload["sequence"],canonical(packet).decode()))
+                                (packet["digest"],payload["sequence"],encoded))
                 self.db.execute("INSERT OR REPLACE INTO packets VALUES(1,?,?,?)",
-                                (payload["sequence"], packet["digest"], canonical(packet).decode()))
+                                (payload["sequence"], packet["digest"], encoded))
                 self.db.execute("INSERT OR IGNORE INTO lineage VALUES(?,?,?,?)",
                                 (payload["sequence"], packet["digest"],
                                  payload.get("previous_digest", ""),
@@ -243,18 +244,19 @@ class CheckpointStore:
         """A replica ack certifies durable bytes, never publication or freshness."""
         payload=self.verify(packet)
         self.require_chunks(payload["state"])
+        encoded = canonical(packet).decode()
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 self.db.execute("INSERT OR IGNORE INTO archive VALUES(?,?,?)",
-                    (packet["digest"],payload["sequence"],canonical(packet).decode()))
+                    (packet["digest"],payload["sequence"],encoded))
                 self.db.execute("INSERT OR IGNORE INTO lineage VALUES(?,?,?,?)",
                     (payload["sequence"],packet["digest"],payload.get("previous_digest",""),
                      canonical(payload.get("binding")).decode()))
                 old=self.db.execute("SELECT sequence FROM packets WHERE singleton=1").fetchone()
                 if old is None or payload["sequence"] > old[0]:
                     self.db.execute("INSERT OR REPLACE INTO packets VALUES(1,?,?,?)",
-                        (payload["sequence"],packet["digest"],canonical(packet).decode()))
+                        (payload["sequence"],packet["digest"],encoded))
                 self._observe_floors(packet)
                 self.db.execute("COMMIT")
             except BaseException:

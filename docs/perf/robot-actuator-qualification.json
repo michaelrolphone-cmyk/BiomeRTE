@@ -8,11 +8,20 @@
     "qualified_on": "enrolled Mac using the device-specific firmware configuration",
     "signed_image": {
       "size_bytes": 511824,
-      "sha256": "2d26a718ba155c57279c8a4c32166128bb69f76747692e445870ba2f187ca7b9"
+      "sha256": "2d26a718ba155c57279c8a4c32166128bb69f76747692e445870ba2f187ca7b9",
+      "file": "actuator.signed.bin"
     },
     "observed_installed_release": "battery-boot.3",
     "physical_ota": false,
-    "motion_commanded": false
+    "motion_commanded": false,
+    "qualified_artifact_directory": "~/.local/share/biome-spider-vision/qualified/counted-actuator-3fa27d6bd64f",
+    "qualified_unsigned_image": {
+      "file": ".pio/build/lafvin-motion/firmware.bin",
+      "sha256": "d685991cd7c13d44f4345ef3817591f8413996c2b8fe97dbd6c392bf8fd5c68e"
+    },
+    "operator_procedure": "firmware/spider/README.md, Signed LAN actuator updates",
+    "qualified_upload_command": "From the private artifact directory on the enrolled Mac: python3 tools/actuator_ota.py upload .pio/build/lafvin-motion/firmware.bin",
+    "hold_reason": "The verified update disables the servo rail and restarts this ESP8266. Stable power, chassis support and automatic remote recovery after a failed boot were not established."
   },
   "rover": {
     "hardware_identified": "Waveshare ESP32-S3-RELAY-6CH",
@@ -87,5 +96,14 @@
     "seconds": 37.178,
     "previous_behavior": "When delivery completed during cancellation the stale sender could block on the next input queue. The prior Mac run hung during lane teardown.",
     "fixed_case_seconds": 0.097
+  },
+  "robot_provider_regression": {
+    "source": "efb88009d0c526f9ad4cc55da32e13ce42bf6c05",
+    "machine": "enrolled Mac",
+    "suite_tests": 929,
+    "skipped": 29,
+    "failures": 0,
+    "errors": 0,
+    "seconds": 36.768
   }
 }

@@ -1,0 +1,274 @@
+{
+  "format": "managed-runtime-load/1",
+  "observed_at": "2026-12-01T07:34:54.611Z",
+  "environment": "production",
+  "controller_app_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "service_daemon_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "checkpoint_helper_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "authority_image_digest": "sha256:e58a24d5b7f7c4c243c4edfd520d370eaeadd93f8a9ed28d0d9877d6f17dae2d",
+  "mode": "Both helpers online. Active owner Mac on local ext4 WAL.",
+  "overlap": "One rollout provider.auth_status observer stopped at 07:35:27.735 UTC. A separate appliance regression ran briefly on the same Mac during the broader measurement window.",
+  "observed_system_info_app_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "route": "ChatGPT Work Mode connected MCP → site; concurrent connector scheduling included in elapsed_ms",
+  "clock": "client wall time",
+  "read_clients": 20,
+  "read_setup": [
+    {
+      "label": "robot.ahrs.status",
+      "operation": "cap.submit",
+      "request_id": "perf-main-1796110482449-setup-0",
+      "start_ms": 1796110482450,
+      "elapsed_ms": 12160,
+      "status": 202,
+      "action_id": "perf-main-1796110482449-ahrs",
+      "action_state": "queued"
+    },
+    {
+      "label": "robot.vision.status",
+      "operation": "cap.submit",
+      "request_id": "perf-main-1796110482449-setup-1",
+      "start_ms": 1796110482451,
+      "elapsed_ms": 6433,
+      "status": 202,
+      "action_id": "perf-main-1796110482449-vision",
+      "action_state": "queued"
+    }
+  ],
+  "read_mix": "Four each of system.info, cap.resource.status(spider), system.discovery(operations page size 1), cap.status of original rover vision action, cap.status of original spider AHRS action.",
+  "statuses": {
+    "200": 20
+  },
+  "quantile": "nearest rank",
+  "all_ms": {
+    "p50": 11574,
+    "p95": 20743
+  },
+  "successful_ms": {
+    "p50": 11574,
+    "p95": 20743
+  },
+  "bands": {
+    "ahrs.result": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 13936,
+      "p95_ms": 15325
+    },
+    "cap.resource.status": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 8297,
+      "p95_ms": 16749
+    },
+    "system.discovery": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 11574,
+      "p95_ms": 20743
+    },
+    "system.info": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 5481,
+      "p95_ms": 17529
+    },
+    "vision.result": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 13010,
+      "p95_ms": 23529
+    }
+  },
+  "samples": [
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-main-1796110482449-read-0",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 5481,
+      "status": 200
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-main-1796110482449-read-1",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 9921,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-main-1796110482449-read-2",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 11574,
+      "status": 200
+    },
+    {
+      "label": "vision.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-3",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 23529,
+      "status": 200,
+      "action_state": "succeeded",
+      "provider_result_returned": true
+    },
+    {
+      "label": "ahrs.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-4",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 13936,
+      "status": 200,
+      "action_state": "queued",
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-main-1796110482449-read-5",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 9141,
+      "status": 200
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-main-1796110482449-read-6",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 6061,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-main-1796110482449-read-7",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 12258,
+      "status": 200
+    },
+    {
+      "label": "vision.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-8",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 13010,
+      "status": 200,
+      "action_state": "queued",
+      "provider_result_returned": false
+    },
+    {
+      "label": "ahrs.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-9",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 10802,
+      "status": 200,
+      "action_state": "queued",
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-main-1796110482449-read-10",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 3646,
+      "status": 200
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-main-1796110482449-read-11",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 8297,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-main-1796110482449-read-12",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 4429,
+      "status": 200
+    },
+    {
+      "label": "vision.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-13",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 2479,
+      "status": 200,
+      "action_state": "queued",
+      "provider_result_returned": false
+    },
+    {
+      "label": "ahrs.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-14",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 14616,
+      "status": 200,
+      "action_state": "queued",
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-main-1796110482449-read-15",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 17529,
+      "status": 200
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-main-1796110482449-read-16",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 16749,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-main-1796110482449-read-17",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 20743,
+      "status": 200
+    },
+    {
+      "label": "vision.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-18",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 19738,
+      "status": 200,
+      "action_state": "queued",
+      "provider_result_returned": false
+    },
+    {
+      "label": "ahrs.result",
+      "operation": "cap.status",
+      "request_id": "perf-main-1796110482449-read-19",
+      "start_ms": 1796110494611,
+      "elapsed_ms": 15325,
+      "status": 200,
+      "action_state": "queued",
+      "provider_result_returned": false
+    }
+  ],
+  "limitations": [
+    "Observer includes connector scheduling. The separate enrolled Mac managed HTTP wave records non-connector latency and daemon counters.",
+    "Reservations and failure injection on physical household resources were excluded from this read wave."
+  ]
+}

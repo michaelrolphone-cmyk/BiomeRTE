@@ -22,8 +22,21 @@ DIRTY_TRIGGERS = {
 
 def initialize(tx):
     db = tx.db
-    before = {row[0] for row in db.execute(
-        "SELECT name FROM sqlite_schema WHERE name GLOB 'controller_checkpoint_*'")}
+    existing = dict(db.execute("SELECT name,sql FROM sqlite_schema WHERE name GLOB 'controller_checkpoint_*'"))
+    before = set(existing)
+
+    def normalized_sql(value):
+        # These owned triggers contain only fixed identifiers and keywords.
+        return ''.join(value.lower().split()).rstrip(';')
+
+    def ensure_trigger(name, definition):
+        sql = f'CREATE TRIGGER {name} {definition}'
+        if name in before and normalized_sql(existing[name]) == normalized_sql(sql):
+            return
+        if name in before:
+            db.execute(f'DROP TRIGGER {name}')
+            before.remove(name)
+        db.execute(sql)
     tracking = set(DIRTY_TRIGGERS) | {'controller_checkpoint_rows','controller_checkpoint_dirty','controller_checkpoint_payloads'}
     for name, columns in TABLES.items():
         db.execute(f'CREATE TABLE IF NOT EXISTS {name}({columns})')
@@ -32,7 +45,7 @@ def initialize(tx):
     for name, (event, images) in DIRTY_TRIGGERS.items():
         commands = ''.join(f'INSERT OR REPLACE INTO controller_checkpoint_dirty VALUES({r}.kind,{r}.id);'
                            for r in images)
-        db.execute(f'CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON records BEGIN {commands} END')
+        ensure_trigger(name, f'AFTER {event} ON records BEGIN {commands} END')
 
     # Old writers may replace a payload without maintaining newer descriptors.
     # Mark a surviving row for a removed bucket so snapshot can reconstruct it.
@@ -46,7 +59,7 @@ def initialize(tx):
         if 'OLD' in images:
             commands += ('INSERT OR IGNORE INTO controller_checkpoint_dirty '
                          'SELECT kind,id FROM controller_checkpoint_rows WHERE kind=OLD.kind AND prefix=OLD.prefix LIMIT 1;')
-        db.execute(f'CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON controller_checkpoint_payloads BEGIN {commands} END')
+        ensure_trigger(name, f'AFTER {event} ON controller_checkpoint_payloads BEGIN {commands} END')
 
     # A pre-existing or interrupted index rebuild can remove row mappings.
     # Keep the associated canonical record eligible for the next snapshot.
@@ -55,7 +68,7 @@ def initialize(tx):
         coherence.add(name)
         commands = ''.join(f'INSERT OR IGNORE INTO controller_checkpoint_dirty VALUES({r}.kind,{r}.id);'
                            for r in images)
-        db.execute(f'CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON controller_checkpoint_rows BEGIN {commands} END')
+        ensure_trigger(name, f'AFTER {event} ON controller_checkpoint_rows BEGIN {commands} END')
 
     if not tracking <= before:
         # New database or canonical changes could have escaped a missing trigger.
