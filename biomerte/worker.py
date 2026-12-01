@@ -50,6 +50,20 @@ class Remote:
         return post(self.url, '/v1/call', payload, self.ca, self.token)
 
 
+READING = {"reason": "read-only adapter result is pending"}
+
+
+def parallel_reads(offers, action):
+    for offer in offers:
+        if (offer.get('resource'), offer.get('contract')) == (action.get('resource'), action.get('contract')):
+            config = offer.get('configuration') or {}
+            if config.get('write') is False or config.get('effect_class') == 'read':
+                limit = config.get('max_concurrent_reads', 4)
+                if type(limit) is int and 1 <= limit <= 64:
+                    return limit
+    return 0
+
+
 class Worker:
     def __init__(self, path, remote, offers, timeout=30):
         self.lease_binding = {}
@@ -64,7 +78,8 @@ class Worker:
         self.path = path
         self.db = sqlite3.connect(path, isolation_level=None, timeout=30)
         self.db.execute('PRAGMA synchronous=FULL')
-        self.db.executescript('CREATE TABLE IF NOT EXISTS fences(resource TEXT PRIMARY KEY,gen INTEGER,holder TEXT);'
+        self.db.executescript('CREATE TABLE IF NOT EXISTS controller_grants(resource TEXT PRIMARY KEY,service TEXT,epoch TEXT,generation INTEGER);'
+                              'CREATE TABLE IF NOT EXISTS fences(resource TEXT PRIMARY KEY,gen INTEGER,holder TEXT);'
                               'CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY,signature TEXT,state TEXT,result TEXT,resource TEXT);')
         self.db.executescript('CREATE TABLE IF NOT EXISTS result_retention_eligible(id TEXT PRIMARY KEY,signature TEXT);'
                               'CREATE TABLE IF NOT EXISTS result_acknowledged(id TEXT PRIMARY KEY);'
@@ -154,10 +169,11 @@ class Worker:
                 self.remote.call('cap.offer', args, request_id)
 
 
-    def reconcile_guard(self, guard, exclude=None):
+    def reconcile_guard(self, guard, exclude=None, concurrent_reads=False):
         """Adopt only exact, explicitly quiescent controller reconciliations."""
         rows = list(self.db.execute(
-            "SELECT id,signature,result FROM actions WHERE state='uncertain' AND resource=?", (guard,)))
+            "SELECT id,signature,result FROM actions WHERE state='uncertain' AND resource=? "
+            "AND (?=0 OR result<>?)", (guard, concurrent_reads, encode(READING))))
         for operation, signature, old_result in rows:
             if operation == exclude:
                 continue
@@ -211,8 +227,8 @@ class Worker:
                 self.db.rollback()
                 raise
         return not self.db.execute(
-            "SELECT 1 FROM actions WHERE state='uncertain' AND resource=? AND id!=? LIMIT 1",
-            (guard, exclude or '')).fetchone()
+            "SELECT 1 FROM actions WHERE state='uncertain' AND resource=? AND id!=? "
+            "AND (?=0 OR result<>?) LIMIT 1", (guard, exclude or '', concurrent_reads, encode(READING))).fetchone()
 
     def historical_debt(self, active_guards=()):
         active=set(active_guards)
@@ -299,9 +315,47 @@ class Worker:
             self._health_publication = (semantic, observed_mono,
                                         self.last_health['observed_at'], published)
 
+    def accept_controller_fence(self, guard, value):
+        """Persist the highest authenticated authority grant before physical work."""
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            previous = self.db.execute('SELECT service,epoch,generation FROM controller_grants '
+                                       'WHERE resource=?', (guard,)).fetchone()
+            if value is None and previous is None:
+                self.db.commit()
+                return
+            if (not isinstance(value, dict) or type(value.get('grant_generation')) is not int or
+                    value['grant_generation'] < 1 or not isinstance(value.get('boot_epoch'), str)
+                    or not value['boot_epoch'] or not isinstance(value.get('service_id'), str)
+                    or not value['service_id']):
+                raise Fault('Missing managed controller fence', 409)
+            service, epoch, generation = value['service_id'], value['boot_epoch'], value['grant_generation']
+            if previous:
+                old_service, old_epoch, old_generation = previous
+                if service != old_service:
+                    raise Fault('Controller service changed for physical resource', 409)
+                if epoch == old_epoch:
+                    if generation < old_generation:
+                        raise Fault('Superseded controller grant', 409)
+                else:
+                    # Durable-witness boot epochs append their monotonic D1
+                    # epoch. Opaque UUIDs alone give no cross-boot ordering.
+                    older = old_epoch.rpartition('-')[2]
+                    newer = epoch.rpartition('-')[2]
+                    if not (older.isdigit() and newer.isdigit() and int(newer) > int(older)):
+                        raise Fault('Unordered or superseded controller epoch', 409)
+            if previous != (service, epoch, generation):
+                self.db.execute('INSERT OR REPLACE INTO controller_grants VALUES(?,?,?,?)',
+                                (guard, service, epoch, generation))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
     def fence(self, l):
         resource, gen, holder = l['resource'], l['generation'], l['id']
         guard = l.get('guard', resource)
+        self.accept_controller_fence(guard, l.get('controller_fence'))
         if resource not in self.physical:
             raise Fault('Unconfigured physical resource')
         self.reconcile_guard(guard)
@@ -335,7 +389,8 @@ class Worker:
             return
         args = {'provider': self.remote.node, 'operation': a['id'], 'generation': a['generation']}
         guard = a.get('guard', a['resource'])
-        if not self.reconcile_guard(guard, exclude=a['id']):
+        reading = bool(parallel_reads(self.offers, a))
+        if not self.reconcile_guard(guard, exclude=a['id'], concurrent_reads=reading):
             raise Fault('Reconcile uncertain operation in this slot before new work', 409)
         binding = self.db.execute(
             'SELECT gen,holder FROM fences WHERE resource=?', (guard,)).fetchone()
@@ -345,6 +400,7 @@ class Worker:
         claimed = self.remote.call('provider.claim', args)
         if claimed['state'] != 'claimed':
             return
+        self.accept_controller_fence(guard, claimed.get('controller_fence'))
         sig = digest([a['contract'], a['inputs'], a['resource'], a['generation'], a['lease']])
         row = self.db.execute(
             'SELECT signature,state,result FROM actions WHERE id=?', (a['id'],)).fetchone()
@@ -368,7 +424,7 @@ class Worker:
             argv = adapter['argv']
             if not isinstance(argv, list) or not argv or not os.path.isabs(argv[0]):
                 raise Fault('Expected absolute executable argv')
-            out = {'reason': 'effect may have occurred; inspect resource before retry'}
+            out = READING if reading else {'reason': 'effect may have occurred; inspect resource before retry'}
             # Only actions born under this retention contract may lose payloads.
             # Both records must be durable before the adapter can cause effects.
             self.db.execute('BEGIN IMMEDIATE')
@@ -395,6 +451,8 @@ class Worker:
                                         start_new_session=adapter.get('configuration', {}).get('lease_class') == 'long_command')
                 try:
                     request = {'operation': a['id'], 'inputs': a['inputs']}
+                    if a['contract'] == 'robot.session.control:1':
+                        request['session_fence'] = {key: claimed[key] for key in ('lease', 'generation', 'created_at')}
                     if adapter.get('configuration', {}).get('lease_class') == 'long_command' or adapter.get('lease_class') == 'long_command':
                         from .command_watch import communicate
                         request['progress_path'] = os.path.join(os.path.dirname(self.path), 'progress-' + digest(a['id']) + '.json')
@@ -610,6 +668,13 @@ class Worker:
         if reconcile_receipts and receipt_maintenance is None:
             self.recover_result_acknowledgements()
         queue = self.remote.call('provider.poll', dict(self.lease_binding, provider=self.remote.node))
+        for name in ('fences', 'actions', 'activations'):
+            for item in queue.get(name, []):
+                guard = item.get('guard', item.get('resource'))
+                if guard:
+                    self.accept_controller_fence(guard, queue.get('controller_fence'))
+                    if 'controller_fence' in queue:
+                        item['controller_fence'] = queue['controller_fence']
         try:
             from .worker_expiry import expire
             page=expire(self,after=getattr(self,'_whole_expiry_after',''),
@@ -670,19 +735,20 @@ class Worker:
                 except Exception as error:
                     failure('action', a, error)
         active_guards={item.get('guard',item.get('resource','')) for item in queue['actions']+queue['fences']}
-        if pool is not None:active_guards.update(getattr(pool,'running',{}))
+        if pool is not None:active_guards.update(getattr(pool,'base_guards',{}).values())
         self.write_health(errors, len(queue['actions']), self.historical_debt(active_guards))
         return count
 
 
 class ActionPool:
-    """A single poller and at most one active operation per fenced slot."""
+    """Serialize physical effects and admit declared read-only adapters per lease."""
     def __init__(self, worker, limit):
         from concurrent.futures import ThreadPoolExecutor
         self.worker = worker
         self.limit = limit
         self.executor = ThreadPoolExecutor(max_workers=limit)
         self.running = {}
+        self.base_guards = {}
         self.items = {}
         self.failures = {}
 
@@ -699,42 +765,44 @@ class ActionPool:
 
     def dispatch(self, actions, fences=()):
         import logging
-        for guard, future in list(self.running.items()):
+        for slot, future in list(self.running.items()):
             if future.done():
-                del self.running[guard]
-                kind, identifier, generation = self.items.pop(guard)
+                del self.running[slot]
+                guard = self.base_guards.pop(slot)
+                kind, identifier, generation = self.items.pop(slot)
                 if future.exception():
-                    self.failures[guard] = {'kind': kind, 'id': identifier, 'generation': generation, 'guard': guard,
+                    self.failures[slot] = {'kind': kind, 'id': identifier, 'generation': generation, 'guard': guard,
                                             'error': type(future.exception()).__name__, 'reason': str(future.exception())}
                     logging.warning('Provider %s %s paused: %s', kind, identifier, future.exception())
                 else:
-                    self.failures.pop(guard, None)
+                    self.failures.pop(slot, None)
         started = 0
-        # A pending fence takes precedence over an action for the same guard.
-        # A guard has at most one future, preserving both fencing and execution
-        # serialization while other guards can make progress independently.
         candidates = [('fence', lease) for lease in fences] + [('action', action) for action in actions]
-        outstanding={(item.get('guard',item['resource']),kind,item['id'],item.get('generation')) for kind,item in candidates}
-        # Failures describe current admission/work, not a permanent health latch.
-        # Removing this reporting entry never changes ledger state or fences.
-        for guard, failure in list(self.failures.items()):
-            identity=(guard,failure['kind'],failure['id'],failure.get('generation'))
-            running=self.items.get(guard)
-            if identity not in outstanding and (running is None or (guard,)+running!=identity):
-                del self.failures[guard]
+        pending_fences = {lease.get('guard', lease['resource']) for lease in fences}
+        outstanding = {(item.get('guard', item['resource']), kind, item['id'], item.get('generation'))
+                       for kind, item in candidates}
+        for slot, failure in list(self.failures.items()):
+            identity = (failure['guard'], failure['kind'], failure['id'], failure.get('generation'))
+            if identity not in outstanding and slot not in self.running:
+                del self.failures[slot]
         for kind, action in candidates:
             if len(self.running) >= self.limit:
                 break
             guard = action.get('guard', action['resource'])
-            if guard not in self.running:
-                self.items[guard] = (kind, action['id'], action.get('generation'))
-                self.running[guard] = self.executor.submit(self.perform, action, kind == 'fence')
-                # Retrying the same failed work is still necessary, but it does
-                # not request the poller's fast follow-up reserved for new work.
-                previous = self.failures.get(guard)
-                if previous is None or (previous['kind'], previous['id'], previous.get('generation')) != (
-                        kind, action['id'], action.get('generation')):
-                    started += 1
+            reads = parallel_reads(self.worker.offers, action) if kind == 'action' else 0
+            slot = (guard, action['id']) if reads else guard
+            if slot in self.running or (kind == 'action' and guard in pending_fences):
+                continue
+            active = sum(current == guard for current in self.base_guards.values())
+            if active and (not reads or guard in self.running or active >= reads):
+                continue
+            self.base_guards[slot] = guard
+            item = (kind, action['id'], action.get('generation'))
+            self.items[slot] = item
+            self.running[slot] = self.executor.submit(self.perform, action, kind == 'fence')
+            previous = self.failures.get(slot)
+            if previous is None or (previous['kind'], previous['id'], previous.get('generation')) != item:
+                started += 1
         return started
 
 

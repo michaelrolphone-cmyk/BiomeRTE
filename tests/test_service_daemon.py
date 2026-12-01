@@ -61,57 +61,46 @@ class Clock:
 
 
 class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
-    async def test_empty_event_stores_do_not_republish_an_already_validated_maintenance_tick(self):
-        from biomerte.controller_events import ManagedEvents
+    def controller(self):
         daemon = AuthorityDaemon.__new__(AuthorityDaemon)
         daemon.binding = {"boot_epoch": "current"}
         daemon.config = {"authority_kind": "controller"}
         daemon.lock = asyncio.Lock()
         daemon.event_lock = asyncio.Lock()
-        daemon.transport = Mock(validate=AsyncMock())
-        daemon.phase = AsyncMock(return_value={"phase": "active"})
-        daemon.publish = AsyncMock()
+        daemon.require_effect = Mock()
         daemon.authority = Mock()
-        daemon.events = ManagedEvents.__new__(ManagedEvents)
-        store = Mock()
-        store.active.return_value = False
-        daemon.events.stores = {"one": store}
-        daemon.events.delivery_offset = 0
+        daemon.publish = AsyncMock()
+        daemon.events = Mock()
+        daemon.last_generation = None
+        daemon.execution = Mock(active_phase=True, read=asyncio.to_thread,
+            wait_for=AsyncMock(return_value=True), dirty=Mock(return_value=17))
+        async def write(key, work, **options):
+            result = await asyncio.to_thread(work)
+            return result, 1, False
+        daemon.execution.write = write
+        return daemon
+
+    async def test_empty_events_and_maintenance_do_not_publish_from_tick(self):
+        daemon = self.controller()
+        daemon.events.active.return_value = False
+        daemon.authority.checkpoint_is_dirty.return_value = False
         await daemon.maintain_once()
         await daemon.maintain_events_once()
         daemon.authority.maintain.assert_called_once()
-        store.deliver.assert_not_called()
-        self.assertEqual(daemon.publish.await_count, 2)
-        self.assertEqual(daemon.transport.validate.await_count, 2)
-        # An active subscription can advance a cursor without a posted callback.
-        store.active.return_value = True
-        store.deliver.return_value = 0
-        await daemon.maintain_once()
+        daemon.events.deliver.assert_not_called()
+        daemon.publish.assert_not_awaited()
+        daemon.execution.dirty.assert_not_called()
+        daemon.events.active.return_value = True
+        daemon.authority.checkpoint_is_dirty.return_value = True
         await daemon.maintain_events_once()
-        store.deliver.assert_called_once_with(max_callbacks=1)
-        self.assertEqual(daemon.publish.await_count, 5)
-        self.assertEqual(daemon.transport.validate.await_count, 5)
+        daemon.events.deliver.assert_called_once()
+        daemon.execution.dirty.assert_called_once()
+        daemon.publish.assert_not_awaited()
 
-    async def test_slow_event_callback_leaves_normal_controller_dispatch_and_tick_available(self):
-        daemon = AuthorityDaemon.__new__(AuthorityDaemon)
-        daemon.binding = {"boot_epoch": "current"}
-        daemon.config = {"authority_kind": "controller"}
-        daemon.lock = asyncio.Lock()
-        daemon.event_lock = asyncio.Lock()
-        daemon.transport = Mock(validate=AsyncMock())
-        daemon.phase = AsyncMock(return_value={"phase": "active"})
-        daemon.publish = AsyncMock()
-        daemon.authority = Mock()
-        daemon.authority.call.return_value = {"state": "succeeded"}
-        daemon.events = Mock()
+    async def test_slow_event_callback_leaves_controller_reads_and_tick_available(self):
+        daemon = self.controller()
         entered, release = threading.Event(), threading.Event()
-
-        def callback():
-            entered.set()
-            if not release.wait(5):
-                raise AssertionError("callback fixture was not released")
-
-        daemon.events.deliver.side_effect = callback
+        daemon.events.deliver.side_effect = lambda: (entered.set(), release.wait(5))
         delivery = asyncio.create_task(daemon.maintain_events_once())
         try:
             self.assertTrue(await asyncio.to_thread(entered.wait, 2))
@@ -119,60 +108,26 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
             reply = await asyncio.wait_for(daemon.dispatch({"type": "call", "id": "status",
                 "binding": daemon.binding, "envelope": {"operation": "cap.status"}}), 1)
             self.assertEqual(reply["status"], 200)
-            self.assertEqual(reply["result"], {"state": "succeeded"})
             self.assertFalse(delivery.done())
             daemon.authority.maintain.assert_called_once()
         finally:
             release.set()
             await delivery
 
-    async def test_event_checkpoint_waits_for_the_controller_publication_lock(self):
+    async def test_event_callback_barrier_waits_for_sequence_and_rechecks_grant(self):
         from biomerte.controller_events import ManagedEvents
-        daemon = Mock(lock=asyncio.Lock(), publish=AsyncMock(), transport=Mock(validate=AsyncMock()))
+        daemon = self.controller()
         events = ManagedEvents.__new__(ManagedEvents)
-        events.daemon = daemon
-        events.config = {}
+        events.daemon, events.config = daemon, {}
         events.loop = asyncio.get_running_loop()
         events._barrier_override = None
-
-        async with daemon.lock:
-            barrier = asyncio.create_task(asyncio.to_thread(events.barrier))
-            done, _ = await asyncio.wait([barrier], timeout=.1)
-            self.assertFalse(done)
-            daemon.publish.assert_not_awaited()
-            daemon.transport.validate.assert_not_awaited()
-        await asyncio.wait_for(barrier, 1)
-        daemon.publish.assert_awaited_once()
-        daemon.transport.validate.assert_awaited_once_with(daemon.binding, preparing=False)
-
-    async def test_slow_signed_batch_attributes_publication_time_without_exposing_envelopes(self):
-        clock = Clock()
-        daemon = AuthorityDaemon.__new__(AuthorityDaemon)
-        daemon.binding = {"boot_epoch": "private_binding"}
-        daemon.config = {"authority_kind": "controller"}
-        daemon.lock = asyncio.Lock()
-        daemon.phase = AsyncMock(return_value={"phase": "active"})
-        daemon.authority = Mock()
-        daemon.authority.call.return_value = {"value": "private_result"}
-        daemon.transport = Mock(validate=AsyncMock())
-        durations = iter((0.25, 4.5))
-
-        async def publish():
-            clock.advance(next(durations))
-
-        daemon.publish = publish
-        messages = [{"id": str(i), "type": "call", "binding": daemon.binding,
-                     "envelope": {"operation": "cap.status", "id": "private_request"}}
-                    for i in range(2)]
-        with patch("biomerte.service_daemon.time", Mock(monotonic=clock)), \
-                self.assertLogs("biomerte.service", level="WARNING") as logs:
-            replies = await daemon.dispatch_managed_reads(messages)
-        self.assertEqual([r["result"] for r in replies], [{"value": "private_result"}] * 2)
-        log, = logs.output
-        self.assertIn("activity=batch count=2 seconds=4.750", log)
-        self.assertIn("prior_publish=0.250", log)
-        self.assertIn("result_publish=4.500", log)
-        self.assertNotIn("private_", log)
+        await asyncio.to_thread(events.barrier)
+        daemon.execution.wait_for.assert_awaited_once_with(17)
+        daemon.require_effect.assert_called_once()
+        daemon.execution.wait_for.return_value = False
+        with self.assertRaises(Fault):
+            await asyncio.to_thread(events.barrier)
+        daemon.require_effect.assert_called_once()
 
     async def test_start_fences_checks_exact_controller_grant_once_per_attempt(self):
         grant = dict(service_id="controller", manifest_revision="revision", worker_id="mac",
@@ -212,15 +167,7 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(daemon.publish.await_count, 1)
 
     async def test_event_delivery_reports_the_failing_stage_and_status_without_data(self):
-        daemon = AuthorityDaemon.__new__(AuthorityDaemon)
-        daemon.config, daemon.binding = {}, {"test": "binding"}
-        daemon.lock = asyncio.Lock()
-        daemon.event_lock = asyncio.Lock()
-        daemon.transport = Mock(validate=AsyncMock())
-        daemon.phase = AsyncMock(return_value={"phase": "active"})
-        daemon.publish = AsyncMock()
-        daemon.authority = Mock()
-        daemon.events = Mock()
+        daemon = self.controller()
         daemon.events.deliver.side_effect = Fault("private callback payload", 409)
         with self.assertLogs("biomerte.service", level="WARNING") as logs, \
              patch("biomerte.service_daemon.asyncio.sleep", side_effect=asyncio.CancelledError):
@@ -560,6 +507,104 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         standby.store.require_chunks(state)
         self.assertEqual(primary.store.chunks.get(missing), standby.store.chunks.get(missing))
         self.assertNotIn("package", self.workers.head(SERVICE))
+
+    async def test_fifty_new_blocks_use_one_diff_and_one_upload_per_peer(self):
+        from collections import Counter
+        from biomerte import checkpoint_peer
+        from biomerte.checkpoint_chunks import STATE_FORMAT, canonical
+        primary, standby = self.helpers["pi"], self.helpers["mac"]
+        requests = Counter()
+        async def lan(request):
+            requests[request.match_info["op"]] += 1
+            return await standby.lan_blocks(request)
+        app = web.Application()
+        app.router.add_post("/peer/blocks/{op}", lan)
+        url, unused = await self.server(app, tls=True)
+        standby.config.update(checkpoint_lan_url=url, helper_tls_cert_file=str(self.cert),
+                              helper_tls_key_file=str(self.tls_key))
+        target = standby.connection
+        pin = checkpoint_peer.advertisement(standby.config)["checkpoint_lan"]
+        primary.lan_peers[(target["worker_id"], target["worker_incarnation"])] = pin
+        shards = [primary.store.chunks.write_shard("sample", f"{i:02x}", canonical([i]))
+                  for i in range(50)]
+        packet = primary.store.advance(dict(format=STATE_FORMAT, authority=self.identity["node"],
+                                site="integration-site", shards=shards), self.binding)
+        await primary.publish_packet(self.binding, packet, {"pi": primary.connection, "mac": target})
+        self.assertEqual({"chunk-missing": 1, "chunk-put-many": 1}, requests)
+        self.assertEqual(checkpoint_ref(packet), standby.store.head())
+        # Re-advertising the same root consumes no block RPCs.
+        await primary.publish_packet(self.binding, packet, {"pi": primary.connection, "mac": target})
+        self.assertEqual({"chunk-missing": 1, "chunk-put-many": 1}, requests)
+
+    async def test_reconnecting_standby_pulls_500_blocks_while_owner_serves_reads(self):
+        from biomerte import checkpoint_peer
+        from biomerte.checkpoint_chunks import STATE_FORMAT, canonical
+        from collections import Counter
+        import hashlib
+
+        primary, standby = self.helpers["pi"], self.helpers["mac"]
+        await self.stop_helper("mac")
+        await self.stop_helper("pi")
+        entered, resume = asyncio.Event(), asyncio.Event()
+        requests = Counter()
+        async def lan(request):
+            requests[request.match_info["op"]] += 1
+            entered.set()
+            await resume.wait()
+            return await primary.lan_blocks(request)
+        app = web.Application()
+        app.router.add_post("/peer/blocks/{op}", lan)
+        url, unused = await self.server(app, tls=True)
+        primary.config.update(authority_kind="controller", checkpoint_lan_url=url,
+                              helper_tls_cert_file=str(self.cert), helper_tls_key_file=str(self.tls_key))
+        standby.config["authority_kind"] = "controller"
+        anchor = {}
+        async def commit(packet):
+            anchor.update(checkpoint_ref(packet), boot_epoch=self.binding["boot_epoch"], binding=None)
+        self.workers.durable_witness = types.SimpleNamespace(commit=commit, head=lambda sid: anchor or None)
+        self.start_helper("pi")
+        await self.eventually(lambda: primary.connection, "source registration")
+
+        def create_root():
+            shards = []
+            for i in range(500):
+                key = f"record-{i}"
+                kind = f"observations-{i}"
+                prefix = hashlib.sha256(key.encode()).hexdigest()[:2]
+                shards.append(primary.store.chunks.write_shard(kind, prefix, canonical([[kind, key, i]])))
+            return primary.store.advance(dict(format=STATE_FORMAT, authority=self.identity["node"],
+                site="integration-site", shards=shards), self.binding)
+        packet = await asyncio.to_thread(create_root)
+        ref = checkpoint_ref(packet)
+        await primary.publish_packet(self.binding, packet, {"pi": primary.connection})
+        self.start_helper("mac")
+        await asyncio.wait_for(entered.wait(), 4)
+        try:
+            self.assertEqual("catching_up", standby.replication)
+            candidates = await asyncio.wait_for(primary.publication_workers(self.binding), 1)
+            self.assertEqual({"pi"}, set(candidates))
+            result = await asyncio.wait_for(self.workers.rpc(primary.connection,
+                "checkpoint.chunk.missing", SERVICE, binding=self.binding, digests=[packet["digest"]]), 1)
+            self.assertEqual(200, result["status"])
+        finally:
+            resume.set()
+        await self.eventually(lambda: self.workers.links["mac", SERVICE]["retained_head"] == ref,
+                              "standby confirms the witnessed root with all blocks")
+        self.assertEqual({"chunk-get-many": 2}, requests)
+        await asyncio.to_thread(standby.store.require_chunks, packet["payload"]["state"])
+        self.assertEqual(ref, standby.store.head())
+        self.assertEqual("complete", standby.replication)
+
+        # A pinned TLS failure falls back to a single authenticated relay batch.
+        target = primary.connection
+        standby.lan_peers[(target["worker_id"], target["worker_incarnation"])] = {
+            "url": url, "cert_sha256": "a" * 64}
+        with patch.object(standby.transport, "request", wraps=standby.transport.request) as relay:
+            descriptor = packet["payload"]["state"]["shards"][0]["blocks"][0]
+            reply = await checkpoint_peer.call(standby, target, "chunk-get-many", self.binding,
+                                                blocks=[descriptor])
+            self.assertEqual(descriptor["digest"], reply["result"]["blocks"][0]["digest"])
+            self.assertEqual("/api/service-checkpoints/chunk-get-many", relay.await_args.args[0])
 
     async def cleanup(self):
         for task in self.tasks:

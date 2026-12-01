@@ -114,14 +114,18 @@ class SharedCameraRig:
   self.pending_rear=deque(maxlen=self.front.maxlen)
   self.pending_epoch=None;self.last_front_check=None;self.delayed_pairs=0
   self.defaults = copy.deepcopy(DEFAULT)
-  if not getattr(service, "legacy_rover", True):
+  self.secondary_rear = "rear" in getattr(service, "stream_profile", {"camera_roles":["front","rear"]})["camera_roles"][1:]
+  if not self.secondary_rear:
    self.defaults["rear"].update(T_front_camera_rear_camera_m=None, mount_qualification="no_rear_camera_configured")
-  self.config=validate(json.loads(self.path.read_text())) if self.path.exists() else copy.deepcopy(self.defaults)
+  self.config=validate(json.loads(self.path.read_text())) if self.path.exists() and self.secondary_rear else copy.deepcopy(self.defaults)
   self.stamp=None;self.previous=None;self.source_epoch=None;self.snapshot=None
   from rear_sensor_push import RearSensorIngress
   self.sensors=RearSensorIngress(self)
  def configure(self,value):
+  if value.get("schema") == "robot.sensor-rig/2":
+   return self.service.lidar.configure(value)
   value=validate(value)
+  if value["rear"]["enabled"] and not self.secondary_rear:raise ValueError("rear_camera_not_declared")
   if "sensor_rig" in value:
    self.service.lidar.configure(value["sensor_rig"])
   atomic_json(self.path,value)
@@ -215,7 +219,7 @@ class SharedCameraRig:
       return replace(old,image=image),when,uncertainty,paired
   return captured,t,u,None
  def _reload(self):
-  stamp=self.path.stat().st_mtime_ns if self.path.exists() else None
+  stamp=self.path.stat().st_mtime_ns if self.path.exists() and self.secondary_rear else None
   if stamp==self.stamp:return
   value=validate(json.loads(self.path.read_text())) if stamp else copy.deepcopy(self.defaults)
   if self.camera:self.camera.close();self.camera=None
@@ -324,6 +328,10 @@ class SharedCameraRig:
     self.previous=None
     self.error=type(exc).__name__+":"+str(exc)[:240];self.stop.wait(.1)
  def status(self):
+  if not self.secondary_rear:
+   cameras=[s for s in self.service.sensor_profile["sensors"] if s["type"]=="camera"]
+   return {"map_id":self.service.map_id,"enabled":bool(cameras),"configuration":{
+       "schema":"robot.sensor-rig/2","sensors":copy.deepcopy(cameras)}}
   return {"map_id":self.service.map_id,"map_ownership":"existing_front_backend_same_native_Map",
    "enabled":self.config["rear"]["enabled"],"worker_thread":self.thread.name if self.thread else None,
    "alive":bool(self.thread and self.thread.is_alive()),"processed_frames":self.processed,

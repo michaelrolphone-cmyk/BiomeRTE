@@ -65,6 +65,9 @@ class ActuatorControl:
     def __init__(self, receiver, identity, control, enabled):
         self.receiver, self.identity, self.control = receiver, identity, control
         self.enabled = enabled
+        state = getattr(getattr(getattr(receiver, "stream", None), "service", None), "state_dir", None)
+        from robot_sessions import RobotSessions
+        self.sessions = RobotSessions(state) if state is not None else None
         self.clock = self.packet = self.interval = None
         self.binding, self.sequence = None, 0
         self.lock = asyncio.Lock()
@@ -148,6 +151,8 @@ class ActuatorControl:
             current = self.current(now)
             if operation == STATUS:
                 return self.status(now)
+            if self.sessions is not None:
+                inputs = self.sessions.allow_motion(inputs)
             frames = None
             if inputs.get("mode") == "routine":
                 name = inputs.get("action")
@@ -209,6 +214,8 @@ class ActuatorControl:
                             now - self.packet["host_received_monotonic_s"] > ACTUATOR_IDLE_S or
                             self.packet["spider_motion"].get("control_source") != "socket"):
                         return
+                    if self.sessions is not None:
+                        self.sessions.allow_motion({})
                     reply = await self.send_frame(frames[index + 1], now, None)
                     if reply.get("delivery") != "queued":
                         return

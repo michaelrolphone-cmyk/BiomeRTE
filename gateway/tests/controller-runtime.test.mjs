@@ -239,11 +239,13 @@ test('native and operator failures identify a transport deadline and preserve a 
   assert.equal((await native.json()).reason,details.reason);
   assert.equal(calls[0].body,raw);
   assert.equal(JSON.parse(calls[1].body).id,args.request_id);
-  assert.equal(calls.length,2);
+  assert.equal(calls.length,4);
+  assert.equal(details.request_id,args.request_id);
+  assert.ok(calls.slice(1).every(c=>c.body===calls[1].body));
  },()=>new Response('Authority RPC deadline exceeded',{status:503}));
 });
 
-test('an ambiguous legacy 503 identifies the observed placement state without replaying the invoke',async()=>{
+test('an ambiguous legacy 503 identifies the observed placement after bounded identical retries',async()=>{
  const e={...env(),maintenanceActor:'owner',STREAM_ROUTER_SECRET:'test-secret'};
  const args={operation:'cap.acquire',arguments:{task:'test'},request_id:'one-acquire'};
  await fetched(async calls=>{
@@ -251,10 +253,112 @@ test('an ambiguous legacy 503 identifies the observed placement state without re
   assert.equal(r.structuredContent.dependency,'service_placement');
   assert.equal(r.structuredContent.reason,'awaiting_state_preparation');
   assert.deepEqual(r.structuredContent.placement,{state:'awaiting_state_preparation',worker_id:pi});
-  assert.equal(calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(calls.filter(c=>c.method==='POST').length,3);
  },url=>url.endsWith('/status')?Response.json({
   protocol:'biomerte-service-coordinator/1',services:{'site-controller':{
    service_id:'site-controller',manifest_revision:'e'.repeat(64),state:'awaiting_state_preparation',
    candidates:[],conflicting_revisions:[],desired_manifest:null,owner:{worker_id:pi}
   }}}):new Response('Service authority is unavailable',{status:503}));
+});
+
+test('a lost reply to a committed acquire reuses the signed bytes and returns the one lease',async()=>{
+ const e=env(),receipts=new Map();let posts=0;
+ await fetched(async calls=>{
+  const args={operation:'cap.acquire',arguments:{contract:'sensor:1'},request_id:'caller-key'};
+  const answer=await controllerRuntimeTool(e,'biome_invoke',args);
+  assert.deepEqual(JSON.parse(answer.content[0].text),{lease:'lease-1'});
+  assert.equal(receipts.size,1);assert.equal(posts,2);
+  assert.equal(calls[0].body,calls[1].body);
+ },(_url,request)=>{
+  posts++;const {id}=JSON.parse(request.body);
+  if(!receipts.has(id))receipts.set(id,{lease:'lease-'+(receipts.size+1)});
+  if(posts===1)throw Error('reply lost after commit');
+  return Response.json({result:receipts.get(id)});
+ });
+});
+test('explicit upstream denial of replay stops after the first attempt',async()=>{
+ const args={operation:'stream.open',arguments:{},request_id:'no-replay'};
+ await fetched(async calls=>{
+  const result=await controllerRuntimeTool(env(),'biome_invoke',args);
+  assert.equal(calls.length,1);
+  assert.equal(result.structuredContent.retry_same_id,false);
+  assert.equal(result.structuredContent.request_id,args.request_id);
+ },()=>Response.json({error:'Service authority is unavailable',retry_same_id:false},{status:503}));
+});
+test('deadline, missing socket, disconnect and checkpoint failure include the independent placement',async()=>{
+ const e={...env(),maintenanceActor:'owner',STREAM_ROUTER_SECRET:'test-secret'};
+ for(const [message,dependency,reason] of [
+  ['Authority RPC deadline exceeded','authority_rpc','reply_timeout'],
+  ['Authority socket not connected','authority_socket','not_connected'],
+  ['Authority socket disconnected','authority_socket','disconnected'],
+  ['Service checkpoint transport unavailable','checkpoint_transport','unavailable']]){
+  await fetched(async calls=>{
+   const reply=await controllerRuntimeTool(e,'biome_invoke',{operation:'cap.lease.list',arguments:{},request_id:'read-orphans'});
+   assert.deepEqual(reply.structuredContent.placement,{state:'active',worker_id:'mac'});
+   assert.equal(reply.structuredContent.dependency,dependency);assert.equal(reply.structuredContent.reason,reason);
+   assert.equal(calls.length,2);
+  },url=>url.endsWith('/status')?Response.json({protocol:'biomerte-service-coordinator/1',services:{
+   'site-controller':{service_id:'site-controller',manifest_revision:'e'.repeat(64),state:'active',
+    candidates:[],conflicting_revisions:[],desired_manifest:null,owner:{worker_id:'mac'}}}}):new Response(message,{status:503}));
+ }
+});
+test('partial aggregate health and release metadata survive failure of one status part',async()=>{
+ const e={...env(),CF_GATEWAY_COMMIT:'1'.repeat(40)},metadata={commit:'f'.repeat(40),image_digest:'sha256:'+'3'.repeat(64)};
+ await fetched(async calls=>{
+  const reply=await controllerRuntimeTool(e,'biome_status',{});
+  const report=JSON.parse(reply.content[0].text);
+  assert.equal(calls.length,1);assert.equal(JSON.parse(calls[0].body).operation,'system.status');
+  assert.equal(report.controller.site,'site');assert.deepEqual(report.health.consumer_health,{ok:true});
+  assert.equal(report.cluster,null);assert.equal(report.site_runtime.state,'degraded');
+  assert.deepEqual(report.errors,{'cluster.status':'cluster read failed'});
+  assert.deepEqual(report.components.checkpoint_helper,metadata);assert.equal(report.components.cf_gateway.commit,e.CF_GATEWAY_COMMIT);
+  assert.deepEqual(report.components.heroku_gateway,{commit:null,image_digest:null});
+ },()=>Response.json({result:{controller:{site:'site'},progress:{ok:true},errors:{'cluster.status':'cluster read failed'},
+  components:{checkpoint_helper:metadata}}}));
+});
+test('older controllers retain independent status parts when aggregate read is absent',async()=>{
+ await fetched(async calls=>{
+  const answer=JSON.parse((await controllerRuntimeTool(env(),'biome_status',{})).content[0].text);
+  assert.equal(calls.length,5);assert.ok(answer.errors['cluster.status']);
+  assert.deepEqual(answer.controller,{ok:true});assert.deepEqual(answer.health.consumer_health,{ok:true});
+ },(_url,init)=>{
+  const {operation}=JSON.parse(init.body);
+  if(['system.status','system.health'].includes(operation))return Response.json({error:'Unknown operation: '+operation},{status:404});
+  if(operation==='cluster.status')return new Response('Authority RPC deadline exceeded',{status:503});
+  return Response.json({result:{ok:true}});
+ });
+});
+
+test('band-local pressure preserves the server retry interval without an internal retry',async()=>{
+ await fetched(async calls=>{
+  const result=await controllerRuntimeTool(env(),'biome_invoke',{operation:'cap.invoke',arguments:{},request_id:'busy-read'});
+  assert.equal(calls.length,1);assert.equal(result.structuredContent.status,429);
+  assert.equal(result.structuredContent.retry_after,1);assert.equal(result.structuredContent.band,'read');
+ },()=>Response.json({error:'Managed controller is busy',band:'read',retry_after:1},{status:429}));
+});
+
+test('session MCP aliases preserve flat arguments, fencing, route and receipt identity',async()=>{
+ const {runTool}=await import('../lib/bridge.mjs');
+ const e=env();
+ await fetched(async calls=>{
+  const scenarios={acquire:{robot:'spider',task:'mapping',purpose:'survey'},renew:{session_id:'held',generation:3,ttl_s:70},
+   release:{session_id:'held',generation:3},status:{session_id:'held'}};
+  for(const [action,inputs] of Object.entries(scenarios)){
+   const result=await runTool(e,'biome_session_'+action,{...inputs,controller:mac,...(action==='status'?{}:{request_id:'id-'+action})});
+   assert.equal(result.isError,undefined);
+   const raw=JSON.parse(calls.at(-1).body);assert.deepEqual(raw.arguments,inputs);
+   assert.equal(raw.operation,'session.'+action);assert.equal(raw.controller,mac);
+   assert.ok(raw.id);if(action!=='status')assert.equal(raw.id,'id-'+action);
+  }
+  assert.ok((await runTool(e,'biome_session_release',{session_id:'held',generation:3})).isError);
+  assert.equal(calls.length,4);
+ });
+});
+test('robots discovery forwards requirements and the world coordinate goal to the authority',async()=>{
+ const {discoverPage}=await import('../lib/discovery.mjs');
+ await fetched(async calls=>{
+  const args={section:'robots',requirements:{sensors:['lidar'],localized_in:'house'},goal:{world_id:'house',x_m:1,y_m:2}};
+  const result=await discoverPage(env(),args);assert.equal(result.isError,undefined);
+  assert.deepEqual(JSON.parse(calls[0].body).arguments,args);
+ });
 });

@@ -53,7 +53,12 @@ async def upload_batch(daemon, batch, bulk):
 
 async def publish_controller(daemon):
     try:
-        state = await asyncio.to_thread(daemon.authority.snapshot)
+        execution = getattr(daemon, "execution", None)
+        if execution is None:
+            state = await asyncio.to_thread(daemon.authority.snapshot)
+        else:
+            state = await asyncio.get_running_loop().run_in_executor(
+                execution.writer, daemon.authority.snapshot)
         if state.get("format") != STATE_FORMAT:
             raise CheckpointError("Controller authority did not return a shard root")
         cache = getattr(daemon, "_controller_shard_blocks", {})

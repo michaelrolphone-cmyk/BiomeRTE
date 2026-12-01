@@ -1,4 +1,5 @@
 """Bind a vision instance and its persistent state to one robot."""
+import copy
 import fcntl
 import json
 import re
@@ -46,10 +47,11 @@ def model_definition(state, identity, *, use_builtin=True):
     if override.exists():
         model = json.loads(override.read_text())
     else:
-        name = MODELS.get(identity["model"]) if use_builtin else None
-        if not name:
+        name = MODELS.get(identity["model"], identity["model"] + "-body-model.json") if use_builtin else None
+        if not name or not Path(__file__).with_name(name).is_file():
             raise FileNotFoundError("custom_robot_model_required")
         model = json.loads(Path(__file__).with_name(name).read_text())
+    legacy_rig = isinstance(model, dict) and "rig" not in model
     if (not isinstance(model, dict) or model.get("schema_version") != 1 or
             not isinstance(model.get("model_id"), str) or not model["model_id"] or
             type(model.get("revision")) is not int or model["revision"] < 1):
@@ -79,24 +81,86 @@ def model_definition(state, identity, *, use_builtin=True):
         modes = model.get("control", {}).get("modes", {})
         if isinstance(modes.get("walk"), list) and modes["walk"]:
             modes.setdefault("gait", [*modes["walk"], "finish"])
+    # Merge missing profile fields only. Installed geometry, calibration and identities win.
+    builtin = MODELS.get(identity["model"])
+    if override.exists() and builtin:
+        base = json.loads(Path(__file__).with_name(builtin).read_text())
+        for key in ("rig", "class", "features", "locomotion", "ahrs_mounting"):
+            if key in base:
+                model.setdefault(key, base[key])
+    if "rig" not in model:
+        # A legacy custom model declares one primary camera. Never import rover peripherals.
+        camera = model.get("camera") or {}
+        role = camera.get("role", "front")
+        model["rig"] = {"schema": "robot.sensor-rig/2", "sensors": [{
+            "id": "camera." + role, "type": "camera", "facing": role,
+            "hardware": {"wire_ids": [camera.get("wire_role", role)]},
+            "T_robot_sensor": camera.get("T_robot_camera"),
+            "qualification": camera.get("mounting_qualification", "unmeasured")
+        }] if camera else []}
+    from sensor_profile import sensors, validate_rig
+    if override.exists() and builtin and legacy_rig:
+        cameras = sensors(model["rig"], "camera")
+        if cameras and "T_robot_camera" in model.get("camera", {}):
+            cameras[0]["T_robot_sensor"] = model["camera"]["T_robot_camera"]
+            cameras[0]["qualification"] = model["camera"].get("mounting_qualification", cameras[0]["qualification"])
+        for sensor in sensors(model["rig"], "lidar"):
+            mount = model.get("lidar_mounts", {}).get(sensor["facing"], {})
+            if mount.get("T_robot_sensor") is not None:
+                sensor.update(T_robot_sensor=mount["T_robot_sensor"], qualification=mount.get("qualification","installed_mount"))
+    validate_rig(model["rig"])
+    installed = Path(state) / "sensor-rig.json"
+    if installed.is_file():
+        from sensor_profile import installed_mounts
+        config = json.loads(installed.read_text())
+        if config.get("robot_id") not in (None, identity["robot_id"]):
+            raise ValueError("sensor_rig_robot_mismatch")
+        model["rig"] = installed_mounts(model["rig"], config)
+        if config.get("schema") == "rover.sensor-rig/1":
+            # Express an installed camera-relative calibration in the declared body frame.
+            from navigation_frames import compose, rigid_transform
+            primary = next(iter(sensors(model["rig"], "camera")), {})
+            front = primary.get("T_robot_sensor")
+            if front is not None:
+                for sensor in sensors(model["rig"], "lidar"):
+                    keys = [sensor["facing"], *sensor["hardware"].get("wire_ids", [])]
+                    mount = next((config["lidar"][k] for k in keys if k in config.get("lidar", {})), {})
+                    if mount.get("T_front_camera_sensor_m") is not None:
+                        measured_camera = primary["qualification"] in ("measured","calibrated","validated")
+                        qualification = ("calibrated" if measured_camera and mount.get("validated") is True
+                                         else mount.get("qualification", "installed_provisional_mount"))
+                        sensor.update(T_robot_sensor=compose(front, rigid_transform(mount["T_front_camera_sensor_m"])),
+                                      qualification=qualification)
+    secondary = Path(state) / "camera-rig.json"
+    cameras = sensors(model["rig"], "camera")
+    if len(cameras) > 1 and secondary.is_file() and cameras[0]["T_robot_sensor"] is not None:
+        rear = json.loads(secondary.read_text()).get("rear", {})
+        mount = rear.get("T_front_camera_rear_camera_m")
+        if mount is not None and cameras[1]["facing"] == "rear":
+            from navigation_frames import compose, rigid_transform
+            cameras[1].update(T_robot_sensor=compose(cameras[0]["T_robot_sensor"], rigid_transform(mount)),
+                              qualification=rear.get("mount_qualification", "installed_provisional_mount"))
     json.dumps(model, allow_nan=False)
     return model
 
 
 def prepare_robot(config, state, identity):
     """Apply robot-specific defaults before any tracker or state store is opened."""
+    definition = model_definition(state, identity)
+    from sensor_profile import sensors
+    config.setdefault("ahrs", {}).setdefault("enabled", bool(sensors(definition["rig"], "imu")))
+    config.setdefault("ultrasonic", {}).setdefault("enabled", bool(sensors(definition["rig"], "sonar")))
     if identity["robot_id"] == "rover":
         return config
-    definition = model_definition(state, identity)
     camera = config["camera"]
     receiver = camera.get("source_id")
     if not isinstance(receiver, str) or not receiver:
         raise ValueError("robot_camera_identity_required")
     if camera.get("capture_transport") == "websocket_push":
         ingress = json.loads((state / "sensor-push.json").read_text())
-        camera["role"] = ingress.get("camera_role", "front")
-        if camera["role"] not in ("front", "rear"):
-            raise ValueError("invalid_primary_camera_role")
+        cameras = sensors(definition["rig"], "camera")
+        if cameras:
+            camera["role"] = cameras[0]["facing"]
         if ingress.get("receiver_id") != receiver:
             raise ValueError("robot_camera_ingress_identity_mismatch")
         if type(ingress.get("port")) is not int or not 1 <= ingress["port"] <= 65535:
@@ -117,13 +181,16 @@ def prepare_robot(config, state, identity):
     if rig_path.is_file():
         from lidar_fusion import validate_config
         validate_config(json.loads(rig_path.read_text()), identity["robot_id"])
-    config.setdefault("ultrasonic", {"enabled": False})
-    config.setdefault("ahrs", {"enabled": False})
     config.setdefault("calibration", {
         "calibration_id": identity["robot_id"] + "-camera-unmeasured",
         "width": camera.get("expected_width", 1280),
         "height": camera.get("expected_height", 720),
         "validated": False, "provenance": "intrinsics_unmeasured", "camera_to_robot": None,
     })
+    calibration = config["calibration"]
+    if calibration.get("intrinsic_transfer"):
+        primary = next(iter(sensors(definition["rig"], "camera")), {})
+        calibration["facing"] = primary.get("facing")
+        calibration["camera_to_robot"] = copy.deepcopy(primary.get("T_robot_sensor"))
     config.setdefault("tof", {}).setdefault("state_path", str(state / "tof" / "latest.json"))
     return config

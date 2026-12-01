@@ -1,0 +1,139 @@
+import copy
+import json
+import math
+from pathlib import Path
+import tempfile
+import time
+import unittest
+
+import numpy as np
+from bno_capture import observation
+from biome_provider import stream_offers, supported_contracts
+from measure_locomotion import fit
+from robot_odometry import RobotOdometry
+from robot_profiles import model_definition
+from sensor_profile import profile_packet
+from vision_service import VisionService
+
+
+class ProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name)
+        self.identity = {"robot_id":"spider", "model":"lafvin-spider"}
+        self.profile = model_definition(self.path, self.identity)
+
+    def service(self, identity, model=None):
+        if model is not None:
+            (self.path/"robot-model.json").write_text(json.dumps(model))
+        config = {"robot":{"id":identity["robot_id"], "model":identity["model"]},
+                  "camera":{"source_id":"camera-fixture", "url":"http://camera"}}
+        service = VisionService(config, self.path, defer_backend_start=True)
+        self.addCleanup(service.close)
+        return service
+
+    def test_front_only_live_status_and_custody(self):
+        service = self.service(self.identity)
+        raw = {"receiver_id":"camera-fixture","boot_id":"boot","camera_id":"rear","capture_monotonic_us":1000000,
+               "stream_sequence":1,"frame_id":"tick","lidar":{"sensors":[
+                    {"id":"rear","address_7bit":42,"valid":False, "errors":1001},
+                    {"id":"rear","address_7bit":43,"valid":True,"observed_monotonic_us":999900}]}}
+        now = time.monotonic()
+        service.lidar.enqueue(raw, [now, now])
+        status = service.query("robot.vision.status")
+        heads = status["lidar"]["latest"]["sensors"]
+        self.assertEqual([(h["sensor_id"],h["raw"]["address_7bit"]) for h in heads], [("front",43)])
+        self.assertEqual(heads[0]["mount"]["hardware"]["board"], "rear")
+        self.assertIsNone(heads[0]["mount"]["T_robot_sensor"])
+        self.assertEqual([row["id"] for row in status["sonar"]["sensors"]], ["front"])
+        self.assertEqual(status["camera"]["facing"], "front")
+        self.assertEqual(raw["lidar"]["sensors"][1]["id"], "rear")
+        health = service.query("robot.vision.status", {"provider_only": True})
+        ready = supported_contracts(health)
+        self.assertFalse(any(op.startswith(("robot.tof.", "robot.radio.", "robot.map.radio.")) for op in ready))
+        cfg = {**self.identity,"state":str(self.path),"resource":"fixed","slots":2,"provider":"p"}
+        self.assertEqual([o["resource"] for o in stream_offers(cfg, health)], ["fixed","fixed.motion"])
+        self.assertEqual(service.query("robot.descriptor")["session"], "free")
+        self.assertEqual(service.query("robot.ahrs.status")["alignment"], "unmeasured")
+
+    def test_third_profile_and_both_wire_layouts(self):
+        rig=self.profile["rig"]
+        self.assertEqual([r["id"] for r in profile_packet(rig, {"lidar":{"sensors":[
+            {"id":"spider-tof-0"}, {"id":"spider-tof-1"}]}})["lidar"]["sensors"]], ["front"])
+        m=copy.deepcopy(self.profile)
+        m.update(profile="fixture", control={}, features=[])
+        m["rig"]["sensors"]=[dict(m["rig"]["sensors"][0], facing="rear",id="camera.rear",
+                                   hardware={"board":"front","wire_ids":["front"]})]
+        m["camera"]={"role":"rear","T_robot_camera":None}
+        ident={"robot_id":"third","model":"fixture"}
+        service=self.service(ident,m)
+        health=service.query("robot.vision.status", {"provider_only":True})
+        cfg={**ident,"resource":"third-resource","provider":"third-provider","slots":1}
+        streams=stream_offers(cfg,health)
+        self.assertEqual([(s["resource"], s["configuration"]["camera_id"]) for s in streams],
+                         [("third-resource","rear")])
+        self.assertNotIn("robot.ahrs.status:1",supported_contracts(health))
+
+    def test_camera_free_alignment_and_firmware_game_rotation(self):
+        service=self.service(self.identity)
+        args=dict(stationary_up_imu=[0,0,1],left_turn_axis_imu=[0,0,1],provenance="fixture axes")
+        self.assertEqual(service.query("robot.ahrs.align",args)["alignment"], "partial")
+        service.query("robot.ahrs.align",dict(args,forward_axis_imu=[1,0,0]))
+        self.assertEqual(service.query("robot.ahrs.status")["alignment"], "aligned")
+        self.assertTrue(np.allclose(service.body_rotation,np.eye(3)))
+        packet={"receiver_id":"fixture","boot_id":"1","capture_monotonic_us":200,
+                "bno085":{"present":True,"game_rotation_wxyz":{
+                    "valid":True,"observed_monotonic_us":190,"values":[1,0,0,0]}}}
+        self.assertEqual(observation(packet)["report"],"SH2_GAME_ROTATION_VECTOR")
+
+    def test_installed_rover_projection_migration_preserves_source_and_body_frame(self):
+        from lidar_fusion import defaults
+        saved = defaults()
+        saved["lidar"]["front"]["T_front_camera_sensor_m"][0][3] = .03
+        original = json.dumps(saved)
+        (self.path/"sensor-rig.json").write_text(original)
+        profile = model_definition(self.path, {"robot_id":"rover", "model":"rover"})
+        rig = {s["id"]:s for s in profile["rig"]["sensors"]}
+        expected = np.array(profile["camera"]["T_robot_camera"]) @ saved["lidar"]["front"]["T_front_camera_sensor_m"]
+        np.testing.assert_allclose(rig["lidar.front"]["T_robot_sensor"], expected)
+        self.assertEqual((self.path/"sensor-rig.json").read_text(), original)
+        self.assertEqual([s["facing"] for s in rig.values() if s["type"]=="camera"], ["front","rear"])
+
+    def test_measured_gait_yields_empirical_covariance(self):
+        rows = [{"action":"forward", "cycles":2,"forward_m":x,"lateral_m":y,
+                 "yaw_rad":0.,"elapsed_s":4.4} for x,y in ((.08,-.01),(.1,.01))]
+        profile = fit(self.profile, {"gaits":rows,"provenance":"foot-mark fixture"})
+        locomotion = profile["locomotion"]
+        self.assertAlmostEqual(locomotion["actions"]["forward"]["stride_m"]["value"], .045)
+        self.assertGreater(locomotion["slip_model"]["covariance"][1][1], 0)
+
+    def test_wheel_pulse_from_actual_ack_and_tape_trials(self):
+        model=model_definition(self.path,{"robot_id":"rover","model":"rover"})
+        trials=dict(straight=[{"direction":"forward","applied_pulse_ms":200,"distance_m":d,"pulses":5}
+                              for d in (.99,1.01)],turn=[{"side":"left","arc_length_m":d,"yaw_rad":math.pi}
+                                                       for d in (.9,1.)],provenance="tape fixture")
+        m=fit(model,trials)["locomotion"]
+        odom=RobotOdometry(m)
+        for seq,(mask,stamp) in enumerate([(0,0),(1,500),(0,700)],1):
+            odom.applied(dict(stage="applied",authority="a",epoch="b",generation=1,sequence=seq,
+                              commanded_mask=mask,provider_received_utc_ms=stamp), stamp/1000)
+        self.assertAlmostEqual(odom.snapshot()["delta_body_pose"][0],.2)
+        odom.applied({"type":"gap"}, 1.)
+        self.assertFalse(odom.snapshot()["continuity"])
+
+    def test_spider_firmware_epoch_and_duplicate(self):
+        odom=RobotOdometry(self.profile["locomotion"])
+        def packet(tick,x,epoch):
+            return {"receiver_id":"legs","boot_id":"boot","capture_monotonic_us":tick,
+                    "spider_motion":{"session":"s","servo_odometry":{"origin_epoch":epoch,"calibration_revision":1,
+                       "calibration_valid":True,"continuous_from_origin":True,"x_mm":x,"y_mm":0,"heading_rad":0}}}
+        odom.observe(packet(1,12,3));odom.observe(packet(2,20,3));odom.observe(packet(2,20,3))
+        self.assertEqual(odom.snapshot()["sequence"],2)
+        self.assertAlmostEqual(odom.snapshot()["delta_body_pose"][0],.008)
+        odom.observe(packet(3,0,4))
+        self.assertIsNone(odom.snapshot()["delta_body_pose"])
+
+
+if __name__ == "__main__":
+    unittest.main()

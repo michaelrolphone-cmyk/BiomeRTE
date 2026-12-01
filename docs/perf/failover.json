@@ -1,0 +1,12 @@
+{
+  "format": "managed-failover/1",
+  "owner_loss_after_release_s": 1.0240506420000202,
+  "owner_loss_after_local_commit_s": 1.0011813330002042,
+  "standby_lease_state": "released",
+  "standby_generation": 2,
+  "retained_local_write": true,
+  "last_window_write_recovered": false,
+  "failure_detection_elapsed_s": 30.082,
+  "recovery_elapsed_wall_s": 31.16,
+  "route": "signed managed runtime over TLS; standby SQLite and in-process gateway high water; owner helper and authority stopped"
+}

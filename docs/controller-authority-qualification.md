@@ -75,6 +75,30 @@ Each host receives the same logical scope and credentials, with its own worker I
 
 The current controller scope digest binds authority kind, service, logical identity, site, sorted controller aliases, explicit operator actors/mappings, replication policy and event default alias. Generate bootstrap state using the same release and exact scope configuration that the helpers will load. Do not compute the bootstrap digest with the old physical-service scope function.
 
+#### Checkpoint LAN transport
+
+Use a stable private IP for each helper. In that host's `service.json`, set
+`checkpoint_lan_url` to its reachable HTTPS origin, for example
+`https://192.168.1.23:8872`. The helper uses the configured TLS certificate and
+private key and registers the SHA-256 fingerprint of its leaf certificate with
+the authenticated coordinator. Peers authenticate with the scoped checkpoint
+key, the intended worker incarnation and the current coordinator epoch.
+
+For Docker bridge networking, set `checkpoint_lan_bind` to `0.0.0.0` inside
+the container and publish the port on the host's LAN interface, for example
+`-p 192.168.1.23:8872:8872/tcp`. A separate LAN port serves the peer block API.
+A deployment can also advertise the existing HTTPS helper port. In both cases,
+each service keeps its host-specific LAN address in its helper configuration.
+
+After registration, POST `{"service_id":"SERVICE","workers":[],"membership_only":true}`
+to the coordinator's authenticated `/api/service-checkpoints/status` endpoint.
+Check the URL and certificate fingerprint for each intended worker incarnation.
+The helper retries block transfers through the coordinator after a LAN failure.
+An upgraded standby that joins behind an established durable witness pulls the
+exact signed root and its missing blocks. Its health moves from `catching_up`
+to `complete` after it retains the verified bytes. Initial custody continues to
+require the configured replicas.
+
 The private logical `node.json` can contain:
 
 ```json

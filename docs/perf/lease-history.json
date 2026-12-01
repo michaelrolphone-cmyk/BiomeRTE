@@ -1,0 +1,20 @@
+{
+  "format": "managed-lease-history/1",
+  "seed": 712,
+  "operations": 10000,
+  "resources": 3,
+  "rounds": 834,
+  "call_counts": {
+    "cap.acquire 200": 985,
+    "cap.acquire 409": 3048,
+    "cap.invoke 200": 517,
+    "cap.invoke 409": 1472,
+    "cap.release 200": 983,
+    "cap.release 409": 1006,
+    "cap.renew 200": 1006,
+    "cap.renew 409": 983
+  },
+  "violations": 0,
+  "elapsed_s": 8.098,
+  "boundary": "ManagedExecution writer and SQLite WAL; trusted local operator; placement held constant; witness transport excluded"
+}

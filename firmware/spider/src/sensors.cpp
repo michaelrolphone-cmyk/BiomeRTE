@@ -17,6 +17,9 @@ namespace {
 constexpr uint8_t tofMuxAddress = 0x70;
 constexpr uint8_t tofAddress = 0x29;
 constexpr uint8_t directTofAddresses[] = {0x2a, 0x2b};
+// The installed forward-facing module is connected to the second harness port.
+constexpr uint8_t mountedTofPorts[] = {1};
+constexpr uint8_t maxProbeAttempts = 3;
 #if defined(CONFIG_SCCB_HARDWARE_I2C_PORT1) && CONFIG_SCCB_HARDWARE_I2C_PORT1
 constexpr int sensorBus = 0;
 #elif defined(CONFIG_SCCB_HARDWARE_I2C_PORT0) && CONFIG_SCCB_HARDWARE_I2C_PORT0
@@ -45,6 +48,7 @@ struct Reading {
     Grid grids[2];
     ImuReport rotation, acceleration, gyro, magnetic, linearAcceleration;
     bool imuPresent;
+    bool tofMultiplexed;
 };
 
 Reading latest{};
@@ -89,7 +93,7 @@ bool startRanging(uint8_t index, bool mux, bool peerOnline) {
     const uint8_t peer = 1 - index;
     uint8_t address = tofAddress;
     if (!mux) {
-        digitalWrite(pins::tofEnable[peer], LOW);
+        if (!peerOnline) digitalWrite(pins::tofEnable[peer], LOW);
         digitalWrite(pins::tofEnable[index], HIGH);
         vTaskDelay(pdMS_TO_TICKS(2));
         // LPn gates I²C. A powered head may already retain its assigned address.
@@ -115,16 +119,21 @@ void lidarWorker(void*) {
     tofWire.setTimeOut(20);
     const bool mux = probeTof(tofMuxAddress);
     if (mux) {
-        for (int pin : pins::tofEnable) digitalWrite(pin, HIGH);
+        portENTER_CRITICAL(&readingLock);
+        latest.tofMultiplexed = true;
+        portEXIT_CRITICAL(&readingLock);
+        for (uint8_t port : mountedTofPorts) digitalWrite(pins::tofEnable[port], HIGH);
     }
     int64_t nextAttempt[2] = {};
     bool online[2] = {};
+    uint8_t attempts[2] = {};
     for (;;) {
-        for (uint8_t i = 0; i < 2; ++i) {
+        for (uint8_t i : mountedTofPorts) {
             const int64_t now = esp_timer_get_time();
-            if (!online[i] && now < nextAttempt[i]) continue;
+            if (!online[i] && (now < nextAttempt[i] || attempts[i] >= maxProbeAttempts)) continue;
             const bool selected = !mux || selectMuxChannel(i);
             if (!online[i]) {
+                ++attempts[i];
                 online[i] = selected && startRanging(i, mux, online[1 - i]);
                 nextAttempt[i] = esp_timer_get_time() + retryUs;
             }
@@ -140,6 +149,7 @@ void lidarWorker(void*) {
                     fresh.status[zone] = lidarResult.target_status[zone];
                 }
                 gotSample = true;
+                attempts[i] = 0;
             }
             portENTER_CRITICAL(&readingLock);
             auto& previous = latest.grids[i];
@@ -295,10 +305,12 @@ void appendSensors(JsonDocument& packet, int64_t tickUs) {
     auto tof = packet["lidar"].to<JsonObject>();
     tof["model"] = "VL53L5CX";
     auto grids = tof["sensors"].to<JsonArray>();
-    for (size_t i = 0; i < 2; ++i) {
+    for (uint8_t i : mountedTofPorts) {
         const auto& grid = snapshot.grids[i];
         auto row = grids.add<JsonObject>();
         row["id"] = i == 0 ? "spider-tof-0" : "spider-tof-1";
+        row["address_7bit"] = snapshot.tofMultiplexed ? tofAddress : directTofAddresses[i];
+        if (snapshot.tofMultiplexed) row["mux_channel"] = i;
         row["resolution"] = 64;
         row["present"] = grid.present;
         const bool valid = grid.present && fresh(grid.observedUs, tickUs, lidarFreshUs);

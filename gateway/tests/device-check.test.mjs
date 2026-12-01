@@ -95,12 +95,12 @@ test('only POST is accepted for an authenticated device check',async()=>{
   assert.equal(f.sql.prepare('SELECT count(*) n FROM bridge_jobs').get().n,0);
  }finally{f.sql.close()}
 });
-test('unregistered legacy bridge credential retains its existing default check',async()=>{
+test('legacy bridge check uses the live default when the preferred controller is stale',async()=>{
  const f=await fixture();try{
   f.env.BIOME_BRIDGE_PIN=await hexHash(await hexHash(f.tokens.legacy)+'\n');
-  const {request}=await finish(f,f.send('/bridge/check',{},'legacy'),'pi');
+  const {request}=await finish(f,f.send('/bridge/check',{},'legacy'),'mac');
   assert.equal(request.name,'biome_status');
-  assert.deepEqual(request.arguments,{controller_owner:'pi'});
+  assert.deepEqual(request.arguments,{controller_owner:'mac'});
  }finally{f.sql.close()}
 });
 test('registered identity takes precedence when the credential also matches legacy authorization',async()=>{
@@ -179,12 +179,36 @@ test('ordinary operator status still uses the logical authority when device reco
    assert.equal(call.auth.actor,declaration.operator_actor);
    assert.ok(call.auth.signature);
    assert.equal(request.redirect,'manual');
-   return Response.json({result:{node:declaration.authority,site:'site'}});
+   assert.equal(call.operation,'system.status');
+   return Response.json({result:{controller:{node:declaration.authority,site:'site'},progress:{},cluster:{},errors:{}}});
   });
   const reply=await runTool(f.env,'biome_status',{controller:f.mac});
   assert.equal(reply.isError,undefined);
   assert.equal(JSON.parse(reply.content[0].text).node,declaration.authority);
-  assert.equal(fetch.mock.callCount(),3);
+  assert.equal(fetch.mock.callCount(),1);
   assert.equal(f.sql.prepare('SELECT count(*) n FROM bridge_jobs').get().n,0);
+ }finally{f.sql.close()}
+});
+
+test('controller discovery probes the runtime independently of heartbeats and retains last healthy time',async t=>{
+ const f=await fixture();
+ try{
+  managed(f);
+  const {discoverPage}=await import('../lib/discovery.mjs');
+  let online=true;
+  t.mock.method(globalThis,'fetch',async(_url,req)=>{
+   assert.equal(JSON.parse(req.body).operation,'system.status');
+   return online?Response.json({result:{controller:{},cluster:{placement_binding:{worker_id:'mac'}},progress:{},errors:{}}})
+    :new Response('Authority RPC deadline exceeded',{status:503});
+  });
+  const read=async()=>JSON.parse((await discoverPage(f.env,{section:'controllers'})).content[0].text);
+  const first=(await read()).site_runtime;
+  assert.equal(first.state,'active');assert.equal(first.owner,'mac');assert.ok(first.last_ok_at>0);
+  online=false;
+  const page=await read();
+  assert.equal(page.controllers.find(c=>c.label==='mac').ready,true);
+  assert.equal(page.site_runtime.state,'degraded');
+  assert.equal(page.site_runtime.last_ok_at,first.last_ok_at);
+  assert.equal(page.site_runtime.last_error['system.status'].reason,'reply_timeout');
  }finally{f.sql.close()}
 });

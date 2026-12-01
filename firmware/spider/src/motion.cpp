@@ -375,6 +375,14 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
         odom["continuous_from_origin"] = state.continuous;
         odom["x_mm"] = state.xMm; odom["y_mm"] = state.yMm;
         odom["heading_rad"] = state.yawRad; odom["integrated_travel_mm"] = state.travelMm;
+        odom["rejected_steps"] = state.rejected;
+        if (state.tracking == Tracking::Estimated) {
+            auto delta = odom["latest_body_delta"].to<JsonObject>();
+            delta["x_mm"] = state.stepXMm;
+            delta["y_mm"] = state.stepYMm;
+            delta["yaw_rad"] = state.stepYawRad;
+            odom["fit_residual_mm"] = state.residualMm;
+        }
         odom["displacement_mm"] = hypotf(state.xMm, state.yMm);
         auto legs = status["legs_body_mm"].to<JsonObject>();
         const char* names[] = {"front_right","rear_right","front_left","rear_left"};

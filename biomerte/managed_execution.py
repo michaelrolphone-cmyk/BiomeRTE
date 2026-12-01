@@ -1,0 +1,204 @@
+"""Schedule managed controller transactions independently of checkpoint transport."""
+import asyncio
+import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+
+from .api import OPERATIONS
+from .runtime_metrics import metrics
+from .store import Fault
+
+
+def read_only(message):
+    if message.get("type") in ("inspect", "capability_demand"):
+        return True
+    name = (message.get("envelope") or {}).get("operation")
+    entry = OPERATIONS.get(name) if isinstance(name, str) else None
+    return bool(message.get("type") == "call" and entry and not entry[2])
+
+
+def resource_key(message):
+    args = (message.get("envelope") or {}).get("arguments") or message.get("scope") or {}
+    if not isinstance(args, dict):
+        return None
+    for field in ("resource_id", "resource", "lease_id", "lease", "stream_session", "session",
+                  "provider_id", "provider"):
+        value = args.get(field)
+        if isinstance(value, str) and value:
+            return (field.removesuffix("_id"), value)
+    return None
+
+
+def requires_witness(message, result):
+    operation = (message.get("envelope") or {}).get("operation")
+    if operation in ("cap.acquire", "cap.renew", "cap.release", "cap.fenced", "cap.submit", "session.acquire",
+                     "session.release", "robot.session.acquire", "robot.session.release"):
+        return True
+    return (operation == "cap.invoke" and isinstance(result, dict)
+            and "relay" in str(result.get("contract", "")).lower())
+
+
+def hands_out_work(message):
+    operation = (message.get("envelope") or {}).get("operation")
+    return (message.get("type") in ("inspect", "capability_demand")
+            or operation in ("provider.poll", "stream.inspect", "stream.attach", "stream.resume"))
+
+
+class ManagedExecution:
+    def __init__(self, daemon):
+        self.daemon = daemon
+        self.store = daemon.app.stores["site"]
+        self.reader_handles = []
+        self.reader_lock = threading.Lock()
+        self.readers = ThreadPoolExecutor(max_workers=16, thread_name_prefix="controller-read",
+                                          initializer=self.bind_reader)
+        self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="controller-write",
+                                         initializer=self.store.bind_writer)
+        self.queue = asyncio.Queue()
+        self.writer_task = None
+        self.transaction_finished = None
+        self.keys = {}
+        self.changed = asyncio.Event()
+        self.acknowledged = asyncio.Condition()
+        self.sequence = self.published = self.witness_sequence = 0
+        self.activation_lock = asyncio.Lock()
+        self.active_phase = False
+        self.dirty_since = None
+
+    def bind_reader(self):
+        connection = self.store.bind_reader()
+        with self.reader_lock:
+            self.reader_handles.append(connection)
+
+    def dirty(self, witnessed=False):
+        self.sequence += 1
+        if witnessed:
+            self.witness_sequence = self.sequence
+        if self.dirty_since is None:
+            self.dirty_since = time.monotonic()
+        self.changed.set()
+        metrics.dirty(self.sequence)
+        return self.sequence
+
+    async def read(self, fn, *args):
+        return await asyncio.get_running_loop().run_in_executor(self.readers, fn, *args)
+
+    @asynccontextmanager
+    async def serialize(self, key):
+        if key is None:
+            yield
+            return
+        slot = self.keys.setdefault(key, [asyncio.Lock(), 0])
+        slot[1] += 1
+        try:
+            async with slot[0]:
+                yield
+        finally:
+            slot[1] -= 1
+            if not slot[1]:
+                del self.keys[key]
+
+    async def write(self, key, fn, *, message=None, check_dirty=False, deadline=None):
+        async with self.serialize(key):
+            future = asyncio.get_running_loop().create_future()
+            self.queue.put_nowait((future, fn, message, check_dirty, deadline))
+            if self.writer_task is None or self.writer_task.done():
+                self.writer_task = asyncio.create_task(self.drain())
+            return await future
+
+    async def drain(self):
+        loop = asyncio.get_running_loop()
+        while not self.queue.empty():
+            future, fn, message, check_dirty, deadline = self.queue.get_nowait()
+            if future.cancelled():
+                continue
+            try:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise Fault("Managed controller request expired before dispatch", 503)
+                self.daemon.require_effect()
+                self.transaction_finished = loop.create_future()
+                def transaction():
+                    self.daemon.require_effect()
+                    with self.store.effect_guard(self.daemon.require_effect) as changed_fences:
+                        result = fn()
+                    changed = changed_fences[1] or (check_dirty and self.daemon.authority.checkpoint_is_dirty())
+                    return result, changed, changed_fences[0]
+                result, changed, changed_fences = await loop.run_in_executor(self.writer, transaction)
+                witness = changed_fences or requires_witness(message or {}, result)
+                sequence = self.dirty(witness) if changed else self.witness_sequence
+                if not future.done():
+                    future.set_result((result, sequence, witness))
+            except Exception as exc:
+                if not future.done():
+                    future.set_exception(exc)
+            finally:
+                if self.transaction_finished is not None:
+                    self.transaction_finished.set_result(None)
+                    self.transaction_finished = None
+
+    async def handout(self, fn, message, deadline):
+        # A SQLite commit may become visible just before the event loop marks
+        # its sequence dirty. Wait for that one commit's bookkeeping, then
+        # repeat the authenticated read if its physical fence has changed.
+        while deadline is None or time.monotonic() < deadline:
+            before = self.witness_sequence
+            result = await self.read(fn, message)
+            current = self.transaction_finished
+            if current is not None:
+                await asyncio.shield(current)
+            version = self.witness_sequence
+            if not await self.wait_for(version):
+                raise Fault("Witnessed work is pending", 503)
+            if before == version == self.witness_sequence:
+                return result
+        raise Fault("Managed controller request expired before dispatch", 503)
+
+    async def wait_for(self, seq):
+        async with self.acknowledged:
+            try:
+                await asyncio.wait_for(self.acknowledged.wait_for(lambda: self.published >= seq),
+                                       self.daemon.config.get("witness_wait_s", 5))
+                return True
+            except asyncio.TimeoutError:
+                return False
+
+    async def publisher(self):
+        delay = 1
+        while True:
+            try:
+                try:
+                    await asyncio.wait_for(self.changed.wait(), 60)
+                except asyncio.TimeoutError:
+                    pass
+                if not self.active_phase:
+                    await asyncio.sleep(1)
+                    continue
+                if self.dirty_since is not None:
+                    due = self.dirty_since + min(2, self.daemon.config.get("publish_debounce_s", 1))
+                    await asyncio.sleep(max(0, due - time.monotonic()))
+                self.changed.clear()
+                self.dirty_since = None
+                sequence = self.sequence
+                async with self.daemon.lock:
+                    await asyncio.wait_for(self.daemon.publish(), 30)
+                async with self.acknowledged:
+                    self.published = sequence
+                    metrics.published(sequence)
+                    self.acknowledged.notify_all()
+                delay = 1
+            except Exception as exc:
+                self.changed.set()
+                await asyncio.sleep(delay)
+                self.daemon.log_publication_failure(exc, delay)
+                delay = min(30, delay * 2)
+
+    async def close(self):
+        if self.writer_task:
+            await self.writer_task
+        await asyncio.get_running_loop().run_in_executor(self.writer, self.store.unbind_writer)
+        self.readers.shutdown(wait=True, cancel_futures=True)
+        for db in self.reader_handles:
+            db.close()
+        self.reader_handles.clear()
+        self.writer.shutdown(wait=True, cancel_futures=True)

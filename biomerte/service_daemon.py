@@ -17,6 +17,8 @@ from collections import Counter
 from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from .runtime_metrics import metrics
+from . import checkpoint_peer
 from .app import Application
 from .store import Store, Fault
 from .service_checkpoint import (
@@ -27,16 +29,11 @@ from .service_authority import ScopedAuthority
 from .controller_authority import ControllerAuthority
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
                                 UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest, iter_records)
+from .managed_execution import ManagedExecution, hands_out_work, read_only, resource_key
 from .docker_services import container_name
 
 LOG = logging.getLogger("biomerte.service")
 MAX_BODY = 32 * 1024 * 1024
-RECOVERY_BANDS = ("submission", "provider_progress", "result_status", "inspection",
-                  "attachment", "lease_status", "lease_demand")
-BATCHABLE_BANDS = frozenset(("diagnostic", "read", "discovery", "registry",
-                             "reservation", "fence", *RECOVERY_BANDS))
-
-
 class StageTimes:
     """Measure completed stages using fixed labels and a monotonic clock."""
     def __init__(self):
@@ -93,12 +90,20 @@ class Transport:
         if parts.scheme != "https" or parts.username or parts.password or parts.query or parts.fragment:
             raise CheckpointError("HTTPS coordinator origin required")
         self.key = secret(config["coordinator_key_file"])
+        self.grants = {}
+        self.revoked = set()
+        self.validation_lock = asyncio.Lock()
+        self.membership = None
+        self.membership_lock = asyncio.Lock()
+        self.membership_revision = 0
 
     async def request(self, path, body=None):
+        metrics.request(path)
         # Root manifests contain thousands of repetitive block descriptors.
         # aiohttp servers decode standard HTTP content encoding before parsing JSON.
-        compress = ("gzip" if path == "/api/service-checkpoints/replicate" and body
-                    and "package" in body.get("checkpoint", {}) else None)
+        bulk = path == "/api/service-checkpoints/chunk-put-many" or (
+            path == "/api/service-checkpoints/replicate" and body and "package" in body.get("checkpoint", {}))
+        compress = "gzip" if bulk else None
         async with self.session.request(
                 "GET" if body is None else "POST", self.origin+path,
                 json=body, compress=compress, headers={"Authorization":"Bearer "+self.key},
@@ -109,17 +114,69 @@ class Transport:
             return await response.json()
 
     async def validate(self, current_binding, preparing=True):
-        started = time.monotonic()
-        value = await self.request("/api/service-coordinator/"+
-            ("validate-preparation" if preparing else "validate"), binding(current_binding))
-        ttl = value.get("lease_ttl_s",0)
-        if (value.get("valid") is not True or value.get("boot_epoch") != current_binding["boot_epoch"]
-                or type(ttl) not in (int,float) or time.monotonic() >= started+ttl):
-            raise Fault("Service grant is stale or unavailable",503)
-        return value
+        return await self.check_grant(current_binding, preparing)
+
+    def revoke(self, current_binding):
+        key = tuple(binding(current_binding).values())
+        self.revoked.add(key)
+        self.grants.pop((key, True), None)
+        self.grants.pop((key, False), None)
+
+    def cached_grant(self, current_binding, preparing=False):
+        key = tuple(binding(current_binding).values())
+        entry = self.grants.get((key, preparing))
+        if key in self.revoked or not entry or time.monotonic() >= entry[0]:
+            raise Fault("Service placement grant_expired", 503)
+        return entry[1]
+
+    async def check_grant(self, current_binding, preparing=False, *, refresh=False):
+        current_binding = binding(current_binding)
+        key = tuple(current_binding.values())
+        async with self.validation_lock:
+            if key in self.revoked:
+                raise Fault("Service placement grant_expired", 503)
+            managed = self.config.get("authority_kind") == "controller"
+            if managed and not refresh:
+                entry = self.grants.get((key, preparing))
+                if entry and time.monotonic() < entry[0]:
+                    return entry[1]
+            started = time.monotonic()
+            value = await self.request("/api/service-coordinator/"+
+                ("validate-preparation" if preparing else "validate"), current_binding)
+            ttl = value.get("lease_ttl_s", 0)
+            if (value.get("valid") is not True or value.get("boot_epoch") != current_binding["boot_epoch"]
+                    or type(ttl) not in (int, float) or not math.isfinite(ttl) or key in self.revoked):
+                self.grants.pop((key, preparing), None)
+                raise Fault("Service placement grant_expired", 503)
+            deadline = started + ttl - (max(3, ttl / 3) if managed else 0)
+            if time.monotonic() >= deadline:
+                self.grants.pop((key, preparing), None)
+                raise Fault("Service placement grant_expired", 503)
+            # Drop expired entries, including placements that have moved to another owner.
+            self.grants = {k: entry for k, entry in self.grants.items()
+                           if entry[0] > time.monotonic()}
+            self.grants[(key, preparing)] = (deadline, value)
+            if not preparing:
+                self.grants[(key, True)] = (deadline, value)
+            return value
+
+    def invalidate_membership(self):
+        self.membership = None
+        self.membership_revision += 1
 
     async def candidates(self):
-        status = await self.request("/api/service-coordinator/status")
+        async with self.membership_lock:
+            if self.membership and self.membership[0] > time.monotonic():
+                return self.membership[1]
+            revision = self.membership_revision
+            status = await self.request("/api/service-coordinator/status")
+            result = self._candidates(status)
+            if revision == self.membership_revision:
+                ttl = self.config.get("incarnation_check_s", 10) if self.config.get("authority_kind") == "controller" else 0
+                self.membership = (time.monotonic() + ttl, result)
+            return result
+
+    def _candidates(self, status):
         service = status.get("services",{}).get(self.config["service_id"],{})
         by_worker = {}
         ambiguous = set()
@@ -128,6 +185,8 @@ class Transport:
             if worker in by_worker and by_worker[worker]["worker_incarnation"] != row["worker_incarnation"]:
                 ambiguous.add(worker)
             by_worker[worker] = {key:row[key] for key in ("worker_id","worker_incarnation")}
+            if row.get("checkpoint_lan"):
+                by_worker[worker]["checkpoint_lan"] = row["checkpoint_lan"]
         return status, {worker:row for worker,row in by_worker.items() if worker not in ambiguous}
 
 
@@ -137,6 +196,7 @@ async def local_rpc(session, url, token, body, timeout=15, ca_file=None):
         raise CheckpointError("Invalid private adapter URL")
     tls=ssl.create_default_context(cafile=ca_file) if parsed.scheme=="https" and ca_file else None
     async with session.post(url,json=body,headers={"Authorization":"Bearer "+token},
+                            compress="gzip" if body.get("operation") == "chunk_put_many" else None,
                             allow_redirects=False,timeout=ClientTimeout(total=timeout),ssl=tls) as response:
         if response.status != 200:
             raise Fault("Private adapter returned HTTP"+str(response.status),response.status)
@@ -291,8 +351,8 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
 
 class CheckpointHelper:
     def __init__(self, config, session):
-        if config.get("authority_kind") == "controller" and os.environ.get("BIOME_SITE_ROLLBACK_JOURNAL") == "1":
-            config = dict(config, site_rollback_journal=True)
+        if config.get("authority_kind") == "controller" and "BIOME_SITE_ROLLBACK_JOURNAL" in os.environ:
+            config = dict(config, site_rollback_journal=os.environ["BIOME_SITE_ROLLBACK_JOURNAL"] == "1")
         self.config,self.session = config,session
         self.transport = Transport(session,config)
         self.token = secret(config["helper_key_file"])
@@ -302,6 +362,10 @@ class CheckpointHelper:
             rollback_journal=config.get("site_rollback_journal") is True)
         self.lock = asyncio.Lock()
         self.connection = None
+        self.registered_epoch = None
+        self.lan_peers = {}
+        self.catching_up = set()
+        self.membership_dirty = False
         self.replication = "unobserved"
         self.health_proof = None
         self.replica_blocks = {}
@@ -320,7 +384,14 @@ class CheckpointHelper:
 
     async def workers(self):
         status, available = await self.transport.candidates()
-        return status, {w:available[w] for w in self.config["replica_workers"] if w in available}
+        workers = {}
+        for worker in self.config["replica_workers"]:
+            if worker in available:
+                row = available[worker]
+                workers[worker] = {k: row[k] for k in ("worker_id", "worker_incarnation")}
+                if row.get("checkpoint_lan"):
+                    self.lan_peers[(worker, row["worker_incarnation"])] = row["checkpoint_lan"]
+        return status, workers
 
     async def status(self, observation=None, *, membership_only=False):
         status, workers = observation if observation is not None else await self.workers()
@@ -335,7 +406,7 @@ class CheckpointHelper:
         if value["boot_epoch"] != status["boot_epoch"]:
             raise Fault("Witness restarted during checkpoint inspection", 503)
         if controller:
-            linked = {}
+            linked, catching_up = {}, set()
             for row in value["workers"]:
                 worker = row["worker_id"]
                 if worker not in self.config["replica_workers"]:
@@ -343,10 +414,15 @@ class CheckpointHelper:
                 expected = workers.get(worker)
                 if not expected or row["worker_incarnation"] != expected["worker_incarnation"]:
                     raise Fault("Checkpoint helper incarnation changed during inspection", 503)
+                if row.get("catching_up") is True:
+                    catching_up.add((worker, row["worker_incarnation"]))
                 # A registered helper remains in the replication set even
                 # when its latest status RPC fails.
-                linked[worker] = expected
+                linked[worker] = {k: expected[k] for k in ("worker_id", "worker_incarnation")}
+                if row.get("checkpoint_lan"):
+                    self.lan_peers[(worker, row["worker_incarnation"])] = row["checkpoint_lan"]
             workers = linked
+            self.catching_up = catching_up
         return value, workers
 
     def replica_key(self, b, worker):
@@ -392,9 +468,21 @@ class CheckpointHelper:
             return workers
         # A successful commit still needs every candidate's exact durable ACK.
         # A stale warm identity therefore fails closed into fresh link discovery.
-        if not refresh and all(self.replica_key(b, peer) in self.replica_blocks for peer in peers):
+        if (not refresh and not getattr(self, "membership_dirty", False)
+                and all(self.replica_key(b, peer) in self.replica_blocks for peer in peers)):
             return workers
-        observed, linked = await self.status(observation, membership_only=refresh)
+        self.membership_dirty = False
+        observed, linked = await self.status(observation, membership_only=True)
+        live_keys = {self.replica_key(b, target) for target in linked.values()}
+        self.replica_blocks = {key: blocks for key, blocks in self.replica_blocks.items() if key in live_keys}
+        if self.catching_up:
+            # Only the gateway can offer this exception: a durable witness
+            # already holds the head and a negotiated peer will fetch it.
+            return {worker: row for worker, row in linked.items()
+                    if (worker, row["worker_incarnation"]) not in self.catching_up}
+        if not refresh and any(self.replica_key(b, target) not in self.replica_blocks
+                               for worker, target in linked.items() if worker != self.config["worker_id"]):
+            observed, linked = await self.status(observation)
         if not refresh:
             await self.seed_verified_blocks(b, observed, linked)
         return linked
@@ -439,7 +527,11 @@ class CheckpointHelper:
     async def chunk_put_many(self, body):
         b = binding(body.get("binding"))
         await self.validate(b)
-        blocks = body.get("blocks")
+        receipts = await self.store_batch(body.get("blocks"))
+        await self.validate(b)
+        return {"receipts": receipts}
+
+    async def store_batch(self, blocks):
         if not isinstance(blocks, list) or not 1 <= len(blocks) <= UPLOAD_BATCH_BLOCKS:
             raise CheckpointError("Bounded nonempty checkpoint block batch required")
         # Account for per-block base64 padding without decoding an oversized batch.
@@ -457,59 +549,36 @@ class CheckpointHelper:
             if digest in seen or size > UPLOAD_BATCH_BYTES:
                 raise CheckpointError("Duplicate or oversized checkpoint block batch")
             seen.add(digest)
-        receipts = await asyncio.to_thread(lambda: [self.store_block(block) for block in blocks])
-        await self.validate(b)
-        return {"receipts": receipts}
+        return await asyncio.to_thread(lambda: [self.store_block(block) for block in blocks])
 
     async def replicate_chunks(self, b, packet, targets):
         refs = state_blocks(packet["payload"]["state"])
-        if refs is None:
-            return
-        for target in targets:
-            cache_key = self.replica_key(b, target)
-            known = self.replica_blocks.get(cache_key, set())
-            keys = [key for key in refs if key not in known]
-            for offset in range(0, len(keys), 256):
-                asked = keys[offset:offset + 256]
-                reply = await self.transport.request("/api/service-checkpoints/chunk-missing", {
-                    "service_id": self.config["service_id"], "worker": target,
-                    "binding": b, "digests": asked})
-                missing = reply.get("result", {}).get("missing")
-                if (reply.get("status") != 200 or not isinstance(missing, list) or
-                        len(missing) != len(set(missing)) or not set(missing).issubset(asked)):
-                    raise Fault("Invalid replica missing-block receipt", 503)
-                for key in missing:
-                    raw = await self._chunk_call("get", key)
-                    reply = await self.transport.request("/api/service-checkpoints/chunk-put", {
-                        "service_id": self.config["service_id"], "worker": target, "binding": b,
-                        "chunk": {"digest": key, "data": base64.b64encode(raw).decode("ascii")}})
-                    value = reply.get("result", {})
-                    if (reply.get("status") != 200 or value.get("digest") != key or
-                            value.get("bytes") != refs[key] or value.get("durable") is not True):
-                        raise Fault("Replica did not durably acknowledge exact block", 503)
+        if refs is not None:
+            results = await asyncio.gather(*(checkpoint_peer.replicate(self, target, b, refs, metrics)
+                                              for target in targets), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+
+    async def lan_blocks(self, request):
+        worker, epoch = self.connection, self.registered_epoch
+        if not worker or not epoch or not request.secure or request.headers.get("Origin"):
+            raise web.HTTPForbidden()
+        token = checkpoint_peer.peer_token(self, worker, epoch)
+        if not hmac.compare_digest(request.headers.get("Authorization", ""), "Bearer " + token):
+            raise web.HTTPUnauthorized()
+        op = request.match_info["op"]
+        if op not in {"chunk-put-many", "chunk-missing", "chunk-get", "chunk-get-many"}:
+            raise web.HTTPNotFound()
+        body = await request.clone(client_max_size=2 * UPLOAD_BATCH_BYTES).json()
+        if not isinstance(body, dict) or body.get("service_id") != self.config["service_id"] or body.get("worker") != worker or (body.get("binding") or {}).get("boot_epoch") != epoch:
+            raise web.HTTPConflict()
+        kind = "checkpoint.chunk." + op.removeprefix("chunk-").replace("-", "_")
+        result = await self.worker_reply(dict(body, type=kind, boot_epoch=epoch, **worker), worker, epoch)
+        return web.json_response(result, status=result["status"])
 
     async def fetch_chunks(self, b, packet, source):
-        self.store.verify(packet)
-        refs = state_blocks(packet["payload"]["state"])
-        if refs is None:
-            return
-        missing = await self._chunk_call("missing", refs)
-        if missing and source is None:
-            raise Fault("Current controller blocks are unavailable", 503)
-        for key in missing:
-            reply = await self.transport.request("/api/service-checkpoints/chunk-get", {
-                "service_id": self.config["service_id"], "worker": source,
-                "binding": b, "chunk": {"digest": key}})
-            value = reply.get("result", {})
-            if (reply.get("status") != 200 or value.get("digest") != key or
-                    value.get("bytes") != refs[key] or not isinstance(value.get("data"), str) or
-                    len(value["data"]) > ((BLOCK_BYTES + 2) // 3) * 4):
-                raise Fault("Source returned a mismatched controller block", 503)
-            try:
-                raw = base64.b64decode(value["data"], validate=True)
-            except (ValueError, TypeError):
-                raise CheckpointError("Source returned invalid block encoding")
-            await self._chunk_call("put", raw, key)
+        await checkpoint_peer.pull_blocks(self, b, packet, source, legacy_restore=True)
         await self.validate(b)
 
     async def publish_packet(self,b,packet,workers=None,require_all=False):
@@ -520,6 +589,9 @@ class CheckpointHelper:
                 _, workers = await self.status()
             else:
                 workers = await self.publication_workers(b)
+        if controller and not require_all and getattr(self, "catching_up", ()):
+            workers = {worker: row for worker, row in workers.items()
+                       if (worker, row["worker_incarnation"]) not in self.catching_up}
         targets=[row for worker,row in workers.items() if worker!=self.config["worker_id"]]
         if require_all and set(workers)!=set(self.config["replica_workers"]):
             raise Fault("Witness restart requires every configured replica",503)
@@ -530,7 +602,7 @@ class CheckpointHelper:
             if targets:
                 await self.replicate_chunks(b, packet, targets)
             publication = body
-            if (controller and not targets and not require_all
+            if (controller and not targets and not require_all and not getattr(self, "catching_up", ())
                     and self.witness_reference_epoch == b["boot_epoch"]):
                 payload = packet["payload"]
                 publication = dict(body, checkpoint=checkpoint_ref(packet),
@@ -563,6 +635,8 @@ class CheckpointHelper:
                                                    dict(body,targets=[]))
                 self.replication="degraded"
                 acknowledged_targets = []
+        if getattr(self, "catching_up", ()) and not require_all:
+            self.replication = "catching_up"
         await self.validate(b)
         if (reply.get("binding")!=b or not same_ref(reply.get("head"),checkpoint_ref(packet))
                 or reply["head"].get("boot_epoch")!=b["boot_epoch"]):
@@ -579,7 +653,7 @@ class CheckpointHelper:
             actual.add(key)
         if actual != expected:
             raise Fault("Witness acknowledgement set differs from requested replicas", 503)
-        if not acknowledged_targets:
+        if not acknowledged_targets and not getattr(self, "catching_up", ()):
             self.replica_blocks.clear()
         refs = state_blocks(packet["payload"]["state"]) if acknowledged_targets else None
         if refs is not None:
@@ -591,7 +665,7 @@ class CheckpointHelper:
                 if reply.get("owner_only_witness_reference") is True else None)
             self.confirmed_controller_checkpoint = (b, reply["checkpoint"])
             # Recheck even an idle root so a returning helper can catch up.
-            self.controller_checkpoint_refresh_at = time.monotonic() + 5
+            self.controller_checkpoint_refresh_at = time.monotonic() + 60
         return reply
 
     async def prepare(self,request):
@@ -684,7 +758,7 @@ class CheckpointHelper:
                         and head.get("binding") == b and head.get("boot_epoch") == b["boot_epoch"]
                         and same_ref(head, ref)):
                     await self.validate(b)
-                    self.controller_checkpoint_refresh_at = time.monotonic() + 5
+                    self.controller_checkpoint_refresh_at = time.monotonic() + 60
                     self.replication = ("complete" if set(workers) == set(self.config["replica_workers"])
                                         else "degraded")
                     return {"checkpoint": ref, "replication": self.replication}
@@ -785,6 +859,8 @@ class CheckpointHelper:
                     self.store.generation_floors,self.config.get("resources", [])),
                     replication=self.replication)
                 if self.config.get("authority_kind") == "controller":
+                    from .provenance import component
+                    value["checkpoint_helper"] = component()
                     value["chunk_put_many"] = True
             else:
                 raise Fault("Unknown service adapter operation",400)
@@ -794,7 +870,7 @@ class CheckpointHelper:
         except (asyncio.TimeoutError,OSError):
             return web.json_response({"error":"Service transport is unavailable"},status=503)
 
-    async def worker_reply(self,message,worker):
+    async def worker_reply(self,message,worker,registered_epoch=None):
         b=message.get("binding")
         ref=message.get("checkpoint") or {}
         reply=dict(type="checkpoint_result",id=message.get("id"),
@@ -808,11 +884,12 @@ class CheckpointHelper:
                     message.get("worker_incarnation") != worker["worker_incarnation"] or
                     (b is not None and binding(b)["service_id"] != self.config["service_id"])):
                 raise Fault("Helper RPC belongs to another service or supervisor",403)
-            status=await self.transport.request("/api/service-coordinator/status")
-            if status["boot_epoch"]!=message.get("boot_epoch"):
+            if registered_epoch is None:
+                registered_epoch = (await self.transport.request("/api/service-coordinator/status"))["boot_epoch"]
+            if registered_epoch != message.get("boot_epoch") or (b and b.get("boot_epoch") != registered_epoch):
                 raise Fault("Stale helper RPC epoch",409)
             if message["type"] in ("checkpoint.chunk.put", "checkpoint.chunk.get",
-                                     "checkpoint.chunk.missing"):
+                                     "checkpoint.chunk.missing", "checkpoint.chunk.put_many", "checkpoint.chunk.get_many"):
                 await self.transport.validate(binding(b))
                 if message["type"] == "checkpoint.chunk.put":
                     block = message.get("chunk")
@@ -822,6 +899,11 @@ class CheckpointHelper:
                     raw = base64.b64decode(block["data"], validate=True)
                     reply["result"] = await self._chunk_call(
                         "put", raw, valid_digest(block.get("digest")))
+                elif message["type"] == "checkpoint.chunk.put_many":
+                    reply["result"] = {"receipts": await self.store_batch(message.get("blocks"))}
+                elif message["type"] == "checkpoint.chunk.get_many":
+                    reply["result"] = {"blocks": await asyncio.to_thread(
+                        checkpoint_peer.read_batch, self, message.get("blocks"))}
                 elif message["type"] == "checkpoint.chunk.get":
                     key = valid_digest(message.get("chunk", {}).get("digest"))
                     raw = await self._chunk_call("get", key)
@@ -834,7 +916,6 @@ class CheckpointHelper:
                     for key in keys:
                         valid_digest(key)
                     reply["result"] = {"missing": await self._chunk_call("missing", keys)}
-                await self.transport.validate(binding(b))
             elif message["type"]=="checkpoint.published":
                 await self.transport.validate(binding(b))
                 await asyncio.to_thread(self.store.published, ref)
@@ -868,18 +949,22 @@ class CheckpointHelper:
     async def watch_incarnation(self,ws,worker):
         # The supervisor and state helper have independent lifetimes. No RPC
         # arrives on an obsolete registration, so inspect ownership separately.
-        try:
-            while not ws.closed:
-                await asyncio.sleep(self.config.get("incarnation_check_s",1))
-                unused,workers=await self.workers()
-                if workers.get(worker["worker_id"])!=worker:
-                    await ws.close()
-                    return
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # An unavailable witness supplies no current identity assurance.
+        failures = 0
+        while not ws.closed:
+            interval = 10 if self.config.get("authority_kind") == "controller" else 1
+            await asyncio.sleep(self.config.get("incarnation_check_s", interval))
+            try:
+                status, workers = await self.workers()
+            except (Fault, OSError, asyncio.TimeoutError, ValueError):
+                failures += 1
+                if failures < 3:
+                    continue
+            else:
+                failures = 0
+                if workers.get(worker["worker_id"]) == worker and status["boot_epoch"] == self.registered_epoch:
+                    continue
             await ws.close()
+            return
 
     async def worker_loop(self):
         while True:
@@ -895,7 +980,8 @@ class CheckpointHelper:
                     headers={"Authorization":"Bearer "+self.transport.key},
                     heartbeat=15,compress=15,max_msg_size=MAX_BODY) as ws:
                     await ws.send_json(dict(type="register",
-                        service_id=self.config["service_id"],**worker))
+                        service_id=self.config["service_id"], **checkpoint_peer.advertisement(self.config),
+                        **({"membership_updates": True, "pull_catchup": True} if self.config.get("authority_kind") == "controller" else {}), **worker))
                     registered=await ws.receive_json(timeout=self.config.get("request_timeout_s",15))
                     if (not isinstance(registered,dict) or registered.get("type")!="registered" or
                             registered.get("protocol")!=PROTOCOL or
@@ -905,6 +991,14 @@ class CheckpointHelper:
                             registered.get("boot_epoch")!=status["boot_epoch"]):
                         raise Fault("Exact scoped helper registration required",503)
                     self.connection=worker
+                    self.registered_epoch = registered["boot_epoch"]
+                    running = set()
+                    changed, latest = asyncio.Event(), {}
+                    catchup = asyncio.create_task(checkpoint_peer.catch_up_loop(
+                        self, ws, worker, registered["boot_epoch"], changed, latest))
+                    async def respond(message):
+                        reply = await self.worker_reply(message, worker, registered["boot_epoch"])
+                        await ws.send_json(reply)
                     monitor=asyncio.create_task(self.watch_incarnation(ws,worker))
                     try:
                         async for event in ws:
@@ -915,9 +1009,29 @@ class CheckpointHelper:
                             message=json.loads(event.data)
                             if message.get("type")=="registered":
                                 continue
-                            await ws.send_json(await self.worker_reply(message,worker))
+                            if message.get("type") == "checkpoint.catch_up":
+                                if self.config.get("authority_kind") == "controller":
+                                    latest["head"] = message
+                                    changed.set()
+                                continue
+                            if message.get("type") == "membership_changed":
+                                self.transport.invalidate_membership()
+                                self.membership_dirty = True
+                                self.controller_checkpoint_refresh_at = 0
+                                self.lan_peers.clear()
+                                continue
+                            if len(running) >= 4:
+                                done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                                for task in done:
+                                    task.result()
+                            running.add(asyncio.create_task(respond(message)))
                     finally:
                         monitor.cancel()
+                        catchup.cancel()
+                        await asyncio.gather(catchup, return_exceptions=True)
+                        for task in running:
+                            task.cancel()
+                        await asyncio.gather(*running, return_exceptions=True)
                         with contextlib.suppress(asyncio.CancelledError):
                             await monitor
             except asyncio.CancelledError:
@@ -938,7 +1052,8 @@ class AuthorityDaemon:
         self.url=os.environ.get("BIOME_SERVICE_ADAPTER_URL") or config["adapter_url"]
         controller=config.get("authority_kind")=="controller"
         runtime = dict(config, site_rollback_journal=
-            os.environ.get("BIOME_SITE_ROLLBACK_JOURNAL") == "1") if controller else None
+            os.environ.get("BIOME_SITE_ROLLBACK_JOURNAL",
+                           "1" if config.get("site_rollback_journal") else "0") == "1") if controller else None
         self.app=Application(config["authority_home"],controller_runtime=runtime)
         authority_type=ControllerAuthority if controller else ScopedAuthority
         self.authority=authority_type(self.app,config,self.binding)
@@ -950,23 +1065,26 @@ class AuthorityDaemon:
         self.events=None
         self.confirmed_controller_publication = None
         self.controller_publication_refresh_at = 0
-        self.witnessed_stream_grants = {}
-        self.witnessed_provider_polls = {}
-        self.witnessed_capability_demands = {}
-        self.witnessed_provider_statuses = {}
+        self.execution = ManagedExecution(self) if controller else None
+        self.last_generation = None
+        self.publication_session = None
         if controller and config.get("event_authorize_url"):
             from .controller_events import ManagedEvents
             self.events=ManagedEvents(self)
             self.authority.events=self.events
 
     async def helper(self,operation,**kw):
-        return await local_rpc(self.session,self.url,self.token,
+        publication = operation in ("publish", "chunk_missing", "chunk_put_many", "chunk_put")
+        session = getattr(self, "publication_session", None) if publication else None
+        return await local_rpc(session or self.session,self.url,self.token,
             dict(operation=operation,binding=self.binding,**kw),
-            self.config.get("request_timeout_s",15),self.config.get("adapter_ca_file"))
+            15 if publication else self.config.get("request_timeout_s",15),self.config.get("adapter_ca_file"))
 
     async def phase(self):
         phase = await self.helper("status")
         self.checkpoint_bulk_upload = phase.get("chunk_put_many") is True
+        if hasattr(self, "app"):
+            self.app.checkpoint_helper_release = phase.get("checkpoint_helper")
         return phase
 
     async def publish(self):
@@ -979,13 +1097,14 @@ class AuthorityDaemon:
             # A failed or uncertain publication must not reuse an earlier ACK,
             # even when snapshot construction already consumed the dirty list.
             self.confirmed_controller_publication = None
+            metrics.publish_attempt()
             result = await publish_controller(self)
             # This snapshot came from the exact transaction that constructed
             # the root. Tell the router only after its durable publication.
             for publisher in getattr(self.authority, "stream_publishers", {}).values():
                 publisher.published(self.authority.checkpoint_streams)
             self.confirmed_controller_publication = result
-            self.controller_publication_refresh_at = time.monotonic() + 5
+            self.controller_publication_refresh_at = time.monotonic() + 60
             return result
         state, streams = await asyncio.to_thread(self.authority.publication_snapshot)
         result = await self.helper("publish", state=state)
@@ -1006,89 +1125,122 @@ class AuthorityDaemon:
                                     phase.get("generation_floors",{}))
             await self.publish()
 
-    async def dispatch_event_call(self, message, stages):
-        # Event projections share a connection and remain serialized with the
-        # delivery tick. Only publication needs the ordinary controller lock.
+    def require_effect(self):
+        return self.transport.cached_grant(self.binding)
+
+    async def renew_controller_grant(self):
+        while True:
+            delay = 1
+            try:
+                if self.execution.active_phase or (await self.phase())["phase"] == "active":
+                    grant = await self.transport.check_grant(self.binding, refresh=True)
+                    self.last_generation = grant.get("grant_generation")
+                    self.execution.active_phase = True
+                    delay = max(.1, grant["lease_ttl_s"] / 3)
+            except (Fault, CheckpointError, OSError, asyncio.TimeoutError):
+                pass
+            await asyncio.sleep(delay)
+
+    @staticmethod
+    def log_publication_failure(exc, delay):
+        LOG.warning("Controller checkpoint retry in %.1fs after %s", delay, type(exc).__name__)
+
+    def apply_controller_request(self, message):
+        typ = message.get("type")
+        if typ == "call":
+            return self.authority.call(message["envelope"], False)
+        if typ == "pair":
+            return self.authority.pair(message.get("operation"), message.get("payload"), False)
+        if typ == "capability_demand":
+            return self.authority.capability_demand(message.get("scope"))
+        if typ == "inspect":
+            requested = message.get("authority")
+            if requested not in [self.config["authority_id"], *self.config.get("controller_aliases", [])]:
+                raise Fault("Wrong managed stream authority", 403)
+            return self.authority.inspect(message["session"], requested)
+        raise Fault("Unknown managed request type", 400)
+
+    async def event_operation(self, fn, *, only_if_dirty=False):
+        # The native event projection owns a separate connection and can wait for
+        # an external callback. Preserve that connection's exclusive ownership.
         async with self.event_lock:
-            if (await self.phase())["phase"] != "active":
-                raise Fault("Service effect admission is unavailable", 503)
-            async with self.lock:
-                stages.mark("lock_wait")
-                await self.publish()
-            stages.mark("prior_publish")
-            result = await asyncio.to_thread(self.authority.call, message["envelope"], False)
-            stages.mark("operation")
-            async with self.lock:
-                await self.publish()
-            stages.mark("result_publish")
+            self.require_effect()
+            result = await asyncio.to_thread(fn)
+            if not only_if_dirty or await self.execution.read(self.authority.checkpoint_is_dirty):
+                self.execution.dirty()
             return result
 
-    async def dispatch(self,message):
-        stages = StageTimes()
-        typ=message.get("type")
-        reply=self.authority_response(message, self.binding)
-        try:
-            if message.get("binding")!=self.binding:
-                raise Fault("RPC belongs to another service grant",409)
-            controller = self.config.get("authority_kind") == "controller"
-            # The controller phase RPC already validates this exact binding
-            # against the coordinator through the private helper.
-            if not controller:
-                await self.transport.validate(self.binding)
-            phase=await self.phase()
-            stages.mark("phase")
-            preparing=phase["phase"]!="active" or bool(message.get("preparation"))
-            if controller and typ == "call" and self.authority_request_band(message) == "event_management":
-                if preparing:
-                    raise Fault("Service effect admission is unavailable", 503)
-                reply["result"] = await self.dispatch_event_call(message, stages)
+    async def managed_result(self, message, reply, deadline):
+        execution = self.execution
+        if not message.get("preparation") and not execution.active_phase:
+            async with execution.activation_lock:
+                if not execution.active_phase and (await self.phase())["phase"] == "active":
+                    grant = await self.transport.check_grant(self.binding)
+                    self.last_generation = grant.get("grant_generation")
+                    execution.active_phase = True
+        if message.get("preparation") or not execution.active_phase:
+            raise Fault("Service effect admission is unavailable during preparation", 503)
+        passive = read_only(message) and not hands_out_work(message)
+        if not passive:
+            self.require_effect()
+        field = "grant" if message.get("type") == "inspect" else "result"
+        if read_only(message):
+            # A provider cannot consume a grant or physical command still waiting
+            # for its durability fence. Snapshot-only diagnostics stay available.
+            if passive:
+                result = await execution.read(self.apply_controller_request, message)
             else:
+                result = await execution.handout(self.apply_controller_request, message, deadline)
+        elif self.authority_request_band(message) == "event_management":
+            result = await asyncio.shield(self.event_operation(lambda: self.apply_controller_request(message)))
+        else:
+            result, sequence, witnessed = await execution.write(resource_key(message),
+                lambda: self.apply_controller_request(message), message=message, deadline=deadline)
+            if witnessed and not await execution.wait_for(sequence):
+                reply.update(status=202, durability="durability_pending")
+        if not passive:
+            self.require_effect()
+        if self.last_generation is not None:
+            reply["fence"] = {"boot_epoch": self.binding["boot_epoch"],
+                              "grant_generation": self.last_generation}
+            operation = (message.get("envelope") or {}).get("operation")
+            if operation in ("provider.poll", "provider.claim") and isinstance(result, dict):
+                result = dict(result, controller_fence=dict(reply["fence"], service_id=self.binding["service_id"]))
+        reply[field] = result
+
+    async def dispatch(self, message, deadline=None):
+        stages = StageTimes()
+        reply = self.authority_response(message, self.binding)
+        try:
+            if message.get("binding") != self.binding:
+                raise Fault("RPC belongs to another service grant", 409)
+            if self.config.get("authority_kind") == "controller":
+                await self.managed_result(message, reply, deadline)
+            else:
+                await self.transport.validate(self.binding)
+                preparing = (await self.phase())["phase"] != "active" or bool(message.get("preparation"))
                 async with self.lock:
-                    stages.mark("lock_wait")
-                    # Reconcile any locally durable update whose previous response
-                    # was lost before processing another request.
                     await self.publish()
-                    stages.mark("prior_publish")
-                    if typ=="call":
-                        result=await asyncio.to_thread(self.authority.call,
-                                          message["envelope"],preparing)
-                        reply["result"]=result
-                    elif typ=="pair" and self.config.get("authority_kind")=="controller":
-                        reply["result"]=await asyncio.to_thread(self.authority.pair,
-                            message.get("operation"),message.get("payload"),preparing)
-                    elif typ=="capability_demand" and not preparing and self.config.get("authority_kind")=="controller":
-                        reply["result"]=await asyncio.to_thread(self.authority.capability_demand, message.get("scope"))
-                    elif typ=="inspect" and not preparing:
-                        requested=message.get("authority")
-                        if self.config.get("authority_kind")=="controller":
-                            if requested not in [self.config["authority_id"]]+self.config.get("controller_aliases",[]):
-                                raise Fault("Wrong managed stream authority",403)
-                            reply["grant"]=await asyncio.to_thread(
-                                self.authority.inspect,message["session"],requested)
-                        else:
-                            if requested!=self.config["authority_id"]:
-                                raise Fault("Wrong logical stream authority",403)
-                            reply["grant"]=await asyncio.to_thread(self.authority.inspect,message["session"])
+                    if message.get("type") == "call":
+                        reply["result"] = await asyncio.to_thread(
+                            self.authority.call, message["envelope"], preparing)
+                    elif message.get("type") == "inspect" and not preparing:
+                        if message.get("authority") != self.config["authority_id"]:
+                            raise Fault("Wrong logical stream authority", 403)
+                        reply["grant"] = await asyncio.to_thread(self.authority.inspect, message["session"])
                     else:
-                        raise Fault("Service effect admission is unavailable",503)
-                    stages.mark("operation")
+                        raise Fault("Service effect admission is unavailable", 503)
                     await self.publish()
-                    stages.mark("result_publish")
-                    if not controller:
-                        await self.transport.validate(self.binding,preparing=preparing)
-            if controller:
-                # The result is already witnessed. The final check still
-                # fences the reply, without holding the application lock.
-                await self.transport.validate(self.binding,preparing=preparing)
-            stages.mark("validate")
-        except (Fault,CheckpointError,KeyError,TypeError) as error:
-            reply.update(status=getattr(error,"status",409),error=str(error))
-            reply.pop("result",None)
-            reply.pop("grant",None)
-        except (OSError,asyncio.TimeoutError):
-            reply.update(status=503,error="Service checkpoint transport unavailable")
-            reply.pop("result",None)
-            reply.pop("grant",None)
+                    await self.transport.validate(self.binding, preparing=preparing)
+        except (Fault, CheckpointError, KeyError, TypeError, ValueError) as error:
+            reply.update(status=getattr(error, "status", 409), error=str(error))
+            reply.pop("result", None)
+            reply.pop("grant", None)
+        except (OSError, asyncio.TimeoutError):
+            reply.update(status=503, error="Service checkpoint transport unavailable")
+            reply.pop("result", None)
+            reply.pop("grant", None)
+        stages.mark("operation")
         stages.report(self.authority_request_band(message))
         return reply
 
@@ -1126,6 +1278,11 @@ class AuthorityDaemon:
             return web.json_response({"ready":False},status=503)
 
     async def maintain_once(self):
+        if self.config.get("authority_kind") == "controller":
+            self.maintenance_stage = "authority_tick"
+            if self.execution.active_phase:
+                await self.execution.write(None, self.authority.maintain, check_dirty=True)
+            return
         stages = StageTimes()
         self.maintenance_stage = "validate_binding"
         await self.transport.validate(self.binding,preparing=False)
@@ -1152,25 +1309,12 @@ class AuthorityDaemon:
         stages.report("maintenance")
 
     async def maintain_events_once(self):
-        stages = StageTimes()
-        async with self.event_lock:
-            self.event_stage = "read_events"
-            if not await asyncio.to_thread(self.events.active):
-                return
-            self.event_stage = "validate_events_phase"
-            if (await self.phase())["phase"] != "active":
-                return
-            self.event_stage = "event_delivery"
-            await asyncio.to_thread(self.events.deliver)
-            stages.mark("events")
-            self.event_stage = "publish_events"
-            async with self.lock:
-                await self.publish()
-            stages.mark("publish_events")
-            self.event_stage = "validate_events"
-            await self.transport.validate(self.binding,preparing=False)
-            stages.mark("validate_events")
-        stages.report("event_delivery")
+        self.event_stage = "event_delivery"
+        if self.execution.active_phase:
+            def deliver():
+                if self.events.active():
+                    return self.events.deliver()
+            await self.event_operation(deliver, only_if_dirty=True)
 
     async def event_loop(self):
         interval = self.config.get("maintenance_interval_s", 1)
@@ -1200,225 +1344,10 @@ class AuthorityDaemon:
                             self.maintenance_stage, status if type(status) is int else None)
             await asyncio.sleep(interval)
 
-    @staticmethod
-    def stream_grant_metadata(descriptor):
-        return {key: value for key, value in descriptor.items()
-                if key not in ("url", "role", "attachment_credential", "subscription_lease", "lifecycle_push")}
-
-    def remember_stream_grant(self, message, reply):
-        if reply["status"] != 200:
-            return
-        if message.get("type") == "inspect":
-            grant = self.stream_grant_metadata(reply.get("grant") or {})
-        elif (message.get("envelope") or {}).get("operation") in (
-                "stream.inspect", "stream.attach", "stream.open", "stream.resume"):
-            grant = self.stream_grant_metadata(reply.get("result") or {})
-        else:
-            return
-        key = (grant.get("authority"), grant.get("id"))
-        if not all(isinstance(part, str) and part for part in key):
-            return
-        cache = self.witnessed_stream_grants
-        cache.pop(key, None)
-        if len(cache) >= 32:
-            cache.pop(next(iter(cache)))
-        cache[key] = grant
-
-    def witnessed_stream_key(self, message):
-        if message.get("type") == "inspect":
-            key = (message.get("authority"), message.get("session"))
-            if all(isinstance(part, str) for part in key):
-                return key
-        envelope = message.get("envelope") or {}
-        arguments = envelope.get("arguments")
-        if message.get("type") != "call" or not isinstance(arguments, dict):
-            return None
-        operation = envelope.get("operation")
-        if operation in ("stream.inspect", "stream.attach") and isinstance(arguments.get("session"), str):
-            for key, grant in self.witnessed_stream_grants.items():
-                if key[1] != arguments["session"]:
-                    continue
-                if operation == "stream.inspect" or grant.get("contract") == "robot.vision.stream:1":
-                    return key
-                # Preserve the scoped attachment path for spider control.
-                if (grant.get("contract") == "robot.motion.stream:1"
-                        and grant.get("direction") == "server_to_provider"
-                        and grant.get("lanes") == ["control"]
-                        and grant.get("delivery") == "supersedable"):
-                    return key
-        if operation == "stream.resume" and arguments.get("contract") == "robot.vision.stream:1":
-            from .placement import identity
-            task, resource = arguments.get("task"), arguments.get("resource")
-            if isinstance(task, str) and isinstance(resource, str) and resource:
-                lease = identity(task, arguments["contract"], resource, None)
-                return next((key for key, grant in self.witnessed_stream_grants.items()
-                             if grant.get("contract") == "robot.vision.stream:1"
-                             and lease in grant.get("consumers", ())), None)
-        return None
-
-    async def recheck_witnessed_stream(self, message):
-        cache = self.witnessed_stream_grants
-        key = self.witnessed_stream_key(message)
-        witnessed = cache.get(key)
-        if (witnessed is None or message.get("binding") != self.binding
-                or message.get("preparation")):
-            return None
-        stages = StageTimes()
-        try:
-            phase = await self.phase()
-            stages.mark("phase")
-            if phase["phase"] != "active":
-                return None
-            # Every request reads current canonical state. Signed operations
-            # also verify the caller and its current role in the native API.
-            if message["type"] == "inspect":
-                field = "grant"
-                value = await asyncio.to_thread(self.authority.inspect, key[1], key[0])
-                current = self.stream_grant_metadata(value)
-            else:
-                field = "result"
-                value = await asyncio.to_thread(self.authority.call, message["envelope"], False)
-                current = self.stream_grant_metadata(value)
-            stages.mark("canonical_read")
-            if current != witnessed or cache.get(key) is not witnessed:
-                return None
-            await self.transport.validate(self.binding, preparing=False)
-            stages.mark("validate")
-        except (Fault, CheckpointError, KeyError, TypeError, ValueError, OSError, asyncio.TimeoutError):
-            return None
-        finally:
-            stages.report("witnessed_stream")
-        # Placement validation yielded. Only promote the same witnessed grant
-        # if it is still present; eviction or replacement requires publication.
-        if cache.get(key) is not witnessed:
-            return None
-        cache[key] = cache.pop(key)
-        reply = self.authority_response(message, self.binding)
-        reply[field] = value
-        return reply
-
-    @staticmethod
-    def capability_demand_key(message):
-        scope = message.get("scope")
-        if message.get("type") == "capability_demand" and not message.get("preparation") and isinstance(scope, dict):
-            return digest(scope)
-        return None
-
-    def remember_capability_demand(self, message, reply):
-        key = self.capability_demand_key(message)
-        if key is not None and reply["status"] == 200:
-            cache = self.witnessed_capability_demands
-            if key not in cache and len(cache) >= 64:
-                cache.pop(next(iter(cache)))
-            cache[key] = digest(reply["result"])
-
-    async def recheck_witnessed_demand(self, message):
-        return await self.recheck_witnessed_query(message, self.witnessed_capability_demands,
-                                                  self.capability_demand_key(message))
-
-    @staticmethod
-    def provider_poll_key(message):
-        envelope = message.get("envelope") or {}
-        arguments = envelope.get("arguments")
-        auth = envelope.get("auth")
-        if (message.get("type") != "call" or message.get("preparation") or
-                envelope.get("operation") != "provider.poll" or not isinstance(arguments, dict) or
-                set(arguments) - {"provider", "limit", "lease", "generation"} or not isinstance(auth, dict)):
-            return None
-        actor, provider = auth.get("actor"), arguments.get("provider")
-        limit = arguments.get("limit", 64)
-        if isinstance(actor, str) and isinstance(provider, str) and type(limit) is int:
-            if "lease" in arguments or "generation" in arguments:
-                lease, generation = arguments.get("lease"), arguments.get("generation")
-                if isinstance(lease, str) and type(generation) is int:
-                    return actor, provider, limit, lease, generation
-                return None
-            return actor, provider, limit
-        return None
-
-    def remember_provider_poll(self, message, reply):
-        key = self.provider_poll_key(message)
-        if key is not None and reply["status"] == 200:
-            cache = self.witnessed_provider_polls
-            if key not in cache and len(cache) >= 64:
-                cache.pop(next(iter(cache)))
-            cache[key] = digest(reply["result"])
-
-    @staticmethod
-    def provider_status_key(message):
-        envelope = message.get("envelope") or {}
-        arguments = envelope.get("arguments")
-        if (message.get("type") == "call" and not message.get("preparation") and
-                envelope.get("operation") in ("cap.status", "cap.submission") and
-                isinstance(arguments, dict) and isinstance(arguments.get("operation"), str)):
-            return arguments["operation"]
-        return None
-
-    def remember_provider_status(self, message, reply):
-        envelope = message.get("envelope") or {}
-        if (reply["status"] != 200 or message.get("preparation") or
-                envelope.get("operation") not in ("cap.status", "cap.submission", "cap.submit",
-                                                  "provider.claim", "provider.result", "provider.reconcile")):
-            return
-        result = reply.get("result")
-        operation = (envelope.get("arguments") or {}).get("operation")
-        if (not isinstance(result, dict) or not isinstance(operation, str) or result.get("id") != operation or
-                not isinstance(result.get("lease"), str) or result.get("result_expired")):
-            return
-        state = result.get("state")
-        if state not in ("queued", "fencing", "bound", "held", "claimed", "uncertain") and not (
-                state in ("succeeded", "failed", "abandoned") and "result" in result):
-            return
-        cache = self.witnessed_provider_statuses
-        if operation not in cache and len(cache) >= 64:
-            cache.pop(next(iter(cache)))
-        cache[operation] = digest(result)
-
-    async def recheck_witnessed_provider_poll(self, message):
-        return await self.recheck_witnessed_query(message, self.witnessed_provider_polls,
-                                                  self.provider_poll_key(message))
-
-    async def recheck_witnessed_provider_status(self, message):
-        return await self.recheck_witnessed_query(message, self.witnessed_provider_statuses,
-                                                  self.provider_status_key(message))
-
-    async def recheck_witnessed_query(self, message, cache, key):
-        witnessed = cache.get(key)
-        if witnessed is None or message.get("binding") != self.binding:
-            return None
-        try:
-            if (await self.phase())["phase"] != "active":
-                return None
-            # Native signature and current record authorization still run.
-            if message.get("type") == "capability_demand":
-                value = await asyncio.to_thread(self.authority.capability_demand, message["scope"])
-            else:
-                value = await asyncio.to_thread(self.authority.call, message["envelope"], False)
-            if digest(value) != witnessed or cache.get(key) != witnessed:
-                return None
-            await self.transport.validate(self.binding, preparing=False)
-            if cache.get(key) != witnessed:
-                return None
-        except (Fault, CheckpointError, KeyError, TypeError, ValueError, OSError, asyncio.TimeoutError):
-            return None
-        reply = self.authority_response(message, self.binding)
-        reply["result"] = value
-        return reply
-
     async def reply_to_authority_request(self, ws, message):
-        started = time.monotonic()
-        result = await self.dispatch(message)
-        if self.config.get("authority_kind") == "controller":
-            self.remember_stream_grant(message, result)
-            self.remember_capability_demand(message, result)
-            self.remember_provider_poll(message, result)
-            self.remember_provider_status(message, result)
+        reply = await self.dispatch(message)
         if not ws.closed:
-            await ws.send_json(result)
-        elapsed = time.monotonic() - started
-        if self.config.get("authority_kind") == "controller" and elapsed >= 3:
-            LOG.warning("Managed runtime slow RPC band=%s type=%s status=%s seconds=%.3f",
-                self.authority_request_band(message), result["type"], result["status"], elapsed)
+            await ws.send_json(reply)
 
     @staticmethod
     def authority_request_band(message):
@@ -1428,7 +1357,7 @@ class AuthorityDaemon:
             return "lease_demand"
         if message.get("type") == "inspect" or operation == "stream.inspect":
             return "inspection"
-        if operation in ("system.health", "system.info", "cluster.status", "system.progress"):
+        if operation in ("system.health", "system.status", "system.info", "cluster.status", "system.progress"):
             return "diagnostic"
         if operation in ("system.discovery", "bus.discover", "cap.discover"):
             return "discovery"
@@ -1451,9 +1380,9 @@ class AuthorityDaemon:
             return "attachment"
         if operation == "cap.fenced":
             return "fence"
-        if operation in ("cap.acquire", "cap.release"):
+        if operation in ("cap.acquire", "cap.renew", "cap.release"):
             return "reservation"
-        if operation == "cap.lease":
+        if operation in ("cap.lease", "cap.lease.list"):
             return "lease_status"
         if isinstance(operation, str) and operation.startswith("stream."):
             return "lifecycle"
@@ -1466,359 +1395,81 @@ class AuthorityDaemon:
             message.get("type"), "call_result")
         return dict(type=typ, id=message.get("id"), binding=binding, status=200)
 
-    async def dispatch_managed_reads(self, messages):
-        # Share a publication barrier per batch. Each envelope keeps its own native
-        # authorization, receipt and transaction. No reply precedes the ACK.
-        stages = StageTimes()
-        replies = [self.authority_response(message, self.binding) for message in messages]
-
-        def reject(reply, error):
-            reply.pop("grant", None)
-            reply.pop("result", None)
-            reply.update(status=getattr(error, "status", 409), error=str(error))
-
-        try:
-            if (await self.phase())["phase"] != "active":
-                raise Fault("Service effect admission is unavailable", 503)
-            stages.mark("phase")
-            async with self.lock:
-                stages.mark("lock_wait")
-                await self.publish()
-                stages.mark("prior_publish")
-                for message, reply in zip(messages, replies):
-                    try:
-                        if message.get("binding") != self.binding:
-                            raise Fault("RPC belongs to another service grant", 409)
-                        if message.get("preparation") or self.authority_request_band(message) not in BATCHABLE_BANDS:
-                            raise Fault("Service effect admission is unavailable", 503)
-                        if message["type"] == "capability_demand":
-                            reply["result"] = await asyncio.to_thread(
-                                self.authority.capability_demand, message.get("scope"))
-                        elif message["type"] == "inspect":
-                            requested = message.get("authority")
-                            if requested not in [self.config["authority_id"]] + self.config.get(
-                                    "controller_aliases", []):
-                                raise Fault("Wrong managed stream authority", 403)
-                            reply["grant"] = await asyncio.to_thread(self.authority.inspect,
-                                message["session"], requested)
-                        else:
-                            reply["result"] = await asyncio.to_thread(self.authority.call,
-                                message["envelope"], False)
-                    except (Fault, CheckpointError, KeyError, TypeError) as error:
-                        reject(reply, error)
-                    except ValueError:
-                        reject(reply, Fault("Invalid managed read request", 400))
-                stages.mark("operations")
-                await self.publish()
-                stages.mark("result_publish")
-            await self.transport.validate(self.binding, preparing=False)
-            stages.mark("validate")
-        except (Fault, CheckpointError, KeyError, TypeError) as error:
-            for reply in replies:
-                reject(reply, error)
-        except (OSError, asyncio.TimeoutError):
-            for reply in replies:
-                reject(reply, Fault("Service checkpoint transport unavailable", 503))
-        stages.report("batch", len(messages))
-        return replies
-
     async def serve_controller_socket(self, ws):
-        # The gateway admits requests across the whole link. Keep that window
-        # work-conserving here and schedule the admitted classes fairly below.
-        bands = ("result_status", "read", "lease_demand", "lease_status", "lifecycle", "general", "registry", "discovery",
-                 "submission", "provider_progress")
-        stream_bands = ("stream_open", "inspection", "attachment", "reservation", "fence")
-        fast_slots = {"inspection": 4, "read": 8, "result_status": 4}
-        # Protocol v1 gateways used 64 concurrent requests and a 20s response
-        # budget before advertising the configured values at registration.
-        rpc_limit, rpc_timeout = 64, 20.0
-        regular_bands = (*bands, *stream_bands, "diagnostic")
-        pending = {band: [] for band in (*regular_bands, "event_management")}
-        outstanding = dict.fromkeys(pending, 0)
-        next_rejection_log = {}
-        enqueued_at = {}
-        ready = asyncio.Event()
-        event_ready = asyncio.Event()
-        stopping = False
-        fast_inspections = set()
-        inspection_slots = asyncio.Semaphore(fast_slots["inspection"])
-        fast_attachments = set()
-        fast_provider_polls = set()
-        fast_demand = set()
-        fast_results = set()
-
-        def enqueue(message, received=None):
-            band = self.authority_request_band(message)
-            pending[band].append(message)
-            enqueued_at[id(message)] = time.monotonic() if received is None else received
-            (event_ready if band == "event_management" else ready).set()
-
-        async def retire_expired_requests():
-            # The coordinator stops waiting after the negotiated RPC window.
-            # Retire work that has not reached dispatch. An in-flight effect
-            # still owns its slot until its transaction and publication settle.
-            cutoff = time.monotonic() - rpc_timeout
-            expired = []
-            for band, queue in pending.items():
-                remaining = []
-                for message in queue:
-                    if enqueued_at[id(message)] <= cutoff:
-                        del enqueued_at[id(message)]
-                        outstanding[band] -= 1
-                        expired.append(message)
-                    else:
-                        remaining.append(message)
-                pending[band] = remaining
-            if not any(pending[band] for band in regular_bands):
-                ready.clear()
-            if not pending["event_management"]:
-                event_ready.clear()
-            for message in expired:
-                if stopping or ws.closed:
-                    break
+        runs, publishers = set(), []
+        outstanding, resources = Counter(), Counter()
+        semaphores = {}
+        timeout, limit = 20.0, 64
+        configured = self.config.get("admission_band_limits", {})
+        resource_limit = self.config.get("admission_resource_limit", 8)
+        async def serve(message, band, key, received):
+            deadline = received + timeout
+            try:
+                semaphore = semaphores.setdefault(band, asyncio.Semaphore(
+                    1 if band == "event_management" else 16))
+                await asyncio.wait_for(semaphore.acquire(), max(0, deadline - time.monotonic()))
+                try:
+                    with metrics.dispatch(band, received, read_only=read_only(message)):
+                        reply = await self.dispatch(message, deadline=deadline)
+                finally:
+                    semaphore.release()
+            except asyncio.TimeoutError:
                 reply = self.authority_response(message, self.binding)
                 reply.update(status=503, error="Managed controller request expired before dispatch")
+            except Exception:
+                LOG.exception("Controller dispatch failed for band=%s", band)
+                reply = self.authority_response(message, self.binding)
+                reply.update(status=500, error="Controller request failed")
+            finally:
+                outstanding[band] -= 1
+                if key is not None:
+                    resources[key] -= 1
+                    if not resources[key]:
+                        del resources[key]
+            if not ws.closed:
                 await ws.send_json(reply)
 
-        def admit(band):
-            # Include dispatched work through reply delivery. After an upstream
-            # timeout the original transaction can still be settling locally.
-            total = sum(outstanding.values())
-            if total >= rpc_limit:
-                now = time.monotonic()
-                if now >= next_rejection_log.get(band, 0):
-                    LOG.warning("Managed runtime admission rejected band=%s outstanding=%d "
-                                "rpc_limit=%d active_classes=%s", band, total, rpc_limit,
-                                {name: count for name, count in outstanding.items() if count})
-                    next_rejection_log[band] = now + rpc_timeout
-                return False
-            outstanding[band] += 1
-            return True
-
-        async def inspect_or_enqueue(message, recheck, received=None):
-            reply = await recheck(message)
-            if stopping or ws.closed:
-                return
-            if reply is None:
-                enqueue(message, received)
-            else:
-                await ws.send_json(reply)
-                outstanding[self.authority_request_band(message)] -= 1
-
-        async def dispatch_inspection(message, received):
-            # The total admission window bounds waiting tasks. A burst of
-            # witnessed checks waits for another reader, independent of fsync,
-            # replication, and credential issuance by other operations.
-            try:
-                remaining = received + rpc_timeout - time.monotonic()
-                await asyncio.wait_for(inspection_slots.acquire(), remaining)
-            except asyncio.TimeoutError:
-                if not stopping and not ws.closed:
-                    reply = self.authority_response(message, self.binding)
-                    reply.update(status=503, error="Managed controller request expired before dispatch")
-                    await ws.send_json(reply)
-                    outstanding["inspection"] -= 1
-                return
-            try:
-                await inspect_or_enqueue(message, self.recheck_witnessed_stream, received)
-            finally:
-                inspection_slots.release()
-
-        async def dispatch_event_queue():
-            try:
-                while not stopping:
-                    await event_ready.wait()
-                    if stopping:
-                        return
-                    await retire_expired_requests()
-                    if stopping or not event_ready.is_set():
-                        continue
-                    queue = pending["event_management"]
-                    message = queue.pop(0)
-                    del enqueued_at[id(message)]
-                    if not queue:
-                        event_ready.clear()
-                    await self.reply_to_authority_request(ws, message)
-                    outstanding["event_management"] -= 1
-            finally:
-                if not ws.closed:
-                    await ws.close()
-
-        async def dispatch_queue():
-            index = 0
-            stream_index = 0
-            previous = None
-            last_diagnostic = False
-            urgent_turn = False
-            try:
-                while not stopping:
-                    await ready.wait()
-                    if stopping:
-                        break
-                    await retire_expired_requests()
-                    if stopping or not ready.is_set():
-                        continue
-                    # A status poll cannot fill the waiting slot for a new
-                    # reservation or block an installed fence acknowledgement.
-                    # Alternate stream lifecycle work with ordinary work.
-                    # A status probe has a dedicated admission path. Serve at
-                    # most one such batch between other work to avoid starvation.
-                    # Once half of the caller's RPC window has elapsed, give
-                    # the oldest waiting request a turn. Alternate with ordinary
-                    # fair selection so a slow queue cannot capture the socket.
-                    oldest = min((band for band in regular_bands if pending[band]),
-                                 key=lambda name: enqueued_at[id(pending[name][0])])
-                    urgent_turn = (not urgent_turn and
-                                   time.monotonic() - enqueued_at[id(pending[oldest][0])] >= rpc_timeout / 2)
-                    if urgent_turn:
-                        band = oldest
-                    elif pending["diagnostic"] and (not last_diagnostic or
-                            not any(pending[band] for band in (*stream_bands, *bands))):
-                        band = "diagnostic"
-                    elif any(pending[band] for band in stream_bands) and (
-                            previous not in stream_bands or not any(pending[band] for band in bands)):
-                        while not pending[stream_bands[stream_index]]:
-                            stream_index = (stream_index + 1) % len(stream_bands)
-                        band = stream_bands[stream_index]
-                        stream_index = (stream_index + 1) % len(stream_bands)
-                    else:
-                        while not pending[bands[index]]:
-                            index = (index + 1) % len(bands)
-                        band = bands[index]
-                        index = (index + 1) % len(bands)
-                    if band in BATCHABLE_BANDS and not any(m.get("preparation") for m in pending[band]):
-                        batch, pending[band] = pending[band], []
-                        # Cold attachments, inspections and lease operations keep their
-                        # individual checks. Share the next compatible checkpoint so
-                        # reconnects can finish inside the gateway RPC deadline.
-                        for partner in RECOVERY_BANDS:
-                            waiting = pending[partner]
-                            if waiting and not any(m.get("preparation") for m in waiting):
-                                batch.extend(waiting)
-                                pending[partner] = []
-                        # Preserve the next turn for work needing its own barrier.
-                        # Otherwise one read from each independent queue can
-                        # share this acknowledgement without admitting a burst.
-                        if band not in stream_bands and not any(
-                                pending[key] for key in (*stream_bands, "lifecycle", "general")):
-                            for partner in ("diagnostic", "read", "discovery"):
-                                waiting = pending[partner]
-                                if waiting and not waiting[0].get("preparation"):
-                                    batch.append(waiting.pop(0))
-                    else:
-                        # Mutations with their own barrier (and preparation
-                        # calls) stay FIFO and use the original dispatch path.
-                        batch = [pending[band].pop(0)]
-                    dispatch_started = time.monotonic()
-                    queue_seconds = dispatch_started - min(enqueued_at.pop(id(message)) for message in batch)
-                    if band == "diagnostic":
-                        # Keep the prior stream-vs-ordinary turn during diagnostics.
-                        last_diagnostic = True
-                    else:
-                        previous = band
-                        last_diagnostic = False
-                    if not any(pending[key] for key in regular_bands):
-                        ready.clear()
-                    if len(batch) == 1:
-                        await self.reply_to_authority_request(ws, batch[0])
-                    else:
-                        replies = await self.dispatch_managed_reads(batch)
-                        for message, reply in zip(batch, replies):
-                            self.remember_stream_grant(message, reply)
-                            self.remember_capability_demand(message, reply)
-                            self.remember_provider_poll(message, reply)
-                            self.remember_provider_status(message, reply)
-                            if not ws.closed:
-                                await ws.send_json(reply)
-                    for message in batch:
-                        outstanding[self.authority_request_band(message)] -= 1
-                    execution_seconds = time.monotonic() - dispatch_started
-                    if ((len(batch) > 1 or queue_seconds >= 3)
-                            and queue_seconds + execution_seconds >= 3):
-                        LOG.warning("Managed runtime slow queue primary=%s admitted=%d wait_s=%.3f "
-                                    "execution_s=%.3f classes=%s", band, len(batch), queue_seconds,
-                                    execution_seconds, dict(Counter(self.authority_request_band(m) for m in batch)))
-            finally:
-                if not ws.closed:
-                    await ws.close()
-
-        dispatcher = asyncio.create_task(dispatch_queue())
-        event_dispatcher = asyncio.create_task(dispatch_event_queue())
-        publishers = []
         try:
             async for event in ws:
                 if event.type != WSMsgType.TEXT:
                     continue
                 message = json.loads(event.data)
                 if message.get("type") == "registered":
-                    limit = message.get("rpc_limit")
-                    timeout = message.get("rpc_timeout_s")
-                    if type(limit) is int and limit > 0:
-                        rpc_limit = limit
-                    if type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0:
-                        rpc_timeout = timeout
+                    negotiated = message.get("rpc_limit", 64)
+                    if type(negotiated) is int and negotiated > 0:
+                        limit = negotiated
+                    negotiated = message.get("rpc_timeout_s", 20)
+                    if type(negotiated) in (int, float) and math.isfinite(negotiated) and negotiated > 0:
+                        timeout = negotiated
                     self.connected = True
                     if not publishers:
                         publishers = [asyncio.create_task(link.run()) for link in
-                                      getattr(self.authority, "stream_publishers", {}).values()]
+                                      self.authority.stream_publishers.values()]
                     continue
-                band = self.authority_request_band(message)
-                if sum(outstanding.values()) >= rpc_limit:
-                    await retire_expired_requests()
-                if not admit(band):
+                if message.get("type") == "revoke":
+                    if message.get("binding") == self.binding:
+                        self.transport.revoke(self.binding)
+                    continue
+                band, key = self.authority_request_band(message), resource_key(message)
+                band_limit = min(limit, configured.get(band, 32))
+                if outstanding[band] >= band_limit or key is not None and resources[key] >= resource_limit:
                     reply = self.authority_response(message, self.binding)
-                    reply.update(status=429, error="Managed controller is busy")
+                    reply.update(status=429, error="Managed controller is busy", band=band, retry_after=1)
                     await ws.send_json(reply)
                     continue
-                if band == "event_management":
-                    enqueue(message)
-                    continue
-                key = self.witnessed_stream_key(message)
-                if key in self.witnessed_stream_grants and band == "inspection":
-                    task = asyncio.create_task(dispatch_inspection(message, time.monotonic()))
-                    fast_inspections.add(task)
-                    task.add_done_callback(fast_inspections.discard)
-                elif (key in self.witnessed_stream_grants
-                        and len(fast_attachments) < fast_slots["inspection"]):
-                    task = asyncio.create_task(inspect_or_enqueue(message, self.recheck_witnessed_stream))
-                    fast_attachments.add(task)
-                    task.add_done_callback(fast_attachments.discard)
-                elif (self.capability_demand_key(message) in self.witnessed_capability_demands
-                        and len(fast_demand) < fast_slots["read"]):
-                    task = asyncio.create_task(inspect_or_enqueue(message, self.recheck_witnessed_demand))
-                    fast_demand.add(task)
-                    task.add_done_callback(fast_demand.discard)
-                elif (self.provider_poll_key(message) in self.witnessed_provider_polls
-                        and len(fast_provider_polls) < fast_slots["read"]):
-                    task = asyncio.create_task(inspect_or_enqueue(
-                        message, self.recheck_witnessed_provider_poll))
-                    fast_provider_polls.add(task)
-                    task.add_done_callback(fast_provider_polls.discard)
-                elif (self.provider_status_key(message) in self.witnessed_provider_statuses
-                        and len(fast_results) < fast_slots["result_status"]):
-                    task = asyncio.create_task(inspect_or_enqueue(
-                        message, self.recheck_witnessed_provider_status))
-                    fast_results.add(task)
-                    task.add_done_callback(fast_results.discard)
-                else:
-                    enqueue(message)
+                outstanding[band] += 1
+                if key is not None:
+                    resources[key] += 1
+                task = asyncio.create_task(serve(message, band, key, time.monotonic()))
+                runs.add(task)
+                task.add_done_callback(runs.discard)
         finally:
-            stopping = True
-            for task in publishers:
+            # Unstarted transactions are cancelled. The daemon-owned writer
+            # completes its current transaction and dirty mark across reconnects.
+            remaining = [*runs, *publishers]
+            for task in remaining:
                 task.cancel()
-            await asyncio.gather(*publishers, return_exceptions=True)
-            fast_tasks = fast_inspections | fast_attachments | fast_provider_polls | fast_results | fast_demand
-            for task in fast_tasks:
-                task.cancel()
-            await asyncio.gather(*fast_tasks, return_exceptions=True)
-            pending.clear()
-            ready.set()
-            event_ready.set()
-            # A running to_thread transaction must settle before reconnecting.
-            results = await asyncio.gather(dispatcher, event_dispatcher, return_exceptions=True)
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
+            await asyncio.gather(*remaining, return_exceptions=True)
 
     async def serve_scoped_socket(self, ws):
         publishers = []
@@ -1832,6 +1483,10 @@ class AuthorityDaemon:
                     if not publishers:
                         publishers = [asyncio.create_task(link.run()) for link in
                                       self.authority.stream_publishers.values()]
+                    continue
+                if message.get("type") == "revoke":
+                    if message.get("binding") == self.binding:
+                        self.transport.revoke(self.binding)
                     continue
                 await self.reply_to_authority_request(ws, message)
         finally:
@@ -1847,31 +1502,48 @@ class AuthorityDaemon:
             except (Fault,CheckpointError,OSError,asyncio.TimeoutError) as error:
                 LOG.warning("Service fence preparation retry: %s",type(error).__name__)
                 await asyncio.sleep(1)
-        while True:
-            try:
-                await self.transport.validate(self.binding)
-                url="wss://"+urlsplit(self.transport.origin).netloc+"/service-authority/"+self.binding["service_id"]+"/connect"
-                async with self.session.ws_connect(url,
-                    headers={"Authorization":"Bearer "+self.transport.key},
-                    heartbeat=15,max_msg_size=MAX_BODY) as ws:
-                    await ws.send_json({"type":"register","binding":self.binding})
-                    if self.config.get("authority_kind") == "controller":
-                        await self.serve_controller_socket(ws)
-                    else:
-                        await self.serve_scoped_socket(ws)
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                LOG.warning("Service authority reconnect: %s",type(error).__name__)
-            finally:
-                self.connected=False
-            await asyncio.sleep(1)
+        background = []
+        if self.execution is not None:
+            background = [asyncio.create_task(self.execution.publisher()),
+                          asyncio.create_task(self.renew_controller_grant())]
+        try:
+            while True:
+                try:
+                    await self.transport.validate(self.binding)
+                    url="wss://"+urlsplit(self.transport.origin).netloc+"/service-authority/"+self.binding["service_id"]+"/connect"
+                    async with self.session.ws_connect(url,
+                        headers={"Authorization":"Bearer "+self.transport.key},
+                        heartbeat=15,max_msg_size=MAX_BODY) as ws:
+                        await ws.send_json({"type":"register","binding":self.binding})
+                        if self.config.get("authority_kind") == "controller":
+                            await self.serve_controller_socket(ws)
+                        else:
+                            await self.serve_scoped_socket(ws)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    LOG.warning("Service authority reconnect: %s",type(error).__name__)
+                finally:
+                    self.connected=False
+                await asyncio.sleep(1)
+        finally:
+            for task in background:
+                task.cancel()
+            await asyncio.gather(*background, return_exceptions=True)
 
 
 async def run(config,role):
-    async with ClientSession() as session:
+    async with ClientSession() as session, ClientSession() as publications:
         instance=CheckpointHelper(config,session) if role=="helper" else AuthorityDaemon(config,session)
+        async def read_metrics(request):
+            if request.headers.get("Origin") or not hmac.compare_digest(
+                    request.headers.get("Authorization", ""), "Bearer " + instance.token):
+                raise web.HTTPUnauthorized()
+            return web.json_response(dict(role=role, **metrics.snapshot()),
+                                     headers={"Cache-Control": "no-store"})
+
         app=web.Application(client_max_size=MAX_BODY)
+        app.router.add_get("/metrics", read_metrics)
         if role=="helper":
             app.router.add_get("/health",instance.health)
             app.router.add_post("/adapter",instance.handle)
@@ -1881,9 +1553,19 @@ async def run(config,role):
             app.router.add_post("/fence",instance.fence)
             app.router.add_get("/health",instance.health)
             loop=instance.authority_loop
+        port = config.get("helper_port", 8870) if role == "helper" else config.get("authority_port", 8871)
+        lan_url = config.get("checkpoint_lan_url") if role == "helper" else None
+        lan_port = None
+        if lan_url:
+            checkpoint_peer.advertisement(config)
+            origin = urlsplit(checkpoint_peer.endpoint(lan_url))
+            lan_port = origin.port or 443
+            if lan_port == port:
+                if urlsplit(config["adapter_url"]).scheme != "https":
+                    raise CheckpointError("Shared TLS listener requires an HTTPS local adapter URL")
+                app.router.add_post("/peer/blocks/{op}", instance.lan_blocks)
         runner=web.AppRunner(app,access_log=None)
         await runner.setup()
-        port=config.get("helper_port",8870) if role=="helper" else config.get("authority_port",8871)
         tls=None
         cert,key=config.get("helper_tls_cert_file"),config.get("helper_tls_key_file")
         if role=="helper" and (cert or key):
@@ -1891,9 +1573,21 @@ async def run(config,role):
                 raise CheckpointError("Both private helper TLS certificate and key are required")
             tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(cert,key)
-        await web.TCPSite(runner,"0.0.0.0",port,ssl_context=tls).start()
+        lan_runner = None
+        if lan_port is not None and lan_port != port:
+            peer_app = web.Application(client_max_size=2 * UPLOAD_BATCH_BYTES)
+            peer_app.router.add_post("/peer/blocks/{op}", instance.lan_blocks)
+            lan_runner = web.AppRunner(peer_app, access_log=None)
+            await lan_runner.setup()
+            # Containers can publish their port on a selected host LAN interface.
+            await web.TCPSite(lan_runner, config.get("checkpoint_lan_bind", origin.hostname),
+                              lan_port, ssl_context=tls).start()
+        adapter_tls = tls if not lan_port or urlsplit(config.get("adapter_url", "")).scheme == "https" else None
+        await web.TCPSite(runner,"0.0.0.0",port,ssl_context=adapter_tls).start()
         tasks=[asyncio.create_task(loop())]
         if role=="authority":
+            if instance.execution is not None:
+                instance.publication_session = publications
             tasks.append(asyncio.create_task(instance.maintenance_loop()))
             if instance.events is not None:
                 tasks.append(asyncio.create_task(instance.event_loop()))
@@ -1907,6 +1601,10 @@ async def run(config,role):
             for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            if role == "authority" and instance.execution is not None:
+                await instance.execution.close()
+            if lan_runner:
+                await lan_runner.cleanup()
             await runner.cleanup()
 
 

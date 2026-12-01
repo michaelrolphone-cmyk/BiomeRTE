@@ -52,7 +52,10 @@ class SensorTickStream:
         self.bno_history.remember(packet)
         age=(packet['served_monotonic_us']-packet['capture_monotonic_us'])/1e6
         interval=[started-age,received-age] if capture_interval is None else capture_interval
+        self.latest_sensor = (packet, interval)
         if capture_interval is not None:self._push_snapshot=(packet,interval)
+        if hasattr(self.service, "odometry"):
+            self.service.odometry.observe(packet, interval[0])
         publication_started=time.monotonic()
         from datetime import datetime,timezone
         frame=dict(frame_id=packet['frame_id'],sensor_packet=packet,
@@ -100,6 +103,9 @@ class SensorTickStream:
     def publish_actuator(self, packet, interval):
         from robot_motion import MAX_SAMPLE_AGE_S
         now = time.monotonic()
+        self.latest_actuator = (packet, interval)
+        if hasattr(self.service, "odometry"):
+            self.service.odometry.observe(packet, interval[0])
         room = getattr(self.service, "shared_room", None)
         if room:
             room.observe_motion(packet["spider_motion"], interval[0])

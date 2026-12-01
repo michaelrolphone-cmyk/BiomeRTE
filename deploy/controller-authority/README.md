@@ -337,3 +337,21 @@ Detached-transfer cases cover original signatures, corrupted/missing blocks,
 stream limits, exact receiver preservation, private manifest loading, interrupted
 copy resumption and stale helper/grant rejection. Runtime admission and two-host
 takeover tests remain separate requirements.
+
+
+## SQLite placement for concurrent managed reads
+
+The managed site database uses SQLite WAL by default. The host-shared Mac
+database uses `BIOME_SITE_ROLLBACK_JOURNAL=1` because WAL relies on SQLite
+shared memory. The adapter and child can instead share native Docker storage.
+For a staged service, a host's state binding accepts a Docker volume name and
+a WAL selection, for example:
+
+    {"role":"state","service_id":"site-controller","volume":"site-controller-mac","sqlite_journal":"wal"}
+
+Use the exact service ID and binding name from the desired manifest. Mount the
+same named volume at the authority state path in the host's checkpoint helper
+and set its `BIOME_SITE_ROLLBACK_JOURNAL=0`. The runner selects WAL for the
+child on that host. Existing host-path bindings keep their journal selection.
+During a move, drain the existing owner and restore the exact witnessed
+checkpoint through the helper before the supervisor admits the replacement.

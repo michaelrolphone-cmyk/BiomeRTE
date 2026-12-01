@@ -1,0 +1,214 @@
+import math
+import json
+from contextlib import contextmanager
+from pathlib import Path
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from range_navigation import Navigation
+from range_pose_graph import PoseGraph, planar, coordinates
+from range_world import RangeWorld, fit_lidar_submap, transform_points
+
+
+class Session:
+    active = True
+    def current(self, lease, generation):
+        return self.active and (lease, generation) == ("a", 1)
+
+    @contextmanager
+    def guard(self, *args):
+        if not self.current(*args):
+            raise ValueError("session expired")
+        yield
+
+
+def walls():
+    wall_x = [[1,y,z] for y in np.linspace(-.75,.78,17) for z in np.linspace(-.2,.4,5)]
+    wall_y = [[x,1.2,z] for x in np.linspace(-.45,.8,13) for z in np.linspace(-.1,.25,4)]
+    return np.array(wall_x+wall_y), np.array([[1,0,0]]*len(wall_x) + [[0,1,0]]*len(wall_y))
+
+
+class RangeTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.db = Path(root.name)/"house.sqlite"
+        self.world = RangeWorld(self.db, "house")
+        self.addCleanup(self.world.close)
+        self.service = SimpleNamespace(robot_identity={"robot_id":"spider","model":"legged"},
+                                       map_id="a",robot_sessions=Session())
+        self.graph = PoseGraph(self.service,self.world)
+        self.graph._activate("a")
+
+    def test_camera_free_loop_uses_range_constraints_and_pins_geometry(self):
+        points, normals = walls()
+        offsets = [(0,0),(.15,0),(.30,0),(.30,.15),(.15,.15),(0,.15),(0,0)]
+        for x,y in offsets:
+            body = points - [x,y,0]
+            self.graph.register(body, np.zeros_like(body), normals, planar(x+.015 if x or y else x,y),
+                                time.monotonic(),["range"])
+        location = self.graph.location()
+        self.assertTrue(location["valid"])
+        self.assertEqual("lidar_scan_match", location["source"])
+        self.assertLess(np.linalg.norm(np.asarray(location["T_world_body"])[:2,3]),.10)
+        self.assertGreater(np.min(np.linalg.eigvalsh(location["covariance"])),0)
+        self.assertTrue(any(e["source"]=="lidar_loop_closure" for e in self.graph.frames[-1]["edges"]))
+        revision = self.world.revision
+        page = self.world.occupancy(revision,limit=1000)
+        self.assertEqual({row["state"] for row in page["cells"]} & {"free","occupied"}, {"free","occupied"})
+        frame = self.graph.frames[-1]
+        self.world.put_frames("spider","a",[dict(frame,pose=planar(4,0).tolist())])
+        self.assertEqual(page,self.world.occupancy(revision,limit=1000))
+        self.assertGreater(self.world.occupancy(limit=1000)["cell_count"],page["cell_count"])
+
+    def test_shared_metric_merge_and_unrelated_cloud_rejection(self):
+        rng = np.random.default_rng(140)
+        points = rng.uniform([-1,-.8,-.1],[1,1,.8],(90,3))
+        pose = planar(.4,-.2,.63)
+        local = transform_points(np.linalg.inv(pose),points)
+        frame = dict(key=0,pose=np.eye(4).tolist(),ends=points.tolist(),origins=np.zeros_like(points).tolist())
+        self.world.put_frames("spider","a",[frame])
+        rover = RangeWorld(self.db,"house")
+        self.addCleanup(rover.close)
+        rover.put_frames("rover","b",[dict(frame,ends=local.tolist())])
+        rover.try_link("rover","b")
+        link = self.world.links(rover.revision)["rover","b"]
+        np.testing.assert_allclose(link["T_world_submap"],pose,atol=1e-8)
+        rover.put_frames("rover","b",[dict(frame,key=1,ends=local.tolist())])
+        self.assertEqual(link,self.world.links(rover.revision)["rover","b"])
+        self.assertIsNone(fit_lidar_submap(rng.uniform(-3,3,(90,3)),points))
+
+    def test_home_persists_and_lost_localization_yields_fault_without_command(self):
+        nav = Navigation(self.service,self.graph,{})
+        self.addCleanup(nav.close)
+        args = {"world_id":"house","session_id":"a","generation":1}
+        with self.assertRaisesRegex(ValueError,"localized_home"):
+            nav.query("robot.world.places.set_home",args)
+        points, normals = walls()
+        for _ in range(2):
+            self.graph.register(points,np.zeros_like(points),normals,np.eye(4),time.monotonic(),["front"])
+        place = nav.query("robot.world.places.set_home",args)
+        reopened = RangeWorld(self.db,"house")
+        self.assertIn(place,reopened.places())
+        reopened.close()
+        self.graph.state["valid"] = False
+        with patch("robot_motion.request",side_effect=AssertionError("unexpected actuation")):
+            run = nav.query("robot.navigate.return_home",args)
+            nav.thread.join(1)
+        status = nav.query("robot.run.status",dict(args,run_id=run["run_id"]))
+        self.assertEqual(status["state"],"fault")
+        self.assertEqual(status["last_fault"],"lost_localization")
+
+    def test_running_pulse_is_bounded_and_stops_on_cancel_and_session_loss(self):
+        points, normals = walls()
+        for _ in range(2):
+            self.graph.register(points,np.zeros_like(points),normals,np.eye(4),time.monotonic(),["front"])
+        self.graph.live_scan = (time.monotonic(), np.array([[1.,0,.06]]))
+        self.service.capabilities = ["robot.motion.command"]
+        config = dict(qualification="measured",height_m=.10,body_radius_m=.05,stopping_distance_m=.04,
+                      speed_upper_m_s=.2,body_bottom_m=0.)
+        nav = Navigation(self.service,self.graph,config)
+        self.addCleanup(nav.close)
+        args = dict(session_id="a",generation=1,world_id="house",pose=planar(.5,.05).tolist())
+        for cancel in (True,False):
+            self.service.robot_sessions.active = True
+            self.graph.state["observed_monotonic_s"] = time.monotonic()
+            self.graph.live_scan = (time.monotonic(),self.graph.live_scan[1])
+            pulse = threading.Event()
+            log = []
+            def actuator(service, operation, inputs, deadline=None):
+                if operation.endswith(".status"):
+                    return dict(command_route_ready=True,motion={"battery_percent":85})
+                log.append((inputs["mode"],deadline-time.monotonic()))
+                if inputs["mode"] == "walk":
+                    pulse.set()
+                return dict(availability="available",delivery="queued")
+            safe = {(i,0) for i in range(8)}
+            with patch("range_navigation.cells_for_route",return_value=(safe,safe)), patch("robot_motion.request",actuator):
+                run = nav.query("robot.navigate.to",args)
+                self.assertTrue(pulse.wait(.5))
+                started = time.monotonic()
+                if cancel:
+                    nav.query("robot.run.cancel",dict(args,run_id=run["run_id"]))
+                else:
+                    self.service.robot_sessions.active = False
+                nav.thread.join(.75)
+                self.assertLess(time.monotonic()-started,1)
+                self.assertFalse(nav.thread.is_alive())
+            self.assertEqual(log[-1][0],"stop")
+            self.assertTrue(all(seconds <= .20 for _,seconds in log))
+            self.assertEqual(nav.runs[run["run_id"]]["state"],"cancelled" if cancel else "aborted_session_lost")
+
+    def test_profiles_localize_on_sensor_ingress_without_camera_or_survey(self):
+        from vision_service import VisionService
+        from lidar_fusion import defaults, zone_points
+        folder = Path(__file__).resolve().parents[1]
+        optical = np.eye(4)
+        optical[:3,:3] = [[0,0,1],[-1,0,0],[0,-1,0]]
+        body = planar(yaw=math.pi/4) @ optical
+        optics = defaults()["lidar"]["front"]
+        raw = dict(id="front",valid=True,ready=True,resolution=64,target_status=[5]*64,
+                   distance_mm=[1000]*64,observed_monotonic_us=0)
+        rays = np.array([p["xyz_sensor_m"] for p in zone_points(raw,optics,0)]) @ body[:3,:3].T
+        distances = np.rint(1000/np.maximum(rays[:,0],rays[:,1])).astype(int).tolist()
+        for robot, model, filename, wire in (("rover","rover","rover-body-model.json","front"),
+                                              ("spider","lafvin-spider","spider-body-model.json","rear")):
+            with self.subTest(robot=robot), tempfile.TemporaryDirectory() as td:
+                state = Path(td)
+                profile = json.loads((folder/filename).read_text())
+                front = next(s for s in profile["rig"]["sensors"] if s["type"]=="lidar" and s["facing"]=="front")
+                front.update(T_robot_sensor=body.tolist(),qualification="measured")
+                (state/"robot-model.json").write_text(json.dumps(profile))
+                cfg = {"robot":{"id":robot,"model":model},
+                       "mapping":{"backends":["lidar"],"world_id":"house",
+                                  "sensor_source":{"source_id":"board","url":"http://invalid.local"}}}
+                service = VisionService(cfg, state, backend_factory=lambda *_: self.fail("unexpected camera backend"))
+                try:
+                    for i in (1,2):
+                        tick = i*100000
+                        packet = dict(lidar={"sensors":[dict(raw,id=wire,distance_mm=distances,observed_monotonic_us=tick)]},
+                                      frame_id=str(i),stream_sequence=i,boot_id="boot",receiver_id="board",
+                                      camera_id="front",capture_monotonic_us=tick)
+                        stamp = time.monotonic()
+                        service.lidar.enqueue(packet, [stamp,stamp])
+                        service.lidar.process(*service.lidar.pending)
+                    loc = service.query("robot.world.status")["localization"]
+                    self.assertTrue(loc["valid"])
+                    self.assertEqual(loc["source"],"lidar_scan_match")
+                    self.assertTrue(loc["covariance"])
+                    grid = service.query("robot.map.obstacles")
+                    states = {r["state"] for r in grid["cells"]}
+                    self.assertEqual({"occupied","free"}, states)
+                finally:
+                    service.close()
+
+    def test_independent_tick_rejects_unmeasured_or_repeated_range(self):
+        shape = planar()
+        # LiDAR optical axes are right/down/forward. This single head sees a planar wall.
+        shape[:3,:3] = [[0,0,1],[-1,0,0],[0,-1,0]]
+        sensor = dict(type="lidar",facing="front",T_robot_sensor=shape.tolist(),qualification="unmeasured")
+        self.service.robot_definition = {"rig":{"sensors":[sensor]}}
+        raw = dict(id="front",valid=True,resolution=64,observed_monotonic_us=5000,
+                   distance_mm=[1000]*64,target_status=[5]*64)
+        packet = dict(receiver_id="r",boot_id="b",capture_monotonic_us=5100,lidar={"sensors":[raw]})
+        stamp = time.monotonic()
+        config = {"lidar":{}}
+        self.graph.observe(packet,[stamp,stamp],"a",config)
+        self.assertFalse(self.graph.frames)
+        sensor["qualification"] = "measured"
+        self.graph.observe(packet,[stamp,stamp],"a",config)
+        self.assertEqual(len(self.graph.frames),1)
+        revision = self.world.revision
+        self.graph.observe(packet,[stamp,stamp],"a",config)
+        self.assertEqual(self.world.revision,revision)
+        self.assertFalse(self.graph.location()["valid"])
+
+
+if __name__ == "__main__":
+    unittest.main()

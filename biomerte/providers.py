@@ -550,6 +550,8 @@ def acquire(tx, ctx, task, contract, resource='', enqueue=True, reply_to='', pla
     if lease:
         return lease
     if not enqueue:
+        if resource and active_on(tx, resource):
+            raise Fault('Resource held', 409)
         raise Fault('No compatible available resource', 409)
     event = tx.emit('lease.queued', {'lease': key, 'task': task, 'contract': contract})
     req.update(state='queued', queue_key='%020d' % event['seq'],
@@ -574,6 +576,31 @@ def executor(tx, ctx, provider):
     owner(ctx, provider)
     if ctx.permissions is None and tx.get('peers', provider):
         raise Fault('This operation must be signed by the enrolled provider. Callers use cap.status.', 403)
+
+
+@op('cap.renew', 'lease:str generation:int')
+def renew(tx, ctx, lease, generation):
+    """Refresh an idle exclusive reservation under its exact current fence."""
+    value = tx.need('leases', lease)
+    if ctx.permissions is not None and value.get('owner') != ctx.actor:
+        raise Fault('Lease renewal is controlled by the task owner', 403)
+    if value['state'] not in ('bound', 'fencing') or value.get('shared_parent'):
+        raise Fault('Lease unavailable for renewal', 409)
+    guard = tx.need('guards', value['guard'])
+    if (value['generation'], guard['holder'], guard['generation']) != (generation, lease, generation):
+        raise Fault('Superseded generation', 409)
+    if tx.matching('actions', ('queued', 'claimed', 'uncertain', 'held'), lease=lease):
+        raise Fault('Settle outstanding work before changing its fence', 409)
+    if shared_streams.enabled(tx.get('offers', value['offer'], {})):
+        raise Fault('Active stream subscriptions retain their provider fence', 409)
+    guard['generation'] += 1
+    tx.put('guards', value['guard'], guard)
+    now = time.time()
+    value.update(generation=guard['generation'], last_progress_at=now, fencing_since=now)
+    if value['provider'] not in ('builtin', 'routine'):
+        value['state'] = 'fencing'
+    touch_reservation(tx, value)
+    return tx.put('leases', lease, value)
 
 
 @op('cap.fenced', 'provider:str lease:str generation:int')
@@ -620,7 +647,8 @@ def release(tx, l, cancel_held=False):
         return False
     guard = tx.need('guards', l['guard'])
     if guard['holder'] == l['id'] and guard['generation'] == l['generation']:
-        guard.update(holder='', released_at=time.time())
+        guard.update(holder='', generation=guard['generation'] + 1, released_at=time.time())
+        l['generation'] = guard['generation']
         tx.put('guards', l['guard'], guard)
         tx.put('_fence_generations', l['resource'], max(guard['generation'], tx.get('_fence_generations', l['resource'], 0)))
     l.update(state='released', released_at=time.time(), expires_at=time.time() + 300)
@@ -634,24 +662,28 @@ def release_task(tx, task):
             release(tx, l, cancel_held=True)
 
 
-@op('cap.release', 'lease:str')
-def release_lease(tx, ctx, lease):
+@op('cap.release', 'lease:str generation?:int')
+def release_lease(tx, ctx, lease, generation=None):
     """Release a held lease after work settles, or cancel a queued request. Results remain available via cap.status."""
     l = tx.need('leases', lease)
     if ctx.permissions is not None and l.get('owner') != ctx.actor:
         raise Fault('Lease release is controlled by the task owner', 403)
+    if generation is not None and generation != l['generation']:
+        raise Fault('Superseded generation', 409)
     if not release(tx, l, cancel_held=True):
         raise Fault('Reconcile outstanding operation before release', 409)
     promote(tx, ctx)
     return l
 
 
-@op('cap.invoke', 'lease:str inputs:obj operation:str destination?:str release_after_result?:bool')
-def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_result=None):
+@op('cap.invoke', 'lease:str inputs:obj operation:str destination?:str release_after_result?:bool generation?:int')
+def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_result=None, generation=None):
     """Submit once with a unique operation ID. Read cap.status with that ID for the result; the lease remains held until released."""
     l = tx.need('leases', lease)
     if ctx.permissions is not None and l.get('owner') != ctx.actor:
         raise Fault('Lease belongs to another task owner', 403)
+    if generation is not None and generation != l['generation']:
+        raise Fault('Superseded generation', 409)
     key = ident(operation)
     prev = tx.get('actions', key)
     if prev:
@@ -674,6 +706,10 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
     if not hold:
         if l['state'] not in ('bound', 'fencing'):
             raise Fault('Lease unavailable', 409)
+        guard_row = tx.get('guards', l['guard'], {})
+        if (guard_row.get('holder'), guard_row.get('generation')) != (
+                l.get('shared_parent', l['id']), l['generation']):
+            raise Fault('Superseded generation', 409)
         offer = effective_offer(tx, ctx, tx.need('offers', l['offer']))
         if not admitted(tx, offer, l.get('maintenance_deployment', '')):
             raise Fault('Lease unavailable', 409)
@@ -682,6 +718,7 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
     a = {'id': key, 'contract': l['contract'], 'lease': lease, 'provider': l.get('provider', ''),
          'resource': l['resource'], 'generation': l['generation'], 'state': 'held' if hold else 'queued', 'inputs': inputs, 'guard': l.get('guard', ''),
          'destination': destination, 'release_after_result': (reservation_policy(tx, l).get('release_after_result', False) if release_after_result is None else release_after_result), 'created_at': time.time(), 'expires_at': None,
+         'queue_seq': tx.get('_meta', 'events', 0) + 1,
          'status_query': {'operation': 'cap.status', 'arguments': {'operation': key}}}
     if hold:
         a.update(redeployment=hold['id'], held_at=time.time())
@@ -716,6 +753,13 @@ def activate_action(tx, ctx, a):
     return a
 
 
+def action_order(action):
+    # Previously queued actions precede submissions from the current format.
+    if 'queue_seq' in action:
+        return (1, action['queue_seq'], action['id'])
+    return (0, action.get('created_at', 0), action['id'])
+
+
 @op('provider.poll', 'provider:str limit?:int lease?:str generation?:int', False)
 def pending(tx, ctx, provider, limit=64, lease='', generation=None):
     """Provider work inbox. Completed actions leave this inbox and remain available via cap.status."""
@@ -736,9 +780,10 @@ def pending(tx, ctx, provider, limit=64, lease='', generation=None):
                 empty['fences'] = [current]
             observe_contact(ctx, provider, current['resource'])
             return empty
-        empty['actions'] = [a for a in tx.matching('actions', ('queued', 'claimed'), lease=lease)
-                            if a['provider'] == provider and a['generation'] == generation and
-                            (a['state'] == 'claimed' or not held)][:limit]
+        actions = [a for a in tx.matching('actions', ('queued', 'claimed'), lease=lease)
+                   if a['provider'] == provider and a['generation'] == generation and
+                   (a['state'] == 'claimed' or not held)]
+        empty['actions'] = sorted(actions, key=action_order)[:limit]
         from .streams import valid as valid_stream
         for grant in tx.matching('_stream_grants', ('open',), lease=lease):
             if grant['provider'] == provider and grant['generation'] == generation:
@@ -754,7 +799,7 @@ def pending(tx, ctx, provider, limit=64, lease='', generation=None):
                and (a['state'] == 'claimed' or not redeployment.target(tx, tx.need('leases', a['lease'])))]
     activations = [a for a in tx.matching('activations', ('pending',)) if a['provider'] == provider]
     first, rest, seen = [], [], set()
-    for a in actions:
+    for a in sorted(actions, key=action_order):
         guard = a.get('guard', a['resource'])
         (rest if guard in seen else first).append(a)
         seen.add(guard)
@@ -802,6 +847,18 @@ def claim(tx, ctx, provider, operation, generation):
             return a
         if not admitted(tx, tx.need('offers', l['offer']), l.get('maintenance_deployment', '')):
             raise Fault('Dispatch paused by availability, mission or redeployment', 409)
+        offer = tx.need('offers', l['offer'])
+        configuration = offer.get('configuration') or {}
+        siblings = [item for item in tx.matching('actions', ('queued', 'claimed', 'uncertain'), lease=l['id'])
+                    if item['id'] != operation and item.get('generation') == generation]
+        reads = configuration.get('write') is False or configuration.get('effect_class') == 'read'
+        if reads:
+            if sum(item['state'] in ('claimed', 'uncertain') for item in siblings) >= configuration.get('max_concurrent_reads', 4):
+                raise Fault('Lease read capacity is full', 429)
+        elif any(item['state'] in ('claimed', 'uncertain') or
+                 action_order(item) < action_order(a)
+                 for item in siblings):
+            raise Fault('An earlier operation holds the lease', 409)
         now = time.time()
         cfg = lifecycle.policy(tx, l)
         a.update(state='claimed', claimed_at=now, last_progress_at=now, watch_until=now + cfg['watch_ttl_seconds'])
@@ -931,6 +988,13 @@ def status(tx, ctx, operation, recovery=False):
     if not recovery:
         require_payload(a)
     return a
+
+
+@op('cap.lease.list', write=False)
+def owned_leases(tx, ctx):
+    """List the signed actor's outstanding reservations, including unbound grants."""
+    return [lease for lease in tx.matching('leases', ('queued', 'fencing', 'bound', 'held'))
+            if lease.get('owner') == ctx.actor]
 
 
 @op('cap.leases', 'task?:str', False)

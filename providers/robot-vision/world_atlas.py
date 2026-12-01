@@ -188,15 +188,26 @@ class WorldAtlas:
                 self.db.execute("UPDATE world SET root=?",(mid,))
                 self.db.execute("UPDATE submaps SET transform=?,evidence=? WHERE id=?",
                     (json.dumps(np.eye(4).tolist()),json.dumps({"method":"world_origin"}),mid))
-            self.db.execute("UPDATE submaps SET transform=NULL,evidence=NULL WHERE id != (SELECT root FROM world)")
+            # A new local checkpoint can affect its descendants. Links on independent
+            # branches remain readable and do not need to be fitted again.
+            dirty = {mid}
+            links = [(m, json.loads(e)) for m,e in self.db.execute(
+                "SELECT id,evidence FROM submaps WHERE evidence IS NOT NULL")]
+            while True:
+                descendants = {m for m,e in links if e.get("reference_map_id") in dirty}
+                if descendants <= dirty:
+                    break
+                dirty.update(descendants)
+            self.db.executemany("UPDATE submaps SET transform=NULL,evidence=NULL WHERE id=? AND id != (SELECT root FROM world)",
+                                [(m,) for m in dirty])
             self.db.execute("UPDATE submaps SET revision=?,checkpoint_id=? WHERE id=?",
                             (revision,checkpoint["checkpoint_id"],mid))
             self.db.execute("UPDATE world SET revision=revision+1")
             self.db.commit()
         if align:
-            self.align_pending()
+            self.align_pending(preserve_links=True)
 
-    def align_pending(self):
+    def align_pending(self, preserve_links=False):
         # Native optimization can revise local coordinates after a link was fitted.
         # Refit non-root links from the current checkpoints before exposing them.
         with self.lock:
@@ -211,7 +222,13 @@ class WorldAtlas:
 
             connected = {root:np.eye(4)}
             evidence = {}
-            pending = set(self._landmarks)-{root}
+            if preserve_links:
+                for mid, transform, saved in self.db.execute(
+                        "SELECT id,transform,evidence FROM submaps WHERE transform IS NOT NULL AND id != ?",(root,)):
+                    if mid in self._landmarks:
+                        connected[mid] = np.asarray(json.loads(transform))
+                        evidence[mid] = json.loads(saved)
+            pending = set(self._landmarks)-set(connected)
             while pending:
                 progress = False
                 for mid in sorted(pending):

@@ -8,7 +8,26 @@ def _source(packet):
     value = packet.get("bno") or packet.get("bno085")
     if isinstance(value, dict) and value.get("schema") == "rover.bno085.v1":
         return value
+    if isinstance(value, dict) and isinstance(value.get("game_rotation_wxyz"), dict):
+        row = value["game_rotation_wxyz"]
+        q = row.get("values")
+        if not isinstance(q, list) or len(q) != 4:
+            return None
+        return {"ready": value.get("present") is True, "valid": row.get("valid"),
+                "coordinate_frame": value.get("frame"), "report": "SH2_GAME_ROTATION_VECTOR",
+                "quaternion": {**row, **dict(zip(("real", "i", "j", "k"), q))}}
     return None
+
+
+def acceleration_vector(packet):
+    value = packet.get("bno") or packet.get("bno085") or {}
+    row = value.get("acceleration_m_s2") or value.get("acceleration") or value.get("accelerometer")
+    if not isinstance(row, dict) or row.get("valid") is not True:
+        return None
+    tick, capture = row.get("observed_monotonic_us"), packet.get("capture_monotonic_us")
+    if type(tick) is not int or type(capture) is not int or not 0 <= capture-tick <= 150000:
+        return None
+    return row.get("values") or [row.get(k) for k in ("x", "y", "z")]
 
 
 def _identity(packet, source):
@@ -41,7 +60,7 @@ def observation(packet):
             "report_sequence": report.get("sequence"), "quaternion_wxyz": quaternion,
             "product_part_number": (source.get("product") or {}).get("part_number"),
             "accuracy": report.get("accuracy"), "accuracy_rad": report.get("accuracy_rad"),
-            "coordinate_frame": source.get("coordinate_frame"), "report": "SH2_ROTATION_VECTOR"}
+            "coordinate_frame": source.get("coordinate_frame"), "report": source.get("report", "SH2_ROTATION_VECTOR")}
 
 
 class BnoCaptureHistory:

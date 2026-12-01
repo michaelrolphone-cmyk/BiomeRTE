@@ -8,7 +8,16 @@ FROM authority-platform AS authority-runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     AIOHTTP_NO_EXTENSIONS=1 MULTIDICT_NO_EXTENSIONS=1 \
     YARL_NO_EXTENSIONS=1 FROZENLIST_NO_EXTENSIONS=1 PROPCACHE_NO_EXTENSIONS=1
-RUN apk add --no-cache openssl && pip install --no-cache-dir aiohttp==3.14.5
+ARG TARGETPLATFORM
+# CPython musl wheels are available on arm64/amd64. Build against Alpine
+# OpenSSL on 32-bit ARM, and remove its toolchain from the final image.
+RUN apk add --no-cache openssl libffi && \
+    if [ "$TARGETPLATFORM" = "linux/arm/v7" ]; then \
+      apk add --no-cache --virtual .crypto-build build-base cargo openssl-dev libffi-dev pkgconf; \
+    fi && \
+    pip install --no-cache-dir aiohttp==3.14.5 cryptography==50.0.2 && \
+    if [ "$TARGETPLATFORM" = "linux/arm/v7" ]; then apk del .crypto-build; fi && \
+    python -c 'from cryptography.hazmat.primitives.asymmetric import rsa'
 WORKDIR /app
 COPY biomerte /app/biomerte
 ARG BIOMERTE_SOURCE_REVISION

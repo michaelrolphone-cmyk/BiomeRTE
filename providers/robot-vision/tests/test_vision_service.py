@@ -885,12 +885,15 @@ class VisionServiceTests(unittest.TestCase):
         from vision_config import atomic_json
         service = self.make_service()
         identity = (service.map_id, service.calibration["calibration_id"], service.session_id)
-        self.assertEqual(service.query("robot.vision.metadata")["robot_model"]["availability"], "unavailable")
+        builtin = service.query("robot.vision.metadata")["robot_model"]
+        self.assertEqual(builtin["availability"], "available")
+        self.assertEqual(builtin["definition"]["locomotion"]["kind"], "wheeled_ackermann")
         definition = {"schema_version": 1, "model_id": "rear-steering-fixture", "revision": 1,
                       "qualification_status": "partial_unqualified", "wheelbase_m": None}
         atomic_json(service.state_dir / "robot-model.json", definition)
         first = service.query("robot.vision.metadata")["robot_model"]
-        self.assertEqual(first["definition"], definition)
+        self.assertEqual({key: first["definition"][key] for key in definition}, definition)
+        self.assertEqual(first["definition"]["rig"]["schema"], "robot.sensor-rig/2")
         definition["revision"] = 2
         atomic_json(service.state_dir / "robot-model.json", definition)
         self.assertEqual(service.query("robot.vision.status")["robot_model"]["revision"], 2)

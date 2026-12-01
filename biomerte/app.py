@@ -8,12 +8,14 @@ import contextlib
 import hmac
 import json
 import os
+import sqlite3
 import time
 from .api import Context, OPERATIONS, command, op, ident
 from .store import Fault, Store, Etcd, uid, encode, mkdir, digest, text
 from .gateway_journal import GatewayJournal
 from .identity import secret, write_private, generate, fingerprint, verify
 from . import knowledge, work, process, providers, exchange, extensions, decisions, authorization, assistant_support, discovery
+from . import robot_session_api
 from . import streams
 from . import provider_keys, retention, session_api
 from .release import identity as release_identity
@@ -358,6 +360,27 @@ def system_health(tx, ctx):
     return {'node': ctx.app.node,
             'health': {'realms': {ctx.scope: 'ready'}, 'consumer_health': discovery.progress(tx, ctx)},
             'controller': info(tx, ctx), 'cluster': cluster_status(tx, ctx)}
+
+
+@op('system.status', write=False)
+def runtime_status(tx, ctx):
+    """Return each permitted component from the same committed site view."""
+    from .provenance import runtime_components
+    result, errors = {}, {}
+    for key, component, read in (('controller', 'system.info', info),
+                                 ('progress', 'system.progress', discovery.progress),
+                                 ('cluster', 'cluster.status', cluster_status)):
+        try:
+            if not ctx.allowed(component):
+                raise Fault('Permission denied', 403)
+            result[key] = read(tx, ctx)
+        except (Fault, OSError, sqlite3.Error, ValueError) as exc:
+            errors[component] = str(exc)
+    result['errors'] = errors
+    result['components'] = (runtime_components(result.get('controller', {}),
+                            getattr(ctx.app, 'checkpoint_helper_release', None))
+                            if ctx.allowed('system.info') else {})
+    return result
 
 
 @op('system.snapshot', write=False)

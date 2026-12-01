@@ -10,6 +10,7 @@ import numpy as np
 import publication_trace
 from navigation_frames import rigid_transform
 from vision_config import atomic_json
+from sensor_profile import installed_mounts, profile_packet, sensors, validate_rig
 
 def defaults():
     front=np.eye(4);front[1,3]=-.02
@@ -24,6 +25,36 @@ def defaults():
         for name,T in (("front",front),("rear",rear))}}
 
 def validate_config(value, robot_id=None):
+    if isinstance(value, dict) and value.get("schema") == "robot.sensor-rig/2":
+        validate_rig(value)
+        result = copy.deepcopy(value)
+        # Older visual mapping code consumes a projection into the primary camera.
+        primary = next(iter(sensors(value, "camera")), {})
+        lidar = {}
+        for row in sensors(value, "lidar"):
+            # Nominal geometry belongs in the inventory and display. Metric projection
+            # requires a measured relationship between this optical head and the camera.
+            if (row["qualification"] not in ("measured", "calibrated", "validated") or
+                    primary.get("qualification") not in ("measured", "calibrated", "validated")):
+                continue
+            pose, camera = row["T_robot_sensor"], primary.get("T_robot_sensor")
+            if pose is None or camera is None:
+                continue
+            depth = row.get("depth", {})
+            if not isinstance(depth, dict) or set(depth) - {"fov_horizontal_deg", "fov_vertical_deg",
+                    "flip_x", "flip_y", "valid_statuses", "distance_semantics"}:
+                raise ValueError("invalid_lidar_optics")
+            mount = dict(defaults()["lidar"]["front"], **depth)
+            mount.update(camera_id=primary["facing"], T_body_sensor=pose, T_front_camera_sensor_m=np.linalg.solve(camera, pose).tolist(),
+                         qualification=row["qualification"], validated=True)
+            lidar[row["facing"]] = mount
+        validate_config({"schema": "rover.sensor-rig/1", "revision": 1, "lidar": lidar})
+        result["lidar"] = lidar
+        if type(value.get("revision")) is not int or value["revision"] < 1:
+            raise ValueError("sensor_rig_revision")
+        if robot_id is not None and value.get("robot_id") != robot_id:
+            raise ValueError("sensor_rig_robot_mismatch")
+        return result
     if not isinstance(value,dict) or value.get("schema")!="rover.sensor-rig/1":
         raise ValueError("sensor_rig_schema")
     if type(value.get("revision")) is not int or value["revision"]<1:
@@ -101,14 +132,26 @@ class LidarFusion:
         self.survey_landmarks = None
         if getattr(service,'atlas',None) is not None:
             from survey_lidar_landmarks import SurveyLidarLandmarks
-            self.survey_landmarks=SurveyLidarLandmarks(service.state_dir,service.atlas)
+            self.survey_landmarks=SurveyLidarLandmarks(service.state_dir,service.atlas, state_path=getattr(service, "tof_path", None))
             service.atlas.survey_lidar=self.survey_landmarks
         self.service=service;self.path=service.state_dir/"sensor-rig.json"
         self.robot_id = (getattr(service, "robot_identity", {}).get("robot_id")
                          if not getattr(service, "legacy_rover", True) else None)
-        initial = defaults() if self.robot_id is None else {
-            "schema": "rover.sensor-rig/1", "revision": 1, "robot_id": self.robot_id, "lidar": {}}
+        self.profile = getattr(service, "sensor_profile", None)
+        initial = defaults()
+        if self.robot_id is not None and self.profile is not None:
+            initial = validate_config({**self.profile, "revision": 1, "robot_id": self.robot_id}, self.robot_id)
+        elif self.robot_id is not None:
+            initial = {"schema": "rover.sensor-rig/1", "revision": 1, "robot_id": self.robot_id, "lidar": {}}
         self.config = validate_config(json.loads(self.path.read_text()), self.robot_id) if self.path.exists() else initial
+        if self.profile and self.config.get("schema") == "robot.sensor-rig/2":
+            self.config.update(installed_mounts(self.profile, self.config))
+        if (self.profile and self.robot_id is not None and self.config.get("schema") == "rover.sensor-rig/1"
+                and not self.config["lidar"]):
+            # Installed non-rover defaults held an empty lidar table (possibly with legacy registry rows).
+            custom = [row for row in self.config.get("sensors", []) if not row.get("native")]
+            self.config = {**initial, "registry": custom, "revision": self.config["revision"]}
+            atomic_json(self.path, self.config)
         self.stamp=None;self.lock=threading.RLock();self.event=threading.Event();self.stop=threading.Event()
         # SQLite transactions/reads may block on storage; raw state must not.
         # Never hold this lock and the state lock at the same time.
@@ -129,12 +172,17 @@ class LidarFusion:
         self.thread=threading.Thread(target=self._run,name="slam-lidar-fusion",daemon=True);self.thread.start();return self
     def configure(self,value):
         config=validate_config(value,self.robot_id)
+        if self.profile and config.get("schema") == "robot.sensor-rig/2":
+            config.update(installed_mounts(self.profile, config))
         with self.config_lock:
             with self.lock:
                 config["revision"]=max(self.config["revision"]+1,config["revision"])
             atomic_json(self.path,config)
             with self.lock:
                 self.config=config
+                if self.profile and config.get("schema") == "robot.sensor-rig/2":
+                    self.profile = {k:config[k] for k in ("schema","sensors")}
+                    self.service.sensor_profile = self.service.robot_definition["rig"] = self.profile
                 self.scale=None
                 self.scans={name:deque(maxlen=64) for name in config["lidar"]}
         return self.status()
@@ -142,6 +190,14 @@ class LidarFusion:
         if not packet.get("lidar"):return
         if self.robot_id is not None:
             role = packet.get("camera_id")
+            declarations = self.config if self.config.get("schema") == "robot.sensor-rig/2" else self.profile
+            primary = next(iter(sensors(declarations, "camera")), {}) if declarations else {}
+            if (packet.get("receiver_id") == self.service.config["camera"].get("source_id") and
+                    (role is None or role in primary.get("hardware", {}).get("wire_ids", []) or role == primary.get("facing"))):
+                role = self.service.primary_camera_role
+                packet = dict(packet, camera_id=role)
+            if declarations and (not self.config.get("lidar") or self.config.get("schema") == "robot.sensor-rig/2"):
+                packet = profile_packet(declarations, packet)
             if role == self.service.primary_camera_role:
                 expected = self.service.config["camera"]["source_id"]
             elif role == "rear":
@@ -283,7 +339,7 @@ class LidarFusion:
         while not self.stop.is_set():
             self.event.wait(.2);self.event.clear()
             with self.lock:item=self.pending;self.pending=None
-            if self.survey_landmarks:
+            if self.survey_landmarks and getattr(self.service,"camera_mapping",True):
                 try:self.local_slam.bootstrap()
                 except Exception as exc:self.local_slam.state["error"]=str(exc)[:180]
             if not item:continue
@@ -305,9 +361,12 @@ class LidarFusion:
                 config_source=self.config
                 config=copy.deepcopy(config_source)
                 scale=copy.deepcopy(self.scale)
-        identity=(packet.get("receiver_id"),packet.get("boot_id"),packet.get("stream_sequence"))
+        identity=(packet.get("receiver_id"),packet.get("boot_id"),packet.get("stream_sequence",packet.get("capture_monotonic_us")))
         if identity==self.last_key:return
         self.last_key=identity
+        graph = getattr(self.service, "range_graph", None)
+        if graph is not None:
+            graph.observe(packet, interval, map_id, config)
         capture=packet["capture_monotonic_us"];rows=[]
         for row in packet["lidar"].get("sensors",[]):
             mount=config["lidar"].get(row.get("id"))
@@ -320,6 +379,13 @@ class LidarFusion:
               "mounts_qualification": "validated_robot_mounts" if self.robot_id and rows else
                   "awaiting_lidar_calibration" if self.robot_id else "provisional_until_owner_measurements",
               "pose_available":False}
+        if graph is not None and not self.service.camera_mapping:
+            location = graph.location()
+            live.update(localization=location, mapping_available=location["valid"], pose_available=location["valid"])
+            self.processed += 1
+            with self.lock:
+                self.latest = live
+            return
         if self.robot_id is not None and not rows:
             self.processed += 1
             with self.lock:self.latest=live
@@ -426,6 +492,8 @@ class LidarFusion:
                 with publication_trace.span("lidar.status.held", lock=self.lock, held=True):
                     with publication_trace.span("lidar.status.copy"):
                         latest=copy.deepcopy(self.latest);configuration=copy.deepcopy(self.config);raw=copy.deepcopy(self.raw_latest)
+        declared = configuration if configuration.get("schema") == "robot.sensor-rig/2" else None
+        mounts = {s["facing"]: s for s in sensors(declared, "lidar")} if declared else {}
         if raw:
             packet,interval,received=raw
             latest=latest or {}
@@ -434,8 +502,15 @@ class LidarFusion:
             latest["fusion_packet_id"]=latest.get("packet_id")
             latest.update(packet_id=packet["frame_id"],received_monotonic=received,
                           capture_host_interval_s=interval,sensors=[
-                {"sensor_id":row["id"],"raw":row,"mount":copy.deepcopy(configuration["lidar"].get(row["id"],{}))}
+                {"sensor_id":row["id"],"raw":row,"mount":copy.deepcopy(mounts.get(row["id"], configuration["lidar"].get(row["id"],{})))}
                 for row in packet["lidar"].get("sensors",[])])
+        if declared:
+            latest = latest or {"sensors": [], "received_monotonic": 0.}
+            seen = {r["sensor_id"] for r in latest["sensors"]}
+            for name, mount in mounts.items():
+                if name not in seen:
+                    latest["sensors"].append({"sensor_id": name, "mount": copy.deepcopy(mount),
+                                              "raw": {"id": name, "valid": False, "status": "absent"}})
         return {"state":"streaming" if latest and time.monotonic()-latest["received_monotonic"]<2 else "awaiting_sensor_push",
                 "latest":latest,"configuration":configuration,"scale":copy.deepcopy(self.scale),
                 "processed_scans":self.processed,"superseded_scans":self.dropped,"error":self.error,

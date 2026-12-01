@@ -87,9 +87,19 @@ def resolve_mounts(manifest, bindings):
                     local.get("service_id") != manifest["id"]):
                 raise ValueError("Host binding role or service identity mismatch")
             source = local.get("source")
-            if (not isinstance(source, str) or not os.path.isabs(source) or
+            volume = local.get("volume")
+            if volume is not None:
+                if (source is not None or mount["role"] != "state" or not isinstance(volume, str)
+                        or not NAME.fullmatch(volume)):
+                    raise ValueError("Native state volume requires one local Docker volume name")
+                source = volume
+            elif (not isinstance(source, str) or not os.path.isabs(source) or
                     ":" in source or "\x00" in source):
                 raise ValueError("Host binding requires an absolute Docker-host source")
+            if local.get("sqlite_journal") is not None:
+                if volume is None or local["sqlite_journal"] != "wal":
+                    raise ValueError("Explicit WAL override requires a native state volume")
+                resolved["sqlite_journal"] = "wal"
             if local.get("read_only") is True and not mount.get("read_only", True):
                 raise ValueError("Host binding forbids writable access")
             resolved["source"] = source

@@ -74,3 +74,71 @@ finished submap; cancellation must not erase accumulated world geometry.
 The queue stores small references/receipts in world-imports.sqlite3, no images,
 geometry or checkpoint clones. Frame delivery does not wait for import fitting.
 Upload, job scheduling and UI are owned by the video-import worker.
+
+## Metric LiDAR world
+
+Set `mapping.backends` to `["lidar"]` for independent LiDAR ticks, or
+`["camera","lidar"]` to keep the camera tracker and admit compatible metric
+camera keyframe displacements. Profiles without this setting keep their
+existing camera mapping behavior. A camera-free configuration can use the
+following receiver declaration in place of a camera block.
+
+```json
+{
+  "mapping": {
+    "backends": ["lidar"],
+    "sensor_source": {"source_id": "range-board", "capture_transport": "websocket_push"},
+    "world_id": "house",
+    "world_db": "/var/lib/biome/house/range.sqlite3",
+    "resolution_m": 0.1
+  }
+}
+```
+
+Configure the authenticated sensor ingress for that receiver. Give all
+contributing provider processes access to the same local SQLite database.
+Each writes robot- and map-scoped keyframes. The first submap defines the
+world origin. Other submaps need geometrically verified overlapping returns
+or an identified survey anchor. A `mapping.survey_anchor` contains
+`robot_id`, `map_id`, `world_id`, `T_world_submap`, `survey_revision`
+and the witnessed `zero_id`. Configure a survey anchor only for its observed
+submap origin.
+
+The rig supplies optical LiDAR `T_robot_sensor` transforms with
+`qualification` set to `measured`, `calibrated` or `validated`. Explicit
+validated body transforms on a calibrated v1 mount also work. The graph
+uses fresh mounted AHRS orientation increments and continuous cumulative
+odometry. It reports a scan fit only when all three planar coordinates
+are observable. Covariance is in x/y metres and yaw radians. Range pose,
+occupancy and merge evidence use the independent range revision. Pass the
+metric `world_id` through version 2 of `robot.world.read`,
+`robot.world.status` or `robot.map.obstacles` in mixed-camera deployments.
+Continue paginated reads with their revision-pinned cursor.
+
+### Session-owned navigation
+
+Use the persistent `robot.session.control:1` lease for
+`robot.world.places.set_home`, `robot.navigate.to`,
+`robot.navigate.return_home`, `robot.explore.start`, `robot.run.status`
+and `robot.run.cancel`. Put operation fields in `arguments`.
+The provider supplies session identity and generation. Place transforms
+are in metres and tolerance uses `distance_m` and `yaw_rad`.
+
+Navigation requires a measured body envelope and motion bounds in
+`mapping.navigation`. Set `qualification` to `measured` and supply
+`height_m`, `body_bottom_m`, `body_radius_m`, `stopping_distance_m`
+and `speed_upper_m_s` from the individual robot's measurements.
+The existing Spider transport supports short, expiring walk pulses.
+The passive rover pulse predictor does not provide an actuator.
+Default low-battery stopping needs fresh battery evidence from the
+motion provider. The robot must remain localized and have observed free
+cells throughout its swept envelope. A run's coverage is the percentage of
+the requested horizontal bounding area with observed columns at body height.
+Arrival and cancellation evidence are available from run status. A home
+return records the acknowledged odometry epoch change before declaring arrival.
+
+A configured `mapping.navigation.webhook` contains a public HTTPS `url`
+and a Standard Webhooks `signing_key` in the owner-managed configuration.
+The outbox delivers terminal `run.finished` and `run.fault` records with
+stable event IDs, signatures and retries across restarts. Consumers can
+deduplicate by `webhook-id`.

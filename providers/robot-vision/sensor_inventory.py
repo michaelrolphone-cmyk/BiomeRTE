@@ -58,7 +58,8 @@ class SensorInventory:
             if isinstance(role, str):
                 add("ultrasonic", role, "sensor_packet.ultrasonic.ultrasonic.sensors",
                     (packet_id[0], sample.get("sequence", packet_id[1])),
-                    received - (sample.get("age_ms") or 0) / 1000)
+                    received - (sample.get("age_ms") or 0) / 1000,
+                    status="error" if sample.get("valid") is False else "online")
         if packet.get("ftm"):
             add("tof", camera, "sensor_packet.ftm",
                 (packet_id[0], packet["ftm"].get("report_id", packet_id[1])), received)
@@ -70,7 +71,7 @@ class SensorInventory:
                 add("lidar", role, "lidar.latest.sensors",
                     (lidar.get("boot_id"), sample.get("observed_monotonic_us"), sample.get("sequence")),
                     lidar.get("received_monotonic", received) - (sample.get("age_ms") or 0) / 1000,
-                    status="online" if sample.get("ready") else "error")
+                    status="online" if sample.get("ready", sample.get("present")) and sample.get("valid") is not False else "error")
         tof=meta.get("tof") or {}
         if tof.get("schema")=="rover.tof.solution/1" and isinstance(tof.get("collector_age_s"),(int,float)):
             add("tof","front","tof",tof.get("updated_at"),received-tof["collector_age_s"])

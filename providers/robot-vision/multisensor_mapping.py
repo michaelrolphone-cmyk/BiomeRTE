@@ -124,7 +124,8 @@ def blend_rotation(prior, measured, weight):
 
 def attitude_sample(frame, max_age_s=.15):
     packet = frame.get('sensor_packet') or {}
-    bno = frame.get("bno085_observation")
+    from bno_capture import observation
+    bno = frame.get("bno085_observation") or observation(packet)
     if bno is not None:
         age = (packet["capture_monotonic_us"] - bno["observed_monotonic_us"]) / 1e6
         if (bno["receiver_id"] == packet.get("receiver_id") and bno["boot_id"] == packet.get("boot_id")
@@ -173,14 +174,16 @@ class AttitudePoseEstimator:
         self.pending = None
         self.mount_observations = deque(maxlen=100)
         self.visual_anchor = None
-        self.status = {'available': False, 'reason': 'awaiting_imu_axis_alignment'}
+        self.status = {'available': False, 'reason': 'awaiting_imu_axis_alignment', 'next_action': 'configure R_camera_imu in robot model'} if mount is None else {'available':False, 'reason':'awaiting_attitude_sample'}
 
     def prior(self, frame, map_id):
         sample = attitude_sample(frame, self.config.get('max_attitude_age_s', .15))
         self.pending = (sample, map_id)
         if self.mount is None and sample is not None and self.config.get('level_camera_mount',True):
             imu=((frame.get('sensor_packet') or {}).get('ahrs') or {}).get('ahrs',{}).get('imu',{})
-            acceleration=np.asarray(imu.get('accel_m_s2',[]),float)
+            from bno_capture import acceleration_vector
+            measured = acceleration_vector(frame.get("sensor_packet") or {})
+            acceleration=np.asarray(measured if measured is not None else imu.get('accel_m_s2',[]),float)
             # A level, floor-mounted camera has its up axis along -camera Y.
             # Gravity fixes the one axis needed for planar heading immediately;
             # paired visual rotations can refine the other axes subsequently.
@@ -196,6 +199,8 @@ class AttitudePoseEstimator:
                 self.mount_source='gravity_and_reported_level_camera_mount'
         if self.mount is None or sample is None:
             self.status = {'available': False, 'reason': 'awaiting_imu_axis_alignment' if self.mount is None else 'attitude_unavailable_or_stale'}
+            if self.mount is None:
+                self.status["next_action"] = "configure R_camera_imu in robot model"
             if sample and sample.get('observation'):
                 self.status['sensor_orientation'] = sample['observation']
             return None

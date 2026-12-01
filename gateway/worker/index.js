@@ -71,8 +71,8 @@ async function dispatch(req,env) {
  const owner=bearerOwner||await ownerPrincipal(req,env);
  if(!owner)return reply({error:'Owner sign-in required'},403);
  const args=params.arguments??{};
- if(params.name==='biome_discover')return ok(await discoverPage(env,args));
- if(params.name==='biome_invoke' && ['discovery.page','system.discovery'].includes(args.operation))return ok(await discoverPage(env,{...(args.arguments??{}),...(args.controller===undefined?{}:{controller:args.controller})},args.realm??'site'));
+ if(params.name==='biome_discover')return ok(await discoverPage({...env,maintenanceActor:owner},args));
+ if(params.name==='biome_invoke' && ['discovery.page','system.discovery'].includes(args.operation))return ok(await discoverPage({...env,maintenanceActor:owner},{...(args.arguments??{}),...(args.controller===undefined?{}:{controller:args.controller})},args.realm??'site'));
  const grok=grokCall(params);
  if(grok){
   const grant=await eventGrant(req,env,external);

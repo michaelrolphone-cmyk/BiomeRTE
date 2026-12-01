@@ -95,6 +95,8 @@ def request(service, operation, inputs, deadline=None):
     if direct:
         from actuator_control import query
         return query(service.state_dir / "motion.sock", operation, inputs, deadline)
+    if operation == COMMAND and hasattr(service, "robot_sessions"):
+        inputs = service.robot_sessions.allow_motion(inputs)
     snapshot = stream._push_snapshot
     outbox = getattr(receiver, "motion_outbox", None)
     packet, interval = snapshot if snapshot else ({}, None)
