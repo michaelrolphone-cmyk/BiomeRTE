@@ -1,0 +1,1210 @@
+{
+  "format": "managed-production-s0/2",
+  "run": "perf-s0-301-1796118936453",
+  "provenance": {
+    "at": "2026-12-01T09:55:04.697Z",
+    "state": "active",
+    "owner": "217339021b2b3d61b16660da5562889be8e57e0636bdd9a5d129e3570c67ae4b",
+    "components": {
+      "controller_app": {
+        "commit": "df10a0ff079c0fb437d7c1243487018079a908eb",
+        "image_digest": "sha256:fcc2c3cefe922043e8e5bf55d12f8b56440625e336a9b9ff7785490ff193cb16"
+      },
+      "service_daemon": {
+        "commit": "df10a0ff079c0fb437d7c1243487018079a908eb",
+        "image_digest": "sha256:fcc2c3cefe922043e8e5bf55d12f8b56440625e336a9b9ff7785490ff193cb16"
+      },
+      "checkpoint_helper": {
+        "commit": "df10a0ff079c0fb437d7c1243487018079a908eb",
+        "image_digest": "sha256:fcc2c3cefe922043e8e5bf55d12f8b56440625e336a9b9ff7785490ff193cb16"
+      },
+      "heroku_gateway": {
+        "commit": "65985af2321e5761815192dead1f6b3498617d8a",
+        "image_digest": null
+      },
+      "cf_gateway": {
+        "commit": "ce8ae5aa10f7451f457765c9b6f68f1899f01b93",
+        "image_digest": null
+      }
+    }
+  },
+  "mode": "pi-online",
+  "custody_before_work": {
+    "sequence": 49123,
+    "digest": "22d52b787dc925c4428d95bd076b6784eaac402bc61763219f3ca636f349c5ef",
+    "recovered_by": "encrypted R2",
+    "distinct_blocks": 4543,
+    "bytes": 202904564
+  },
+  "procedure": "Twenty connected OAuth/MCP reads plus four distinct one-slot virtual core.echo acquire/release clients began together on the active Mac. Tracked robot work was read-only. Root receipt and process counters include other production activity.",
+  "registered": {
+    "action": "setup",
+    "requests": [
+      {
+        "label": "fixture 0",
+        "operation": "cap.offer",
+        "request_id": "perf-s0-301-1796118936453-offer-0",
+        "start_ms": 1796118995935,
+        "elapsed_ms": 972,
+        "status": 200,
+        "result_bytes": 572
+      },
+      {
+        "label": "fixture 1",
+        "operation": "cap.offer",
+        "request_id": "perf-s0-301-1796118936453-offer-1",
+        "start_ms": 1796118995935,
+        "elapsed_ms": 3122,
+        "status": 200,
+        "result_bytes": 572
+      },
+      {
+        "label": "fixture 2",
+        "operation": "cap.offer",
+        "request_id": "perf-s0-301-1796118936453-offer-2",
+        "start_ms": 1796118995935,
+        "elapsed_ms": 2635,
+        "status": 200,
+        "result_bytes": 572
+      },
+      {
+        "label": "fixture 3",
+        "operation": "cap.offer",
+        "request_id": "perf-s0-301-1796118936453-offer-3",
+        "start_ms": 1796118995935,
+        "elapsed_ms": 3873,
+        "status": 200,
+        "result_bytes": 572
+      }
+    ],
+    "before": [],
+    "after": [
+      {
+        "resource": "perf.managed.echo.2",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "0a55932844e14556bb2cf66f24002bc8",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.3",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "ba977c250b7340d183f3270de088ea14",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.1",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "fdef0e68bda94d7e97d7af5a54747e06",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.0",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "cb65ebf590df471f8f19cd7041f6a6b5",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      }
+    ],
+    "complete": true
+  },
+  "sensor_preflight": [
+    {
+      "contract": "core.echo:1",
+      "http": 200,
+      "offers": [
+        {
+          "resource": "builtin.echo",
+          "state": "ready",
+          "capacity": 0,
+          "read_only": false
+        }
+      ]
+    },
+    {
+      "contract": "robot.vision.status:1",
+      "http": 200,
+      "offers": [
+        {
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc",
+          "state": "ready",
+          "capacity": 4,
+          "read_only": true
+        },
+        {
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider",
+          "state": "ready",
+          "capacity": 2,
+          "read_only": true
+        }
+      ]
+    },
+    {
+      "contract": "robot.ahrs.status:1",
+      "http": 200,
+      "offers": [
+        {
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc.spider",
+          "state": "ready",
+          "capacity": 2,
+          "read_only": true
+        },
+        {
+          "resource": "robotvision.mac.ae3c74c06d1909a1ccdc",
+          "state": "ready",
+          "capacity": 4,
+          "read_only": true
+        }
+      ]
+    }
+  ],
+  "sensor_setup": [
+    {
+      "label": "vision.setup",
+      "operation": "cap.submit",
+      "request_id": "perf-s0-301-1796118936453-sensor-setup-0",
+      "start_ms": 1796119060436,
+      "elapsed_ms": 5604,
+      "status": 200,
+      "result_bytes": 612,
+      "state": "queued",
+      "generation": 1665,
+      "action_id": "perf-s0-301-1796118936453-sensor-vision",
+      "provider_result_returned": false
+    },
+    {
+      "label": "ahrs.setup",
+      "operation": "cap.submit",
+      "request_id": "perf-s0-301-1796118936453-sensor-setup-1",
+      "start_ms": 1796119060436,
+      "elapsed_ms": 11079,
+      "status": 200,
+      "result_bytes": 610,
+      "state": "queued",
+      "generation": 27,
+      "action_id": "perf-s0-301-1796118936453-sensor-ahrs",
+      "provider_result_returned": false
+    }
+  ],
+  "mixed": {
+    "started_ms": 1796119071516,
+    "ended_ms": 1796119127057,
+    "all": {
+      "requests": 20,
+      "statuses": {
+        "200": 20
+      },
+      "client_wall_ms": {
+        "samples": 20,
+        "p50": 7846,
+        "p95": 26733,
+        "max": 37460
+      },
+      "serialized_result_bytes": {
+        "samples": 20,
+        "p50": 1023,
+        "p95": 408872,
+        "max": 408872
+      },
+      "successful_worker_timing_received": 0
+    },
+    "system.info": {
+      "requests": 4,
+      "statuses": {
+        "200": 4
+      },
+      "client_wall_ms": {
+        "samples": 4,
+        "p50": 2826,
+        "p95": 19695,
+        "max": 19695
+      },
+      "serialized_result_bytes": {
+        "samples": 4,
+        "p50": 408,
+        "p95": 408,
+        "max": 408
+      },
+      "successful_worker_timing_received": 0
+    },
+    "cap.resource.status": {
+      "requests": 4,
+      "statuses": {
+        "200": 4
+      },
+      "client_wall_ms": {
+        "samples": 4,
+        "p50": 4010,
+        "p95": 26733,
+        "max": 26733
+      },
+      "serialized_result_bytes": {
+        "samples": 4,
+        "p50": 8028,
+        "p95": 8029,
+        "max": 8029
+      },
+      "successful_worker_timing_received": 0
+    },
+    "system.discovery": {
+      "requests": 4,
+      "statuses": {
+        "200": 4
+      },
+      "client_wall_ms": {
+        "samples": 4,
+        "p50": 5638,
+        "p95": 17268,
+        "max": 17268
+      },
+      "serialized_result_bytes": {
+        "samples": 4,
+        "p50": 1023,
+        "p95": 1023,
+        "max": 1023
+      },
+      "successful_worker_timing_received": 0
+    },
+    "vision.result": {
+      "requests": 4,
+      "statuses": {
+        "200": 4
+      },
+      "client_wall_ms": {
+        "samples": 4,
+        "p50": 7351,
+        "p95": 37460,
+        "max": 37460
+      },
+      "serialized_result_bytes": {
+        "samples": 4,
+        "p50": 916,
+        "p95": 408872,
+        "max": 408872
+      },
+      "successful_worker_timing_received": 0
+    },
+    "ahrs.result": {
+      "requests": 4,
+      "statuses": {
+        "200": 4
+      },
+      "client_wall_ms": {
+        "samples": 4,
+        "p50": 15893,
+        "p95": 20396,
+        "max": 20396
+      },
+      "serialized_result_bytes": {
+        "samples": 4,
+        "p50": 3255,
+        "p95": 3255,
+        "max": 3255
+      },
+      "successful_worker_timing_received": 0
+    },
+    "reads": [
+      {
+        "label": "system.info",
+        "operation": "system.info",
+        "request_id": "perf-s0-301-1796118936453-read-0",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 656,
+        "status": 200,
+        "result_bytes": 408
+      },
+      {
+        "label": "cap.resource.status",
+        "operation": "cap.resource.status",
+        "request_id": "perf-s0-301-1796118936453-read-1",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 2163,
+        "status": 200,
+        "result_bytes": 8028,
+        "state": "held"
+      },
+      {
+        "label": "system.discovery",
+        "operation": "system.discovery",
+        "request_id": "perf-s0-301-1796118936453-read-2",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 3336,
+        "status": 200,
+        "result_bytes": 1023
+      },
+      {
+        "label": "vision.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-3",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 6857,
+        "status": 200,
+        "result_bytes": 916,
+        "state": "claimed",
+        "generation": 1665,
+        "action_id": "perf-s0-301-1796118936453-sensor-vision",
+        "provider_result_returned": false
+      },
+      {
+        "label": "ahrs.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-4",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 6206,
+        "status": 200,
+        "result_bytes": 610,
+        "state": "queued",
+        "generation": 27,
+        "action_id": "perf-s0-301-1796118936453-sensor-ahrs",
+        "provider_result_returned": false
+      },
+      {
+        "label": "system.info",
+        "operation": "system.info",
+        "request_id": "perf-s0-301-1796118936453-read-5",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 2826,
+        "status": 200,
+        "result_bytes": 408
+      },
+      {
+        "label": "cap.resource.status",
+        "operation": "cap.resource.status",
+        "request_id": "perf-s0-301-1796118936453-read-6",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 4010,
+        "status": 200,
+        "result_bytes": 8029,
+        "state": "held"
+      },
+      {
+        "label": "system.discovery",
+        "operation": "system.discovery",
+        "request_id": "perf-s0-301-1796118936453-read-7",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 5638,
+        "status": 200,
+        "result_bytes": 1023
+      },
+      {
+        "label": "vision.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-8",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 7351,
+        "status": 200,
+        "result_bytes": 916,
+        "state": "claimed",
+        "generation": 1665,
+        "action_id": "perf-s0-301-1796118936453-sensor-vision",
+        "provider_result_returned": false
+      },
+      {
+        "label": "ahrs.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-9",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 15893,
+        "status": 200,
+        "result_bytes": 3255,
+        "state": "succeeded",
+        "generation": 27,
+        "action_id": "perf-s0-301-1796118936453-sensor-ahrs",
+        "provider_result_returned": true,
+        "provider_result_bytes": 2315
+      },
+      {
+        "label": "system.info",
+        "operation": "system.info",
+        "request_id": "perf-s0-301-1796118936453-read-10",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 19695,
+        "status": 200,
+        "result_bytes": 408
+      },
+      {
+        "label": "cap.resource.status",
+        "operation": "cap.resource.status",
+        "request_id": "perf-s0-301-1796118936453-read-11",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 26733,
+        "status": 200,
+        "result_bytes": 7706,
+        "state": "free"
+      },
+      {
+        "label": "system.discovery",
+        "operation": "system.discovery",
+        "request_id": "perf-s0-301-1796118936453-read-12",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 7846,
+        "status": 200,
+        "result_bytes": 1023
+      },
+      {
+        "label": "vision.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-13",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 19283,
+        "status": 200,
+        "result_bytes": 408872,
+        "state": "succeeded",
+        "generation": 1665,
+        "action_id": "perf-s0-301-1796118936453-sensor-vision",
+        "provider_result_returned": true,
+        "provider_result_bytes": 407931
+      },
+      {
+        "label": "ahrs.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-14",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 18111,
+        "status": 200,
+        "result_bytes": 3255,
+        "state": "succeeded",
+        "generation": 27,
+        "action_id": "perf-s0-301-1796118936453-sensor-ahrs",
+        "provider_result_returned": true,
+        "provider_result_bytes": 2315
+      },
+      {
+        "label": "system.info",
+        "operation": "system.info",
+        "request_id": "perf-s0-301-1796118936453-read-15",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 16507,
+        "status": 200,
+        "result_bytes": 408
+      },
+      {
+        "label": "cap.resource.status",
+        "operation": "cap.resource.status",
+        "request_id": "perf-s0-301-1796118936453-read-16",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 8981,
+        "status": 200,
+        "result_bytes": 8028,
+        "state": "held"
+      },
+      {
+        "label": "system.discovery",
+        "operation": "system.discovery",
+        "request_id": "perf-s0-301-1796118936453-read-17",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 17268,
+        "status": 200,
+        "result_bytes": 1023
+      },
+      {
+        "label": "vision.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-18",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 37460,
+        "status": 200,
+        "result_bytes": 408872,
+        "state": "succeeded",
+        "generation": 1665,
+        "action_id": "perf-s0-301-1796118936453-sensor-vision",
+        "provider_result_returned": true,
+        "provider_result_bytes": 407931
+      },
+      {
+        "label": "ahrs.result",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-read-19",
+        "start_ms": 1796119071516,
+        "elapsed_ms": 20396,
+        "status": 200,
+        "result_bytes": 3255,
+        "state": "succeeded",
+        "generation": 27,
+        "action_id": "perf-s0-301-1796118936453-sensor-ahrs",
+        "provider_result_returned": true,
+        "provider_result_bytes": 2315
+      }
+    ],
+    "reservations": [
+      {
+        "index": 0,
+        "acquire": {
+          "label": "reservation.acquire",
+          "operation": "cap.acquire",
+          "request_id": "perf-s0-301-1796118936453-lease-0-acquire",
+          "start_ms": 1796119071516,
+          "elapsed_ms": 30903,
+          "status": 200,
+          "result_bytes": 872,
+          "state": "bound",
+          "generation": 1,
+          "lease_id": "56307894ee55ee8ed5c5a624a5979a8ce3622e7ad9e07a7a39e30aff71dd46be",
+          "task": "perf-s0-301-1796118936453-lease-0",
+          "resource": "perf.managed.echo.0"
+        },
+        "release": {
+          "label": "reservation.release",
+          "operation": "cap.release",
+          "request_id": "perf-s0-301-1796118936453-lease-0-release",
+          "start_ms": 1796119102419,
+          "elapsed_ms": 24638,
+          "status": 202,
+          "result_bytes": 1044,
+          "state": "released",
+          "generation": 2,
+          "durability": "durability_pending",
+          "lease_id": "56307894ee55ee8ed5c5a624a5979a8ce3622e7ad9e07a7a39e30aff71dd46be",
+          "task": "perf-s0-301-1796118936453-lease-0",
+          "resource": "perf.managed.echo.0"
+        }
+      },
+      {
+        "index": 1,
+        "acquire": {
+          "label": "reservation.acquire",
+          "operation": "cap.acquire",
+          "request_id": "perf-s0-301-1796118936453-lease-1-acquire",
+          "start_ms": 1796119071516,
+          "elapsed_ms": 26115,
+          "status": 202,
+          "result_bytes": 977,
+          "state": "bound",
+          "generation": 1,
+          "durability": "durability_pending",
+          "lease_id": "8a2bb7a8aa0da8f0d3d0b9a5e872ee47e1eae7d2524ec25af3b438867ad10cb8",
+          "task": "perf-s0-301-1796118936453-lease-1",
+          "resource": "perf.managed.echo.1"
+        },
+        "release": {
+          "label": "reservation.release",
+          "operation": "cap.release",
+          "request_id": "perf-s0-301-1796118936453-lease-1-release",
+          "start_ms": 1796119097631,
+          "elapsed_ms": 23925,
+          "status": 202,
+          "result_bytes": 1045,
+          "state": "released",
+          "generation": 2,
+          "durability": "durability_pending",
+          "lease_id": "8a2bb7a8aa0da8f0d3d0b9a5e872ee47e1eae7d2524ec25af3b438867ad10cb8",
+          "task": "perf-s0-301-1796118936453-lease-1",
+          "resource": "perf.managed.echo.1"
+        }
+      },
+      {
+        "index": 2,
+        "acquire": {
+          "label": "reservation.acquire",
+          "operation": "cap.acquire",
+          "request_id": "perf-s0-301-1796118936453-lease-2-acquire",
+          "start_ms": 1796119071516,
+          "elapsed_ms": 36512,
+          "status": 202,
+          "result_bytes": 977,
+          "state": "bound",
+          "generation": 1,
+          "durability": "durability_pending",
+          "lease_id": "2647639daf7df20ce696c644c3725b6c34418d9b4f667d492c22b70f79fbf99d",
+          "task": "perf-s0-301-1796118936453-lease-2",
+          "resource": "perf.managed.echo.2"
+        },
+        "release": {
+          "label": "reservation.release",
+          "operation": "cap.release",
+          "request_id": "perf-s0-301-1796118936453-lease-2-release",
+          "start_ms": 1796119108028,
+          "elapsed_ms": 5413,
+          "status": 202,
+          "result_bytes": 1045,
+          "state": "released",
+          "generation": 2,
+          "durability": "durability_pending",
+          "lease_id": "2647639daf7df20ce696c644c3725b6c34418d9b4f667d492c22b70f79fbf99d",
+          "task": "perf-s0-301-1796118936453-lease-2",
+          "resource": "perf.managed.echo.2"
+        }
+      },
+      {
+        "index": 3,
+        "acquire": {
+          "label": "reservation.acquire",
+          "operation": "cap.acquire",
+          "request_id": "perf-s0-301-1796118936453-lease-3-acquire",
+          "start_ms": 1796119071516,
+          "elapsed_ms": 15425,
+          "status": 202,
+          "result_bytes": 976,
+          "state": "bound",
+          "generation": 1,
+          "durability": "durability_pending",
+          "lease_id": "58633e97b38eae2636e71dc650e600123f66b60740aabacf74d21264c96d9bf9",
+          "task": "perf-s0-301-1796118936453-lease-3",
+          "resource": "perf.managed.echo.3"
+        },
+        "release": {
+          "label": "reservation.release",
+          "operation": "cap.release",
+          "request_id": "perf-s0-301-1796118936453-lease-3-release",
+          "start_ms": 1796119086941,
+          "elapsed_ms": 29089,
+          "status": 202,
+          "result_bytes": 1044,
+          "state": "released",
+          "generation": 2,
+          "durability": "durability_pending",
+          "lease_id": "58633e97b38eae2636e71dc650e600123f66b60740aabacf74d21264c96d9bf9",
+          "task": "perf-s0-301-1796118936453-lease-3",
+          "resource": "perf.managed.echo.3"
+        }
+      }
+    ]
+  },
+  "reservation_status_summary": {
+    "all": {
+      "requests": 8,
+      "statuses": {
+        "200": 1,
+        "202": 7
+      },
+      "client_wall_ms": {
+        "samples": 8,
+        "p50": 24638,
+        "p95": 36512,
+        "max": 36512
+      },
+      "serialized_result_bytes": {
+        "samples": 8,
+        "p50": 977,
+        "p95": 1045,
+        "max": 1045
+      },
+      "successful_worker_timing_received": 0
+    },
+    "reservation.acquire": {
+      "requests": 4,
+      "statuses": {
+        "200": 1,
+        "202": 3
+      },
+      "client_wall_ms": {
+        "samples": 4,
+        "p50": 26115,
+        "p95": 36512,
+        "max": 36512
+      },
+      "serialized_result_bytes": {
+        "samples": 4,
+        "p50": 976,
+        "p95": 977,
+        "max": 977
+      },
+      "successful_worker_timing_received": 0
+    },
+    "reservation.release": {
+      "requests": 4,
+      "statuses": {
+        "202": 4
+      },
+      "client_wall_ms": {
+        "samples": 4,
+        "p50": 23925,
+        "p95": 29089,
+        "max": 29089
+      },
+      "serialized_result_bytes": {
+        "samples": 4,
+        "p50": 1044,
+        "p95": 1045,
+        "max": 1045
+      },
+      "successful_worker_timing_received": 0
+    }
+  },
+  "sensor_outcomes": [
+    {
+      "rpc": {
+        "label": "vision.action",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-completion-vision-1796119159612",
+        "start_ms": 1796119159612,
+        "elapsed_ms": 2996,
+        "status": 200,
+        "result_bytes": 408872
+      },
+      "contract": "robot.vision.status:1",
+      "state": "succeeded",
+      "action_id": "perf-s0-301-1796118936453-sensor-vision",
+      "created_at_s": 1796119060.9261642,
+      "claimed_at_s": 1796119078.2032251,
+      "expires_at_s": 1796119980.260334,
+      "terminal": true,
+      "result_present": true,
+      "provider_result_bytes": 407931,
+      "result_fields": [
+        "result"
+      ],
+      "terminal_at_s_from_configured_900s_retention": 1796119080.260334,
+      "creation_to_terminal_ms": 19334
+    },
+    {
+      "rpc": {
+        "label": "ahrs.action",
+        "operation": "cap.status",
+        "request_id": "perf-s0-301-1796118936453-completion-ahrs-1796119159612",
+        "start_ms": 1796119159612,
+        "elapsed_ms": 5000,
+        "status": 200,
+        "result_bytes": 3255
+      },
+      "contract": "robot.ahrs.status:1",
+      "state": "succeeded",
+      "action_id": "perf-s0-301-1796118936453-sensor-ahrs",
+      "created_at_s": 1796119066.6972716,
+      "claimed_at_s": 1796119081.5528488,
+      "expires_at_s": 1796119982.0650785,
+      "terminal": true,
+      "result_present": true,
+      "provider_result_bytes": 2315,
+      "result_fields": [
+        "result"
+      ],
+      "terminal_at_s_from_configured_900s_retention": 1796119082.0650785,
+      "creation_to_terminal_ms": 15368
+    }
+  ],
+  "owned_leases_final": [
+    {
+      "verified": true,
+      "before": [
+        {
+          "id": "56307894ee55ee8ed5c5a624a5979a8ce3622e7ad9e07a7a39e30aff71dd46be",
+          "task": "perf-s0-301-1796118936453-lease-0",
+          "resource": "perf.managed.echo.0",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "after": [
+        {
+          "id": "56307894ee55ee8ed5c5a624a5979a8ce3622e7ad9e07a7a39e30aff71dd46be",
+          "task": "perf-s0-301-1796118936453-lease-0",
+          "resource": "perf.managed.echo.0",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "followup_release": []
+    },
+    {
+      "verified": true,
+      "before": [
+        {
+          "id": "8a2bb7a8aa0da8f0d3d0b9a5e872ee47e1eae7d2524ec25af3b438867ad10cb8",
+          "task": "perf-s0-301-1796118936453-lease-1",
+          "resource": "perf.managed.echo.1",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "after": [
+        {
+          "id": "8a2bb7a8aa0da8f0d3d0b9a5e872ee47e1eae7d2524ec25af3b438867ad10cb8",
+          "task": "perf-s0-301-1796118936453-lease-1",
+          "resource": "perf.managed.echo.1",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "followup_release": []
+    },
+    {
+      "verified": true,
+      "before": [
+        {
+          "id": "2647639daf7df20ce696c644c3725b6c34418d9b4f667d492c22b70f79fbf99d",
+          "task": "perf-s0-301-1796118936453-lease-2",
+          "resource": "perf.managed.echo.2",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "after": [
+        {
+          "id": "2647639daf7df20ce696c644c3725b6c34418d9b4f667d492c22b70f79fbf99d",
+          "task": "perf-s0-301-1796118936453-lease-2",
+          "resource": "perf.managed.echo.2",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "followup_release": []
+    },
+    {
+      "verified": true,
+      "before": [
+        {
+          "id": "58633e97b38eae2636e71dc650e600123f66b60740aabacf74d21264c96d9bf9",
+          "task": "perf-s0-301-1796118936453-lease-3",
+          "resource": "perf.managed.echo.3",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "after": [
+        {
+          "id": "58633e97b38eae2636e71dc650e600123f66b60740aabacf74d21264c96d9bf9",
+          "task": "perf-s0-301-1796118936453-lease-3",
+          "resource": "perf.managed.echo.3",
+          "state": "released",
+          "generation": 2
+        }
+      ],
+      "followup_release": []
+    }
+  ],
+  "fixture_withdrawal": {
+    "action": "withdraw",
+    "requests": [
+      {
+        "label": "withdraw perf.managed.echo.2",
+        "operation": "cap.withdraw",
+        "request_id": "perf-s0-301-1796118936453-withdraw-2",
+        "start_ms": 1796119175296,
+        "elapsed_ms": 2539,
+        "status": 200,
+        "result_bytes": 45
+      },
+      {
+        "label": "withdraw perf.managed.echo.3",
+        "operation": "cap.withdraw",
+        "request_id": "perf-s0-301-1796118936453-withdraw-3",
+        "start_ms": 1796119175296,
+        "elapsed_ms": 1086,
+        "status": 200,
+        "result_bytes": 45
+      },
+      {
+        "label": "withdraw perf.managed.echo.1",
+        "operation": "cap.withdraw",
+        "request_id": "perf-s0-301-1796118936453-withdraw-1",
+        "start_ms": 1796119175296,
+        "elapsed_ms": 1597,
+        "status": 200,
+        "result_bytes": 45
+      },
+      {
+        "label": "withdraw perf.managed.echo.0",
+        "operation": "cap.withdraw",
+        "request_id": "perf-s0-301-1796118936453-withdraw-0",
+        "start_ms": 1796119175296,
+        "elapsed_ms": 625,
+        "status": 200,
+        "result_bytes": 45
+      }
+    ],
+    "before": [
+      {
+        "resource": "perf.managed.echo.2",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "0a55932844e14556bb2cf66f24002bc8",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.3",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "ba977c250b7340d183f3270de088ea14",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.1",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "fdef0e68bda94d7e97d7af5a54747e06",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.0",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "ready",
+        "registration": "cb65ebf590df471f8f19cd7041f6a6b5",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      }
+    ],
+    "after": [
+      {
+        "resource": "perf.managed.echo.2",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "offline",
+        "registration": "db41622131844f5380f2e1a28585071d",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.3",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "offline",
+        "registration": "69c33e5a6a0946e2b49f2fced9b28bf3",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.1",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "offline",
+        "registration": "1d2f8411a800432a9069a325cf185f75",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      },
+      {
+        "resource": "perf.managed.echo.0",
+        "service": "biomerte-performance-qualification",
+        "provider": "builtin",
+        "contract": "core.echo:1",
+        "state": "offline",
+        "registration": "ba23bebab5e946f2a768e933ab7d2880",
+        "capacity": 1,
+        "fixture": "s0/1",
+        "run": "perf-s0-301-1796118936453"
+      }
+    ],
+    "complete": true
+  },
+  "cloud_worker_interval": {
+    "method": "Timestamp-matched interval only, polling recent Worker logs with a limited page over concurrent production traffic. Individual connected-OAuth headers/_meta were unavailable at the Work connector, so these events cannot be subtracted from individual MCP samples. Only the native raw path attempted an explicit header correlation.",
+    "errors": 0,
+    "events": [
+      {
+        "at_ms": 1796119090699,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 802,
+        "cpu_ms": 16,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119087370,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 203,
+        "cpu_ms": 2,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119086918,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 6197,
+        "cpu_ms": 6,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119080407,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 805,
+        "cpu_ms": 5,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119078820,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 201,
+        "cpu_ms": 2,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119078344,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 354,
+        "cpu_ms": 6,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119077696,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 343,
+        "cpu_ms": 3,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119077127,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 1402,
+        "cpu_ms": 4,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119074810,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 335,
+        "cpu_ms": 2,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119074310,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 346,
+        "cpu_ms": 2,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119073654,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 345,
+        "cpu_ms": 2,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119091175,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 203,
+        "cpu_ms": 4,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119079333,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 241,
+        "cpu_ms": 3,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119091885,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 209,
+        "cpu_ms": 2,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119089345,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 329,
+        "cpu_ms": 3,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119088753,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 335,
+        "cpu_ms": 4,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119084254,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 459,
+        "cpu_ms": 6,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119098195,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 290,
+        "cpu_ms": 6,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119102360,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 3910,
+        "cpu_ms": 3,
+        "ray_id": null,
+        "run_request": null
+      },
+      {
+        "at_ms": 1796119097576,
+        "path": "/mcp",
+        "status": 200,
+        "wall_ms": 5228,
+        "cpu_ms": 3,
+        "ray_id": null,
+        "run_request": null
+      }
+    ]
+  },
+  "native_correlation": {
+    "explicit_headers_array_length": 0,
+    "method": "The Worker log sample exposed no exact raw request correlation headers. The native client's own HTTP timings are directly measured; these overlapping route records may also include ordinary provider traffic.",
+    "events": []
+  },
+  "fault_modes": "Physical production retained normal Heroku service and both hosts. Exact-source controlled replicas measured the offline, 2 s Pi RPC delay and 10 s Heroku stall in df10a0f-isolated-four-mode.json."
+}

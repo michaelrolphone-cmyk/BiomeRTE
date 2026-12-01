@@ -329,7 +329,14 @@ def stage(config, home, digest, *, initialize=False, source_database=None,
             if not initialize:
                 raise CheckpointError("Private standby initialization is incomplete")
             source_bytes = sum(shard["bytes"] for shard in state["shards"])
-            check_free(home, reserve, 3 * source_bytes)
+            if path.is_file() and path.stat().st_size:
+                # An existing allocated image needs a rollback/WAL allowance
+                # and the disk-backed key index. Every incoming block still
+                # checks the actual free-space reserve while reconciling it.
+                planned = max(path.stat().st_size, source_bytes) + max(32*MIB, source_bytes//4)
+            else:
+                planned = 3 * source_bytes
+            check_free(home, reserve, planned)
             if source_database is not None and not path.exists():
                 copy_offline_database(source_database, path, live, reserve, max(64*MIB, 3*source_bytes))
             # A crash after disabling the offline marker is recovered by the next

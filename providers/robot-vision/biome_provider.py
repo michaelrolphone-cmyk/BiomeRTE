@@ -643,6 +643,10 @@ def load_config(state):
     if Path(cfg["state"]).resolve() != state:
         raise RuntimeError("Provider manifest belongs to another state directory.")
     cfg = runtime_config(cfg)
+    # Worker launches each action as a fresh interpreter with a restricted
+    # environment. Use the selected core before opening its cached signed route.
+    if cfg["repo"] not in sys.path:
+        sys.path.insert(0, cfg["repo"])
     # A copied adapter keeps its own immutable contract files. Its remaining
     # provider helpers belong to the release explicitly selected by the manifest.
     provider_helpers = str(Path(cfg["repo"]) / "providers/robot-vision")
