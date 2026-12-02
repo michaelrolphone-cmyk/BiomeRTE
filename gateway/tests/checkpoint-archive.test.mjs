@@ -2,6 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {binding, block, blockSize, fixture, hash, root, scope, secret, service} from './checkpoint-archive-fixture.mjs';
 
+test('two bounded sparse packs share one exact seal and restore through the existing object reader', async t => {
+  const f=await fixture(t);
+  const rows=Array.from({length:9},(_,i)=>block(Buffer.alloc(blockSize,i)));
+  const next=root(0,rows.slice(0,6)), ref=next.checkpoint;
+  const overflow=root(0,rows);
+  assert.equal((await f.send('seal-delta',overflow.checkpoint,{...overflow.seal,delta:rows})).status,413);
+  const before=f.validations.length;
+  const ack=await f.ok('seal-delta',ref,{...next.seal,delta:rows.slice(0,6)});
+  assert.equal(ack.two_pack_seal,true);
+  assert.equal(f.validations.length,before+1);
+  assert.equal(f.sql.prepare('SELECT count(DISTINCT pack) n FROM checkpoint_archive_blocks').get().n,2);
+  await f.commit(ref);
+  for(const row of rows.slice(0,6)){
+    assert.deepEqual((await f.ok('blocks',ref,{digests:[row.digest]})).blocks,[row]);
+  }
+});
+
 test('one authenticated sparse seal persists both delta and exact root with recoverable original pack format', async t => {
   const f = await fixture(t), shared=block('previous'), updated=block('changed'), unrelated=block('other');
   const initial=root(0,[shared]);

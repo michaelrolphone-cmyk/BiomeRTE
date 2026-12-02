@@ -143,10 +143,20 @@ async function seal(env,ns,ref,root,blocks,delta){
   if(unique.has(row.digest)&&unique.get(row.digest)!==row.bytes)fail(400,'Conflicting archive block sizes');
   unique.set(row.digest,row.bytes);
  }
- let wanted;
+ const packs=[];
  if(delta!==undefined){
-  wanted=validateBlockBatch(delta);
-  if(delta.some(row=>unique.get(row.digest)!==row.bytes))fail(400,'Delta outside checkpoint membership');
+  if(!Array.isArray(delta)||!delta.length||delta.length>256)fail(400,'Invalid archive delta');
+  digests(delta.map(row=>row?.digest));
+  let pack=[],size=0;
+  for(const row of delta){
+   blockSize(row);
+   if(unique.get(row.digest)!==row.bytes)fail(400,'Delta outside checkpoint membership');
+   if(size+row.bytes>batchBytes){packs.push(pack);pack=[];size=0}
+   pack.push(row);size+=row.bytes;
+  }
+  packs.push(pack);
+  if(packs.length>2)fail(413,'Archive delta exceeds two packs');
+  for(const rows of packs)validateBlockBatch(rows);
  }
  const db=env.DB,membership=await membershipPages(unique);
  let matches=await previousSeal(db,ns,ref,unique,membership);
@@ -154,14 +164,14 @@ async function seal(env,ns,ref,root,blocks,delta){
   // Root bytes and new immutable blocks may be uploaded concurrently. Only
   // the existing membership transaction can publish a complete durable root.
   const [key]=await Promise.all([stage(env,ns,{root}),
-    delta===undefined?undefined:storeBlocks(env,ns,delta,wanted)]);
+    ...packs.map(rows=>storeBlocks(env,ns,rows,rows.map(row=>row.digest)))]);
   if(!await establishMembership(db,ns,ref,key,membership)){
    matches=await previousSeal(db,ns,ref,unique,membership);
    if(matches===null)fail(409,'Checkpoint blocks are missing');
   }
  }
  if(matches===false)fail(409,'Conflicting archive seal');
- return {durable:true,checkpoint:ref,sparse_seal:true};
+ return {durable:true,checkpoint:ref,sparse_seal:true,two_pack_seal:true};
 }
 
 async function collect(env,ns,ref,scope){

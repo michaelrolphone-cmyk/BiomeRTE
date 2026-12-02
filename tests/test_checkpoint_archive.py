@@ -165,12 +165,24 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 for block in body["delta"]:
                     self.assertIn({"bytes": block["bytes"], "digest": block["digest"]}, body["blocks"])
                     objects.blocks[block["digest"]] = block
-                return dict(await objects.request("seal", binding, ref, **body), sparse_seal=True)
+                return dict(await objects.request("seal", binding, ref, **body), sparse_seal=True, two_pack_seal=True)
             archive.request = AsyncMock(side_effect=sparse)
             await archive.seal(binding, later)
             archive.request.assert_awaited_once()
             self.assertTrue(archive.sparse_seal)
             self.assertEqual(checkpoint_ref(later), archive.sealed_reference)
+
+            pair = store.advance(dict(state, shards=state["shards"]+[shard(i) for i in range(20, 27)]), binding)
+            archive.request.reset_mock()
+            await archive.seal(binding, pair)
+            archive.request.assert_awaited_once()
+            delta = archive.request.await_args.kwargs["delta"]
+            self.assertGreater(sum(row["bytes"] for row in delta), 1024 * 1024)
+            pair_digest = checkpoint_ref(pair)["digest"]
+            self.assertEqual(json.loads(archive.decrypt("root", pair_digest, objects.roots[pair_digest])), pair)
+            for row in delta:
+                plaintext = archive.decrypt("block", row["digest"], objects.blocks[row["digest"]]["data"])
+                self.assertEqual(hashlib.sha256(plaintext).hexdigest(), row["digest"])
 
             # An archive rollback can reject the extension after negotiating
             # it. Recover through the original protocol on this same call.
