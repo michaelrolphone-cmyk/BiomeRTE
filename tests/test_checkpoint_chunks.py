@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,106 @@ class Blocks(unittest.TestCase):
         self.assertTrue(chunks.put(raw, key)["durable"])
         packet = self.store.bootstrap(root([desc]), {"source_receipt": "fixture"})
         self.assertEqual(self.store.head(), checkpoint_ref(packet))
+
+    @staticmethod
+    def batch(count=8):
+        return {hashlib.sha256(raw).hexdigest(): raw for raw in (bytes([i])*100 for i in range(count))}
+
+    def test_peer_batch_syncs_all_writing_descriptors_before_first_rename_and_directory_barrier(self):
+        chunks, blocks = self.store.chunks, self.batch()
+        directory = pathlib.Path(chunks.directory)
+        first_wave = threading.Barrier(4, timeout=5)
+        sync_lock = threading.Lock()
+        running = peak = started = finished = directory_syncs = 0
+        real_sync, real_replace = os.fsync, os.replace
+
+        def sync(fd):
+            nonlocal running, peak, started, finished, directory_syncs
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.assertEqual(set(blocks), set(os.listdir(directory)))
+                directory_syncs += 1
+                return real_sync(fd)
+            with sync_lock:
+                ordinal = started
+                started += 1
+                running += 1
+                peak = max(peak, running)
+            self.assertEqual(len(blocks), len(list(directory.glob(".upload-*"))))
+            self.assertTrue(set(blocks).isdisjoint(os.listdir(directory)))
+            if ordinal < 4:
+                first_wave.wait()
+            real_sync(fd)
+            with sync_lock:
+                running -= 1
+                finished += 1
+
+        def rename(src, dst):
+            self.assertEqual(len(blocks), finished)
+            real_replace(src, dst)
+
+        with patch("os.fsync", side_effect=sync), patch("os.replace", side_effect=rename):
+            receipts = self.store.stage_peer_blocks(blocks)
+        self.assertEqual((4, 1), (peak, directory_syncs))
+        self.assertEqual([dict(digest=k, bytes=len(v), durable=True) for k, v in blocks.items()], receipts)
+        self.assertEqual(blocks, {k: (directory/k).read_bytes() for k in blocks})
+
+    def test_file_sync_failure_cleans_unpublished_batch_and_retry_accounts_once(self):
+        chunks, blocks = self.store.chunks, self.batch()
+        block_size = os.statvfs(chunks.directory).f_frsize
+        with patch("os.fsync", side_effect=OSError("file fsync")), patch("os.replace") as rename:
+            with self.assertRaisesRegex(OSError, "file fsync"):
+                self.store.stage_peer_blocks(blocks)
+            rename.assert_not_called()
+        self.assertFalse(os.listdir(chunks.directory))
+        self.assertEqual(len(blocks), len(self.store.stage_peer_blocks(blocks)))
+        self.assertEqual(len(blocks) * block_size, self.store._staged_bytes)
+
+    def test_partial_rename_retry_reuses_previously_synced_file_and_recounts_quota(self):
+        chunks, blocks = self.store.chunks, self.batch(3)
+        directory = pathlib.Path(chunks.directory)
+        keys = list(blocks)
+        real_replace = os.replace
+
+        def rename(src, dst):
+            if os.path.basename(dst) == keys[1]:
+                raise OSError("rename interrupted")
+            real_replace(src, dst)
+
+        with patch("os.replace", side_effect=rename):
+            with self.assertRaisesRegex(OSError, "rename interrupted"):
+                self.store.stage_peer_blocks(blocks)
+        self.assertEqual([keys[0]], os.listdir(directory))
+        self.assertEqual(blocks[keys[0]], (directory/keys[0]).read_bytes())
+        inode = (directory/keys[0]).stat().st_ino
+        self.store.stage_peer_blocks(blocks)
+        self.assertEqual(inode, (directory/keys[0]).stat().st_ino)
+        self.assertEqual(set(blocks), set(os.listdir(directory)))
+        self.assertEqual(sum((directory/k).stat().st_blocks*512 for k in keys), self.store._staged_bytes)
+
+    def test_failed_directory_sync_fences_retries_for_all_present_batch(self):
+        chunks, blocks = self.store.chunks, self.batch()
+        with patch.object(chunks, "_sync_directory", side_effect=OSError("directory fsync")):
+            for _ in range(2):
+                with self.assertRaisesRegex(OSError, "directory fsync"):
+                    self.store.stage_peer_blocks(blocks)
+        self.assertEqual(set(blocks), set(os.listdir(chunks.directory)))
+        with patch("os.replace") as rename, patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual(len(blocks), len(self.store.stage_peer_blocks(blocks)))
+            rename.assert_not_called()
+            sync.assert_called_once_with()
+
+    def test_peer_batch_reserves_rounded_space_before_opening_files(self):
+        blocks = self.batch(3)
+        chunks = self.store.chunks
+        unit = os.statvfs(chunks.directory).f_frsize
+        with patch("biomerte.service_checkpoint.REPLICA_STAGING_BYTES", 2*unit):
+            with self.assertRaisesRegex(ReplicaStorageFull, "staging budget"):
+                self.store.stage_peer_blocks(blocks)
+        full = types.SimpleNamespace(f_bavail=2, f_frsize=unit)
+        with patch("os.statvfs", return_value=full), patch("biomerte.service_checkpoint.REPLICA_FREE_BYTES", 0):
+            with self.assertRaisesRegex(ReplicaStorageFull, "filesystem reserve"):
+                self.store.stage_peer_blocks(blocks)
+        self.assertFalse(os.listdir(chunks.directory))
 
     def test_one_directory_barrier_covers_all_present_digests_in_a_query(self):
         chunks = self.store.chunks

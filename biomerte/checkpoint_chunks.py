@@ -10,7 +10,9 @@ import re
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from pathlib import Path
 
 BLOCK_BYTES = 256 * 1024
 UPLOAD_BATCH_BYTES = 4 * BLOCK_BYTES
@@ -98,7 +100,6 @@ class ChunkStore:
         self.lock = threading.RLock()
         self.verified = {}
         self.latest_ctime_ns = {}
-        self.defer_directory_sync = False
 
     def _path(self, key):
         return os.path.join(self.directory, valid_digest(key))
@@ -109,19 +110,6 @@ class ChunkStore:
             os.fsync(fd)
         finally:
             os.close(fd)
-
-    @contextmanager
-    def grouped_writes(self):
-        """One directory barrier covers every rename in this acknowledged batch."""
-        with self.lock:
-            outer = self.defer_directory_sync
-            self.defer_directory_sync = True
-            try:
-                yield
-            finally:
-                self.defer_directory_sync = outer
-                if not outer:
-                    self._sync_directory()
 
     @staticmethod
     def _identity(st):
@@ -162,28 +150,55 @@ class ChunkStore:
     def put(self, raw, expected_digest=None):
         if not isinstance(raw, bytes) or not 0 < len(raw) <= BLOCK_BYTES:
             raise ChunkError("Block must contain 1..262144 bytes")
-        key = hashlib.sha256(raw).hexdigest()
-        if expected_digest is not None and key != valid_digest(expected_digest):
-            raise ChunkError("Block digest mismatch")
-        with self.lock:
-            if not self.has(key, len(raw)):
-                fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=self.directory)
-                try:
-                    with os.fdopen(fd, "wb") as output:
-                        output.write(raw)
-                        output.flush()
-                        os.fsync(output.fileno())
-                    os.replace(temporary, self._path(key))
-                finally:
-                    if os.path.exists(temporary):
-                        os.unlink(temporary)
-            # A previous writer may have failed or stopped between rename and
-            # directory fsync. Existing bytes alone cannot acknowledge that entry.
-            if not self.defer_directory_sync:
-                self._sync_directory()
-            if not self.has(key, len(raw)):
-                raise ChunkError("Stored block did not verify")
-        return {"digest": key, "bytes": len(raw), "durable": True}
+        key = expected_digest if expected_digest is not None else hashlib.sha256(raw).hexdigest()
+        return self.put_many({key: raw})[0]
+
+    def put_many(self, blocks, *, reserve=None):
+        """Flush all new file contents before publishing any name in this bounded batch."""
+        if not 0 < len(blocks) <= UPLOAD_BATCH_BLOCKS:
+            raise ChunkError("Bounded nonempty checkpoint block batch required")
+        size = 0
+        for key, raw in blocks.items():
+            if not isinstance(raw, bytes) or not 0 < len(raw) <= BLOCK_BYTES:
+                raise ChunkError("Block must contain 1..262144 bytes")
+            if hashlib.sha256(raw).hexdigest() != valid_digest(key):
+                raise ChunkError("Block digest mismatch")
+            size += len(raw)
+        if size > UPLOAD_BATCH_BYTES:
+            raise ChunkError("Oversized checkpoint block batch")
+
+        with self.lock, ExitStack() as cleanup:
+            if reserve is not None:
+                reserve(blocks)
+            staged = {}
+            with ExitStack() as files:
+                descriptors = []
+                for key, raw in blocks.items():
+                    if self.has(key, len(raw)):
+                        continue
+                    fd, name = tempfile.mkstemp(prefix=".upload-", dir=self.directory)
+                    staged[key] = name
+                    cleanup.callback(Path(name).unlink, missing_ok=True)
+                    output = files.enter_context(os.fdopen(fd, "wb"))
+                    output.write(raw)
+                    output.flush()
+                    descriptors.append(output.fileno())
+                if len(descriptors) == 1:
+                    os.fsync(descriptors[0])
+                elif descriptors:
+                    # Keep the original writing descriptors open until every
+                    # fsync finishes, including on the first writeback error.
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        list(pool.map(os.fsync, descriptors))
+            for key, name in staged.items():
+                os.replace(name, self._path(key))
+            # A retry may find all names present after an earlier failed
+            # directory sync. Existing contents still need this barrier.
+            self._sync_directory()
+            for key, raw in blocks.items():
+                if not self.has(key, len(raw)):
+                    raise ChunkError("Stored block did not verify")
+        return [{"digest": key, "bytes": len(raw), "durable": True} for key, raw in blocks.items()]
 
     def get(self, key):
         with self.lock:

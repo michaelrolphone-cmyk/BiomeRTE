@@ -111,11 +111,17 @@ def exchange(cfg,old,history,tmp,prior_stamp,host):
     with subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as p:
         try:
             p.stdin.write((json.dumps({'stamp':prior_stamp})+'\n').encode());p.stdin.flush()
-            meta=json.loads(p.stdout.readline(200000))
+            header = p.stdout.readline(200000)
+            if not header:
+                raise EOFError('Pi closed SSH without a snapshot header')
+            try:
+                meta = json.loads(header)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise ConnectionError(f'Invalid snapshot header ({len(header)} bytes)') from exc
             if meta['volume']!=cfg['volume']:raise ValueError('Unexpected Pi volume')
             if meta.get('same'):
                 if not history or prior_stamp is None:raise ValueError('Unexpected unchanged response')
-                if p.wait(timeout=20):raise IOError('Incomplete response')
+                if p.wait(timeout=20):raise ConnectionError('SSH failed after unchanged response')
                 return history[0],prior_stamp,False
             hashes=meta['chunks'];size=meta['size']
             if not 0<size<=SACRED or len(hashes)!=(size+CHUNK-1)//CHUNK:raise ValueError('Invalid snapshot size')
@@ -127,10 +133,13 @@ def exchange(cfg,old,history,tmp,prior_stamp,host):
                 p.stdin.write((json.dumps(need)+'\n').encode());p.stdin.close()
                 for i in need:
                     n=min(CHUNK,size-i*CHUNK);b=p.stdout.read(n)
-                    if len(b)!=n or hashlib.sha256(b).hexdigest()!=hashes[i]:raise ValueError('Incomplete or corrupt source block')
+                    if len(b) != n:
+                        raise EOFError(f'Block {i} interrupted after {len(b)} of {n} bytes')
+                    if hashlib.sha256(b).hexdigest()!=hashes[i]:raise ValueError('Corrupt source block')
                     f.seek(i*CHUNK);f.write(b)
                 f.truncate(size)
-            if p.stdout.read(1) or p.wait(timeout=30):raise IOError('Incomplete source exchange')
+            if p.stdout.read(1):raise ValueError('Unexpected trailing snapshot data')
+            if p.wait(timeout=30):raise ConnectionError('SSH failed after snapshot transfer')
             h=hashlib.sha256()
             with raw.open('rb') as f:
                 for b in iter(lambda:f.read(CHUNK),b''):h.update(b)
@@ -154,14 +163,17 @@ def sync():
             with tarfile.open(VAULT,'r:') as old:
                 history=entries(old)
                 stamp=before.get('stamp') if history and before.get('generation')==history[0]['id'] and time.time()-before.get('verified_at',0)<86400 else None
-                last=None
+                route_errors = []
                 for host in cfg['hosts']:
                     try:
                         with tempfile.TemporaryDirectory(prefix='.sync-',dir=BASE) as name:
                             row,stamp,verified=exchange(cfg,old,history,Path(name),stamp,host)
                         break
-                    except (ConnectionError,EOFError,json.JSONDecodeError,BrokenPipeError) as exc:last=exc
-                else:raise RuntimeError('Pi unreachable or snapshot interrupted') from last
+                    except (ConnectionError, EOFError, subprocess.TimeoutExpired) as exc:
+                        reason = 'SSH did not exit in time' if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+                        route_errors.append(f'{host}: {reason}')
+                else:
+                    raise RuntimeError('Pi unreachable or snapshot interrupted: ' + ', '.join(route_errors))
             now=time.time()
             write_json(HEALTH,dict(state='current',last_check=now,last_success=now,generation=row['id'],
                        source_sha256=row['sha256'],source_volume=row['volume'],stamp=stamp,

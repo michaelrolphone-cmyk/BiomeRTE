@@ -108,6 +108,10 @@ class MultipleRobotTest(unittest.TestCase):
                 self.assertNotEqual(first["provider"], second["provider"])
                 self.assertTrue(set(job_labels(first)).isdisjoint(job_labels(second)))
                 spider_status = spider.query("robot.vision.status", {"provider_only": True})
+                spider_contracts = supported_contracts(spider_status, second)
+                for control in ("robot.camera.light", "robot.camera.exposure"):
+                    for action in ("status", "set"):
+                        self.assertIn(f"{control}.{action}:1", spider_contracts)
                 advertised = stream_offer(second, spider_status)
                 self.assertEqual(advertised["configuration"]["robot_id"], "spider")
                 self.assertIn("robot.vision.project_ground:2", supported_contracts(

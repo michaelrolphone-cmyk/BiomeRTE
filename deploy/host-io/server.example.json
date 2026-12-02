@@ -6,6 +6,7 @@
   "device_routes_module_directory": "/native/vision-source",
   "device_routes": "/native/vision-state/device-routes.sqlite3",
   "vision_directory": "/native/vision-state",
+  "robot_vision_directories": {},
   "route_refresh_interval_s": 0,
   "device_provisioning": {},
   "enable_effects": false,

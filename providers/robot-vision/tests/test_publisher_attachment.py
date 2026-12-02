@@ -22,6 +22,21 @@ def grant(**changes):
 
 
 class PublisherAttachmentTests(unittest.TestCase):
+    def test_retired_attachment_stops_without_waiting_for_another_poll(self):
+        class MissingSession(Exception):
+            status = 404
+
+        class Remote:
+            def call(self, operation, args):
+                self.calls += 1
+                raise MissingSession()
+
+        remote = Remote()
+        remote.calls = 0
+        streams = VisionStreams(remote, 'unused')
+        asyncio.run(asyncio.wait_for(streams.run(grant(), threading.Event()), 1))
+        self.assertEqual(remote.calls, 1)
+
     def test_open_motion_wire_accepts_commands_after_owner_renews(self):
         attached = threading.Event()
         acks = queue.Queue()

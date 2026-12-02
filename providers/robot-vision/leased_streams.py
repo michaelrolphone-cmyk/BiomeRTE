@@ -325,6 +325,11 @@ class VisionStreams:
                     return
                 raise
             except Exception as error:
+                status = getattr(error, 'status', None)
+                if stage == 'attachment' and status in (404, 410):
+                    # A saved grant can outlive its controller session. A new
+                    # provider poll can start a publisher for a current session.
+                    return
                 if active is not None and time.time()>=active['expires_at']:
                     continue
                 report_key=grant['lane']

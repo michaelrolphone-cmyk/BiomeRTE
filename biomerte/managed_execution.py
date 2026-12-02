@@ -8,7 +8,10 @@ from contextlib import asynccontextmanager
 from .api import OPERATIONS
 from .checkpoint_archive import CustodyPending
 from .runtime_metrics import metrics
-from .store import Fault, encode
+from .store import Fault, digest, encode
+
+
+REGISTRATION_WRITES = frozenset(("cap.offer", "cap.publish", "cap.withdraw"))
 
 
 def read_only(message):
@@ -38,6 +41,8 @@ def resource_key(message):
 
 def requires_witness(message, result):
     operation = (message.get("envelope") or {}).get("operation")
+    if operation in REGISTRATION_WRITES:
+        return True
     if operation in ("cap.acquire", "cap.renew", "cap.release", "cap.fenced", "cap.submit", "session.acquire",
                      "session.release", "robot.session.acquire", "robot.session.release"):
         return True
@@ -83,7 +88,7 @@ class ManagedExecution:
         with self.reader_lock:
             self.reader_handles.append(connection)
 
-    def dirty(self, witnessed=False, keys=()):
+    def dirty(self, witnessed=False, keys=(), stream_keys=()):
         self.sequence += 1
         if witnessed:
             self.witness_requested.set()
@@ -92,6 +97,10 @@ class ManagedExecution:
                     self.pending_witness[key] = self.sequence
             else:
                 self.unscoped_witness = self.sequence
+        # Track stream admission changes without imposing a synchronous witness
+        # or a resource-wide barrier on unrelated configuration and sensor writes.
+        for key in stream_keys:
+            self.pending_witness[key] = self.sequence
         if self.dirty_since is None:
             self.dirty_since = time.monotonic()
         self.changed.set()
@@ -190,7 +199,8 @@ class ManagedExecution:
                 result, changed, changed_fences = await loop.run_in_executor(self.writer, transaction)
                 witness = changed_fences['critical'] or requires_witness(message or {}, result)
                 keys = changed_fences['keys'] | self.scope_keys(message or {}, result)
-                sequence = self.dirty(witness, keys) if changed else self.required_witness(keys)
+                sequence = (self.dirty(witness, keys, changed_fences['stream_keys']) if changed
+                            else self.required_witness(keys))
                 if not future.done():
                     future.set_result((result, sequence, witness))
             except Exception as exc:
@@ -204,6 +214,18 @@ class ManagedExecution:
     @staticmethod
     def scope_keys(message, result):
         args = (message.get("envelope") or {}).get("arguments") or message.get("scope") or {}
+        operation = (message.get("envelope") or {}).get("operation")
+        if operation in REGISTRATION_WRITES or operation == "cap.registrations":
+            if operation == "cap.offer":
+                contracts = [args["contract"]]
+            elif operation == "cap.publish":
+                contracts = [row["contract"] for row in result["offers"]]
+            elif operation == "cap.withdraw":
+                contracts = args["registrations"]
+            else:
+                contracts = args["contracts"]
+            return {("offer", digest([args["provider"], contract, args["resource"]]))
+                    for contract in contracts}
         keys = set()
         for row in (message, args, result):
             if not isinstance(row, dict):
@@ -216,6 +238,20 @@ class ManagedExecution:
             # The returned object may be a lease, an action or a stream.
             for field in ("lease", "operation", "session"):
                 keys.add((field, result["id"]))
+        return keys
+
+    @staticmethod
+    def stream_keys(message, grant):
+        # The resource generation floor only allocates future guards. A bound
+        # stream is governed by its own slot and the leases sharing that slot.
+        keys = {("session", grant["id"]), ("guard", grant["guard"]),
+                ("stream_config", grant["resource"]),
+                ("offer", digest([grant["provider"], grant["contract"], grant["resource"]]))}
+        for lease in (grant["lease"], *grant.get("consumers", [])):
+            keys.update((("lease", lease), ("stream_lease", lease)))
+        actor = ((message.get("envelope") or {}).get("auth") or {}).get("actor")
+        keys.update(("credential", identity) for identity in (actor, grant["server"], grant["provider"])
+                    if identity)
         return keys
 
     def required_witness(self, keys):
@@ -231,6 +267,10 @@ class ManagedExecution:
             current = self.transaction_finished
             if current is not None:
                 await asyncio.shield(current)
+            if self.published > before:
+                # Publication trims acknowledged keys. Read the newer snapshot
+                # if those keys could have disappeared while this read ran.
+                continue
             if operation == "provider.poll":
                 # The same provider may serve many robots. Leave unrelated
                 # entries available while a specific grant is awaiting witness.
@@ -240,15 +280,27 @@ class ManagedExecution:
                 result["fences"] = [lease for lease in result.get("fences", [])
                                     if self.required_witness({("lease", lease["id"]),
                                                               ("guard", lease.get("guard", lease["resource"]))}) <= self.published]
-                for field in ("actions", "streams", "activations"):
+                stream_versions = [(item, self.required_witness(self.stream_keys(message, item)))
+                                   for item in result.get("streams", [])]
+                if any(version > self.published for _, version in stream_versions):
+                    self.witness_requested.set()
+                result["streams"] = [item for item, version in stream_versions if version <= self.published]
+                for field in ("actions", "activations"):
                     result[field] = [item for item in result.get(field, [])
                                      if self.required_witness(self.scope_keys(message, item)) <= self.published]
                 return result
-            version = self.required_witness(self.scope_keys(message, result))
+            is_stream = message.get("type") == "inspect" or operation in (
+                "stream.inspect", "stream.attach", "stream.resume")
+            keys = self.stream_keys(message, result) if is_stream else self.scope_keys(message, result)
+            version = self.required_witness(keys)
+            if version <= self.published and before >= version:
+                return result
+            if version > self.published:
+                self.witness_requested.set()
             if not await self.wait_for(version):
                 raise Fault("Witnessed work is pending", 503)
-            if before >= version:
-                return result
+            # Reauthorize after waiting: a lease can be released or a credential
+            # revoked while an earlier checkpoint is still being acknowledged.
         raise Fault("Managed controller request expired before dispatch", 503)
 
     async def wait_for(self, seq):

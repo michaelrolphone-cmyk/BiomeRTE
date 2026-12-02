@@ -97,8 +97,8 @@ def batches(keys, sizes):
 
 
 async def replicate(helper, target, binding, sizes, metrics):
-    known = helper.replica_blocks.get(helper.replica_key(binding, target), set())
-    keys = [k for k in sizes if k not in known]
+    known = helper.replica_blocks.get(helper.replica_key(binding, target))
+    keys = list(sizes) if known is None else [k for k in sizes if k not in known]
 
     async def probe(page):
         reply = await call(helper, target, "chunk-missing", binding, digests=page)
@@ -131,6 +131,14 @@ async def replicate(helper, target, binding, sizes, metrics):
             if isinstance(value, BaseException):
                 raise value
         return values
+
+    # A verified baseline identifies a small delta without a second RPC.
+    # The receiver deduplicates these immutable blocks and must still return
+    # a durable receipt for every byte before it can acknowledge the root.
+    if known is not None and len(keys) <= UPLOAD_BATCH_BLOCKS and sum(sizes[k] for k in keys) <= UPLOAD_BATCH_BYTES:
+        if keys:
+            await upload(keys)
+        return
 
     missing = []
     for i in range(0, len(keys), 512):

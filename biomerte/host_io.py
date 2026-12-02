@@ -352,13 +352,21 @@ class HostIO:
         return methods[operation](**arguments)
 
     @contextmanager
-    def vision(self, stream):
+    def vision(self, stream, robot=None):
         paths = {"live": "/v1/live", "rear": "/v1/live/rear", "map": "/v1/live/map"}
         if stream not in paths:
             raise ValueError("unsupported vision stream")
+        directory = Path(self.settings["vision_directory"])
+        if robot is not None:
+            registered = self.settings.get("robot_vision_directories", {}).get(robot)
+            if not registered:
+                raise ValueError("unknown robot vision binding")
+            directory = Path(registered)
+            if json.loads((directory / "provider-manifest.json").read_text()).get("robot_id") != robot:
+                raise ValueError("robot vision binding identity mismatch")
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(5)
-            sock.connect(str(Path(self.settings["vision_directory"]) / "vision.sock"))
+            sock.connect(str(directory / "vision.sock"))
             connection = http.client.HTTPConnection("localhost")
             connection.sock = sock
             connection.request("GET", paths[stream])
@@ -422,8 +430,16 @@ def make_server(settings, backend):
             self.connection.settimeout(5)
             try:
                 if self.path.startswith("/v1/host-io/vision/"):
-                    stream = self.path.rsplit("/", 1)[-1]
-                    with backend.vision(stream) as source:
+                    # A named robot route forwards observation metadata only. The
+                    # surveyed estimator's default stream continues carrying its JPEGs.
+                    suffix = self.path.removeprefix("/v1/host-io/vision/")
+                    match = re.fullmatch(r"robots/([a-z][a-z0-9-]{0,31})/observations", suffix)
+                    robot = match[1] if match else None
+                    if not robot and suffix not in ("live", "rear", "map"):
+                        return self.reply(404, {"error": "unknown_vision_route"})
+                    if robot and robot not in settings.get("robot_vision_directories", {}):
+                        return self.reply(404, {"error": "unknown_robot"})
+                    with backend.vision("live" if robot else suffix, robot) as source:
                         self.send_response(200)
                         self.send_header("Content-Type", "application/octet-stream")
                         self.send_header("Cache-Control", "no-store")
@@ -436,6 +452,19 @@ def make_server(settings, backend):
                                 raise ValueError("invalid native vision frame")
                             metadata = json.loads(read_exact(source, size))
                             jpeg = read_exact(source, total - 4 - size)
+                            if robot:
+                                if metadata.get("robot_id") != robot:
+                                    continue
+                                packet = metadata.get("sensor_packet") or {}
+                                metadata = {key: metadata[key] for key in (
+                                    "robot_id", "capture_host_monotonic_interval_s", "sensor_tick",
+                                    "ranging_observation", "processed_monotonic", "capture_age_upper_s")
+                                    if key in metadata}
+                                metadata["image_available"] = bool(jpeg)
+                                if packet.get("lidar"):
+                                    metadata["lidar"] = packet["lidar"]
+                                    metadata["capture_monotonic_us"] = packet.get("capture_monotonic_us")
+                                jpeg = b""
                             envelope = json.dumps(dict(metadata=metadata, clock=backend.clock()),
                                                   allow_nan=False, separators=(",", ":")).encode()
                             if len(envelope) > MAX_JSON:

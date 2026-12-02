@@ -392,30 +392,60 @@ class CheckpointStore:
             raise ReplicaStorageFull("Replica filesystem reserve reached")
         return allocated
 
-    def stage_peer_block(self, raw, key):
-        """Only current verified pull digests can use space outside the staging budget."""
+    def _reserve_peer_batch(self, blocks):
+        """Reserve rounded per-file space for the whole batch before opening files."""
         chunks = self.chunks
+        if self._staged_bytes is None:
+            if all(chunks.has(key, len(raw)) for key, raw in blocks.items()):
+                return
+            self._collect_staging(budget=REPLICA_STAGING_BYTES)
+        for allow_reclaim in (True, False):
+            fs = os.statvfs(chunks.directory)
+            unit = fs.f_frsize
+            allocations = {key: ((len(raw) + unit - 1) // unit) * unit for key, raw in blocks.items()
+                           if not chunks.has(key, len(raw))}
+            total = sum(allocations.values())
+            if not total:
+                return
+            charged = sum(n for key, n in allocations.items() if key not in self._pull_blocks)
+            shortfall = REPLICA_FREE_BYTES + total - fs.f_bavail * unit
+            staged = self._staged_bytes
+            budget = None
+            if shortfall > 0 and self._pull_blocks and staged:
+                budget = max(0, staged - shortfall)
+            elif charged and staged + charged > REPLICA_STAGING_BYTES and time.monotonic() >= self._orphan_scan_after:
+                self._orphan_scan_after = time.monotonic() + 60
+                budget = REPLICA_STAGING_BYTES
+            if allow_reclaim and budget is not None:
+                self._collect_staging(budget=budget)
+                # Reclamation can remove an earlier orphan named in this batch.
+                continue
+            if shortfall > 0:
+                raise ReplicaStorageFull("Replica filesystem reserve reached")
+            if charged and staged + charged > REPLICA_STAGING_BYTES:
+                raise ReplicaStorageFull("Replica staging budget reached")
+            if chunks.staged_temporary_bytes + total > REPLICA_STAGING_BYTES:
+                raise ReplicaStorageFull("Replica has recent unfinished uploads")
+            self._staged_bytes += charged
+            return
+
+    def stage_peer_block(self, raw, key):
+        return self.stage_peer_blocks({key: raw})[0]
+
+    def stage_peer_blocks(self, blocks):
+        """Only digests from the verified pull may exceed the uncommitted quota."""
         with self.lock:
             if self._pull_cancelled is not None and self._pull_cancelled.is_set():
                 self.prune_failed_pull()
-            if chunks.has(key, len(raw)):
-                return chunks.put(raw, key)
-            if self._staged_bytes is None:
-                self._collect_staging(budget=REPLICA_STAGING_BYTES)
-            allocated = self._room_for(len(raw))
-            charged = key not in self._pull_blocks
-            if (charged and self._staged_bytes + allocated > REPLICA_STAGING_BYTES
-                    and time.monotonic() >= self._orphan_scan_after):
-                self._orphan_scan_after = time.monotonic() + 60
-                self._collect_staging(budget=REPLICA_STAGING_BYTES)
-            if charged and self._staged_bytes + allocated > REPLICA_STAGING_BYTES:
-                raise ReplicaStorageFull("Replica staging budget reached")
-            if chunks.staged_temporary_bytes + allocated > REPLICA_STAGING_BYTES:
-                raise ReplicaStorageFull("Replica has recent unfinished uploads")
-            receipt = chunks.put(raw, key)
-            if charged:
-                self._staged_bytes += allocated
-            return receipt
+            try:
+                return self.chunks.put_many(blocks, reserve=self._reserve_peer_batch)
+            except ReplicaStorageFull:
+                raise  # Admission failed before changing the reserved byte count.
+            except BaseException:
+                # Some already-fsynced files may have been renamed. Recount
+                # actual staging before the next reservation, including retry.
+                self._staged_bytes = None
+                raise
 
     def begin_witnessed_pull(self, packet, reference, cancelled=None):
         """Keep a verified local fallback while making space for this witnessed root."""

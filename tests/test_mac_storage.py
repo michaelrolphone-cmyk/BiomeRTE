@@ -1,5 +1,6 @@
 import hashlib
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -53,6 +55,45 @@ class MacStorage(unittest.TestCase):
         target=self.root/'bad.sqlite'
         with self.assertRaises(OSError):backup.restore(target,g['id'],self.vault)
         self.assertFalse(target.exists())
+
+    def test_interrupted_source_block_uses_next_pinned_route(self):
+        generation = self.generation('verified')
+        config = self.root / 'config.json'
+        health = self.root / 'health.json'
+        config.write_text(json.dumps({'hosts': ['first', 'second'], 'volume': 'abc'}))
+        health.write_text(json.dumps({'generation': generation['id'], 'verified_at': time.time(),
+                                     'stamp': generation['stamp']}))
+        new_hash = hashlib.sha256(b'xyz').hexdigest()
+        header = json.dumps({'volume': 'abc', 'size': 3, 'chunks': [new_hash]}).encode() + b'\n'
+
+        def response(data):
+            child = mock.MagicMock()
+            child.__enter__.return_value = child
+            child.stdout = io.BytesIO(data)
+            child.stdin = io.BytesIO()
+            child.wait.return_value = 0
+            return child
+
+        with mock.patch.multiple(backup, CONFIG=config, HEALTH=health):
+            with mock.patch.object(backup.subprocess, 'Popen', side_effect=[
+                response(header + b'x'), response(b'{"same":true,"volume":"abc"}\n')
+            ]) as ssh:
+                backup.sync()
+            self.assertEqual([c.args[0][-2] for c in ssh.call_args_list], ['pi@first', 'pi@second'])
+            result = json.loads(health.read_text())
+            self.assertEqual((result['generation'], result['state']), (generation['id'], 'current'))
+
+            with mock.patch.object(backup.subprocess, 'Popen', side_effect=[
+                response(b''), response(b'not json\n')
+            ]):
+                with self.assertRaisesRegex(RuntimeError, 'first: .*without a snapshot header.*second: Invalid snapshot header'):
+                    backup.sync()
+            self.assertEqual(json.loads(health.read_text())['last_success'], result['last_success'])
+
+            with mock.patch.object(backup.subprocess, 'Popen', return_value=response(header + b'bad')) as ssh:
+                with self.assertRaisesRegex(ValueError, 'Corrupt source block'):
+                    backup.sync()
+                self.assertEqual(ssh.call_count, 1)
     def test_registration_resumes_the_same_definition_and_request_after_overload(self):
         with mock.patch.dict(sys.modules, {'mac_provider': types.ModuleType('mac_provider')}):
             provider = importlib.import_module('provider')

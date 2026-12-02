@@ -219,6 +219,47 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         release = self.signed("cap.release", dict(lease=first["result"]["id"], generation=1))
         self.assertEqual((await self.daemon.dispatch(release))["result"]["generation"], 2)
 
+    async def test_registration_ack_and_recovery_read_wait_for_witness(self):
+        self.config["witness_wait_s"] = .025
+        definition = dict(name="sensor.sample", inputs={}, outputs={})
+        contract = "sensor.sample:1"
+        self.app.call("cap.define", definition, "define-test-sensor", "site")
+        scope = dict(provider=self.actor, resource="rover", service="vision")
+        read = self.signed("cap.registrations", dict(scope, contracts=[contract]))
+        unrelated = self.signed("cap.registrations", dict(scope, contracts=["sensor.other:1"]))
+
+        async def witnessed(operation, arguments, state):
+            message = self.signed(operation, arguments)
+            for request in (message, message, read):
+                pending = await self.daemon.dispatch(request)
+                self.assertEqual(pending["status"], 503, pending)
+                self.assertNotIn("result", pending)
+            self.assertEqual((await self.daemon.dispatch(unrelated))["status"], 200)
+            local = self.app.call("cap.registrations", read["envelope"]["arguments"],
+                                  "inspect-local", "site")["registrations"][0]
+            self.assertEqual(local["state"], state)
+            task = await self.start_publisher()
+            self.config["witness_wait_s"] = 1
+            confirmed = await self.daemon.dispatch(message)
+            self.assertEqual(confirmed["status"], 200, confirmed)
+            self.assertEqual((await self.daemon.dispatch(read))["result"]["registrations"][0], local)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.config["witness_wait_s"] = .025
+            return local, confirmed["result"]
+
+        first, response = await witnessed("cap.offer", dict(scope, contract=contract), "ready")
+        self.assertEqual(first["registration"], response["registration"])
+        second, _ = await witnessed("cap.withdraw", dict(scope, registrations={
+            contract:first["registration"]}), "offline")
+        self.assertEqual(second["withdrawn_from"], first["registration"])
+        entry = dict(definition=definition, offer=dict(contract=contract),
+                     expected_registration=second["registration"])
+        third, response = await witnessed("cap.publish", dict(scope, offers=[entry],
+                                           publication_id="restart"), "ready")
+        self.assertEqual(third["registration"], response["offers"][0]["registration"])
+        self.assertEqual(third["published_by"], "restart")
+
     async def test_queued_write_rechecks_grant_and_commit_rolls_back_on_revocation(self):
         entered, proceed = threading.Event(), threading.Event()
         valid = True
@@ -360,6 +401,72 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.daemon.dispatch(forged))["status"], 400)
         call("cap.release", lease=lease["id"])
         self.assertGreaterEqual((await self.daemon.dispatch(req))["status"], 400)
+
+    async def test_stream_handouts_ignore_unrelated_sensor_fence_on_same_robot(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        self.app.config.update(stream_router_secret="x" * 64, stream_gateway_url="wss://router.test/stream")
+        self.config["witness_wait_s"] = .015
+        for contract in ("camera", "sensor"):
+            call("cap.define", name=contract, inputs={}, outputs={})
+            call("cap.offer", contract=contract + ":1", provider="board", resource="robot", capacity=2,
+                 configuration={"lease_class": "persistent", "stream": {"enabled": contract == "camera"}})
+        camera_scope = dict(contract="camera:1", resource="robot")
+        camera = call("cap.acquire", task="dashboard", **camera_scope)
+        call("cap.fenced", provider="board", lease=camera["id"], generation=camera["generation"])
+        member = call("cap.acquire", task="dashboard-2", **camera_scope)
+        stream = call("stream.open", lease=member["id"])
+        session = stream["id"]
+        attach = self.signed("stream.attach", dict(session=session, role="server", lease=member["id"]))
+        resume = self.signed("stream.resume", dict(task="dashboard-2", **camera_scope))
+        inspect = dict(type="inspect", id="inspect", session=session, binding=B, authority=self.app.node)
+        poll = self.signed("provider.poll", dict(provider="board"))
+        scoped_poll = self.signed("provider.poll", dict(provider="board", lease=camera["id"],
+                                                        generation=camera["generation"]))
+        pending = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="sensor-task",
+                                                       contract="sensor:1", resource="robot")))
+        self.assertEqual(pending["status"], 202)
+        self.assertNotEqual(camera["guard"], pending["result"]["guard"])
+        for request in (attach, resume, inspect, self.signed("stream.inspect", dict(session=session))):
+            reply = await self.daemon.dispatch(request)
+            self.assertEqual(reply["status"], 200, request.get("type"))
+            grant = reply.get("result") or reply["grant"]
+            self.assertEqual((grant["id"], grant["generation"], grant["epoch"]),
+                             (session, camera["generation"], stream["epoch"]))
+        for request in (poll, scoped_poll):
+            self.assertEqual([s["id"] for s in (await self.daemon.dispatch(request))["result"]["streams"]], [session])
+
+        # A new subscriber modifies this stream's authoritative consumer set.
+        joining = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="another", **camera_scope)))
+        self.assertEqual(joining["status"], 202)
+        self.assertEqual((await self.daemon.dispatch(attach))["status"], 503)
+        self.assertEqual((await self.daemon.dispatch(inspect))["status"], 503)
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"], [])
+        self.config["witness_wait_s"] = .5
+        publisher = await self.start_publisher()
+        execution = self.daemon.execution
+        self.assertTrue(await execution.wait_for(execution.sequence))
+        self.assertIn(joining["result"]["id"], (await self.daemon.dispatch(inspect))["grant"]["consumers"])
+        self.assertEqual((await self.daemon.dispatch(attach))["status"], 200)
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+
+        # A pending change to the original signing peer blocks its credential.
+        # Revoke the grant while that attachment is waiting for its checkpoint.
+        change = self.signed("peer.trust", dict(public_key=self.public, label="console", scopes=[]))
+        self.assertEqual((await self.daemon.dispatch(change))["status"], 200)
+        waiting = asyncio.Event()
+        wait = execution.wait_for
+        async def observe_wait(version):
+            waiting.set()
+            return await wait(version)
+        with patch.object(execution, "wait_for", observe_wait):
+            retry = asyncio.create_task(self.daemon.dispatch(attach))
+            await asyncio.wait_for(waiting.wait(), 1)
+            self.assertEqual((await self.daemon.dispatch(self.signed("stream.revoke", dict(session=session))))["status"], 200)
+            await self.start_publisher()
+            self.assertEqual((await retry)["status"], 409)
 
     async def test_queued_deadline_does_not_interrupt_running_commit(self):
         active, release = threading.Event(), threading.Event()

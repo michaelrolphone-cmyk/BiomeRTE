@@ -94,7 +94,7 @@
     "firmware_contract": "https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/262"
   },
   "class": "quadruped",
-  "features": [],
+  "features": ["camera_light", "camera_exposure"],
   "ahrs_mounting": {
     "R_body_imu": null,
     "R_camera_imu": null,

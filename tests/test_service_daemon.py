@@ -204,6 +204,40 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         helper.store.published.assert_not_called()
         self.assertEqual("degraded", helper.replication)
 
+    async def test_large_historical_join_uses_archive_and_reconsiders_warm_or_staged_peers(self):
+        from biomerte.checkpoint_archive import CustodyPending
+        from biomerte.checkpoint_chunks import BLOCK_BYTES, STATE_FORMAT, describe_shard, state_blocks
+        from biomerte.service_daemon import CATCHUP_LARGE_PROBE_S
+        helper = CheckpointHelper.__new__(CheckpointHelper)
+        helper.archive = object()
+        helper.join_probes = {}
+        helper.ensure_remote_custody = AsyncMock()
+        binding = {"boot_epoch": "boot", "grant_token": "grant"}
+        pi = {"worker_id": "pi", "worker_incarnation": "one"}
+        joining = {("pi", "one"): {"sequence": 1}}
+        key = helper.replica_key(binding, pi)
+        helper.replica_blocks = {key: set()}
+        parts = [describe_shard("records", "%02x" % i, bytes([i]) * BLOCK_BYTES) for i in range(5)]
+        state = dict(format=STATE_FORMAT, authority="controller", site="test", shards=parts)
+        packet = {"payload": {"state": state}}
+        async def choose():
+            return await helper.custody_targets(binding, packet, [pi], joining, None)
+        with patch("biomerte.service_daemon.time.monotonic", return_value=100) as clock:
+            self.assertEqual([], await choose())
+            helper.ensure_remote_custody.assert_awaited_with(binding, packet, [], None)
+            clock.return_value = 100 + CATCHUP_LARGE_PROBE_S
+            self.assertEqual([pi], await choose())  # progress since the peer's last signed base
+            self.assertEqual([], await choose())
+            helper.replica_blocks[key] = set(state_blocks(state)) - {parts[-1]["blocks"][0]["digest"]}
+            self.assertEqual([pi], await choose())  # do not delay a newly warm base
+            helper.replica_blocks[key].clear()
+            helper.ensure_remote_custody.side_effect = CustodyPending()
+            self.assertEqual([pi], await choose())  # the peer must actually ACK if the archive fails
+            helper.archive = None
+            helper.ensure_remote_custody.side_effect = None
+            self.assertEqual([pi], await choose())
+            helper.ensure_remote_custody.assert_awaited_with(binding, packet, [pi], None)
+
     async def test_compact_publication_negotiates_then_reverts_to_full_for_returning_peer(self):
         helper = CheckpointHelper.__new__(CheckpointHelper)
         helper.config = {"authority_kind": "controller", "worker_id": "mac",
@@ -562,6 +596,15 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         # Re-advertising the same root consumes no block RPCs.
         await primary.publish_packet(self.binding, packet, {"pi": primary.connection, "mac": target})
         self.assertEqual({"chunk-missing": 1, "chunk-put-many": 1}, requests)
+        # The peer has acknowledged that exact root, so a small subsequent
+        # delta needs just one verified upload, including a block already staged.
+        extra = primary.store.chunks.write_shard("sample", "ff", canonical([999]))
+        standby.store.chunks.put(canonical([999]))
+        state = dict(packet["payload"]["state"], shards=[*shards, extra])
+        advanced = primary.store.advance(state, self.binding)
+        await primary.publish_packet(self.binding, advanced, {"pi": primary.connection, "mac": target})
+        self.assertEqual({"chunk-missing": 1, "chunk-put-many": 2}, requests)
+        self.assertEqual(checkpoint_ref(advanced), standby.store.head())
 
     async def test_source_specific_peer_route_keeps_pin_and_relay_fallback(self):
         from biomerte import checkpoint_peer
@@ -791,7 +834,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
             # separately sealed archive permits D1 to then move to this root.
             from biomerte.service_checkpoint import ReplicaStorageFull
             full = await asyncio.to_thread(next_packet, 16)
-            with patch.object(standby.store, "stage_peer_block", side_effect=ReplicaStorageFull("test reserve")):
+            with patch.object(standby.store, "stage_peer_blocks", side_effect=ReplicaStorageFull("test reserve")):
                 primary.archive = None
                 targets = await primary.publication_workers(self.binding, refresh=True)
                 with self.assertRaises(CustodyPending):
@@ -1300,9 +1343,10 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         primary.replica_blocks.clear()
         with patch.object(primary.transport, "request", wraps=primary.transport.request) as requests:
             published = await primary.publish_packet(controller_binding, advanced)
-        missing_calls = [args.args[1]["digests"] for args in requests.await_args_list
-                         if args.args[0].endswith("/chunk-missing")]
-        self.assertEqual([[block["digest"] for block in next_desc["blocks"]]], missing_calls)
+        self.assertFalse(any(args.args[0].endswith("/chunk-missing") for args in requests.await_args_list))
+        uploads = [[block["digest"] for block in args.args[1]["blocks"]] for args in requests.await_args_list
+                   if args.args[0].endswith("/chunk-put-many")]
+        self.assertEqual([[block["digest"] for block in next_desc["blocks"]]], uploads)
         # The peer already certified its previous full root. Warm publication
         # still requires exact peer retention and witness receipts.
         with patch.object(primary.transport, "request", wraps=primary.transport.request) as requests:

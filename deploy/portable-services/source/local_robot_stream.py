@@ -8,7 +8,7 @@ import stat
 import struct
 import time
 
-from aiohttp import ClientSession, ClientTimeout, UnixConnector
+from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession, ClientTimeout, UnixConnector
 from biomerte.stream_router import frame
 
 MAX_RECORD = 16 * 1024 * 1024
@@ -59,20 +59,29 @@ class LocalRobotStreams:
         return frame(self.envelope(metadata, self.resource), payload)
 
     async def media(self, lane):
-        path = private_endpoint(self.directory, "vision.sock")
         target = "/v1/live/map" if lane == "map" else "/v1/live"
-        async with ClientSession(connector=UnixConnector(path=str(path)),
-                                 timeout=ClientTimeout(total=None)) as session:
-            async with session.get("http://localhost" + target) as response:
-                response.raise_for_status()
-                while True:
-                    size, = struct.unpack("!I", await response.content.readexactly(4))
-                    if not 4 <= size <= MAX_RECORD:
-                        raise ValueError("invalid_robot_frame")
-                    data = await response.content.readexactly(size)
-                    record = await asyncio.to_thread(self.format_media, data, lane)
-                    if record is not None:
-                        yield record
+        delay = .25
+        while True:
+            try:
+                path = private_endpoint(self.directory, "vision.sock")
+                async with ClientSession(connector=UnixConnector(path=str(path)),
+                                         timeout=ClientTimeout(total=None)) as session:
+                    async with session.get("http://localhost" + target) as response:
+                        response.raise_for_status()
+                        while True:
+                            size, = struct.unpack("!I", await response.content.readexactly(4))
+                            if not 4 <= size <= MAX_RECORD:
+                                raise ValueError("invalid_robot_frame")
+                            data = await response.content.readexactly(size)
+                            record = await asyncio.to_thread(self.format_media, data, lane)
+                            if record is not None:
+                                delay = .25
+                                yield record
+            except (FileNotFoundError, ClientConnectionError, ClientPayloadError, asyncio.IncompleteReadError):
+                # Keep the browser subscription and the other lane alive across
+                # a vision service restart. Each new socket must pass the owner checks.
+                await asyncio.sleep(delay)
+                delay = min(5, delay * 2)
 
     @asynccontextmanager
     async def subscribe(self):

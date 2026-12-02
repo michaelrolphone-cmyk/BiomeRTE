@@ -22,6 +22,8 @@ class QueryPublications:
         self.legacy = False
         self.unclaimed = set()
         self.legacy_until = 0
+        self.verify_after = time.monotonic() + 15
+        self.verified_through = ""
 
     def pending_names(self):
         names = set()
@@ -202,6 +204,18 @@ class QueryPublications:
         primary = {"robot.vision.metadata:1","robot.vision.status:1"}
         names = sorted((name for name,state in states.items() if name not in busy and advertised.get(name)!=state),
                        key=lambda name:(name not in primary,name))
+        verify = []
+        now = time.monotonic()
+        if now >= self.verify_after:
+            stable = sorted(name for name, state in states.items()
+                            if state == "ready" and advertised.get(name) == state
+                            and revisions.get(name) and name not in busy and name not in self.unclaimed)
+            following = [name for name in stable if name > self.verified_through]
+            verify = (following or stable)[:16]
+            if verify:
+                self.verified_through = verify[-1]
+            self.verify_after = now + 15
+            names.extend(verify)
         for start in range(0,len(names),16):
             if stopping.is_set():
                 break
@@ -220,6 +234,14 @@ class QueryPublications:
                 entries, absent = [], []
                 for name in page:
                     row, desired = rows[name], states[name]
+                    if name in verify:
+                        # The controller can return with an older withdrawal while
+                        # this process remembers a successfully published ready row.
+                        # Reconcile only an existing inactive registration. A live
+                        # successor or explicit deletion remains in control.
+                        if row["status"] != "found" or row.get("state") != "offline" or not row.get("registration"):
+                            continue
+                        advertised.pop(name, None)
                     if row["status"] == "superseded":
                         continue
                     revision = row.get("registration")

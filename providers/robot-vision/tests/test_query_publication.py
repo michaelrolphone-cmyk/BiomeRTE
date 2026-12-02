@@ -139,6 +139,26 @@ class BulkQueries(unittest.TestCase):
         self.assertEqual([(e["offer"]["contract"], e["expected_registration"]) for e in entries],
                          [(healthy, "checkpoint-revision")])
 
+    def test_running_provider_recovers_rolled_back_withdrawal_without_changing_successor_or_deleted_offer(self):
+        self.assertFalse(self.update())
+        names = sorted(self.states)
+        deleted, successor, rolled_back = names[0], names[1], names[-1]
+        del self.remote.rows[deleted]
+        self.remote.rows[successor]["registration"] = "new-owner"
+        self.remote.rows[rolled_back].update(state="offline", registration="old-withdrawal")
+        self.remote.calls.clear()
+        for _ in range(3):
+            self.p.verify_after = 0
+            self.assertFalse(self.update())
+        scans = [args["contracts"] for op, args, _ in self.remote.calls if op == "cap.registrations"]
+        self.assertEqual([len(page) for page in scans], [16, 16, 15])
+        self.assertNotIn(deleted, self.remote.rows)
+        self.assertEqual(self.remote.rows[successor]["registration"], "new-owner")
+        self.assertEqual(self.remote.rows[rolled_back]["state"], "ready")
+        writes = [entry for op, args, _ in self.remote.calls if op == "cap.publish" for entry in args["offers"]]
+        self.assertEqual([(entry["offer"]["contract"], entry["expected_registration"]) for entry in writes],
+                         [(rolled_back, "old-withdrawal")])
+
     def test_stop_fences_a_pending_restore_even_if_the_old_offline_row_is_still_visible(self):
         self.states=dict(list(self.states.items())[:2]);self.remote.fail_before=True
         self.assertTrue(self.update())
