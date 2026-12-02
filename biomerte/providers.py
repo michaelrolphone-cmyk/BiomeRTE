@@ -97,7 +97,15 @@ def offer(tx, ctx, provider, contract, resource, state='ready', service='', conf
     if layout or tx.get('_guard_layout', resource):
         if capacity_of(tx, rec) < 2:
             raise Fault('Reader slots require a main command guard and at least one read slot')
-        if layout:
+        if layout and not tx.get('_guard_layout', resource):
+            # A persistent pre-partition stream can renew forever. Keep the
+            # old registrations usable until an ordinary scoped deployment
+            # parks its owners and can rebind their original grant.
+            for lease in active_on(tx, resource):
+                current_offer = tx.get('offers', lease['offer'], {})
+                if (not lease.get('guard_class') and shared_streams.enabled(current_offer)
+                        and lifecycle.policy(tx, lease)['lease_class'] == 'persistent'):
+                    raise Fault('Park the active stream with cap.redeploy.begin before changing its guard layout', 409)
             tx.put('_guard_layout', resource, layout)
     if usage is not None:
         tx.put('_offer_usage', key, published_usage(definition, usage))

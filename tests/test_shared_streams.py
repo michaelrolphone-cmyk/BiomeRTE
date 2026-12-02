@@ -25,21 +25,59 @@ class SharedGrants(StreamGrants):
         with self.assertRaisesRegex(Fault, 'command guard'):
             self.call('stream.open', lease=child['id'])
 
-    def test_legacy_stream_drains_before_new_subscribers_join_partition(self):
+    def test_guard_layout_upgrade_preserves_renewing_stream_and_rebinds_with_deployment(self):
+        from biomerte.identity import fingerprint, generate, sign
+        from biomerte.store import uid
+        from pathlib import Path
+
+        key = str(Path(self.tmp.name) / 'guard-provider.key')
+        public = generate(key)
+        provider = fingerprint(public)
+        name, resource = 'robot.vision.stream:1', 'slot'
+        self.call('peer.trust', label='publisher', public_key=public,
+                  scopes=['cap.offer', 'cap.fenced', 'offer:' + name, 'resource:' + resource])
+
+        def signed(operation, **args):
+            rid = uid()
+            envelope = dict(site=self.app.site, realm='site', operation=operation, arguments=args, id=rid)
+            return self.app.call(operation, args, rid, auth=dict(actor=provider, signature=sign(key, envelope)))
+
         config = dict(lease_class='persistent', stream_only=True,
-                      stream={'enabled':True, 'direction':'provider_to_server', 'lanes':['vision']})
-        registration = dict(provider='test', contract='sample:1', resource='slot', capacity=3)
-        self.call('cap.offer', **registration, configuration=config)
-        root, existing = self.acquire('gui'), self.acquire('connected')
-        self.assertEqual(root['guard'], 'slot')
-        self.call('cap.offer', **registration, configuration=dict(config, guard_layout='reader_slots'))
-        newcomer = self.acquire('new-viewer')
-        self.assertEqual('queued', newcomer['state'])
-        self.call('cap.release', lease=root['id'])
-        self.assertEqual('queued', self.call('cap.lease', lease=newcomer['id'])['state'])
-        self.call('cap.release', lease=existing['id'])
-        current = self.call('cap.lease', lease=newcomer['id'])
-        self.assertEqual(('fencing', '!slot:slot:1'), (current['state'], current['guard']))
+                      stream={'enabled':True, 'direction':'provider_to_server', 'lanes':['vision', 'map']})
+        registration = dict(provider=provider, contract=name, resource=resource)
+        self.call('cap.define', name='robot.vision.stream', inputs={}, outputs={})
+        initial = signed('cap.offer', **registration, capacity=4, configuration=config)
+        def acquire(task):
+            return self.call('cap.acquire', task=task, contract=name, resource=resource)
+
+        root, member = acquire('gui'), acquire('viewer')
+        signed('cap.fenced', provider=provider, lease=root['id'], generation=root['generation'])
+        grant = self.call('stream.open', lease=root['id'], ttl_seconds=60)
+        upgraded = dict(config, guard_layout='reader_slots')
+        with self.assertRaisesRegex(Fault, 'cap.redeploy.begin') as conflict:
+            signed('cap.offer', **registration, capacity=5, configuration=upgraded)
+        self.assertEqual(409, conflict.exception.status)
+        offer, = self.call('cap.discover', contract=name)['offers']
+        self.assertEqual((initial['registration'], 4), (offer['registration'], offer['capacity']))
+        for _ in range(4):
+            self.now += 55
+            self.assertEqual(grant['id'], self.call('stream.open', lease=root['id'], renew=True, ttl_seconds=60)['id'])
+        self.assertEqual('bound', acquire('later-viewer')['state'])
+
+        hold = self.call('cap.redeploy.begin', id='new-layout', resource=resource,
+                         reason='upgrade reader guards', expected_version='new')
+        self.assertTrue(hold['ready_to_deploy'])
+        signed('cap.offer', **registration, capacity=5, configuration=upgraded)
+        self.call('cap.redeploy.complete', id=hold['id'], generation=hold['generation'],
+                  evidence={'resources': {resource: {'healthy': True, 'version': 'new'}}})
+        renewed = self.call('cap.lease', lease=root['id'])
+        self.assertEqual('!slot:slot:1', renewed['guard'])
+        self.assertGreater(renewed['generation'], root['generation'])
+        signed('cap.fenced', provider=provider, lease=renewed['id'], generation=renewed['generation'])
+        self.assertEqual(grant['id'], self.call('stream.open', lease=member['id'])['id'])
+        next_member = acquire('post-upgrade-viewer')
+        self.assertEqual((root['id'], renewed['generation'], 'bound'),
+                         (next_member['shared_parent'], next_member['generation'], next_member['state']))
 
     def test_observation_subscriber_extends_grant_using_its_own_lease(self):
         self.offer('persistent', stream_only=True, stream={'enabled': True,
