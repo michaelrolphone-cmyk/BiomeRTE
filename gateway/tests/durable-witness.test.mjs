@@ -21,7 +21,7 @@ function fixture(){
  const ready=()=>sql.prepare("UPDATE service_witness_leases SET ready_at=0 WHERE witness='services'").run();
  const commit=(owner,sequence,digest,expected,previous_digest='')=>send({operation:'commit',owner,
   service_id:'controller',scope_digest:scope,checkpoint:{sequence,digest},expected,previous_digest});
- return {sql,send,acquire,ready,commit};
+ return {sql,db:env.DB,send,acquire,ready,commit};
 }
 
 test('durable witness retains only latest metadata and exact retries survive lost replies',async()=>{
@@ -38,6 +38,50 @@ test('durable witness retains only latest metadata and exact retries survive los
   const columns=f.sql.prepare('PRAGMA table_info(service_witness_heads)').all().map(x=>x.name);
   assert.deepEqual(columns,['witness','service_id','scope_digest','sequence','digest','committed_epoch']);
  }finally{f.sql.close()}
+});
+
+test('warm commit uses one guarded D1 transaction and withholds a receipt if its lease expires',async t=>{
+ const f=fixture();t.after(()=>f.sql.close());
+ const owner=await f.acquire();f.ready();
+ const batch=t.mock.method(f.db,'batch');
+ const prepare=f.db.prepare.bind(f.db);
+ t.mock.method(f.db,'prepare',query=>{
+  const statement=prepare(query);
+  statement.first=()=>{throw Error('Unexpected separate D1 read')};
+  return statement;
+ });
+ const first=await f.commit(owner,0,a,null);
+ assert.equal(first.status,200);
+ assert.equal(first.value.head.committed_epoch,owner.epoch);
+ assert.equal(batch.mock.callCount(),1);
+ // Expiry just after a successful CAS must prevent the affirmative receipt.
+ f.sql.exec("CREATE TRIGGER expire_owner AFTER UPDATE ON service_witness_heads BEGIN UPDATE service_witness_leases SET expires_at=0; END");
+ const expired=await f.commit(owner,1,b,{sequence:0,digest:a},a);
+ assert.equal(expired.status,409);
+ assert.equal(expired.value.durable,undefined);
+ assert.equal(expired.value.head,undefined);
+ assert.equal(batch.mock.callCount(),2);
+});
+
+test('quarantine ending during readback cannot relabel a prior epoch head',async t=>{
+ const f=fixture();t.after(()=>f.sql.close());
+ const previous=await f.acquire();f.ready();
+ await f.commit(previous,0,a,null);
+ f.sql.prepare('UPDATE service_witness_leases SET expires_at=0').run();
+ const next=await f.acquire('boot-b-0000000000000000000000000000');
+ const batch=f.db.batch.bind(f.db);
+ t.mock.method(f.db,'batch',statements=>{
+  const check=statements[2],read=check.execute.bind(check);
+  check.execute=()=>{f.ready();return read()};
+  return batch(statements);
+ });
+ const stale=await f.commit(next,0,a,{sequence:0,digest:a});
+ assert.equal(stale.status,409);
+ assert.equal(stale.value.durable,undefined);
+ assert.equal(stale.value.head.committed_epoch,previous.epoch);
+ const retry=await f.commit(next,0,a,{sequence:0,digest:a});
+ assert.equal(retry.status,200);
+ assert.equal(retry.value.head.committed_epoch,next.epoch);
 });
 
 test('rollback, same-sequence conflict, missing CAS parent and changed scope never overwrite',async()=>{
