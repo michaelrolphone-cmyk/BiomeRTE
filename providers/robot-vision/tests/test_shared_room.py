@@ -102,6 +102,7 @@ class SharedRoomTest(unittest.TestCase):
             p, interval = self.sample(angle, boot=boot, delay=lag)
             p['bno085'].update(product={'part_number':10003608}, coordinate_frame='sensor_body_unmounted',
                                resets=0, last_command={'command_id':'','completed_monotonic_us':0})
+            p['bno085']['quaternion']['accuracy'] = 3
             return p, interval
 
         self.frame.zero(self.inputs, reading(.4, 'first'))
@@ -110,6 +111,14 @@ class SharedRoomTest(unittest.TestCase):
         self.assertFalse(self.frame.orientation(current)['valid'])
         self.assertAlmostEqual(self.frame.orientation(current, at_capture=True)['pose']['yaw'], -.2)
         self.assertEqual(saved, self.frame.zero_path.read_bytes())
+        current[0]['bno085']['quaternion']['accuracy'] = 0
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
+        current[0]['bno085']['quaternion']['accuracy'] = 3
+        # A pre-upgrade zero works in its own epoch but cannot certify north after a reboot.
+        del self.frame.reference['imu_accuracy']
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
+        self.assertTrue(self.frame.orientation(reading(.5, 'first'))['valid'])
+        self.frame.reference['imu_accuracy'] = 3
         current[0]['bno085']['product']['part_number'] += 1
         self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
         current[0]['bno085']['product']['part_number'] -= 1
