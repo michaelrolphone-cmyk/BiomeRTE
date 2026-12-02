@@ -35,6 +35,7 @@ class CheckpointArchive:
             raise CheckpointError("Private HTTPS checkpoint archive origin required")
         self.url = origin.rstrip("/") + "/internal/controller-checkpoint/v1/"
         self.helper = helper
+        self.sparse_seal = False
         self.sealed_blocks = set()
         self.sealed_reference = None
         self.seed_candidate = None
@@ -97,6 +98,15 @@ class CheckpointArchive:
                 logging.getLogger(__name__).warning("Checkpoint archive %s failed (%s) after %.3fs",
                                                      op, outcome, time.monotonic() - started_at)
 
+    def encode_blocks(self, refs, group):
+        blocks = []
+        for key in group:
+            raw = self.helper.store.chunks.get(key)
+            if len(raw) != refs[key] or hashlib.sha256(raw).hexdigest() != key:
+                raise CheckpointError("Local bytes differ from signed root")
+            blocks.append(dict(digest=key, bytes=len(raw), data=self.encrypt("block", key, raw)))
+        return blocks
+
     async def stage_page(self, binding, ref, refs, page, *, warm_delta=False):
         missing = page
         if not warm_delta:
@@ -105,16 +115,8 @@ class CheckpointArchive:
             if (not isinstance(missing, list) or not all(isinstance(key, str) for key in missing)
                     or len(missing) != len(set(missing)) or not set(missing).issubset(page)):
                 raise CheckpointError("Invalid archive missing-block receipt")
-        def encode(group):
-            blocks = []
-            for key in group:
-                raw = self.helper.store.chunks.get(key)
-                if len(raw) != refs[key] or hashlib.sha256(raw).hexdigest() != key:
-                    raise CheckpointError("Local bytes differ from signed root")
-                blocks.append(dict(digest=key, bytes=len(raw), data=self.encrypt("block", key, raw)))
-            return blocks
         async def upload(group):
-            blocks = await asyncio.to_thread(encode, group)
+            blocks = await asyncio.to_thread(self.encode_blocks, refs, group)
             ack = await self.request("put", binding, ref, blocks=blocks)
             if ack.get("durable") is not True or ack.get("digests") != group:
                 raise CheckpointError("Partial archive block acknowledgement")
@@ -131,12 +133,27 @@ class CheckpointArchive:
                     if isinstance(result, BaseException):
                         raise result
 
-    async def seal_root(self, binding, packet, refs):
+    async def seal_root(self, binding, packet, refs, delta=()):
         ref = checkpoint_ref(packet)
         root = await asyncio.to_thread(lambda: self.encrypt("root", ref["digest"], canonical(packet)))
         try:
-            reply = await self.request("seal", binding, ref, root=root,
-                                       blocks=[dict(digest=k, bytes=n) for k, n in refs.items()])
+            manifest = [dict(digest=k, bytes=n) for k, n in refs.items()]
+            if delta:
+                blocks = await asyncio.to_thread(self.encode_blocks, refs, delta)
+                try:
+                    reply = await self.request("seal-delta", binding, ref, root=root,
+                                               blocks=manifest, delta=blocks)
+                except Fault as error:
+                    if error.status not in (404, 405, 413):
+                        raise
+                    # Rollback of the archive Worker, or a combined body over
+                    # its request limit. Each separate request remains bounded.
+                    if error.status != 413:
+                        self.sparse_seal = False
+                    await self.stage_page(binding, ref, refs, delta, warm_delta=True)
+                    reply = await self.request("seal", binding, ref, root=root, blocks=manifest)
+            else:
+                reply = await self.request("seal", binding, ref, root=root, blocks=manifest)
             if reply.get("durable") is not True or reply.get("checkpoint") != ref:
                 raise CheckpointError("Archive did not seal the exact recoverable root")
         except Fault as error:
@@ -146,6 +163,7 @@ class CheckpointArchive:
                 self.sealed_blocks.clear()
                 self.sealed_reference = None
             raise
+        self.sparse_seal = reply.get("sparse_seal") is True
         self.sealed_blocks = set(refs)
         self.sealed_reference = ref
 
@@ -155,6 +173,12 @@ class CheckpointArchive:
         if refs is None:
             raise CheckpointError("Complete controller shard root required")
         keys = [key for key in refs if key not in self.sealed_blocks]
+        delta = []
+        if self.sparse_seal and self.sealed_reference and keys:
+            # Store the last bounded pack with the encrypted root. The archive
+            # verifies membership after both independent object writes finish.
+            delta = list(batches(keys, refs))[-1]
+            keys = keys[:-len(delta)]
         for start in range(0, len(keys), 256):
             page = keys[start:start + 256]
             # A warm small delta normally consists entirely of newly written
@@ -162,7 +186,7 @@ class CheckpointArchive:
             # archive. Keep the missing probe on cold or large windows.
             warm_delta = self.sealed_reference is not None and sum(refs[k] for k in page) <= 2 * 1024 * 1024
             await self.stage_page(binding, ref, refs, page, warm_delta=warm_delta)
-        await self.seal_root(binding, packet, refs)
+        await self.seal_root(binding, packet, refs, delta)
 
     async def collect(self, binding, ref):
         now = time.monotonic()
