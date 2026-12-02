@@ -185,6 +185,31 @@ class BulkQueries(unittest.TestCase):
         self.assertEqual(sum(op == 'cap.publish' for op, _, _ in self.remote.calls), 1)
         self.assertEqual(sum(op == 'cap.offer' for op, _, _ in self.remote.calls), 1)
 
+    def test_new_unenrolled_contract_does_not_block_enrolled_siblings(self):
+        first, denied, last = sorted(self.states)[:3]
+        self.states = dict.fromkeys((first, denied, last), 'ready')
+        original = self.remote.call
+        denied_requests = []
+        class ScopeDenied(RuntimeError):
+            status = 403
+        def scoped(operation, args, rid=None):
+            if operation == 'cap.registrations' and denied in args['contracts']:
+                denied_requests.append(args['contracts'])
+                raise ScopeDenied('Offer or resource outside provider grant')
+            return original(operation, args, rid)
+        self.remote.call = scoped
+        self.assertFalse(self.update())
+        self.assertEqual(self.advertised, {first:'ready', last:'ready'})
+        self.assertEqual(self.remote.rows[denied]['state'], 'offline')
+        requests = len(denied_requests)
+        self.assertFalse(self.update())
+        self.assertEqual(len(denied_requests), requests)
+        self.remote.call = original
+        self.p.denied_until[denied] = 0
+        self.assertFalse(self.update())
+        self.assertEqual(self.advertised, self.states)
+        self.assertNotIn(denied, self.p.denied_until)
+
     def test_explicit_legacy_protocol_falls_back_once(self):
         original=self.remote.call
         def old(name,args,rid=None):

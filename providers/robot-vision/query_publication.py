@@ -24,6 +24,7 @@ class QueryPublications:
         self.legacy_until = 0
         self.verify_after = time.monotonic() + 15
         self.verified_through = ""
+        self.denied_until = {}
 
     def pending_names(self):
         names = set()
@@ -39,6 +40,21 @@ class QueryPublications:
         if set(rows) != set(names):
             raise RuntimeError("Incomplete registration snapshot")
         return rows
+
+    def inspect_page(self, names):
+        try:
+            return self.inspect(names)
+        except Exception as error:
+            if getattr(error, 'status', None) != 403 or str(error).strip() != 'Offer or resource outside provider grant':
+                raise
+            if len(names) == 1:
+                self.denied_until[names[0]] = time.monotonic() + 60
+                print('Vision contract awaits provider enrollment:', names[0], file=sys.stderr, flush=True)
+                return {}
+        # The authority rejects the whole page if one new native capability is
+        # outside the machine grant. Recover each expressly authorized sibling.
+        middle = len(names) // 2
+        return {**self.inspect_page(names[:middle]), **self.inspect_page(names[middle:])}
 
     def make_entry(self, name, state, revision):
         values = self.offer(self.cfg, name, state)
@@ -219,9 +235,12 @@ class QueryPublications:
         for start in range(0,len(names),16):
             if stopping.is_set():
                 break
-            page = names[start:start+16]
+            page = [name for name in names[start:start+16]
+                    if self.denied_until.get(name, 0) <= now]
+            if not page:
+                continue
             try:
-                rows = self.inspect(page)
+                rows = self.inspect_page(page)
             except Exception as error:
                 if unsupported(error):
                     self.legacy = True
@@ -232,8 +251,9 @@ class QueryPublications:
                 continue
             try:
                 entries, absent = [], []
-                for name in page:
-                    row, desired = rows[name], states[name]
+                for name, row in rows.items():
+                    self.denied_until.pop(name, None)
+                    desired = states[name]
                     if name in verify:
                         # The controller can return with an older withdrawal while
                         # this process remembers a successfully published ready row.
