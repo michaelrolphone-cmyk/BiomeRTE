@@ -38,6 +38,7 @@ from .docker_services import container_name
 LOG = logging.getLogger("biomerte.service")
 MAX_BODY = 32 * 1024 * 1024
 CATCHUP_PUSH_BUDGET_S = 1.5
+CATCHUP_LARGE_PROBE_S = 60
 class StageTimes:
     """Measure completed stages using fixed labels and a monotonic clock."""
     def __init__(self):
@@ -388,6 +389,7 @@ class CheckpointHelper:
         self.lan_peers = {}
         self.catching_up = set()
         self.push_bases = {}
+        self.join_probes = {}
         self.catchup_progress = dict(phase="idle", completed=0, failures=0)
         self.membership_dirty = False
         self.publication_membership = None
@@ -663,6 +665,40 @@ class CheckpointHelper:
             self.replication = "degraded"
             raise CustodyPending()
 
+    async def custody_targets(self, b, packet, targets, joining, reaffirm):
+        selected = targets
+        if targets and joining and getattr(self, "archive", None):
+            sizes = state_blocks(packet["payload"]["state"]) or {}
+            selected = []
+            for target in targets:
+                identity = target["worker_id"], target["worker_incarnation"]
+                key = self.replica_key(b, target)
+                known = self.replica_blocks.get(key)
+                if identity in joining and known is not None:
+                    changed = sizes.keys() - known
+                    if len(changed) > UPLOAD_BATCH_BLOCKS or sum(sizes[d] for d in changed) > UPLOAD_BATCH_BYTES:
+                        # A cold pull continues independently. Occasionally check
+                        # the peer's actual inventory: it can already have staged
+                        # new blocks since acknowledging its last complete root.
+                        now = time.monotonic()
+                        previous, due = self.join_probes.get(target["worker_id"], (None, 0))
+                        if previous != key:
+                            self.join_probes[target["worker_id"]] = (key, now + CATCHUP_LARGE_PROBE_S)
+                            continue
+                        if now < due:
+                            continue
+                        self.join_probes[target["worker_id"]] = (key, now + CATCHUP_LARGE_PROBE_S)
+                selected.append(target)
+        try:
+            await self.ensure_remote_custody(b, packet, selected, reaffirm)
+        except CustodyPending:
+            if targets and not selected:
+                # The archive is unavailable. Only a real peer ACK can admit
+                # this root, with normal grant, transfer and witness checks.
+                return targets
+            raise
+        return selected
+
     async def publish_packet(self,b,packet,workers=None,require_all=False,*,reaffirm=None):
         await self.validate(b)
         controller = self.config.get("authority_kind") == "controller"
@@ -691,7 +727,9 @@ class CheckpointHelper:
         acknowledged_targets = targets
         try:
             with metrics.checkpoint_stage("ensure_remote_custody"):
-                await self.ensure_remote_custody(b, packet, targets, reaffirm)
+                targets = await self.custody_targets(b, packet, targets, joining, reaffirm)
+            acknowledged_targets = targets
+            body["targets"] = targets
             publication = body
             if (controller and not targets and not require_all and not getattr(self, "catching_up", ())
                     and self.witness_reference_epoch == b["boot_epoch"]):

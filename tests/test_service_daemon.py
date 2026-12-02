@@ -204,6 +204,40 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         helper.store.published.assert_not_called()
         self.assertEqual("degraded", helper.replication)
 
+    async def test_large_historical_join_uses_archive_and_reconsiders_warm_or_staged_peers(self):
+        from biomerte.checkpoint_archive import CustodyPending
+        from biomerte.checkpoint_chunks import BLOCK_BYTES, STATE_FORMAT, describe_shard, state_blocks
+        from biomerte.service_daemon import CATCHUP_LARGE_PROBE_S
+        helper = CheckpointHelper.__new__(CheckpointHelper)
+        helper.archive = object()
+        helper.join_probes = {}
+        helper.ensure_remote_custody = AsyncMock()
+        binding = {"boot_epoch": "boot", "grant_token": "grant"}
+        pi = {"worker_id": "pi", "worker_incarnation": "one"}
+        joining = {("pi", "one"): {"sequence": 1}}
+        key = helper.replica_key(binding, pi)
+        helper.replica_blocks = {key: set()}
+        parts = [describe_shard("records", "%02x" % i, bytes([i]) * BLOCK_BYTES) for i in range(5)]
+        state = dict(format=STATE_FORMAT, authority="controller", site="test", shards=parts)
+        packet = {"payload": {"state": state}}
+        async def choose():
+            return await helper.custody_targets(binding, packet, [pi], joining, None)
+        with patch("biomerte.service_daemon.time.monotonic", return_value=100) as clock:
+            self.assertEqual([], await choose())
+            helper.ensure_remote_custody.assert_awaited_with(binding, packet, [], None)
+            clock.return_value = 100 + CATCHUP_LARGE_PROBE_S
+            self.assertEqual([pi], await choose())  # progress since the peer's last signed base
+            self.assertEqual([], await choose())
+            helper.replica_blocks[key] = set(state_blocks(state)) - {parts[-1]["blocks"][0]["digest"]}
+            self.assertEqual([pi], await choose())  # do not delay a newly warm base
+            helper.replica_blocks[key].clear()
+            helper.ensure_remote_custody.side_effect = CustodyPending()
+            self.assertEqual([pi], await choose())  # the peer must actually ACK if the archive fails
+            helper.archive = None
+            helper.ensure_remote_custody.side_effect = None
+            self.assertEqual([pi], await choose())
+            helper.ensure_remote_custody.assert_awaited_with(binding, packet, [pi], None)
+
     async def test_compact_publication_negotiates_then_reverts_to_full_for_returning_peer(self):
         helper = CheckpointHelper.__new__(CheckpointHelper)
         helper.config = {"authority_kind": "controller", "worker_id": "mac",
