@@ -1,10 +1,11 @@
+import sqlite3
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
-from biomerte.store import digest, encode
+from biomerte.store import Fault, digest, encode
 from biomerte.worker import Worker, run_worker
 
 
@@ -13,6 +14,54 @@ class FinishedProbe(Exception):
 
 
 class RegistrationRecovery(unittest.TestCase):
+    def test_writer_contention_defers_new_grant_until_fresh_poll_before_dispatch(self):
+        remote = mock.Mock(node='provider', site='test', realm='site')
+        grant = dict(service_id='service', boot_epoch='boot-1', grant_generation=1)
+        action = dict(id='command', guard='slot', resource='device', generation=1,
+                      lease='lease', contract='effect:1', inputs={})
+        remote.call.side_effect = lambda name, args: dict(fences=[], actions=[dict(action)],
+                                                          controller_fence=dict(grant))
+        with tempfile.TemporaryDirectory() as path:
+            worker = Worker(str(Path(path) / 'worker.sqlite'), remote, [])
+            self.addCleanup(worker.db.close)
+            worker.accept_controller_fence('slot', grant)
+            rival = sqlite3.connect(worker.path, isolation_level=None)
+            self.addCleanup(rival.close)
+            rival.execute('BEGIN IMMEDIATE')
+            self.addCleanup(rival.rollback)
+            worker.accept_controller_fence('slot', grant)
+            with self.assertRaises(Fault):
+                worker.accept_controller_fence('slot', dict(grant, grant_generation=True))
+            grant['grant_generation'] = 2
+            with mock.patch.object(worker, 'perform') as effect:
+                with self.assertRaisesRegex(Fault, 'ledger busy') as caught:
+                    worker.once(receipt_maintenance=mock.Mock())
+                self.assertEqual(caught.exception.status, 503)
+                self.assertEqual(worker.db.execute('PRAGMA busy_timeout').fetchone(), (30000,))
+                self.assertEqual(worker.db.execute('SELECT generation FROM controller_grants').fetchone(), (1,))
+                effect.assert_not_called()
+                rival.rollback()
+                self.assertEqual(worker.once(receipt_maintenance=mock.Mock()), 1)
+                effect.assert_called_once()
+                self.assertEqual(worker.db.execute('SELECT generation FROM controller_grants').fetchone(), (2,))
+
+    def test_initialized_recovery_projections_need_no_writer(self):
+        from biomerte.supervised_commands import pending
+        remote = mock.Mock(node='provider', site='test', realm='site')
+        with tempfile.TemporaryDirectory() as path:
+            worker = Worker(str(Path(path) / 'worker.sqlite'), remote, [])
+            self.addCleanup(worker.db.close)
+            rival = sqlite3.connect(worker.path, isolation_level=None)
+            self.addCleanup(rival.close)
+            rival.execute('BEGIN IMMEDIATE')
+            self.addCleanup(rival.rollback)
+            worker.db.execute('PRAGMA busy_timeout=0')
+            statements = []
+            worker.db.set_trace_callback(statements.append)
+            worker._initialize_result_recovery()
+            self.assertEqual(pending(worker), [])
+            self.assertTrue(all(s.lstrip().upper().startswith('SELECT') for s in statements), statements)
+
     def test_unanswered_old_receipt_does_not_delay_fresh_fence(self):
         old = dict(id='old', provider='enrolled-provider', contract='sample:1', inputs={},
                    resource='slot', generation=1, lease='old-lease', state='succeeded', result={'ok': True})

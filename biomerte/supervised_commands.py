@@ -10,6 +10,8 @@ CONTRACTS = ('host.terminal.run:1', 'docker.cli:1')
 
 
 def initialize(worker):
+    if getattr(worker, '_supervised_schema_db', None) is worker.db:
+        return
     worker.db.execute('CREATE TABLE IF NOT EXISTS supervised_pending '
                       '(id TEXT PRIMARY KEY, signature TEXT, action TEXT, adapter TEXT, schema TEXT)')
     worker.db.execute('CREATE TABLE IF NOT EXISTS supervised_delivery '
@@ -19,6 +21,7 @@ def initialize(worker):
                       'BEGIN INSERT OR IGNORE INTO supervised_expiry SELECT OLD.id '
                       'WHERE EXISTS(SELECT 1 FROM supervised_delivery WHERE id=OLD.id); '
                       'DELETE FROM supervised_delivery WHERE id=OLD.id; END')
+    worker._supervised_schema_db = worker.db
 
 
 def pending(worker):
@@ -115,6 +118,8 @@ def finish(worker, action, adapter, schema, signature, *, verify_delivery=False)
     directory = runner.location(root, action['id'])
     request = {'operation': action['id'], 'inputs': action['inputs'],
                'progress_path': os.path.join(directory, 'progress.json')}
+    if action['contract'] == 'docker.cli:1':
+        request['deliver_retained_output'] = True
     local = worker.db.execute('SELECT signature,state,result FROM actions WHERE id=?',
                               (action['id'],)).fetchone()
     if not local or local[0] != signature:

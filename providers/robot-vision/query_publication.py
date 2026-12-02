@@ -1,6 +1,9 @@
 """Recover registered native query offers in bounded, revision-checked pages."""
 import hashlib
+import hmac
 import json
+import re
+import secrets
 from pathlib import Path
 import sys
 import time
@@ -25,6 +28,43 @@ class QueryPublications:
         self.verify_after = time.monotonic() + 15
         self.verified_through = ""
         self.denied_until = {}
+        self.descriptor_key = None
+
+    def descriptor_signature(self, nonce):
+        # The native worker lock serializes creation. The public registration
+        # carries a proof without exposing the key to another installation.
+        if self.descriptor_key is None:
+            path = self.directory.parent / "descriptor-publication-key.json"
+            try:
+                self.descriptor_key = bytes.fromhex(json.loads(path.read_text()))
+            except FileNotFoundError:
+                key = secrets.token_bytes(32)
+                self.save(path, key.hex())
+                self.descriptor_key = key
+        scope = [self.cfg.get("site"), self.scope, nonce]
+        message = json.dumps(scope, sort_keys=True, separators=(",", ":")).encode()
+        return hmac.new(self.descriptor_key, message, hashlib.sha256).hexdigest()[:32]
+
+    def own_descriptor(self, name, row):
+        if name != "robot.descriptor:1" or not row.get("registration"):
+            return False
+        proof = row.get("published_by") or ""
+        match = re.fullmatch(r"vision-descriptor-([0-9a-f]{32})-([0-9a-f]{32})", proof)
+        return bool(match and hmac.compare_digest(match[2], self.descriptor_signature(match[1])))
+
+    def changed_publication_id(self, name, intent):
+        if name == "robot.descriptor:1":
+            # Replaying a changed persisted plan must generate the same proof,
+            # including when the plan predates installation-signed descriptors.
+            nonce = hashlib.sha256((intent + "-changed").encode()).hexdigest()[:32]
+            return "vision-descriptor-" + nonce + "-" + self.descriptor_signature(nonce)
+        return intent + "-changed"
+
+    def publication_id(self, entries):
+        nonce = uuid.uuid4().hex
+        if any(entry["offer"]["contract"] == "robot.descriptor:1" for entry in entries):
+            return "vision-descriptor-" + nonce + "-" + self.descriptor_signature(nonce)
+        return "vision-query-" + nonce
 
     def pending_names(self):
         names = set()
@@ -103,7 +143,8 @@ class QueryPublications:
                 if ((row["status"] == "found" and row.get("registration") == expected)
                         or (row["status"] == "missing" and name in plan["absent"])):
                     changed = self.make_entry(name, states.get(name,"offline"), row.get("registration"))
-                    v = self.scalar(changed,row.get("registration"),row["status"]=="missing",intent+"-changed")
+                    publication = self.changed_publication_id(name, intent)
+                    v = self.scalar(changed, row.get("registration"), row["status"] == "missing", publication)
                     remember(name,v["state"],v["registration"])
                 continue
             if row["status"] == "missing" and name in plan["absent"]:
@@ -258,9 +299,12 @@ class QueryPublications:
                     if name in verify:
                         # The controller can return with an older withdrawal while
                         # this process remembers a successfully published ready row.
-                        # Reconcile only an existing inactive registration. A live
-                        # successor or explicit deletion remains in control.
-                        if row["status"] != "found" or row.get("state") != "offline" or not row.get("registration"):
+                        # A restored descriptor can also be ready but stale. Only
+                        # our signed publication permits recovery of a ready row.
+                        if row["status"] != "found" or not row.get("registration"):
+                            continue
+                        if row.get("state") != "offline" and not (
+                                row["registration"] != revisions.get(name) and self.own_descriptor(name, row)):
                             continue
                         advertised.pop(name, None)
                     if row["status"] == "superseded":
@@ -272,7 +316,8 @@ class QueryPublications:
                             remember(name, desired, None)
                             continue
                         absent.append(name)
-                    elif row["state"] != "offline" and (not ours or revision != ours):
+                    elif (row["state"] != "offline" and (not ours or revision != ours)
+                          and not self.own_descriptor(name, row)):
                         # Leave an existing publisher in control. Its state may already
                         # satisfy demand, but its revision is not ours to reconfigure.
                         self.unclaimed.add(name)
@@ -298,7 +343,7 @@ class QueryPublications:
                 for group in groups:
                     if stopping.is_set():
                         break
-                    intent = "vision-query-" + uuid.uuid4().hex
+                    intent = self.publication_id(group)
                     args = dict(self.scope, offers=group, publication_id=intent)
                     missing = [entry["offer"]["contract"] for entry in group if entry["offer"]["contract"] in absent]
                     plan = dict(id=intent, arguments=args, absent=missing)
