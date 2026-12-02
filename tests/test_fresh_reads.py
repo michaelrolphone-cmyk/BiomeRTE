@@ -13,7 +13,7 @@ from biomerte.controller_authority import ControllerAuthority
 from biomerte.identity import fingerprint, generate, sign
 from biomerte.managed_execution import ManagedExecution
 from biomerte.service_daemon import AuthorityDaemon
-from biomerte.store import Fault, uid
+from biomerte.store import Fault, digest, uid
 
 
 class FreshReads(unittest.IsolatedAsyncioTestCase):
@@ -146,6 +146,70 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.reader.done())
         self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],200)
         self.assertEqual((await self.reader)['status'],200)
+
+    async def test_receipt_only_reacquire_and_unchanged_offer_do_not_block_signed_sample(self):
+        self.daemon.config['witness_wait_s'] = .03
+        challenge = await self.challenge()
+        again = await self.call('holder', 'cap.acquire', dict(task='mine', resource='thermometer',
+                                                               contract='temp:1'))
+        self.assertEqual((202, self.lease['generation']), (again['status'], again['result']['generation']))
+        item = dict(definition=dict(name='temp', inputs={}, outputs={'value': 'int'}),
+                    offer={'contract':'temp:1'}, expected_registration=self.offer_row['registration'])
+        published = await self.call('holder','cap.publish', dict(provider=self.provider,
+                   resource='thermometer',service='',offers=[item]))
+        self.assertEqual(503, published['status'], published)
+        self.assertEqual(self.offer_row['registration'], self.store.execute(
+                lambda tx: tx.need('offers', self.offer_row['id'])['registration'], read_only=True))
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(challenge)))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+
+        # A real change to the same offer still requires a witnessed checkpoint.
+        definition = dict(self.offer, lease_class='persistent',
+                          configuration={'write':False, 'fresh_samples':True, 'execution_host':'replacement'})
+        changed = await self.call('holder','cap.offer',definition)
+        self.assertEqual(503, changed['status'], changed)
+        blocked = await self.call('holder','cap.read',self.read_args)
+        self.assertEqual((503, 'Fresh sensor lease still awaits its durability fence'),
+                         (blocked['status'], blocked['error']))
+
+    async def test_same_generation_idle_clock_refresh_still_requires_its_witness(self):
+        self.daemon.config['witness_wait_s'] = .03
+        def enable_expiry(tx):
+            lease = tx.need('leases', self.lease['id'])
+            lease['lease_policy']['reservation_policy']['idle_seconds'] = 30
+            tx.put('leases', lease['id'], lease)
+            tx.put('_reservation_activity', lease['id'],
+                   {'generation': lease['generation'], 'at':time.time() - 1})
+        self.store.execute(enable_expiry)
+        refreshed = await self.call('holder', 'cap.lease', {'lease':self.lease['id']})
+        self.assertEqual('bound', refreshed['result']['state'])
+        blocked = await self.call('holder', 'cap.read', self.read_args)
+        self.assertEqual((503, 'Fresh sensor lease still awaits its durability fence'),
+                         (blocked['status'], blocked['error']))
+
+    async def test_removing_a_coordination_or_ownership_fence_requires_a_witness(self):
+        self.daemon.config['witness_wait_s'] = .03
+        lease = self.lease['id']
+        fences = [
+            ('_session_scope', digest(['leases', lease]), {'session':'offline'}),
+            ('_ownership_pending', 'active', {'phase':'frozen', 'scope':[['leases', lease]], 'aliases':[]}),
+            ('_ownership_current', 'moved', {'owner':'away', 'local':'here', 'aliases':[lease]}),
+        ]
+        for kind, key, row in fences:
+            with self.subTest(kind=kind):
+                def install(tx):
+                    tx.ownership_control = True
+                    tx.put(kind, key, row)
+                self.store.execute(install)
+                self.assertEqual(409, (await self.call('holder', 'cap.read', self.read_args))['status'])
+                def remove(tx):
+                    tx.ownership_control = True
+                    tx.drop(kind, key)
+                await self.daemon.execution.write(None, lambda: self.store.execute(remove))
+                blocked = await self.call('holder', 'cap.read', self.read_args)
+                self.assertEqual((503, 'Fresh sensor lease still awaits its durability fence'),
+                                 (blocked['status'], blocked['error']))
+                self.daemon.execution.published = self.daemon.execution.sequence
 
     async def test_subscribers_cutoff_rechecked_against_same_valid_sample(self):
         c=await self.challenge()
