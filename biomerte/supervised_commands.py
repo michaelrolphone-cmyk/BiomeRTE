@@ -197,7 +197,21 @@ def finish(worker, action, adapter, schema, signature):
             worker.db.execute('UPDATE supervised_pending SET action=? WHERE id=? AND signature=?',
                               (encode(parked), action['id'], signature))
             return
-        if not isinstance(acknowledged, dict) or acknowledged.get('result_expired') is not True:
+        if (state in ('succeeded', 'failed') and isinstance(acknowledged, dict)
+                and acknowledged.get('state') == 'queued'):
+            # A restored authority can retain the operation but lose its claim.
+            # Re-establish the existing binding before publishing the completed
+            # local result. This path never enters the runner.
+            fields = ('id', 'contract', 'inputs', 'resource', 'generation', 'lease')
+            if (acknowledged.get('provider') != worker.remote.node or
+                    any(acknowledged.get(k) != action[k] for k in fields)):
+                raise Fault('Restored controller operation differs from runner identity', 409)
+            claim = worker.remote.call('provider.claim', {k: args[k] for k in ('provider', 'operation', 'generation')})
+            if (claim.get('state') != 'claimed' or claim.get('provider') != worker.remote.node
+                    or any(claim.get(k) != action[k] for k in fields)):
+                raise Fault('Restored controller claim differs from runner identity', 409)
+            acknowledged = worker.remote.call('provider.result', args)
+        elif not isinstance(acknowledged, dict) or acknowledged.get('result_expired') is not True:
             raise
     exact = isinstance(acknowledged, dict) and all(acknowledged.get(k) == v for k, v in (
         ('id', action['id']), ('provider', worker.remote.node), ('generation', action['generation'])))

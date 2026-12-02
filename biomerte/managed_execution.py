@@ -199,6 +199,13 @@ class ManagedExecution:
                 result, changed, changed_fences = await loop.run_in_executor(self.writer, transaction)
                 witness = changed_fences['critical'] or requires_witness(message or {}, result)
                 keys = changed_fences['keys'] | self.scope_keys(message or {}, result)
+                # A provider may execute immediately after receiving its claim.
+                # Fence the action transition itself, including retries while its
+                # checkpoint is pending. A new request receipt alone isn't a new claim.
+                if not witness and (message or {}).get('envelope', {}).get('operation') == 'provider.claim':
+                    claim_key = ('operation', result['id'])
+                    if result.get('state') == 'claimed' and claim_key in changed_fences['keys']:
+                        witness, keys = True, {claim_key}
                 sequence = (self.dirty(witness, keys, changed_fences['stream_keys']) if changed
                             else self.required_witness(keys))
                 if not future.done():

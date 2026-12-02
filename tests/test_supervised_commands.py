@@ -239,6 +239,36 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(remote.results[action['id']]['state'], 'succeeded')
         self.assertEqual(self.text(os.path.join(self.root, 'effects')), 'once\n')
 
+    def test_restored_queue_requires_original_identity_before_redelivering_local_result(self):
+        remote = Remote()
+        remote.lose_ack = True
+        worker, _ = self.worker(remote)
+        self.addCleanup(worker.db.close)
+        action = self.action()
+        with self.assertRaises(IOError):
+            worker.perform(action)
+        restored = dict(action, state='queued', lease='foreign')
+        call = remote.call
+        def gateway(name, args, rid=None):
+            if name == 'provider.result' and restored['state'] == 'queued':
+                raise Fault('Action has not been claimed', 409)
+            if name == 'cap.status':
+                return dict(restored)
+            if name == 'provider.claim':
+                restored['state'] = 'claimed'
+                return dict(restored)
+            return call(name, args, rid)
+        remote.call = gateway
+        with mock.patch.object(runner, 'ensure', side_effect=AssertionError('runner replay')):
+            with self.assertRaisesRegex(Fault, 'differs from runner identity'):
+                worker.perform(action)
+            self.assertEqual(restored['state'], 'queued')
+            restored['lease'] = action['lease']
+            worker.perform(action)
+        self.assertEqual(remote.results['command']['state'], 'succeeded')
+        self.assertEqual(self.text(os.path.join(self.root, 'effects')), 'once\n')
+        self.assertEqual(supervised.pending(worker), [])
+
     def test_lost_ack_restart_redelivers_without_execution(self):
         remote = Remote()
         remote.lose_ack = True

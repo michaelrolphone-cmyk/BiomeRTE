@@ -524,6 +524,48 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reply["status"], 200, reply)
             self.assertEqual(reply["result"]["result"], {"exit_code": 0})
 
+    async def test_claim_handout_restores_claimed_action_and_accepts_exact_finished_result(self):
+        from biomerte.service_daemon import restore_state
+        from biomerte.store import digest
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        call('cap.define', name='host.terminal.run', inputs={}, outputs={'exit_code':'int'})
+        call('cap.offer', contract='host.terminal.run:1', provider='worker', resource='mac',
+             configuration={'execution_custody':True})
+        lease = call('cap.acquire', task='uptime', contract='host.terminal.run:1', resource='mac')
+        call('cap.fenced', provider='worker', lease=lease['id'], generation=lease['generation'])
+        call('cap.invoke', lease=lease['id'], operation='uptime', inputs={})
+        args = dict(provider='worker', operation='uptime', generation=lease['generation'])
+        claim = self.signed('provider.claim', args)
+        self.config['witness_wait_s'] = .025
+        for pending in (claim, claim, self.signed('provider.claim', args)):
+            reply = await self.daemon.dispatch(pending)
+            self.assertEqual(503, reply['status'], reply)
+            self.assertNotIn('result', reply)
+        captured = {}
+        async def publish():
+            captured['state'] = self.authority.snapshot()
+            captured['blocks'] = {entry['digest']:self.authority.snapshot_chunk(entry['digest'])
+                                  for entry in captured['state']['shards']}
+        self.daemon.publish = publish
+        await self.start_publisher()
+        self.assertTrue(await self.daemon.execution.wait_for(self.daemon.execution.sequence))
+        reply = await self.daemon.dispatch(claim)
+        self.assertEqual((200,'claimed'), (reply['status'], reply['result']['state']))
+        with tempfile.TemporaryDirectory() as directory:
+            restore_state(directory, self.tmp.name, {'payload':{'state':captured['state']}},
+                          self.config, captured['blocks'].__getitem__)
+            restored = Application(directory, controller_runtime=self.config)
+            try:
+                signature = digest(['host.terminal.run:1', {}, 'mac', lease['generation'], lease['id']])
+                restored.call('provider.custody', dict(args, observation={'signature':signature, 'state':'finished'}), 'finished')
+                result = restored.call('provider.result', dict(args, state='succeeded', result={'exit_code':0}), 'done')
+                self.assertEqual(('succeeded', {'exit_code':0}), (result['state'],result['result']))
+            finally:
+                for store in restored.stores.values():
+                    store.close()
+
     async def test_witnessed_replay_rejects_different_args_under_same_request_id(self):
         await self.start_publisher()
         original = self.signed("cap.submit", {"operation": "echo", "contract": "core.echo:1",
@@ -557,6 +599,7 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         rover = call("cap.acquire", task="work1", contract="job:1", resource="rover")
         call("cap.fenced", provider="board", lease=rover["id"], generation=rover["generation"])
         call("cap.invoke", lease=rover["id"], operation="rover-job", inputs={})
+        call("provider.claim", provider="board", operation="rover-job", generation=rover["generation"])
         self.config["witness_wait_s"] = .01
         pending = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="work2",
                                                    contract="job:1", resource="spider")))
