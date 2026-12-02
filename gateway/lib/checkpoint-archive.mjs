@@ -44,8 +44,10 @@ async function principal(req,env){
  if(!await crypto.subtle.verify('HMAC',key,raw,utf8.encode('biomerte/service-coordinator/v1')))fail(401,'Coordinator authentication required');
 }
 
-async function body(req){
- const limit=4*batchBytes,reader=req.body?.getReader();
+async function body(req,op){
+ // The original root and its membership keep their four-MiB limit. The
+ // sparse operation may also carry two independently bounded encrypted packs.
+ const limit=(op==='seal-delta'?7:4)*batchBytes,reader=req.body?.getReader();
  if(!reader)fail(400,'JSON body required');
  let count=0,text='';
  const decoder=new TextDecoder('utf-8',{fatal:true});
@@ -56,7 +58,13 @@ async function body(req){
    if(count>limit){await reader.cancel();fail(413,'Archive request too large')}
    text+=decoder.decode(value,{stream:true});
   }
-  return JSON.parse(text+decoder.decode());
+  const value=JSON.parse(text+decoder.decode());
+  if(count>4*batchBytes&&op==='seal-delta'){
+   const rootEnvelope={...value,delta:[]};
+   if(new TextEncoder().encode(JSON.stringify(rootEnvelope)).byteLength>4*batchBytes)
+    fail(413,'Archive root request too large');
+  }
+  return value;
  }catch(error){if(error.status)throw error;fail(400,'Invalid JSON')}
 }
 
@@ -217,7 +225,7 @@ export async function checkpointArchive(req,env){
   await principal(req,env);
   const op=new URL(req.url).pathname.slice('/internal/controller-checkpoint/v1/'.length);
   if(!operations.has(op))fail(404,'Unknown archive operation');
-  const value=await body(req),{binding,scope,ref,ns}=envelope(value);
+  const value=await body(req,op),{binding,scope,ref,ns}=envelope(value);
   await validate(req,env,binding);
   if(!env.DB||!env.JOURNAL_ARCHIVE)fail(503,'Checkpoint archive unavailable');
   const db=env.DB;

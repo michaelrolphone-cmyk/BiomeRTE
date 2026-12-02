@@ -8,6 +8,11 @@ test('two bounded sparse packs share one exact seal and restore through the exis
   const next=root(0,rows.slice(0,6)), ref=next.checkpoint;
   const overflow=root(0,rows);
   assert.equal((await f.send('seal-delta',overflow.checkpoint,{...overflow.seal,delta:rows})).status,413);
+  // Production roots include the encrypted controller manifest as well as
+  // the membership list. Their old combined request ceiling truncated a pair.
+  next.seal.root=block(Buffer.alloc(2*1024*1024)).data;
+  const oversizedRoot=block(Buffer.alloc(3*1024*1024+32)).data;
+  assert.equal((await f.send('seal-delta',ref,{...next.seal,root:oversizedRoot,delta:[rows[0]]})).status,413);
   const before=f.validations.length;
   const ack=await f.ok('seal-delta',ref,{...next.seal,delta:rows.slice(0,6)});
   assert.equal(ack.two_pack_seal,true);
