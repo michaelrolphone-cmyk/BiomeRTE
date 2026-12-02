@@ -524,6 +524,97 @@ class Blocks(unittest.TestCase):
         self.store.retain_witnessed_offer(latest)
         self.assertEqual([checkpoint_ref(latest)], self.store.retained())
 
+    def test_full_peer_wal_receipt_recovers_after_process_exit_before_publication(self):
+        raw = canonical([["artifacts", "artifact-1", "original contents"]])
+        packet = self.store.bootstrap(root([shard(self.store.chunks, "original contents")]),
+                                      {"source_receipt": "source"})
+        packet = self.store._sign(dict(packet["payload"], binding=B, sequence=1))
+        ref = checkpoint_ref(packet)
+        replica = os.path.join(self.directory.name, "replica.sqlite")
+        writer = """
+import json, os, sys
+from biomerte.service_checkpoint import CheckpointStore
+path, raw, packet = json.load(sys.stdin)
+store = CheckpointStore(path, "controller", "scope", b"k" * 32)
+store.chunks.put(raw.encode())
+store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+store.db.execute("PRAGMA wal_autocheckpoint=1")
+seen = []
+store.db.set_trace_callback(seen.append)
+store.retain(packet, peer=True)
+assert "PRAGMA wal_autocheckpoint=0" in seen
+assert store.db.execute("PRAGMA wal_autocheckpoint").fetchone() == (1,)
+assert store.db.execute("PRAGMA synchronous").fetchone() == (2,)
+os._exit(0)  # No SQLite connection close or published() checkpoint.
+"""
+        subprocess.run([sys.executable, "-c", writer],
+                       input=json.dumps([replica, raw.decode(), packet]), text=True, check=True)
+        self.assertGreater(os.stat(replica + "-wal").st_size, 0)
+        with sqlite3.connect(f"file:{replica}?immutable=1", uri=True) as main_file:
+            self.assertIsNone(main_file.execute("SELECT digest FROM packets").fetchone())
+        with contextlib.closing(CheckpointStore(replica, "controller", "scope", b"k"*32)) as reopened:
+            self.assertEqual(ref, reopened.head())
+            self.assertEqual(packet, reopened.get(ref))
+            reopened.verify(reopened.get(ref))
+            self.assertEqual(raw, reopened.chunks.get(hashlib.sha256(raw).hexdigest()))
+            reopened.published(ref)
+            self.assertEqual(0, os.stat(replica + "-wal").st_size)
+
+    def test_deferred_peer_wal_respects_size_mode_and_failed_commit(self):
+        db = self.store.db
+        self.assertEqual(0, self.store._peer_checkpoint_pages(2 * 1024 * 1024 + 1))
+        with patch("biomerte.service_checkpoint.PEER_WAL_START_BYTES", 0):
+            self.assertEqual(0, self.store._peer_checkpoint_pages(100))
+        with contextlib.closing(CheckpointStore(os.path.join(self.directory.name, "rollback.sqlite"),
+                                 "controller", "scope", b"k"*32, rollback_journal=True)) as rollback:
+            self.assertEqual(0, rollback._peer_checkpoint_pages(100))
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "source"})
+        packet = self.store._sign(dict(base["payload"], sequence=1, binding=B))
+        db.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_peer_commit AFTER INSERT ON lineage
+            BEGIN INSERT INTO child VALUES (1); END;
+            PRAGMA wal_checkpoint(TRUNCATE);
+            PRAGMA wal_autocheckpoint=7;
+        """)
+        traced = []
+        db.set_trace_callback(traced.append)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.retain(packet, peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.assertEqual((7,), db.execute("PRAGMA wal_autocheckpoint").fetchone())
+        self.assertEqual(checkpoint_ref(base), self.store.head())
+        self.assertEqual([checkpoint_ref(base)], self.store.retained())
+        db.execute("DROP TRIGGER fail_peer_commit")
+        self.assertEqual(checkpoint_ref(packet), self.store.retain(packet, peer=True))
+
+    def test_unpublished_roots_revert_to_normal_wal_scheduling_and_trim_reenables_it(self):
+        db = self.store.db
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "source"})
+        state = dict(base["payload"]["state"], description="m" * (512 * 1024))
+        def version(sequence):
+            return self.store._sign(dict(base["payload"], sequence=sequence, binding=B, state=state))
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        traced = []
+        db.set_trace_callback(traced.append)
+        first, second, third = map(version, (1, 2, 3))
+        self.store.retain(first, peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.assertGreater(os.stat(self.path + "-wal").st_size, 512 * 1024)
+        traced.clear()
+        self.store.retain(second, peer=True)
+        self.store.retain(third, peer=True)
+        with self.assertRaises(ReplicaStorageFull):
+            self.store.retain(version(4), peer=True)
+        self.assertNotIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.store.published(checkpoint_ref(third))
+        self.assertEqual(0, os.stat(self.path + "-wal").st_size)
+        traced.clear()
+        self.store.retain(version(4), peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
+
     def test_damaged_fallback_preserves_older_valid_roots_and_cancelled_pins_cannot_bypass_quota(self):
         import threading
         genesis = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "test"})

@@ -518,14 +518,27 @@ class Worker:
             self.db.execute('UPDATE actions SET state=?,result=? WHERE id=?',
                             (state, encode(out), a['id']))
         args.update(state=state, result=out)
-        acknowledged = self.remote.call('provider.result', args)
+        if claimed.get('compact_result_ack') == 1 and state in ('succeeded', 'failed'):
+            # All retries for this original execution share the same signed request.
+            # An old claim without the capability continues to use the original wire form.
+            request_id = 'provider-result-v1-' + digest([self.remote.node, a['id'], sig])
+            try:
+                acknowledged = self.remote.call('provider.result', dict(args, ack_identity=sig), request_id)
+            except Exception as error:
+                # A rolled-back authority may reject a newly negotiated argument
+                # before dispatch. Never convert an ambiguous outcome to a fresh ID.
+                if getattr(error, 'status', None) != 400 or 'Unknown argument: ack_identity' not in str(error):
+                    raise
+                acknowledged = self.remote.call('provider.result', args, request_id + '-legacy')
+        else:
+            acknowledged = self.remote.call('provider.result', args)
         if (state in ('succeeded', 'failed') and isinstance(acknowledged, dict) and
                 all(acknowledged.get(k) == v for k, v in (
                     ('id', a['id']), ('provider', self.remote.node),
                     ('generation', a['generation']), ('state', state))) and
                 (acknowledged.get('result') == out or
-                 (acknowledged.get('result_expired') is True and
-                  acknowledged.get('identity_digest') == sig and
+                 ((acknowledged.get('result_expired') is True or acknowledged.get('compact_result_ack') == 1)
+                  and acknowledged.get('identity_digest') == sig and
                   acknowledged.get('result_digest') == digest(out)))):
             adapter = next((o for o in self.offers if o['contract'] == a['contract']
                             and o['resource'] == a['resource']), {})

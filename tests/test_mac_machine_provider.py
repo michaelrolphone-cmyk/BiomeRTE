@@ -65,6 +65,54 @@ class MacMachineProvider(unittest.TestCase):
             self.assertEqual(value['actions'], [])
             self.assertEqual(self.client.machine_probe(self.provider), receipt)
 
+    def test_compact_string_receipt_binds_signed_operation_before_settlement(self):
+        from biomerte.api import OPERATIONS
+        from biomerte.store import digest
+        candidate = self.client.prepare_machine_key(self.provider)
+        self.bind(candidate)
+        lease = self.admin('cap.acquire', {'task':'compact', 'contract':self.contract, 'resource':self.resource})
+        self.admin('cap.fenced', {'provider':self.provider, 'lease':lease['id'], 'generation':lease['generation']})
+        action = self.admin('cap.invoke', {'lease':lease['id'], 'inputs':{}, 'operation':'compact'})
+        fields = ('contract', 'inputs', 'resource', 'generation', 'lease')
+        signature = digest([action[k] for k in fields])
+        binding = dict(provider=self.provider, operation='compact', generation=lease['generation'])
+        output = {'detail':'x' * 65536, 'evidence':{'quiescent':True}}
+        args = dict(binding, state='failed', result=output, ack_identity=signature)
+        rid = 'provider-result-v1-' + digest([self.provider, 'compact', signature])
+        with mock.patch.object(self.client, 'request', side_effect=self.forward):
+            self.client.activate_machine_key(self.provider, candidate['actor'])
+            def invoke(name, body, key):
+                return self.client.invoke_provider(name, body, key, provider=self.provider)
+            claim = invoke('provider.claim', binding, 'claim-compact')
+            self.assertEqual(claim['compact_result_ack'], 1)
+            for invalid in [dict(args, ack_identity='0'*64), dict(args, state='uncertain')]:
+                with self.assertRaises(Exception):
+                    invoke('provider.result', invalid, rid)
+            self.assertEqual(self.admin('cap.status', {'operation':'compact'})['state'], 'claimed')
+            with self.assertRaises(Fault) as denied:
+                self.app.call('provider.result', args, 'operator-compact')
+            self.assertEqual(denied.exception.status, 403)
+            receipt = invoke('provider.result', args, rid)
+            self.assertEqual(receipt, dict(compact_result_ack=1, id='compact', provider=self.provider,
+                generation=lease['generation'], state='failed', identity_digest=signature,
+                result_digest=digest(output), recovery_result={'evidence':{'quiescent':True}}))
+            self.assertEqual(self.admin('cap.status', {'operation':'compact'})['result'], output)
+            legacy = {k:v for k,v in args.items() if k!='ack_identity'}
+            original = invoke('provider.result', legacy, 'full-legacy-receipt')
+            self.assertEqual(original['result'], output)
+            self.app.stores['site'].execute(lambda tx:tx.drop('actions','compact'))
+            # A rollback rejects the new field on first execution. Both existing
+            # string receipts still replay exactly, before invocation/argument checks.
+            fn, schema, write = OPERATIONS['provider.result']
+            with mock.patch.dict(OPERATIONS, {'provider.result':(fn,{k:v for k,v in schema.items() if k!='ack_identity'},write)}):
+                self.assertEqual(invoke('provider.result',args,rid), receipt)
+                self.assertEqual(invoke('provider.result',legacy,'full-legacy-receipt'), original)
+                with self.assertRaises(Exception):
+                    invoke('provider.result', dict(args,result={'other':True}),rid)
+                with self.assertRaises(Exception):
+                    invoke('provider.result', args, 'no-such-original')
+            self.assertIsNone(self.app.stores['site'].execute(lambda tx:tx.get('actions','compact'),read_only=True))
+
     def test_key_cannot_change_provider_or_offer_authority_and_revocation_has_no_oauth_fallback(self):
         candidate = self.client.prepare_machine_key(self.provider)
         self.bind(candidate)

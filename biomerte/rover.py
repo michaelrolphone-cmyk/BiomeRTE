@@ -144,7 +144,12 @@ class Rover:
                     if lease['state'] not in ('queued', 'fencing', 'held'):
                         raise ConnectionError('Lease unavailable')
                     await asyncio.sleep(.5)
-                    lease = await self.call('cap.lease', lease=lease['id'])
+                    # Older controllers advertise the heartbeat only.
+                    continuation = (lease.get('next_call') or {}).get('arguments', {})
+                    poll = {'lease': lease['id']}
+                    if continuation.get('refresh') is False:
+                        poll['refresh'] = False
+                    lease = await self.call('cap.lease', **poll)
                 # stream.open reattaches this subscription to the shared session.
                 descriptor = await self.call('stream.open', lease=lease['id'])
                 descriptor['subscription_lease'] = lease['id']

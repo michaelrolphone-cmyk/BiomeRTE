@@ -639,13 +639,26 @@ def acquire(tx, ctx, task, contract, resource='', enqueue=True, reply_to='', pla
     return redeployment.hold_request(tx, ctx, req)
 
 
-@op('cap.lease', 'lease:str', receipt='refresh')
-def lease_status(tx, ctx, lease):
-    """Read current lease and refresh its reservation heartbeat; new request IDs retain no receipt."""
+@op('cap.lease', 'lease:str refresh?:bool', receipt='refresh')
+def lease_status(tx, ctx, lease, refresh=True):
+    """Read a lease and refresh its idle clock. Use refresh=false to inspect your own reservation without renewing it."""
     value = tx.need('leases', lease)
-    if ctx.permissions is not None and value.get('owner') != ctx.actor:
-        raise Fault('Lease belongs to another task owner', 403)
-    touch_reservation(tx, value)
+    if not refresh:
+        if not owned_lease_rows(tx, ctx, [value]):
+            raise Fault('Lease belongs to another task owner', 403)
+        tx._session_write_allowed('leases', lease, value)
+        if value['state'] == 'bound' and value.get('read_registration'):
+            clock = tx.get('_reservation_activity', lease)
+            idle = reservation_policy(tx, value).get('idle_seconds')
+            if (idle and clock and clock.get('generation') == value['generation']
+                    and time.time() >= clock['at'] + idle
+                    and not any(a['generation'] == value['generation']
+                                for a in tx.matching('actions', lease=lease))):
+                raise Fault('Read reservation expired', 409)
+    else:
+        if ctx.permissions is not None and value.get('owner') != ctx.actor:
+            raise Fault('Lease belongs to another task owner', 403)
+        touch_reservation(tx, value)
     return shared_streams.lease_readiness(tx, value)
 
 
@@ -996,12 +1009,47 @@ def claim(tx, ctx, provider, operation, generation):
         tx.put('leases', l['id'], l)
         tx.put('actions', operation, a)
         observe(tx, operation, 'claimed')
-    return dict(a, output_schema=tx.need('contracts', a['contract'])['outputs'])
+    reply = dict(a, output_schema=tx.need('contracts', a['contract'])['outputs'])
+    if ctx.permissions is not None and ctx.actor == provider:
+        reply['compact_result_ack'] = 1
+    return reply
 
 
-@op('provider.result', 'provider:str operation:str generation:int state:str result:obj')
-def result(tx, ctx, provider, operation, generation, state, result):
+@op('provider.result', 'provider:str operation:str generation:int state:str result:obj ack_identity?:str')
+def result(tx, ctx, provider, operation, generation, state, result, ack_identity=None):
     executor(tx, ctx, provider)
+    if ack_identity is None:
+        return _settle_result(tx, ctx, provider, operation, generation, state, result)
+    if ctx.permissions is None or ctx.actor != provider:
+        raise Fault('Compact result acknowledgement requires a signed provider', 403)
+    if state not in ('succeeded', 'failed'):
+        raise Fault('Compact acknowledgement requires a settled result', 409)
+    from .completion_receipts import find
+    action = tx.get('actions', operation) or find(tx, operation)
+    if not action:
+        raise Fault('No original operation identity for result acknowledgement', 404)
+    if action.get('result_expired'):
+        identity = action.get('identity_digest')
+    else:
+        identity = digest([action['contract'], action['inputs'], action['resource'],
+                           action['generation'], action['lease']])
+    if identity != ack_identity or action['provider'] != provider or action['generation'] != generation:
+        raise Fault('Result acknowledgement identity mismatch', 409)
+    settled = _settle_result(tx, ctx, provider, operation, generation, state, result)
+    # The normal string receipt preserves this exact answer across replay, restore,
+    # rollback, and later mutation/expiry of the action. No output bytes are copied.
+    receipt = dict(compact_result_ack=1, id=operation, provider=provider, generation=generation,
+                   state=settled['state'], identity_digest=identity, result_digest=digest(result))
+    if settled.get('execution_state'):
+        receipt['execution_state'] = settled['execution_state']
+    for field in ('evidence', 'reconciliation'):
+        detail = result.get(field)
+        if isinstance(detail, dict) and detail.get('quiescent') is True:
+            receipt.setdefault('recovery_result', {})[field] = {'quiescent': True}
+    return receipt
+
+
+def _settle_result(tx, ctx, provider, operation, generation, state, result):
     a = tx.get('actions', operation)
     if not a:
         from .completion_receipts import acknowledge
@@ -1121,9 +1169,12 @@ def status(tx, ctx, operation, recovery=False):
 @op('cap.lease.list', write=False)
 def owned_leases(tx, ctx):
     """List the signed actor's outstanding reservations, including unbound grants."""
+    return owned_lease_rows(tx, ctx, tx.matching('leases', ('queued', 'fencing', 'bound', 'held')))
+
+
+def owned_lease_rows(tx, ctx, rows):
     actor = getattr(ctx, 'authenticated_actor', ctx.actor)
-    leases = [lease for lease in tx.matching('leases', ('queued', 'fencing', 'bound', 'held'))
-              if lease.get('owner') == ctx.actor]
+    leases = [lease for lease in rows if lease.get('owner') == ctx.actor]
     legacy = {l['id']: set() for l in leases if 'authenticated_owner' not in l and actor != ctx.actor}
     if legacy:
         # Operator aliases share a logical receipt namespace. An older lease
