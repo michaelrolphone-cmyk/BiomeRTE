@@ -9,6 +9,7 @@ import sqlite3
 import ssl
 import threading
 import time
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientTimeout, Fingerprint
@@ -62,13 +63,19 @@ def connection_origin(config, target, peer):
     return origin
 
 
+@lru_cache(maxsize=32)
+def peer_fingerprint(digest):
+    # aiohttp keys connections by the identity of this immutable TLS pin.
+    return Fingerprint(digest)
+
+
 async def call(helper, target, op, binding, **payload):
     body = dict(service_id=helper.config["service_id"], worker=target, binding=binding, **payload)
     peer = getattr(helper, "lan_peers", {}).get((target["worker_id"], target["worker_incarnation"]))
     if peer:
         try:
             url = connection_origin(helper.config, target, peer) + "/peer/blocks/" + op
-            pin = Fingerprint(bytes.fromhex(peer["cert_sha256"]))
+            pin = peer_fingerprint(bytes.fromhex(peer["cert_sha256"]))
             auth = peer_token(helper, target, binding["boot_epoch"])
             async with helper.session.post(url, json=body, compress="gzip", ssl=pin,
                     headers={"Authorization": "Bearer " + auth}, allow_redirects=False,

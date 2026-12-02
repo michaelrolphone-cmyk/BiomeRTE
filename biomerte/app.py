@@ -186,6 +186,8 @@ class Application:
                     ctx.authenticated_provider = peer['id']
                 if operator_actor:
                     ctx.authenticated_actor = peer['id']
+                if name == 'cap.release':
+                    ctx.signed_release = {'actor':peer['id'], 'signature':auth['signature'], 'envelope':envelope}
                 if not operator_actor and (name.startswith('peer.') or name.startswith('pair.') or name == 'system.snapshot'):
                     raise Fault('Operator action', 403)
             return ctx

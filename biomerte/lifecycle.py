@@ -174,7 +174,8 @@ def abandon(tx, ctx, lease, reason, now):
         observe(tx, action['id'], 'abandoned', action['result'])
         tx.emit('operation.abandoned', {'id': action['id'], 'reason': reason})
         settled(tx, action, now)
-    lease.update(state='released', generation=guard['generation'], released_at=now, expires_at=now + 300)
+    lease.update(state='released', generation=guard['generation'], released_at=now,
+                 release_reason=reason, expires_at=now + 300)
     tx.put('leases', lease['id'], lease)
     operation = tx.get('_submission_leases', lease['id'])
     if operation:

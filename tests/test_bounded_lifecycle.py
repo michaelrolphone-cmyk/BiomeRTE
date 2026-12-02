@@ -135,6 +135,64 @@ class BoundedLifecycle(unittest.TestCase):
         self.app.tick('site')
         self.assertEqual('released', self.call('cap.lease', lease=lease['id'])['state'])
 
+    def test_read_renewals_extend_only_live_idle_clock(self):
+        self.offer(write=False, watch_ttl_seconds=20)
+        lease = self.acquire()
+        args = dict(lease=lease['id'], generation=lease['generation'])
+        self.call('cap.fenced', provider='test', **args)
+        for step in (12, 15, 19):
+            self.now += step
+            self.app.tick('site')
+            renewed = self.call('cap.renew', **args)
+            self.assertEqual(('bound', args['generation'], lease['guard']),
+                             (renewed['state'], renewed['generation'], renewed['guard']))
+            self.assertEqual([], self.call('provider.poll', provider='test')['fences'])
+        # The idle deadline applies even before the next maintenance tick.
+        self.now += 20
+        with self.assertRaisesRegex(Fault, 'expired'):
+            self.call('cap.renew', **args)
+        self.app.tick('site')
+        self.assertEqual('released', self.call('cap.lease', lease=lease['id'])['state'])
+
+    def test_changed_registration_and_legacy_read_require_new_provider_ack(self):
+        self.offer(write=False)
+        lease = self.acquire()
+        args = dict(lease=lease['id'], generation=lease['generation'])
+        self.call('cap.fenced', provider='test', **args)
+        for change in ('changed', 'legacy'):
+            if change == 'changed':
+                self.offer(write=False, host='new-host')
+            else:
+                def legacy(tx):
+                    row = tx.need('leases', lease['id'])
+                    row.pop('read_registration')
+                    tx.put('leases', row['id'], row)
+                self.app.stores['site'].execute(legacy)
+            fenced = self.call('cap.renew', **args)
+            self.assertEqual('fencing', fenced['state'])
+            self.assertGreater(fenced['generation'], args['generation'])
+            with self.assertRaisesRegex(Fault, 'Superseded'):
+                self.call('cap.renew', **args)
+            args['generation'] = fenced['generation']
+            with self.assertRaisesRegex(Fault, 'unavailable'):
+                self.call('cap.renew', **args)
+            self.call('cap.fenced', provider='test', **args)
+            self.assertEqual(args['generation'], self.call('cap.renew', **args)['generation'])
+        self.call('cap.offer', provider='test', contract='sample:1', resource='slot', state='offline')
+        with self.assertRaisesRegex(Fault, 'unavailable'):
+            self.call('cap.renew', **args)
+
+    def test_reader_renewal_does_not_extend_running_provider_command_watch(self):
+        lease, action = self.action(write=False, watch_ttl_seconds=20)
+        self.now += 15
+        args = dict(lease=lease['id'], generation=lease['generation'])
+        self.assertEqual(args['generation'], self.call('cap.renew', **args)['generation'])
+        self.now += 6
+        self.app.tick('site')
+        self.assertEqual('abandoned', self.call('cap.status', operation=action['id'])['state'])
+        with self.assertRaises(Fault):
+            self.call('cap.renew', **args)
+
     def test_unfenced_command_retains_full_fence_interval(self):
         self.offer(watch_ttl_seconds=10, fence_ttl_seconds=60)
         lease = self.acquire()
@@ -299,3 +357,6 @@ class BoundedLifecycle(unittest.TestCase):
         self.app.tick('site')
         self.assertEqual('abandoned',self.call('cap.status',operation='one')['state'])
         self.assertEqual('provider_offline',self.call('cap.status',operation='one')['result']['reason'])
+        released = self.call('cap.lease',lease=lease['id'])
+        self.assertEqual(('released','provider_offline'),
+                         (released['state'],released['release_reason']))

@@ -661,8 +661,10 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         from biomerte.checkpoint_chunks import STATE_FORMAT, canonical
         primary, standby = self.helpers["pi"], self.helpers["mac"]
         requests = Counter()
+        connections = set()
         async def lan(request):
             requests[request.match_info["op"]] += 1
+            connections.add(request.transport)
             return await standby.lan_blocks(request)
         app = web.Application()
         app.router.add_post("/peer/blocks/{op}", lan)
@@ -691,6 +693,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
         await primary.publish_packet(self.binding, advanced, {"pi": primary.connection, "mac": target})
         self.assertEqual({"chunk-missing": 1, "chunk-put-many": 2}, requests)
         self.assertEqual(checkpoint_ref(advanced), standby.store.head())
+        self.assertEqual(len(connections), 1)
 
     async def test_source_specific_peer_route_keeps_pin_and_relay_fallback(self):
         from biomerte import checkpoint_peer
