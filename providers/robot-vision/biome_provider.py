@@ -22,6 +22,8 @@ import threading
 import time
 import uuid
 
+from fresh_observation import CONTRACTS as FRESH_SENSOR_CONTRACTS
+
 HERE = Path(__file__).resolve().parent
 DEFAULT_STATE = Path.home() / ".local/share/biome-robot-vision"
 CHUNK_BYTES = 48 * 1024
@@ -55,6 +57,7 @@ def contract_definitions():
             "action": field("str", True), "angles_deg": field("list"), "duration_ms": field("int"),
             "stance_mask": field("int"), "offsets_deg": field("list")}, "Queue a short-lived signed command for the named spider robot."),
         ("robot.sonar.snapshot", {}, "Latest four fused body-mounted sonar ranges in meters with per-reading age, validity, freshness, sensor poses and polling update rate."),
+        ("robot.lidar.snapshot", {}, "Latest raw optical range grid per installed LiDAR head, with capture age, receiver identity and qualified zone count."),
         ("robot.metric.status", {}, "Available metric geometry, sonar units and separately scoped native-map scale attachment and provenance."),
         ("robot.vision.snapshot", {"snapshot_id": field("str"), "include_frame": field("bool")},
          "One coherent retained frame, pose and map revision; image bytes are opt-in."),
@@ -551,7 +554,7 @@ def offer(cfg, contract, state):
     # can have effects even when some inputs to those contracts only inspect state.
     read_only = CONTRACTS[contract]["name"] in {
         "robot.descriptor", "robot.body.model", "robot.control.model", "robot.odometry",
-        "robot.motion.status", "robot.metric.status", "robot.sonar.snapshot",
+        "robot.motion.status", "robot.metric.status", "robot.sonar.snapshot", "robot.lidar.snapshot",
         "robot.ahrs.status", "robot.ahrs.snapshot", "robot.tof.status", "robot.tof.localize",
         "robot.radio.status", "robot.radio.localize", "robot.camera.light.status",
         "robot.camera.exposure.status", "robot.vision.schemas", "robot.vision.rig.status",
@@ -566,7 +569,7 @@ def offer(cfg, contract, state):
                  service="robot-vision", capacity=cfg["slots"], state=state, usage=usage)
     if read_only:
         value["configuration"] = {"write": False}
-    if cfg.get('fresh_sensor_reads') is True and contract in ('robot.vision.status:1', 'robot.ahrs.status:1'):
+    if cfg.get('fresh_sensor_reads') is True and contract in FRESH_SENSOR_CONTRACTS:
         value["configuration"]["fresh_samples"] = True
     if contract == "robot.descriptor:1":
         value["configuration"] = {"robot_id": cfg.get("robot_id", "rover"), "model": cfg.get("model", "rover"),
@@ -928,7 +931,9 @@ def serve(cfg):
         fresh = None
         if cfg.get('fresh_sensor_reads') is True:
             from fresh_provider import ProviderSamples
-            fresh = ProviderSamples(remote, client, cfg['resource'])
+            local_profile = {"robot_id": cfg.get("robot_id", "rover"), "model": cfg.get("model", "rover"),
+                             "capabilities": sorted(FRESH_SENSOR_CONTRACTS)}
+            fresh = ProviderSamples(remote, client, cfg['resource'], supported_contracts(local_profile, cfg))
             worker.fresh_sample_handler = fresh.update
 
         def stop(_sig, _frame):

@@ -282,6 +282,51 @@ class RunnerTests(unittest.TestCase):
             self.assertGreater(remote.heartbeats, 0)
         finally:
             worker.db.close()
+
+    def test_completed_outbox_reclaims_restored_queue_without_running_old_grant(self):
+        remote = Remote()
+        remote.lose_ack = True
+        worker, _ = self.worker(remote)
+        self.addCleanup(worker.db.close)
+        action = self.action()
+        old = dict(service_id='controller', boot_epoch='old-31', grant_generation=25)
+        new = dict(service_id='controller', boot_epoch='new-32', grant_generation=2)
+        action['controller_fence'] = old
+        base_call = remote.call
+        def initial(name, args, rid=None):
+            response = base_call(name, args, rid)
+            return dict(response, controller_fence=old) if name == 'provider.claim' else response
+        remote.call = initial
+        with self.assertRaises(IOError):
+            worker.perform(action)
+        worker.accept_controller_fence(action['guard'], new)
+        # The same physical command is complete, but a restored authority
+        # only has the original queued acceptance.
+        authority = dict(action, provider=remote.node, state='queued')
+        seen = []
+        def restored(name, args, rid=None):
+            seen.append(name)
+            if name == 'cap.status':
+                return authority.copy()
+            if name == 'provider.claim':
+                authority['state'] = 'claimed'
+                return dict(authority, controller_fence=new)
+            self.assertEqual(authority['state'], 'claimed')
+            return base_call(name, args, rid)
+        remote.call = restored
+        with mock.patch.object(runner, 'ensure', side_effect=AssertionError('adapter replay')):
+            original_inputs = authority['inputs']
+            authority['inputs'] = {'other': True}
+            with self.assertRaisesRegex(Fault, 'matching execution identity'):
+                worker.perform(action)
+            self.assertEqual(seen, ['cap.status'])
+            authority['inputs'] = original_inputs
+            worker.perform(action)
+        self.assertEqual(seen[1:], ['cap.status', 'provider.claim', 'provider.result'])
+        self.assertEqual(supervised.pending(worker), [])
+        self.assertEqual(self.text(os.path.join(self.root, 'effects')), 'once\n')
+        with self.assertRaisesRegex(Fault, 'superseded controller epoch'):
+            worker.accept_controller_fence(action['guard'], old)
     def test_acknowledged_runner_receipts_expire_with_action(self):
         remote = Remote()
         worker, offer = self.worker(remote)

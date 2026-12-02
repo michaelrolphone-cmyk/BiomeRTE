@@ -84,6 +84,7 @@ class SharedRoom:
                            survey_revision=revision, epoch=list(sample["reference_epoch"]),
                            quaternion=sample["quaternion_wxyz"],
                            imu_part=sample["product_part_number"], imu_report=sample["report"],
+                           imu_accuracy=sample["accuracy"],
                            odometry=motion[1] if motion and 0 <= now-motion[0] < 1 else None)
                 atomic_json(self.zero_path, ref)
                 self.reference = ref
@@ -102,8 +103,9 @@ class SharedRoom:
         clean = [0, "", 0]
         return (len(saved) == 5 and saved[0] == epoch[0] and saved[1] != epoch[1]
                 and saved[2:] == epoch[2:] == clean and type(part) is int and part > 0
-                and ref.get("imu_part", part) == part
-                and sample["report"] == ref.get("imu_report", "SH2_ROTATION_VECTOR")
+                and ref.get("imu_part") == part
+                and sample["report"] == ref.get("imu_report") == "SH2_ROTATION_VECTOR"
+                and ref.get("imu_accuracy") in (2, 3) and sample["accuracy"] in (2, 3)
                 and sample["coordinate_frame"] == "sensor_body_unmounted")
 
     def orientation(self, snapshot, *, at_capture=False):

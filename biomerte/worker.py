@@ -60,6 +60,10 @@ class Remote:
 READING = {"reason": "read-only adapter result is pending"}
 
 
+class SupersededControllerGrant(Fault):
+    """The provider has already accepted a strictly newer controller fence."""
+
+
 def parallel_reads(offers, action):
     for offer in offers:
         if (offer.get('resource'), offer.get('contract')) == (action.get('resource'), action.get('contract')):
@@ -348,12 +352,14 @@ class Worker:
                     raise Fault('Controller service changed for physical resource', 409)
                 if epoch == old_epoch:
                     if generation < old_generation:
-                        raise Fault('Superseded controller grant', 409)
+                        raise SupersededControllerGrant('Superseded controller grant', 409)
                 else:
                     # Durable-witness boot epochs append their monotonic D1
                     # epoch. Opaque UUIDs alone give no cross-boot ordering.
                     older = old_epoch.rpartition('-')[2]
                     newer = epoch.rpartition('-')[2]
+                    if older.isdigit() and newer.isdigit() and int(newer) < int(older):
+                        raise SupersededControllerGrant('Unordered or superseded controller epoch', 409)
                     if not (older.isdigit() and newer.isdigit() and int(newer) > int(older)):
                         raise Fault('Unordered or superseded controller epoch', 409)
             if previous != (service, epoch, generation):
@@ -397,8 +403,13 @@ class Worker:
                          'activation': a['id'], 'success': ret == 0, 'evidence': info})
 
     def perform(self, a):
-        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         from . import supervised_commands
+        try:
+            self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
+        except SupersededControllerGrant:
+            if supervised_commands.redeliver_completed(self, a):
+                return
+            raise
         if supervised_commands.resume(self, a):
             return
         args = {'provider': self.remote.node, 'operation': a['id'], 'generation': a['generation']}

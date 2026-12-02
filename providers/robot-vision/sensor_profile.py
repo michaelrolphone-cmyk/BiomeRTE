@@ -80,6 +80,8 @@ def requirement(operation):
         return "imu"
     if operation == "robot.sonar.snapshot":
         return "sonar"
+    if operation == "robot.lidar.snapshot":
+        return "lidar"
     if operation.startswith("robot.motion.") and operation in ("robot.motion.command", "robot.motion.status"):
         return "spider_command.v1"
     if operation in ("robot.vision.frame", "robot.vision.detections", "robot.vision.project_ground",

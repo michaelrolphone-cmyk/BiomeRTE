@@ -275,6 +275,10 @@ class LidarFusion:
         with self.lock:
             receipt = self.head_receipts.get(name)
             optics = self.config["lidar"].get(name) or sensor.get("depth", {})
+        return self.receipt_health(receipt, optics, now)
+
+    @staticmethod
+    def receipt_health(receipt, optics, now):
         if receipt is None:
             return {"ready": False, "age_s": None, "reason": "no_range_observation"}
         _, tick, capture, received, row = receipt
@@ -286,6 +290,28 @@ class LidarFusion:
         ready = streaming and count > 0
         return {"ready": ready, "age_s": age, "streaming": streaming, "qualified_zones": count,
                 "reason": None if ready else ("no_qualified_ranges" if streaming else "range_observation_unavailable")}
+
+    def snapshot(self):
+        # enqueue replaces receipts and configure replaces the rig. Keep a
+        # coherent view while copying the grids away from the ingress lock.
+        with self.lock:
+            receipts = dict(self.head_receipts)
+            mounts = self.config["lidar"]
+            declarations = {s["facing"]: s for s in (self.profile or {}).get("sensors", ())
+                            if s["type"] == "lidar"}
+            wall_time = time.time()
+            now = time.monotonic()
+        heads = []
+        for name, receipt in sorted(receipts.items()):
+            sensor = declarations.get(name, {})
+            health = self.receipt_health(receipt, mounts.get(name) or sensor.get("depth", {}), now)
+            age = health["age_s"]
+            source, row = (receipt[0], receipt[4]) if receipt else ((None, None), None)
+            heads.append({**health, "sensor_id": sensor.get("id", "lidar." + name), "facing": name,
+                          "receiver_id": source[0], "boot_id": source[1], "raw": copy.deepcopy(row),
+                          "observed_monotonic_lower_s": now - age if age is not None else None,
+                          "observed_at_lower_ms": int(1000 * (wall_time - age)) if age is not None else None})
+        return {"units": "mm", "sensors": heads}
 
     def for_camera(self,frame,name,cal,camera_mount=None):
         with self.lock:

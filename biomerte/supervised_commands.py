@@ -48,6 +48,41 @@ def supported(action):
     return action['contract'] in CONTRACTS
 
 
+def redeliver_completed(worker, action):
+    """Send an exact terminal outbox across failover without admitting a launch."""
+    if not supported(action):
+        return False
+    row = worker.db.execute(
+        "SELECT p.signature,p.adapter,p.schema FROM supervised_pending p "
+        "JOIN actions a ON a.id=p.id AND a.signature=p.signature "
+        "WHERE p.id=? AND a.state IN ('succeeded','failed')", (action['id'],)).fetchone()
+    if not row:
+        return False
+    fields = ('contract', 'inputs', 'resource', 'generation', 'lease')
+    signature = row[0]
+    if signature != digest([action[k] for k in fields]):
+        raise Fault('Runner recovery identity conflict', 409)
+    def matches(receipt):
+        if (receipt.get('id'), receipt.get('provider'), receipt.get('generation')) != (
+                action['id'], worker.remote.node, action['generation']):
+            return False
+        identity = (receipt.get('identity_digest') if receipt.get('result_expired')
+                    else digest([receipt.get(k) for k in fields]))
+        return identity == signature
+    receipt = worker.remote.call('cap.status', {'operation': action['id'], 'recovery': True})
+    if not matches(receipt):
+        raise Fault('Restored controller has no matching execution identity', 409)
+    if receipt['state'] == 'queued':
+        # The restored head predates the claim. The current controller must
+        # recheck the original lease, generation and authorization for it.
+        claim = worker.remote.call('provider.claim', dict(provider=worker.remote.node,
+                                  operation=action['id'], generation=action['generation']))
+        if not matches(claim) or claim.get('state') != 'claimed':
+            raise Fault('Restored controller did not reclaim this execution identity', 409)
+    finish(worker, action, json.loads(row[1]), json.loads(row[2]), signature, delivery_only=True)
+    return True
+
+
 def resume(worker, action):
     initialize(worker)
     row = worker.db.execute('SELECT signature,action,adapter,schema FROM supervised_pending WHERE id=?',
@@ -90,7 +125,7 @@ def publication_id(signature, name, arguments):
     return 'supervised-' + digest([signature, name, arguments])
 
 
-def finish(worker, action, adapter, schema, signature):
+def finish(worker, action, adapter, schema, signature, *, delivery_only=False):
     root = os.path.join(os.path.dirname(worker.path), 'command-runners')
     directory = runner.location(root, action['id'])
     request = {'operation': action['id'], 'inputs': action['inputs'],
@@ -109,6 +144,8 @@ def finish(worker, action, adapter, schema, signature):
         cleanup(worker, action, adapter, signature)
         return
     state, out = local[1], json.loads(local[2])
+    if delivery_only and state not in ('succeeded', 'failed'):
+        raise Fault('A terminal local receipt is required for redelivery', 409)
     if state == 'uncertain':
         observation = runner.ensure(root, action['id'], signature, adapter['argv'], request, worker.timeout)
         next_report = 0
