@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from biomerte.checkpoint_archive import CheckpointArchive
-from biomerte.checkpoint_chunks import STATE_FORMAT, canonical, iter_records
+from biomerte.checkpoint_chunks import ChunkError, STATE_FORMAT, canonical, iter_records, state_blocks
 from biomerte.service_checkpoint import CheckpointError, CheckpointStore, checkpoint_ref, same_ref, select_current
 from biomerte.service_daemon import CheckpointHelper
 from biomerte.store import Fault
@@ -262,14 +262,16 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
             objects = ArchiveObjects()
             archive = objects.connect(owner)
             def state(lease_state, generation):
-                raw = canonical([["leases", "lease", {"state": lease_state, "generation": generation}]])
-                prefix = hashlib.sha256(b"lease").hexdigest()[:2]
-                shard = owner.store.chunks.write_shard("leases", prefix, raw)
-                return dict(format=STATE_FORMAT, site="house", authority="authority", shards=[shard])
+                shards = []
+                for key in ("rover", "spider"):
+                    raw = canonical([["leases", key, {"state": lease_state, "generation": generation}]])
+                    prefix = hashlib.sha256(key.encode()).hexdigest()[:2]
+                    shards.append(owner.store.chunks.write_shard("leases", prefix, raw))
+                return dict(format=STATE_FORMAT, site="house", authority="authority", shards=shards)
             try:
                 held = owner.store.bootstrap(state("held", 1), {"source_receipt": "paired"})
-                block = held["payload"]["state"]["shards"][0]["blocks"][0]["digest"]
-                standby.store.chunks.put(owner.store.chunks.get(block), block)
+                for block in state_blocks(held["payload"]["state"]):
+                    standby.store.chunks.put(owner.store.chunks.get(block), block)
                 standby.store.install(held)
                 released = owner.store.advance(state("released", 2), binding)
                 ref = checkpoint_ref(released)
@@ -280,11 +282,26 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     select_current("runtime", objects.head, {"pi": standby.store.head()}, ["mac", "pi"], "two")
                 owner.store.close()
                 shutil.rmtree(pathlib.Path(directory) / "mac")
-                restored = await objects.connect(standby).restore(successor, objects.head)
+                recovery = objects.connect(standby)
+                refs = state_blocks(released["payload"]["state"])
+                last = list(refs)[-1]
+                bad_data = recovery.encrypt("block", last, b"x" * refs[last])
+                with patch.dict(objects.blocks[last], data=bad_data):
+                    with self.assertRaisesRegex(ChunkError, "digest mismatch"):
+                        await recovery.restore(successor, objects.head)
+                self.assertEqual(standby.store.chunks.missing(refs), list(refs))
+                self.assertEqual(standby.store.retained(), [checkpoint_ref(held)])
+
+                chunks = standby.store.chunks
+                with patch.object(chunks, "put_many", wraps=chunks.put_many) as install:
+                    restored = await recovery.restore(successor, objects.head)
+                install.assert_called_once()
+                self.assertEqual(list(install.call_args.args[0]), list(refs))
                 selection = select_current("runtime", objects.head, {"pi": restored}, ["mac", "pi"], "two")
                 restored_packet = standby.store.select_witnessed(selection["head"])
                 rows = list(iter_records(restored_packet["payload"]["state"], standby.store.chunks.get))
-                self.assertEqual([["leases", "lease", {"state": "released", "generation": 2}]], rows)
+                self.assertEqual(rows, [["leases", key, {"state": "released", "generation": 2}]
+                                        for key in ("rover", "spider")])
 
                 # A substituted old root fails authentication against the witnessed digest.
                 objects.roots[ref["digest"]] = archive.encrypt("root", held["digest"], canonical(held))

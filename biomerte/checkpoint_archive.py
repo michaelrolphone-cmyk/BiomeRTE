@@ -297,13 +297,15 @@ class CheckpointArchive:
             if not isinstance(blocks, list) or len(blocks) != len(page):
                 raise CheckpointError("Incomplete checkpoint archive recovery")
             def install_page():
+                decoded = {}
                 for key, block in zip(page, blocks):
                     if block.get("digest") != key or block.get("bytes") != refs[key]:
                         raise CheckpointError("Archive block differs from signed root")
                     raw = self.decrypt("block", key, block["data"])
                     if len(raw) != refs[key]:
                         raise CheckpointError("Incorrect archive block size")
-                    self.helper.store.chunks.put(raw, key)
+                    decoded[key] = raw
+                self.helper.store.chunks.put_many(decoded)
             await asyncio.to_thread(install_page)
         await self.helper.transport.validate(binding)
         await asyncio.to_thread(self.helper.store.retain, packet)
