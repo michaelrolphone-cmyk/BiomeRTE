@@ -99,6 +99,8 @@ class ChunkStore:
         os.chmod(self.directory, 0o700)
         self.lock = threading.RLock()
         self.verified = {}
+        self.durable_names = {}
+        self.durable_directory = None
         self.latest_ctime_ns = {}
         self.inventories = {}
 
@@ -109,6 +111,7 @@ class ChunkStore:
         fd = os.open(self.directory, os.O_RDONLY)
         try:
             os.fsync(fd)
+            return self._identity(os.fstat(fd))
         finally:
             os.close(fd)
 
@@ -116,24 +119,48 @@ class ChunkStore:
     def _identity(st):
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
+    def _forget(self, key):
+        self.verified.pop(key, None)
+        self.durable_names.pop(key, None)
+
+    def _confirm_names(self, keys):
+        """Under the chunk lock, prove these exact verified names survived a directory barrier."""
+        before = self._identity(os.stat(self.directory))
+        if before == self.durable_directory and all(
+                key in self.verified and self.durable_names.get(key) == self.verified[key] for key in keys):
+            return
+        self.durable_directory = None  # A failed barrier cannot enable a retry to skip it.
+        synced = self._sync_directory()
+        if synced != before or self._identity(os.stat(self.directory)) != before:
+            raise ChunkError("Chunk directory changed during durability barrier")
+        for key in keys:
+            identity = self.verified.get(key)
+            if identity is not None and self.durable_names.get(key) != identity:
+                if self._identity(os.stat(self._path(key), follow_symlinks=False)) != identity:
+                    raise ChunkError("Verified block changed during durability barrier")
+                self.durable_names[key] = identity
+        self.durable_directory = before
+
     def has(self, key, size=None):
         with self.lock:
             path = self._path(key)
             try:
                 st = os.stat(path, follow_symlinks=False)
                 if not __import__("stat").S_ISREG(st.st_mode):
+                    self._forget(key)
                     return False
                 if not 0 < st.st_size <= BLOCK_BYTES or (size is not None and st.st_size != size):
+                    self._forget(key)
                     return False
                 identity = self._identity(st)
                 latest = max(st.st_ctime_ns, self.latest_ctime_ns.get(st.st_dev, st.st_ctime_ns))
                 self.latest_ctime_ns[st.st_dev] = latest
                 if self.verified.get(key) == identity:
                     return True
+                self._forget(key)
                 with open(path, "rb") as source:
                     raw = source.read(BLOCK_BYTES + 1)
                 if len(raw) != st.st_size or hashlib.sha256(raw).hexdigest() != key:
-                    self.verified.pop(key, None)
                     return False
                 # A concurrent external rewrite is not a verification receipt.
                 if self._identity(os.stat(path, follow_symlinks=False)) != identity:
@@ -145,7 +172,7 @@ class ChunkStore:
                     self.verified[key] = identity
                 return True
             except FileNotFoundError:
-                self.verified.pop(key, None)
+                self._forget(key)
                 return False
 
     def put(self, raw, expected_digest=None):
@@ -191,14 +218,15 @@ class ChunkStore:
                     # fsync finishes, including on the first writeback error.
                     with ThreadPoolExecutor(max_workers=4) as pool:
                         list(pool.map(os.fsync, descriptors))
+            if staged:
+                self.durable_directory = None
             for key, name in staged.items():
+                self._forget(key)
                 os.replace(name, self._path(key))
-            # A retry may find all names present after an earlier failed
-            # directory sync. Existing contents still need this barrier.
-            self._sync_directory()
             for key, raw in blocks.items():
                 if not self.has(key, len(raw)):
                     raise ChunkError("Stored block did not verify")
+            self._confirm_names(blocks)
         return [{"digest": key, "bytes": len(raw), "durable": True} for key, raw in blocks.items()]
 
     def get(self, key):
@@ -208,7 +236,7 @@ class ChunkStore:
             with open(self._path(key), "rb") as source:
                 raw = source.read(BLOCK_BYTES + 1)
             if len(raw) > BLOCK_BYTES or hashlib.sha256(raw).hexdigest() != key:
-                self.verified.pop(key, None)
+                self._forget(key)
                 raise ChunkError("Controller block corruption")
             return raw
 
@@ -231,9 +259,7 @@ class ChunkStore:
                     else:
                         absent.add(key)
                 if len(absent) < len(sizes):
-                    # A reopened helper can discover renamed blocks from a failed
-                    # writer. Barrier every positive result, including reuploads.
-                    self._sync_directory()
+                    self._confirm_names(sizes.keys() - absent)
                 return [key for key in sizes if key in absent]
         finally:
             with self.lock:
@@ -256,7 +282,7 @@ class ChunkStore:
         keep = set(keep)
         def unlink(path, name):
             os.unlink(path)
-            self.verified.pop(name, None)
+            self._forget(name)
             for wanted, removed in self.inventories.values():
                 if name in wanted:
                     removed.add(name)

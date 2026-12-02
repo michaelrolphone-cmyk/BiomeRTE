@@ -239,6 +239,54 @@ class Blocks(unittest.TestCase):
             self.assertEqual(chunks.missing([*keys, missing]), [missing])
             sync.assert_called_once_with()
 
+    def test_only_an_unchanged_verified_name_reuses_a_completed_directory_barrier(self):
+        chunks, raw = self.store.chunks, b"original immutable data"
+        key = chunks.put(raw)["digest"]
+        path = pathlib.Path(chunks.directory) / key
+        # An independently observed later filesystem ctime makes this identity
+        # reusable. Wall-clock passage alone cannot disambiguate a coarse tick.
+        other = chunks.put(b"later directory entry")["digest"]
+        metadata = path.stat()
+        chunks.latest_ctime_ns[metadata.st_dev] = max(chunks.latest_ctime_ns[metadata.st_dev],
+                                                       metadata.st_ctime_ns + 1)
+        with patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual([], chunks.missing([key]))
+            sync.assert_called_once_with()
+            self.assertEqual([], chunks.missing([key]))
+            self.assertTrue(chunks.put(raw)["durable"])
+            sync.assert_called_once_with()
+        with patch.object(ChunkStore, "_sync_directory", side_effect=OSError("failed barrier")):
+            with self.assertRaisesRegex(OSError, "failed barrier"):
+                ChunkStore(chunks.directory).missing([key])
+            replacement = path.with_name(".replacement")
+            replacement.write_bytes(raw)
+            os.replace(replacement, path)
+            for confirm in (lambda: chunks.missing([key]), lambda: chunks.put(raw)):
+                with self.assertRaisesRegex(OSError, "failed barrier"):
+                    confirm()
+        self.assertEqual([], chunks.missing([key]))
+        chunks.prune({other}, staging_budget=0)
+        self.assertEqual([key], chunks.missing([key]))
+
+    def test_ambiguous_file_tick_and_changed_directory_cannot_certify_a_future_barrier(self):
+        chunks, raw = self.store.chunks, b"only observed ctime"
+        key = chunks.put(raw)["digest"]
+        with patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual([], chunks.missing([key]))
+            self.assertTrue(chunks.put(raw)["durable"])
+            self.assertEqual(2, sync.call_count)
+        sync_directory = chunks._sync_directory
+        def changed_after_sync():
+            before = sync_directory()
+            (pathlib.Path(chunks.directory) / ".unrelated").touch()
+            return before
+        with patch.object(chunks, "_sync_directory", side_effect=changed_after_sync):
+            with self.assertRaisesRegex(ChunkError, "directory changed"):
+                chunks.missing([key])
+        with patch.object(chunks, "_sync_directory", side_effect=OSError("failed retry")):
+            with self.assertRaisesRegex(OSError, "failed retry"):
+                chunks.missing([key])
+
     def test_same_length_corruption_is_detected_after_verified_upload(self):
         desc = shard(self.store.chunks)
         state = root([desc])
