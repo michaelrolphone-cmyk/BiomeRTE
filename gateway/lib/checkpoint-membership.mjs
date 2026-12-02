@@ -78,17 +78,24 @@ function cachedPages(db, ns, links) {
     AND id IN (SELECT value->>1 FROM json_each(?))`, ns, JSON.stringify(links));
 }
 
-export async function reserveSeal(db, ns, ref, unique, membership, keys) {
+export async function reserveSeal(db, ns, ref, unique, membership, keys, witness, scope) {
+  // Read admissibility and condition the staging write in the same D1 transaction.
+  // A current-head retry is legal only for its original digest.
+  const allowed = `NOT EXISTS (SELECT 1 FROM service_witness_heads WHERE witness=? AND service_id=?
+    AND (scope_digest IS NOT ? OR sequence>? OR (sequence=? AND digest IS NOT ?)))`;
+  const fence = [witness, ref.service_id, scope, ref.sequence, ref.sequence, ref.digest];
   // A replay must leave no staged objects, even if its exact legacy membership
   // has to be checked separately. A new seal reserves every pack before R2.
-  const [prior, , cached] = await db.batch([
+  const [admitted, prior, , cached] = await db.batch([
+    statement(db, `SELECT ${allowed} AS allowed`, ...fence),
     sealedRoot(db, ns, ref),
     statement(db, `INSERT INTO checkpoint_archive_packs(key,ns,created)
-      SELECT value,?,unixepoch() FROM json_each(?) WHERE NOT EXISTS
+      SELECT value,?,unixepoch() FROM json_each(?) WHERE ${allowed} AND NOT EXISTS
         (SELECT 1 FROM checkpoint_archive_roots WHERE ns=? AND seq=? AND digest=?)`,
-      ns, JSON.stringify(keys), ns, ref.sequence, ref.digest),
+      ns, JSON.stringify(keys), ...fence, ns, ref.sequence, ref.digest),
     cachedPages(db, ns, membership.links)
   ]);
+  if (!admitted.results[0]?.allowed) throw Object.assign(new Error('Checkpoint scope changed or checkpoint is stale'), {status:409});
   return {matches: await matchesSeal(db, ns, ref, unique, membership, prior.results[0]),
     existing: new Set(cached.results.map(row => row.id))};
 }

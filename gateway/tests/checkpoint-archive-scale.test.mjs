@@ -360,12 +360,21 @@ test('one D1 preflight reserves both packs before R2 and one publication commits
     calls.push('R2');
     return put(key,data,options);
   });
-  await f.ok('seal-delta',next.checkpoint,{...next.seal,delta});
-  assert.deepEqual(calls,['first','batch','R2','R2','R2','batch']);
+  const seal=()=>f.send('seal-delta',next.checkpoint,{...next.seal,delta});
+  function stages(reply){
+    assert.equal(reply.status,200);
+    return reply.headers.get('Server-Timing').split(', ').map(metric=>{
+      const match=/^([a-z0-9]+);dur=([0-9]+\.[0-9])$/.exec(metric);
+      assert.ok(match,metric);
+      return match[1];
+    });
+  }
+  assert.deepEqual(stages(await seal()),['placement','prepare','membership','reserve','r2','commit']);
+  assert.deepEqual(calls,['batch','R2','R2','R2','batch']);
   const writes=changes(f), objects=f.bucket.objects.size;
   calls.length=0;
-  await f.ok('seal-delta',next.checkpoint,{...next.seal,delta});
-  assert.deepEqual(calls,['first','batch']);
+  assert.deepEqual(stages(await seal()),['placement','prepare','membership','reserve']);
+  assert.deepEqual(calls,['batch']);
   assert.equal(changes(f),writes);
   assert.equal(f.bucket.objects.size,objects);
   await f.commit(next.checkpoint,base.checkpoint);
@@ -374,6 +383,28 @@ test('one D1 preflight reserves both packs before R2 and one publication commits
     const got=await f.ok('blocks',next.checkpoint,{digests:rows.map(r=>r.digest)});
     assert.deepEqual(got.blocks.map(row=>hash(open(row.data))),rows.map(row=>row.digest));
   }
+});
+
+test('stale, conflicting and cross-scope seals reserve no packs or encrypted objects', async t => {
+  const f=await fixture(t), first=block('first head'), next=block('next head');
+  const prior=root(1,[first]), live=root(2,[first,next]);
+  await f.ok('seal-delta',prior.checkpoint,{...prior.seal,delta:[first]});
+  await f.commit(prior.checkpoint);
+  await f.ok('seal-delta',live.checkpoint,{...live.seal,delta:[next]});
+  await f.commit(live.checkpoint,prior.checkpoint);
+  const before=changes(f), objects=f.bucket.objects.size;
+  for(const [checkpoint,extra] of [
+    [prior.checkpoint, {}],
+    [{...live.checkpoint,digest:'1'.repeat(64)}, {}],
+    [live.checkpoint, {scope_digest:'2'.repeat(64)}]
+  ]){
+    const reply=await f.send('seal-delta',checkpoint,{...live.seal,delta:[next],...extra});
+    assert.equal(reply.status,409);
+    assert.equal(reply.headers.has('Server-Timing'),false);
+  }
+  assert.equal(changes(f),before);
+  assert.equal(f.bucket.objects.size,objects);
+  await readAll(f,live.checkpoint,[first,next]);
 });
 
 test('collection during R2 may evict a cached page while its exact blocks still permit a seal', async t => {

@@ -131,7 +131,7 @@ async function fixture(t, handler = checkpointArchive) {
       body: JSON.stringify({binding, scope_digest: scope, checkpoint, ...fields})});
     const response = await route(req, env);
     const body = await response.json();
-    return {status: response.status, body};
+    return {status: response.status, body, headers: response.headers};
   }
   async function ok(action, checkpoint, fields) {
     const reply = await send(action, checkpoint, fields);
