@@ -1175,15 +1175,26 @@ class VisionService:
         except (ValueError, TypeError):
             pass
         tick = frame.get("receive_decode_monotonic_s")
+        monotonic_now = time.monotonic()
         if current_session and isinstance(tick, (int, float)):
-            age = max(0.0, time.monotonic()-tick)
+            age = max(0.0, monotonic_now-tick)
+        capture = capture_timing_fields(frame, monotonic_now) if current_session else {}
+        capture_age = capture.get("capture_age_upper_s")
+        freshness_age = age
+        if frame.get("capture_host_monotonic_interval_s") is not None:
+            # A buffered image can be decoded now after spending seconds in flight.
+            # Use the oldest possible capture time to certify its freshness.
+            freshness_age = capture_age
+            valid_until = ((now + timedelta(seconds=threshold-capture_age)).isoformat()
+                           if capture_age is not None else None)
         return {
-            "receive_decode_age_s": age, "capture_age_s": None,
+            **capture, "receive_decode_age_s": age, "capture_age_s": capture_age,
+            "capture_age_semantics": "upper_bound" if capture else None,
             "assessed_at_mac_utc": now.isoformat(),
             "valid_until_mac_utc": valid_until,
             "is_current_session": current_session,
             "is_fresh": current_session and self._lifecycle_state == "running"
-                        and age is not None and age <= threshold,
+                        and freshness_age is not None and freshness_age <= threshold,
             "lifecycle": self._lifecycle_state,
             "freshness_threshold_s": threshold,
             "delivery_latency_included": False,

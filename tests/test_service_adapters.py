@@ -602,6 +602,8 @@ class ActivationHealthTests(StagedCase):
         self.assertFalse(self.report())
 
     def test_watchdog_expires_while_daemon_clock_read_is_blocked(self):
+        # The real watchdog starts a separate child-removal job which writes SQLite.
+        self.addCleanup(self.runner.close)
         admitted = self.fenced()
         child = self.runner.containers[self.value["id"]]
         entered, release = threading.Event(), threading.Event()
