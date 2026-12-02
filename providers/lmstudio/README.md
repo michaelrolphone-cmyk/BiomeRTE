@@ -23,6 +23,17 @@ support. The consolidated controller preserves that filter together with HA,
 without changing default ChatGPT/Grok routing. Its regression test checks both
 the named LM Studio receiver and the default ChatGPT receiver.
 
+A headless Mac can instead use a dedicated signed site peer. Enroll its public
+key with `peer.trust`, granting only `delegation.target:lmstudio`,
+`delegation.worker.feed`, `delegation.worker.get`, `delegation.worker.claim` and
+`delegation.worker.complete`. Keep the private RSA key in the agent's
+mode-0600 `delegation-key.pem`. Set `delegation-peer.json` to an object with the
+site ID in `site`, the enrolled fingerprint in `actor`, and the HTTPS managed
+runtime call URL in `url`. The installed Mac terminal runtime must support that
+signed route. Restart the agent. It resumes its SQLite feed cursor, checks the
+current invitation and renews its claim during inference. Revoking the peer
+disables this route.
+
 For coding, LM Studio's OpenAI-compatible tool-calling endpoint chooses tools.
 The adapter executes them through the local MCP server. The official filesystem
 server provides reads, searches, edits, writes, directory operations, and moves.

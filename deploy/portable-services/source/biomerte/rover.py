@@ -25,6 +25,8 @@ class Rover:
         self.closed = False
         self.tasks = []
         self.map_head = None
+        self.vision_retry_window = self.vision_idle_seconds
+        self.last_vision_media = 0.0
         self.bootstrap = {}
 
     @property
@@ -108,6 +110,9 @@ class Rover:
                     else:
                         queues[lane].put_nowait(message)
                 return
+            if lane == 'vision' and (unused or metadata.get('type') in ('frame', 'telemetry', 'sensor_tick')):
+                self.vision_retry_window = self.vision_idle_seconds
+                self.last_vision_media = time.monotonic()
             revision = metadata.get('map_revision') if lane == 'vision' else metadata.get('revision')
             identity = metadata.get('map_id')
             if isinstance(identity, str) and type(revision) is int and revision >= 0:
@@ -282,6 +287,9 @@ class Rover:
                     status = getattr(getattr(error, 'response', None), 'status_code', None)
                 close = getattr(error, 'rcvd', None)
                 if isinstance(error, StalledVision):
+                    # A powered-down board produces no frames across a fresh grant
+                    # either. Reduce repeated reservations until media returns.
+                    self.vision_retry_window = min(120, 2 * self.vision_retry_window)
                     raise
                 if close and close.code == 1008 and close.reason in ('Stream revoked', 'Stream rejected'):
                     raise StalledVision(close.reason) from error
@@ -345,17 +353,14 @@ class Rover:
             async def receive():
                 revision=None
                 messages = socket.__aiter__()
-                loop = asyncio.get_running_loop()
-                deadline = loop.time() + self.vision_idle_seconds
+                opened_at = time.monotonic()
                 while True:
                     try:
                         if lane == 'vision':
-                            message = await asyncio.wait_for(anext(messages), max(0, deadline - loop.time()))
-                            meta, _ = decode(message, None)
-                            if meta.get('type') not in ('sensor_manifest', 'world_snapshot', 'stream_status'):
-                                deadline = loop.time() + self.vision_idle_seconds
+                            deadline = max(opened_at, self.last_vision_media) + self.vision_retry_window
+                            message = await asyncio.wait_for(messages.__anext__(), max(0, deadline-time.monotonic()))
                         else:
-                            message = await anext(messages)
+                            message = await messages.__anext__()
                     except StopAsyncIteration:
                         break
                     except asyncio.TimeoutError as error:

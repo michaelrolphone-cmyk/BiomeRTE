@@ -705,7 +705,13 @@ def worker_feed(tx, ctx, after=0, limit=16):
     target = worker_target(ctx)
     page = delegation_feed(tx, ctx, after, limit)
     rows = page['events']
-    return {'events': [row for row in rows if row['target'] == target],
+    pending = []
+    for row in rows:
+        if row['target'] == target:
+            wait = tx.get('waits', row['data']['delegation_id'])
+            if wait and wait['state'] == 'open' and tx.get('runs', wait['run'], {}).get('state') == 'running':
+                pending.append(row)
+    return {'events': pending,
             'after': rows[-1]['seq'] if rows else after, 'high': page['high']}
 
 

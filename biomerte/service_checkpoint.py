@@ -203,8 +203,9 @@ class CheckpointStore:
             return json.loads(row[0]) if row else None
 
     def head(self):
-        packet = self.packet()
-        return checkpoint_ref(packet) if packet else None
+        with self.lock:
+            row = self.db.execute("SELECT sequence,digest FROM packets WHERE singleton=1").fetchone()
+            return dict(service_id=self.service_id, sequence=row[0], digest=row[1]) if row else None
 
     def install(self, packet):
         """Commit before acknowledging. Same packet is idempotent; rollback is refused."""
