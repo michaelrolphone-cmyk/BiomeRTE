@@ -63,7 +63,7 @@ class ProfileTests(unittest.TestCase):
                         self.assertIn(contract, supported_contracts(health))
                         cfg = dict(identity, resource="vision-test", slots=2, provider="p", fresh_sensor_reads=True)
                         self.assertEqual(offer(cfg, contract, "ready")["configuration"],
-                                         {"write": False, "fresh_samples": True})
+                                         {"write": False, "fresh_samples": True, "guard_layout": "reader_slots"})
                         initial = client.query("robot.lidar.snapshot", {})["sensors"]
                         self.assertEqual([row["facing"] for row in initial], expected)
                         self.assertTrue(all(row["reason"] == "no_range_observation" and row["raw"] is None

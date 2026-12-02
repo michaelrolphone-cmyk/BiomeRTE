@@ -311,12 +311,13 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
                 h.archive_recoverable = None
                 h.archive_gc = None
                 h.publication_workers = AsyncMock(return_value=workers)
-                peer_started, archive_started = asyncio.Event(), asyncio.Event()
+                peer_started, archive_started, overlapped = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
                 async def send(*args):
                     peer_started.set()
                     # Force overlap independent of the test machine's speed.
                     await asyncio.wait_for(archive_started.wait(), .5)
+                    overlapped.set()
                     if not peer_ok:
                         raise Fault("Peer transfer interrupted", 503)
 
@@ -347,7 +348,7 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
                         await h.publish_packet(b, packet, workers)
                     h.transport.request.assert_not_awaited()
                     h.store.published.assert_not_called()
-                self.assertTrue(peer_started.is_set() and archive_started.is_set())
+                self.assertTrue(overlapped.is_set())
                 h.archive.seal.assert_awaited_once_with(b, packet)
 
     async def test_compact_publication_negotiates_then_reverts_to_full_for_returning_peer(self):
