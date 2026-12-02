@@ -2,6 +2,7 @@
 import asyncio
 import json
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import time
@@ -72,3 +73,29 @@ class LocalMotion(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "actuator_reply_unavailable"):
             await self.route.motion_request(self.intent())
         self.assertEqual(self.commands, [])
+
+    async def test_partial_native_record_does_not_disconnect_subscriber(self):
+        from aiohttp import web
+        from biomerte.stream_router import decode, frame
+
+        requests = []
+        async def media(request):
+            requests.append(request.path)
+            metadata = dict(robot_id="spider", type="sensor_manifest")
+            record = frame(metadata, b"")
+            body = struct.pack("!I", len(record)) + record
+            return web.Response(body=body[:6] if len(requests) == 1 else body)
+
+        app = web.Application()
+        app.router.add_get("/v1/live", media)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        self.addAsyncCleanup(runner.cleanup)
+        path = self.directory / "vision.sock"
+        await web.UnixSite(runner, str(path)).start()
+        path.chmod(0o600)
+        self.route.envelope = lambda metadata, resource: metadata
+        async with self.route.subscribe() as queues:
+            value = await asyncio.wait_for(queues["vision"].get(), 2)
+        self.assertEqual(decode(value)[0]["robot_id"], "spider")
+        self.assertEqual(requests, ["/v1/live", "/v1/live"])
