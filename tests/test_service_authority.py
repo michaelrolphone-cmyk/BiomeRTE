@@ -142,6 +142,21 @@ class AuthorityTests(unittest.TestCase):
             lambda tx:tx.need("leases",marker["leases"][self.resource]),read_only=True)
         self.assertEqual(lease["generation"],185)
 
+    def test_discovery_requires_scoped_peer_and_excludes_builtin_rows(self):
+        with self.assertRaises(Fault):
+            self.authority.call(self.envelope("cap.discover", {}), False)
+        def grant_discovery(tx):
+            peer = tx.need("peers", self.actor)
+            tx.put("peers", self.actor, dict(peer, scopes=peer["scopes"] + ["cap.discover"]))
+        self.app.stores["site"].execute(grant_discovery)
+        catalog = self.authority.call(self.envelope("cap.discover", {}), False)
+        self.assertEqual([item["id"] for item in catalog["contracts"]], ["relay.test:1"])
+        self.assertEqual([item["id"] for item in catalog["offers"]], [self.offer["id"]])
+        with self.assertRaises(Fault):
+            self.authority.call(self.envelope("cap.discover", {"contract":"core.echo:1"}), False)
+        with self.assertRaises(Fault):
+            self.authority.call(self.envelope("cap.discover", {}), True)
+
     def test_multiple_capacity_resource_is_rejected(self):
         self.app.stores["site"].execute(lambda tx:tx.put("_capacity",self.resource,2))
         with self.assertRaises(Fault):

@@ -684,6 +684,55 @@ def delegation(tx, key):
     return w
 
 
+def worker_target(ctx):
+    targets = [s[len('delegation.target:'):] for s in (ctx.permissions or ())
+               if s.startswith('delegation.target:')]
+    if len(targets) != 1:
+        raise Fault('One enrolled delegation target required', 403)
+    return targets[0]
+
+
+def worker_wait(tx, ctx, id):
+    w = delegation(tx, id)
+    if w['to'] != worker_target(ctx):
+        raise Fault('Delegation outside worker grant', 403)
+    return w
+
+
+@op('delegation.worker.feed', 'after?:int limit?:int', False)
+def worker_feed(tx, ctx, after=0, limit=16):
+    """Return this worker's durable event references and a cursor over the scanned page."""
+    target = worker_target(ctx)
+    page = delegation_feed(tx, ctx, after, limit)
+    rows = page['events']
+    return {'events': [row for row in rows if row['target'] == target],
+            'after': rows[-1]['seq'] if rows else after, 'high': page['high']}
+
+
+@op('delegation.worker.get', 'id:str', False)
+def worker_get(tx, ctx, id):
+    w = worker_wait(tx, ctx, id)
+    return dict(w, run_state=tx.need('runs', w['run'])['state'])
+
+
+@op('delegation.worker.claim', 'id:str claimant:str')
+def worker_claim(tx, ctx, id, claimant):
+    w = worker_wait(tx, ctx, id)
+    if w.get('claimant') and w.get('worker_actor') != ctx.actor:
+        raise Fault('Delegation claimed by another worker', 409)
+    w = delegation_claim(tx, ctx, id, claimant)
+    w['worker_actor'] = ctx.actor
+    return tx.put('waits', id, w)
+
+
+@op('delegation.worker.complete', 'id:str claimant:str result?:obj error?:str')
+def worker_complete(tx, ctx, id, claimant, result=None, error=None):
+    w = worker_wait(tx, ctx, id)
+    if w.get('worker_actor') != ctx.actor:
+        raise Fault('Worker does not hold this claim', 403)
+    return delegation_complete(tx, ctx, id, claimant, result, error)
+
+
 @op('delegation.get', 'id:str', False)
 def delegation_get(tx, ctx, id):
     """Read the authoritative request, context, expected output and current state."""
@@ -715,6 +764,7 @@ def delegation_release(tx, ctx, id, claimant):
     if w['state'] != 'open' or w.get('claimant') != claimant:
         raise Fault('Not the active delegation claim', 409)
     del w['claimant']
+    w.pop('worker_actor', None)
     return tx.put('waits', id, w)
 
 

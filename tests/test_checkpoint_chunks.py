@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -834,7 +835,7 @@ class Publisher(unittest.IsolatedAsyncioTestCase):
         from biomerte.service_daemon import CheckpointHelper
         from unittest.mock import AsyncMock
         helper = CheckpointHelper.__new__(CheckpointHelper)
-        helper.store = types.SimpleNamespace(chunks=self.blocks)
+        helper.store = types.SimpleNamespace(chunks=self.blocks, lock=threading.RLock())
         helper.validate = AsyncMock()
         self.daemon.checkpoint_bulk_upload = True
         pages = []
@@ -938,7 +939,7 @@ class Publisher(unittest.IsolatedAsyncioTestCase):
         from biomerte.store import Fault
         from unittest.mock import AsyncMock
         helper = CheckpointHelper.__new__(CheckpointHelper)
-        helper.store = types.SimpleNamespace(chunks=self.blocks)
+        helper.store = types.SimpleNamespace(chunks=self.blocks, lock=threading.RLock())
         helper.validate = AsyncMock(side_effect=[None, Fault("binding superseded", 409)])
         self.daemon.checkpoint_bulk_upload = True
         self.add("first", "data")

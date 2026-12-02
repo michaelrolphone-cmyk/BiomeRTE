@@ -1,5 +1,7 @@
 import {controllerFence,copyFenceHeaders} from './authority-fence.mjs';
 import {logProviderFailure} from './diagnostics.mjs';
+import {declaredServiceScope,logicalServiceCall} from './service-authorities.mjs';
+import {projectLogicalOffers} from './logical-catalog.mjs';
 // One durable site runtime, independent of the two physical gateway links.
 // Only owner-authenticated runTool calls may use the dedicated operator signer.
 const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -385,10 +387,35 @@ export async function controllerRuntimeTool(env,name,args){
  if(name==='biome_invoke'&&/^gateway\.events\./.test(args.operation))return failure(fault('Use the authenticated event subscription methods',403));
  try{
   const config=await controllerRuntimeConfig(env);
-  if(!config||!addresses(config,args.controller))return null;
+  if(!config)return null;
+  async function scopedCall(authority,operation,arguments_,id) {
+   const envelope={site:config.site,realm:'site',operation,arguments:arguments_,id,controller:authority};
+   const raw=JSON.stringify(await signEnvelope(env,config,envelope));
+   const response=await logicalServiceCall(env,{authority},raw);
+   if(!response)throw fault('Logical authority route unavailable');
+   const body=await response.json();
+   if(!response.ok||!Object.hasOwn(body,'result'))throw upstreamFault(response.status,body.error);
+   const result=body.result;
+   if(!object(result))return result;
+   const routed={...result,controller:authority};
+   for(const field of ['next_call','status_query'])
+    if(result[field])routed[field]={...result[field],controller:authority};
+   if(response.status===202)Object.assign(routed,{status:202,durability:body.durability,request_id:id});
+   return routed;
+  }
+  const selected=args.controller!==undefined?declaredServiceScope(env,'authority',args.controller):
+   name==='biome_invoke'&&['cap.acquire','cap.submit'].includes(args.operation)?
+    declaredServiceScope(env,'resource',args.arguments.resource??args.arguments.placement?.resource):null;
+  if(selected&&name==='biome_invoke')
+   return success(await scopedCall(selected.authority,args.operation,args.arguments,args.request_id));
+  if(!addresses(config,args.controller))return null;
   const observed={};
   if(name==='biome_invoke'){
-   const value=await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller,30000,observed);
+   let value=await operatorCall(env,config,args.operation,args.arguments,args.request_id,args.controller,30000,observed);
+   if(env.SERVICE_AUTHORITY_DECLARATIONS && (args.operation==='cap.discover' ||
+      ['system.discovery','discovery.page'].includes(args.operation)&&['offers','contracts'].includes(value.section)))
+    value=await projectLogicalOffers(value, provider=>declaredServiceScope(env,'provider',provider),
+      authority=>scopedCall(authority,'cap.discover',{},'catalog-'+crypto.randomUUID()));
    const reply=success(value);
    if(value?.status===202&&value.durability==='durability_pending')reply.structuredContent=value;
    return withFence(reply,observed.fence);

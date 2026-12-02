@@ -19,6 +19,7 @@ constexpr uint8_t tofAddress = 0x29;
 constexpr uint8_t directTofAddress = 0x2b;
 // The installed forward-facing module is connected to the second harness port.
 constexpr uint8_t mountedTofPorts[] = {1};
+constexpr uint8_t maxProbeAttempts = 3;
 #if defined(CONFIG_SCCB_HARDWARE_I2C_PORT1) && CONFIG_SCCB_HARDWARE_I2C_PORT1
 constexpr int sensorBus = 0;
 #elif defined(CONFIG_SCCB_HARDWARE_I2C_PORT0) && CONFIG_SCCB_HARDWARE_I2C_PORT0
@@ -125,12 +126,14 @@ void lidarWorker(void*) {
     }
     int64_t nextAttempt[2] = {};
     bool online[2] = {};
+    uint8_t attempts[2] = {};
     for (;;) {
         for (uint8_t i : mountedTofPorts) {
             const int64_t now = esp_timer_get_time();
-            if (!online[i] && now < nextAttempt[i]) continue;
+            if (!online[i] && (now < nextAttempt[i] || attempts[i] >= maxProbeAttempts)) continue;
             const bool selected = !mux || selectMuxChannel(i);
             if (!online[i]) {
+                ++attempts[i];
                 online[i] = selected && startRanging(i, mux, online[1 - i]);
                 nextAttempt[i] = esp_timer_get_time() + retryUs;
             }
@@ -146,6 +149,7 @@ void lidarWorker(void*) {
                     fresh.status[zone] = lidarResult.target_status[zone];
                 }
                 gotSample = true;
+                attempts[i] = 0;
             }
             portENTER_CRITICAL(&readingLock);
             auto& previous = latest.grids[i];

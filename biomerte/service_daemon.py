@@ -632,7 +632,12 @@ class CheckpointHelper:
             raise web.HTTPConflict()
         kind = "checkpoint.get" if op == "get" else "checkpoint.chunk." + op.removeprefix("chunk-").replace("-", "_")
         result = await self.worker_reply(dict(body, type=kind, boot_epoch=epoch, **worker), worker, epoch)
-        return web.json_response(result, status=result["status"])
+        response = web.json_response(result, status=result["status"])
+        if op in ("get", "chunk-get", "chunk-get-many"):
+            # Catch-up pulls return a full manifest and base64-encoded SQLite
+            # shards. Negotiate compression with the peer on that direction too.
+            response.enable_compression()
+        return response
 
     async def fetch_chunks(self, b, packet, source):
         await checkpoint_peer.pull_blocks(self, b, packet, source, legacy_restore=True)
@@ -857,6 +862,14 @@ class CheckpointHelper:
             await asyncio.to_thread(self.store.select_witnessed,ref)
             if self.config.get("authority_kind") == "controller":
                 await self.seed_verified_blocks(b, observed, workers)
+                if not selected["reestablish"]:
+                    # After coordinator restart a registered standby may have
+                    # no verified status and no catch-up hint yet. Do not hold
+                    # the exact witnessed owner's activation behind that peer.
+                    responsive = {row["worker_id"] for row in observed["workers"]
+                                  if row.get("status") == 200 and (row.get("result") or {}).get("durable") is True}
+                    workers = {worker: target for worker, target in workers.items()
+                               if worker == self.config["worker_id"] or worker in responsive}
             await self.publish_packet(b,packet,workers,require_all=selected["reestablish"],
                                       reaffirm=ref if head and same_ref(head, ref) else None)
             await self.validate(b)

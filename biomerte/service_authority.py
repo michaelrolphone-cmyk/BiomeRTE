@@ -18,7 +18,7 @@ from .service_checkpoint import binding
 PREPARATION = frozenset(("cap.offer", "cap.withdraw", "provider.poll", "cap.fenced",
                          "provider.result", "cap.status"))
 CALLS = PREPARATION | frozenset((
-    "cap.publish", "cap.registrations", "provider.claim", "cap.acquire", "cap.lease", "cap.leases", "cap.release",
+    "cap.publish", "cap.registrations", "cap.discover", "provider.claim", "cap.acquire", "cap.lease", "cap.leases", "cap.release",
     "cap.invoke", "cap.submit", "stream.open", "stream.attach", "stream.list",
     "stream.inspect", "stream.close"))
 
@@ -158,6 +158,14 @@ class ScopedAuthority:
             name, args, auth = self._check(envelope, preparing)
             result = self.app.call(name, args, envelope["id"], "site", auth=auth,
                                    controller=envelope.get("controller"))
+            if name == "cap.discover":
+                offers = [row for row in result["offers"] if row["contract"] in self.contracts
+                          and row["resource"] in self.resources and row["provider"] in self.providers]
+                ids = {row["id"] for row in offers}
+                contracts = [dict(row, implementations=[item for item in row["implementations"]
+                                                         if item["offer"] in ids])
+                             for row in result["contracts"] if row["id"] in self.contracts]
+                return dict(contracts=contracts, offers=offers)
             if preparing and name == "provider.poll":
                 marker = self.app.stores["site"].execute(
                     lambda tx: tx.need("_service_fences", self.marker), read_only=True)

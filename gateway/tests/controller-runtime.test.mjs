@@ -10,7 +10,7 @@ const keys=generateKeyPairSync('rsa',{modulusLength:2048});
 const actor=createHash('sha256').update(keys.publicKey.export({type:'spki',format:'der'})).digest('hex');
 const declaration={service_id:'site-controller',authority,controller_aliases:[mac,pi],operator_actor:actor};
 class DB{
- constructor(){this.retained=new Map();this.created=false}
+ constructor(){this.retained=new Map();this.scopes=new Map();this.created=false}
  prepare(sql){const db=this;let args=[];return{
   bind(...values){args=values;return this},
   async first(){
@@ -20,11 +20,14 @@ class DB{
     return {site:'site',declaration:db.retained.get('site')??null};
    }
    if(sql.startsWith('SELECT declaration'))return db.retained.has(args[0])?{declaration:db.retained.get(args[0])}:null;
+   if(sql.startsWith('SELECT site FROM controller_config'))return {site:'site'};
+   if(sql.startsWith('SELECT service_id,authority FROM logical_service_scopes'))return db.scopes.get(args.join('|'))??null;
    throw Error('Unexpected query: '+sql);
   },
   async run(){
    if(sql.startsWith('CREATE TABLE')){db.created=true;return {}}
    if(sql.startsWith('INSERT INTO controller_runtime_scopes')){if(!db.retained.has(args[0]))db.retained.set(...args);return {}}
+   if(sql.startsWith('INSERT INTO logical_service_scopes')){db.scopes.set(args.slice(0,3).join('|'),{service_id:args[3],authority:args[4]});return {}}
    throw Error('Unexpected mutation: '+sql);
   }
  }}
@@ -69,6 +72,26 @@ test('unrelated logical services remain outside controller scope',async()=>{
   assert.equal(await controllerRuntimeNative(env(),JSON.stringify(envelope(other))),null);
   assert.equal(calls.length,0);
  });
+});
+test('resource acquisition and its continuation sign for the declared authority',async()=>{
+ const e=env();
+ e.SERVICE_AUTHORITY_DECLARATIONS=JSON.stringify([{service_id:'relays',authority:other,
+  resources:['relay'],providers:['e'.repeat(64)]}]);
+ await fetched(async calls=>{
+  const first=await controllerRuntimeTool(e,'biome_invoke',{operation:'cap.acquire',
+   arguments:{contract:'relay.stream:1',resource:'relay',task:'watch'},request_id:'one'});
+  const lease=JSON.parse(first.content[0].text);
+  assert.equal(lease.controller,other);
+  assert.equal(lease.next_call.controller,other);
+  await controllerRuntimeTool(e,'biome_invoke',{...lease.next_call,request_id:'two'});
+  const bodies=calls.filter(c=>c.url.endsWith('/call')).map(c=>JSON.parse(c.body));
+  assert.deepEqual(bodies.map(x=>[x.controller,x.operation,x.id]),[[other,'cap.acquire','one'],[other,'cap.lease','two']]);
+  for(const {auth,...envelope} of bodies) {
+   assert.equal(auth.actor,actor);
+   assert.ok(verify('RSA-SHA256',Buffer.from(pythonCanonical(envelope)),keys.publicKey,Buffer.from(auth.signature,'base64')));
+  }
+ },url=>url.endsWith('/resolve')?Response.json({service_id:'relays',authority:other}):
+   Response.json({result:{id:'lease',state:'fencing',next_call:{operation:'cap.lease',arguments:{lease:'lease'}}}}));
 });
 test('wrong site and realm are rejected before network forwarding',async()=>{
  await fetched(async calls=>{
