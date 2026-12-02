@@ -39,3 +39,46 @@ The Mac uses the enrolled terminal provider's OAuth transport and shared pooled 
 2. Pin the Pi SSH host key independently in the Mac storage directory’s `known_hosts` with the alias `biome-sacred-pi`. Set `replica.json` to `{"volume":"PI_VOLUME_UUID","hosts":["PI_ADDRESS","ProximityRF.local"]}`. Use the source UUID from the Pi file-storage manifest. The Mac must be able to reach Pi SSH.
 3. Keep this checkout under a persistent path, with `current` in the Mac storage directory pointing to it. Run `python3 providers/mac-storage/volumes.py` from an unrestricted Mac login shell or launchd job. It provisions the fixed image and reserved archive once and checks their identities on restart. Then run `python3 providers/mac-storage/provider.py install`. This installs the storage and five-minute backup LaunchAgents.
 4. On the Pi copy `primary.py` and `providers/pi-storage/usage.py` into the file-storage provider directory. Set its `replica-target.json` to `{"resource":"MAC_SACRED_RESOURCE"}` using the advertised Mac status resource. Install `sacred-file-offers.conf` in `/etc/systemd/system/biomerte-file-storage.service.d/` and reload systemd. The provider reads the classified manifest on each start and publishes through its enrolled identity. Run the metadata service once and restart the file worker when applying a new replica target. Existing five-minute metadata timers can continue to run the same idempotent local update.
+
+## S3 access
+
+Buckets and workspace namespaces share the same SQLite files on the enrolled
+98 GiB image. Existing files in S3-compatible namespaces are immediately
+readable. A normal object key maps to the same native path. Keys with empty
+components, directory markers, and keys that collide with a file/directory
+name use a flat S3-only entry in that namespace. Namespace names outside S3's
+bucket naming rules remain accessible through the file contracts. The separate
+2 GiB sacred backup is outside the S3 namespace.
+
+Run `install_s3.py` with Python 3.10+ on the Mac. Pass `--controller-config`
+with the enrolled controller's node.json, and `--storage-worker` with the
+current storage LaunchAgent's Python executable when installing the capability
+definitions. The installer requires the enrolled mount. It generates a private
+AWS credentials file once and installs launchd jobs for the HTTP server and
+outbound gateway connection. The Heroku gateway requires the corresponding
+workspace S3 ingress release. The server and uplink start after login and
+reconnect automatically. Mount identity is checked on every object request.
+
+Discover `storage.s3.endpoint:1` for the URLs, available storage, path addressing
+and region. General S3 clients sign with region `us-east-1`. On the Mac:
+
+```sh
+export AWS_SHARED_CREDENTIALS_FILE="$HOME/.local/share/biome-mac-storage/s3.credentials"
+export AWS_PROFILE=biome AWS_DEFAULT_REGION=us-east-1
+aws --endpoint-url "http://$(scutil --get LocalHostName).local:9473/s3" s3 ls
+```
+
+Use the same private profile on a trusted LAN client or with the HTTPS gateway
+endpoint. A client without the shared key can invoke `storage.s3.presign:1`
+with an operation, bucket, key, route (`lan` or `gateway`) and optional
+`expires_s` (1–3600) to authorize one request type at one URL. Shared keys
+and signed URLs grant access and should be distributed privately.
+
+Supported operations include bucket create/list/head/delete/location,
+ListObjects v1/v2 with prefixes and delimiters, object PUT/GET/HEAD/ranges,
+metadata, copy, multi-delete, and multipart create/upload/list/complete/abort.
+Incomplete uploads persist and can be listed and aborted. Multipart completion
+may require temporary space on the volume. IAM, ACL changes, versioning and
+bucket policy administration are outside this API. Use multipart transfers
+for large remote objects. A single slow public request is subject to Heroku's
+router timeouts.

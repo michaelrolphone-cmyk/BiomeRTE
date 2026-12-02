@@ -121,7 +121,9 @@ class MacStorage(unittest.TestCase):
     def test_namespace_bound_paths_and_handles(self):
         with mock.patch.dict(sys.modules,{'mac_provider':types.ModuleType('mac_provider')}):
             p=importlib.import_module('provider')
-        with mock.patch.multiple(p,BASE=self.root,MOUNT=self.root,mounted=lambda:True):
+        import volumes
+        with mock.patch.multiple(p,BASE=self.root,MOUNT=self.root,mounted=lambda:True), \
+             mock.patch.multiple(volumes,BASE=self.root,MOUNT=self.root,mounted=lambda:True):
             for ns in ('one','two'):self.assertTrue(p.operation('create',{'namespace':ns})['ok'])
             self.assertEqual(p.operation('list',{'path':'/'})['error'],'INVALID_NAMESPACE')
             self.assertEqual(p.operation('open',{'namespace':'one','path':'../two/x','mode':'w'})['error'],'INVALID_PATH')

@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install controller and production qualification dependencies
-        run: python3 -m pip install aiohttp==3.14.5 Pillow cryptography==50.0.2
+        run: python3 -m pip install -r providers/mac-storage/s3-requirements.txt Pillow cryptography==50.0.2
       - run: python3 -m unittest discover -v
       - name: Qualify SDR routing, USB protocol and persistent adapter
         run: |
