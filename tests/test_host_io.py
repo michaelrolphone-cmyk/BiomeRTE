@@ -2,6 +2,7 @@ import io
 import json
 from pathlib import Path
 import socket
+import struct
 import tempfile
 import threading
 import time
@@ -139,6 +140,42 @@ class ServerTests(unittest.TestCase):
                                  allow_local_http=True, host_id="wrong-host"))
         with self.assertRaises(ValueError):
             wrong.clock()
+
+    def test_named_observation_stream_checks_robot_and_omits_camera_payload(self):
+        directory = self.path / "spider"
+        directory.mkdir()
+        (directory / "provider-manifest.json").write_text(json.dumps({"robot_id": "spider"}))
+        self.settings["robot_vision_directories"] = {"spider": str(directory)}
+        self.backend.settings["robot_vision_directories"] = self.settings["robot_vision_directories"]
+        capture = time.monotonic()
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(directory / "vision.sock"))
+            sock.listen(1)
+            def serve():
+                peer, _ = sock.accept()
+                with peer, peer.makefile("rb") as requests:
+                    while requests.readline().strip():
+                        pass
+                    peer.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n")
+                    for robot in ("rover", "spider"):
+                        raw = json.dumps(dict(robot_id=robot,
+                            capture_host_monotonic_interval_s=[capture, capture])).encode()
+                        peer.sendall(struct.pack("!II", len(raw)+8, len(raw)) + raw + b"JPEG")
+            worker = threading.Thread(target=serve, daemon=True)
+            worker.start()
+            stream = self.client.vision_frames(observation_robot="spider")
+            try:
+                meta, image = next(stream)
+            finally:
+                stream.close()
+            worker.join(2)
+        self.assertEqual(meta["robot_id"], "spider")
+        self.assertTrue(meta["image_available"])
+        self.assertEqual(image, b"")
+        self.assertIn("_host_io_clock", meta)
+        with self.assertRaises(HTTPError) as error:
+            next(self.client.vision_frames(observation_robot="unregistered"))
+        self.assertEqual(error.exception.code, 404)
 
     def test_every_reply_pins_host_and_invalidates_old_boot_bounds(self):
         bounds = self.client.clock()

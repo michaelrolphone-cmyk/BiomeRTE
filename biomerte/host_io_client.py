@@ -11,6 +11,7 @@ import http.client
 import ipaddress
 import json
 import math
+import re
 from pathlib import Path
 import ssl
 import struct
@@ -299,9 +300,13 @@ class HostIOClient:
     def health(self):
         return self._call("health")["result"]
 
-    def vision_frames(self, stream="live"):
+    def vision_frames(self, stream="live", *, observation_robot=None):
         if stream not in ("live", "rear", "map"):
             raise ValueError("unsupported vision stream")
+        if observation_robot is not None:
+            if stream != "live" or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", observation_robot):
+                raise ValueError("invalid robot observation binding")
+            stream = "robots/" + observation_robot + "/observations"
         self.clock()
         with self._request("/v1/host-io/vision/" + stream, timeout=5.) as response:
             while True:
