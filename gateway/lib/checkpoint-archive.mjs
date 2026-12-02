@@ -153,7 +153,7 @@ async function storeBlocks(env,ns,blocks,wanted=validateBlockBatch(blocks)){
  return {durable:true,digests:wanted};
 }
 
-async function seal(env,ns,ref,root,blocks,delta,packLimit=2){
+async function seal(env,ns,ref,scope,record,root,blocks,delta,packLimit){
  encrypted(root);
  if(!Array.isArray(blocks)||blocks.length>24000)fail(400,'Invalid archive root');
  const unique=new Map();
@@ -178,19 +178,23 @@ async function seal(env,ns,ref,root,blocks,delta,packLimit=2){
   for(const rows of deltaPacks)validateBlockBatch(rows);
  }
  const db=env.DB,membership=await membershipPages(unique);
+ record('membership');
  const keys=Array.from({length:1+deltaPacks.length},()=>packKey(ns));
- let {matches,existing}=await reserveSeal(db,ns,ref,unique,membership,keys);
+ let {matches,existing}=await reserveSeal(db,ns,ref,unique,membership,keys,env.DURABLE_WITNESS_ID??'biomerte-services',scope);
+ record('reserve');
  if(matches===null){
   // Keep the legacy R2 layouts. A sparse seal can register the uploaded
   // blocks in the same transaction that validates their sizes and pins them.
   const packs=deltaPacks.map(rows=>rows.map(({bytes,digest,data})=>({bytes,digest,data})));
   await Promise.all([{root},...packs].map((pack,i)=>writePack(env,keys[i],pack)));
+  record('r2');
   const [key,...deltaKeys]=keys;
   const writes=deltaPacks.map((rows,index)=>registerBlocks(db,ns,deltaKeys[index],rows));
   if(!await establishMembership(db,ns,ref,key,membership,existing,writes)){
    matches=await previousSeal(db,ns,ref,unique,membership);
    if(matches===null)fail(409,'Checkpoint blocks are missing');
   }
+  record('commit');
  }
  if(matches===false)fail(409,'Conflicting archive seal');
  return {durable:true,checkpoint:ref,sparse_seal:true,two_pack_seal:true,gzip_three_pack:typeof DecompressionStream!=='undefined'};
@@ -236,10 +240,28 @@ export async function checkpointArchive(req,env){
   const compressed=route.startsWith('gzip-'),op=compressed?route.slice(5):route;
   if(!operations.has(op)||(compressed&&!['put','seal','seal-delta'].includes(op)))fail(404,'Unknown archive operation');
   const value=await body(req,op,compressed),{binding,scope,ref,ns}=envelope(value);
+  const started=performance.now();
   await validate(req,env,binding);
+  const validated=performance.now();
   if(!env.DB||!env.JOURNAL_ARCHIVE)fail(503,'Checkpoint archive unavailable');
   const db=env.DB;
   await prepare(db);
+  if(op==='seal'||op==='seal-delta'){
+   if(op==='seal-delta'&&!Array.isArray(value.delta))fail(400,'Archive delta required');
+   // Expose only fixed stage names and elapsed milliseconds on authenticated success.
+   const timings=[];
+   let previous=started;
+   function record(stage,now=performance.now()){
+    timings.push(stage+';dur='+Math.max(0,now-previous).toFixed(1));
+    previous=now;
+   }
+   record('placement',validated);
+   record('prepare');
+   const delta=op==='seal-delta'?value.delta:undefined;
+   const reply=respond(await seal(env,ns,ref,scope,record,value.root,value.blocks,delta,compressed?3:2));
+   reply.headers.set('Server-Timing',timings.join(', '));
+   return reply;
+  }
   const head=await statement(db,'SELECT scope_digest,sequence,digest FROM service_witness_heads WHERE witness=? AND service_id=?',
    env.DURABLE_WITNESS_ID??'biomerte-services',ref.service_id).first();
   if(head&&head.scope_digest!==scope)fail(409,'Checkpoint scope changed');
@@ -251,11 +273,6 @@ export async function checkpointArchive(req,env){
    return respond({missing:wanted.filter(digest=>!present.has(digest))});
   }
   if(op==='put')return respond(await storeBlocks(env,ns,value.blocks));
-  if(op==='seal')return respond(await seal(env,ns,ref,value.root,value.blocks));
-  if(op==='seal-delta'){
-   if(!Array.isArray(value.delta))fail(400,'Archive delta required');
-   return respond(await seal(env,ns,ref,value.root,value.blocks,value.delta,compressed?3:2));
-  }
   if(op==='collect')return respond(await collect(env,ns,ref,scope));
   const sealed=await statement(db,`SELECT r.pack,m.membership FROM checkpoint_archive_roots r LEFT JOIN checkpoint_archive_compact_roots m
    ON m.ns=r.ns AND m.seq=r.seq AND m.digest=r.digest WHERE r.ns=? AND r.seq=? AND r.digest=?`,ns,ref.sequence,ref.digest).first();
