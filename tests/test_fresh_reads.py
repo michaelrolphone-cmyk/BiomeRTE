@@ -125,6 +125,38 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.reader)['status'],200)
         self.assertEqual((await later)['status'],409)
 
+    async def test_pending_sibling_lease_does_not_delay_bound_sensor_but_its_own_new_generation_waits(self):
+        self.daemon.config['witness_wait_s'] = .03
+        app = self.daemon.app
+        app.call('cap.define', dict(name='display', inputs={}, outputs={}), uid())
+        app.call('cap.offer', dict(self.offer, contract='display:1', capacity=2, lease_class='persistent'), uid())
+        sibling = await self.call('other', 'cap.acquire', dict(task='separate-slot',
+                                  resource=self.offer['resource'], contract='display:1'))
+        self.assertEqual(sibling['status'], 202)
+        self.assertNotEqual(sibling['result']['guard'], self.lease['guard'])
+        challenge = await self.challenge()
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(challenge)))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+
+        renewal = await self.call('holder', 'cap.renew', dict(lease=self.lease['id'], generation=self.lease['generation']))
+        self.assertEqual(renewal['status'], 202, renewal)
+        generation = renewal['result']['generation']
+        await self.call('sensor', 'cap.fenced', dict(provider=self.provider,lease=self.lease['id'],generation=generation))
+        self.assertEqual((await self.call('holder','cap.read',self.read_args))['status'],409)
+        current = await self.call('holder','cap.read',dict(self.read_args,generation=generation))
+        self.assertEqual((current['status'],current['error']), (503, 'Fresh sensor lease still awaits its durability fence'))
+
+    async def test_machine_enrollment_during_challenge_must_be_witnessed_before_sample_disclosure(self):
+        self.daemon.config['witness_wait_s'] = .03
+        challenge = await self.challenge()
+        binding = await self.call('holder', 'peer.bind_provider_key', dict(public_key=self.public['machine'],
+                                  provider=self.provider,resources=['thermometer'],contracts=['temp:1']))
+        self.assertEqual(binding['status'], 200, binding)
+        accepted = await self.call('machine', 'provider.read.sample', self.response(challenge))
+        self.assertEqual(accepted['status'], 200, accepted)
+        reader = await self.reader
+        self.assertEqual((reader['status'],reader['error']), (503, 'Fresh sensor lease still awaits its durability fence'))
+
     async def test_revoke_caller_while_sensor_is_observing(self):
         c=await self.challenge()
         who=self.actors['holder']

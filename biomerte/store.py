@@ -83,11 +83,13 @@ def text(value, label='name', maximum=160):
     return value
 
 
-# Exact authority records for an already-bound stream. Guard allocation floors
+# Exact authority records for an already-bound stream or fresh sample. Guard allocation floors
 # belong to future leases and are deliberately separate from the installed guard.
 STREAM_WITNESS_FIELDS = {'_stream_grants': 'session', 'guards': 'guard', 'leases': 'stream_lease',
                          'peers': 'credential', '_provider_machine_keys': 'credential',
-                         'offers': 'offer', '_redeploy_resources': 'stream_config'}
+                         'offers': 'offer', '_redeploy_resources': 'stream_config',
+                         '_reservation_activity': 'fresh_activity', 'contracts': 'fresh_contract',
+                         '_authorization_protected': 'fresh_protection', 'mission': 'fresh_allocation'}
 
 
 class Records:
