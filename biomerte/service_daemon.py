@@ -398,6 +398,7 @@ class CheckpointHelper:
         self.health_proof = None
         self.replica_blocks = {}
         self.witness_reference_epoch = None
+        self.catchup_reference_epoch = None
         self.confirmed_controller_checkpoint = None
         self.controller_checkpoint_refresh_at = 0
         if self.store.head() is None and config.get("bootstrap_packet"):
@@ -704,6 +705,25 @@ class CheckpointHelper:
             raise
         return selected
 
+    def witness_publication(self, body, packet, b, *, require_all):
+        if (require_all or body["targets"] or self.config.get("authority_kind") != "controller"
+                or self.witness_reference_epoch != b["boot_epoch"]):
+            return body
+        ref = checkpoint_ref(packet)
+        lagging = getattr(self, "catching_up", ())
+        if lagging and (getattr(self, "catchup_reference_epoch", None) != b["boot_epoch"]
+                        or getattr(self, "archive_recoverable", None) != (b, ref)):
+            return body
+        payload = packet["payload"]
+        publication = dict(body, checkpoint=ref, witness_reference={
+            "scope_digest": payload["scope_digest"], "previous_digest": payload["previous_digest"]})
+        if lagging:
+            # Each peer independently fetches the signed packet and all of its
+            # bytes. Only a sealed archive of this exact root can stand in now.
+            publication["catchup_reference"] = dict(archived=ref, workers=[
+                dict(worker_id=worker, worker_incarnation=incarnation) for worker, incarnation in sorted(lagging)])
+        return publication
+
     async def publish_packet(self,b,packet,workers=None,require_all=False,*,reaffirm=None):
         await self.validate(b)
         controller = self.config.get("authority_kind") == "controller"
@@ -730,18 +750,14 @@ class CheckpointHelper:
                 return await self.transport.request("/api/service-checkpoints/replicate", publication)
 
         acknowledged_targets = targets
+        attempted_reference = False
         try:
             with metrics.checkpoint_stage("ensure_remote_custody"):
                 targets = await self.custody_targets(b, packet, targets, joining, reaffirm)
             acknowledged_targets = targets
             body["targets"] = targets
-            publication = body
-            if (controller and not targets and not require_all and not getattr(self, "catching_up", ())
-                    and self.witness_reference_epoch == b["boot_epoch"]):
-                payload = packet["payload"]
-                publication = dict(body, checkpoint=checkpoint_ref(packet),
-                    witness_reference={"scope_digest": payload["scope_digest"],
-                                       "previous_digest": payload["previous_digest"]})
+            publication = self.witness_publication(body, packet, b, require_all=require_all)
+            attempted_reference = "witness_reference" in publication
             joining_peer = any((t["worker_id"], t["worker_incarnation"]) in joining for t in targets)
             # Bound both the block transfer and the remote root receipt for a
             # speculative rejoin. A timeout alone never certifies byte custody.
@@ -775,7 +791,13 @@ class CheckpointHelper:
                         {worker: row for worker, row in cached[2].items() if row != failed_peer})
                 with metrics.checkpoint_stage("ensure_remote_custody"):
                     await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
-                reply = await replicate(dict(body, targets=acknowledged_targets), acknowledged_targets)
+                publication = dict(body, targets=acknowledged_targets)
+                if not attempted_reference and getattr(self, "catching_up", ()):
+                    publication = self.witness_publication(publication, packet, b, require_all=False)
+                # If metadata-only admission was rejected or its reply was lost,
+                # use the same signed packet after refreshing membership. Never
+                # advance locally on an ambiguous coordinator response.
+                reply = await replicate(publication, acknowledged_targets)
                 self.replication = ("complete" if len(acknowledged_targets) + 1 ==
                     len(self.config["replica_workers"]) else "degraded")
             else:
@@ -826,6 +848,8 @@ class CheckpointHelper:
         if controller:
             self.witness_reference_epoch = (b["boot_epoch"]
                 if reply.get("owner_only_witness_reference") is True else None)
+            self.catchup_reference_epoch = (b["boot_epoch"]
+                if reply.get("archived_catchup_reference") is True else None)
             if archived:
                 self.replication = "archived"
                 if (self.archive_gc is None or self.archive_gc.done()) and time.monotonic() >= self.archive.collect_at:

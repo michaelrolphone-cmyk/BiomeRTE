@@ -290,6 +290,77 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
             await helper.publish_packet(binding, packet, owner, reaffirm=ref)
             self.assertIs(packet, request.await_args.args[1]["checkpoint"]["package"])
 
+    async def test_archived_catchup_metadata_requires_current_negotiation_and_exact_custody(self):
+        helper = CheckpointHelper.__new__(CheckpointHelper)
+        helper.config = {"authority_kind": "controller", "worker_id": "mac", "replica_workers": ["mac", "pi"]}
+        b = {"boot_epoch": "epoch", "grant_token": "current"}
+        packet = {"digest": "a"*64, "payload": {"service_id": "s", "sequence": 10, "scope_digest": "b"*64,
+                  "previous_digest": "c"*64, "state": {"fixture": "x"*990000}}}
+        ref = checkpoint_ref(packet)
+        peer = dict(worker_id="pi", worker_incarnation="two")
+        owner = dict(worker_id="mac", worker_incarnation="one")
+        both = {"mac": owner, "pi": peer}
+        helper.catching_up = {("pi", "two")}
+        helper.push_bases = {}
+        helper.witness_reference_epoch = b["boot_epoch"]
+        helper.catchup_reference_epoch = None
+        helper.replica_blocks = {}
+        helper.archive_recoverable = (b, ref)
+        helper.archive = types.SimpleNamespace(collect_at=float("inf"))
+        helper.archive_gc = None
+        helper.store = types.SimpleNamespace(published=Mock())
+        helper.validate = AsyncMock()
+        helper.ensure_remote_custody = AsyncMock()
+        helper.replicate_chunks = AsyncMock()
+        helper.publication_workers = AsyncMock(return_value=both)
+        ack = dict(binding=b, checkpoint=ref, head=dict(ref, boot_epoch=b["boot_epoch"]), acknowledgements=[],
+                   owner_only_witness_reference=True, archived_catchup_reference=True)
+        call = AsyncMock(return_value=ack)
+        helper.transport = types.SimpleNamespace(request=call)
+        await helper.publish_packet(b, packet, both)
+        self.assertIs(packet, call.await_args.args[1]["checkpoint"]["package"])
+        await helper.publish_packet(b, packet, both)
+        short = call.await_args.args[1]
+        self.assertEqual(short["catchup_reference"], dict(archived=ref, workers=[peer]))
+        self.assertEqual(short["checkpoint"], ref)
+        self.assertLess(len(json.dumps(short)), 1100)
+        self.assertEqual(short["targets"], [])
+
+        body = dict(short, checkpoint=dict(ref, package=packet))
+        body.pop("witness_reference")
+        body.pop("catchup_reference")
+        for custody in (None, (dict(b, grant_token="obsolete"), ref), (b, dict(ref, sequence=8))):
+            helper.archive_recoverable = custody
+            self.assertIs(helper.witness_publication(body, packet, b, require_all=False), body)
+        helper.archive_recoverable = (b, ref)
+        self.assertIs(helper.witness_publication(body, packet, b, require_all=True), body)
+        self.assertIs(helper.witness_publication(body, packet, dict(b, boot_epoch="next"), require_all=False), body)
+
+        # A 409 can follow a durable commit. Reobserve membership and send the
+        # identical signed root to a now-ready peer before accepting any ACK.
+        def ready(*args, **kwargs):
+            helper.catching_up.clear()
+            return both
+        helper.publication_workers.side_effect = ready
+        call.side_effect = [Fault("membership changed", 409),
+                            dict(ack, acknowledgements=[dict(peer, checkpoint=ref, durable=True)])]
+        await helper.publish_packet(b, packet, both)
+        signed = call.await_args.args[1]
+        self.assertEqual(signed["targets"], [peer])
+        self.assertIs(signed["checkpoint"]["package"], packet)
+
+        # An actual foreground push failure can use the negotiated short request
+        # only after the fallback has independently sealed this same root.
+        helper.catching_up.add(("pi", "two"))
+        helper.push_bases = {("pi", "two"): dict(ref, sequence=9)}
+        helper.ensure_remote_custody.reset_mock()
+        helper.publication_workers.side_effect = None
+        helper.replicate_chunks.side_effect = Fault("timed out", 503)
+        call.side_effect = None
+        await helper.publish_packet(b, packet, both)
+        self.assertEqual(call.await_args.args[1]["catchup_reference"], dict(archived=ref, workers=[peer]))
+        helper.ensure_remote_custody.assert_awaited_with(b, packet, [], None)
+
     async def test_unchanged_root_reuses_ack_but_failed_dirty_publication_retries(self):
         daemon = AuthorityDaemon.__new__(AuthorityDaemon)
         daemon.config = {"authority_kind": "controller"}
