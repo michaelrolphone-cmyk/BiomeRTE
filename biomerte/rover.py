@@ -104,9 +104,6 @@ class Rover:
                 value["controller_fence"] = dict(custody[2])
                 if fence_challenge is not None:
                     value["fence_challenge"] = fence_challenge
-        drive_owner = getattr(self, 'drive_owner', None)
-        if drive_owner is not None:
-            drive_owner.note_intent(self.sequence, now)
         if self.intent.full():self.intent.get_nowait()
         self.intent.put_nowait(value)
         return {'accepted_sequence':self.sequence,'received_or_applied':False}

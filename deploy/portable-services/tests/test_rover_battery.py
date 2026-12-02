@@ -59,22 +59,23 @@ class BatteryTests(unittest.TestCase):
         self.assertEqual(state_changes.get_nowait()['battery'], dict(observed, percent=None, valid_until=None))
         self.assertEqual((self.bridge.epoch, self.bridge.stop_generation), (epoch, generation))
 
-    def test_untimestamped_ack_requires_local_intent_in_same_grant(self):
-        self.ack(battery_percent=8, intent_sequence=55)
-        self.assertIsNone(self.owner.battery_status()['observed_at'])
+    def test_untimestamped_ack_does_not_refresh_cached_gauge(self):
         self.rover.desired(0)
+        self.ack(battery_percent=8, intent_sequence=self.rover.sequence)
+        self.assertIsNone(self.owner.battery_status()['observed_at'])
+        self.ack(battery_percent=0, battery_observed_at=99)
         self.clock.return_value = 101.5
-        self.ack(battery_percent=0, intent_sequence=self.rover.sequence)
+        self.ack(battery_percent=8, sequence=8, intent_sequence=self.rover.sequence)
         self.assertEqual(self.owner.battery_status()['percent'], 0)
-        self.assertEqual(self.owner.battery_status()['valid_until'], 105)
+        self.assertEqual(self.owner.battery_status()['observed_at'], 99)
+        self.assertEqual(self.owner.battery_status()['valid_until'], 104)
         self.assertIsNone(self.owner.battery_status(max_age=1)['percent'])
         self.rover.control_ready = False
         self.rover.control_ready = True
         self.assertIsNone(self.owner.battery_status()['percent'])
         self.rover.descriptors[CONTRACT]['generation'] = 4
-        self.ack(battery_percent=33, sequence=8, generation=4, intent_sequence=self.rover.sequence)
+        self.ack(battery_percent=33, sequence=9, battery_observed_at=101)
         self.assertIsNone(self.owner.battery_status()['percent'])
-        self.assertEqual(self.owner.battery_status()['observed_at'], 101.5)
 
     def test_cached_descriptor_matches_fitted_resource_and_preserves_gap_time(self):
         events = MotionEvents()

@@ -1,6 +1,5 @@
 """Local session handoff to the paired owner of a fenced device.outputs.stream."""
 import asyncio
-from collections import deque
 from contextlib import closing
 from dataclasses import dataclass
 import json
@@ -20,7 +19,6 @@ SOCKET = "leased-drive.sock"
 class BatterySample:
     fence: tuple
     sequence: int
-    captured_after: float
     observed_at: float
     monotonic_start: float
     percent: float
@@ -43,13 +41,11 @@ class DriveOwner:
         self.prepared = self.pending = None
         self.battery_sample = None
         self.battery_connected = False
-        self.issued_intents = deque(maxlen=64)
         self.rover.drive_owner = self
 
     def detach(self):
         if not self.rover.control_ready:
             self.battery_connected = False
-            self.issued_intents.clear()
         self.prepared = None
         if self.pending:
             self.pending[2].set()
@@ -62,9 +58,6 @@ class DriveOwner:
             if None not in fence:
                 return fence
         return None
-
-    def note_intent(self, sequence, issued_at):
-        self.issued_intents.append((self.battery_fence(), sequence, issued_at))
 
     def observe_battery(self, meta):
         level = meta.get('battery_percent')
@@ -80,21 +73,14 @@ class DriveOwner:
         previous = self.battery_sample
         if type(sequence) is not int or (previous and previous.fence == fence and sequence <= previous.sequence):
             return
+        # The ACK's sequence proves message order, not the age of a cached gauge.
         sampled = meta.get('battery_observed_at')
-        reported = sampled is not None
-        if sampled is None:
-            # This receiver cannot derive UTC from the board's uptime. A sample in
-            # a correlated physical ACK is at least as recent as the original intent.
-            issued = meta.get('intent_sequence')
-            if type(issued) is int:
-                sampled = next((at for scope, seq, at in reversed(self.issued_intents)
-                                if scope == fence and seq == issued), None)
         now = time.time()
         if type(sampled) not in (float, int) or not math.isfinite(sampled) or not 0 < sampled <= now:
             return
-        if previous and sampled < previous.captured_after:
+        if previous and sampled < previous.observed_at:
             return
-        self.battery_sample = BatterySample(fence, sequence, sampled, sampled if reported else now,
+        self.battery_sample = BatterySample(fence, sequence, sampled,
                                             time.monotonic() - (now - sampled), level)
         self.battery_connected = True
 
@@ -102,12 +88,12 @@ class DriveOwner:
         sample = self.battery_sample
         fresh = (sample is not None and self.battery_connected and self.rover.control_ready and
                  sample.fence == self.battery_fence() and
-                 0 <= time.time() - sample.captured_after < max_age and
+                 0 <= time.time() - sample.observed_at < max_age and
                  0 <= time.monotonic() - sample.monotonic_start < max_age)
         return {'robot_id': self.robot_id, 'resource': self.resource,
                 'percent': sample.percent if fresh else None,
                 'observed_at': sample.observed_at if sample else None,
-                'valid_until': sample.captured_after + max_age if fresh else None}
+                'valid_until': sample.observed_at + max_age if fresh else None}
 
     def observe(self, meta):
         self.observe_battery(meta)
