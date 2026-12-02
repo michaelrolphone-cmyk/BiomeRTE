@@ -9,6 +9,7 @@ import math
 import time
 from pathlib import Path
 from datetime import datetime, timezone
+from sensor_profile import sonar_range_m
 
 PORTABLE_OPERATIONS = ['robot.body.model', 'robot.control.model', 'robot.sonar.snapshot', 'robot.metric.status', 'robot.camera.exposure.status', 'robot.camera.exposure.set']
 MOTION = {"1": "forward", "2": "back", "3": "left", "4": "right",
@@ -114,9 +115,14 @@ def sonar_snapshot(service):
         packet, observed = actuator
         reading = (packet.get("spider_motion") or {}).get("front_sonar")
         if isinstance(reading, dict) and reading.get("id") in declared:
-            age = 1000 * max(0., time.monotonic()-observed[0]) + reading.get("age_ms", 0)
-            cached = {"telemetry": {"boot_id":packet["boot_id"], "sequence":packet["stream_sequence"],
-                                    "ultrasonic":{"sensors":[reading]}}, "fresh":age <= 1000,
+            device_age = reading.get("age_ms")
+            age = (1000 * max(0., time.monotonic()-observed[0]) + device_age
+                   if type(device_age) in (float, int) and math.isfinite(device_age) and device_age >= 0 else None)
+            base["status"] = {"state":"connected" if age is not None and age <= 1000 else "stale",
+                              "source":"actuator_websocket_push", "receiver_id":packet.get("receiver_id"),
+                              "camera_poll":status}
+            cached = {"telemetry": {"receiver_id":packet.get("receiver_id"), "boot_id":packet["boot_id"], "sequence":packet["stream_sequence"],
+                                    "ultrasonic":{"sensors":[reading]}}, "fresh":age is not None and age <= 1000,
                       "observations":[{"id":reading["id"], "effective_age_ms":age}]}
     if cached is None:
         return {**base,"availability":"unavailable","reason":"no_sonar_snapshot",
@@ -130,13 +136,16 @@ def sonar_snapshot(service):
     if rig and not getattr(service, "legacy_rover", False):
         from sensor_profile import matched_rows
         rows = [dict(row, id=sensor["facing"], wire_id=row["id"]) for sensor, row in matched_rows(rig, "sonar", rows,
-                    actuator[0].get("receiver_id") if actuator else cached["telemetry"].get("receiver_id"))]
+                    cached["telemetry"].get("receiver_id"))]
     for row in rows:
         age=ages.get(row.get("wire_id", row["id"]))
-        valid=row.get("valid") is True
-        fresh=bool(cached.get("fresh") and age is not None and age<=1000 and valid)
-        sensors.append({"id":row["id"],"range_m":row.get("distance_m") if valid else None,
+        distance = sonar_range_m(row)
+        valid = distance is not None
+        fresh = bool(cached.get("fresh") and type(age) in (int, float) and 0 <= age <= 1000 and valid)
+        sensors.append({"id":row["id"],"range_m":distance,
             "valid":valid,"fresh":fresh,"age_s":None if age is None else age/1000,
+            "observed_at": (datetime.fromtimestamp(time.time()-age/1000, timezone.utc).isoformat()
+                            if type(age) in (int, float) and math.isfinite(age) and age >= 0 else None),
             "status":row.get("status"),"sequence":row.get("sequence"),
             "observed_uptime_ms":row.get("observed_uptime_ms"),
             "pose":model.get("sonar_poses",{}).get(row["id"])})
@@ -150,7 +159,10 @@ def sonar_snapshot(service):
         nominal_per_sensor_hz=None if not trigger_ms or not declared else 1000/(len(declared)*trigger_ms),
         rate_qualification="nominal_round_robin_schedule_actual_measurement_ages_are_per_sensor")
     fusion=getattr(service,"fusion",None)
-    return {**base,"availability":"available","sensors":sensors,
+    fresh = any(s["fresh"] for s in sensors)
+    return {**base,"availability":"available" if fresh else "unavailable",
+        **({} if fresh else {"reason":"no_fresh_sonar_range"}),"sensors":sensors,
+        "receiver_id":cached["telemetry"].get("receiver_id"),
         "boot_id":cached["telemetry"].get("boot_id"),
         "source_received_at":cached.get("received_at"),
         "source_sequence":cached["telemetry"].get("sequence"),

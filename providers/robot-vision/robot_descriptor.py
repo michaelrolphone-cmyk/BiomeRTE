@@ -18,6 +18,8 @@ def descriptor(service):
     profile = service.robot_definition
     with service.inventory.lock:
         samples = dict(service.inventory.samples)
+    from portable_rover import sonar_snapshot
+    echoes = {row["id"]: row for row in sonar_snapshot(service).get("sensors", [])}
     instruments = []
     for sensor in service.sensor_profile["sensors"]:
         sample = samples.get(sensor["id"])
@@ -27,6 +29,9 @@ def descriptor(service):
             from robot_alignment import status
             ready = status(service)["sample_fresh"] and service.body_rotation is not None
         health = {"ready": ready, "age_s": age}
+        if sensor["type"] == "sonar":
+            echo = echoes.get(sensor["facing"], {})
+            health = {"ready": echo.get("fresh") is True, "age_s": echo.get("age_s")}
         if sensor["type"] == "lidar":
             health = service.lidar.head_readiness(sensor, now)
         instruments.append({"id": sensor["id"], "type": sensor["type"], "facing": sensor["facing"],

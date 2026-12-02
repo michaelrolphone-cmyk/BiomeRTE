@@ -42,6 +42,54 @@ class PortableTest(unittest.TestCase):
         self.assertFalse(s["right"]["valid"]);self.assertIsNone(s["right"]["range_m"])
         self.assertEqual(s["rear"]["range_m"],1.2)
         self.assertAlmostEqual(result["update_rate"]["host_poll_hz"],1/.26)
+    def test_missing_or_unmeasured_echo_is_unavailable(self):
+        service = self.service()
+        for bad in (None, False, -.3, float("inf"), 4.01):
+            sample = service.ultrasonic.snapshot()
+            for row in sample["telemetry"]["ultrasonic"]["sensors"]:
+                row.update(valid=True, distance_m=bad)
+            service.ultrasonic.snapshot = lambda: sample
+            result = sonar_snapshot(service)
+            self.assertEqual(result["availability"], "unavailable")
+            self.assertFalse(any(row["valid"] or row["fresh"] for row in result["sensors"]))
+
+    def test_actuator_cannot_relabel_a_camera_echo(self):
+        import time
+        service = self.service()
+        service.sensor_profile = {"sensors": [{"type":"sonar","facing":"front",
+                                  "hardware":{"receiver_id":"spider-actuator"}}]}
+        service.legacy_rover = False
+        latest = {"receiver_id":"spider-actuator","boot_id":"act","stream_sequence":7,"spider_motion":{}}
+        service.sensor_ticks = SimpleNamespace(latest_actuator=(latest,(time.monotonic(),)))
+        sample = service.ultrasonic.snapshot()
+        sample["telemetry"]["receiver_id"] = "spider-camera"
+        service.ultrasonic.snapshot = lambda: sample
+        self.assertEqual(sonar_snapshot(service)["availability"], "unavailable")
+        echo = {"id":"front","valid":True,"distance_m":.65,"status":"ok"}
+        latest["spider_motion"]["front_sonar"] = echo
+        self.assertEqual(sonar_snapshot(service)["availability"], "unavailable")
+        echo["age_ms"] = 10
+        result = sonar_snapshot(service)
+        self.assertEqual(result["receiver_id"], "spider-actuator")
+        self.assertTrue(result["sensors"][0]["fresh"])
+        self.assertEqual(result["sensors"][0]["range_m"], .65)
+
+    def test_inventory_requires_echo_value_validity_and_source_age(self):
+        from sensor_inventory import SensorInventory
+        inventory = SensorInventory()
+        sample = {"id":"front", "sequence":1, "status":"ok", "age_ms":1}
+        packet = {"boot_id":"act","ultrasonic":{"ultrasonic":{"sensors":[sample]}}}
+        def observe(at): inventory.observe({"sensor_packet":packet, "processed_monotonic":at}, b"")
+        observe(5)
+        self.assertEqual(inventory.samples["ultrasonic.front"][2]["status"], "error")
+        sample.update(sequence=2, valid=True, distance_m=.4)
+        del sample["age_ms"]
+        observe(6)
+        self.assertEqual(inventory.samples["ultrasonic.front"][2]["status"], "error")
+        sample["age_ms"] = 5
+        observe(7)
+        self.assertEqual(inventory.samples["ultrasonic.front"][2]["status"], "online")
+
     def test_existing_alignment_and_sonar_mounts_survive_refresh(self):
         prior={"ahrs_mounting":{"R_camera_imu":[[-1,0,0],[0,1,0],[0,0,-1]],"orientation_status":"measured"},"sonar_poses":{"front":{"origin_camera_m":[.005,.0381,.044]}}}
         model=body_definition(prior)
