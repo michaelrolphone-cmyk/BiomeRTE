@@ -1,6 +1,8 @@
 """Local session handoff to the paired owner of a fenced device.outputs.stream."""
 import asyncio
+from collections import deque
 from contextlib import closing
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -12,6 +14,16 @@ import time
 
 CONTRACT = "device.outputs.stream:1"
 SOCKET = "leased-drive.sock"
+
+
+@dataclass(frozen=True)
+class BatterySample:
+    fence: tuple
+    sequence: int
+    captured_after: float
+    observed_at: float
+    monotonic_start: float
+    percent: float
 
 
 class DriveOwner:
@@ -29,15 +41,76 @@ class DriveOwner:
         self.path = self.directory / SOCKET
         self.custody = self.directory / "robot-session.sqlite"
         self.prepared = self.pending = None
+        self.battery_sample = None
+        self.battery_connected = False
+        self.issued_intents = deque(maxlen=64)
         self.rover.drive_owner = self
 
     def detach(self):
+        if not self.rover.control_ready:
+            self.battery_connected = False
+            self.issued_intents.clear()
         self.prepared = None
         if self.pending:
             self.pending[2].set()
         self.pending = None
 
+    def battery_fence(self):
+        grant = self.rover.descriptors.get(CONTRACT, {})
+        if grant.get('resource', self.resource) == self.resource:
+            fence = tuple(grant.get(k) for k in ('authority', 'epoch', 'generation'))
+            if None not in fence:
+                return fence
+        return None
+
+    def note_intent(self, sequence, issued_at):
+        self.issued_intents.append((self.battery_fence(), sequence, issued_at))
+
+    def observe_battery(self, meta):
+        level = meta.get('battery_percent')
+        if meta.get('type') != 'ack' or type(level) not in (int, float) or not 0 <= level <= 100:
+            return
+        if meta.get('robot_id', self.robot_id) != self.robot_id or meta.get('resource', self.resource) != self.resource:
+            return
+        fence = self.battery_fence()
+        if not self.rover.control_ready or fence is None or fence != tuple(
+                meta.get(k) for k in ('authority', 'epoch', 'generation')):
+            return
+        sequence = meta.get('sequence')
+        previous = self.battery_sample
+        if type(sequence) is not int or (previous and previous.fence == fence and sequence <= previous.sequence):
+            return
+        sampled = meta.get('battery_observed_at')
+        reported = sampled is not None
+        if sampled is None:
+            # This receiver cannot derive UTC from the board's uptime. A sample in
+            # a correlated physical ACK is at least as recent as the original intent.
+            issued = meta.get('intent_sequence')
+            if type(issued) is int:
+                sampled = next((at for scope, seq, at in reversed(self.issued_intents)
+                                if scope == fence and seq == issued), None)
+        now = time.time()
+        if type(sampled) not in (float, int) or not math.isfinite(sampled) or not 0 < sampled <= now:
+            return
+        if previous and sampled < previous.captured_after:
+            return
+        self.battery_sample = BatterySample(fence, sequence, sampled, sampled if reported else now,
+                                            time.monotonic() - (now - sampled), level)
+        self.battery_connected = True
+
+    def battery_status(self, max_age=5):
+        sample = self.battery_sample
+        fresh = (sample is not None and self.battery_connected and self.rover.control_ready and
+                 sample.fence == self.battery_fence() and
+                 0 <= time.time() - sample.captured_after < max_age and
+                 0 <= time.monotonic() - sample.monotonic_start < max_age)
+        return {'robot_id': self.robot_id, 'resource': self.resource,
+                'percent': sample.percent if fresh else None,
+                'observed_at': sample.observed_at if sample else None,
+                'valid_until': sample.captured_after + max_age if fresh else None}
+
     def observe(self, meta):
+        self.observe_battery(meta)
         if not self.pending:
             return
         fence, challenge, ready = self.pending
@@ -132,8 +205,8 @@ class DriveOwner:
         if data.get("robot_id") != self.robot_id or data.get("resource") != self.resource:
             raise ValueError("drive_resource_mismatch")
         if data.get("operation") == "status":
-            power = getattr(self.rover, "drive_battery", None)
-            motion = {"battery_percent": power[1]} if power and time.monotonic()-power[0] <= 1. else {}
+            level = self.battery_status(max_age=1)['percent']
+            motion = {"battery_percent": level} if level is not None else {}
             binding = self.manual_binding()
             return dict(command_route_ready=self.rover.control_ready and self.rover.require_provider_ready,
                         availability="available", resource=self.resource, motion=motion,
