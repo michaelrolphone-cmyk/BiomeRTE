@@ -707,7 +707,8 @@ def worker_feed(tx, ctx, after=0, limit=16):
     rows = page['events']
     pending = []
     for row in rows:
-        if row['target'] == target:
+        # The original event format implied ChatGPT before named recipients existed.
+        if row.get('target', 'chatgpt') == target:
             wait = tx.get('waits', row['data']['delegation_id'])
             if wait and wait['state'] == 'open' and tx.get('runs', wait['run'], {}).get('state') == 'running':
                 pending.append(row)

@@ -115,6 +115,11 @@ class Delegation(unittest.TestCase):
             return call
         mine, other, sibling = worker('worker1', 'chatgpt'), worker('worker2', 'lmstudio'), worker('worker3', 'chatgpt')
         _, wid = self.start()
+        def legacy_event(tx):
+            event = tx.need('delegation_events', '%020d' % 1)
+            del event['target']
+            tx.put('delegation_events', '%020d' % 1, event)
+        self.app.stores['site'].execute(legacy_event)
         self.assertEqual(other('feed')['events'], [])
         self.assertEqual(mine('feed')['events'][0]['data']['delegation_id'], wid)
         with self.assertRaises(Fault):

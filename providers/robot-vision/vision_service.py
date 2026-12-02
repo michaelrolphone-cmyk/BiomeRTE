@@ -88,7 +88,12 @@ class VisionService:
         self.robot_definition = model_definition(self.state_dir, self.robot_identity)
         ingress_path = self.state_dir / "sensor-push.json"
         ingress = json.loads(ingress_path.read_text()) if ingress_path.is_file() else {}
-        bind_receivers(self.robot_definition, config["camera"], ingress)
+        camera_config = config["camera"]
+        bind_receivers(self.robot_definition, camera_config, ingress)
+        if (camera_config.get("capture_transport") == "websocket_push" and not camera_config.get("url")
+                and ingress.get("receiver_id") and camera_config.get("source_id") == ingress["receiver_id"]):
+            camera_config["route_registry"] = str(self.state_dir / "device-routes.sqlite3")
+            camera_config["device_id"] = ingress["receiver_id"]
         self.profile_features = features(self.robot_definition)
         self.legacy_rover = "legacy_rover_telemetry" in self.profile_features
         self.sensor_profile = self.robot_definition["rig"]

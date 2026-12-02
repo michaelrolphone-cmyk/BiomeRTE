@@ -72,6 +72,9 @@ class MultipleRobotTest(unittest.TestCase):
                                             detector=FakeDetector(), backend_factory=BackendFactory())
                     services.append(service)
                 rover, spider = services
+                self.assertEqual(spider.config["camera"]["device_id"], "spider-camera")
+                self.assertEqual(spider.config["camera"]["route_registry"],
+                                 str(spider_state / "device-routes.sqlite3"))
                 self.assertNotEqual(spider.map_id, rover.map_id)
                 self.assertIsNot(spider.backend, rover.backend)
                 self.assertEqual(spider.store.read_map(spider.map_id)["map"]["metadata"]["robot_id"], "spider")
