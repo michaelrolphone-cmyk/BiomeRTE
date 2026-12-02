@@ -66,14 +66,14 @@ export async function previousSeal(db, ns, ref, unique, membership) {
   return !mismatch;
 }
 
-export async function establishMembership(db, ns, ref, rootKey, membership) {
+export async function establishMembership(db, ns, ref, rootKey, membership, stagedBlocks = []) {
   const {pages, links} = membership;
   const cached = await statement(db, `SELECT id FROM checkpoint_archive_pages WHERE ns=?
     AND id IN (SELECT value->>1 FROM json_each(?))`, ns, JSON.stringify(links)).all();
   const existing = new Set(cached.results.map(row => row.id));
   const fresh = pages.filter(page => !existing.has(page.id));
   const encodedLinks = JSON.stringify(links);
-  const commands = [];
+  const commands = [...stagedBlocks];
   if (fresh.length) {
     // SQL checks every new page against real, non-retiring packs. An incomplete
     // page is never inserted. Page creation and its pack pins are atomic.

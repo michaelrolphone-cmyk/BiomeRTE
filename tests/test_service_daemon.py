@@ -302,6 +302,7 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         both = {"mac": owner, "pi": peer}
         helper.catching_up = {("pi", "two")}
         helper.push_bases = {}
+        helper.join_probes = {}
         helper.witness_reference_epoch = b["boot_epoch"]
         helper.catchup_reference_epoch = None
         helper.replica_blocks = {}
@@ -360,6 +361,20 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         await helper.publish_packet(b, packet, both)
         self.assertEqual(call.await_args.args[1]["catchup_reference"], dict(archived=ref, workers=[peer]))
         helper.ensure_remote_custody.assert_awaited_with(b, packet, [], None)
+
+        # The timed-out peer's original block inventory is gone. Further owner
+        # checkpoints may change without the standby advancing its verified base.
+        self.assertFalse(helper.replica_blocks)
+        for sequence in (11, 12):
+            changed = dict(packet, payload=dict(packet["payload"], sequence=sequence))
+            self.assertEqual([], await helper.custody_targets(b, changed, [peer], helper.push_bases, None))
+            helper.ensure_remote_custody.assert_awaited_with(b, changed, [], None)
+        from biomerte.checkpoint_archive import CustodyPending
+        helper.ensure_remote_custody.side_effect = CustodyPending()
+        self.assertEqual([peer], await helper.custody_targets(b, changed, [peer], helper.push_bases, None))
+        helper.ensure_remote_custody.side_effect = None
+        helper.push_bases[("pi", "two")] = ref
+        self.assertEqual([peer], await helper.custody_targets(b, changed, [peer], helper.push_bases, None))
 
     async def test_unchanged_root_reuses_ack_but_failed_dirty_publication_retries(self):
         daemon = AuthorityDaemon.__new__(AuthorityDaemon)

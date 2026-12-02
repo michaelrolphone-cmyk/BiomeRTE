@@ -59,7 +59,7 @@ class ModelBackend:
             try:
                 db.execute("BEGIN")
                 row=db.execute("SELECT payload,updated_utc FROM model WHERE id=1").fetchone()
-                latest=db.execute("SELECT payload,received_monotonic FROM events WHERE kind='vision' ORDER BY id DESC LIMIT 1").fetchone()
+                latest=db.execute("SELECT payload,recorded_utc FROM events WHERE kind='vision' ORDER BY id DESC LIMIT 1").fetchone()
             finally:db.close()
         except sqlite3.Error as error:
             raise QueryError("model_unavailable","The observational model store is unavailable") from error
@@ -67,16 +67,28 @@ class ModelBackend:
         try:saved=json.loads(row[0])
         except (ValueError,TypeError) as error:
             raise QueryError("model_invalid","The stored model snapshot is not valid JSON") from error
-        capture_age=None
-        if latest:
-            sample=json.loads(latest[0])
-            interval=(sample.get("frame") or {}).get("capture_host_monotonic_interval_s")
-            if isinstance(interval,list) and len(interval)==2:
-                try:capture_age=time.monotonic()-float(interval[0])
-                except (ValueError,TypeError):pass
-        freshness=dict(model_updated_utc=row[1],model_age_s=max(0.,time.time()-row[1]),
-            capture_age_s=capture_age,
-            live_state_available=capture_age is not None and 0<=capture_age<=2. and 0<=time.time()-row[1]<=2.)
+        capture_age = None
+        recent_record = False
+        now = time.time()
+        uptime = time.monotonic()
+        # A persisted monotonic capture timestamp is meaningful only in the
+        # host boot that recorded it. An old value can even match today's uptime.
+        if latest and isinstance(latest[1], (int, float)) and now - uptime <= latest[1] <= now:
+            recent_record = now - latest[1] <= 2.
+            sample = json.loads(latest[0])
+            interval = (sample.get("frame") or {}).get("capture_host_monotonic_interval_s")
+            if isinstance(interval, list) and len(interval) == 2:
+                try:
+                    lower = float(interval[0])
+                    if 0 <= lower <= uptime:
+                        capture_age = uptime - lower
+                except (ValueError, TypeError, OverflowError):
+                    pass
+        model_age = now - row[1]
+        freshness = dict(
+            model_updated_utc=row[1], model_age_s=max(0., model_age), capture_age_s=capture_age,
+            live_state_available=(recent_record and capture_age is not None
+                                  and capture_age <= 2. and 0 <= model_age <= 2.))
         return saved,freshness,hashlib.sha256(row[0].encode()).hexdigest()
 
     def query(self,contract,inputs):

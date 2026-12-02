@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientTimeout
 
-from .checkpoint_chunks import state_blocks
+from .checkpoint_chunks import UPLOAD_BATCH_BLOCKS, state_blocks
 from .checkpoint_peer import batches
 from .runtime_metrics import metrics
 from .service_checkpoint import CheckpointError, canonical, checkpoint_ref, same_ref
@@ -36,6 +36,7 @@ class CheckpointArchive:
         self.url = origin.rstrip("/") + "/internal/controller-checkpoint/v1/"
         self.helper = helper
         self.sparse_seal = False
+        self.two_pack_seal = False
         self.sealed_blocks = set()
         self.sealed_reference = None
         self.seed_candidate = None
@@ -164,6 +165,7 @@ class CheckpointArchive:
                 self.sealed_reference = None
             raise
         self.sparse_seal = reply.get("sparse_seal") is True
+        self.two_pack_seal = reply.get("two_pack_seal") is True
         self.sealed_blocks = set(refs)
         self.sealed_reference = ref
 
@@ -175,9 +177,12 @@ class CheckpointArchive:
         keys = [key for key in refs if key not in self.sealed_blocks]
         delta = []
         if self.sparse_seal and self.sealed_reference and keys:
-            # Store the last bounded pack with the encrypted root. The archive
-            # verifies membership after both independent object writes finish.
-            delta = list(batches(keys, refs))[-1]
+            # Older archives accept one pack with the root. A negotiated second
+            # pack can be committed in the same request and membership check.
+            packs = list(batches(keys, refs))
+            delta = packs[-1]
+            if self.two_pack_seal and len(packs) > 1 and len(packs[-2]) + len(delta) <= UPLOAD_BATCH_BLOCKS:
+                delta = packs[-2] + delta
             keys = keys[:-len(delta)]
         for start in range(0, len(keys), 256):
             page = keys[start:start + 256]

@@ -2,6 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {binding, block, blockSize, fixture, hash, root, scope, secret, service} from './checkpoint-archive-fixture.mjs';
 
+test('two bounded sparse packs share one exact seal and restore through the existing object reader', async t => {
+  const f=await fixture(t);
+  const rows=Array.from({length:9},(_,i)=>block(Buffer.alloc(blockSize,i)));
+  const next=root(0,rows.slice(0,6)), ref=next.checkpoint;
+  const overflow=root(0,rows);
+  assert.equal((await f.send('seal-delta',overflow.checkpoint,{...overflow.seal,delta:rows})).status,413);
+  // Production roots include the encrypted controller manifest as well as
+  // the membership list. Their old combined request ceiling truncated a pair.
+  next.seal.root=block(Buffer.alloc(2*1024*1024)).data;
+  const oversizedRoot=block(Buffer.alloc(3*1024*1024+32)).data;
+  assert.equal((await f.send('seal-delta',ref,{...next.seal,root:oversizedRoot,delta:[rows[0]]})).status,413);
+  const before=f.validations.length;
+  const ack=await f.ok('seal-delta',ref,{...next.seal,delta:rows.slice(0,6)});
+  assert.equal(ack.two_pack_seal,true);
+  assert.equal(f.validations.length,before+1);
+  assert.equal(f.sql.prepare('SELECT count(DISTINCT pack) n FROM checkpoint_archive_blocks').get().n,2);
+  await f.commit(ref);
+  for(const row of rows.slice(0,6)){
+    assert.deepEqual((await f.ok('blocks',ref,{digests:[row.digest]})).blocks,[row]);
+  }
+});
+
 test('one authenticated sparse seal persists both delta and exact root with recoverable original pack format', async t => {
   const f = await fixture(t), shared=block('previous'), updated=block('changed'), unrelated=block('other');
   const initial=root(0,[shared]);
@@ -27,6 +49,23 @@ test('one authenticated sparse seal persists both delta and exact root with reco
   const absent=block('never stored'),incomplete=root(2,[updated,unrelated,absent]);
   await f.denied('seal-delta',incomplete.checkpoint,{...incomplete.seal,delta:[unrelated]});
   assert.equal(f.sql.prepare('SELECT count(*) n FROM checkpoint_archive_roots WHERE seq=2').get().n,0);
+});
+
+test('sparse seal rolls back delta registration with a failed root transaction', async t => {
+  const f=await fixture(t), item=block('sparse-atomic-delta'), head=root(0,[item]);
+  const fields={...head.seal,delta:[item]};
+  await f.ok('missing',head.checkpoint,{digests:[item.digest]});
+  // Fail the D1 transaction after R2 durably accepted both objects.
+  f.sql.exec(`CREATE TRIGGER fail_archive_root BEFORE INSERT ON checkpoint_archive_roots
+    BEGIN SELECT RAISE(ABORT,'fixture'); END;`);
+  const failed=await f.send('seal-delta',head.checkpoint,fields);
+  assert.equal(failed.status,503);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM checkpoint_archive_blocks').get().n,0);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM checkpoint_archive_roots').get().n,0);
+  f.sql.exec('DROP TRIGGER fail_archive_root');
+  await f.ok('seal-delta',head.checkpoint,fields);
+  await f.commit(head.checkpoint);
+  assert.deepEqual((await f.ok('blocks',head.checkpoint,{digests:[item.digest]})).blocks,[item]);
 });
 
 test('sealed ciphertext restores only from the exact witnessed head and original block receipt', async t => {

@@ -397,10 +397,10 @@ class Worker:
                          'activation': a['id'], 'success': ret == 0, 'evidence': info})
 
     def perform(self, a):
-        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         from . import supervised_commands
         if supervised_commands.resume(self, a):
             return
+        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         args = {'provider': self.remote.node, 'operation': a['id'], 'generation': a['generation']}
         guard = a.get('guard', a['resource'])
         reading = bool(parallel_reads(self.offers, a))
