@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from camera_source import CameraSource, utc_now
-from capture_packet import publication_fields
+from capture_packet import capture_timing_fields, publication_fields
 from receiver_thread_stacks import thread_stack_snapshot
 import publication_trace
 from detector import ObjectDetector
@@ -926,12 +926,14 @@ class VisionService:
             LOG.exception("Metric capture enqueue failed; coherent observation remains available")
         self._performance_stages["post_store_evidence"] = (time.monotonic()-stage_started)*1000
         stage_started = time.monotonic()
+        published = time.monotonic()
         live_metadata = {
+            **capture_timing_fields(frame, published),
             **publication_fields(frame.get("sensor_packet")),
             "frame_id": frame_id, "source_timestamp": frame.get("source_timestamp", frame.get("capture_time")),
             "source_timestamp_status": frame.get("capture_time_status", "unknown"),
             "receive_decode_timestamp": frame.get("receive_decode_time"),
-            "processing_timestamp": frame["processing_complete_time"], "processed_monotonic": time.monotonic(),
+            "processing_timestamp": frame["processing_complete_time"], "processed_monotonic": published,
             "calibration_revision": self.calibration["calibration_id"], "map_revision": self.revision,
             "map_id": self.map_id, "session_id": self.session_id,
             "detections": snapshot.get("detections", []), "pose": snapshot.get("localization", {}),
@@ -1043,6 +1045,7 @@ class VisionService:
                         processed_monotonic_basis='camera_receive_decode_time',
                         processing_state='complete' if same_frame else 'pending',
                         camera_delivery='independent_capture',
+                        **capture_timing_fields(frame, captured.decoded_monotonic),
                         **publication_fields(frame.get('sensor_packet')),
                         **({'bno085_observation': frame['bno085_observation']} if 'bno085_observation' in frame else {}),
                         last_processed_frame_id=previous.get('frame_id'),

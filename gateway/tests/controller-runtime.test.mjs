@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync,createHash,verify,webcrypto} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {controllerRuntimeConfig,controllerRuntimeTool,controllerRuntimeNative,controllerRuntimePair,controllerRuntimeEvent,pythonCanonical} from '../lib/controller-runtime.mjs';
+import {discoverPage} from '../lib/discovery.mjs';
 globalThis.crypto??=webcrypto;
 const authority='a'.repeat(64),mac='b'.repeat(64),pi='c'.repeat(64),other='d'.repeat(64);
 const keys=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -99,6 +100,22 @@ test('wrong site and realm are rejected before network forwarding',async()=>{
   assert.equal((await controllerRuntimeNative(env(),JSON.stringify({...envelope(pi),realm:'local'}))).status,400);
   assert.equal(calls.length,0);
  });
+});
+test('selected logical discovery paginates only the signed scoped capability catalog',async()=>{
+ const e=env();
+ e.SERVICE_AUTHORITY_DECLARATIONS=JSON.stringify([{service_id:'relays',authority:other,
+  resources:['relay'],providers:['e'.repeat(64)]}]);
+ const row=id=>({id,usage:{calls:[{operation:'cap.acquire'}]}});
+ await fetched(async calls=>{
+  const first=JSON.parse((await discoverPage(e,{section:'offers',controller:other,limit:1})).content[0].text);
+  assert.equal(first.items[0].id,'a');assert.equal(first.items[0].usage.calls[0].controller,other);
+  assert.equal(first.next_call.controller,other);assert.equal(first.section_total,2);
+  const last=JSON.parse((await discoverPage(e,{controller:other,...first.next_call.arguments})).content[0].text);
+  assert.equal(last.complete,true);assert.deepEqual(last.items.map(o=>o.id),['b']);
+  assert.equal((await discoverPage(e,{controller:other,section:'contracts',cursor:first.next_cursor})).isError,true);
+  assert.ok(calls.filter(c=>c.url.endsWith('/call')).every(c=>JSON.parse(c.body).operation==='cap.discover'));
+ },url=>url.endsWith('/resolve')?Response.json({service_id:'relays',authority:other}):
+   Response.json({result:{contracts:[],offers:[row('b'),row('a')]}}));
 });
 test('failed authority response never attempts native fallback',async()=>{
  await fetched(async calls=>{
