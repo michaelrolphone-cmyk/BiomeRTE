@@ -23,6 +23,7 @@ TRANSFER_EXTRA_BLOCK_BYTES = 64 * 1024 * 1024
 REPLICA_STAGING_BYTES = 64 * 1024 * 1024
 REPLICA_FREE_BYTES = 64 * 1024 * 1024
 REPLICA_PENDING_ROOTS = 4
+SCOPED_COLLECTION_BATCH = 4
 
 ADAPTER_PROTOCOL = "biomerte-service-adapter/1"
 BINDING_FIELDS = ("service_id", "manifest_revision", "worker_id",
@@ -579,8 +580,18 @@ class CheckpointStore:
                 self._staged_bytes = self.chunks.staged_bytes
                 self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             else:
-                self.db.execute("DELETE FROM archive WHERE sequence<? AND digest!=? AND digest!=?",
-                                (reference["sequence"]-1,reference["digest"],keep))
+                # Earlier scoped standbys never received publication notices.
+                # Avoid a single WAL transaction proportional to their history.
+                protected = {reference["digest"], packet["payload"].get("previous_digest", ""), keep}
+                head = self.head()
+                if head:
+                    protected.add(head["digest"])
+                protected.update(self._transfer_roots)
+                params = ",".join("?" for _ in protected)
+                self.db.execute(
+                    "DELETE FROM archive WHERE rowid IN (SELECT rowid FROM archive "
+                    f"WHERE sequence < ? AND digest NOT IN ({params}) LIMIT ?)",
+                    (reference["sequence"] - 1, *protected, SCOPED_COLLECTION_BATCH))
 
     def generation_floors(self, resources):
         floors={resource:0 for resource in resources}

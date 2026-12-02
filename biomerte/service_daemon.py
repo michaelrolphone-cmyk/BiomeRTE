@@ -1255,7 +1255,8 @@ class CheckpointHelper:
                     heartbeat=15,compress=15,max_msg_size=MAX_BODY) as ws:
                     await ws.send_json(dict(type="register",
                         service_id=self.config["service_id"], **checkpoint_peer.advertisement(self.config),
-                        **({"membership_updates": True, "pull_catchup": True} if self.config.get("authority_kind") == "controller" else {}), **worker))
+                        **({"membership_updates": True, "pull_catchup": True} if self.config.get("authority_kind") == "controller"
+                           else {"scoped_checkpoint_gc": True}), **worker))
                     registered=await ws.receive_json(timeout=self.config.get("request_timeout_s",15))
                     if (not isinstance(registered,dict) or registered.get("type")!="registered" or
                             registered.get("protocol")!=PROTOCOL or
