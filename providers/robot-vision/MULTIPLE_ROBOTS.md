@@ -188,6 +188,18 @@ const attach = () => call("stream.attach", {
 })
 ```
 
+Before a vision stream grant expires, extend it with
+`stream.open({lease: subscription.id, renew: true, ttl_seconds: 3600})`.
+Pass your own subscription ID even when another client owns the shared parent.
+An active grant keeps its ID, epoch and generation. `cap.lease` reports the
+reservation and its current generation.
+
+For a discrete sensor read, send `cap.renew({lease: lease.id, generation: lease.generation})`
+before the idle deadline. Use a new request ID for each heartbeat and reuse
+that ID for transport retries. A bound read on the same offer registration keeps
+its guard and generation. After re-registration or the first renewal of a legacy
+lease, wait for the new provider fence to bind before issuing the next read.
+
 Call `attach()` for a fresh credential when connecting or reconnecting. Open
 a WebSocket at the returned `url` plus `/<lane>` with the header
 `Authorization: Stream <attachment_credential>`. The session's `lease` is the

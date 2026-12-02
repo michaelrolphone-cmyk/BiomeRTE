@@ -115,6 +115,14 @@ def hold_request(tx, ctx, lease):
     return park(tx, ctx, lease, hold) if hold else lease
 
 
+def needs_device_quiescence(grant):
+    # This grant carries only provider-originated frames and maps. Pausing its
+    # authority fences viewers, and there is no device command to stop.
+    return not (grant.get('contract') == 'robot.vision.stream:1'
+                and grant.get('direction') == 'provider_to_server'
+                and set(grant.get('lanes') or ()) == {'vision', 'map'})
+
+
 def pause_streams(tx, hold):
     now = time.time()
     for grant in tx.matching('_stream_grants', ('open',)):
@@ -128,7 +136,7 @@ def pause_streams(tx, hold):
                      held_remaining=max(0, grant['expires_at'] - now))
         # The router rejects held authority on its next validation. Transport
         # closure alone does not prove the device-owning adapter has stopped.
-        grant['redeploy_quiescence_required'] = True
+        grant['redeploy_quiescence_required'] = needs_device_quiescence(grant)
         grant['expires_at'] = None
         tx.put('_stream_grants', grant['id'], grant)
         tx.emit('stream.held', {'session': grant['id'], 'redeployment': hold['id']})
@@ -172,7 +180,10 @@ def snapshot(tx, hold):
     streams = [g for g in tx.matching('_stream_grants', ('held',))
                if g.get('redeployment') == hold['id']]
     for grant in streams:
-        if grant.get('redeploy_quiescence_required') and not grant.get('redeploy_quiescence'):
+        # An in-flight hold from an earlier release may have marked the vision
+        # grant as device-controlling. Recheck the persisted grant itself.
+        if (grant.get('redeploy_quiescence_required') and not grant.get('redeploy_quiescence')
+                and needs_device_quiescence(grant)):
             blockers.append(dict(kind='stream', session=grant['id'], resource=grant['resource'],
                 state='quiescence_required',
                 next_action='Stop the control stream at its enforcement point and record quiescence'))
