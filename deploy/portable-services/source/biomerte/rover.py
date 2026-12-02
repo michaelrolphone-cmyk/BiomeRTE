@@ -36,6 +36,8 @@ class Rover:
     @control_ready.setter
     def control_ready(self, value):
         self._control_ready = value
+        if not value and getattr(self, 'output_battery', None) is not None:
+            self.output_battery.battery_connected = False
         if not value and getattr(self, 'drive_owner', None) is not None:
             self.drive_owner.detach()
 
@@ -87,10 +89,15 @@ class Rover:
             self._queues.pop(record, None)
 
     def broadcast(self, lane, message):
-        if lane == "control" and getattr(self, "drive_guard", None) is not None:
-            metadata, _ = decode(message)
-            if getattr(self, 'drive_owner', None) is not None:
-                self.drive_owner.observe(metadata)
+        if lane == 'control':
+            observer = getattr(self, 'output_battery', None)
+            owner = getattr(self, 'drive_owner', None)
+            if observer is not None or owner is not None:
+                metadata, _ = decode(message)
+                if observer is not None:
+                    observer.observe(metadata)
+                if owner is not None and getattr(self, 'drive_guard', None) is not None:
+                    owner.observe(metadata)
         if lane in ('vision', 'map'):
             metadata, unused = decode(message)
             if lane == 'vision' and metadata.get('type') in ('sensor_manifest', 'world_snapshot'):

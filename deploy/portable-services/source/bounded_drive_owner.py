@@ -24,32 +24,13 @@ class BatterySample:
     percent: float
 
 
-class DriveOwner:
-    def __init__(self, rover, directory, robot_id, resource, masks):
-        self.rover, self.directory = rover, Path(directory)
-        self.robot_id, self.resource = robot_id, resource
-        if (not isinstance(masks,dict) or set(masks) != {"forward","turn_left","turn_right"} or
-                any(type(value) is not int or not 1 <= value <= 63 for value in masks.values()) or
-                len(set(masks.values())) != 3):
-            raise ValueError("invalid_bounded_drive_profile")
-        self.allowed_masks = {0, *masks.values()}
-        self.server = None
-        if rover.resources.get(CONTRACT) != resource:
-            raise ValueError("drive_resource_mismatch")
-        self.path = self.directory / SOCKET
-        self.custody = self.directory / "robot-session.sqlite"
-        self.prepared = self.pending = None
+class OutputBattery:
+    """Passive observer of the enrolled output stream, independent of navigation custody."""
+    def __init__(self, rover, robot_id, resource):
+        self.rover, self.robot_id, self.resource = rover, robot_id, resource
         self.battery_sample = None
         self.battery_connected = False
-        self.rover.drive_owner = self
-
-    def detach(self):
-        if not self.rover.control_ready:
-            self.battery_connected = False
-        self.prepared = None
-        if self.pending:
-            self.pending[2].set()
-        self.pending = None
+        rover.output_battery = self
 
     def battery_fence(self):
         grant = self.rover.descriptors.get(CONTRACT, {})
@@ -59,7 +40,7 @@ class DriveOwner:
                 return fence
         return None
 
-    def observe_battery(self, meta):
+    def observe(self, meta):
         level = meta.get('battery_percent')
         if meta.get('type') != 'ack' or type(level) not in (int, float) or not 0 <= level <= 100:
             return
@@ -95,8 +76,37 @@ class DriveOwner:
                 'observed_at': sample.observed_at if sample else None,
                 'valid_until': sample.observed_at + max_age if fresh else None}
 
+
+class DriveOwner:
+    def __init__(self, rover, directory, robot_id, resource, masks):
+        self.rover, self.directory = rover, Path(directory)
+        self.robot_id, self.resource = robot_id, resource
+        if (not isinstance(masks,dict) or set(masks) != {"forward","turn_left","turn_right"} or
+                any(type(value) is not int or not 1 <= value <= 63 for value in masks.values()) or
+                len(set(masks.values())) != 3):
+            raise ValueError("invalid_bounded_drive_profile")
+        self.allowed_masks = {0, *masks.values()}
+        self.server = None
+        if rover.resources.get(CONTRACT) != resource:
+            raise ValueError("drive_resource_mismatch")
+        self.path = self.directory / SOCKET
+        self.custody = self.directory / "robot-session.sqlite"
+        self.prepared = self.pending = None
+        self.output_battery = getattr(rover, 'output_battery', None)
+        if self.output_battery is None or self.output_battery.robot_id != robot_id:
+            self.output_battery = OutputBattery(rover, robot_id, resource)
+        self.rover.drive_owner = self
+
+    def battery_status(self, max_age=5):
+        return self.output_battery.battery_status(max_age)
+
+    def detach(self):
+        self.prepared = None
+        if self.pending:
+            self.pending[2].set()
+        self.pending = None
+
     def observe(self, meta):
-        self.observe_battery(meta)
         if not self.pending:
             return
         fence, challenge, ready = self.pending

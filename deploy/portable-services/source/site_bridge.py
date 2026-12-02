@@ -79,13 +79,17 @@ class SiteBridge:
         self.clients = set()
         self.monitor = None
         self.signature = None
+        resource = getattr(rover, 'resources', {}).get('device.outputs.stream:1')
+        if resource and getattr(rover, 'output_battery', None) is None:
+            from bounded_drive_owner import OutputBattery
+            OutputBattery(rover, 'rover', resource)
         self.last_battery = None
         self.control_metrics = dict(accepted_inputs=0, max_ingress_gap_ms=0.,
                                     max_dispatch_ms=0., max_reply_write_ms=0.)
 
     def battery(self):
-        owner = getattr(self.rover, 'drive_owner', None)
-        read_battery = getattr(owner, 'battery_status', None)
+        observer = getattr(self.rover, 'output_battery', None)
+        read_battery = getattr(observer, 'battery_status', None)
         return read_battery() if read_battery else {
             'robot_id': 'rover', 'resource': None, 'percent': None, 'observed_at': None, 'valid_until': None}
 

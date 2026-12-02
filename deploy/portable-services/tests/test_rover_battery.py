@@ -62,20 +62,33 @@ class BatteryTests(unittest.TestCase):
     def test_untimestamped_ack_does_not_refresh_cached_gauge(self):
         self.rover.desired(0)
         self.ack(battery_percent=8, intent_sequence=self.rover.sequence)
-        self.assertIsNone(self.owner.battery_status()['observed_at'])
+        self.assertIsNone(self.owner.output_battery.battery_status()['observed_at'])
         self.ack(battery_percent=0, battery_observed_at=99)
         self.clock.return_value = 101.5
         self.ack(battery_percent=8, sequence=8, intent_sequence=self.rover.sequence)
-        self.assertEqual(self.owner.battery_status()['percent'], 0)
-        self.assertEqual(self.owner.battery_status()['observed_at'], 99)
-        self.assertEqual(self.owner.battery_status()['valid_until'], 104)
-        self.assertIsNone(self.owner.battery_status(max_age=1)['percent'])
+        self.assertEqual(self.owner.output_battery.battery_status()['percent'], 0)
+        self.assertEqual(self.owner.output_battery.battery_status()['observed_at'], 99)
+        self.assertEqual(self.owner.output_battery.battery_status()['valid_until'], 104)
+        self.assertIsNone(self.owner.output_battery.battery_status(max_age=1)['percent'])
         self.rover.control_ready = False
         self.rover.control_ready = True
-        self.assertIsNone(self.owner.battery_status()['percent'])
+        self.assertIsNone(self.owner.output_battery.battery_status()['percent'])
         self.rover.descriptors[CONTRACT]['generation'] = 4
         self.ack(battery_percent=33, sequence=9, battery_observed_at=101)
-        self.assertIsNone(self.owner.battery_status()['percent'])
+        self.assertIsNone(self.owner.output_battery.battery_status()['percent'])
+
+    def test_standard_console_observes_signed_output_without_bounded_motion_owner(self):
+        rover = Rover(None, {CONTRACT: self.resource})
+        rover.control_ready = True
+        rover.descriptors[CONTRACT] = dict(self.fence, resource=self.resource)
+        bridge = SiteBridge(rover, 'key-' * 10, dict(forward=1, reverse=2, left=3, right=4))
+        self.assertFalse(hasattr(rover, 'drive_owner'))
+        self.assertEqual(bridge.state()['battery']['resource'], self.resource)
+        rover.broadcast('control', json.dumps(dict(self.fence, type='ack', sequence=8, battery_percent=0,
+                                                    battery_observed_at=99)))
+        self.assertEqual(bridge.state()['battery']['percent'], 0)
+        rover.control_ready = False
+        self.assertIsNone(bridge.state()['battery']['percent'])
 
     def test_cached_descriptor_matches_fitted_resource_and_preserves_gap_time(self):
         events = MotionEvents()
@@ -88,6 +101,12 @@ class BatteryTests(unittest.TestCase):
         events.control(self.bridge.state())
         self.assertEqual(descriptor(service)['battery'], 0)
         self.assertEqual(descriptor(service)['power'], 'unknown')
+        service.navigation.drive = None
+        service.robot_definition['control']['resource'] = self.resource
+        self.assertEqual(descriptor(service)['battery'], 0)
+        service.robot_definition['control']['resource'] = 'different-relay'
+        self.assertIsNone(descriptor(service)['battery_observed_at'])
+        service.robot_definition['control']['resource'] = self.resource
         service.robot_identity['robot_id'] = 'spider'
         self.assertIsNone(descriptor(service)['battery_observed_at'])
         service.robot_identity['robot_id'] = 'rover'

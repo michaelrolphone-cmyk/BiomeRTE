@@ -52,8 +52,12 @@ def descriptor(service):
         navigation = getattr(service, "navigation", None)
         wall_now = time.time()
         drive = getattr(navigation, 'drive', None) or {}
-        if (reading.get('robot_id') == service.robot_identity['robot_id'] and drive.get('resource') and
-                reading.get('resource') == drive['resource']):
+        # The fitted body definition identifies the physical relay even when
+        # autonomous navigation has no optional bounded drive configured.
+        fitted = profile['control'].get('resource')
+        resource = drive.get('resource') or fitted
+        if (isinstance(resource, str) and resource and (not fitted or resource == fitted) and
+                reading.get('robot_id') == service.robot_identity['robot_id'] and reading.get('resource') == resource):
             observed = reading.get('observed_at')
             until = reading.get('valid_until')
             percent = reading.get('percent')
