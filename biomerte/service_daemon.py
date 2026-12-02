@@ -707,19 +707,20 @@ class CheckpointHelper:
         key = self.replica_key(binding, target)
         previous, due, failed_sequence = self.join_probes.get(worker, (None, 0, None))
         now = time.monotonic()
-        if previous == key and failed_sequence is not None:
-            # A new owner root isn't peer progress. The coordinator advertises a
-            # push base only after the standby acknowledged that exact root.
-            if now < due and base["sequence"] <= failed_sequence:
-                return True
-            del self.join_probes[worker]
-            return False
+        failed = previous == key and failed_sequence is not None
+        if failed and now < due and base["sequence"] <= failed_sequence:
+            # A newer owner root alone cannot establish peer progress.
+            return True
         known = self.replica_blocks.get(key)
-        if known is None:
-            return False
-        changed = sizes.keys() - known
+        # An unknown baseline still receives the normal discovery probe.
+        changed = sizes.keys() - known if known is not None else ()
         if len(changed) <= UPLOAD_BATCH_BLOCKS and sum(sizes[k] for k in changed) <= UPLOAD_BATCH_BYTES:
+            if failed:
+                del self.join_probes[worker]
             return False
+        # A newer verified peer base may still require many batches. The
+        # independent pull stays active. Reassess certified one-batch deltas
+        # immediately, without extending the existing periodic probe deadline.
         if previous == key and now < due:
             return True
         # Periodically check a large delta for blocks already staged by the

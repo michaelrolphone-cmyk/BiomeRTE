@@ -238,6 +238,52 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([pi], await choose())
             helper.ensure_remote_custody.assert_awaited_with(binding, packet, [pi], None)
 
+    async def test_advancing_peer_still_far_behind_does_not_displace_archive_custody(self):
+        from biomerte.checkpoint_archive import CustodyPending
+        from biomerte.checkpoint_chunks import BLOCK_BYTES, STATE_FORMAT, describe_shard, state_blocks
+
+        helper = CheckpointHelper.__new__(CheckpointHelper)
+        binding = {"boot_epoch": "boot", "grant_token": "grant"}
+        peer = {"worker_id": "pi", "worker_incarnation": "one"}
+        key = helper.replica_key(binding, peer)
+        helper.join_probes = {"pi": (key, 160, 12)}
+        helper.replica_blocks = {key: set()}
+        helper.catching_up = {("pi", "one")}
+        helper.archive = types.SimpleNamespace(seal=AsyncMock())
+        state = dict(format=STATE_FORMAT, authority="controller", site="test", shards=[
+            describe_shard("records", "%02x" % i, bytes([i]) * BLOCK_BYTES) for i in range(5)])
+        packet = {"digest": "a" * 64, "payload": {"service_id": "controller", "sequence": 40, "state": state}}
+        helper.config = {"authority_kind": "controller"}
+        joining = {("pi", "one"): {"sequence": 13}}
+
+        async def choose():
+            return await helper.custody_targets(binding, packet, [peer], joining, None)
+
+        with patch("biomerte.service_daemon.time.monotonic", return_value=101) as clock:
+            for sequence in (13, 17, 19):
+                joining[("pi", "one")]["sequence"] = sequence
+                self.assertEqual([], await choose())
+                self.assertEqual((binding, checkpoint_ref(packet)), helper.archive_recoverable)
+            self.assertEqual((key, 160, 12), helper.join_probes["pi"])
+            self.assertEqual({("pi", "one")}, helper.catching_up)
+
+            # An unavailable or unconfigured archive must still try the peer.
+            helper.archive.seal.side_effect = CustodyPending()
+            self.assertEqual([peer], await choose())
+            helper.archive.seal.side_effect = None
+            archive, helper.archive = helper.archive, None
+            self.assertEqual([peer], await choose())
+            helper.archive = archive
+
+            clock.return_value = 160
+            self.assertEqual([peer], await choose())  # Previously staged bytes get a bounded reconsideration.
+            clock.return_value = 161
+            helper.join_probes["pi"] = (key, 220, 19)
+            joining[("pi", "one")]["sequence"] = 20
+            helper.replica_blocks[key] = set(list(state_blocks(state))[:-1])
+            self.assertEqual([peer], await choose())  # Verified newer base with one block outstanding.
+            self.assertNotIn("pi", helper.join_probes)
+
     async def test_compact_publication_negotiates_then_reverts_to_full_for_returning_peer(self):
         helper = CheckpointHelper.__new__(CheckpointHelper)
         helper.config = {"authority_kind": "controller", "worker_id": "mac",
