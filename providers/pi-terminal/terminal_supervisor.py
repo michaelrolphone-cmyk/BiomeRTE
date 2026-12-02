@@ -47,7 +47,7 @@ def execute(journal_path, job_id, progress_path=None):
     process = None
     try:
         with out.open('wb') as stdout, err.open('wb') as stderr:
-            process = subprocess.Popen(argv, cwd=str(work), env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'HOME': str(work)}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=restrict)
+            process = subprocess.Popen(argv, cwd=str(work), env={'PATH': '/usr/bin:/bin:/usr/local/bin', 'LANG': 'C.UTF-8', 'HOME': str(work)}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, preexec_fn=restrict)
             counts = {}
             readers = [capture(process.stdout, out, counts, 'stdout'), capture(process.stderr, err, counts, 'stderr')]
             j.put('process:' + job_id, {'pid': process.pid, 'kernel_identity': process_identity(process.pid), 'supervisor_pid': os.getpid(), 'started_monotonic': start, 'argv_sha256': hashlib.sha256(json.dumps(argv).encode()).hexdigest()})

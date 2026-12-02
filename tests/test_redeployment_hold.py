@@ -523,6 +523,60 @@ class RedeploymentHold(unittest.TestCase):
         self.assertEqual(self.lease(first)['id'], first['id'])
         self.assertEqual(self.lease(second)['id'], second['id'])
 
+    def test_delayed_stream_rebind_retains_original_device_and_session(self):
+        self.a.config.update(stream_router_secret='s' * 32, stream_gateway_url='wss://stream.example')
+        stream_config = {'lease_class': 'persistent', 'stream': {'enabled': True}}
+        self.advertise(configuration=stream_config)
+        lease = self.fence(self.acquire('automatic-viewer', resource=None))
+        stream = self.call('stream.open', {'lease': lease['id']})
+        hold = self.begin()
+        self.call('cap.redeploy.quiesce', dict(id=hold['id'], generation=hold['generation'],
+            evidence={'streams': {stream['id']: {'quiescent': True, 'method': 'provider_stopped',
+                                                'observation': {'state': 'stopped'}}}}))
+        self.advertise(state='offline', configuration=stream_config)
+        self.advertise(resource='other-device', provider='other', configuration=stream_config)
+        self.call('cap.define', dict(name='device.health', inputs={}, outputs={}))
+        self.call('cap.offer', dict(contract='device.health:1', resource='port', provider='device'))
+        self.complete(hold)
+        self.assertEqual('queued', self.lease(lease)['state'])
+        with self.assertRaises(Fault):
+            self.call('stream.attach', dict(session=stream['id'], role='server', lease=lease['id']))
+        self.advertise(configuration=stream_config)
+        self.a.tick('site')
+        rebound = self.fence(self.lease(lease))
+        fresh = self.call('stream.attach', dict(session=stream['id'], role='server', lease=lease['id']))
+        self.assertEqual((fresh['resource'], fresh['provider'], fresh['lease']),
+                         ('port', 'device', lease['id']))
+        self.assertEqual(rebound['generation'], fresh['generation'])
+        self.assertNotEqual(stream['epoch'], fresh['epoch'])
+
+    def test_stream_rebind_uses_current_read_interface(self):
+        self.a.config.update(stream_router_secret='s' * 32, stream_gateway_url='wss://stream.example')
+        initial = dict(lease_class='persistent', stream_only=True, stream={'enabled': True,
+                       'direction':'server_to_provider', 'lanes':['control']})
+        self.advertise(configuration=initial)
+        lease = self.fence(self.acquire('interface-change'))
+        grant = self.call('stream.open', {'lease':lease['id']})
+        hold = self.begin()
+        self.call('cap.redeploy.quiesce', dict(id=hold['id'], generation=hold['generation'],
+            evidence={'streams': {grant['id']: {'quiescent': True, 'method': 'provider_stopped',
+                                                'observation': {'state': 'stopped'}}}}))
+        read = dict(lease_class='persistent', stream_only=True, guard_layout='reader_slots',
+                    stream={'enabled': True, 'direction':'provider_to_server', 'lanes':['vision']})
+        self.advertise(capacity=3, state='offline', configuration=read)
+        self.call('cap.define', dict(name='health',inputs={},outputs={}))
+        self.call('cap.offer', dict(provider='device', contract='health:1', resource='port'))
+        self.complete(hold)
+        self.assertEqual('queued', self.lease(lease)['state'])
+        self.advertise(capacity=3, configuration=read)
+        self.a.tick('site')
+        rebound = self.fence(self.lease(lease))
+        self.assertEqual(('!slot:port:1', 'read'), (rebound['guard'], rebound['guard_class']))
+        self.assertEqual([],self.call('provider.poll', {'provider':'device'})['streams'])
+        current = self.call('stream.open', {'lease':lease['id']})
+        self.assertNotEqual(grant['id'], current['id'])
+        self.assertEqual(('provider_to_server',['vision']), (current['direction'],current['lanes']))
+
     def test_only_current_deployment_maintenance_can_use_held_resource(self):
         ordinary = self.acquire('ordinary-owner')
         hold = self.begin()

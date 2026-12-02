@@ -34,6 +34,15 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(service.close)
         return service
 
+    def test_spider_slam_contrast_default_preserves_explicit_policy(self):
+        from robot_profiles import prepare_robot
+        raw = {"camera": {"source_id": "test", "url": "http://camera"}}
+        prepared = prepare_robot(copy.deepcopy(raw), self.path, self.identity)
+        self.assertEqual(prepared["slam"]["preprocessing"], {"mode": "percentile_gray"})
+        raw["slam"] = {"preprocessing": {"mode": "none"}}
+        self.assertEqual(prepare_robot(raw, self.path, self.identity)["slam"], raw["slam"])
+        self.assertEqual(raw["slam"]["preprocessing"], {"mode": "none"})
+
     def test_range_contract_on_both_native_sockets(self):
         from fresh_observation import capture
         for identity, expected in ((self.identity, ["front"]),
@@ -54,7 +63,7 @@ class ProfileTests(unittest.TestCase):
                         self.assertIn(contract, supported_contracts(health))
                         cfg = dict(identity, resource="vision-test", slots=2, provider="p", fresh_sensor_reads=True)
                         self.assertEqual(offer(cfg, contract, "ready")["configuration"],
-                                         {"write": False, "fresh_samples": True})
+                                         {"write": False, "fresh_samples": True, "guard_layout": "reader_slots"})
                         initial = client.query("robot.lidar.snapshot", {})["sensors"]
                         self.assertEqual([row["facing"] for row in initial], expected)
                         self.assertTrue(all(row["reason"] == "no_range_observation" and row["raw"] is None

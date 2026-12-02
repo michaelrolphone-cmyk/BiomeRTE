@@ -73,6 +73,15 @@ class ClockTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             clock.capture_interval(dict(boot_id='new-boot',capture_monotonic_us=1100000),10.3)
 
+    def test_clock_bounds_exclude_device_turnaround(self):
+        clock = ClockAlignment()
+        # 5 ms each way and 200 ms on-device. The offset is 8.995 s.
+        clock.observe("boot", 10., 10.21, 1010000, 1210000)
+        self.assertAlmostEqual(clock.bounds[0], 8.99)
+        self.assertAlmostEqual(clock.bounds[1], 9.)
+        with self.assertRaises(ValueError):
+            clock.observe("boot", 11., 11.01, 2010000, 2210000)
+
     def test_invalid_clock_cannot_make_data_fresh(self):
         clock=ClockAlignment()
         with self.assertRaises(ValueError):

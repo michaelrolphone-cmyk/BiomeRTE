@@ -200,11 +200,9 @@ def send(tx, ctx, to, body, correlation=''):
         if body.get('event')=='qualification_complete':
             from .delegated_stream_window import record_marker
             record_marker(tx,ctx,msg)
-    tx.put('messages', msg['id'], msg)
     from .knowledge import put
     put(tx, ctx, 'message.' + msg['id'], msg, type='mail')
-    tx.emit('message.received', {'message': msg['id'], 'to': to})
-    return msg
+    return deliver_message(tx, msg)
 
 
 def send_operational(tx, ctx, to, body, correlation='', ttl_seconds=900):
@@ -212,16 +210,23 @@ def send_operational(tx, ctx, to, body, correlation='', ttl_seconds=900):
     from time import time
     msg = {'id': uid(), 'from': ctx.actor, 'to': text(to), 'body': body,
            'correlation': correlation, 'read': False, 'expires_at': time() + ttl_seconds}
-    tx.put('messages', msg['id'], msg)
-    tx.emit('message.received', {'message': msg['id'], 'to': to})
-    return msg
+    return deliver_message(tx, msg)
 
 
-@op('bus.inbox', 'address?:str', False)
-def inbox(tx, ctx, address=''):
+def deliver_message(tx, msg):
+    event = tx.emit('message.received', {'message': msg['id'], 'to': msg['to']})
+    return tx.put('messages', msg['id'], dict(msg, delivery_sequence=event['seq']))
+
+
+@op('bus.inbox', 'address?:str correlation?:str after?:int before?:int limit?:int cursor?:str', False)
+def inbox(tx, ctx, address='', correlation=None, after=None, before=None, limit=None, cursor=None):
+    """Read a mailbox. Supply a limit or filter for a bounded delivery-sequence page."""
     address = address or ctx.actor
     if ctx.permissions is not None and address != ctx.actor:
         raise Fault('Other inbox', 403)
+    if any(value is not None for value in (correlation, after, before, limit, cursor)):
+        from .mailbox import delivery_page
+        return delivery_page(tx, address, correlation, after, before, limit, cursor)
     from time import time
     now = time()
     return [r for r in tx.rows('messages') if r['to'] == address and r.get('expires_at', now + 1) > now]

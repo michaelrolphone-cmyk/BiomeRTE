@@ -253,12 +253,37 @@ class ManagedExecution:
         return keys
 
     @staticmethod
+    def action_keys(message, action):
+        # A sibling lease can allocate the next resource generation while this
+        # slot still holds an independently witnessed action. Check the guard
+        # installed for this lease and the shared admission records directly.
+        lease, resource = action["lease"], action["resource"]
+        provider, contract = action["provider"], action["contract"]
+        keys = {("operation", action["id"]), ("lease", lease),
+                ("guard", action.get("guard") or resource), ("stream_config", resource),
+                ("offer", digest([provider, contract, resource])), ("credential", provider),
+                ("fresh_contract", contract), ("fresh_allocation", "current"),
+                ("fresh_protection", digest([contract, resource]))}
+        if not action.get("guard"):
+            # Older action receipts lack a slot key. Keep the broad resource
+            # fence until a newly dispatched action records its own guard.
+            keys.add(("resource", resource))
+        actor = ((message.get("envelope") or {}).get("auth") or {}).get("actor")
+        if actor:
+            keys.add(("credential", actor))
+        return keys
+
+    @staticmethod
     def stream_keys(message, grant):
         # The resource generation floor only allocates future guards. A bound
         # stream is governed by its own slot and the leases sharing that slot.
         keys = {("session", grant["id"]), ("guard", grant["guard"]),
-                ("stream_config", grant["resource"]),
-                ("offer", digest([grant["provider"], grant["contract"], grant["resource"]]))}
+                ("stream_config", grant["resource"])}
+        if grant.get("contract"):
+            keys.add(("offer", digest([grant["provider"], grant["contract"], grant["resource"]])))
+        else:
+            # Archived grants can predate contract identity and per-slot metadata.
+            keys.add(("resource", grant["resource"]))
         for lease in (grant["lease"], *grant.get("consumers", [])):
             keys.update((("lease", lease), ("stream_lease", lease)))
         actor = ((message.get("envelope") or {}).get("auth") or {}).get("actor")
@@ -297,9 +322,10 @@ class ManagedExecution:
                 if any(version > self.published for _, version in stream_versions):
                     self.witness_requested.set()
                 result["streams"] = [item for item, version in stream_versions if version <= self.published]
-                for field in ("actions", "activations"):
-                    result[field] = [item for item in result.get(field, [])
-                                     if self.required_witness(self.scope_keys(message, item)) <= self.published]
+                result["actions"] = [item for item in result.get("actions", [])
+                                     if self.required_witness(self.action_keys(message, item)) <= self.published]
+                result["activations"] = [item for item in result.get("activations", [])
+                                         if self.required_witness(self.scope_keys(message, item)) <= self.published]
                 return result
             is_stream = message.get("type") == "inspect" or operation in (
                 "stream.inspect", "stream.attach", "stream.resume")

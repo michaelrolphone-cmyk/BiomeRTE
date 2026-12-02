@@ -16,7 +16,7 @@ from .gateway_journal import GatewayJournal
 from .identity import secret, write_private, generate, fingerprint, verify
 from . import knowledge, work, process, providers, exchange, extensions, decisions, authorization, assistant_support, discovery
 from . import robot_session_api, delegated_stream_window
-from . import fresh_reads, streams
+from . import fresh_reads, streams, mailbox
 from . import provider_keys, retention, session_api
 from .release import identity as release_identity
 assistant_support.install_hooks()
@@ -155,7 +155,7 @@ class Application:
                         marker['authority_id'] + '; native site writes are frozen', 409)
 
     def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None,
-             *, status_view=None, fresh_view=None, require_machine=False):
+             *, status_view=None, fresh_view=None, require_machine=False, scoped_status_resource=None):
         # Verify the original addressed controller below; never rewrite signed input.
         accepted = self.controller_aliases if realm == 'site' else frozenset()
         if controller is not None and controller != self.node and controller not in accepted:
@@ -194,6 +194,8 @@ class Application:
 
         def transaction(tx):
             ctx = authorize(tx)
+            if scoped_status_resource is not None:
+                ctx.scoped_status_resource = scoped_status_resource
             if require_machine and not getattr(ctx, "machine_key", None):
                 raise Fault("Enrolled provider machine key required", 403)
             if fresh_view is not None:

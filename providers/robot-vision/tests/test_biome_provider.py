@@ -43,11 +43,24 @@ class FakeClient:
 
 
 class QueryTests(unittest.TestCase):
+    def test_light_command_receipt_records_controller_envelope(self):
+        action = {"contract": "robot.camera.light.set:1", "inputs": {"on": False},
+                  "operation": "light-off", "request_actor": "verified-actor", "lease": "lease-one"}
+        client = FakeClient({"availability": "available"})
+        reply = adapter.execute(action, {}, FakeRemote(), client)["result"]
+        self.assertEqual(client.calls, [("robot.camera.light.set", {"on": False})])
+        self.assertEqual(reply["request_audit"], {"operation": "light-off", "lease": "lease-one",
+                                                 "request_actor": "verified-actor"})
+
+
     def test_sensor_offer_effects_match_read_and_command_implementations(self):
         for robot in ("rover", "spider"):
             cfg = {"provider": "test", "resource": robot, "slots": 4, "robot_id": robot}
             for contract in adapter.CONTRACTS:
-                settings = adapter.offer(cfg, contract, "ready").get("configuration", {})
+                value = adapter.offer(cfg, contract, "ready")
+                settings = value.get("configuration", {})
+                if value["resource"] == robot:
+                    self.assertEqual((value["capacity"], settings["guard_layout"]), (5, "reader_slots"))
                 if contract in adapter.MUTATING_CONTRACTS or contract.startswith((
                         "robot.world.places.set", "robot.navigate.", "robot.run.",
                         "robot.explore.")):

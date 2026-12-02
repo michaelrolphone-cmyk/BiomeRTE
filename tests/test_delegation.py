@@ -129,7 +129,8 @@ class Delegation(unittest.TestCase):
             sibling('claim', id=wid, claimant='same')
         with self.assertRaises(Fault):
             sibling('complete', id=wid, claimant='same', error='other worker')
-        mine('complete', id=wid, claimant='same', result={'summary':'verified'})
+        completed = mine('complete', id=wid, claimant='same', result={'summary':'verified'})
+        self.assertEqual((completed['state'], completed['run_state']), ('answered', 'running'))
         self.assertEqual(mine('feed')['events'], [])
 
     def test_lifecycle_and_correlated_completion(self):
@@ -155,9 +156,12 @@ class Delegation(unittest.TestCase):
                         ('delegation.complete',{'id':w,'claimant':'worker-1','result':{'bad':2}})]:
             with self.assertRaises(Fault): self.call(op,args,'bad-'+op)
         args={'id':w,'claimant':'worker-1','result':{'summary':'Online'}}
-        self.call('delegation.complete',args,'answer')
+        completed = self.call('delegation.complete',args,'answer')
+        self.assertEqual(completed, self.call('delegation.get', {'id': w}))
+        self.assertEqual((completed['state'], completed['run_state']), ('answered', 'running'))
         self.tick()
-        self.call('delegation.complete',args,'again')
+        completed = self.call('delegation.complete',args,'again')
+        self.assertEqual((completed['state'], completed['run_state']), ('answered', 'completed'))
         self.assertEqual(self.call('process.get',{'run':run})['result'],{'summary':'Online'})
         self.assertEqual(self.call('delegation.feed',{})['high'],1)
         st.change('events/unsubscribe',self.params,'owner','grant')

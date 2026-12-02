@@ -18,7 +18,7 @@ from .service_checkpoint import binding
 PREPARATION = frozenset(("cap.offer", "cap.withdraw", "provider.poll", "cap.fenced",
                          "provider.result", "cap.status"))
 CALLS = PREPARATION | frozenset((
-    "cap.publish", "cap.registrations", "cap.discover", "provider.claim", "cap.acquire", "cap.lease", "cap.leases", "cap.release",
+    "cap.publish", "cap.registrations", "cap.discover", "cap.resource.status", "provider.claim", "cap.acquire", "cap.lease", "cap.leases", "cap.release",
     "cap.invoke", "cap.submit", "stream.open", "stream.attach", "stream.list",
     "stream.inspect", "stream.close"))
 
@@ -127,7 +127,7 @@ class ScopedAuthority:
                 raise Fault("Publication outside logical contract scope", 403)
         if name=="cap.offer" and args.get("capacity") not in (None,1):
             raise Fault("Scoped physical authority requires exclusive capacity one",403)
-        if name in ("cap.acquire","cap.submit") and args.get("resource") not in self.resources:
+        if name in ("cap.acquire","cap.submit","cap.resource.status") and args.get("resource") not in self.resources:
             raise Fault("Exact logical resource selection is required", 403)
         def refs(tx):
             if name in ("cap.submit","cap.invoke") and args.get("operation"):
@@ -157,7 +157,8 @@ class ScopedAuthority:
         with self.lock:
             name, args, auth = self._check(envelope, preparing)
             result = self.app.call(name, args, envelope["id"], "site", auth=auth,
-                                   controller=envelope.get("controller"))
+                                   controller=envelope.get("controller"),
+                                   scoped_status_resource=args["resource"] if name == "cap.resource.status" else None)
             if name == "cap.discover":
                 offers = [row for row in result["offers"] if row["contract"] in self.contracts
                           and row["resource"] in self.resources and row["provider"] in self.providers]

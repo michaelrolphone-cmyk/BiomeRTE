@@ -91,6 +91,22 @@ def offer(tx, ctx, provider, contract, resource, state='ready', service='', conf
         if capacity < 0:
             raise Fault('Capacity must be 1 (exclusive), a positive slot count, or 0 (unbounded)')
         tx.put('_capacity', resource, capacity)
+    layout = configuration.get('guard_layout')
+    if layout is not None and layout != 'reader_slots':
+        raise Fault('Unknown guard layout')
+    if layout or tx.get('_guard_layout', resource):
+        if capacity_of(tx, rec) < 2:
+            raise Fault('Reader slots require a main command guard and at least one read slot')
+        if layout and not tx.get('_guard_layout', resource):
+            # A persistent pre-partition stream can renew forever. Keep the
+            # old registrations usable until an ordinary scoped deployment
+            # parks its owners and can rebind their original grant.
+            for lease in active_on(tx, resource):
+                current_offer = tx.get('offers', lease['offer'], {})
+                if (not lease.get('guard_class') and shared_streams.enabled(current_offer)
+                        and lifecycle.policy(tx, lease)['lease_class'] == 'persistent'):
+                    raise Fault('Park the active stream with cap.redeploy.begin before changing its guard layout', 409)
+            tx.put('_guard_layout', resource, layout)
     if usage is not None:
         tx.put('_offer_usage', key, published_usage(definition, usage))
     redeployment.register_offer(tx, ctx, rec)
@@ -449,12 +465,46 @@ def slot_guard(resource, slot):
     return resource if slot == 0 else '!slot:%s:%d' % (resource, slot)
 
 
+def read_slot_offer(offer):
+    settings = offer.get('configuration') or {}
+    if shared_streams.enabled(offer):
+        return (settings.get('stream_only') is True and
+                settings['stream'].get('direction') == 'provider_to_server' and
+                settings.get('write') is not True and settings.get('effect_class') in (None, 'read'))
+    return read_only_offer(offer)
+
+
+def available_guard(tx, offer, request):
+    resource = offer['resource']
+    capacity = capacity_of(tx, offer)
+    if not capacity:
+        return '!shared:' + digest([resource, request['id']])
+    active = active_on(tx, resource)
+    if tx.get('_guard_layout', resource) == 'reader_slots':
+        if not read_slot_offer(offer):
+            # A legacy off-main writer must finish before the new writer starts.
+            return resource if all(lease.get('guard_class') == 'read' for lease in active) else None
+        indices = range(1, capacity)
+    else:
+        if len(active) >= capacity:
+            return None
+        indices = range(len(active) + 1)
+    held = {lease['guard'] for lease in active}
+    for slot in indices:
+        key = slot_guard(resource, slot)
+        if key not in held:
+            return key
+    return None
+
+
 def bind(tx, ctx, request):
     if request.get('state') == 'held':
         return None
     for of in tx.rows('offers'):
         resource = of['resource']
-        if of['contract'] != request['contract']:
+        # A parked reservation already selected a physical implementation.
+        # Its queued commands and stream subscriptions must resume there.
+        if of['contract'] != request['contract'] or request.get('offer', of['id']) != of['id']:
             continue
         of = effective_offer(tx, ctx, of)
         if not admitted(tx, of, request.get('maintenance_deployment', '')):
@@ -463,8 +513,15 @@ def bind(tx, ctx, request):
             continue
         if any(a['resource'] == resource and a['state'] == 'pending' for a in tx.rows('activations')):
             continue
-        shared = shared_streams.join(tx, ctx, request, of)
-        if shared:
+        anchor = shared_streams.existing_anchor(tx, of)
+        if anchor:
+            if tx.get('_guard_layout', resource) == 'reader_slots':
+                required_class = 'read' if read_slot_offer(of) else 'command'
+                if anchor.get('guard_class') != required_class:
+                    # Let pre-upgrade and reclassified reservations drain. A
+                    # new subscriber must not keep an incompatible fence alive.
+                    continue
+            shared = shared_streams.join(tx, ctx, request, of, anchor)
             ready = shared_streams.lease_readiness(tx, shared)
             if ready['state'] == 'bound' and shared.get('reply_to'):
                 notify_bound(tx, ctx, shared)
@@ -472,19 +529,9 @@ def bind(tx, ctx, request):
                 ready['notified'] = shared['notified']
             redeployment.resume_actions(tx, ctx, shared)
             return ready
-        capacity = capacity_of(tx, of)
-        if capacity:
-            active = active_on(tx, resource)
-            if len(active) >= capacity:
-                continue
-            # Slot zero uses the original guard and on-device fence key.
-            held = {l['guard'] for l in active}
-            for slot in range(len(active) + 1):
-                guard_key = slot_guard(resource, slot)
-                if guard_key not in held:
-                    break
-        else:
-            guard_key = '!shared:' + digest([resource, request['id']])
+        guard_key = available_guard(tx, of, request)
+        if guard_key is None:
+            continue
         guard = tx.get('guards', guard_key, {'generation': tx.get('_fence_generations', resource, 0), 'holder': ''})
         if guard['holder']:
             continue
@@ -495,6 +542,8 @@ def bind(tx, ctx, request):
                      state='bound' if of['provider'] in ('builtin', 'routine') else 'fencing',
                      lease_class=lease_policy['lease_class'], lease_policy=lease_policy,
                      fencing_since=time.time(), last_progress_at=time.time(), missed_heartbeats=0)
+        if tx.get('_guard_layout', resource) == 'reader_slots':
+            lease['guard_class'] = 'command' if guard_key == resource else 'read'
         if read_only_offer(of) and of.get('registration') and not shared_streams.enabled(of):
             lease['read_registration'] = of['registration']
         tx.put('guards', guard_key, {'generation': generation, 'holder': lease['id'], 'resource': resource})
@@ -507,6 +556,8 @@ def bind(tx, ctx, request):
             notify_bound(tx, ctx, lease)
         tx.put('leases', lease['id'], lease)
         touch_reservation(tx, lease)
+        if request.get('offer'):
+            redeployment.rebind_streams(tx, request, lease)
         redeployment.resume_actions(tx, ctx, lease)
         start_submission(tx, ctx, lease)
         return lease
@@ -764,6 +815,8 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
                 l.get('shared_parent', l['id']), l['generation']):
             raise Fault('Superseded generation', 409)
         offer = effective_offer(tx, ctx, tx.need('offers', l['offer']))
+        if l.get('guard_class') == 'read' and not read_only_offer(offer):
+            raise Fault('Offer now requires the command guard', 409)
         if not admitted(tx, offer, l.get('maintenance_deployment', '')):
             raise Fault('Lease unavailable', 409)
     from .authorization import guard, observe
@@ -773,7 +826,9 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
          'destination': destination, 'release_after_result': (reservation_policy(tx, l).get('release_after_result', False) if release_after_result is None else release_after_result), 'created_at': time.time(), 'expires_at': None,
          'queue_seq': tx.get('_meta', 'events', 0) + 1,
          'status_query': {'operation': 'cap.status', 'arguments': {'operation': key}}}
-    if require_read_only:
+    if l['contract'] == 'robot.camera.light.set:1':
+        a['request_actor'] = getattr(ctx, 'authenticated_actor', ctx.actor)
+    if require_read_only or l.get('guard_class') == 'read':
         a['require_read_only'] = True
     if hold:
         a.update(redeployment=hold['id'], held_at=time.time())

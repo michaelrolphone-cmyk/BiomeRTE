@@ -68,7 +68,8 @@ def bno_snapshot(service):
     if raw is None:
         return None
     elapsed = time.monotonic() - interval[0]
-    age = elapsed + (packet["capture_monotonic_us"] - raw["observed_monotonic_us"]) / 1e6
+    device_age = (packet["capture_monotonic_us"] - raw["observed_monotonic_us"]) / 1e6
+    age = elapsed + device_age
     valid = elapsed >= 0 and age <= .15
     heading = {}
     room = getattr(service, "shared_room", None)
@@ -85,6 +86,9 @@ def bno_snapshot(service):
     return {**heading, "receiver_id": raw["receiver_id"], "boot_id": raw["boot_id"], "sequence":packet.get("stream_sequence"),
             "received_monotonic": interval[1], "request_duration_s": interval[1]-interval[0],
             "sensors": {"attitude": {"valid":valid,"effective_age_ms":age*1000,
+                        "capture_sample_age_ms":device_age*1000,
+                        "capture_to_query_upper_ms":elapsed*1000,
+                        "clock_interval_width_ms":(interval[1]-interval[0])*1000,
                         "data":raw,"reason":None if valid else "stale"}}, "fresh":valid,
             "telemetry":{"bno085":packet.get("bno") or packet.get("bno085")}}
 
