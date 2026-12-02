@@ -44,12 +44,7 @@ def bound(tx, ctx, lease, generation, consumer):
     if (row['state'] != 'bound' or row['generation'] != generation or guard['generation'] != generation
             or guard['holder'] != row['id'] or row.get('shared_parent')):
         raise Fault('Fresh sample lease generation is no longer bound', 409)
-    idle = providers.reservation_policy(tx, row).get('idle_seconds')
-    if idle:
-        activity = tx.get('_reservation_activity', lease)
-        if (not activity or activity.get('generation') != generation
-                or time.time() >= activity['at'] + idle):
-            raise Fault('Fresh sample reservation expired', 409)
+    providers.require_live_read_reservation(tx, row, time.time())
     return row
 
 

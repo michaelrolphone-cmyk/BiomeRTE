@@ -2,9 +2,28 @@
 import asyncio, json, unittest
 from tests.test_stream_grants import StreamGrants
 from tests.test_stream_wire_integration import StreamWire, connect
+from biomerte.store import Fault
 from biomerte.stream_router import decode, frame
 
 class SharedGrants(StreamGrants):
+    def test_observation_subscriber_extends_grant_using_its_own_lease(self):
+        self.offer('persistent', stream_only=True, stream={'enabled': True,
+                   'direction': 'provider_to_server', 'lanes': ['vision', 'map']})
+        anchor = self.acquire('gui')
+        self.call('cap.fenced', provider='test', lease=anchor['id'], generation=anchor['generation'])
+        original = self.call('stream.open', lease=anchor['id'], ttl_seconds=60)
+        reader = self.acquire('observer')
+        self.now += 25
+        renewed = self.call('stream.open', lease=reader['id'], renew=True, ttl_seconds=60)
+        for name in ('id', 'epoch', 'lease', 'generation'):
+            self.assertEqual(original[name], renewed[name])
+        self.assertEqual(original['expires_at'] + 25, renewed['expires_at'])
+        self.assertEqual(anchor['generation'], self.call('cap.lease', lease=reader['id'])['generation'])
+        self.call('cap.release', lease=reader['id'])
+        with self.assertRaises(Fault):
+            self.call('stream.open', lease=reader['id'], renew=True, ttl_seconds=60)
+        self.assertEqual(original['id'], self.call('stream.inspect', session=original['id'])['id'])
+
     def test_subscription_readiness_and_notification_follow_only_the_physical_fence(self):
         from unittest.mock import patch
         self.offer('persistent', stream={'enabled':True, 'lanes':['vision']})

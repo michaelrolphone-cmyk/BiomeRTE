@@ -222,6 +222,11 @@ class ManagedExecution:
     def scope_keys(message, result):
         args = (message.get("envelope") or {}).get("arguments") or message.get("scope") or {}
         operation = (message.get("envelope") or {}).get("operation")
+        if (operation == "cap.renew" and isinstance(result, dict) and result.get("read_registration")
+                and result.get("state") == "bound" and result.get("generation") == args.get("generation")):
+            # Witness the heartbeat receipt. Actual guard, lease and idle clock changes
+            # are recorded independently by the transaction's change observer.
+            return {("read_renewal", args["lease"])}
         if operation in REGISTRATION_WRITES or operation == "cap.registrations":
             if operation == "cap.offer":
                 contracts = [args["contract"]]

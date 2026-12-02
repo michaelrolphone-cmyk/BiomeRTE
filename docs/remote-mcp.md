@@ -68,6 +68,31 @@ For each event use `biome_invoke` in its realm:
    from the correlated wait. `delegation.release` allows deliberate reassignment
    after an interrupted worker's effects have been reconciled.
 
+
+For a protected claim, generate a random 32-byte secret locally, hex-encode it
+as `claim_proof`, and include it in the initial claim, renewals and completion.
+Keep that secret with the original request ID. The controller stores only its
+digest and omits it from responses.
+If contact expires after work occurred, submit the original result or error to
+`delegation.complete` with that proof and the original claimant. The failed run
+retains its resolution and links the separate, timestamped late report.
+A pre-upgrade worker can supply its original signed `claim_request_id` instead.
+Such a report is attributed to the authenticated account. An operator can pin
+a separate immutable observation using `delegation.link_evidence`. Its
+`knowledge.put` revision must have type `delegation_evidence` and name the exact
+`delegation_id`, `run`, and `claimant`.
+
+For a verified two-robot window the caller sets the delegation context's
+`correlation` and ordered `lease_window` list of two exact `task`, `resource`,
+and `contract` objects. The receiver acquires those leases, refreshes its
+reservations using `cap.lease`, and sends `bus.send` to
+`automation.grok-lease.window` with that correlation and body
+`{event:"both_bound", delegation_id, claimant, claim_proof, leases:[rover_id,spider_id]}`.
+Use a fresh request ID for each new observation. A message with
+`verified_lease_window:true` carries both current bound generations and the
+controller's observation timestamp. Signed subsequent `cap.release` operations
+are retained with the original wait, including releases received after timeout.
+
 The gateway advertises events on both MCP transports. The host persists
 subscriptions and cursors alongside its outbound link key. It verifies callback
 ownership and signs webhook deliveries. Transient failures retry with the same

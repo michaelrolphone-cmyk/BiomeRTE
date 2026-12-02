@@ -100,6 +100,41 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.execute(lambda tx:tx.rows('actions'),read_only=True),[])
         self.daemon.publish.assert_not_awaited()
 
+    async def test_signed_renew_preserves_inflight_sample_and_restored_fence(self):
+        from biomerte.service_daemon import restore_state
+
+        challenge = await self.challenge()
+        args = dict(lease=challenge['lease'], generation=challenge['generation'])
+        with self.assertRaises(Fault) as foreign:
+            self.daemon.authority.call(self.signed('other', 'cap.renew', args), False)
+        self.assertEqual(403, foreign.exception.status)
+        owner = self.daemon.authority
+        self.daemon.config['witness_wait_s'] = .03
+        acknowledgement = await self.call('holder', 'cap.renew', args)
+        self.assertEqual(202, acknowledgement['status'])
+        renewed = acknowledgement['result']
+        self.assertEqual(('bound', args['generation']), (renewed['state'], renewed['generation']))
+        self.assertEqual(200, (await self.call('sensor', 'provider.read.sample', self.response(challenge)))['status'])
+        self.assertEqual(200, (await self.reader)['status'])
+
+        # A replacement controller reads this exact checkpoint through its normal prepare path.
+        state = owner.snapshot()
+        with tempfile.TemporaryDirectory() as home:
+            restore_state(home, self.daemon.app.directory, {'payload': {'state': state}},
+                          self.daemon.config, owner.snapshot_chunk)
+            standby = Application(home, controller_runtime=self.daemon.config)
+            self.addCleanup(standby.stores['site'].close)
+            self.addCleanup(standby.stores['local'].close)
+            successor = ControllerAuthority(standby, self.daemon.config,
+                    dict(self.binding, worker_id='two', worker_incarnation='c', boot_epoch='e-3'))
+            recovered = successor.call(self.signed('holder', 'cap.renew', args), False)
+            for name in ('id', 'state', 'guard', 'generation', 'read_registration'):
+                self.assertEqual(renewed[name], recovered[name])
+            successor.call(self.signed('holder', 'cap.release', args), False)
+            with self.assertRaises(Fault) as released:
+                successor.call(self.signed('holder', 'cap.renew', args), False)
+            self.assertEqual(409, released.exception.status)
+
     async def test_freshness_scope_and_stale_generation(self):
         self.assertEqual((await self.call('other','cap.read',self.read_args))['status'],403)
         self.assertEqual((await self.call('holder','cap.read',dict(self.read_args,generation=7)))['status'],409)
@@ -138,6 +173,9 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('sensor','provider.read.sample',self.response(challenge)))['status'],200)
         self.assertEqual((await self.reader)['status'],200)
 
+        # A re-registration changes the authorization being installed; an ordinary reader heartbeat does not.
+        app.call('cap.offer', dict(self.offer, lease_class='persistent',
+                 configuration={'write':False,'fresh_samples':True,'execution_host':'replacement'}), uid())
         renewal = await self.call('holder', 'cap.renew', dict(lease=self.lease['id'], generation=self.lease['generation']))
         self.assertEqual(renewal['status'], 202, renewal)
         generation = renewal['result']['generation']
