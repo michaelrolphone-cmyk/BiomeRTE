@@ -183,6 +183,8 @@ def registrations(tx, ctx, provider, resource, service, contracts):
         row = tx.get('offers', key)
         if row and row.get('service') == service:
             receipt = registration_result(contract, 'found', row)
+            if service == 'robot-vision' and contract == 'robot.descriptor:1' and ctx.allowed('cap.define'):
+                receipt['can_refresh_descriptor'] = True
             proof = tx.get('_offer_provenance', key, {})
             if proof.get('registration') == row.get('registration'):
                 receipt.update({k:proof[k] for k in ('withdrawn_from', 'published_by') if k in proof})
@@ -192,7 +194,7 @@ def registrations(tx, ctx, provider, resource, service, contracts):
     return {'registrations': result}
 
 
-def restore_offer(tx, ctx, provider, resource, service, entry, publication_id):
+def restore_offer(tx, ctx, provider, resource, service, entry, publication_id, refresh_descriptor):
     desired, definition = entry['offer'], entry['definition']
     contract = desired['contract']
     key = digest([provider, contract, resource])
@@ -226,12 +228,23 @@ def restore_offer(tx, ctx, provider, resource, service, entry, publication_id):
         config = lifecycle.configuration(configuration, provider in ('builtin', 'routine'))
     except (Fault, ValueError, TypeError):
         return registration_result(contract, 'invalid')
-    if (config != lifecycle.configuration(row.get('configuration'), provider in ('builtin', 'routine'))
-            or ('capacity' in desired and desired['capacity'] != capacity_of(tx, row))
-            or ('usage' in desired and desired['usage'] != tx.get('_offer_usage', key))):
+    current_config = lifecycle.configuration(row.get('configuration'), provider in ('builtin', 'routine'))
+    if (('capacity' in desired and desired['capacity'] != capacity_of(tx, row)) or
+            ('usage' in desired and desired['usage'] != tx.get('_offer_usage', key))):
         return registration_result(contract, 'different', row)
     guide_changed = 'usage' in definition and definition['usage'] != tx.get('_contract_usage', contract)
-    if old is None or guide_changed:
+    if config != current_config:
+        # Only an expressly requested descriptor observation can change within the
+        # revision-checked restore. Other configuration still takes the scalar CAS.
+        if not (refresh_descriptor and service == 'robot-vision' and contract == 'robot.descriptor:1'
+                and ctx.allowed('cap.define') and old == record and not guide_changed
+                and row['state'] == state == 'ready' and tx.get('_enforcers', resource) == provider
+                and isinstance(config.get('robot_descriptor'), dict)
+                and isinstance(current_config.get('robot_descriptor'), dict)
+                and dict(current_config, robot_descriptor=config['robot_descriptor']) == config):
+            return registration_result(contract, 'different', row)
+        row['configuration'] = dict(row['configuration'], robot_descriptor=config['robot_descriptor'])
+    elif old is None or guide_changed:
         if not ctx.allowed('cap.define'):
             raise Fault('Definition change requires cap.define', 403)
         define(tx, ctx, **definition)
@@ -248,8 +261,8 @@ def restore_offer(tx, ctx, provider, resource, service, entry, publication_id):
     return registration_result(contract, 'published', row)
 
 
-@op('cap.publish', 'provider:str resource:str service:str offers:list publication_id?:str')
-def publish(tx, ctx, provider, resource, service, offers, publication_id=None):
+@op('cap.publish', 'provider:str resource:str service:str offers:list publication_id?:str refresh_descriptor?:bool')
+def publish(tx, ctx, provider, resource, service, offers, publication_id=None, refresh_descriptor=False):
     """Restore existing scoped offers from exact prior revisions, retaining active leases and settings."""
     if publication_id is not None:
         ident(publication_id)
@@ -265,7 +278,7 @@ def publish(tx, ctx, provider, resource, service, offers, publication_id=None):
             raise Fault('Invalid expected offer registration')
         contracts.append(entry['offer'].get('contract'))
     authorize_offer_page(ctx, provider, resource, contracts)
-    results = [restore_offer(tx, ctx, provider, resource, service, entry, publication_id) for entry in offers]
+    results = [restore_offer(tx, ctx, provider, resource, service, entry, publication_id, refresh_descriptor) for entry in offers]
     if any(result['status'] in ('published', 'unchanged') and result['state'] == 'ready' for result in results):
         observe_contact(ctx, provider, resource)
     return {'offers': results}

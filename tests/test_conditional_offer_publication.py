@@ -66,6 +66,36 @@ class ConditionalPublication(unittest.TestCase):
             self.call('cap.offer', args)
         self.assertEqual(self.inspect()[0]['registration'], revision)
 
+    def test_descriptor_refresh_is_opt_in_and_cannot_replace_other_configuration(self):
+        scope = dict(provider='camera', resource='vision', service='robot-vision')
+        contract = 'robot.descriptor:1'
+        definition = dict(name='robot.descriptor', inputs={}, outputs={})
+        self.call('cap.define', definition)
+        original = dict(robot_descriptor={'observed_at': 1}, write=False)
+        first = self.call('cap.offer', dict(scope, contract=contract, configuration=original, capacity=3))
+        registration = first['registration']
+        desired = dict(original, robot_descriptor={'observed_at': 2})
+        def publish(config=desired, refresh=True, **extra):
+            entry = dict(definition=definition, expected_registration=registration,
+                         offer=dict(contract=contract, configuration=config, **extra))
+            args = dict(scope, offers=[entry], publication_id='next')
+            if refresh:
+                args['refresh_descriptor'] = True
+            return self.call('cap.publish', args)['offers'][0]
+        for reply in (publish(refresh=False), publish(dict(desired, write=True)),
+                      publish(dict(desired, lease_class='persistent')), publish(capacity=4),
+                      publish(usage={'before': 'Different guide'})):
+            self.assertEqual((reply['status'], reply['registration']), ('different', registration))
+        result = publish()
+        self.assertEqual(result['status'], 'published')
+        self.assertEqual(publish()['status'], 'superseded')
+        row = self.call('cap.registrations', dict(scope, contracts=[contract]))['registrations'][0]
+        self.assertEqual((row['registration'], row['published_by']), (result['registration'], 'next'))
+        current = next(offer for offer in self.call('cap.discover', {'contract': contract})['offers']
+                       if offer['id'] == first['id'])
+        self.assertEqual(current['capacity'], first['capacity'])
+        self.assertEqual(current['configuration'], dict(first['configuration'], robot_descriptor={'observed_at': 2}))
+
     def test_second_stop_fences_an_unknown_publish_while_already_offline(self):
         self.call('cap.withdraw',dict(self.scope,registrations={'one:1':self.rows['one']['registration']}))
         offline=self.inspect()[0]['registration']

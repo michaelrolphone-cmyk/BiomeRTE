@@ -84,10 +84,21 @@ class MacStorage(unittest.TestCase):
             self.assertEqual((result['generation'], result['state']), (generation['id'], 'current'))
 
             with mock.patch.object(backup.subprocess, 'Popen', side_effect=[
-                response(b''), response(b'not json\n')
-            ]):
+                response(b''), response(b''), response(b'{"same":true,"volume":"abc"}\n')
+            ]) as ssh, mock.patch.object(backup.time, 'sleep') as sleep:
+                backup.sync()
+                self.assertEqual([c.args[0][-2] for c in ssh.call_args_list], ['pi@first', 'pi@second', 'pi@first'])
+                sleep.assert_called_once_with(3)
+            result = json.loads(health.read_text())
+            self.assertEqual((result['generation'], result['state']), (generation['id'], 'current'))
+            self.assertEqual(list(self.root.glob('.sync-*')), [])
+
+            with mock.patch.object(backup.subprocess, 'Popen', side_effect=[
+                response(data) for _ in range(3) for data in (b'', b'not json\n')
+            ]), mock.patch.object(backup.time, 'sleep') as sleep:
                 with self.assertRaisesRegex(RuntimeError, 'first: .*without a snapshot header.*second: Invalid snapshot header'):
                     backup.sync()
+                self.assertEqual(sleep.call_args_list, [mock.call(3), mock.call(12)])
             self.assertEqual(json.loads(health.read_text())['last_success'], result['last_success'])
 
             with mock.patch.object(backup.subprocess, 'Popen', return_value=response(header + b'bad')) as ssh:

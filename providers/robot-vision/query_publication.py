@@ -175,8 +175,16 @@ class QueryPublications:
         # A retry of the same valid page uses its original signed request ID.
         published = {name:entry for name,entry in entries.items() if entry["offer"]["state"] != "offline"}
         receipt_id = plan.get("receipt_id",intent)
+        request = dict(args, offers=list(published.values()))
+        name = "robot.descriptor:1"
+        if (set(published) == {name} and snapshot[name].get("can_refresh_descriptor") is True
+                and self.own_descriptor(name, snapshot[name])):
+            request["refresh_descriptor"] = True
+            # An older authority can resume this persisted plan via the original
+            # request shape. Each shape retains a distinct stable receipt ID.
+            receipt_id += "-descriptor"
         try:
-            result = self.remote.call("cap.publish", dict(args,offers=list(published.values())), receipt_id)
+            result = self.remote.call("cap.publish", request, receipt_id)
         except Exception as error:
             if (getattr(error,"status",None)==410 and
                     str(error).strip()=="Receipt result retired; request will not execute again"):
