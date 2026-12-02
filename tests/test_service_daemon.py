@@ -288,6 +288,32 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
             await daemon.publish()
             self.assertEqual(4, publish.await_count)
 
+    async def test_scoped_publication_reuses_only_exact_state_and_grant(self):
+        daemon = AuthorityDaemon.__new__(AuthorityDaemon)
+        daemon.config = {"authority_kind": "scoped"}
+        daemon.binding = {"grant_token": "first"}
+        daemon.confirmed_scoped_publication = None
+        daemon.authority = Mock(stream_publishers={})
+        state = {"records": [["guards", "relay", {"generation": 7}]]}
+        daemon.authority.publication_snapshot.side_effect = lambda: (json.loads(json.dumps(state)), {})
+        daemon.helper = AsyncMock(return_value={"checkpoint": "witnessed"})
+        self.assertEqual(await daemon.publish(), await daemon.publish())
+        self.assertEqual(1, daemon.helper.await_count)
+        state["records"][0][2]["generation"] = 8
+        daemon.helper.side_effect = asyncio.TimeoutError
+        with self.assertRaises(asyncio.TimeoutError):
+            await daemon.publish()
+        state["records"][0][2]["generation"] = 7
+        daemon.helper.side_effect = None
+        await daemon.publish()
+        self.assertEqual(3, daemon.helper.await_count)
+        daemon.binding["grant_token"] = "second"
+        await daemon.publish()
+        self.assertEqual(4, daemon.helper.await_count)
+        daemon.confirmed_scoped_publication["refresh_at"] = 0
+        await daemon.publish()
+        self.assertEqual(5, daemon.helper.await_count)
+
 
 class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
     @classmethod

@@ -1332,6 +1332,7 @@ class AuthorityDaemon:
         self.connected=False
         self.events=None
         self.confirmed_controller_publication = None
+        self.confirmed_scoped_publication = None
         self.read_only_checkpoint = None
         self.controller_publication_refresh_at = 0
         self.execution = ManagedExecution(self) if controller else None
@@ -1381,7 +1382,20 @@ class AuthorityDaemon:
             self.controller_publication_refresh_at = time.monotonic() + 60
             return result
         state, streams = await asyncio.to_thread(self.authority.publication_snapshot)
-        result = await self.helper("publish", state=state)
+        # Scoped snapshots are independent complete record sets. The signed
+        # helper receipt is reusable only for that exact state and grant. A
+        # periodic refresh still brings an idle, rejoining replica up to date.
+        confirmed = self.confirmed_scoped_publication
+        if (confirmed and confirmed["binding"] == self.binding and confirmed["state"] == state
+                and time.monotonic() < confirmed["refresh_at"]):
+            result = confirmed["receipt"]
+        else:
+            # A timed-out publish may have advanced the witness. Invalidate
+            # before awaiting it, even if a later mutation restores old values.
+            self.confirmed_scoped_publication = None
+            result = await self.helper("publish", state=state)
+            self.confirmed_scoped_publication = dict(binding=dict(self.binding), state=state,
+                refresh_at=time.monotonic() + 60, receipt=result)
         for publisher in self.authority.stream_publishers.values():
             publisher.published(streams)
         return result
