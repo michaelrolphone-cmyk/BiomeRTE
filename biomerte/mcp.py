@@ -28,7 +28,7 @@ def caller_view(op, value, realm):
             result['next_action'] = ('Submit a command with cap.invoke.' if result['state'] == 'bound'
                                      else 'The lease is released.')
             return result
-        operation, args = 'cap.lease', {'lease': key}
+        operation, args = 'cap.lease', {'lease': key, 'refresh': False}
         result['next_action'] = ('Held during redeployment; keep this lease ID and wait for bound.'
                                  if result['state'] == 'held' else
                                  'Wait for bound. The provider acknowledges its own fence.')
@@ -37,8 +37,9 @@ def caller_view(op, value, realm):
         result['next_action'] = ('Read the result below.' if result['state'] in ('succeeded', 'failed')
                                  else 'Reconcile the uncertain effect before retrying.' if result['state'] == 'uncertain'
                                  else 'Read cap.status for the result. The same operation ID follows this command to completion.')
+    identity = [operation, args if operation == 'cap.lease' else key, realm]
     result['next_call'] = {'operation': operation, 'arguments': args, 'realm': realm,
-                           'request_id': 'read-' + digest([operation, key, realm])[:32]}
+                           'request_id': 'read-' + digest(identity)[:32]}
     return result
 
 

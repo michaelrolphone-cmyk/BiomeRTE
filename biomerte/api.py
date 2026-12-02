@@ -24,6 +24,12 @@ def op(name, fields='', write=True, receipt='replay'):
     return register
 
 
+def read_operation(name, args):
+    entry = OPERATIONS.get(name) if isinstance(name, str) else None
+    return bool(entry and (not entry[2] or
+                (name == 'cap.lease' and isinstance(args, dict) and args.get('refresh') is False)))
+
+
 def match(value, typ):
     return isinstance(value, TYPES[typ]) and not (typ in ('int', 'num') and isinstance(value, bool))
 
@@ -86,7 +92,7 @@ def command(tx, ctx, name, args, request_id):
         raise Fault('Unknown operation', 404)
     if not ctx.allowed(name):
         raise Fault('Permission denied', 403)
-    if not OPERATIONS[name][2]:
+    if read_operation(name, args):
         return invoke(tx, ctx, name, args)
     if isinstance(request_id, dict):
         return stream_command(tx, ctx, name, args, request_id)

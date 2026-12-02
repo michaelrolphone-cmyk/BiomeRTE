@@ -5,7 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
-from .api import OPERATIONS
+from .api import read_operation
 from .checkpoint_archive import CustodyPending
 from .runtime_metrics import metrics
 from .store import Fault, digest, encode
@@ -17,9 +17,8 @@ REGISTRATION_WRITES = frozenset(("cap.offer", "cap.publish", "cap.withdraw"))
 def read_only(message):
     if message.get("type") in ("inspect", "capability_demand"):
         return True
-    name = (message.get("envelope") or {}).get("operation")
-    entry = OPERATIONS.get(name) if isinstance(name, str) else None
-    return bool(message.get("type") == "call" and entry and not entry[2])
+    envelope = message.get("envelope") or {}
+    return message.get("type") == "call" and read_operation(envelope.get("operation"), envelope.get("arguments"))
 
 
 def resource_key(message):

@@ -172,6 +172,72 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((503, 'Fresh sensor lease still awaits its durability fence'),
                          (blocked['status'], blocked['error']))
 
+    async def test_acquire_continuation_preserves_owner_clock_and_real_expiry(self):
+        from biomerte.api import Context
+        from biomerte import providers
+        read = self.lease['next_call']
+        args = {'lease': self.lease['id'], 'refresh': False}
+        self.assertEqual((read['operation'], read['arguments']), ('cap.lease', args))
+
+        def set_clock(tx, at):
+            lease = tx.need('leases', args['lease'])
+            lease['lease_policy']['reservation_policy']['idle_seconds'] = 30
+            tx.put('leases', lease['id'], lease)
+            tx.put('_reservation_activity', lease['id'], {'generation': lease['generation'], 'at': at})
+
+        def get_clock():
+            return self.store.execute(lambda tx: tx.need('_reservation_activity', args['lease'])['at'],
+                                      read_only=True)
+
+        original = time.time()
+        self.store.execute(lambda tx: set_clock(tx, original))
+        before = self.daemon.execution.sequence
+        self.assertEqual(403, (await self.call('other', read['operation'], args))['status'])
+        for _ in range(3):
+            ready = await self.call('holder', read['operation'], args)
+            self.assertEqual((ready['status'], ready['result']['state']), (200, 'bound'))
+        self.assertEqual(before, self.daemon.execution.sequence)
+        self.assertEqual(original, get_clock())
+        c = await self.challenge()
+        await self.call('sensor', 'provider.read.sample', self.response(c))
+        self.assertEqual(200, (await self.reader)['status'])
+
+        self.store.execute(lambda tx: set_clock(tx, original - 31))
+        observation = await self.call('holder', read['operation'], args)
+        self.assertEqual((409, 'Read reservation expired'), (observation['status'], observation['error']))
+        self.assertEqual(original - 31, get_clock())
+        expired = await self.call('holder', 'cap.read', self.read_args)
+        self.assertEqual((409, 'Read reservation expired'), (expired['status'], expired['error']))
+        def running(tx):
+            tx.put('actions', 'active-read', {'id': 'active-read', 'state': 'claimed',
+                   'lease': args['lease'], 'generation': self.lease['generation']})
+        self.store.execute(running)
+        self.assertEqual('bound', (await self.call('holder', read['operation'], args))['result']['state'])
+        self.store.execute(lambda tx: tx.drop('actions', 'active-read'))
+        self.store.execute(lambda tx: tx.drop('_reservation_activity', args['lease']))
+        self.assertEqual('bound', (await self.call('holder', read['operation'], args))['result']['state'])
+        self.store.execute(lambda tx: set_clock(tx, original - 31))
+        self.store.execute(lambda tx: providers.recover_reservations(tx, Context(self.daemon.app)))
+        end = await self.call('holder', read['operation'], args)
+        self.assertEqual('released', end['result']['state'])
+
+    async def test_passive_legacy_lease_requires_the_exact_generation_signer(self):
+        key = self.lease['id']
+        args = dict(lease=key, refresh=False)
+        def legacy(tx):
+            row = tx.need('leases', key)
+            row.pop('authenticated_owner')
+            tx.put('leases', key, row)
+        self.store.execute(legacy)
+        self.assertEqual(200, (await self.call('holder', 'cap.lease', args))['status'])
+        self.assertEqual(403, (await self.call('other', 'cap.lease', args))['status'])
+        def change_generation(tx):
+            row = tx.need('leases', key)
+            row['generation'] += 1
+            tx.put('leases', key, row)
+        self.store.execute(change_generation)
+        self.assertEqual(403, (await self.call('holder', 'cap.lease', args))['status'])
+
     async def test_same_generation_idle_clock_refresh_still_requires_its_witness(self):
         self.daemon.config['witness_wait_s'] = .03
         def enable_expiry(tx):

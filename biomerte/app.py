@@ -10,7 +10,7 @@ import json
 import os
 import sqlite3
 import time
-from .api import Context, OPERATIONS, command, op, ident
+from .api import Context, OPERATIONS, command, op, ident, read_operation
 from .store import Fault, Store, Etcd, uid, encode, mkdir, digest, text
 from .gateway_journal import GatewayJournal
 from .identity import secret, write_private, generate, fingerprint, verify
@@ -211,7 +211,7 @@ class Application:
                 if key not in answers:
                     answers[key] = command(tx, ctx, name, args, request_id)
                 return answers[key]
-            if operation is not None and operation[2] and self.config.get('operational_retention', {}).get('enabled', True):
+            if not read_only and operation is not None and self.config.get('operational_retention', {}).get('enabled', True):
                 with retention.tracking(tx):
                     return command(tx, ctx, name, args, request_id)
             return command(tx, ctx, name, args, request_id)
@@ -225,7 +225,7 @@ class Application:
             if cached and session_api.EXTERNAL[name][1]:
                 raise Fault('Cached site view is read-only', 409)
             return session_api.dispatch(self, name, args, request_id, realm, authorize)
-        read_only = operation is not None and not operation[2]
+        read_only = read_operation(name, args)
         if fresh_view is not None:
             if (name not in fresh_reads.OPERATIONS or not read_only or not fresh_view.read_only
                     or not auth or realm != 'site' or cached or not self.controller_runtime):
@@ -240,6 +240,11 @@ class Application:
             result = self.stores[realm].execute(transaction, cached=cached, read_only=read_only)
         if realm == 'site' and not passive:
             self._site_write_allowed()
+        if ((name == 'cap.acquire' or (name == 'cap.lease' and read_only)) and isinstance(result, dict)
+                and result.get('id') and result.get('state') in ('queued', 'fencing', 'held')):
+            # Managed and native callers get the same continuation as local MCP.
+            from .mcp import caller_view
+            return caller_view(name, result, realm)
         return result
 
     def tick(self, realm):
