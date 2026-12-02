@@ -1,7 +1,7 @@
 // The witness selects the recoverable head. R2 holds encrypted bytes only.
 // Unique pack keys make collection and concurrent re-uploads independent.
 import {gatewayErrorKind} from './diagnostics.mjs';
-import {authorizedBlocks, collectUnusedPages, establishMembership, membershipPages, membershipSchema, previousSeal} from './checkpoint-membership.mjs';
+import {authorizedBlocks, collectUnusedPages, establishMembership, membershipPages, membershipSchema, previousSeal, reserveSeal} from './checkpoint-membership.mjs';
 const batchBytes=1024*1024, blockBytes=256*1024, graceSeconds=3600;
 const schemas=new WeakMap();
 const validDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
@@ -105,15 +105,9 @@ function encrypted(data,expected){
  let size;try{size=atob(data).length}catch{fail(400,'Invalid encrypted payload')}
  if(size<28||(expected!==undefined&&size!==expected+28))fail(400,'Invalid encrypted payload length');
 }
-async function stagePacks(env,ns,contents){
- const keys=contents.map(()=>'controller-checkpoint/v1/'+ns+'/'+crypto.randomUUID());
- await env.DB.prepare('INSERT INTO checkpoint_archive_packs(key,ns,created) SELECT value,?,unixepoch() FROM json_each(?)')
-  .bind(ns,JSON.stringify(keys)).run();
- // Reserve first, so even a failed or interrupted R2 upload is collectable.
- await Promise.all(contents.map((pack,i)=>env.JOURNAL_ARCHIVE.put(keys[i],JSON.stringify(pack),
-  {httpMetadata:{contentType:'application/json'}})));
- return keys;
-}
+const packKey=ns=>'controller-checkpoint/v1/'+ns+'/'+crypto.randomUUID();
+const writePack=(env,key,pack)=>env.JOURNAL_ARCHIVE.put(key,JSON.stringify(pack),
+ {httpMetadata:{contentType:'application/json'}});
 const statement=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const lookup=(db,ns,list)=>statement(db,'SELECT digest,bytes,pack FROM checkpoint_archive_blocks WHERE ns=? AND digest IN (SELECT value FROM json_each(?))',ns,JSON.stringify(list)).all();
 const registerBlocks=(db,ns,key,blocks)=>statement(db,`INSERT OR IGNORE INTO checkpoint_archive_blocks(ns,digest,bytes,pack)
@@ -138,7 +132,9 @@ async function storeBlocks(env,ns,blocks,wanted=validateBlockBatch(blocks)){
  if(blocks.some(row=>sizes.has(row.digest)&&sizes.get(row.digest)!==row.bytes))fail(409,'Block size conflict');
  const fresh=blocks.filter(row=>!sizes.has(row.digest));
  if(fresh.length){
-  const [key]=await stagePacks(env,ns,[fresh.map(({bytes,digest,data})=>({bytes,digest,data}))]);
+  const key=packKey(ns);
+  await statement(env.DB,'INSERT INTO checkpoint_archive_packs(key,ns,created) VALUES(?,?,unixepoch())',key,ns).run();
+  await writePack(env,key,fresh.map(({bytes,digest,data})=>({bytes,digest,data})));
   await registerBlocks(env.DB,ns,key,fresh).run();
  }
  const found=await lookup(env.DB,ns,wanted),byId=new Map(found.results.map(row=>[row.digest,row.bytes]));
@@ -171,14 +167,16 @@ async function seal(env,ns,ref,root,blocks,delta){
   for(const rows of deltaPacks)validateBlockBatch(rows);
  }
  const db=env.DB,membership=await membershipPages(unique);
- let matches=await previousSeal(db,ns,ref,unique,membership);
+ const keys=Array.from({length:1+deltaPacks.length},()=>packKey(ns));
+ let {matches,existing}=await reserveSeal(db,ns,ref,unique,membership,keys);
  if(matches===null){
   // Keep the legacy R2 layouts. A sparse seal can register the uploaded
   // blocks in the same transaction that validates their sizes and pins them.
   const packs=deltaPacks.map(rows=>rows.map(({bytes,digest,data})=>({bytes,digest,data})));
-  const [key,...deltaKeys]=await stagePacks(env,ns,[{root},...packs]);
+  await Promise.all([{root},...packs].map((pack,i)=>writePack(env,keys[i],pack)));
+  const [key,...deltaKeys]=keys;
   const writes=deltaPacks.map((rows,index)=>registerBlocks(db,ns,deltaKeys[index],rows));
-  if(!await establishMembership(db,ns,ref,key,membership,writes)){
+  if(!await establishMembership(db,ns,ref,key,membership,existing,writes)){
    matches=await previousSeal(db,ns,ref,unique,membership);
    if(matches===null)fail(409,'Checkpoint blocks are missing');
   }

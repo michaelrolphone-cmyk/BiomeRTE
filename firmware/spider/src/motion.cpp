@@ -281,6 +281,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         datagrams.offer(request["state_datagrams"].as<const char*>(), millis());
         const char* id = request["id"] | "";
         if (!*id || strlen(id)>64) return;
+        socketClient.observedPeerClock(id);
         // Keep one clock response. Capture its receive time even if the TCP
         // queue is full; the served time is supplied on the actual send.
         if (strcmp(pendingClockId, id)) {
