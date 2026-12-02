@@ -26,7 +26,7 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != 'model_runtime': raise
     ModelRuntime = None
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from context_recovery import complete as complete_text
 from context_memory import select_context
 GGUF = 'lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf'
@@ -317,10 +317,30 @@ def infer(wait):
     mcp.save_json(checkpoint,{'state':'completed','delegation_id':wait['id'],'result':result,'response':response})
     return result
 
-def handle(db,event):
+@contextmanager
+def maintain_claim(wait, claimant, invoke):
+    stopped = threading.Event()
+
+    def renew():
+        while not stopped.wait(60):
+            try:
+                invoke('delegation.claim', {'id':wait['id'], 'claimant':claimant},
+                       'renew-' + uuid.uuid4().hex)
+            except Exception as exc:
+                log('Delegation renewal deferred for ' + wait['id'] + ': ' + type(exc).__name__)
+
+    if 'contact_deadline' in wait:
+        threading.Thread(target=renew, name='delegation-renewal', daemon=True).start()
+    try:
+        yield
+    finally:
+        stopped.set()
+
+def handle(db,event,invoke=None):
+    invoke = invoke or mcp.invoke
     ref=event['data']; wid=ref['delegation_id']
     if ref.get('realm')!='site' or event.get('name')!=TOPIC: return
-    wait=mcp.invoke('delegation.get',{'id':wid})
+    wait=invoke('delegation.get',{'id':wid})
     if wait.get('id')!=wid or wait.get('to')!=TARGET or wait.get('run')!=ref['run_id'] or wait.get('workflow')!=ref['workflow'] or wait.get('activity')!=ref['activity']:
         raise RuntimeError('Authoritative delegation reference mismatch')
     if wait.get('run_state')!='running' or wait.get('state')!='open': return
@@ -329,11 +349,12 @@ def handle(db,event):
     claimant,outcome=db.execute('SELECT claimant,outcome FROM work WHERE id=?',(wid,)).fetchone()
     if wait.get('claimant') and wait['claimant']!=claimant: return
     if not wait.get('claimant'):
-        claimed=mcp.invoke('delegation.claim',{'id':wid,'claimant':claimant},'claim-'+claimant)
+        claimed=invoke('delegation.claim',{'id':wid,'claimant':claimant},'claim-'+claimant)
         if claimed.get('claimant')!=claimant: raise RuntimeError('Claim not confirmed')
     if outcome is None:
         try:
-            result=infer(wait)
+            with maintain_claim(wait, claimant, invoke):
+                result=infer(wait)
             outcome={'result':result}
         except Exception as exc:
             outcome={'error':'LM Studio inference failed: '+str(exc)[:1200]}
@@ -341,9 +362,43 @@ def handle(db,event):
             db.execute('UPDATE work SET outcome=? WHERE id=?',(json.dumps(outcome),wid))
     else:
         outcome=json.loads(outcome)
-    result=mcp.invoke('delegation.complete',{'id':wid,'claimant':claimant,**outcome},'complete-'+claimant)
+    result=invoke('delegation.complete',{'id':wid,'claimant':claimant,**outcome},'complete-'+claimant)
     if result.get('state') not in ('answered','failed'):raise RuntimeError('Completion not confirmed')
     log('Delegation '+wid+' '+result['state'])
+
+def serve_enrolled(db, config):
+    sys.path.insert(0, str(TERMINAL / 'runtime'))
+    from biomerte.worker import Remote
+    remote = Remote(config['url'], config['site'], config['actor'], str(ROOT / 'delegation-key.pem'))
+    def invoke(name, args, rid=None):
+        return remote.call(name.replace('delegation.', 'delegation.worker.', 1), args, rid)
+    db.execute('CREATE TABLE IF NOT EXISTS delegation_cursor(site TEXT,actor TEXT,seq INTEGER,PRIMARY KEY(site,actor))')
+    key = (config['site'], config['actor'])
+    with db:
+        db.execute('INSERT OR IGNORE INTO delegation_cursor VALUES(?,?,0)', key)
+    last_error = None
+    while True:
+        after, = db.execute('SELECT seq FROM delegation_cursor WHERE site=? AND actor=?', key).fetchone()
+        try:
+            page = invoke('delegation.feed', {'after':after, 'limit':16})
+            for row in page['events']:
+                handle(db, {'name':TOPIC, 'data':row['data']}, invoke)
+                with db:
+                    db.execute('UPDATE delegation_cursor SET seq=? WHERE site=? AND actor=?', (row['seq'],) + key)
+            if page['after'] > after:
+                with db:
+                    db.execute('UPDATE delegation_cursor SET seq=? WHERE site=? AND actor=?', (page['after'],) + key)
+            if last_error:
+                log('Enrolled delegation feed restored')
+                last_error = None
+            if page['after'] >= page['high'] or page['after'] == after:
+                time.sleep(5)
+        except Exception as exc:
+            reason = (type(exc).__name__, getattr(exc,'code',None))
+            if last_error != reason:
+                log('Enrolled delegation feed deferred: ' + str(reason))
+                last_error = reason
+            time.sleep(5)
 
 def main():
     os.umask(0o077)
@@ -351,6 +406,9 @@ def main():
     db=sqlite3.connect(str(ROOT/'agent.sqlite'))
     db.execute('CREATE TABLE IF NOT EXISTS work(id TEXT PRIMARY KEY, claimant TEXT NOT NULL, outcome TEXT)')
     log('Starting agent.lmstudio with coding tools '+str((ROOT/'coding-config.json').exists()))
+    enrollment = ROOT / 'delegation-peer.json'
+    if enrollment.is_file():
+        return serve_enrolled(db, json.loads(enrollment.read_text()))
     ready=threading.Event()
     threading.Thread(target=subscriptions,args=(ready,),daemon=True).start()
     ready.wait()

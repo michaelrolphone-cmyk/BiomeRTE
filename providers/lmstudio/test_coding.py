@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import sqlite3
 import sys
 import tempfile
 import types
@@ -31,6 +32,33 @@ class CodingTests(unittest.TestCase):
         self.wait={'id':'delegation-1','question':'Fix and test','context':{},'answer_schema':{'result':'obj'}}
         self.calls=[{'type':'tool_call','tool':'command_status','output':'{"exit_code":0}'}]
         self.response={'model_instance_id':'qwen3.5-9b','response_id':'resp_test','output':self.calls+[{'type':'message','content':'Fixed; tests passed.'}]}
+
+    def test_enrolled_worker_retries_its_recorded_result_after_lost_ack(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE work(id TEXT PRIMARY KEY, claimant TEXT NOT NULL, outcome TEXT)')
+        event = {'name':agent.TOPIC, 'data':{'realm':'site', 'delegation_id':'one',
+                  'run_id':'run', 'workflow':'agent.lmstudio', 'activity':'step'}}
+        wait = {'id':'one', 'run':'run', 'workflow':'agent.lmstudio', 'activity':'step',
+                'to':'lmstudio', 'state':'open', 'run_state':'running'}
+        deliveries = []
+        def invoke(name, args, rid=None):
+            if name == 'delegation.get':
+                return dict(wait)
+            if name == 'delegation.claim':
+                wait['claimant'] = args['claimant']
+                return dict(wait)
+            self.assertEqual(name, 'delegation.complete')
+            deliveries.append((rid, args))
+            if len(deliveries) == 1:
+                raise ConnectionError('reply interrupted')
+            return {'state':'answered'}
+        with patch.object(agent,'infer',return_value={'result':{'text':'model reply'}}) as infer:
+            with self.assertRaises(ConnectionError):
+                agent.handle(db,event,invoke)
+            agent.handle(db,event,invoke)
+        self.assertEqual(deliveries[0], deliveries[1])
+        infer.assert_called_once()
 
     def test_workflow_schema_is_used_directly_without_text_double_encoding(self):
         schema={'type':'object','properties':{'facts':{'type':'array'}},'required':['facts']}

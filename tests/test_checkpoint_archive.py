@@ -151,10 +151,39 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
             newer = store.advance(dict(state, shards=state["shards"]+[shard(12)]), binding)
             await archive.seal(binding, newer)
             pending = [op.kwargs["digests"] for op in archive.request.await_args_list if op.args[0] == "missing"]
-            self.assertEqual(len(pending), 1)
-            self.assertEqual(len(pending[0]), 1)
+            self.assertEqual(pending, [])
+            self.assertEqual([c.args[0] for c in archive.request.await_args_list], ["put", "seal"])
             self.assertEqual(len(objects.blocks), 12)
             self.assertEqual(objects.head, checkpoint_ref(packet))
+
+            # A newer archive advertises sparse sealing on a complete, checked
+            # receipt. Its next warm delta uses a single membership commit.
+            archive.sparse_seal = True
+            later = store.advance(dict(state, shards=state["shards"]+[shard(13)]), binding)
+            async def sparse(op, binding, ref, **body):
+                self.assertEqual("seal-delta", op)
+                for block in body["delta"]:
+                    self.assertIn({"bytes": block["bytes"], "digest": block["digest"]}, body["blocks"])
+                    objects.blocks[block["digest"]] = block
+                return dict(await objects.request("seal", binding, ref, **body), sparse_seal=True)
+            archive.request = AsyncMock(side_effect=sparse)
+            await archive.seal(binding, later)
+            archive.request.assert_awaited_once()
+            self.assertTrue(archive.sparse_seal)
+            self.assertEqual(checkpoint_ref(later), archive.sealed_reference)
+
+            # An archive rollback can reject the extension after negotiating
+            # it. Recover through the original protocol on this same call.
+            async def rollback(op, binding, ref, **body):
+                if op == "seal-delta":
+                    raise Fault("Unknown archive operation", 404)
+                return await objects.request(op, binding, ref, **body)
+            archive.request = AsyncMock(side_effect=rollback)
+            last = store.advance(dict(state, shards=state["shards"]+[shard(14)]), binding)
+            await archive.seal(binding, last)
+            self.assertEqual([call.args[0] for call in archive.request.await_args_list],
+                             ["seal-delta", "put", "seal"])
+            self.assertFalse(archive.sparse_seal)
 
     async def test_offline_release_recovers_after_owner_storage_is_removed(self):
         with tempfile.TemporaryDirectory() as directory:

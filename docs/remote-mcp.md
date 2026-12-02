@@ -58,6 +58,10 @@ For each event use `biome_invoke` in its realm:
 2. Call `delegation.claim` with `id` and a unique `claimant` for the worker
    execution. Reuse that identity across retries. If another worker has claimed
    the step, leave it there.
+   For a capability-backed delegation with a `contact_deadline`, renew the same
+   claim before the deadline using a fresh request ID. Each renewal gives the
+   worker another 15 minutes. After contact expires the command fails, and a
+   new worker must reconcile any external effects before submitting new work.
 3. Perform the requested work with the user's existing permissions. Return
    `delegation.complete` with `id`, the same `claimant`, and the typed `result`,
    or a nonempty `error` to take the workflow's error branch. The engine resumes

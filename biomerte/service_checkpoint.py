@@ -16,6 +16,7 @@ from .checkpoint_chunks import ChunkStore, ChunkError, STATE_FORMAT, state_block
 
 PROTOCOL = "biomerte-service-checkpoint/1"
 TRANSFER_SECONDS = 90
+TRANSFER_PROGRESS_LIMIT_SECONDS = 600
 TRANSFER_ROOTS = 64
 TRANSFER_MANIFEST_BYTES = 16 * 1024 * 1024
 TRANSFER_EXTRA_BLOCK_BYTES = 64 * 1024 * 1024
@@ -203,8 +204,9 @@ class CheckpointStore:
             return json.loads(row[0]) if row else None
 
     def head(self):
-        packet = self.packet()
-        return checkpoint_ref(packet) if packet else None
+        with self.lock:
+            row = self.db.execute("SELECT sequence,digest FROM packets WHERE singleton=1").fetchone()
+            return dict(service_id=self.service_id, sequence=row[0], digest=row[1]) if row else None
 
     def install(self, packet):
         """Commit before acknowledging. Same packet is idempotent; rollback is refused."""
@@ -271,7 +273,30 @@ class CheckpointStore:
         """Serve the exact offer within the authenticated owner's bounded transfer window."""
         with self.lock:
             entry = self._offered(reference, current_binding)
-            return json.loads(entry["raw"]) if entry else self.get(reference)
+            if entry:
+                entry["requested"] = True
+                return json.loads(entry["raw"])
+            return self.get(reference)
+
+    def note_transfer_progress(self, current_binding, reference, sizes):
+        """Extend only a requested offer whose verified content is still advancing."""
+        with self.lock:
+            now = time.monotonic()
+            candidates = [entry for entry in self._transfer_roots.values()
+                          if entry["binding"] == current_binding and entry["until"] > now
+                          and (entry["requested"] if reference is None else same_ref(entry["ref"], reference))
+                          and all(entry["sizes"].get(key) == size for key, size in sizes.items())]
+            # Earlier coordinators forward only the verified block descriptors.
+            # An ambiguous page cannot renew an unrelated requested root.
+            if len(candidates) != 1:
+                return
+            entry = candidates[0]
+            fresh = sizes.keys() - entry["delivered"]
+            if fresh:
+                entry["requested"] = True
+                entry["delivered"].update(fresh)
+                entry["served"] = now
+                entry["until"] = min(entry["deadline"], now + TRANSFER_SECONDS)
 
     def transfer_blocks(self, reference, current_binding):
         with self.lock:
@@ -296,7 +321,8 @@ class CheckpointStore:
                 raw = row[0].encode()
                 if len(raw) <= TRANSFER_MANIFEST_BYTES:
                     self._transfer_roots[key] = dict(ref=reference, binding=dict(current_binding), raw=raw,
-                        sizes=sizes, until=now+TRANSFER_SECONDS, served=0)
+                        sizes=sizes, until=now+TRANSFER_SECONDS, served=0, requested=False,
+                        deadline=now+TRANSFER_PROGRESS_LIMIT_SECONDS, delivered=set())
         # Recently requested roots get priority over unrequested offers. Bound
         # both manifest RAM and the extra immutable block bytes retained on disk.
         extras = set()

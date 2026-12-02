@@ -391,6 +391,32 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
             put(dict(action, state="succeeded", result_expired=True))
             self.assertEqual((await self.daemon.dispatch(message))["status"], 410)
 
+    async def test_executor_result_and_status_cannot_acknowledge_an_unwitnessed_completion(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+
+        call("cap.define", name="docker.cli", inputs={}, outputs={"exit_code": "int"})
+        call("cap.offer", contract="docker.cli:1", resource="pi", provider="docker")
+        lease = call("cap.acquire", contract="docker.cli:1", resource="pi", task="test")
+        call("cap.fenced", provider="docker", lease=lease["id"], generation=lease["generation"])
+        call("cap.invoke", operation="ps", inputs={}, lease=lease["id"], release_after_result=False)
+        call("provider.claim", provider="docker", operation="ps", generation=lease["generation"])
+        message = self.signed("provider.result", dict(provider="docker", operation="ps",
+            state="succeeded", generation=lease["generation"], result={"exit_code": 0}))
+        self.config["witness_wait_s"] = .025
+        for pending in (message, self.signed("cap.status", dict(operation="ps")),
+                        self.signed("cap.status", dict(operation="ps", recovery=True)), message):
+            reply = await self.daemon.dispatch(pending)
+            self.assertEqual(reply["status"], 503, reply)
+            self.assertNotIn("result", reply)
+        await self.start_publisher()
+        self.assertTrue(await self.daemon.execution.wait_for(self.daemon.execution.sequence))
+        for confirmed in (message, self.signed("cap.status", dict(operation="ps"))):
+            reply = await self.daemon.dispatch(confirmed)
+            self.assertEqual(reply["status"], 200, reply)
+            self.assertEqual(reply["result"]["result"], {"exit_code": 0})
+
     async def test_witnessed_replay_rejects_different_args_under_same_request_id(self):
         await self.start_publisher()
         original = self.signed("cap.submit", {"operation": "echo", "contract": "core.echo:1",
@@ -443,6 +469,22 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
             if poll["result"]["fences"]:
                 break
         self.assertEqual([f["id"] for f in poll["result"]["fences"]], [pending["result"]["id"]])
+
+    async def test_poll_exposes_witnessed_fence_while_another_slot_is_publishing(self):
+        self.app.call("cap.define", dict(name="job", inputs={}, outputs={}), "define-job")
+        self.app.call("cap.offer", dict(contract="job:1", provider="board", resource="robot", capacity=2), "offer-job")
+        self.config["witness_wait_s"] = .05
+        first = self.signed("cap.acquire", dict(task="first", contract="job:1", resource="robot"))
+        second = self.signed("cap.acquire", dict(task="second", contract="job:1", resource="robot"))
+        publisher = await self.start_publisher()
+        grant = await self.daemon.dispatch(first)
+        self.assertEqual(grant["status"], 200)
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+        other = await self.daemon.dispatch(second)
+        self.assertEqual(other["status"], 202)
+        poll = await self.daemon.dispatch(self.signed("provider.poll", dict(provider="board")))
+        self.assertEqual([f["id"] for f in poll["result"]["fences"]], [grant["result"]["id"]])
 
     async def test_aliased_operators_only_list_their_own_signatures(self):
         from biomerte.api import Context

@@ -70,6 +70,16 @@ class StreamRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_unreachable_authority_does_not_prove_session_loss(self):
         await self.retry_case(False)
 
+    async def test_router_close_frame_returns_policy_loss_to_owner(self):
+        rover = Rover(None, {})
+        rover.call = mock.AsyncMock(return_value=self.descriptor())
+        error = ConnectionError("router closed")
+        error.rcvd = types.SimpleNamespace(code=1008, reason="Stream revoked")
+        rover.lane = mock.AsyncMock(side_effect=error)
+        with self.assertRaisesRegex(ConnectionError, "Stream revoked"):
+            await asyncio.wait_for(rover.maintain_lane(self.descriptor(), 'vision'), .2)
+        self.assertEqual(1, rover.call.await_count)
+
     async def test_nested_websocket_rejection_returns_to_owner(self):
         rover = Rover(None, {})
         async def call(operation, **args):

@@ -7,7 +7,12 @@ import time
 from .stream_router import decode
 
 
+class StalledVision(ConnectionError):
+    """Reopen this subscriber's reservation after its media lane stops delivering."""
+
+
 class Rover:
+    vision_idle_seconds = 15
     def __init__(self, remote, resources, task='rover-server', require_provider_ready=False, clock=None):
         self.remote, self.resources, self.task = remote, resources, task
         self.clock = clock
@@ -20,6 +25,8 @@ class Rover:
         self.closed = False
         self.tasks = []
         self.map_head = None
+        self.vision_retry_window = self.vision_idle_seconds
+        self.last_vision_media = 0.0
 
     @property
     def control_ready(self):
@@ -65,6 +72,9 @@ class Rover:
                 self.drive_battery = (time.monotonic(),battery)
         if lane in ('vision', 'map'):
             metadata, unused = decode(message, 4194304, lane=lane)
+            if lane == 'vision' and (unused or metadata.get('type') in ('frame', 'telemetry', 'sensor_tick')):
+                self.vision_retry_window = self.vision_idle_seconds
+                self.last_vision_media = time.monotonic()
             revision = metadata.get('map_revision') if lane == 'vision' else metadata.get('revision')
             identity = metadata.get('map_id')
             if isinstance(identity, str) and type(revision) is int and revision >= 0:
@@ -131,7 +141,9 @@ class Rover:
                          for lane in descriptor['lanes']]
                 if descriptor.get('expires_at'):
                     lanes.append(asyncio.create_task(self.renew_grant(descriptor)))
-                await asyncio.gather(*lanes)
+                done, _ = await asyncio.wait(lanes, return_when=asyncio.FIRST_COMPLETED)
+                for finished in done:
+                    finished.result()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -218,6 +230,14 @@ class Rover:
                 status = getattr(error, 'status', getattr(error, 'code', None))
                 if status is None:
                     status = getattr(getattr(error, 'response', None), 'status_code', None)
+                close = getattr(error, 'rcvd', None)
+                if isinstance(error, StalledVision):
+                    # A powered-down board produces no frames across a fresh grant
+                    # either. Reduce repeated reservations until media returns.
+                    self.vision_retry_window = min(120, 2 * self.vision_retry_window)
+                    raise
+                if close and close.code == 1008 and close.reason in ('Stream revoked', 'Stream rejected'):
+                    raise StalledVision(close.reason) from error
                 if status in (403, 404, 409, 410):
                     raise
                 if not attached:
@@ -277,7 +297,21 @@ class Rover:
                 task=None
             async def receive():
                 revision=None
-                async for message in socket:
+                messages = socket.__aiter__()
+                opened_at = time.monotonic()
+                while True:
+                    try:
+                        if lane == 'vision':
+                            deadline = max(opened_at, self.last_vision_media) + self.vision_retry_window
+                            message = await asyncio.wait_for(messages.__anext__(), max(0, deadline-time.monotonic()))
+                        else:
+                            message = await messages.__anext__()
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError as error:
+                        if lane == 'vision':
+                            raise StalledVision('Vision stream stopped delivering data') from error
+                        raise
                     if lane=='control' and self.require_provider_ready:
                         metadata,_=decode(message,descriptor['limits']['max_message_bytes'])
                         if metadata.get('type')=='stream_status':

@@ -100,6 +100,38 @@ class Delegation(unittest.TestCase):
         self.assertEqual(cursors[affected], cursors[healthy])
         self.assertGreater(cursors[affected], 0)
 
+    def test_native_worker_is_confined_to_enrolled_target_and_its_own_claim(self):
+        from biomerte.identity import generate, sign
+        from biomerte.store import uid
+        def worker(label, target):
+            key = os.path.join(self.path, label + '.pem')
+            scopes = ['delegation.target:' + target] + ['delegation.worker.' + verb for verb in
+                                                       ('feed', 'get', 'claim', 'complete')]
+            actor = self.call('peer.trust', {'public_key':generate(key), 'label':label, 'scopes':scopes}, uid())['id']
+            def call(verb, **args):
+                op, rid = 'delegation.worker.' + verb, uid()
+                payload = dict(site=self.app.site, realm='site', id=rid, operation=op, arguments=args)
+                return self.app.call(op, args, rid, auth={'actor':actor, 'signature':sign(key, payload)})
+            return call
+        mine, other, sibling = worker('worker1', 'chatgpt'), worker('worker2', 'lmstudio'), worker('worker3', 'chatgpt')
+        _, wid = self.start()
+        def legacy_event(tx):
+            event = tx.need('delegation_events', '%020d' % 1)
+            del event['target']
+            tx.put('delegation_events', '%020d' % 1, event)
+        self.app.stores['site'].execute(legacy_event)
+        self.assertEqual(other('feed')['events'], [])
+        self.assertEqual(mine('feed')['events'][0]['data']['delegation_id'], wid)
+        with self.assertRaises(Fault):
+            other('get', id=wid)
+        self.assertEqual(mine('claim', id=wid, claimant='same')['claimant'], 'same')
+        with self.assertRaises(Fault):
+            sibling('claim', id=wid, claimant='same')
+        with self.assertRaises(Fault):
+            sibling('complete', id=wid, claimant='same', error='other worker')
+        mine('complete', id=wid, claimant='same', result={'summary':'verified'})
+        self.assertEqual(mine('feed')['events'], [])
+
     def test_lifecycle_and_correlated_completion(self):
         st=self.store()
         cfg=st.change('events/subscribe',self.params,'owner','grant')
@@ -130,6 +162,39 @@ class Delegation(unittest.TestCase):
         self.assertEqual(self.call('delegation.feed',{})['high'],1)
         st.change('events/unsubscribe',self.params,'owner','grant')
         self.assertFalse(st.active());st.close()
+
+    def test_capability_wait_expires_without_claim_or_renewal_and_releases_submission(self):
+        self.call('routine.expose', {'name': self.definition['name'], 'capability': 'agent.test.delegate',
+                                    'version': 1}, 'expose')
+        now = time.time()
+        with patch('time.time', side_effect=lambda: now):
+            for claimed in (False, True):
+                operation = 'test-claimed' if claimed else 'test-unclaimed'
+                self.call('cap.submit', {'operation': operation, 'contract': 'agent.test.delegate:1',
+                                         'inputs': {'observation': 'health check'}}, operation)
+                self.tick()
+                action = self.call('cap.status', {'operation': operation})
+                wait, = self.call('process.waits', {'run': action['child']})
+                if claimed:
+                    args = {'id': wait['id'], 'claimant': 'worker-1'}
+                    self.call('delegation.claim', args, 'initial')
+                    now += 600
+                    renewed = self.call('delegation.claim', args, 'renew')
+                    self.assertGreater(renewed['contact_deadline'], wait['contact_deadline'])
+                    now = wait['contact_deadline'] + 1
+                    self.tick()
+                    self.assertEqual(self.call('cap.status', {'operation': operation})['state'], 'claimed')
+                    now = renewed['contact_deadline'] + 1
+                else:
+                    now = wait['contact_deadline'] + 1
+                with self.assertRaises(Fault):
+                    self.call('delegation.claim', {'id': wait['id'], 'claimant': 'worker-1'}, 'late-'+operation)
+                self.tick()
+                result = self.call('cap.status', {'operation': operation})
+                self.assertEqual(result['state'], 'failed')
+                self.assertIn('unknown' if claimed else 'without a worker', result['result']['error'])
+                self.assertGreater(result['expires_at'], now)
+                self.assertEqual(self.call('cap.lease', {'lease': result['lease']}, 'lease-'+operation)['state'], 'released')
 
     def test_filters_rotation_revocation_cancel(self):
         st=self.store()

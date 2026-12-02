@@ -9,6 +9,7 @@ from . import providers, continuation
 from .work import ready
 
 TYPES = set('start end fail set choose fork join service call human message delegate timer each select'.split())
+DELEGATION_CONTACT_SECONDS = 900
 INTERNAL = set(
     'knowledge.put knowledge.get knowledge.search bus.send bus.publish artifact.put artifact.get work.list continuation.prepare authorization.prepare authorization.resolve'.split())
 
@@ -254,7 +255,7 @@ def listing(tx, ctx):
         {k: r[k] for k in ('id', 'name', 'task', 'parent', 'state', 'steps', 'rev')} for r in tx.rows('runs')]}
 
 
-def finish(tx, run, state, result):
+def finish(tx, ctx, run, state, result):
     for token in run['tokens']:
         held = token.get('activity_lease') or token.get('queued_lease')
         if held:
@@ -266,6 +267,12 @@ def finish(tx, run, state, result):
         a = tx.need('actions', run['parent'][7:])
         a.update(state='succeeded' if state == 'completed' else 'failed', result=result)
         tx.put('actions', a['id'], a)
+        from .authorization import observe
+        observe(tx, a['id'], a['state'], result)
+        providers.lifecycle.settled(tx, a)
+        providers.finish_submission(tx, ctx, a['id'])
+        if a.get('release_after_result'):
+            providers.release(tx, tx.need('leases', a['lease']))
         tx.emit('operation.' + a['state'], {'id': a['id']})
     if not run['parent'] and run['task']:
         item = tx.need('work', run['task'])
@@ -292,7 +299,7 @@ def advance(tx, ctx, r, t, n, version):
         validate(schema(version['graph'].get('outputs', {})), result)
         r['tokens'].remove(t)
         if not r['tokens']:
-            finish(tx, r, 'completed', result)
+            finish(tx, ctx, r, 'completed', result)
         return True
     if kind == 'fail':
         raise Fault(str(ev(n.get('reason', 'Process failed'))))
@@ -380,6 +387,8 @@ def advance(tx, ctx, r, t, n, version):
                     raise Fault('Delegation context must be an object of at most 32 kB')
                 w.update(to=n['to'], question=request, context=context, workflow=r['name'],
                          activity=t['at'], task=r['task'])
+                if r['parent'].startswith('action:'):
+                    w['contact_deadline'] = time.time() + DELEGATION_CONTACT_SECONDS
                 seq = tx.get('_meta', 'delegation_sequence', 0) + 1
                 data = {'delegation_id': wait_id, 'run_id': r['id'], 'workflow': r['name'],
                         'activity': t['at'], 'realm': ctx.scope}
@@ -392,6 +401,20 @@ def advance(tx, ctx, r, t, n, version):
             tx.emit('wait.open', {'id': wait_id, 'run': r['id'], 'kind': kind})
             return True
         wait = tx.need('waits', t['wait'])
+        if kind == 'delegate' and wait['state'] == 'open' and r['parent'].startswith('action:'):
+            now = time.time()
+            if 'contact_deadline' not in wait:
+                # Legacy waits carry no last-contact evidence. Allow the receiver
+                # a full renewal interval following migration.
+                wait['contact_deadline'] = now + DELEGATION_CONTACT_SECONDS
+                tx.put('waits', wait['id'], wait)
+                return True
+            if now >= wait['contact_deadline']:
+                reason = ('Delegation worker contact expired; external effects are unknown'
+                          if wait.get('claimant') else 'Delegation expired without a worker claim')
+                wait.update(state='failed', error=reason)
+                tx.put('waits', wait['id'], wait)
+                return True
         if wait['state'] == 'failed':
             raise Fault(wait['error'])
         if wait['state'] != 'answered':
@@ -602,7 +625,7 @@ def tick(tx, ctx, budget=64):
                         failed.pop(pending, None)
                     failed['vars']['error'] = str(exc)
                 else:
-                    finish(tx, r, 'failed', {'error': str(exc), 'activity': failed['at']})
+                    finish(tx, ctx, r, 'failed', {'error': str(exc), 'activity': failed['at']})
                 changed = True
                 tx.db.execute('RELEASE activity')
                 r['steps'] += 1
@@ -661,6 +684,62 @@ def delegation(tx, key):
     return w
 
 
+def worker_target(ctx):
+    targets = [s[len('delegation.target:'):] for s in (ctx.permissions or ())
+               if s.startswith('delegation.target:')]
+    if len(targets) != 1:
+        raise Fault('One enrolled delegation target required', 403)
+    return targets[0]
+
+
+def worker_wait(tx, ctx, id):
+    w = delegation(tx, id)
+    if w['to'] != worker_target(ctx):
+        raise Fault('Delegation outside worker grant', 403)
+    return w
+
+
+@op('delegation.worker.feed', 'after?:int limit?:int', False)
+def worker_feed(tx, ctx, after=0, limit=16):
+    """Return this worker's durable event references and a cursor over the scanned page."""
+    target = worker_target(ctx)
+    page = delegation_feed(tx, ctx, after, limit)
+    rows = page['events']
+    pending = []
+    for row in rows:
+        # The original event format implied ChatGPT before named recipients existed.
+        if row.get('target', 'chatgpt') == target:
+            wait = tx.get('waits', row['data']['delegation_id'])
+            if wait and wait['state'] == 'open' and tx.get('runs', wait['run'], {}).get('state') == 'running':
+                pending.append(row)
+    return {'events': pending,
+            'after': rows[-1]['seq'] if rows else after, 'high': page['high']}
+
+
+@op('delegation.worker.get', 'id:str', False)
+def worker_get(tx, ctx, id):
+    w = worker_wait(tx, ctx, id)
+    return dict(w, run_state=tx.need('runs', w['run'])['state'])
+
+
+@op('delegation.worker.claim', 'id:str claimant:str')
+def worker_claim(tx, ctx, id, claimant):
+    w = worker_wait(tx, ctx, id)
+    if w.get('claimant') and w.get('worker_actor') != ctx.actor:
+        raise Fault('Delegation claimed by another worker', 409)
+    w = delegation_claim(tx, ctx, id, claimant)
+    w['worker_actor'] = ctx.actor
+    return tx.put('waits', id, w)
+
+
+@op('delegation.worker.complete', 'id:str claimant:str result?:obj error?:str')
+def worker_complete(tx, ctx, id, claimant, result=None, error=None):
+    w = worker_wait(tx, ctx, id)
+    if w.get('worker_actor') != ctx.actor:
+        raise Fault('Worker does not hold this claim', 403)
+    return delegation_complete(tx, ctx, id, claimant, result, error)
+
+
 @op('delegation.get', 'id:str', False)
 def delegation_get(tx, ctx, id):
     """Read the authoritative request, context, expected output and current state."""
@@ -677,6 +756,10 @@ def delegation_claim(tx, ctx, id, claimant):
         raise Fault('Delegation is no longer open', 409)
     if w.get('claimant') and w['claimant'] != claimant:
         raise Fault('Delegation already claimed', 409)
+    if 'contact_deadline' in w:
+        if time.time() >= w['contact_deadline']:
+            raise Fault('Delegation contact expired', 409)
+        w['contact_deadline'] = time.time() + DELEGATION_CONTACT_SECONDS
     w['claimant'] = claimant
     return tx.put('waits', id, w)
 
@@ -688,6 +771,7 @@ def delegation_release(tx, ctx, id, claimant):
     if w['state'] != 'open' or w.get('claimant') != claimant:
         raise Fault('Not the active delegation claim', 409)
     del w['claimant']
+    w.pop('worker_actor', None)
     return tx.put('waits', id, w)
 
 
@@ -703,6 +787,8 @@ def delegation_complete(tx, ctx, id, claimant, result=None, error=None):
         raise Fault('Delegation already resolved', 409)
     if tx.need('runs', w['run'])['state'] != 'running':
         raise Fault('Workflow no longer running', 409)
+    if 'contact_deadline' in w and time.time() >= w['contact_deadline']:
+        raise Fault('Delegation contact expired', 409)
     if result is not None:
         validate(schema(w['answer_schema']), result)
         w.update(state='answered', answer=result)
@@ -745,7 +831,7 @@ def cancel(tx, ctx, run):
                         close(tx, ctx, row, 'withdrawn')
                 from .authorization import observe
                 observe(tx, a['id'], a['state'], a.get('result'))
-        finish(tx, r, 'cancelled', {})
+        finish(tx, ctx, r, 'cancelled', {})
         tx.put('runs', run, r)
     return r
 

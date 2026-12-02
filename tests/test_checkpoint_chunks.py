@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest.mock import patch
@@ -230,6 +231,51 @@ class Blocks(unittest.TestCase):
             advance(10, switched)
             with self.assertRaises(CheckpointError):
                 self.store.transfer_packet(last, switched)
+
+    def test_slow_pull_renews_only_new_verified_members_of_an_exact_live_offer(self):
+        from biomerte.checkpoint_peer import read_batch
+        session = dict(worker_id=B["worker_id"], worker_incarnation=B["worker_incarnation"])
+        helper = types.SimpleNamespace(store=self.store, connection=session, registered_epoch=B["boot_epoch"])
+        with patch("biomerte.service_checkpoint.time.monotonic", return_value=100) as clock, \
+                patch("biomerte.service_checkpoint.TRANSFER_PROGRESS_LIMIT_SECONDS", 220):
+            shards = [shard(self.store.chunks, "value" + str(i), kind="kind" + str(i)) for i in range(4)]
+            base = self.store.bootstrap(root(shards), {"source_receipt": "test"})
+            ref = checkpoint_ref(base)
+            self.store.published(ref, transfer_binding=B)
+            newer = self.store.advance(root(shards[:2]), B)
+            second = checkpoint_ref(newer)
+            self.store.published(second, transfer_binding=B, lagging=True)
+            self.store.transfer_packet(ref, B)
+            self.store.transfer_packet(second, B)
+            blocks = [s["blocks"][0] for s in shards]
+            entry = self.store._transfer_roots[ref["digest"]]
+            clock.return_value = 180
+            # Two requested roots share this block. A legacy read with no
+            # exact reference cannot refresh either grant indiscriminately.
+            read_batch(helper, [blocks[0]], binding=B, session=session)
+            read_batch(helper, [blocks[0]], binding=dict(B, grant_token="other"), session=session, reference=ref)
+            read_batch(helper, [blocks[0]], binding=B, session=session, reference=dict(ref, sequence=999))
+            read_batch(helper, [blocks[0]], binding=B, session=dict(session), reference=ref)
+            with self.assertRaises(CheckpointError):
+                read_batch(helper, [dict(blocks[0], bytes=3)], binding=B, session=session, reference=ref)
+            self.assertEqual(190, entry["until"])
+            # Only the first root contains the next exact page, including
+            # when an older relay forwards just the validated descriptors.
+            read_batch(helper, [blocks[2]], binding=B, session=session)
+            self.assertEqual(270, entry["until"])
+            self.assertEqual(190, self.store._transfer_roots[second["digest"]]["until"])
+            clock.return_value = 215
+            read_batch(helper, [blocks[2]], binding=B, session=session, reference=ref)
+            self.assertEqual({blocks[2]["digest"]}, entry["delivered"])
+            self.assertEqual(270, entry["until"])
+            clock.return_value = 250
+            read_batch(helper, [blocks[3]], binding=B, session=session, reference=ref)
+            self.assertEqual(320, entry["until"])  # absolute lifetime still wins
+            clock.return_value = 321
+            read_batch(helper, [blocks[1]], binding=B, session=session, reference=ref)
+            self.assertNotIn(blocks[1]["digest"], entry["delivered"])
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(ref, B)
 
     def test_failed_pull_gc_preserves_all_durable_roots_and_recent_partial_uploads(self):
         old = shard(self.store.chunks)
@@ -834,7 +880,7 @@ class Publisher(unittest.IsolatedAsyncioTestCase):
         from biomerte.service_daemon import CheckpointHelper
         from unittest.mock import AsyncMock
         helper = CheckpointHelper.__new__(CheckpointHelper)
-        helper.store = types.SimpleNamespace(chunks=self.blocks)
+        helper.store = types.SimpleNamespace(chunks=self.blocks, lock=threading.RLock())
         helper.validate = AsyncMock()
         self.daemon.checkpoint_bulk_upload = True
         pages = []
@@ -938,7 +984,7 @@ class Publisher(unittest.IsolatedAsyncioTestCase):
         from biomerte.store import Fault
         from unittest.mock import AsyncMock
         helper = CheckpointHelper.__new__(CheckpointHelper)
-        helper.store = types.SimpleNamespace(chunks=self.blocks)
+        helper.store = types.SimpleNamespace(chunks=self.blocks, lock=threading.RLock())
         helper.validate = AsyncMock(side_effect=[None, Fault("binding superseded", 409)])
         self.daemon.checkpoint_bulk_upload = True
         self.add("first", "data")

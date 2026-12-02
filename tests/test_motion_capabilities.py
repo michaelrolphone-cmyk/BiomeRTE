@@ -1,5 +1,7 @@
 import copy
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -116,6 +118,29 @@ class NativeMotionTests(unittest.TestCase):
         self.assertIn("model_snapshot_sha256",result)
 
 class RunnerRegistrationTests(unittest.TestCase):
+    def test_registration_and_poll_backoff_reset_after_recovery(self):
+        outcomes = iter([ConnectionError()] * 8 + [None, RuntimeError()])
+        waits = []
+        class StopAfterCalls:
+            def is_set(self):
+                return len(waits) == 10
+
+            def wait(self, delay):
+                waits.append(delay)
+
+        def poll():
+            error = next(outcomes)
+            if error is not None:
+                raise error
+
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            provider.retry_loop(StopAfterCalls(), poll, "provider", .1)
+        self.assertEqual(waits, [1., 2., 4., 8., 16., 32., 60., 60., .1, 1.])
+        self.assertEqual(log.getvalue().count("ConnectionError"), 1)
+        self.assertEqual(log.getvalue().count("RuntimeError"), 1)
+        self.assertEqual(log.getvalue().count("resumed"), 1)
+
     def test_motion_handlers_use_existing_durable_runner(self):
         from biomerte import supervised_commands
         previous=supervised_commands.CONTRACTS

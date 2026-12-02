@@ -27,7 +27,7 @@
     {
       "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody. Placement-bound output handoff and operator custody.",
       "bytes": 20650,
-      "packaged_sha256": "3c35be1c6c5d50090cbf8a00521045ee925de539981811a7e8b049faac8c9ef8",
+      "packaged_sha256": "824b74a7264963c5bb07d22c0ec1960eda9dce4cb27a1e169949bb4b818ccc93",
       "path": "biomerte/rover.py",
       "sha256": "9a47811b473fa385a724d910024ac319010b7ef43b259859ebb2b2c93bda3af1",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/biomerte/rover.py"
@@ -101,7 +101,7 @@
     {
       "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained. Local navigation shares the paired output stream under robot-session custody.",
       "bytes": 25244,
-      "packaged_sha256": "79b5f4a50659537d7580d6c010b7ebb7ef915be583e52276333cc5c9f3332d82",
+      "packaged_sha256": "04d71042d68874b2c24ed4f695ee6fdc322c813953be9cf6ea1e60eb30fbc66f",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"

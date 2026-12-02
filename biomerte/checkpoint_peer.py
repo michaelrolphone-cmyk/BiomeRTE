@@ -147,7 +147,7 @@ async def replicate(helper, target, binding, sizes, metrics):
             await upload(first)
 
 
-def read_batch(helper, descriptors):
+def read_batch(helper, descriptors, *, binding=None, reference=None, session=None):
     if not isinstance(descriptors, list) or not 1 <= len(descriptors) <= UPLOAD_BATCH_BLOCKS:
         raise CheckpointError("Bounded nonempty block read required")
     sizes = {}
@@ -167,6 +167,10 @@ def read_batch(helper, descriptors):
         if len(raw) != size:
             raise CheckpointError("Wrong length for signed block")
         result.append(dict(digest=key, bytes=size, data=base64.b64encode(raw).decode("ascii")))
+    if (binding is not None and session is not None and helper.connection is session
+            and helper.registered_epoch == binding["boot_epoch"]):
+        # The registered owner session still exists after the verified disk read.
+        helper.store.note_transfer_progress(binding, reference, sizes)
     return result
 
 
@@ -188,7 +192,10 @@ async def pull_blocks(helper, b, packet, source, *, legacy_restore=False, progre
     async def pull(page):
         descriptors = [dict(digest=k, bytes=refs[k]) for k in page]
         try:
-            reply = await call(helper, source, "chunk-get-many", b, blocks=descriptors)
+            arguments = {"blocks": descriptors}
+            if progress is not None:
+                arguments["offered_checkpoint"] = offered_ref
+            reply = await call(helper, source, "chunk-get-many", b, **arguments)
         except Fault as error:
             if not legacy_restore or error.status not in (400, 404):
                 raise
@@ -255,6 +262,21 @@ async def catch_up(helper, head, worker, epoch, cancelled):
     return dict(type="checkpoint.caught_up", service_id=service, checkpoint=ref, binding=b)
 
 
+def catchup_failure_reason(error):
+    # Never expose request data, remote response bodies, local paths or grants.
+    reasons = {"Checkpoint pull ended before staging", "Signed root differs from witnessed offer",
+               "Current controller blocks are unavailable", "Invalid replica block batch",
+               "Checkpoint owner returned a different root", "Replica filesystem reserve reached",
+               "Replica staging budget reached", "Replica has recent unfinished uploads",
+               "Referenced controller block unavailable", "Service placement grant_expired"}
+    message = str(error)
+    if message in reasons:
+        return message
+    if isinstance(error, Fault) and message == "Service coordinator returned HTTP" + str(error.status):
+        return "coordinator_http_response"
+    return None
+
+
 async def catch_up_loop(helper, ws, worker, epoch, changed, latest):
     while True:
         await changed.wait()
@@ -269,6 +291,8 @@ async def catch_up_loop(helper, ws, worker, epoch, changed, latest):
             cancelled = threading.Event()
             try:
                 progress["offered_sequence"] = head["checkpoint"]["sequence"]
+                await ws.send_json(dict(type="checkpoint.pulling", service_id=head["service_id"],
+                                        binding=head["binding"], checkpoint=head["checkpoint"]))
                 receipt = await catch_up(helper, head, worker, epoch, cancelled)
                 progress["phase"] = "acknowledge"
                 await ws.send_json(receipt)
@@ -276,6 +300,8 @@ async def catch_up_loop(helper, ws, worker, epoch, changed, latest):
                     OSError, sqlite3.Error, asyncio.TimeoutError) as error:
                 helper.replication = "degraded"
                 progress.update(failures=progress["failures"] + 1, last_error=type(error).__name__,
+                                last_failure_phase=progress["phase"], last_failure_status=getattr(error, "status", None),
+                                last_failure_reason=catchup_failure_reason(error),
                                 last_attempt_ms=round(1000 * (time.monotonic() - started)))
                 try:
                     await asyncio.to_thread(helper.store.prune_failed_pull)

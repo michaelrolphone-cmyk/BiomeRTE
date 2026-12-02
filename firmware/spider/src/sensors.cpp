@@ -16,7 +16,7 @@ namespace {
 
 constexpr uint8_t tofMuxAddress = 0x70;
 constexpr uint8_t tofAddress = 0x29;
-constexpr uint8_t directTofAddresses[] = {0x2a, 0x2b};
+constexpr uint8_t directTofAddress = 0x2b;
 // The installed forward-facing module is connected to the second harness port.
 constexpr uint8_t mountedTofPorts[] = {1};
 constexpr uint8_t maxProbeAttempts = 3;
@@ -97,9 +97,9 @@ bool startRanging(uint8_t index, bool mux, bool peerOnline) {
         digitalWrite(pins::tofEnable[index], HIGH);
         vTaskDelay(pdMS_TO_TICKS(2));
         // LPn gates I²C. A powered head may already retain its assigned address.
-        if (probeTof(directTofAddresses[index])) address = directTofAddresses[index];
+        if (probeTof(directTofAddress)) address = directTofAddress;
     }
-    const bool addressed = configureTof(index, address, mux ? tofAddress : directTofAddresses[index]);
+    const bool addressed = configureTof(index, address, mux ? tofAddress : directTofAddress);
     if (!mux) {
         if (!addressed) digitalWrite(pins::tofEnable[index], LOW);
         if (peerOnline) digitalWrite(pins::tofEnable[peer], HIGH);
@@ -309,7 +309,7 @@ void appendSensors(JsonDocument& packet, int64_t tickUs) {
         const auto& grid = snapshot.grids[i];
         auto row = grids.add<JsonObject>();
         row["id"] = i == 0 ? "spider-tof-0" : "spider-tof-1";
-        row["address_7bit"] = snapshot.tofMultiplexed ? tofAddress : directTofAddresses[i];
+        row["address_7bit"] = snapshot.tofMultiplexed ? tofAddress : directTofAddress;
         if (snapshot.tofMultiplexed) row["mux_channel"] = i;
         row["resolution"] = 64;
         row["present"] = grid.present;

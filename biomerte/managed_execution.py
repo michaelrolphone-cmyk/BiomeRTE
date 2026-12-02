@@ -69,6 +69,7 @@ class ManagedExecution:
         self.transaction_finished = None
         self.keys = {}
         self.changed = asyncio.Event()
+        self.witness_requested = asyncio.Event()
         self.acknowledged = asyncio.Condition()
         self.sequence = self.published = self.unscoped_witness = 0
         self.pending_witness = {}
@@ -85,6 +86,7 @@ class ManagedExecution:
     def dirty(self, witnessed=False, keys=()):
         self.sequence += 1
         if witnessed:
+            self.witness_requested.set()
             if keys:
                 for key in keys:
                     self.pending_witness[key] = self.sequence
@@ -233,7 +235,12 @@ class ManagedExecution:
                 # The same provider may serve many robots. Leave unrelated
                 # entries available while a specific grant is awaiting witness.
                 result = dict(result)
-                for field in ("fences", "actions", "streams", "activations"):
+                # Resources may expose multiple independent enforcement slots.
+                # Only the returned lease and its actual guard govern this fence.
+                result["fences"] = [lease for lease in result.get("fences", [])
+                                    if self.required_witness({("lease", lease["id"]),
+                                                              ("guard", lease.get("guard", lease["resource"]))}) <= self.published]
+                for field in ("actions", "streams", "activations"):
                     result[field] = [item for item in result.get(field, [])
                                      if self.required_witness(self.scope_keys(message, item)) <= self.published]
                 return result
@@ -253,6 +260,17 @@ class ManagedExecution:
             except asyncio.TimeoutError:
                 return False
 
+    async def confirm_completion(self, operation):
+        # SQLite can expose the result to a reader just before drain() records
+        # the writer's sequence. Never authorize removal of executor evidence
+        # or reveal a final outcome on that local commit alone.
+        current = self.transaction_finished
+        if current is not None:
+            await asyncio.shield(current)
+        required = self.required_witness({("completion", operation)})
+        if required > self.published and not await self.wait_for(required):
+            raise Fault("Command completion is awaiting its durable checkpoint", 503)
+
     async def publisher(self):
         delay = 1
         while True:
@@ -266,11 +284,20 @@ class ManagedExecution:
                     continue
                 if self.dirty_since is not None:
                     due = self.dirty_since + min(2, self.daemon.config.get("publish_debounce_s", 1))
-                    await asyncio.sleep(max(0, due - time.monotonic()))
-                self.changed.clear()
-                self.dirty_since = None
-                sequence = self.sequence
+                    if not self.witness_requested.is_set():
+                        try:
+                            await asyncio.wait_for(self.witness_requested.wait(), max(0, due - time.monotonic()))
+                        except asyncio.TimeoutError:
+                            pass
+                    if self.witness_requested.is_set():
+                        # Batch simultaneous grants for one short window without
+                        # charging interactive calls the background debounce.
+                        await asyncio.sleep(min(.025, max(0, due - time.monotonic())))
                 async with self.daemon.lock:
+                    self.changed.clear()
+                    self.witness_requested.clear()
+                    self.dirty_since = None
+                    sequence = self.sequence
                     await asyncio.wait_for(self.daemon.publish(), 30)
                 async with self.acknowledged:
                     self.custody_unavailable = False

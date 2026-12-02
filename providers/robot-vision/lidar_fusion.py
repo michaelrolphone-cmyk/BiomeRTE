@@ -15,14 +15,17 @@ from sensor_profile import installed_mounts, profile_packet, sensors, validate_r
 # ST DS13754, sections 7.2.4 and 7.3.3, characterizes metric accuracy from 20 mm.
 VL53L5CX_MIN_METRIC_DISTANCE_MM = 20
 
+def vl53l5cx_optics():
+    return dict(fov_horizontal_deg=45., fov_vertical_deg=45., flip_x=True, flip_y=True,
+                valid_statuses=[5, 9], distance_semantics="axial_z")
+
+
 def defaults():
     front=np.eye(4);front[1,3]=-.02
     rear=np.diag([-1.,1.,-1.,1.]);rear[1,3]=-.02;rear[2,3]=-.0762
     return {"schema":"rover.sensor-rig/1","revision":1,"lidar":{
         name:{"camera_id":name,"T_front_camera_sensor_m":T.tolist(),
-              "fov_horizontal_deg":45.,"fov_vertical_deg":45.,
-              "flip_x":True,"flip_y":True,"valid_statuses":[5,9],
-              "distance_semantics":"axial_z","module_size_m":[.025,.025,.005],
+              **vl53l5cx_optics(),"module_size_m":[.025,.025,.005],
               "qualification":"provisional_20mm_above_corresponding_camera",
               "zone_orientation":"ST_lens_inverts_both_axes_provisional_mount_orientation"}
         for name,T in (("front",front),("rear",rear))}}
@@ -47,7 +50,7 @@ def validate_config(value, robot_id=None):
             if not isinstance(depth, dict) or set(depth) - {"fov_horizontal_deg", "fov_vertical_deg",
                     "flip_x", "flip_y", "valid_statuses", "distance_semantics"}:
                 raise ValueError("invalid_lidar_optics")
-            mount = dict(defaults()["lidar"]["front"], **depth)
+            mount = dict(vl53l5cx_optics(), **depth)
             mount.update(camera_id=primary["facing"], T_body_sensor=pose, T_front_camera_sensor_m=np.linalg.solve(camera, pose).tolist(),
                          qualification=row["qualification"], validated=True)
             lidar[row["facing"]] = mount
@@ -154,10 +157,11 @@ class LidarFusion:
         self.robot_id = (getattr(service, "robot_identity", {}).get("robot_id")
                          if not getattr(service, "legacy_rover", True) else None)
         self.profile = getattr(service, "sensor_profile", None)
-        initial = defaults()
-        if self.robot_id is not None and self.profile is not None:
+        if self.robot_id is None:
+            initial = defaults()
+        elif self.profile is not None:
             initial = validate_config({**self.profile, "revision": 1, "robot_id": self.robot_id}, self.robot_id)
-        elif self.robot_id is not None:
+        else:
             initial = {"schema": "rover.sensor-rig/1", "revision": 1, "robot_id": self.robot_id, "lidar": {}}
         self.config = validate_config(json.loads(self.path.read_text()), self.robot_id) if self.path.exists() else initial
         if self.profile and self.config.get("schema") == "robot.sensor-rig/2":

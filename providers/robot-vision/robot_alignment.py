@@ -70,7 +70,22 @@ def bno_snapshot(service):
     elapsed = time.monotonic() - interval[0]
     age = elapsed + (packet["capture_monotonic_us"] - raw["observed_monotonic_us"]) / 1e6
     valid = elapsed >= 0 and age <= .15
-    return {"receiver_id": raw["receiver_id"], "boot_id": raw["boot_id"], "sequence":packet.get("stream_sequence"),
+    heading = {}
+    room = getattr(service, "shared_room", None)
+    if room is not None and room.reference is not None:
+        # The owner's surveyed zero can supply relative heading without a bench
+        # measurement of the sensor mount. Across boots it also needs a calibrated
+        # earth reference; an uncalibrated rotation vector cannot preserve yaw.
+        same_epoch = list(raw["reference_epoch"]) == room.reference["epoch"]
+        if same_epoch or raw.get("accuracy") in (2, 3):
+            orientation = room.orientation(tick)
+            if orientation and orientation.get("valid"):
+                heading = {"survey_heading": {
+                    "heading_deg": orientation["body_attitude"]["yaw_deg"] % 360,
+                    "reference": "survey_relative_body", "world_id": orientation["world_id"],
+                    "reset_id": orientation["reset_id"], "effective_age_ms": age * 1000,
+                    "accuracy_rad": raw.get("accuracy_rad"), "accuracy": raw.get("accuracy")}}
+    return {**heading, "receiver_id": raw["receiver_id"], "boot_id": raw["boot_id"], "sequence":packet.get("stream_sequence"),
             "received_monotonic": interval[1], "request_duration_s": interval[1]-interval[0],
             "sensors": {"attitude": {"valid":valid,"effective_age_ms":age*1000,
                         "data":raw,"reason":None if valid else "stale"}}, "fresh":valid,
@@ -85,6 +100,9 @@ def status(service):
     addition = {"sample_fresh": attitude.get("valid") is True,
                 "heading_quality": row.get("heading_quality"),
                 "attitude_report": row.get("report"), "accuracy_rad": row.get("accuracy_rad")}
+    if "survey_heading" in snapshot:
+        addition.update(heading_available=True, heading_reference="survey_relative_body",
+                        survey_heading=snapshot["survey_heading"])
     return {**addition, "pipeline": "enabled" if service.ahrs.enabled else "disabled",
             "alignment": "aligned" if R is not None else "unmeasured",
             "R_body_imu": None if R is None else R.tolist(),

@@ -1,5 +1,6 @@
 import json, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 from biomerte.worker import Worker
 from biomerte.store import Fault, digest, encode
 
@@ -106,7 +107,24 @@ class WorkerRecovery(unittest.TestCase):
         with self.assertLogs(level='WARNING'):
             self.w.cleanup_results()
         self.assertEqual([('a-failed',)], self.w.db.execute('SELECT id FROM result_cleanup').fetchall())
-        with self.assertRaises(Fault):
+        with patch('subprocess.Popen', side_effect=AssertionError('retry before backoff')):
             self.w.cleanup_results('a-failed')
+        self.w.db.execute("UPDATE result_retry SET due=0 WHERE id='a-failed'")
+        with patch('logging.warning') as warning:
+            self.w.cleanup_results()
+            warning.assert_not_called()
+        self.assertEqual((30,), self.w.db.execute("SELECT delay FROM result_retry WHERE id='a-failed'").fetchone())
         self.assertEqual([('a-failed',), ('b-good',)], self.w.db.execute(
             'SELECT id FROM result_acknowledged ORDER BY id').fetchall())
+
+    def test_concurrent_retirement_preserves_current_result_and_repeated_ack(self):
+        operation, signature = 'read', digest('read')
+        current = {'frame': 2}
+        self.w.db.execute('INSERT INTO actions VALUES(?,?,?,?,?)',
+                          (operation, signature, 'succeeded', encode(current), 'camera'))
+        self.w.db.execute('INSERT INTO result_retention_eligible VALUES(?,?)', (operation, signature))
+        self.assertFalse(self.w.retire_result(operation, signature, 'succeeded', {'frame': 1}))
+        self.assertEqual((operation,), self.w.db.execute('SELECT id FROM result_recovery_pending').fetchone())
+        self.assertTrue(self.w.retire_result(operation, signature, 'succeeded', current))
+        self.assertFalse(self.w.retire_result(operation, signature, 'succeeded', current))
+        self.assertEqual([(encode(current),)], list(self.w.db.execute('SELECT result FROM result_debug')))

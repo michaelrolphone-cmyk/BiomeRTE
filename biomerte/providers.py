@@ -689,9 +689,9 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
     """Submit once with a unique operation ID. Read cap.status with that ID for the result; the lease remains held until released."""
     l = tx.need('leases', lease)
     if require_read_only:
-        if (inputs or generation is None or l.get('owner') != ctx.actor or
+        if (generation is None or l.get('owner') != ctx.actor or
                 l.get('authenticated_owner', l['owner']) != getattr(ctx, 'authenticated_actor', ctx.actor) or
-                not read_only_offer(tx.need('offers', l['offer']))):
+                not read_only_offer(tx.get('offers', l.get('offer', ''), {}))):
             raise Fault('Audited sensor fallback requires an owned, current read-only offer', 403)
     if ctx.permissions is not None and l.get('owner') != ctx.actor:
         raise Fault('Lease belongs to another task owner', 403)

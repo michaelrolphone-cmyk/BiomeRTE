@@ -108,12 +108,24 @@ class LocalLidarSlam:
                 cursor=page.get('next_cursor')
                 if not cursor:break
         atlas=self.seed.atlas
-        survey=json.loads((service.state_dir/'survey-world.json').read_text())
+        # The room can be shared, but the seed atlas and zero belong to this robot.
+        shared = getattr(service, 'shared_room', None)
+        path = shared.path if shared is not None else service.state_dir / 'survey-world.json'
+        try:
+            survey = json.loads(path.read_text())
+        except FileNotFoundError:
+            self.reference = None
+            self.state = {'status': 'awaiting_survey', 'map_id': map_id}
+            return
         with atlas.lock:
             rows=[(rid,json.loads(data)) for rid,data in atlas.db.execute("SELECT id,data FROM survey_lidar_landmarks")]
         rows=[(i,d) for i,d in rows if d['world_id']==survey['world_id'] and d['survey_revision']==survey['survey_revision']
               and d['rig_revision']==service.lidar.config['revision']]
-        if not rows:return
+        if not rows:
+            self.reference = None
+            self.state.pop('error', None)
+            self.state.update(status='awaiting_survey_seed', map_id=map_id)
+            return
         changes=[]
         if not self.cells:
             self.state["status"]="survey_seed"

@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from camera_source import CameraSource, utc_now
-from capture_packet import publication_fields
+from capture_packet import capture_timing_fields, publication_fields
 from receiver_thread_stacks import thread_stack_snapshot
 import publication_trace
 from detector import ObjectDetector
@@ -88,7 +88,12 @@ class VisionService:
         self.robot_definition = model_definition(self.state_dir, self.robot_identity)
         ingress_path = self.state_dir / "sensor-push.json"
         ingress = json.loads(ingress_path.read_text()) if ingress_path.is_file() else {}
-        bind_receivers(self.robot_definition, config["camera"], ingress)
+        camera_config = config["camera"]
+        bind_receivers(self.robot_definition, camera_config, ingress)
+        if (camera_config.get("capture_transport") == "websocket_push" and not camera_config.get("url")
+                and ingress.get("receiver_id") and camera_config.get("source_id") == ingress["receiver_id"]):
+            camera_config["route_registry"] = str(self.state_dir / "device-routes.sqlite3")
+            camera_config["device_id"] = ingress["receiver_id"]
         self.profile_features = features(self.robot_definition)
         self.legacy_rover = "legacy_rover_telemetry" in self.profile_features
         self.sensor_profile = self.robot_definition["rig"]
@@ -926,12 +931,14 @@ class VisionService:
             LOG.exception("Metric capture enqueue failed; coherent observation remains available")
         self._performance_stages["post_store_evidence"] = (time.monotonic()-stage_started)*1000
         stage_started = time.monotonic()
+        published = time.monotonic()
         live_metadata = {
+            **capture_timing_fields(frame, published),
             **publication_fields(frame.get("sensor_packet")),
             "frame_id": frame_id, "source_timestamp": frame.get("source_timestamp", frame.get("capture_time")),
             "source_timestamp_status": frame.get("capture_time_status", "unknown"),
             "receive_decode_timestamp": frame.get("receive_decode_time"),
-            "processing_timestamp": frame["processing_complete_time"], "processed_monotonic": time.monotonic(),
+            "processing_timestamp": frame["processing_complete_time"], "processed_monotonic": published,
             "calibration_revision": self.calibration["calibration_id"], "map_revision": self.revision,
             "map_id": self.map_id, "session_id": self.session_id,
             "detections": snapshot.get("detections", []), "pose": snapshot.get("localization", {}),
@@ -1043,6 +1050,7 @@ class VisionService:
                         processed_monotonic_basis='camera_receive_decode_time',
                         processing_state='complete' if same_frame else 'pending',
                         camera_delivery='independent_capture',
+                        **capture_timing_fields(frame, captured.decoded_monotonic),
                         **publication_fields(frame.get('sensor_packet')),
                         **({'bno085_observation': frame['bno085_observation']} if 'bno085_observation' in frame else {}),
                         last_processed_frame_id=previous.get('frame_id'),
@@ -1167,15 +1175,26 @@ class VisionService:
         except (ValueError, TypeError):
             pass
         tick = frame.get("receive_decode_monotonic_s")
+        monotonic_now = time.monotonic()
         if current_session and isinstance(tick, (int, float)):
-            age = max(0.0, time.monotonic()-tick)
+            age = max(0.0, monotonic_now-tick)
+        capture = capture_timing_fields(frame, monotonic_now) if current_session else {}
+        capture_age = capture.get("capture_age_upper_s")
+        freshness_age = age
+        if frame.get("capture_host_monotonic_interval_s") is not None:
+            # A buffered image can be decoded now after spending seconds in flight.
+            # Use the oldest possible capture time to certify its freshness.
+            freshness_age = capture_age
+            valid_until = ((now + timedelta(seconds=threshold-capture_age)).isoformat()
+                           if capture_age is not None else None)
         return {
-            "receive_decode_age_s": age, "capture_age_s": None,
+            **capture, "receive_decode_age_s": age, "capture_age_s": capture_age,
+            "capture_age_semantics": "upper_bound" if capture else None,
             "assessed_at_mac_utc": now.isoformat(),
             "valid_until_mac_utc": valid_until,
             "is_current_session": current_session,
             "is_fresh": current_session and self._lifecycle_state == "running"
-                        and age is not None and age <= threshold,
+                        and freshness_age is not None and freshness_age <= threshold,
             "lifecycle": self._lifecycle_state,
             "freshness_threshold_s": threshold,
             "delivery_latency_included": False,

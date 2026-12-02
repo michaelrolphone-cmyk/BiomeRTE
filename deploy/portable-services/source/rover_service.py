@@ -462,9 +462,12 @@ async def run():
         rover.require_provider_ready=True
     spider = None
     spider_resource = os.environ.get('ROVER_SPIDER_VISION_RESOURCE')
-    if spider_resource:
-        spider_state = home.with_name('biome-spider-vision')
+    spider_state = home.with_name('biome-spider-vision')
+    if spider_resource or (spider_resource is None and (spider_state / 'provider-manifest.json').is_file()):
         manifest = read_json(str(spider_state / 'provider-manifest.json'))
+        if spider_resource is None:
+            # An installed local provider already has a stable resource identity.
+            spider_resource = rover.resources['robot.vision.stream:1'] + '.spider'
         if (manifest.get('robot_id'), manifest.get('resource')) != ('spider', spider_resource):
             raise ValueError('Spider vision resource does not match the local provider')
         from local_robot_stream import LocalRobotStreams

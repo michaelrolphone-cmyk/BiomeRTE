@@ -115,7 +115,12 @@ class SensorPushReceiver:
             if request.path not in tokens or not hmac.compare_digest(
                     request.headers.get('Authorization',''), 'Sensor '+tokens[request.path]):
                 return connection.respond(HTTPStatus.UNAUTHORIZED, 'Unauthorized sensor source')
+            if request.path in ('/camera', '/sensors'):
+                # These devices send clock replies on the data socket. A delayed
+                # protocol pong must not discard a partially received JPEG.
+                connection.ping_interval = None
 
+        from rear_transport_preview import messages_with_idle_recovery
         prior_clock = (None, None, None)
         camera_role = self.config.get("camera_role", "front")
         if camera_role not in ("rear", "front"):
@@ -127,9 +132,11 @@ class SensorPushReceiver:
                 return
             if getattr(getattr(socket,'request',None),'path',None) == '/camera':
                 from camera_push import receive_camera
-                await receive_camera(socket,self.config['receiver_id'],camera_role,ClockAlignment(),self.stream.push_jpeg,
-                    boot_hint=lambda: prior_clock[0],
-                    include_radio=self.stream.service.config.get('radio', {}).get('enabled', False), offload=direct)
+                clock = ClockAlignment()
+                clock.boot, clock.bounds, clock.observed = prior_clock
+                await receive_camera(socket,self.config['receiver_id'],camera_role,clock,self.stream.push_jpeg,
+                    boot_hint=lambda: clock.boot, messages=messages_with_idle_recovery(socket, 15),
+                    include_radio=self.stream.service.config.get('radio', {}).get('enabled', False), offload=True)
                 return
             self.diagnostic(state='connected')
             clock = ClockAlignment()
@@ -152,7 +159,7 @@ class SensorPushReceiver:
                     await asyncio.sleep(1)
             task = asyncio.create_task(synchronize())
             try:
-                async for message in socket:
+                async for message in messages_with_idle_recovery(socket, 15):
                     received = time.monotonic()
                     value = json.loads(message)
                     if value.get('type') == 'clock':
@@ -164,8 +171,7 @@ class SensorPushReceiver:
                             self.diagnostic(state='clock_aligned',clock_round_trip_s=received-sent)
                         continue
                     from capture_packet import validate_packet
-                    packet = (await asyncio.to_thread(validate_packet, value, allow_sensor_tick=True)
-                              if direct else validate_packet(value, allow_sensor_tick=True))
+                    packet = await asyncio.to_thread(validate_packet, value, allow_sensor_tick=True)
                     if packet['schema'] != 'biome.sensor_tick.v1' or packet['receiver_id'] != self.config['receiver_id']:
                         raise ValueError('Wrong sensor source')
                     peer=getattr(socket,"remote_address",None)
@@ -222,7 +228,8 @@ class SensorPushReceiver:
                     lambda: self.datagrams, local_addr=(self.config.get('listen','0.0.0.0'),int(self.config['port'])))
                 stack.callback(udp.close)
             await stack.enter_async_context(serve(receive,self.config.get('listen','0.0.0.0'),int(self.config['port']),
-                         process_request=authorize,max_size=None,max_queue=None,ping_interval=15))
+                         process_request=authorize,max_size=16*1024*1024,max_queue=8,
+                         ping_interval=15))
             self.diagnostic(state='listening')
             while not self.stop.is_set():
                 await asyncio.sleep(.1)
