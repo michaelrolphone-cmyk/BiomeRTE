@@ -11,6 +11,9 @@ from .runtime_metrics import metrics
 from .store import Fault, digest, encode
 
 
+REGISTRATION_WRITES = frozenset(("cap.offer", "cap.publish", "cap.withdraw"))
+
+
 def read_only(message):
     if message.get("type") in ("inspect", "capability_demand"):
         return True
@@ -38,6 +41,8 @@ def resource_key(message):
 
 def requires_witness(message, result):
     operation = (message.get("envelope") or {}).get("operation")
+    if operation in REGISTRATION_WRITES:
+        return True
     if operation in ("cap.acquire", "cap.renew", "cap.release", "cap.fenced", "cap.submit", "session.acquire",
                      "session.release", "robot.session.acquire", "robot.session.release"):
         return True
@@ -209,6 +214,18 @@ class ManagedExecution:
     @staticmethod
     def scope_keys(message, result):
         args = (message.get("envelope") or {}).get("arguments") or message.get("scope") or {}
+        operation = (message.get("envelope") or {}).get("operation")
+        if operation in REGISTRATION_WRITES or operation == "cap.registrations":
+            if operation == "cap.offer":
+                contracts = [args["contract"]]
+            elif operation == "cap.publish":
+                contracts = [row["contract"] for row in result["offers"]]
+            elif operation == "cap.withdraw":
+                contracts = args["registrations"]
+            else:
+                contracts = args["contracts"]
+            return {("offer", digest([args["provider"], contract, args["resource"]]))
+                    for contract in contracts}
         keys = set()
         for row in (message, args, result):
             if not isinstance(row, dict):

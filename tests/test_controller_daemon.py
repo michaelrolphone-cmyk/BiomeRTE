@@ -219,6 +219,47 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         release = self.signed("cap.release", dict(lease=first["result"]["id"], generation=1))
         self.assertEqual((await self.daemon.dispatch(release))["result"]["generation"], 2)
 
+    async def test_registration_ack_and_recovery_read_wait_for_witness(self):
+        self.config["witness_wait_s"] = .025
+        definition = dict(name="sensor.sample", inputs={}, outputs={})
+        contract = "sensor.sample:1"
+        self.app.call("cap.define", definition, "define-test-sensor", "site")
+        scope = dict(provider=self.actor, resource="rover", service="vision")
+        read = self.signed("cap.registrations", dict(scope, contracts=[contract]))
+        unrelated = self.signed("cap.registrations", dict(scope, contracts=["sensor.other:1"]))
+
+        async def witnessed(operation, arguments, state):
+            message = self.signed(operation, arguments)
+            for request in (message, message, read):
+                pending = await self.daemon.dispatch(request)
+                self.assertEqual(pending["status"], 503, pending)
+                self.assertNotIn("result", pending)
+            self.assertEqual((await self.daemon.dispatch(unrelated))["status"], 200)
+            local = self.app.call("cap.registrations", read["envelope"]["arguments"],
+                                  "inspect-local", "site")["registrations"][0]
+            self.assertEqual(local["state"], state)
+            task = await self.start_publisher()
+            self.config["witness_wait_s"] = 1
+            confirmed = await self.daemon.dispatch(message)
+            self.assertEqual(confirmed["status"], 200, confirmed)
+            self.assertEqual((await self.daemon.dispatch(read))["result"]["registrations"][0], local)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.config["witness_wait_s"] = .025
+            return local, confirmed["result"]
+
+        first, response = await witnessed("cap.offer", dict(scope, contract=contract), "ready")
+        self.assertEqual(first["registration"], response["registration"])
+        second, _ = await witnessed("cap.withdraw", dict(scope, registrations={
+            contract:first["registration"]}), "offline")
+        self.assertEqual(second["withdrawn_from"], first["registration"])
+        entry = dict(definition=definition, offer=dict(contract=contract),
+                     expected_registration=second["registration"])
+        third, response = await witnessed("cap.publish", dict(scope, offers=[entry],
+                                           publication_id="restart"), "ready")
+        self.assertEqual(third["registration"], response["offers"][0]["registration"])
+        self.assertEqual(third["published_by"], "restart")
+
     async def test_queued_write_rechecks_grant_and_commit_rolls_back_on_revocation(self):
         entered, proceed = threading.Event(), threading.Event()
         valid = True

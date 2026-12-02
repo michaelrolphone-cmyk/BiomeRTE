@@ -32,7 +32,7 @@ from .controller_authority import ControllerAuthority
 from .controller_restore import materialize
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
                                 UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest)
-from .managed_execution import ManagedExecution, hands_out_work, read_only, resource_key
+from .managed_execution import REGISTRATION_WRITES, ManagedExecution, hands_out_work, read_only, resource_key
 from .docker_services import container_name
 
 LOG = logging.getLogger("biomerte.service")
@@ -1546,6 +1546,9 @@ class AuthorityDaemon:
             # for its durability fence. Snapshot-only diagnostics stay available.
             if passive and message.get("type") == "call" and message["envelope"].get("operation") == "cap.status":
                 result = await execution.status_read(message["envelope"])
+            elif envelope.get("operation") == "cap.registrations":
+                # Providers can persist these revisions as recovery evidence.
+                result = await execution.handout(self.apply_controller_request, message, deadline)
             elif passive:
                 result = await execution.read(self.apply_controller_request, message)
             else:
@@ -1559,6 +1562,9 @@ class AuthorityDaemon:
                 if not await execution.wait_for(execution.required_witness(execution.scope_keys(message, result))):
                     raise Fault("Witnessed work is pending", 503)
             elif witnessed and not terminal_outcome(result) and not await execution.wait_for(sequence):
+                if envelope.get("operation") in REGISTRATION_WRITES:
+                    # Native clients consume a successful result as a CAS receipt.
+                    raise Fault("Offer registration is awaiting its durable checkpoint", 503)
                 reply.update(status=202, durability="durability_pending")
         if terminal_outcome(result):
             await execution.confirm_completion(result["id"])
