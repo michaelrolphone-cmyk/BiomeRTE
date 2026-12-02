@@ -79,11 +79,18 @@ class SiteBridge:
         self.clients = set()
         self.monitor = None
         self.signature = None
+        self.last_battery = None
         self.control_metrics = dict(accepted_inputs=0, max_ingress_gap_ms=0.,
                                     max_dispatch_ms=0., max_reply_write_ms=0.)
 
+    def battery(self):
+        owner = getattr(self.rover, 'drive_owner', None)
+        read_battery = getattr(owner, 'battery_status', None)
+        return read_battery() if read_battery else {
+            'robot_id': 'rover', 'resource': None, 'percent': None, 'observed_at': None, 'valid_until': None}
+
     def state(self):
-        return dict(type='state', epoch=self.epoch, stop_generation=self.stop_generation,
+        return dict(type='state', battery=self.battery(), epoch=self.epoch, stop_generation=self.stop_generation,
                     ready=bool(self.rover.control_ready), channels=self.channels,
                     server_time=time.time(), lease_owner='server', intent_ttl_ms=self.intent_ttl_ms,
                     control_transport=dict(self.control_metrics),
@@ -95,11 +102,17 @@ class SiteBridge:
         # A lost native control connection invalidates every browser's old input.
         descriptor = self.rover.descriptors.get('device.outputs.stream:1', {})
         signature = (bool(self.rover.control_ready), descriptor.get('epoch'))
+        battery = self.battery()
+        changed = battery != self.last_battery
+        self.last_battery = battery
         if signature != self.signature:
             self.signature = signature
             self.epoch = uuid.uuid4().hex
             self.stop_generation += 1
             self.rover.discard_intent()
+            self.broadcast(self.state())
+        elif changed:
+            # A telemetry update does not rotate control ownership or release a hold.
             self.broadcast(self.state())
 
     def broadcast(self, value):

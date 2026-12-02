@@ -65,11 +65,6 @@ class Rover:
             metadata, _ = decode(message)
             if getattr(self, 'drive_owner', None) is not None:
                 self.drive_owner.observe(metadata)
-            battery = metadata.get("battery_percent")
-            descriptor = self.descriptors.get("device.outputs.stream:1", {})
-            if (descriptor and all(metadata.get(k) == descriptor.get(k) for k in ("authority","epoch","generation"))
-                    and type(battery) in (int,float) and 0 <= battery <= 100):
-                self.drive_battery = (time.monotonic(),battery)
         if lane in ('vision', 'map'):
             metadata, unused = decode(message, 4194304, lane=lane)
             if lane == 'vision' and (unused or metadata.get('type') in ('frame', 'telemetry', 'sensor_tick')):
@@ -109,6 +104,9 @@ class Rover:
                 value["controller_fence"] = dict(custody[2])
                 if fence_challenge is not None:
                     value["fence_challenge"] = fence_challenge
+        drive_owner = getattr(self, 'drive_owner', None)
+        if drive_owner is not None:
+            drive_owner.note_intent(self.sequence, now)
         if self.intent.full():self.intent.get_nowait()
         self.intent.put_nowait(value)
         return {'accepted_sequence':self.sequence,'received_or_applied':False}
