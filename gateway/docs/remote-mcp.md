@@ -179,8 +179,16 @@ The default event is `workflow.delegation.requested` in the `site` realm.
 A Grok receiver gets delegations addressed to `"to":"grok"`. Existing
 ChatGPT subscriptions continue to receive `"to":"chatgpt"`. In the routine,
 read `delegation.get`, confirm the run is live and the request is addressed
-to Grok, claim it with a unique worker identity, then submit the typed result
-using `delegation.complete`. A webhook acceptance only starts the Grok run.
+to Grok, and claim it using `delegation.claim`. For a long-running job, call
+`delegation.claim` again with the same claimant and a fresh request ID before
+its contact deadline. The `delegation.worker.*` operations require a separately
+enrolled, target-scoped signer. On completion, call `delegation.complete`, then
+read `delegation.get` and check both `state` and `run_state`.
+
+For a persistent stream, read the held member with `cap.lease` and renew its
+stream grant with `stream.open` using the same lease, `renew: true`, and the
+required `ttl_seconds`. Check the returned session ID, generation, and expiry.
+`cap.renew` installs a new fence on exclusive reservations.
 See the [Grok workflow example](../examples/grok-delegation.json).
 
 A receiver can instead name an exact controller topic such as
