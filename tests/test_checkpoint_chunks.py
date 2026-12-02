@@ -15,6 +15,7 @@ import tempfile
 import threading
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from biomerte.checkpoint_chunks import (
@@ -44,6 +45,35 @@ class Blocks(unittest.TestCase):
         self.path = os.path.join(self.directory.name, "checkpoint.sqlite")
         self.store = CheckpointStore(self.path, "controller", "scope", b"k" * 32)
         self.addCleanup(self.store.close)
+
+    def test_inventory_allows_peer_reads_and_rechecks_concurrent_gc_before_its_barrier(self):
+        chunks = self.store.chunks
+        lost, reuploaded, last = [chunks.put(raw)["digest"] for raw in (b"first", b"again", b"last")]
+        reached, resume = threading.Event(), threading.Event()
+        has = chunks.has
+        def paused(key, size=None):
+            if key == last:
+                reached.set()
+                self.assertTrue(resume.wait(5))
+            return has(key, size)
+        def inventory_on_store():
+            with self.store.lock:
+                return self.store.chunks.missing([lost, reuploaded, last])
+        def query_on_store():
+            return self.store.chunks.missing([lost])
+        with patch.object(chunks, "has", paused), ThreadPoolExecutor(max_workers=2) as pool:
+            inventory = pool.submit(inventory_on_store)
+            try:
+                self.assertTrue(reached.wait(2))
+                # All three bytesets still exist, and the full inventory has
+                # already seen the two that concurrent staging GC will evict.
+                self.assertEqual([], pool.submit(query_on_store).result(2))
+                self.assertEqual(b"first", pool.submit(chunks.get, lost).result(2))
+                self.assertEqual(2, chunks.prune({last}, staging_budget=0))
+                chunks.put(b"again")
+            finally:
+                resume.set()
+            self.assertEqual([lost], inventory.result(2))
 
     def test_unmapped_checkpoint_store_reopens_the_same_witness(self):
         path = os.path.join(self.directory.name, "unmapped-checkpoint.sqlite")

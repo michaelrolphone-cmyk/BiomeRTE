@@ -150,10 +150,11 @@ class CheckpointStore:
 
     @property
     def chunks(self):
-        with self.lock:
-            if self._chunks is None:
-                self._chunks = ChunkStore(self.path + ".chunks")
-            return self._chunks
+        if self._chunks is None:
+            with self.lock:
+                if self._chunks is None:
+                    self._chunks = ChunkStore(self.path + ".chunks")
+        return self._chunks
 
     def require_chunks(self, state):
         try:

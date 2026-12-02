@@ -50,6 +50,9 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def assert_health_while_checkpoint_locked(self, operation):
         """Probe actual health while a real CheckpointStore mutex is contended."""
+        # First use initializes the file store under this mutex. Warm reads
+        # can use its immutable handle while the enclosing store stays locked.
+        self.store._chunks = None
         loop = asyncio.get_running_loop()
         locked, contending = threading.Event(), threading.Event()
         outcome = {}

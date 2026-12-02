@@ -544,9 +544,8 @@ class CheckpointHelper:
         return linked
 
     async def _chunk_call(self, operation, *args):
-        # Resolving the chunks property takes the checkpoint-store mutex.
-        # Move that lookup into the worker too, so pruning or fsync cannot
-        # block HTTP health and grant handling on the event loop.
+        # Lazy initialization takes the checkpoint-store mutex. Keep both
+        # that lookup and disk I/O off the event loop that serves health.
         return await asyncio.to_thread(
             lambda: getattr(self.store.chunks, operation)(*args))
 

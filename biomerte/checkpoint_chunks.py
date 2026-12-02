@@ -100,6 +100,7 @@ class ChunkStore:
         self.lock = threading.RLock()
         self.verified = {}
         self.latest_ctime_ns = {}
+        self.inventories = {}
 
     def _path(self, key):
         return os.path.join(self.directory, valid_digest(key))
@@ -215,13 +216,28 @@ class ChunkStore:
         if not isinstance(digests, (list, tuple, dict)):
             raise ChunkError("Explicit block digest list required")
         sizes = digests if isinstance(digests, dict) else dict.fromkeys(digests)
+        removed = set()
+        scan = object()
         with self.lock:
-            absent = [key for key, size in sizes.items() if not self.has(key, size)]
-            if len(absent) < len(sizes):
-                # A reopened helper can discover renamed blocks from a failed
-                # writer. One barrier covers all positive observations on this page.
-                self._sync_directory()
-            return absent
+            self.inventories[scan] = sizes, removed
+        try:
+            # Each verified file holds the lock separately so an unrelated
+            # peer read can finish during a full historical inventory.
+            absent = {key for key, size in sizes.items() if not self.has(key, size)}
+            with self.lock:
+                for key in removed:
+                    if self.has(key, sizes[key]):
+                        absent.discard(key)
+                    else:
+                        absent.add(key)
+                if len(absent) < len(sizes):
+                    # A reopened helper can discover renamed blocks from a failed
+                    # writer. Barrier every positive result, including reuploads.
+                    self._sync_directory()
+                return [key for key in sizes if key in absent]
+        finally:
+            with self.lock:
+                del self.inventories[scan]
 
     def require(self, state):
         refs = state_blocks(state)
@@ -238,6 +254,12 @@ class ChunkStore:
     def prune(self, keep, grace_s=600, *, staging_budget=None):
         """Published roots protect their blocks; recent partial uploads get grace."""
         keep = set(keep)
+        def unlink(path, name):
+            os.unlink(path)
+            self.verified.pop(name, None)
+            for wanted, removed in self.inventories.values():
+                if name in wanted:
+                    removed.add(name)
         with self.lock:
             removed, cutoff, recent = 0, time.time() - grace_s, []
             for name in os.listdir(self.directory):
@@ -250,8 +272,7 @@ class ChunkStore:
                     if status.st_mtime >= cutoff:
                         recent.append((status.st_mtime, name, status.st_blocks * 512, partial))
                         continue
-                    os.unlink(path)
-                    self.verified.pop(name, None)
+                    unlink(path, name)
                     removed += 1
                 except FileNotFoundError:
                     pass
@@ -264,8 +285,7 @@ class ChunkStore:
                     if partial:
                         continue  # A live writer may have this temporary file open.
                     try:
-                        os.unlink(self._path(name))
-                        self.verified.pop(name, None)
+                        unlink(self._path(name), name)
                         removed += 1
                     except FileNotFoundError:
                         pass
