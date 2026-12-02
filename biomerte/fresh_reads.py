@@ -132,10 +132,13 @@ class Rendezvous:
                 continue
             reader = values[0]
             lease, resource = reader['id'], reader['resource']
-            keys = {('lease', lease), ('stream_lease', lease), ('guard', reader['guard']),
-                    ('offer', reader['offer']), ('stream_config', resource),
+            # Reservation and registration receipt witnesses can advance with unchanged
+            # authority. Track the actual signed reader's lease, guard and offer rows.
+            keys = {('stream_lease', lease), ('guard', reader['guard']),
+                    ('fresh_offer', reader['offer']), ('stream_config', resource),
                     ('credential', reader['provider']), ('fresh_activity', lease),
                     ('fresh_contract', reader['contract']), ('fresh_allocation', 'current'),
+                    ('fresh_session_scope', digest(['leases', lease])), ('fresh_ownership', 'site'),
                     ('fresh_protection', digest([reader['contract'], resource]))}
             keys.update(('credential', envelope['auth']['actor']) for envelope in envelopes)
             required = execution.required_witness(keys)

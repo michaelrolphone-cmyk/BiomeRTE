@@ -89,7 +89,8 @@ STREAM_WITNESS_FIELDS = {'_stream_grants': 'session', 'guards': 'guard', 'leases
                          'peers': 'credential', '_provider_machine_keys': 'credential',
                          'offers': 'offer', '_redeploy_resources': 'stream_config',
                          '_reservation_activity': 'fresh_activity', 'contracts': 'fresh_contract',
-                         '_authorization_protected': 'fresh_protection', 'mission': 'fresh_allocation'}
+                         '_authorization_protected': 'fresh_protection', 'mission': 'fresh_allocation',
+                         '_session_scope': 'fresh_session_scope'}
 
 
 class Records:
@@ -736,6 +737,12 @@ class Store:
                         field = STREAM_WITNESS_FIELDS.get(kind)
                         if field:
                             observed['stream_keys'].add((field, key))
+                        if kind == 'offers':
+                            # Publication receipts may also use the generic offer witness.
+                            observed['stream_keys'].add(('fresh_offer', key))
+                        if kind in ('_ownership_pending', '_ownership_current'):
+                            # Ownership checks include the active transfer and foreign aliases across all owners.
+                            observed['stream_keys'].add(('fresh_ownership', 'site'))
                         if kind == 'activations' and isinstance(row, dict):
                             observed['stream_keys'].add(('stream_config', row['resource']))
                         if kind == 'leases' and isinstance(row, dict) and row.get('shared_parent'):

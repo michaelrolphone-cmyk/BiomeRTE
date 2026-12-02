@@ -312,14 +312,20 @@ async def pull_blocks(helper, b, packet, source, *, legacy_restore=False, progre
         for descriptor, receipt in zip(descriptors, receipts, strict=True):
             check_receipt(descriptor, receipt)
 
-    pages = iter(batches(keys, refs))
-    for page in pages:
-        second = next(pages, None)
-        group = [pull(page)] + ([pull(second)] if second else [])
-        results = await asyncio.gather(*group, return_exceptions=True)
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
+    pages = batches(keys, refs)
+
+    async def drain():
+        for page in pages:
+            try:
+                await pull(page)
+            except BaseException:
+                # Stop issuing pages while the other in-flight write settles.
+                pages.close()
+                raise
+
+    for result in await asyncio.gather(drain(), drain(), return_exceptions=True):
+        if isinstance(result, BaseException):
+            raise result
 
 
 async def catch_up(helper, head, worker, epoch, cancelled):
