@@ -605,10 +605,14 @@ class CheckpointHelper:
                 raise CheckpointError("Duplicate or oversized checkpoint block batch")
             seen.add(digest)
         def persist():
-            # Stage accounting takes the store mutex before the chunk mutex.
-            # Keep that order, and return receipts only after the shared fsync.
-            with self.store.lock, self.store.chunks.grouped_writes():
-                return [self.store_block(block, peer=peer) for block in blocks]
+            try:
+                decoded = {block["digest"]: base64.b64decode(block["data"], validate=True) for block in blocks}
+            except (ValueError, TypeError):
+                raise CheckpointError("Invalid controller block encoding")
+            if peer:
+                return self.store.stage_peer_blocks(decoded)
+            with self.store.lock:
+                return self.store.chunks.put_many(decoded)
         return await asyncio.to_thread(persist)
 
     async def replicate_chunks(self, b, packet, targets):

@@ -825,7 +825,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
             # separately sealed archive permits D1 to then move to this root.
             from biomerte.service_checkpoint import ReplicaStorageFull
             full = await asyncio.to_thread(next_packet, 16)
-            with patch.object(standby.store, "stage_peer_block", side_effect=ReplicaStorageFull("test reserve")):
+            with patch.object(standby.store, "stage_peer_blocks", side_effect=ReplicaStorageFull("test reserve")):
                 primary.archive = None
                 targets = await primary.publication_workers(self.binding, refresh=True)
                 with self.assertRaises(CustodyPending):
