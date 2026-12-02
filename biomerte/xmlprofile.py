@@ -55,6 +55,14 @@ def compile_xml(xml):
         elif tag == 'serviceTask' and e.get(X + 'delegate'):
             n.update(type='delegate', to=e.get(X + 'delegate'), request=e.get(X + 'request', e.get('name', key)),
                      context=json.loads(e.get(X + 'context', '{}')), outputs=json.loads(e.get(X + 'outputs', '{}')))
+            if X + 'claimRoute' in e.attrib:
+                n['claim_route'] = e.get(X + 'claimRoute')
+            if X + 'workerActor' in e.attrib:
+                n['worker_actor'] = e.get(X + 'workerActor')
+            if X + 'workerActorRef' in e.attrib:
+                if 'worker_actor' in n:
+                    raise Fault('Choose one worker actor binding at ' + key)
+                n['worker_actor'] = {'$': e.get(X + 'workerActorRef')}
         elif tag == 'serviceTask':
             n.update(type='service', args=json.loads(e.get(X + 'args', '{}')))
             if e.get(X + 'authorization'):

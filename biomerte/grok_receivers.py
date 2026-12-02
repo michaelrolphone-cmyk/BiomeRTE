@@ -111,7 +111,8 @@ def mutate(store, action, args, owner, grant):
 
 def send_grok(send, row, config, event_id, event):
     if event['name'] == EVENT:
-        event = dict(event, next_call={'operation': 'delegation.get', 'realm': event['realm'],
+        operation = 'delegation.worker.get' if event['data'].get('claim_route') == 'worker' else 'delegation.get'
+        event = dict(event, next_call={'operation': operation, 'realm': event['realm'],
                                        'arguments': {'id': event['data']['delegation_id']}})
     if config['auth_mode'] == 'standard_webhooks':
         return signed_post(send,row['url'],row['id'],[row['key']],event_id,event)

@@ -100,20 +100,22 @@ class Delegation(unittest.TestCase):
         self.assertEqual(cursors[affected], cursors[healthy])
         self.assertGreater(cursors[affected], 0)
 
-    def test_native_worker_is_confined_to_enrolled_target_and_its_own_claim(self):
+    def worker(self, label, target, extra_scopes=(), verbs=('feed', 'get', 'claim', 'complete')):
         from biomerte.identity import generate, sign
         from biomerte.store import uid
-        def worker(label, target):
-            key = os.path.join(self.path, label + '.pem')
-            scopes = ['delegation.target:' + target] + ['delegation.worker.' + verb for verb in
-                                                       ('feed', 'get', 'claim', 'complete')]
-            actor = self.call('peer.trust', {'public_key':generate(key), 'label':label, 'scopes':scopes}, uid())['id']
-            def call(verb, **args):
-                op, rid = 'delegation.worker.' + verb, uid()
-                payload = dict(site=self.app.site, realm='site', id=rid, operation=op, arguments=args)
-                return self.app.call(op, args, rid, auth={'actor':actor, 'signature':sign(key, payload)})
-            return call
-        mine, other, sibling = worker('worker1', 'chatgpt'), worker('worker2', 'lmstudio'), worker('worker3', 'chatgpt')
+        key = os.path.join(self.path, label + '.pem')
+        scopes = ['delegation.target:' + target] + ['delegation.worker.' + verb for verb in verbs] + list(extra_scopes)
+        actor = self.call('peer.trust', {'public_key':generate(key), 'label':label, 'scopes':scopes}, uid())['id']
+        def call(verb, **args):
+            op, rid = 'delegation.worker.' + verb, uid()
+            payload = dict(site=self.app.site, realm='site', id=rid, operation=op, arguments=args)
+            return self.app.call(op, args, rid, auth={'actor':actor, 'signature':sign(key, payload)})
+        return actor, call
+
+    def test_native_worker_is_confined_to_enrolled_target_and_its_own_claim(self):
+        _, mine = self.worker('worker1', 'chatgpt')
+        _, other = self.worker('worker2', 'lmstudio')
+        _, sibling = self.worker('worker3', 'chatgpt')
         _, wid = self.start()
         def legacy_event(tx):
             event = tx.need('delegation_events', '%020d' % 1)
@@ -132,6 +134,80 @@ class Delegation(unittest.TestCase):
         completed = mine('complete', id=wid, claimant='same', result={'summary':'verified'})
         self.assertEqual((completed['state'], completed['run_state']), ('answered', 'running'))
         self.assertEqual(mine('feed')['events'], [])
+
+    def test_grok_mcp_route_preserves_the_task_and_uses_only_operator_claims(self):
+        with open(os.path.join(ROOT, 'deploy', 'grok-mcp-delegation.json')) as stream:
+            recipe = json.load(stream)
+        actor, scoped = self.worker('native', 'grok')
+        self.call('routine.publish', recipe, 'grok-route')
+        context = {'worker_actor': actor, 'claim_route': 'worker', 'correlation': 'unchanged'}
+        request = 'x' * 8000
+        run = self.call('process.start', {'name': recipe['name'], 'inputs': {
+            'request': request, 'context': context}}, 'mcp-run')['id']
+        self.tick()
+        event = self.call('delegation.feed', {})['events'][0]['data']
+        self.assertEqual(event['run_id'], run)
+        self.assertIsNone(event['worker_actor'])
+        self.assertEqual(event['claim_route'], 'operator')
+        ops = event['claim_operations']
+        self.assertEqual(ops, {v: 'delegation.' + v for v in ('get','claim','complete')})
+        args = {'id': event['delegation_id']}
+        wait = self.call(ops['get'], args)
+        self.assertEqual((wait['question'], wait['context']), (request, context))
+        self.assertEqual(scoped('feed')['events'], [])
+        with self.assertRaises(Fault):
+            scoped('claim', claimant='grok', **args)
+        args.update(claimant='grok', claim_proof='p' * 32)
+        self.call(ops['claim'], args, 'claim')
+        self.call(ops['claim'], args, 'renew')
+        result = self.call(ops['complete'], dict(args, result={'result': {'answer':'ok'}}), 'done')
+        self.assertEqual(result['state'], 'answered')
+        self.tick()
+        self.assertEqual(self.call('process.get', {'run':run})['state'], 'completed')
+
+    def test_worker_assignment_checks_enrollment_before_sending_and_pins_the_actor(self):
+        first, mine = self.worker('assigned', 'grok')
+        sibling_actor, sibling = self.worker('same-target', 'grok')
+        other_target, _ = self.worker('other-target', 'lmstudio')
+        ambiguous, _ = self.worker('ambiguous', 'grok', ['delegation.target:chatgpt'])
+        incomplete, _ = self.worker('no-complete', 'grok', verbs=('feed', 'get', 'claim'))
+        revoked, _ = self.worker('revoked', 'grok')
+        self.call('peer.revoke', {'peer': revoked}, 'revoke')
+        proxy, _ = self.worker('operator-proxy', 'grok')
+        self.app.controller_operator_actors = frozenset([proxy])
+        self.assertEqual(self.call('delegation.target', {'target':'grok'})['worker_actors'],
+                         sorted([first, sibling_actor]))
+        self.call('routine.publish', {'name':'assigned-grok', 'inputs':{'actor':'str'}, 'outputs':{},
+            'steps':[{'type':'delegate','to':'grok','request':'Verify receipt',
+                      'claim_route':'worker','worker_actor':{'$':'input.actor'}}], 'result':{}}, 'publish-pin')
+        def start(actor):
+            run = self.call('process.start', {'name':'assigned-grok','inputs':{'actor':actor}}, 'run-' + actor)['id']
+            self.tick()
+            return self.call('process.get', {'run':run})
+        for invalid in ('0' * 64, other_target, ambiguous, incomplete, revoked, proxy):
+            self.assertEqual(start(invalid)['state'], 'failed')
+        self.assertEqual(self.call('delegation.feed', {})['events'], [])
+        self.assertEqual(start(first)['state'], 'running')
+        event = self.call('delegation.feed', {})['events'][0]['data']
+        self.assertEqual((event['claim_route'], event['worker_actor']), ('worker', first))
+        self.assertEqual(event['claim_operations'], {v:'delegation.worker.' + v for v in ('get','claim','complete')})
+        self.assertEqual(mine('feed')['events'][0]['data'], event)
+        args = {'id':event['delegation_id'], 'claimant':'grok', 'claim_proof':'q' * 32}
+        self.assertEqual(sibling('feed')['events'], [])
+        with self.assertRaises(Fault):
+            sibling('get', id=args['id'])
+        with self.assertRaises(Fault):
+            self.call('delegation.claim', args, 'operator-wrong-route')
+        self.assertEqual(mine('get', id=args['id'])['worker_actor'], first)
+        self.assertEqual(mine('claim', **args)['claim_actor'], first)
+        with self.assertRaises(Fault):
+            sibling('claim', **args)
+        with self.assertRaises(Fault):
+            self.call('delegation.complete', dict(args,result={}), 'operator-result')
+        with self.assertRaises(Fault):
+            self.call('delegation.release', args, 'operator-release')
+        self.assertEqual(mine('claim', **args)['worker_actor'], first)
+        self.assertEqual(mine('complete', result={}, **args)['state'], 'answered')
 
     def test_lifecycle_and_correlated_completion(self):
         st=self.store()
@@ -270,3 +346,11 @@ class Delegation(unittest.TestCase):
     def test_bpmn_delegation(self):
         xml='<process xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:b="urn:biomerte:v1" id="p"><startEvent id="s"/><sequenceFlow id="a" sourceRef="s" targetRef="d"/><serviceTask id="d" name="Review" b:delegate="chatgpt"/><sequenceFlow id="b" sourceRef="d" targetRef="e"/><endEvent id="e"/></process>'
         self.assertEqual(compile_xml(xml)['nodes']['d']['type'],'delegate')
+        actor = '1' * 64
+        native = xml.replace('b:delegate=', 'b:claimRoute="worker" b:workerActor="' + actor + '" b:delegate=')
+        node = compile_xml(native)['nodes']['d']
+        self.assertEqual((node['claim_route'], node['worker_actor']), ('worker', actor))
+        dynamic = native.replace('b:workerActor="' + actor + '"', 'b:workerActorRef="input.actor"')
+        self.assertEqual(compile_xml(dynamic)['nodes']['d']['worker_actor'], {'$':'input.actor'})
+        with self.assertRaises(Fault):
+            compile_xml(native.replace('b:delegate=', 'b:workerActorRef="input.actor" b:delegate='))
