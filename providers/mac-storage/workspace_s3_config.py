@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit, urlunsplit
 
 import volumes
 
@@ -49,7 +50,13 @@ def credentials():
 
 
 def settings():
-    return json.loads((volumes.BASE / "s3.json").read_text())
+    cfg = json.loads((volumes.BASE / "s3.json").read_text())
+    # SigV4 SDKs sign the lowercase DNS authority. Use the same spelling in
+    # the advertised URL so curl and other consumers send that Host verbatim.
+    for route in ("lan", "gateway"):
+        parts = urlsplit(cfg[route])
+        cfg[route] = urlunsplit(parts._replace(netloc=parts.netloc.lower()))
+    return cfg
 
 
 def definitions():

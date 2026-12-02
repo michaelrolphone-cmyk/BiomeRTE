@@ -69,6 +69,19 @@ class S3Integration(unittest.TestCase):
         self.bucket = "biome-test"
         self.client.create_bucket(Bucket=self.bucket)
 
+    def test_generated_url_uses_the_signed_dns_authority(self):
+        import json
+        import volumes
+        from workspace_s3_config import presign, settings
+
+        mixed = self.url.replace("127.0.0.1", "MiXeD.Example")
+        (volumes.BASE / "s3.json").write_text(json.dumps({"lan": mixed, "gateway": mixed}))
+        target = presign(
+            {"operation": "get_object", "bucket": self.bucket, "key": "key", "route": "lan"}
+        )
+        self.assertIn("mixed.example", settings()["lan"])
+        self.assertIn("://mixed.example:", target["url"])
+
     def test_existing_native_file_and_both_writers(self):
         from workspace_db import namespace, storage
 

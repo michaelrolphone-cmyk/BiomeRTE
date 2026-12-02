@@ -77,7 +77,7 @@ and region. General S3 clients sign with region `us-east-1`. On the Mac:
 ```sh
 export AWS_SHARED_CREDENTIALS_FILE="$HOME/.local/share/biome-mac-storage/s3.credentials"
 export AWS_PROFILE=biome AWS_DEFAULT_REGION=us-east-1
-aws --endpoint-url "http://$(scutil --get LocalHostName).local:9473/s3" s3 ls
+aws --endpoint-url "http://$(scutil --get LocalHostName | tr A-Z a-z).local:9473/s3" s3 ls
 ```
 
 Use the same private profile on a trusted LAN client or with the HTTPS gateway

@@ -83,6 +83,7 @@ def install(args):
         ).strip()
         + ".local"
     )
+    hostname = hostname.lower()
     install_credentials()
     volumes.write_json(
         volumes.BASE / "s3.json",
