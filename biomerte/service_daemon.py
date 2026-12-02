@@ -1100,7 +1100,9 @@ class CheckpointHelper:
                     reply["result"] = {"receipts": await self.store_batch(message.get("blocks"), peer=True)}
                 elif message["type"] == "checkpoint.chunk.get_many":
                     reply["result"] = {"blocks": await asyncio.to_thread(
-                        checkpoint_peer.read_batch, self, message.get("blocks"))}
+                        checkpoint_peer.read_batch, self, message.get("blocks"),
+                        binding=b if all(b.get(k) == v for k, v in worker.items()) else None,
+                        reference=message.get("offered_checkpoint"), session=worker)}
                 elif message["type"] == "checkpoint.chunk.get":
                     key = valid_digest(message.get("chunk", {}).get("digest"))
                     raw = await self._chunk_call("get", key)

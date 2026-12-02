@@ -128,7 +128,7 @@ def progress(tx, ctx):
         assistants.append({'id': row['id'], 'desired': row['desired'], 'state': state,
                            'active_cycle': row.get('active_cycle'), 'blocked_dispatches': blocked_dispatches})
     blocked = any(a['state'] == 'uncertain' for a in actions) or any(a['blocked_dispatches'] for a in assistants)
-    return {'state': 'degraded' if blocked else 'pending' if groups else 'ready',
+    return {'state': 'degraded' if blocked else 'pending' if groups else 'ok',
             'outstanding': sorted(groups.values(), key=lambda x: (x['provider'], x['contract'])),
             'assistants': assistants,
             'meaning': 'Store readiness is separate. Pending/claimed commands are not proof of progress or success.'}
