@@ -134,9 +134,23 @@ def compact(tx, lease, action, now):
 def status(tx,ctx,resource):
     from .providers import effective_offer, owner
     offers = [effective_offer(tx, ctx, o) for o in tx.rows('offers') if o['resource']==resource]
+    providers_view = [dict(provider=o['provider'], state=o['state'],
+                           execution_custody=bool(o.get('configuration', {}).get('execution_custody')))
+                      for o in offers]
+    leases = [l for l in tx.matching('leases',('bound','fencing')) if l['resource']==resource]
+    from . import redeployment
+    deployment = redeployment.current(tx, resource)
+    if (getattr(ctx, 'scoped_status_resource', None) == resource and ctx.permissions is not None
+            and (not offers or any(o['provider'] != ctx.actor for o in offers))):
+        if 'resource:' + resource not in ctx.permissions:
+            raise Fault('Explicit resource observation grant required', 403)
+        # A resource-scoped reader may observe occupancy. Detailed custody and
+        # redeployment evidence below still belong to the provider or operator.
+        state = redeployment.snapshot(tx, deployment)['state'] if deployment else ('held' if leases else 'free')
+        return dict(resource=resource, state=state,
+                    providers=providers_view, owners_visible=False, observed_at=time.time())
     for offer in offers:
         owner(ctx,offer['provider'])
-    leases = [l for l in tx.matching('leases',('bound','fencing')) if l['resource']==resource]
     items = []
     now = time.time()
     for lease in leases:
@@ -152,16 +166,12 @@ def status(tx,ctx,resource):
                               shared_parent=lease.get('shared_parent'),contract=lease.get('contract'),
                               state='fencing' if lease['state']=='fencing' else 'reserved',
                               reassignable=False,next_action='Finish fence or release unused reservation'))
-    from . import redeployment
-    deployment = redeployment.current(tx, resource)
     if deployment:
         view = redeployment.snapshot(tx, deployment)
         return dict(resource=resource, state=view['state'], redeployment=view,
                     owners=items, observed_at=now)
     return dict(resource=resource,state='held' if leases else 'free',owners=items,
-                providers=[dict(provider=o['provider'],state=o['state'],
-                                execution_custody=bool(o.get('configuration',{}).get('execution_custody')))
-                           for o in offers],observed_at=now)
+                providers=providers_view,observed_at=now)
 
 
 @op('cap.recovery.list','limit?:int after?:str',False)

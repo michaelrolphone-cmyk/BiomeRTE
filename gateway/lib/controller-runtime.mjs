@@ -406,11 +406,25 @@ export async function controllerRuntimeTool(env,name,args){
    if(response.status===202)Object.assign(routed,{status:202,durability:body.durability,request_id:id});
    return routed;
   }
+  const resourceSelector = name === 'biome_invoke' && args.operation === 'cap.resource.status'
+   ? args.arguments.resource : name === 'biome_invoke' && ['cap.acquire','cap.submit'].includes(args.operation)
+   ? args.arguments.resource ?? args.arguments.placement?.resource : undefined;
   const selected=args.controller!==undefined?declaredServiceScope(env,'authority',args.controller):
-   name==='biome_invoke'&&['cap.acquire','cap.submit'].includes(args.operation)?
-    declaredServiceScope(env,'resource',args.arguments.resource??args.arguments.placement?.resource):null;
-  if(selected&&name==='biome_invoke')
-   return success(await scopedCall(selected.authority,args.operation,args.arguments,args.request_id));
+   resourceSelector ? declaredServiceScope(env,'resource',resourceSelector) : null;
+  if(selected&&name==='biome_invoke'){
+   try{return success(await scopedCall(selected.authority,args.operation,args.arguments,args.request_id))}
+   catch(error){
+    // Older physical authorities accept catalog reads but lack a resource-status endpoint.
+    // Preserve explicit read denial and require a separate signed catalog authorization.
+    if(args.operation!=='cap.resource.status'||error.status!==403||error.message!=='Operation is outside logical service scope'||
+       Object.keys(args.arguments).length!==1||declaredServiceScope(env,'resource',args.arguments.resource)?.authority!==selected.authority)throw error;
+    const catalog=await scopedCall(selected.authority,'cap.discover',{},'catalog-'+crypto.randomUUID());
+    const providers=catalog.offers.filter(o=>o.resource===args.arguments.resource).map(o=>({
+     provider:o.provider,state:o.state,execution_custody:o.configuration?.execution_custody===true}));
+    return success({controller:selected.authority,resource:args.arguments.resource,state:'unknown',providers,
+     observation:'offers_only',owners_visible:false,observed_at:Date.now()/1000});
+   }
+  }
   if(!addresses(config,args.controller))return null;
   const observed={};
   if(name==='biome_invoke'){

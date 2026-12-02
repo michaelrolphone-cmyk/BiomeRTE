@@ -74,11 +74,14 @@ test('unrelated logical services remain outside controller scope',async()=>{
   assert.equal(calls.length,0);
  });
 });
-test('resource acquisition and its continuation sign for the declared authority',async()=>{
+test('resource status, acquisition and its continuation sign for the declared authority',async()=>{
  const e=env();
  e.SERVICE_AUTHORITY_DECLARATIONS=JSON.stringify([{service_id:'relays',authority:other,
   resources:['relay'],providers:['e'.repeat(64)]}]);
  await fetched(async calls=>{
+  const status=await controllerRuntimeTool(e,'biome_invoke',{operation:'cap.resource.status',
+   arguments:{resource:'relay'},request_id:'status'});
+  assert.equal(JSON.parse(status.content[0].text).controller,other);
   const first=await controllerRuntimeTool(e,'biome_invoke',{operation:'cap.acquire',
    arguments:{contract:'relay.stream:1',resource:'relay',task:'watch'},request_id:'one'});
   const lease=JSON.parse(first.content[0].text);
@@ -86,13 +89,39 @@ test('resource acquisition and its continuation sign for the declared authority'
   assert.equal(lease.next_call.controller,other);
   await controllerRuntimeTool(e,'biome_invoke',{...lease.next_call,request_id:'two'});
   const bodies=calls.filter(c=>c.url.endsWith('/call')).map(c=>JSON.parse(c.body));
-  assert.deepEqual(bodies.map(x=>[x.controller,x.operation,x.id]),[[other,'cap.acquire','one'],[other,'cap.lease','two']]);
+  assert.deepEqual(bodies.map(x=>[x.controller,x.operation,x.id]),[[other,'cap.resource.status','status'],[other,'cap.acquire','one'],[other,'cap.lease','two']]);
   for(const {auth,...envelope} of bodies) {
    assert.equal(auth.actor,actor);
    assert.ok(verify('RSA-SHA256',Buffer.from(pythonCanonical(envelope)),keys.publicKey,Buffer.from(auth.signature,'base64')));
   }
  },url=>url.endsWith('/resolve')?Response.json({service_id:'relays',authority:other}):
    Response.json({result:{id:'lease',state:'fencing',next_call:{operation:'cap.lease',arguments:{lease:'lease'}}}}));
+});
+test('legacy logical status returns separately authorized catalog observations and preserves denials',async()=>{
+ const e=env(),provider='e'.repeat(64);
+ e.SERVICE_AUTHORITY_DECLARATIONS=JSON.stringify([{service_id:'relays',authority:other,resources:['relay'],providers:[provider]}]);
+ const args={operation:'cap.resource.status',arguments:{resource:'relay'},request_id:'lookup'};
+ for(const message of ['Operation is outside logical service scope','Permission denied']){
+  await fetched(async calls=>{
+   const reply=await controllerRuntimeTool(e,'biome_invoke',args);
+   const ops=calls.filter(c=>c.url.endsWith('/call')).map(c=>JSON.parse(c.body).operation);
+   if(message==='Permission denied'){
+    assert.equal(reply.isError,true);
+    assert.deepEqual(ops,['cap.resource.status']);
+   }else{
+    const value=JSON.parse(reply.content[0].text);
+    assert.deepEqual(ops,['cap.resource.status','cap.discover']);
+    assert.equal(value.state,'unknown');
+    assert.equal(value.owners_visible,false);
+    assert.deepEqual(value.providers,[{provider,state:'ready',execution_custody:false}]);
+   }
+  },(url,init)=>{
+   if(url.endsWith('/resolve'))return Response.json({service_id:'relays',authority:other});
+   const operation=JSON.parse(init.body).operation;
+   if(operation==='cap.resource.status')return Response.json({error:message},{status:403});
+   return Response.json({result:{offers:[{resource:'other',provider,state:'offline'},{resource:'relay',provider,state:'ready'}]}});
+  });
+ }
 });
 test('wrong site and realm are rejected before network forwarding',async()=>{
  await fetched(async calls=>{
