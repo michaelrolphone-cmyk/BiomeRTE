@@ -4,6 +4,7 @@ import contextlib
 import json
 import sqlite3
 import time
+from .output_battery import OutputBattery
 from .stream_router import decode
 
 
@@ -18,6 +19,8 @@ class Rover:
         self.clock = clock
         self.require_provider_ready = require_provider_ready
         self.descriptors = {}
+        relay_resource = resources.get('device.outputs.stream:1')
+        self.output_battery = OutputBattery(self, 'rover', relay_resource) if relay_resource else None
         self.browsers = set()
         self.intent = asyncio.Queue(1)
         self.sequence = 0

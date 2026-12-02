@@ -77,6 +77,10 @@ class BatteryTests(unittest.TestCase):
         self.ack(battery_percent=33, sequence=9, battery_observed_at=101)
         self.assertIsNone(self.owner.output_battery.battery_status()['percent'])
 
+    def test_installed_and_portable_observation_implementations_match(self):
+        core = PORTABLE.parents[1]/'biomerte/output_battery.py'
+        self.assertEqual(core.read_bytes(), (PORTABLE/'source/biomerte/output_battery.py').read_bytes())
+
     def test_standard_console_observes_signed_output_without_bounded_motion_owner(self):
         rover = Rover(None, {CONTRACT: self.resource})
         rover.control_ready = True
