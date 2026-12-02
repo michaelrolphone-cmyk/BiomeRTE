@@ -2,7 +2,7 @@
 import json
 import math
 import time
-from .api import OPERATIONS, op, ident, validate, schema
+from .api import Context, OPERATIONS, op, ident, validate, schema
 from .capability_usage import caller_usage, published_usage
 from .store import Fault, uid, text, digest
 from . import lifecycle, placement as selection, redeployment, shared_streams
@@ -1044,6 +1044,15 @@ def start_submission(tx, ctx, lease):
     if not operation or lease['state'] not in ('bound', 'fencing'):
         return
     submission = tx.need('_submissions', operation)
+    if (operation != lease['task'] or
+            (submission['id'], submission['lease'], submission['contract'], submission['owner']) !=
+            (operation, lease['id'], lease['contract'], lease['owner'])):
+        raise Fault('Submission identity conflict', 409)
+    # A provider releasing a slot may promote a different owner's already
+    # accepted cap.submit. Only replay the operator-authorized stored inputs.
+    if ctx.permissions is not None or ctx.actor != submission['owner']:
+        ctx = Context(ctx.app, actor=submission['owner'], scope=ctx.scope)
+        ctx.authenticated_actor = lease.get('authenticated_owner', ctx.actor)
     dispatch(tx, ctx, lease['id'], submission['inputs'], operation, submission.get('destination', ''))
     finish_submission(tx, ctx, operation)
 

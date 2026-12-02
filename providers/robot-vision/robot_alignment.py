@@ -73,18 +73,15 @@ def bno_snapshot(service):
     heading = {}
     room = getattr(service, "shared_room", None)
     if room is not None and room.reference is not None:
-        # The owner's surveyed zero can supply relative heading without a bench
-        # measurement of the sensor mount. Across boots it also needs a calibrated
-        # earth reference; an uncalibrated rotation vector cannot preserve yaw.
-        same_epoch = list(raw["reference_epoch"]) == room.reference["epoch"]
-        if same_epoch or raw.get("accuracy") in (2, 3):
-            orientation = room.orientation(tick)
-            if orientation and orientation.get("valid"):
-                heading = {"survey_heading": {
-                    "heading_deg": orientation["body_attitude"]["yaw_deg"] % 360,
-                    "reference": "survey_relative_body", "world_id": orientation["world_id"],
-                    "reset_id": orientation["reset_id"], "effective_age_ms": age * 1000,
-                    "accuracy_rad": raw.get("accuracy_rad"), "accuracy": raw.get("accuracy")}}
+        # The map and the sensor API use the same surveyed reference and
+        # cross-boot calibration checks.
+        orientation = room.orientation(tick)
+        if orientation and orientation.get("valid"):
+            heading = {"survey_heading": {
+                "heading_deg": orientation["body_attitude"]["yaw_deg"] % 360,
+                "reference": "survey_relative_body", "world_id": orientation["world_id"],
+                "reset_id": orientation["reset_id"], "effective_age_ms": age * 1000,
+                "accuracy_rad": raw.get("accuracy_rad"), "accuracy": raw.get("accuracy")}}
     return {**heading, "receiver_id": raw["receiver_id"], "boot_id": raw["boot_id"], "sequence":packet.get("stream_sequence"),
             "received_monotonic": interval[1], "request_duration_s": interval[1]-interval[0],
             "sensors": {"attitude": {"valid":valid,"effective_age_ms":age*1000,

@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from biomerte.app import Application, initialize
-from biomerte.api import Context
+from biomerte.api import Context, command
 from biomerte import providers
 from biomerte.store import Fault, uid
 
@@ -53,6 +53,44 @@ class SubmissionTests(unittest.TestCase):
         self.assertIn('generation', second)
         self.complete(second)
         self.assertEqual('succeeded', self.call('cap.submission', {'operation':'second'})['state'])
+
+    def test_provider_result_can_promote_another_owners_accepted_submission(self):
+        first = self.submit('first')
+        second = self.submit('second')
+        self.assertEqual('queued', second['state'])
+        provider = Context(self.app, actor='test-provider',
+                           permissions={'cap.fenced', 'provider.claim', 'provider.result', 'cap.invoke'})
+
+        def provider_call(name, **args):
+            return self.app.stores['site'].execute(lambda tx: command(tx, provider, name, args, uid()))
+
+        provider_call('cap.fenced', provider='test-provider', lease=first['lease'], generation=first['generation'])
+        provider_call('provider.claim', provider='test-provider', operation='first', generation=first['generation'])
+        result = provider_call('provider.result', provider='test-provider', operation='first',
+                               generation=first['generation'], state='succeeded', result={'value':'ciphertext'})
+        self.assertEqual('succeeded', result['state'])
+        promoted = self.call('cap.submission', {'operation':'second'})
+        self.assertEqual(second['lease'], promoted['lease'])
+        self.assertEqual('queued', promoted['state'])
+        self.assertIn('generation', promoted)
+        with self.assertRaises(Fault) as denied:
+            provider_call('cap.invoke', lease=second['lease'], inputs={'value':'other'}, operation='stranger')
+        self.assertEqual(403, denied.exception.status)
+
+    def test_promotion_checks_durable_submission_ownership(self):
+        self.submit('first')
+        second = self.submit('second')
+        def mismatched_owner(tx):
+            submission = tx.need('_submissions', 'second')
+            submission['owner'] = 'unrelated'
+            tx.put('_submissions', 'second', submission)
+        self.app.stores['site'].execute(mismatched_owner)
+        first = self.call('cap.submission', {'operation':'first'})
+        with self.assertRaisesRegex(Fault, 'Submission identity conflict'):
+            self.complete(first)
+        self.assertIsNone(self.app.stores['site'].execute(
+            lambda tx: tx.get('actions', 'second'), read_only=True))
+        self.assertEqual('queued', self.call('cap.lease', {'lease':second['lease']})['state'])
 
     def test_normal_status_preserves_accepted_queue_identity_before_dispatch(self):
         first = self.submit('occupies-resource')
