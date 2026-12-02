@@ -43,6 +43,9 @@ def valid(tx, ctx, grant):
     if (grant['state'] != 'open' or redeployment.current(tx, grant['resource']) or grant['expires_at'] <= time.time() or
             grant['authority'] not in authorities or grant['realm'] != ctx.scope or
             not lease or lease['state'] != 'bound' or lease['generation'] != grant['generation'] or not guard or
+            grant['resource'] != lease.get('resource') or
+            any(key in grant and key in lease and grant[key] != lease[key] for key in ('provider', 'contract')) or
+            (lease.get('guard_class') == 'read' and grant.get('direction') != 'provider_to_server') or
             (guard['holder'], guard['generation']) != (lease['id'], grant['generation'])):
         raise Fault('Stream authority superseded', 409)
     peer = tx.get('peers', grant['server'])
@@ -62,6 +65,44 @@ def token(ctx, grant, role, consumer=''):
     return base64.urlsafe_b64encode(raw).decode().rstrip('=') + '.' + signature
 
 
+def stream_interface(stream):
+    direction = stream.get('direction', 'provider_to_server')
+    delivery = stream.get('delivery', 'supersedable')
+    if direction not in ('provider_to_server', 'server_to_provider', 'bidirectional'):
+        raise Fault('Invalid stream direction')
+    if delivery not in ('supersedable', 'ordered', 'ack_required'):
+        raise Fault('Invalid delivery policy')
+    limits = {}
+    for key, default, maximum in (('max_message_bytes', 1048576, 4194304),
+                                  ('buffer_depth', 1, 64), ('messages_per_second', 60, 1000)):
+        n = stream.get(key, default)
+        if type(n) is not int or not 1 <= n <= maximum:
+            raise Fault('Invalid stream limit ' + key)
+        limits[key] = n
+    lanes = stream.get('lanes', ['data'])
+    if not isinstance(lanes, list) or not lanes or any(not isinstance(lane, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', lane) for lane in lanes) or len(set(lanes)) != len(lanes):
+        raise Fault('Invalid stream lanes')
+    policies = stream.get('policies', {})
+    if not isinstance(policies, dict) or any(k not in lanes or v not in ('supersedable', 'ordered', 'ack_required') for k,v in policies.items()):
+        raise Fault('Invalid per-lane delivery policies')
+    return dict(direction=direction, delivery=delivery, limits=limits, policies=policies,
+                lanes=lanes, schema=stream.get('schema', {}))
+
+
+def can_restore(tx, grant, lease):
+    if (grant['lease'] != lease['id'] or lease.get('shared_parent') or
+            any(key in grant and grant[key] != lease.get(key) for key in ('provider', 'resource', 'contract'))):
+        return False
+    stream = tx.get('offers', lease.get('offer', ''), {}).get('configuration', {}).get('stream', {})
+    if stream.get('enabled') is not True:
+        return False
+    try:
+        interface = stream_interface(stream)
+    except Fault:
+        return False
+    return all(grant.get(key) == value for key, value in interface.items())
+
+
 @op('stream.open', 'lease:str ttl_seconds?:int renew?:bool')
 def open_stream(tx, ctx, lease, ttl_seconds=3600, renew=False):
     secret, url = settings(ctx)
@@ -79,6 +120,9 @@ def open_stream(tx, ctx, lease, ttl_seconds=3600, renew=False):
     lease = l['id']
     offer = tx.need('offers', l['offer'])
     stream = offer.get('configuration', {}).get('stream', {})
+    from .providers import read_slot_offer
+    if l.get('guard_class') == 'read' and not read_slot_offer(offer):
+        raise Fault('Offer now requires the command guard', 409)
     if stream.get('enabled') is not True:
         raise Fault('Offer does not declare a streaming interface', 409)
     if ctx.permissions is not None and not tx.need('peers', ctx.actor)['enabled']:
@@ -113,29 +157,10 @@ def open_stream(tx, ctx, lease, ttl_seconds=3600, renew=False):
             unused, prior_url = settings(ctx, prior['authority'])
             return dict(shared_streams.public(tx, prior), url=prior_url.rstrip('/') + '/' + prior['id'],
                         role='server', attachment_credential=token(ctx, prior, 'server', member['id']))
-    direction = stream.get('direction', 'provider_to_server')
-    delivery = stream.get('delivery', 'supersedable')
-    if direction not in ('provider_to_server', 'server_to_provider', 'bidirectional'):
-        raise Fault('Invalid stream direction')
-    if delivery not in ('supersedable', 'ordered', 'ack_required'):
-        raise Fault('Invalid delivery policy')
-    limits = {}
-    for key, default, maximum in (('max_message_bytes', 1048576, 4194304),
-                                  ('buffer_depth', 1, 64), ('messages_per_second', 60, 1000)):
-        n = stream.get(key, default)
-        if type(n) is not int or not 1 <= n <= maximum:
-            raise Fault('Invalid stream limit ' + key)
-        limits[key] = n
-    lanes = stream.get('lanes', ['data'])
-    if not isinstance(lanes, list) or not lanes or any(not isinstance(lane, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', lane) for lane in lanes) or len(set(lanes)) != len(lanes):
-        raise Fault('Invalid stream lanes')
-    policies = stream.get('policies', {})
-    if not isinstance(policies, dict) or any(k not in lanes or v not in ('supersedable', 'ordered', 'ack_required') for k,v in policies.items()):
-        raise Fault('Invalid per-lane delivery policies')
     grant = dict(id=uid(), epoch=uid(), lease=lease, authority=ctx.app.node, site=ctx.app.site,
         realm=ctx.scope, contract=l['contract'], resource=l['resource'], provider=l['provider'],
-        generation=l['generation'], server=ctx.actor, direction=direction, delivery=delivery,
-        limits=limits, policies=policies, lanes=stream.get('lanes', ['data']), schema=stream.get('schema', {}), state='open', expires_at=time.time() + ttl_seconds)
+        generation=l['generation'], server=ctx.actor, state='open', expires_at=time.time() + ttl_seconds,
+        **stream_interface(stream))
     tx.put('_stream_grants', grant['id'], grant)
     return dict(shared_streams.public(tx, grant), url=url.rstrip('/') + '/' + grant['id'], role='server', attachment_credential=token(ctx, grant, 'server', subscription['id']))
 

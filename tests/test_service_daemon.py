@@ -284,6 +284,72 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([peer], await choose())  # Verified newer base with one block outstanding.
             self.assertNotIn("pi", helper.join_probes)
 
+    async def test_periodic_join_probe_and_exact_archive_custody_overlap(self):
+        from biomerte.checkpoint_archive import CustodyPending
+        from biomerte.checkpoint_chunks import BLOCK_BYTES, STATE_FORMAT, describe_shard
+
+        b = dict(boot_epoch="boot", grant_token="grant")
+        pi = dict(worker_id="pi", worker_incarnation="one")
+        workers = {"pi": pi, "mac": dict(worker_id="mac", worker_incarnation="one")}
+        state = dict(format=STATE_FORMAT, authority="controller", site="test", shards=[
+            describe_shard("rows", "%02x" % i, bytes([i]) * BLOCK_BYTES) for i in range(5)])
+        packet = dict(digest="a"*64, payload=dict(service_id="controller", sequence=9,
+            scope_digest="b"*64, previous_digest="c"*64, state=state))
+        ref = checkpoint_ref(packet)
+        for peer_ok, archive_ok in ((False, True), (True, False), (False, False)):
+            with self.subTest(peer=peer_ok, archive=archive_ok):
+                h = CheckpointHelper.__new__(CheckpointHelper)
+                h.config = dict(authority_kind="controller", worker_id="mac", replica_workers=["mac", "pi"])
+                h.validate = AsyncMock()
+                h.store = types.SimpleNamespace(published=Mock())
+                h.catching_up = {("pi", "one")}
+                h.push_bases = {("pi", "one"): dict(ref, sequence=2)}
+                key = h.replica_key(b, pi)
+                h.join_probes = {"pi": (key, 0, 2)}
+                h.replica_blocks = {key: set()}
+                h.witness_reference_epoch = h.catchup_reference_epoch = b["boot_epoch"]
+                h.archive_recoverable = None
+                h.archive_gc = None
+                h.publication_workers = AsyncMock(return_value=workers)
+                peer_started, archive_started = asyncio.Event(), asyncio.Event()
+
+                async def send(*args):
+                    peer_started.set()
+                    # Force overlap independent of the test machine's speed.
+                    await asyncio.wait_for(archive_started.wait(), .5)
+                    if not peer_ok:
+                        raise Fault("Peer transfer interrupted", 503)
+
+                async def seal(*args):
+                    archive_started.set()
+                    await asyncio.wait_for(peer_started.wait(), .5)
+                    if not archive_ok:
+                        raise Fault("Archive unavailable", 503)
+
+                async def witness(path, body):
+                    if body["targets"]:
+                        self.assertTrue(peer_ok)
+                    else:
+                        self.assertTrue(archive_ok)
+                        self.assertEqual(h.archive_recoverable, (b, ref))
+                    return dict(binding=b, checkpoint=ref, head=dict(ref, boot_epoch="boot"),
+                                acknowledgements=[dict(t, durable=True, checkpoint=ref) for t in body["targets"]],
+                                owner_only_witness_reference=True, archived_catchup_reference=True)
+
+                h.archive = types.SimpleNamespace(seal=AsyncMock(side_effect=seal), collect_at=float("inf"))
+                h.transport = types.SimpleNamespace(request=AsyncMock(side_effect=witness))
+                h.replicate_chunks = AsyncMock(side_effect=send)
+                if peer_ok or archive_ok:
+                    self.assertEqual(ref, (await h.publish_packet(b, packet, workers))["checkpoint"])
+                    h.store.published.assert_called_once()
+                else:
+                    with self.assertRaises(CustodyPending):
+                        await h.publish_packet(b, packet, workers)
+                    h.transport.request.assert_not_awaited()
+                    h.store.published.assert_not_called()
+                self.assertTrue(peer_started.is_set() and archive_started.is_set())
+                h.archive.seal.assert_awaited_once_with(b, packet)
+
     async def test_compact_publication_negotiates_then_reverts_to_full_for_returning_peer(self):
         helper = CheckpointHelper.__new__(CheckpointHelper)
         helper.config = {"authority_kind": "controller", "worker_id": "mac",

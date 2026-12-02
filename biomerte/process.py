@@ -792,20 +792,24 @@ def delegation_complete(tx, ctx, id, claimant, result=None, error=None, claim_pr
         raise Fault('The authorized stream observation is still active', 409)
     if w.get('claimant') != claimant or (result is None) == (error is None):
         raise Fault('Supply the current claimant and exactly one result or error', 409)
+    run_state = tx.need('runs', w['run'])['state']
     if w['state'] != 'open':
-        if (result is not None and w.get('answer') == result) or (error is not None and w.get('error') == error):
-            return w
-        return delegation_evidence.record_late(tx, ctx, w, claimant, result, error, claim_proof, claim_request_id)
-    if tx.need('runs', w['run'])['state'] != 'running':
-        raise Fault('Workflow no longer running', 409)
-    if 'contact_deadline' in w and time.time() >= w['contact_deadline']:
-        raise Fault('Delegation contact expired', 409)
-    if result is not None:
-        validate(schema(w['answer_schema']), result)
-        w.update(state='answered', answer=result)
+        same_outcome = ((result is not None and w.get('answer') == result)
+                        or (error is not None and w.get('error') == error))
+        if not same_outcome:
+            w = delegation_evidence.record_late(tx, ctx, w, claimant, result, error, claim_proof, claim_request_id)
     else:
-        w.update(state='failed', error=text(error, 'error', 4000))
-    return tx.put('waits', id, w)
+        if run_state != 'running':
+            raise Fault('Workflow no longer running', 409)
+        if 'contact_deadline' in w and time.time() >= w['contact_deadline']:
+            raise Fault('Delegation contact expired', 409)
+        if result is not None:
+            validate(schema(w['answer_schema']), result)
+            w.update(state='answered', answer=result)
+        else:
+            w.update(state='failed', error=text(error, 'error', 4000))
+        tx.put('waits', id, w)
+    return dict(w, run_state=run_state)
 
 
 @op('process.waits', 'run?:str', False)

@@ -114,7 +114,7 @@ class DelegationEvidence(unittest.TestCase):
         with self.assertRaises(Fault): self.call('delegation.complete',dict(args,result={'other':1}))
         first=self.call('delegation.complete',args)
         self.assertEqual(self.call('delegation.complete',args),first)
-        self.assertEqual(first['state'],'failed')
+        self.assertEqual((first['state'], first['run_state']), ('failed', 'failed'))
         self.assertEqual(first['error'],EXPIRED)
         self.assertEqual(first['late_outcome']['reported_result'],{'summary':'released'})
         run=self.call('process.get',{'run':'run'})

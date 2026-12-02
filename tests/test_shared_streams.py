@@ -6,6 +6,41 @@ from biomerte.store import Fault
 from biomerte.stream_router import decode, frame
 
 class SharedGrants(StreamGrants):
+    def test_observation_subscribers_share_one_read_slot_while_command_guard_binds(self):
+        self.call('cap.offer', provider='test', contract='sample:1', resource='slot', capacity=2,
+                  configuration={'guard_layout':'reader_slots', 'stream_only':True, 'lease_class':'persistent',
+                                 'stream':{'enabled':True, 'direction':'provider_to_server', 'lanes':['vision']}})
+        self.call('cap.define', name='control', inputs={}, outputs={})
+        self.call('cap.offer', provider='test', contract='control:1', resource='slot')
+        anchor, child = self.acquire('gui'), self.acquire('observer')
+        self.assertEqual((anchor['guard'], child['guard']), ('!slot:slot:1', '!slot:slot:1'))
+        self.assertEqual((child['shared_parent'], child['generation']), (anchor['id'],anchor['generation']))
+        self.assertEqual('slot', self.call('cap.acquire', task='writer', contract='control:1')['guard'])
+        owners = self.call('cap.resource.status', resource='slot')['owners']
+        self.assertEqual(anchor['id'], next(o for o in owners if o['lease'] == child['id'])['shared_parent'])
+        self.call('cap.fenced', provider='test', lease=anchor['id'], generation=anchor['generation'])
+        self.call('cap.offer', provider='test', contract='sample:1', resource='slot',
+                  configuration={'stream_only':True, 'lease_class':'persistent',
+                                 'stream':{'enabled':True, 'direction':'server_to_provider', 'lanes':['control']}})
+        with self.assertRaisesRegex(Fault, 'command guard'):
+            self.call('stream.open', lease=child['id'])
+
+    def test_legacy_stream_drains_before_new_subscribers_join_partition(self):
+        config = dict(lease_class='persistent', stream_only=True,
+                      stream={'enabled':True, 'direction':'provider_to_server', 'lanes':['vision']})
+        registration = dict(provider='test', contract='sample:1', resource='slot', capacity=3)
+        self.call('cap.offer', **registration, configuration=config)
+        root, existing = self.acquire('gui'), self.acquire('connected')
+        self.assertEqual(root['guard'], 'slot')
+        self.call('cap.offer', **registration, configuration=dict(config, guard_layout='reader_slots'))
+        newcomer = self.acquire('new-viewer')
+        self.assertEqual('queued', newcomer['state'])
+        self.call('cap.release', lease=root['id'])
+        self.assertEqual('queued', self.call('cap.lease', lease=newcomer['id'])['state'])
+        self.call('cap.release', lease=existing['id'])
+        current = self.call('cap.lease', lease=newcomer['id'])
+        self.assertEqual(('fencing', '!slot:slot:1'), (current['state'], current['guard']))
+
     def test_observation_subscriber_extends_grant_using_its_own_lease(self):
         self.offer('persistent', stream_only=True, stream={'enabled': True,
                    'direction': 'provider_to_server', 'lanes': ['vision', 'map']})

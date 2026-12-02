@@ -621,6 +621,19 @@ class ControllerTests(unittest.TestCase):
         self.app.stores["site"].execute(seed)
         observed=self.authority.inspect("old-stream","physical-pi")
         self.assertEqual(observed["authority"],"physical-pi")
+        from biomerte.managed_execution import ManagedExecution
+        self.assertIn(('resource','camera'), ManagedExecution.stream_keys({}, observed))
+        self.assertIn(('resource','camera'), ManagedExecution.action_keys({}, dict(
+            id='old-action', lease='old-lease', provider='provider', contract='sample:1', resource='camera')))
+        status = self.app.call('cap.resource.status', {'resource':'camera'})
+        self.assertIsNone(status['owners'][0]['contract'])
+        def conflicting(tx):
+            lease = tx.need('leases', 'old-lease')
+            lease.update(provider='different-provider')
+            tx.put('leases', lease['id'], lease)
+        self.app.stores['site'].execute(conflicting)
+        with self.assertRaisesRegex(Fault, 'superseded'):
+            self.authority.inspect('old-stream','physical-pi')
         token=streams.token(Context(self.app),grant,"provider")
         encoded,signature=token.split(".")
         raw=base64.urlsafe_b64decode(encoded+"="*(-len(encoded)%4))

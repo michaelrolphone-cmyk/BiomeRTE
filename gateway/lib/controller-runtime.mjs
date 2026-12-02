@@ -436,10 +436,14 @@ export async function controllerRuntimeTool(env,name,args){
    error.requestId=args.request_id;
    // This MCP path signs as the operator. Native target-scoped workers keep
    // their own signer and actor checks; never resubmit a rejected mutation.
-   if(error.status===403&&error.message==='One enrolled delegation target required'&&
-      ['delegation.worker.claim','delegation.worker.complete','delegation.worker.get'].includes(args.operation)&&
-      typeof args.arguments?.id==='string')
-    error.nextCall={operation:'delegation.get',arguments:{id:args.arguments.id},...(args.controller?{controller:args.controller}:{})};
+   if(error.status===403&&error.message==='One enrolled delegation target required'){
+    const route=args.controller?{controller:args.controller}:{};
+    if(args.operation==='delegation.worker.feed')
+     error.nextCall={operation:'delegation.feed',arguments:args.arguments,...route};
+    else if(['delegation.worker.claim','delegation.worker.complete','delegation.worker.get'].includes(args.operation)&&
+            typeof args.arguments?.id==='string')
+     error.nextCall={operation:'delegation.get',arguments:{id:args.arguments.id},...route};
+   }
   }
   return withFence(failure(error),error.controllerFence);
  }

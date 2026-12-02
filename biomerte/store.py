@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 log = logging.getLogger('biomerte.store')
 
 # Disposable scalar projections; canonical values remain in records/journal.
-LOOKUP_FIELDS = {'offers': ('contract',), 'runs': ('state',), 'leases': ('state', 'task'), 'actions': ('lease', 'state'),
+LOOKUP_FIELDS = {'messages': (), 'offers': ('contract',), 'runs': ('state',), 'leases': ('state', 'task'), 'actions': ('lease', 'state'),
                  'assistant_background': ('state', 'settlement_checked'),
                  'assistant_learning_outbox': ('delivered',)}
 LOOKUP_DEFAULTS = {('assistant_background', 'settlement_checked'): False,
@@ -157,9 +157,15 @@ class Records:
         return result
 
     def _index(self, kind, key, value):
+        if kind == 'events' and value and value.get('topic') == 'message.received':
+            from .mailbox import index_receipt
+            index_receipt(self.db, value)
         if kind not in LOOKUP_FIELDS:
             return
         self.db.execute('DELETE FROM record_lookup WHERE kind=? AND id=?', (kind, key))
+        if kind == 'messages':
+            from .mailbox import index_message
+            index_message(self.db, key, value)
         if value is not None:
             for field in LOOKUP_FIELDS[kind]:
                 try:
@@ -423,15 +429,16 @@ class Store:
             'kind TEXT,id TEXT,PRIMARY KEY(kind,id))',
             'CREATE TABLE IF NOT EXISTS record_lookup_version(version INTEGER PRIMARY KEY)']
         kinds = ','.join("'" + kind + "'" for kind in sorted(LOOKUP_FIELDS))
-        # v3 includes offers registered before robot discovery was installed.
+        # v4 marks mailbox projections dirty on writes from older binaries.
         for suffix in ('insert', 'delete', 'update', 'update_new'):
             schema.append('DROP TRIGGER IF EXISTS record_lookup_v2_' + suffix)
+            schema.append('DROP TRIGGER IF EXISTS record_lookup_v3_' + suffix)
         for event, prefix in (('INSERT', 'NEW'), ('DELETE', 'OLD'), ('UPDATE', 'OLD')):
-            schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v3_' + event.lower() +
+            schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v4_' + event.lower() +
                           ' AFTER ' + event + ' ON records WHEN ' + prefix + '.kind IN (' + kinds + ') '
                           'BEGIN INSERT OR REPLACE INTO record_lookup_dirty VALUES (' +
                           prefix + '.kind,' + prefix + '.id); END')
-        schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v3_update_new AFTER UPDATE ON records '
+        schema.append('CREATE TRIGGER IF NOT EXISTS record_lookup_v4_update_new AFTER UPDATE ON records '
                       'WHEN NEW.kind IN (' + kinds + ') BEGIN INSERT OR REPLACE INTO record_lookup_dirty '
                       'VALUES (NEW.kind,NEW.id); END')
         try:
@@ -446,7 +453,11 @@ class Store:
                            "WHERE kind IN ('assistant_background','assistant_learning_outbox')")
             if not db.execute('SELECT 1 FROM record_lookup_version WHERE version=3').fetchone():
                 db.execute("INSERT OR IGNORE INTO record_lookup_dirty SELECT kind,id FROM records WHERE kind='offers'")
+            if not db.execute('SELECT 1 FROM record_lookup_version WHERE version=4').fetchone():
+                db.execute("INSERT OR IGNORE INTO record_lookup_dirty SELECT kind,id FROM records WHERE kind='messages'")
             if not restore_target:
+                from .mailbox import backfill_receipts
+                backfill_receipts(db)
                 dirty = db.execute('SELECT kind,id FROM record_lookup_dirty').fetchall()
                 tx = Records(db)
                 for kind, key in dirty:
@@ -454,6 +465,7 @@ class Store:
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(1)')
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(2)')
             db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(3)')
+            db.execute('INSERT OR IGNORE INTO record_lookup_version VALUES(4)')
             db.commit()
         except BaseException:
             db.rollback()

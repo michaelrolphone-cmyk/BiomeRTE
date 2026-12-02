@@ -229,6 +229,15 @@ test('an operator using a worker claim receives a non-retryable permission denia
   assert.deepEqual(calls.map(call=>JSON.parse(call.body).operation),[operation]);
  },()=>Response.json({error:'One enrolled delegation target required'},{status:403}));
 });
+test('a worker feed denied to the operator preserves its cursor for the operator feed',async()=>{
+ const operation='delegation.worker.feed',page={after:115,limit:2};
+ await fetched(async calls=>{
+  const result=await controllerRuntimeTool(env(),'biome_invoke',{controller:pi,operation,arguments:page,request_id:'feed-1'});
+  assert.equal(result.structuredContent.error_code,'PERMISSION_DENIED');
+  assert.deepEqual(result.structuredContent.next_call,{operation:'delegation.feed',arguments:page,controller:pi});
+  assert.deepEqual(calls.map(call=>JSON.parse(call.body).operation),[operation]);
+ },()=>Response.json({error:'One enrolled delegation target required'},{status:403}));
+});
 test('delegation completion returns the stored outcome and a separately readable workflow state',async()=>{
  const id='wait-42',claimant='grok-run',error='Only one stream bound';
  const record={id,claimant,error,state:'failed',kind:'delegate',run:'run-42'};

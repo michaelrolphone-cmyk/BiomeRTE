@@ -80,6 +80,7 @@ class SiteBridge:
         self.monitor = None
         self.signature = None
         self.last_battery = None
+        self.last_vision_state = None
         self.control_metrics = dict(accepted_inputs=0, max_ingress_gap_ms=0.,
                                     max_dispatch_ms=0., max_reply_write_ms=0.)
 
@@ -90,7 +91,7 @@ class SiteBridge:
             'robot_id': 'rover', 'resource': None, 'percent': None, 'observed_at': None, 'valid_until': None}
 
     def state(self):
-        return dict(type='state', battery=self.battery(), epoch=self.epoch, stop_generation=self.stop_generation,
+        return dict(type='state', vision_state=getattr(self.rover, "vision_state", "connecting"), battery=self.battery(), epoch=self.epoch, stop_generation=self.stop_generation,
                     ready=bool(self.rover.control_ready), channels=self.channels,
                     server_time=time.time(), lease_owner='server', intent_ttl_ms=self.intent_ttl_ms,
                     control_transport=dict(self.control_metrics),
@@ -103,7 +104,9 @@ class SiteBridge:
         descriptor = self.rover.descriptors.get('device.outputs.stream:1', {})
         signature = (bool(self.rover.control_ready), descriptor.get('epoch'))
         battery = self.battery()
-        changed = battery != self.last_battery
+        vision_state = getattr(self.rover, "vision_state", None)
+        changed = battery != self.last_battery or vision_state != self.last_vision_state
+        self.last_vision_state = vision_state
         self.last_battery = battery
         if signature != self.signature:
             self.signature = signature

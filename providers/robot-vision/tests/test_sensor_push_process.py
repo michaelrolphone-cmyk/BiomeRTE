@@ -67,6 +67,7 @@ class IsolatedIngressTests(unittest.IsolatedAsyncioTestCase):
                     if time.monotonic() >= deadline:
                         self.fail("spawned sensor ingress did not listen")
                     await asyncio.sleep(.01)
+                self.assertIsNone(json.loads(status.read_text())["boards"]["camera-test"]["last_seen_at"])
                 headers = {"Authorization": "Sensor " + token}
                 async with connect("ws://127.0.0.1:" + str(port) + "/camera",
                                    additional_headers=headers) as camera:
@@ -103,6 +104,9 @@ class IsolatedIngressTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertNotIn("radio", delivered)
 
+                async with asyncio.timeout(3):
+                    while json.loads(status.read_text())["boards"]["camera-test"]["last_seen_at"] is None:
+                        await asyncio.sleep(.05)
                 # Verify the same child still delivers independent sensor ticks.
                 async with connect("ws://127.0.0.1:" + str(port) + "/sensors",
                                    additional_headers=headers) as sensor:

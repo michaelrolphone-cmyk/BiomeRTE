@@ -631,6 +631,30 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
                 break
         self.assertEqual([f["id"] for f in poll["result"]["fences"]], [pending["result"]["id"]])
 
+    async def test_sibling_slot_does_not_hide_witnessed_action_or_its_claim(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        call('cap.define', name='job', inputs={}, outputs={})
+        call('cap.offer', provider='board', resource='robot', contract='job:1', capacity=2)
+        lease = call('cap.acquire', task='first', resource='robot', contract='job:1')
+        call('cap.fenced', provider='board', lease=lease['id'], generation=lease['generation'])
+        call('cap.invoke', lease=lease['id'], operation='working-job', inputs={})
+        args = dict(provider='board', operation='working-job', generation=lease['generation'])
+        claim = self.signed('provider.claim', args)
+        publisher = await self.start_publisher()
+        self.assertEqual(200, (await self.daemon.dispatch(claim))['status'])
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+        self.config['witness_wait_s'] = .02
+        other = await self.daemon.dispatch(self.signed('cap.acquire', dict(
+            task='second', resource='robot', contract='job:1')))
+        self.assertEqual(202, other['status'])
+        poll = await self.daemon.dispatch(self.signed('provider.poll', dict(provider='board')))
+        self.assertEqual([], poll['result']['fences'])
+        self.assertEqual(['working-job'], [a['id'] for a in poll['result']['actions']])
+        self.assertEqual(200, (await self.daemon.dispatch(claim))['status'])
+
     async def test_poll_exposes_witnessed_fence_while_another_slot_is_publishing(self):
         self.app.call("cap.define", dict(name="job", inputs={}, outputs={}), "define-job")
         self.app.call("cap.offer", dict(contract="job:1", provider="board", resource="robot", capacity=2), "offer-job")

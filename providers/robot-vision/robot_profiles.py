@@ -196,6 +196,11 @@ def prepare_robot(config, state, identity):
     if rig_path.is_file():
         from lidar_fusion import validate_config
         validate_config(json.loads(rig_path.read_text()), identity["robot_id"])
+    if identity["model"] == "lafvin-spider":
+        # Limited contrast on the fitted camera can leave ORB2 with no
+        # keypoints. This applies to SLAM input only, retaining raw imagery
+        # and the existing geometric tests for accepting matches and poses.
+        config.setdefault("slam", {}).setdefault("preprocessing", {"mode": "percentile_gray"})
     config.setdefault("calibration", {
         "calibration_id": identity["robot_id"] + "-camera-unmeasured",
         "width": camera.get("expected_width", 1280),

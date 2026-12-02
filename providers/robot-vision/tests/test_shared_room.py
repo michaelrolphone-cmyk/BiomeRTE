@@ -72,6 +72,15 @@ class SharedRoomTest(unittest.TestCase):
         move(origin_epoch=4)
         self.assertTrue(self.frame.orientation(self.sample())["pose"]["positionHeld"])
 
+    def test_fitted_camera_accelerometer_uses_report_time(self):
+        from bno_capture import acceleration_vector
+        packet, _ = self.sample()
+        row = {"x": -.8, "y": 4.7, "z": 8.5, "valid": True, "observed_monotonic_us": 10000}
+        packet["bno085"]["accel_ms2"] = row
+        self.assertEqual(acceleration_vector(packet), [-.8, 4.7, 8.5])
+        packet["capture_monotonic_us"] += 150000
+        self.assertIsNone(acceleration_vector(packet))
+
     def test_live_ahrs_heading_expires_with_its_measurement(self):
         from robot_alignment import bno_snapshot
         self.frame.zero(self.inputs, self.sample())
@@ -80,6 +89,11 @@ class SharedRoomTest(unittest.TestCase):
         self.assertIn("survey_heading", bno_snapshot(service))
         ticks.latest_sensor = self.sample(.3, delay=.4)
         stale = bno_snapshot(service)
+        attitude = stale["sensors"]["attitude"]
+        self.assertAlmostEqual(attitude["capture_sample_age_ms"], 2.)
+        self.assertGreaterEqual(attitude["capture_to_query_upper_ms"], 400.)
+        self.assertAlmostEqual(attitude["effective_age_ms"],
+                               attitude["capture_to_query_upper_ms"] + attitude["capture_sample_age_ms"])
         self.assertFalse(stale["fresh"])
         self.assertNotIn("survey_heading", stale)
 

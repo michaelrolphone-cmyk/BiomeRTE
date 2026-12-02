@@ -95,7 +95,8 @@ reservations using `cap.lease`, and sends `bus.send` to
 `{event:"both_bound", delegation_id, claimant, claim_proof, leases:[rover_id,spider_id]}`.
 Use a fresh request ID for each new observation. A message with
 `verified_lease_window:true` carries both current bound generations and the
-controller's observation timestamp. Signed subsequent `cap.release` operations
+controller's observation timestamp. To find a reported event, page `bus.inbox` with this address, exact correlation and a limit. Follow the returned `next` arguments until the matching event or the end of the mailbox.
+Signed subsequent `cap.release` operations
 are retained with the original wait, including releases received after timeout.
 
 For the 32-minute qualification, the coordinator adds `completion_token_sha256`
@@ -218,12 +219,21 @@ OAuth revocation stops delivery.
 The default event is `workflow.delegation.requested` in the `site` realm.
 A Grok receiver gets delegations addressed to `"to":"grok"`. Existing
 ChatGPT subscriptions continue to receive `"to":"chatgpt"`. In the routine,
-read `delegation.get`, confirm the run is live and the request is addressed
-to Grok, and claim it using `delegation.claim`. For a long-running job, call
+start an independent execution for each event as it arrives. Follow its
+`next_call` to read the full `data.delegation_id`. Check the returned
+`run` against `data.run_id`, the open wait, running parent, and Grok target.
+Generate a claimant per execution and a private claim proof as above, then call
+`delegation.claim` with the full ID. Keep that ID, claimant and proof for every
+retry. A display prefix in notice text cannot identify a wait. For a long-running job, call
 `delegation.claim` again with the same claimant and a fresh request ID before
 its contact deadline. The `delegation.worker.*` operations require a separately
 enrolled, target-scoped signer. On completion, call `delegation.complete`, then
 read `delegation.get` and check both `state` and `run_state`.
+The completion reply reports both states as of the write transaction. The
+workflow can continue after the delegation has answered. For a sampled lease
+hold, retain the time, lease ID, state and generation of each observation through
+release. Derive first bound time, observed bound generations and gaps from the
+whole sample series, and identify unobserved intervals in the result.
 
 For a persistent stream, read the held member with `cap.lease` and renew its
 stream grant with `stream.open` using the same lease, `renew: true`, and the

@@ -55,7 +55,7 @@ class SignedQueryPublication(unittest.TestCase):
             confirmed={v['contract']:v for v in app.call('cap.discover',{},uid())['offers'] if v['provider']==actor}
             for name in definitions:
                 self.assertEqual((confirmed[name]['state'],confirmed[name]['registration']),('ready',local_revisions[name]))
-                self.assertEqual(confirmed[name]['capacity'],4)
+                self.assertEqual(confirmed[name]['capacity'], cfg['slots'] + 1)
 
     def test_descriptor_timestamp_refreshes_on_signed_authority_after_checkpoint_rollback(self):
         from biomerte.store import digest

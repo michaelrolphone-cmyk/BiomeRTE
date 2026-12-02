@@ -34,6 +34,15 @@ class ProfileTests(unittest.TestCase):
         self.addCleanup(service.close)
         return service
 
+    def test_spider_slam_contrast_default_preserves_explicit_policy(self):
+        from robot_profiles import prepare_robot
+        raw = {"camera": {"source_id": "test", "url": "http://camera"}}
+        prepared = prepare_robot(copy.deepcopy(raw), self.path, self.identity)
+        self.assertEqual(prepared["slam"]["preprocessing"], {"mode": "percentile_gray"})
+        raw["slam"] = {"preprocessing": {"mode": "none"}}
+        self.assertEqual(prepare_robot(raw, self.path, self.identity)["slam"], raw["slam"])
+        self.assertEqual(raw["slam"]["preprocessing"], {"mode": "none"})
+
     def test_range_contract_on_both_native_sockets(self):
         from fresh_observation import capture
         for identity, expected in ((self.identity, ["front"]),

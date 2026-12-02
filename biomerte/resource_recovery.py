@@ -140,12 +140,16 @@ def status(tx,ctx,resource):
     items = []
     now = time.time()
     for lease in leases:
+        if lease.get('shared_parent'):
+            from .shared_streams import lease_readiness
+            lease = lease_readiness(tx, lease)
         actions = tx.matching('actions',('claimed','uncertain'),lease=lease['id'])
         if actions:
             items.extend(compact(tx,lease,a,now) for a in actions)
         else:
             items.append(dict(lease=lease['id'],provider=lease.get('provider'),
                               generation=lease['generation'],guard=lease['guard'],
+                              shared_parent=lease.get('shared_parent'),contract=lease.get('contract'),
                               state='fencing' if lease['state']=='fencing' else 'reserved',
                               reassignable=False,next_action='Finish fence or release unused reservation'))
     from . import redeployment

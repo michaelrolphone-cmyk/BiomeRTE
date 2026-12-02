@@ -796,6 +796,16 @@ class CheckpointHelper:
 
         acknowledged_targets = targets
         attempted_reference = False
+        archive_probe = None
+        # Capture the scheduled retry before custody_targets advances its
+        # deadline. Fresh, unknown and normally responsive peers go first alone.
+        due_peer = None
+        if len(targets) == 1 and joining and getattr(self, "archive", None):
+            peer = targets[0]
+            probe = self.join_probes.get(peer["worker_id"])
+            if ((peer["worker_id"], peer["worker_incarnation"]) in joining and probe
+                    and probe[0] == self.replica_key(b, peer) and time.monotonic() >= probe[1]):
+                due_peer = peer
         try:
             with metrics.checkpoint_stage("ensure_remote_custody"):
                 targets = await self.custody_targets(b, packet, targets, joining, reaffirm)
@@ -807,6 +817,11 @@ class CheckpointHelper:
             # Bound both the block transfer and the remote root receipt for a
             # speculative rejoin. A timeout alone never certifies byte custody.
             timeout = CATCHUP_PUSH_BUDGET_S if joining_peer else None
+            if due_peer and targets == [due_peer]:
+                # Keep one witness CAS. Stage the exact fallback in parallel with
+                # this periodic rejoin attempt, which previously cost its entire
+                # transfer budget before independent archive custody could start.
+                archive_probe = asyncio.create_task(self.ensure_remote_custody(b, packet, [], reaffirm))
             reply = await asyncio.wait_for(replicate(publication, targets), timeout)
             self.replication="complete" if len(targets)+1==len(self.config["replica_workers"]) else "degraded"
         except CustodyPending:
@@ -840,7 +855,10 @@ class CheckpointHelper:
                     self.publication_membership = (cached[0], cached[1],
                         {worker: row for worker, row in cached[2].items() if row != failed_peer})
                 with metrics.checkpoint_stage("ensure_remote_custody"):
-                    await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
+                    if archive_probe is not None and not acknowledged_targets:
+                        await archive_probe
+                    else:
+                        await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
                 publication = dict(body, targets=acknowledged_targets)
                 if not attempted_reference and getattr(self, "catching_up", ()):
                     publication = self.witness_publication(publication, packet, b, require_all=False)
@@ -856,6 +874,10 @@ class CheckpointHelper:
                                                    dict(body,targets=[]))
                 self.replication="degraded"
                 acknowledged_targets = []
+        finally:
+            if archive_probe is not None:
+                archive_probe.cancel()
+                await asyncio.gather(archive_probe, return_exceptions=True)
         await self.validate(b)
         reference = checkpoint_ref(packet)
         if (reply.get("binding")!=b or not same_ref(reply.get("head"),reference)
@@ -1643,7 +1665,9 @@ class AuthorityDaemon:
             result, sequence, witnessed = await execution.write(resource_key(message),
                 lambda: self.apply_controller_request(message), message=message, deadline=deadline)
             if hands_out_work(message):
-                if not await execution.wait_for(execution.required_witness(execution.scope_keys(message, result))):
+                keys = (execution.action_keys(message, result) if envelope.get("operation") == "provider.claim"
+                        and result.get("state") == "claimed" else execution.scope_keys(message, result))
+                if not await execution.wait_for(execution.required_witness(keys)):
                     raise Fault("Witnessed work is pending", 503)
             elif witnessed and not terminal_outcome(result) and not await execution.wait_for(sequence):
                 if envelope.get("operation") in REGISTRATION_WRITES:

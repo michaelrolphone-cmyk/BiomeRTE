@@ -477,6 +477,8 @@ class Worker:
                                         start_new_session=adapter.get('configuration', {}).get('lease_class') == 'long_command')
                 try:
                     request = {'operation': a['id'], 'inputs': a['inputs']}
+                    if a['contract'] == 'robot.camera.light.set:1':
+                        request.update(lease=a['lease'], request_actor=claimed.get('request_actor'))
                     if a['contract'] == 'robot.motion.command:1' and claimed.get('controller_fence') is not None:
                         request['controller_fence'] = claimed['controller_fence']
                     if a['contract'] == 'robot.session.control:1':
