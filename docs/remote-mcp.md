@@ -156,6 +156,28 @@ retry. A display prefix in notice text cannot identify a wait. For a long-runnin
 its contact deadline. The `delegation.worker.*` operations require a separately
 enrolled, target-scoped signer. On completion, call `delegation.complete`, then
 read `delegation.get` and check both `state` and `run_state`.
+
+The site workflow `agent.grok.delegate` uses `claim_route: "operator"` for the
+Grok MCP receiver. Its webhook authenticates delivery to the routine. Calls the
+routine makes over operator MCP use the gateway's operator identity, including
+lease ownership and the sender on bus messages. Use the controller's
+`claim_operations` on the invitation or the original wait. Keep the same route
+and claimant when renewing. A task that needs proof of an independent native
+identity cannot supply that proof through operator MCP.
+
+Use `delegation.target` with `{"target":"grok"}` to read the eligible native
+fingerprints. An empty `worker_actors` list leaves the MCP operator route available.
+For a native assignment, publish a delegate step with `claim_route: "worker"`
+and `worker_actor` set to the independently enrolled peer fingerprint. BPMN
+delegate service tasks use `biome:claimRoute` with `biome:workerActor` for a
+literal fingerprint or `biome:workerActorRef` for an input binding. The
+controller checks the enabled key, its single `delegation.target:<recipient>`
+scope and all four worker operations before emitting the request. The event
+names the assigned actor. Only that actor can claim it or return its result.
+A revoked or mismatched enrollment fails the native request. The caller gets an
+explicit failure and can decide whether the task permits a new operator request.
+Tasks published before these controls continue to use their existing routes.
+
 The completion reply reports both states as of the write transaction. The
 workflow can continue after the delegation has answered. For a sampled lease
 hold, retain the time, lease ID, state and generation of each observation through
