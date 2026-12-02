@@ -111,7 +111,7 @@ class DelegatedStreamWindow(unittest.TestCase):
         self.args = dict(
             self.claim, leases=['rover', 'spider'], sessions=self.sessions, runner_operation='runner'
         )
-        self.pulse_args = dict(provider='host-provider', id='wait', operation='runner')
+        self.pulse_args = dict(provider='host-provider', id='wait', operation='runner', sequence=0)
 
     def call(self, name, args, ctx=None):
         self.seq += 1
@@ -121,6 +121,7 @@ class DelegatedStreamWindow(unittest.TestCase):
         self.store.execute(lambda tx: tx.put(kind, key, dict(tx.need(kind, key), **values)))
 
     def pulse(self):
+        self.pulse_args['sequence'] += 1
         return self.call('provider.stream_window.pulse', self.pulse_args, self.machine)
 
     def start(self):
@@ -240,6 +241,8 @@ class DelegatedStreamWindow(unittest.TestCase):
         self.assertEqual(out['state'], 'succeeded')
         self.assertEqual([r['session'] for r in out['members']], self.sessions)
         self.assertEqual(out['claim_updates'], 1)
+        self.assertEqual(out['max_claim_gap_s'], 60)
+        self.assertEqual(out['last_claim_at'], start['bound_at'] + 60)
         self.assertEqual(out['max_gap_s'], 5)
         self.assertTrue(all(r.get('generation') == 12 for r in out['members']))
         self.assertEqual(self.store.execute(lambda tx: tx.need('waits', 'wait')['state']), 'answered')
@@ -256,6 +259,8 @@ class DelegatedStreamWindow(unittest.TestCase):
 
     def test_replay_is_not_fresh_custody_and_finite_deadline_stops_without_marker(self):
         self.start()
+
+        self.pulse_args['sequence'] += 1
 
         def same_request():
             return self.store.execute(
@@ -278,3 +283,47 @@ class DelegatedStreamWindow(unittest.TestCase):
         before = self.store.execute(lambda tx: tx.need('waits', 'wait')['contact_deadline'])
         self.assertEqual(self.pulse()['state'], 'failed')
         self.assertEqual(self.store.execute(lambda tx: tx.need('waits', 'wait')['contact_deadline']), before)
+
+    def test_old_signed_observation_after_receipt_retirement_does_not_touch_any_deadline(self):
+        self.start()
+        old_args = dict(self.pulse_args, sequence=2)
+        rid = 'captured-original-envelope'
+
+        def replay():
+            return self.store.execute(
+                lambda tx: command(tx, self.machine, 'provider.stream_window.pulse', old_args, rid)
+            )
+
+        self.assertEqual(replay()['last_sequence'], 2)
+        self.pulse_args['sequence'] = 2
+        for i in range(184):
+            self.now += 5
+            self.update(
+                'actions', 'runner', custody={'state': 'running', 'observed_at': self.now, 'runner_pid': 77}
+            )
+            last = self.pulse()
+        # The pulse sequence, scoped to this invocation, outlives generic receipt retention.
+        self.assertEqual(
+            self.store.execute(lambda tx: tx.get('_receipt', window.digest([self.machine.actor, rid]))), None
+        )
+        self.now += 4
+        same = replay()
+        self.assertEqual(same, last)
+        self.assertEqual(same['last_pulse_at'], self.now - 4)
+        with self.assertRaises(Fault):
+            self.call(
+                'provider.stream_window.pulse',
+                dict(self.pulse_args, sequence=last['last_sequence'] + 2),
+                self.machine,
+            )
+
+    def test_bootstrap_reply_cannot_complete_the_original_wait_while_scoped_runner_is_active(self):
+        self.start()
+        with self.assertRaisesRegex(Fault, 'observation is still active'):
+            self.call('delegation.complete', dict(self.claim, result={'result': {'started': True}}))
+        self.assertEqual(self.store.execute(lambda tx: tx.need('waits', 'wait')['state']), 'open')
+        closed = self.call(
+            'delegation.complete', dict(self.claim, error='Original claimant revoked the observation')
+        )
+        self.assertEqual(closed['state'], 'failed')
+        self.assertEqual(self.pulse()['state'], 'failed')

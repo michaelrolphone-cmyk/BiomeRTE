@@ -1,6 +1,7 @@
 """Independent encrypted custody for an exact witnessed controller checkpoint."""
 import asyncio
 import base64
+import gzip
 import hashlib
 import hmac
 import json
@@ -37,6 +38,7 @@ class CheckpointArchive:
         self.helper = helper
         self.sparse_seal = False
         self.two_pack_seal = False
+        self.gzip_three_pack = False
         self.sealed_blocks = set()
         self.sealed_reference = None
         self.seed_candidate = None
@@ -75,12 +77,32 @@ class CheckpointArchive:
 
     async def request(self, op, binding, checkpoint, **kwargs):
         body = dict(binding=binding, checkpoint=checkpoint, scope_digest=self.helper.store.scope_digest, **kwargs)
+        if self.gzip_three_pack and op in ("put", "seal", "seal-delta"):
+            # Only the HTTPS envelope is compressed. R2 still stores the exact
+            # v1 AES-GCM ciphertext that an old helper can restore on its own.
+            def compress():
+                wire = json.dumps(body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+                return gzip.compress(wire, compresslevel=1, mtime=0)
+            encoded = await asyncio.to_thread(compress)
+            try:
+                return await self._post(op, "gzip-" + op, data=encoded, content_type="application/gzip")
+            except Fault as error:
+                if error.status not in (404, 405, 415):
+                    raise
+                # The Worker may have rolled back following its last receipt.
+                self.gzip_three_pack = False
+        return await self._post(op, op, json=body)
+
+    async def _post(self, op, route, *, content_type=None, **payload):
+        headers = {"Authorization": "Bearer " + self.helper.transport.key}
+        if content_type:
+            headers["Content-Type"] = content_type
         started_at = time.monotonic()
         outcome = 'transport'
         try:
-            async with self.helper.session.post(self.url + op, json=body,
-                    headers={"Authorization": "Bearer " + self.helper.transport.key},
-                    allow_redirects=False, timeout=ClientTimeout(total=self.helper.config.get("request_timeout_s", 15))) as response:
+            async with self.helper.session.post(self.url + route, **payload,
+                    headers=headers, allow_redirects=False,
+                    timeout=ClientTimeout(total=self.helper.config.get("request_timeout_s", 15))) as response:
                 if response.status != 200:
                     outcome = str(response.status)
                     raise Fault("Checkpoint archive returned HTTP" + outcome, response.status)
@@ -166,6 +188,7 @@ class CheckpointArchive:
             raise
         self.sparse_seal = reply.get("sparse_seal") is True
         self.two_pack_seal = reply.get("two_pack_seal") is True
+        self.gzip_three_pack = reply.get("gzip_three_pack") is True
         self.sealed_blocks = set(refs)
         self.sealed_reference = ref
 
@@ -181,8 +204,11 @@ class CheckpointArchive:
             # pack can be committed in the same request and membership check.
             packs = list(batches(keys, refs))
             delta = packs[-1]
-            if self.two_pack_seal and len(packs) > 1 and len(packs[-2]) + len(delta) <= UPLOAD_BATCH_BLOCKS:
-                delta = packs[-2] + delta
+            limit = 3 if self.gzip_three_pack else (2 if self.two_pack_seal else 1)
+            for group in reversed(packs[-limit:-1]):
+                if len(group) + len(delta) > UPLOAD_BATCH_BLOCKS:
+                    break
+                delta = group + delta
             keys = keys[:-len(delta)]
         for start in range(0, len(keys), 256):
             page = keys[start:start + 256]

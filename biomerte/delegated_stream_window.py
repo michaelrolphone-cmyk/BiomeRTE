@@ -134,6 +134,9 @@ def start(tx, ctx, id, claimant, claim_proof, leases, sessions, runner_operation
     members = [dict(row, session=session) for row, session in zip(message['body']['leases'], sessions)]
     for row in members:
         row['expires_at'] = member(tx, ctx, row)['expires_at']
+    # Bind the first contact in the measured interval to the actual claimant.
+    from .process import delegation_claim
+    delegation_claim(tx, ctx, id, claimant, claim_proof)
     public = dict(
         delegation_id=id,
         claimant=claimant,
@@ -143,8 +146,11 @@ def start(tx, ctx, id, claimant, claim_proof, leases, sessions, runner_operation
         members=members,
         verified_message=message['id'],
         state='active',
+        last_sequence=action['stream_runner_ready']['sequence'],
         pulses=0,
         claim_updates=0,
+        last_claim_at=now,
+        max_claim_gap_s=0,
         max_gap_s=0,
     )
     window = dict(
@@ -174,6 +180,7 @@ def pulse_result(tx, ctx, window, wait, state, detail):
     public = window['public']
     public.update(state=state, reason=detail, ended_at=time.time())
     public['max_gap_s'] = max(public['max_gap_s'], time.time() - window['last'])
+    public['max_claim_gap_s'] = max(public['max_claim_gap_s'], time.time() - window['last_claim'])
     releases = []
     for row in window['members']:
         lease = tx.need('leases', row['lease'])
@@ -209,6 +216,10 @@ def pulse_result(tx, ctx, window, wait, state, detail):
             }
         )
     public['release_results'] = releases
+    if getattr(ctx, 'delegated_runner', None):
+        public['release_authority'] = {'mode': 'supervised_machine', 'machine_key': ctx.delegated_runner}
+    else:
+        public['release_authority'] = {'mode': 'expired_grant_cleanup'}
     if state == 'succeeded' and not all(item['own_subscription_released'] for item in releases):
         state, detail = 'failed', 'Release of both original subscriptions was not verified'
         public.update(state=state, reason=detail)
@@ -233,8 +244,14 @@ def pulse_result(tx, ctx, window, wait, state, detail):
     return public
 
 
-@op('provider.stream_window.pulse', 'provider:str id:str operation:str')
-def pulse(tx, ctx, provider, id, operation):
+def next_pulse(sequence, previous):
+    if type(sequence) is not int or not 1 <= sequence <= (1 << 63) - 1 or sequence > previous + 1:
+        raise Fault('Expected the next signed observation sequence', 409)
+    return sequence > previous
+
+
+@op('provider.stream_window.pulse', 'provider:str id:str operation:str sequence:int', receipt='refresh')
+def pulse(tx, ctx, provider, id, operation, sequence):
     """Advance an exact window only on a fresh signed call from its executing enrolled provider."""
     if not getattr(ctx, 'machine_key', None) or ctx.actor != provider:
         raise Fault('Enrolled machine signature required', 403)
@@ -253,9 +270,20 @@ def pulse(tx, ctx, provider, id, operation):
             raise Fault('Different supervised command', 403)
         if wait.get('state') != 'open' or action.get('state') != 'claimed':
             return {'state': 'stopped'}
-        action['stream_runner_ready'] = {'at': time.time(), 'machine_key': ctx.machine_key}
-        tx.put('actions', operation, action)
-        result = {'state': 'awaiting_authorization'}
+        previous = action.get('stream_runner_ready', {})
+        if previous and previous['machine_key'] != ctx.machine_key:
+            raise Fault('Different enrolled runner machine', 403)
+        if next_pulse(sequence, previous.get('sequence', 0)):
+            action['stream_runner_ready'] = {
+                'at': time.time(),
+                'machine_key': ctx.machine_key,
+                'sequence': sequence,
+            }
+            tx.put('actions', operation, action)
+        result = {
+            'state': 'awaiting_authorization',
+            'last_sequence': action['stream_runner_ready']['sequence'],
+        }
         endpoint = getattr(ctx.app, 'controller_read_endpoint', None)
         if endpoint:
             result['provider_worker_lan'] = dict(
@@ -269,12 +297,13 @@ def pulse(tx, ctx, provider, id, operation):
     ):
         raise Fault('Different window provider or runner', 403)
     public = window['public']
-    if public['state'] != 'active':
+    if not next_pulse(sequence, public['last_sequence']):
         return public
     wait, now = tx.need('waits', id), time.time()
     # This internal context is restricted to the previously consented subscriptions below.
     owner = Context(ctx.app, window['owner'], ctx.scope)
     owner.authenticated_actor = window['principal']
+    owner.delegated_runner = ctx.machine_key
     try:
         a, _ = runner_custody(tx, operation, now)
         if (a['provider'], a['generation'], a['custody']['runner_pid']) != (
@@ -308,6 +337,7 @@ def pulse(tx, ctx, provider, id, operation):
             if renewed['id'] != row['session']:
                 raise Fault('Stream session changed during maintenance', 409)
             row.update(expires_at=renewed['expires_at'], observed_at=now)
+        public['last_sequence'] = sequence
         public['pulses'] += 1
         public.update(
             last_pulse_at=now,
@@ -321,6 +351,8 @@ def pulse(tx, ctx, provider, id, operation):
 
             wait['contact_deadline'] = now + DELEGATION_CONTACT_SECONDS
             tx.put('waits', id, wait)
+            public['max_claim_gap_s'] = max(public['max_claim_gap_s'], now - window['last_claim'])
+            public['last_claim_at'] = now
             window['last_claim'] = now
             public['claim_updates'] += 1
         if now - window['last_report'] >= 50:

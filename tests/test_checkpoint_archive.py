@@ -1,4 +1,5 @@
 """Exercise release recovery from encrypted bytes after the only owner disappears."""
+import gzip
 import hashlib
 import json
 import math
@@ -7,7 +8,7 @@ import shutil
 import tempfile
 import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from biomerte.checkpoint_archive import CheckpointArchive
 from biomerte.checkpoint_chunks import STATE_FORMAT, canonical, iter_records
@@ -89,6 +90,39 @@ async def stop_archive_worker(server):
 
 
 class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_negotiated_gzip_sends_exact_envelope_and_only_falls_back_on_unsupported_route(self):
+        store = types.SimpleNamespace(key=b"k" * 32, service_id="runtime", scope_digest="c"*64)
+        helper = types.SimpleNamespace(store=store, config={}, transport=types.SimpleNamespace(key="test"))
+        archive = CheckpointArchive(helper, "https://archive.test")
+        binding, ref = {"service_id": "runtime"}, {"digest": "b"*64}
+        encrypted = archive.encrypt("block", ref["digest"], b"exact archived bytes")
+        fields = dict(blocks=[{"digest": ref["digest"], "bytes": 20, "data": encrypted}])
+        def reply(status):
+            context = AsyncMock()
+            context.__aenter__.return_value = types.SimpleNamespace(status=status, json=AsyncMock(return_value={"ok": True}))
+            return context
+        for status in (200, 404, 405, 415, 400, 401, 403, 409, 503, 507):
+            with self.subTest(status=status):
+                archive.gzip_three_pack = True
+                helper.session = types.SimpleNamespace(post=Mock(side_effect=[reply(status), reply(200)]))
+                if status in (200, 404, 405, 415):
+                    self.assertEqual(await archive.request("put", binding, ref, **fields), {"ok": True})
+                else:
+                    with self.assertRaises(Fault) as raised:
+                        await archive.request("put", binding, ref, **fields)
+                    self.assertEqual(raised.exception.status, status)
+                calls = helper.session.post.call_args_list
+                self.assertTrue(calls[0].args[0].endswith("/gzip-put"))
+                self.assertEqual(calls[0].kwargs["headers"]["Content-Type"], "application/gzip")
+                wire = json.loads(gzip.decompress(calls[0].kwargs["data"]))
+                self.assertEqual(wire, dict(binding=binding, checkpoint=ref, scope_digest=store.scope_digest, **fields))
+                if status in (404, 405, 415):
+                    self.assertFalse(archive.gzip_three_pack)
+                    self.assertTrue(calls[1].args[0].endswith("/put"))
+                    self.assertEqual(calls[1].kwargs["json"], wire)
+                else:
+                    self.assertEqual(len(calls), 1)
+
     async def test_archive_collection_is_shared_and_drains_bounded_backlog(self):
         archive=CheckpointArchive(types.SimpleNamespace(store=types.SimpleNamespace(key=b'k'*32)),'https://archive.test')
         archive.request=AsyncMock(side_effect=[{'more':True},{'more':False}])
@@ -183,6 +217,21 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
             for row in delta:
                 plaintext = archive.decrypt("block", row["digest"], objects.blocks[row["digest"]]["data"])
                 self.assertEqual(hashlib.sha256(plaintext).hexdigest(), row["digest"])
+
+            # A gzip-capable archive can accept the third independently bounded
+            # pack without an earlier PUT. The sole surviving old reader still
+            # receives its ordinary v1 ciphertext for every member.
+            archive.gzip_three_pack = True
+            triple = store.advance(dict(state, shards=state["shards"]+[shard(i) for i in range(30, 42)]), binding)
+            archive.request.reset_mock()
+            await archive.seal(binding, triple)
+            archive.request.assert_awaited_once()
+            rows = archive.request.await_args.kwargs["delta"]
+            self.assertGreater(sum(row["bytes"] for row in rows), 2 * 1024 * 1024)
+            reader = CheckpointArchive(types.SimpleNamespace(store=store), "https://archive.test")
+            for row in rows:
+                raw = reader.decrypt("block", row["digest"], row["data"])
+                self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (row["bytes"], row["digest"]))
 
             # An archive rollback can reject the extension after negotiating
             # it. Recover through the original protocol on this same call.

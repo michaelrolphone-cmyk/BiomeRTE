@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 import time
-import uuid
+import hashlib
 from urllib.parse import urlsplit
 
 ROOT = Path.home() / '.local/share/biome-mac-terminal'
@@ -47,9 +47,13 @@ def main(wait_id, operation):
     started = time.monotonic()
     last_report = None
     target = None
+    sequence = 1
     while time.monotonic() - started < 43 * 60:
         before = time.monotonic()
-        request_id = 'window-' + uuid.uuid4().hex
+        args['sequence'] = sequence
+        request_id = (
+            'window-' + hashlib.sha256(('%s:%s:%s' % (wait_id, operation, sequence)).encode()).hexdigest()
+        )
         if target is None:
             result = remote.call(name, args, request_id)
             if result.get('provider_worker_lan'):
@@ -74,6 +78,9 @@ def main(wait_id, operation):
             return 0 if state == 'succeeded' else 1
         if state == 'awaiting_authorization' and before - started > 180:
             raise RuntimeError('The original claimant did not authorize this command')
+        if result.get('last_sequence') != sequence:
+            raise RuntimeError('Another runner advanced the authorized observation sequence')
+        sequence += 1
         time.sleep(max(0, 5 - (time.monotonic() - before)))
     raise RuntimeError('Bounded runner duration exceeded')
 
