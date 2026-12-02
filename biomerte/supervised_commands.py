@@ -60,6 +60,9 @@ def resume(worker, action):
         raise Fault('Runner recovery identity conflict', 409)
     current = worker.db.execute('SELECT state FROM actions WHERE id=?', (action['id'],)).fetchone()
     if current and current[0] == 'uncertain':
+        # Reattaching may launch a runner that never started. A terminal
+        # outbox only delivers its immutable result across an epoch change.
+        worker.accept_controller_fence(action.get('guard', action['resource']), action.get('controller_fence'))
         try:
             authority = worker.remote.call('cap.status', {'operation': action['id'], 'recovery': True})
         except Exception:

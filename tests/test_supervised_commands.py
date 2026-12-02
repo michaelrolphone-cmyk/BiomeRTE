@@ -259,13 +259,23 @@ class RunnerTests(unittest.TestCase):
                 return dict(restored)
             return call(name, args, rid)
         remote.call = gateway
+        guard = action.get('guard', action['resource'])
+        current_grant = dict(service_id='controller', boot_epoch='new-33', grant_generation=2)
+        worker.accept_controller_fence(guard, current_grant)
+        action['controller_fence'] = dict(current_grant, boot_epoch='old-32')
         with mock.patch.object(runner, 'ensure', side_effect=AssertionError('runner replay')):
+            worker.db.execute("UPDATE actions SET state='uncertain' WHERE id=?", (action['id'],))
+            with self.assertRaisesRegex(Fault, 'superseded controller epoch'):
+                worker.perform(action)
+            worker.db.execute("UPDATE actions SET state='succeeded' WHERE id=?", (action['id'],))
             with self.assertRaisesRegex(Fault, 'differs from runner identity'):
                 worker.perform(action)
             self.assertEqual(restored['state'], 'queued')
             restored['lease'] = action['lease']
             worker.perform(action)
         self.assertEqual(remote.results['command']['state'], 'succeeded')
+        self.assertEqual(worker.db.execute('SELECT epoch FROM controller_grants WHERE resource=?',
+                                           (guard,)).fetchone(), ('new-33',))
         self.assertEqual(self.text(os.path.join(self.root, 'effects')), 'once\n')
         self.assertEqual(supervised.pending(worker), [])
 
