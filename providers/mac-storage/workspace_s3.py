@@ -318,6 +318,22 @@ def multipart(db, bucket, key, q, h, body, method):
 def dispatch(method, route, q, h, body, stack):
     if not volumes.mounted():
         raise S3Error("ServiceUnavailable", 503, "Workspace is offline")
+    unsupported = (
+        "x-amz-server-side-encryption",
+        "x-amz-copy-source-server-side-encryption",
+        "x-amz-object-lock-",
+        "x-amz-grant-",
+        "x-amz-tagging",
+        "x-amz-website-redirect-location",
+    )
+    if (
+        any(name.startswith(unsupported) for name in h)
+        or h.get("x-amz-storage-class", "STANDARD") != "STANDARD"
+        or h.get("x-amz-acl", "private") != "private"
+    ):
+        raise S3Error("NotImplemented", 501, "Unsupported S3 storage or access policy")
+    if h.get("x-amz-expected-bucket-owner", "biome") != "biome":
+        raise S3Error("AccessDenied", 403)
     bucket, _, key = route.partition("/")
     if not bucket and (method != "GET" or key or q):
         raise S3Error("InvalidRequest")

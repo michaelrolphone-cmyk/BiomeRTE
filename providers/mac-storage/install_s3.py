@@ -9,6 +9,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+import time
 from urllib.parse import urlsplit
 
 import volumes
@@ -36,8 +37,10 @@ def agent(label, argv, env=None):
         StandardErrorPath=str(volumes.BASE / (label + "-error.log")),
     )
     job = domain + "/" + name
-    active = subprocess.run(["/bin/launchctl", "print", job], capture_output=True).returncode == 0
-    if active and path.is_file() and plistlib.loads(path.read_bytes()) == config:
+    running = subprocess.run(["/bin/launchctl", "print", job], capture_output=True, text=True)
+    active = running.returncode == 0
+    same_release = str(HERE) in running.stdout
+    if active and same_release and path.is_file() and plistlib.loads(path.read_bytes()) == config:
         return
     staged = path.with_suffix(".new")
     staged.write_bytes(plistlib.dumps(config))
@@ -45,7 +48,16 @@ def agent(label, argv, env=None):
     if active:
         subprocess.run(["/bin/launchctl", "bootout", job], check=True)
     subprocess.run(["/bin/launchctl", "enable", job], check=True)
-    subprocess.run(["/bin/launchctl", "bootstrap", domain, str(path)], check=True)
+    # launchctl can acknowledge bootout before the previous registration retires.
+    for attempt in range(31):
+        boot = subprocess.run(
+            ["/bin/launchctl", "bootstrap", domain, str(path)], capture_output=True
+        )
+        if not boot.returncode:
+            return
+        if boot.returncode != 5 or attempt == 30:
+            raise RuntimeError("launchctl bootstrap failed: " + boot.stderr.decode().strip())
+        time.sleep(1)
 
 
 def install(args):

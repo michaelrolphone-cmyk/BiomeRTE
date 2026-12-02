@@ -59,6 +59,18 @@ outbound gateway connection. The Heroku gateway requires the corresponding
 workspace S3 ingress release. The server and uplink start after login and
 reconnect automatically. Mount identity is checked on every object request.
 
+For a machine-key enrolled storage worker, extend enrollment before replacing
+its LaunchAgent. As the Biome operator, define the two contracts using
+`workspace_s3_config.definitions()` and `storage.OUTPUTS`. Register their
+offers offline on the existing workspace resource and provider, with service
+`workspace-storage` and capacity 16. Prepare a candidate with the Mac terminal
+provider's `prepare-machine-key`. Bind it using `peer.bind_provider_key` with
+the complete registered resource/contract set for this provider, including
+the two new offers. Activate the candidate on the Mac, verify
+`provider.auth_status`, then retire the superseded key. Use the existing
+storage provider identity and ledger throughout. An unconfigured installation
+continues to serve its original file and backup-status contracts.
+
 Discover `storage.s3.endpoint:1` for the URLs, available storage, path addressing
 and region. General S3 clients sign with region `us-east-1`. On the Mac:
 

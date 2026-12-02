@@ -83,8 +83,9 @@ def definitions():
         for k,v in guide['parameters'].items():guide['parameters'][k]=v.replace('storage.file.open:1','storage.file.open:2').replace('inside the shared volume','inside the selected namespace')
         guide['example_inputs']=dict(guide['example_inputs'],namespace='project-demo')
         yield op,'storage.file.'+op,2,dict(fields,namespace='str'),description,guide
-    from workspace_s3_config import definitions as s3_definitions
-    yield from s3_definitions()
+    if (BASE/'s3.json').is_file():
+        from workspace_s3_config import definitions as s3_definitions
+        yield from s3_definitions()
     for op,(name,fields,description) in EXTRA.items():
         guide={'before':SACRED_GUIDE if op=='replica' else DURABILITY,'parameters':{'namespace':NAMESPACE} if fields else {},
                'example_inputs':{'namespace':'project-demo'} if fields else {},'read_result':'Check result.ok, then read result.result. '+description}
@@ -119,8 +120,14 @@ def serve():
     prepare()
     offers=[]
     for op,name,version,fields,description,guide in definitions():
-        register_definition(remote, dict(name=name, version=version, inputs=fields,
-                                         outputs=storage.OUTPUTS, description=description, usage=guide))
+        try:
+            register_definition(remote, dict(name=name, version=version, inputs=fields,
+                                             outputs=storage.OUTPUTS, description=description, usage=guide))
+        except RuntimeError as error:
+            if not name.startswith('storage.s3.') or 'Contract outside machine provider grant' not in str(error):
+                raise
+            print('S3 registration awaits scoped enrollment:', name, file=sys.stderr, flush=True)
+            continue
         replica=op=='replica'
         config=dict(tier='sacred_replica' if replica else 'volatile_workspace',reserved_bytes=SACRED if replica else WORKSPACE,
                     namespace_required=not replica,replicated=replica,read_only=replica,host=socket.gethostname())
@@ -134,11 +141,12 @@ def serve():
         stop=True
     signal.signal(signal.SIGTERM,stopped)
     states={}
+    from workspace_s3_config import available as s3_available
+    has_s3=any(o['contract'].startswith('storage.s3.') for o in offers)
     try:
         while not stop:
             try:
-                from workspace_s3_config import available
-                s3_ready = available()
+                s3_ready = has_s3 and s3_available()
                 for o in offers:
                     state='ready' if (VAULT.exists() if o['service']=='sacred-replica' else mounted()) else 'offline'
                     if o['contract'].startswith('storage.s3.') and not s3_ready:
