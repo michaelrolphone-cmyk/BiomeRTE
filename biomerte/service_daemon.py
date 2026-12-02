@@ -52,6 +52,7 @@ class StageTimes:
 
     def report(self, activity, count=1):
         total = time.monotonic() - self.start
+        metrics.durability_operation(activity, total)
         if total >= 2.0:
             LOG.warning("Managed runtime stages activity=%s count=%d seconds=%.3f %s",
                         activity, count, total, " ".join(

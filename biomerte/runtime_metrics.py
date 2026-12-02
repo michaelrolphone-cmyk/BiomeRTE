@@ -22,6 +22,7 @@ class RuntimeMetrics:
         self.http = Counter()
         self.archive = {}
         self.checkpoint_stages = {}
+        self.durability_operations = {}
         self.archive_warning_at = {}
         self.publications = self.read_publications = self.blocks = 0
         self.first_dirty = self.next_dirty = None
@@ -89,6 +90,15 @@ class RuntimeMetrics:
             self.archive_warning_at[operation] = now + 30
             return True
 
+    def durability_operation(self, band, elapsed):
+        if band not in ('fence', 'reservation', 'provider_progress'):
+            return
+        ms = round(elapsed * 1000, 2)
+        with self.lock:
+            row = self.durability_operations.setdefault(band, dict(count=0, max_ms=0, at_least_one_second=0))
+            row.update(count=row['count'] + 1, last_ms=ms, max_ms=max(row['max_ms'], ms),
+                       at_least_one_second=row['at_least_one_second'] + int(elapsed >= 1))
+
     def dirty(self, seq):
         now = monotonic()
         with self.lock:
@@ -123,6 +133,7 @@ class RuntimeMetrics:
                         publishes_on_read_total=self.read_publications,
                         heroku_requests_total=dict(self.http),
                         checkpoint_stages={stage: dict(row) for stage, row in self.checkpoint_stages.items()},
+                        durability_operations={band: dict(row) for band, row in self.durability_operations.items()},
                         checkpoint_archive_requests={op: dict(row, errors=dict(row['errors']))
                                                      for op, row in self.archive.items()},
                         blocks_replicated_total=self.blocks,
