@@ -40,6 +40,8 @@ LOG = logging.getLogger("biomerte.service")
 MAX_BODY = 32 * 1024 * 1024
 CATCHUP_PUSH_BUDGET_S = 1.5
 CATCHUP_LARGE_PROBE_S = 60
+# Leave time in the authority's 15s local RPC for an exact archive seal and CAS.
+ACTIVE_PEER_TRANSFER_BUDGET_S = 4
 class StageTimes:
     """Measure completed stages using fixed labels and a monotonic clock."""
     def __init__(self):
@@ -785,11 +787,11 @@ class CheckpointHelper:
         body={"binding":b,"local_durable":True,
               "checkpoint":dict(checkpoint_ref(packet),package=packet),"targets":targets}
         chunks_ready = False
-        async def replicate(publication, recipients):
+        async def replicate(publication, recipients, *, transfer_budget=None):
             nonlocal chunks_ready
             if recipients:
                 with metrics.checkpoint_stage("replicate_chunks"):
-                    await self.replicate_chunks(b, packet, recipients)
+                    await asyncio.wait_for(self.replicate_chunks(b, packet, recipients), transfer_budget)
                 chunks_ready = True
             with metrics.checkpoint_stage("replicate_request"):
                 return await self.transport.request("/api/service-checkpoints/replicate", publication)
@@ -797,6 +799,7 @@ class CheckpointHelper:
         acknowledged_targets = targets
         attempted_reference = False
         archive_probe = None
+        transfer_budget = None
         # Capture the scheduled retry before custody_targets advances its
         # deadline. Fresh, unknown and normally responsive peers go first alone.
         due_peer = None
@@ -822,7 +825,14 @@ class CheckpointHelper:
                 # this periodic rejoin attempt, which previously cost its entire
                 # transfer budget before independent archive custody could start.
                 archive_probe = asyncio.create_task(self.ensure_remote_custody(b, packet, [], reaffirm))
-            reply = await asyncio.wait_for(replicate(publication, targets), timeout)
+            # A registered replica can stall before it has received the bytes.
+            # Bound only that transfer. Once the witness request starts it may
+            # already have committed, even if its reply takes longer.
+            if (controller and not require_all and len(targets) == 1 and not joining_peer
+                    and getattr(self, "archive", None)
+                    and self.config.get("replication_policy", "available-peers") == "available-peers"):
+                transfer_budget = ACTIVE_PEER_TRANSFER_BUDGET_S
+            reply = await asyncio.wait_for(replicate(publication, targets, transfer_budget=transfer_budget), timeout)
             self.replication="complete" if len(targets)+1==len(self.config["replica_workers"]) else "degraded"
         except CustodyPending:
             raise
@@ -850,15 +860,26 @@ class CheckpointHelper:
                                         if worker != self.config["worker_id"] and row != failed_peer and not (
                                             (worker, row["worker_incarnation"]) in joining and
                                             (worker, row["worker_incarnation"]) in self.catching_up)]
-                cached = getattr(self, "publication_membership", None)
-                if failed_peer and cached:
-                    self.publication_membership = (cached[0], cached[1],
-                        {worker: row for worker, row in cached[2].items() if row != failed_peer})
-                with metrics.checkpoint_stage("ensure_remote_custody"):
-                    if archive_probe is not None and not acknowledged_targets:
-                        await archive_probe
-                    else:
-                        await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
+                try:
+                    with metrics.checkpoint_stage("ensure_remote_custody"):
+                        if archive_probe is not None and not acknowledged_targets:
+                            await archive_probe
+                        else:
+                            await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
+                except CustodyPending:
+                    if (transfer_budget is None or chunks_ready or acknowledged_targets
+                            or not isinstance(failure, asyncio.TimeoutError)
+                            or current_workers.get(failed_peer["worker_id"]) != failed_peer):
+                        raise
+                    # No archive proof. The same still-registered peer may be the
+                    # only independent copy. Require its verified transfer and ACK.
+                    await self.validate(b)
+                    acknowledged_targets = [failed_peer]
+                finally:
+                    cached = getattr(self, "publication_membership", None)
+                    if failed_peer and cached and failed_peer not in acknowledged_targets:
+                        self.publication_membership = (cached[0], cached[1],
+                            {worker: row for worker, row in cached[2].items() if row != failed_peer})
                 publication = dict(body, targets=acknowledged_targets)
                 if not attempted_reference and getattr(self, "catching_up", ()):
                     publication = self.witness_publication(publication, packet, b, require_all=False)

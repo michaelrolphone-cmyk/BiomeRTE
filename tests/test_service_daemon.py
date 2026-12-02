@@ -351,6 +351,85 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(overlapped.is_set())
                 h.archive.seal.assert_awaited_once_with(b, packet)
 
+    async def test_active_replica_transfer_deadline_preserves_custody_and_witness(self):
+        from biomerte.checkpoint_chunks import STATE_FORMAT
+
+        binding = dict(boot_epoch="boot", grant_token="grant")
+        pi = dict(worker_id="pi", worker_incarnation="one")
+        workers = {"pi": pi, "mac": dict(worker_id="mac", worker_incarnation="one")}
+        state = dict(format=STATE_FORMAT, authority="controller", site="test", shards=[])
+        def packet(sequence):
+            return dict(digest=("%064x" % sequence), payload=dict(service_id="controller",
+                sequence=sequence, scope_digest="b"*64, previous_digest="c"*64, state=state))
+
+        for mode in ("fast", "archive", "peer_only", "both_fail", "wrong_grant", "bad_ack", "all", "no_archive"):
+            with self.subTest(mode=mode):
+                h = CheckpointHelper.__new__(CheckpointHelper)
+                h.config = dict(authority_kind="controller", worker_id="mac", replica_workers=["mac", "pi"])
+                h.validate = AsyncMock()
+                h.replica_blocks = {}
+                h.witness_reference_epoch = None
+                h.store = types.SimpleNamespace(published=Mock())
+                h.archive_gc = None
+                h.archive = types.SimpleNamespace(seal=AsyncMock(), collect_at=float("inf"))
+                if mode == "no_archive":
+                    h.archive = None
+                if mode in ("peer_only", "both_fail"):
+                    h.archive.seal.side_effect = Fault("Archive unavailable", 503)
+                h.publication_membership = (binding, float("inf"), workers)
+                h.publication_workers = AsyncMock(return_value=workers)
+                async def transfer(*args):
+                    if mode in ("all", "no_archive"):
+                        await asyncio.sleep(.03)  # These transfers have no archive fallback deadline.
+                    elif mode != "fast" and h.replicate_chunks.await_count == 1:
+                        await asyncio.Event().wait()
+                    elif mode == "both_fail":
+                        raise Fault("Replica offline", 503)
+                h.replicate_chunks = AsyncMock(side_effect=transfer)
+                async def witness(path, body):
+                    recipients = body["targets"]
+                    ref = checkpoint_ref(body["checkpoint"]["package"])
+                    if not recipients:
+                        self.assertEqual((binding, ref), h.archive_recoverable)
+                    if mode == "fast":
+                        await asyncio.sleep(.03)  # A slow CAS reply must not start a second publication.
+                    if mode == "wrong_grant":
+                        raise Fault("Binding superseded", 409)
+                    return dict(binding=binding, checkpoint=ref, head=dict(ref, boot_epoch="boot"),
+                        owner_only_witness_reference=True,
+                        acknowledgements=[dict(target, durable=mode != "bad_ack", checkpoint=ref)
+                                          for target in recipients])
+                h.transport = types.SimpleNamespace(request=AsyncMock(side_effect=witness))
+                first = packet(1)
+                if mode == "bad_ack":
+                    # A live peer returned its blocks, but the witness withheld durable custody.
+                    h.replicate_chunks = AsyncMock()
+                async def publish():
+                    return await asyncio.wait_for(h.publish_packet(binding, first, workers,
+                        require_all=mode == "all"), .8)
+                with patch("biomerte.service_daemon.ACTIVE_PEER_TRANSFER_BUDGET_S", .01):
+                    if mode in ("wrong_grant", "bad_ack", "both_fail"):
+                        with self.assertRaises(Fault):
+                            await publish()
+                        h.store.published.assert_not_called()
+                        self.assertFalse(getattr(h, "confirmed_controller_checkpoint", None))
+                    else:
+                        self.assertEqual(checkpoint_ref(first), (await publish())["checkpoint"])
+                        h.store.published.assert_called_once()
+                    self.assertEqual(0 if mode == "both_fail" else 1, h.transport.request.await_count)
+                    if mode in ("fast", "all", "bad_ack"):
+                        h.archive.seal.assert_not_awaited()
+                    elif h.archive:
+                        h.archive.seal.assert_awaited_once_with(binding, first)
+                    if mode == "peer_only":
+                        # A real ACK restores normal routing while the archive stays down.
+                        self.assertEqual(pi, h.publication_membership[2]["pi"])
+                        second = packet(2)
+                        reply = await h.publish_packet(binding, second, h.publication_membership[2])
+                        self.assertEqual(checkpoint_ref(second), reply["checkpoint"])
+                        self.assertEqual([pi], h.transport.request.await_args.args[1]["targets"])
+                        self.assertEqual(1, h.archive.seal.await_count)
+
     async def test_compact_publication_negotiates_then_reverts_to_full_for_returning_peer(self):
         helper = CheckpointHelper.__new__(CheckpointHelper)
         helper.config = {"authority_kind": "controller", "worker_id": "mac",
@@ -1048,6 +1127,32 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(same_ref(witness.head(SERVICE), checkpoint_ref(full)))
                 self.assertNotEqual(checkpoint_ref(full), standby.store.head())
                 self.assertIn(507, standby_errors)
+            # A fully registered standby can also stall before its first block
+            # receipt. D1 may advance only after the real archive has sealed the
+            # same root; the standby then receives and verifies that exact head.
+            finish.set()
+            await self.eventually(lambda: link.get("retained_head") == checkpoint_ref(full),
+                                  "standby returned to the preceding full head")
+            delayed = await asyncio.to_thread(next_packet, 17)
+            slow_ref = checkpoint_ref(delayed)
+            targets = await primary.publication_workers(self.binding, refresh=True)
+            self.assertIn("mac", targets)
+            self.assertFalse(primary.catching_up)
+            async def stalled_transfer(*args):
+                await asyncio.Event().wait()
+            with patch.object(primary, "replicate_chunks", side_effect=stalled_transfer), \
+                    patch("biomerte.service_daemon.ACTIVE_PEER_TRANSFER_BUDGET_S", .025), \
+                    patch.object(primary.transport, "request", wraps=primary.transport.request) as requests:
+                answer = await asyncio.wait_for(primary.publish_packet(self.binding, delayed, targets), 3)
+                self.assertEqual(slow_ref, answer["checkpoint"])
+                calls = [c for c in requests.await_args_list if c.args[0].endswith("/replicate")]
+                self.assertEqual(1, len(calls))
+                self.assertEqual([], calls[0].args[1]["targets"])
+            self.assertTrue(archived(slow_ref))
+            self.assertTrue(same_ref(witness.head(SERVICE), slow_ref))
+            await self.eventually(lambda: standby.store.head() == slow_ref, "ordinary standby caught up")
+            await self.eventually(lambda: link.get("retained_head") == slow_ref, "witness verified standby")
+
         finally:
             resume.set()
             finish.set()
