@@ -34,6 +34,25 @@ class RobotDiscovery(unittest.TestCase):
     def page(self, **kwargs):
         return self.store.execute(lambda tx: discovery.page(tx, self.ctx, **kwargs), read_only=True)
 
+    def test_battery_expires_on_measurement_time_and_stays_robot_scoped(self):
+        def publish(**fields):
+            def update(tx):
+                offer = tx.get('offers', 'rover.read')
+                offer['configuration']['robot_descriptor'].update(fields)
+                tx.put('offers', 'rover.read', offer)
+            self.store.execute(update)
+            return next(r for r in self.page(section='robots')['items'] if r['robot_id'] == 'rover')
+
+        self.assertIsNone(publish(battery=83)['battery'])
+        row = publish(battery=0, battery_observed_at=self.now)
+        self.assertEqual((row['battery'], row['battery_observed_at']), (0, self.now))
+        row = publish(battery=83, battery_observed_at=self.now-6)
+        self.assertTrue(row['fresh'])
+        self.assertIsNone(row['battery'])
+        self.assertEqual(row['battery_observed_at'], self.now-6)
+        self.assertIsNone(publish(battery_observed_at=self.now+100)['battery_observed_at'])
+        self.assertIsNone(publish(robot_id='spider', battery_observed_at=self.now)['battery_observed_at'])
+
     def test_rank_filtered_available_robots_and_keep_selection_across_pages(self):
         req = dict(sensors=['lidar'], locomotion='any', localized_in='house')
         goal = dict(world_id='house', x_m=0, y_m=0)

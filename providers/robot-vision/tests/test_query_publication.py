@@ -159,6 +159,59 @@ class BulkQueries(unittest.TestCase):
         self.assertEqual([(entry["offer"]["contract"], entry["expected_registration"]) for entry in writes],
                          [(rolled_back, "old-withdrawal")])
 
+    def test_descriptor_rollback_recovers_only_this_installations_publication(self):
+        descriptor = "robot.descriptor:1"
+        self.defs[descriptor] = dict(name="robot.descriptor", version=1, inputs={}, outputs={})
+        self.states = {descriptor: "ready"}
+        self.assertFalse(self.update())
+        original = self.remote.rows[descriptor].copy()
+        self.assertEqual(original["state"], "ready")
+
+        # A subsequent publication is remembered locally, but the authority
+        # restores the earlier row. A restarted publisher uses the on-disk key.
+        self.revs[descriptor] = "newer-local-revision"
+        restarted = self.publisher()
+        restarted.verify_after = 0
+        self.remote.calls.clear()
+        self.assertFalse(self.update(restarted))
+        writes = [args for op, args, _ in self.remote.calls if op == "cap.publish"]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["offers"][0]["expected_registration"], original["registration"])
+        self.assertEqual(self.revs[descriptor], original["registration"])
+
+        # A second publisher using the same authority and resource has its own
+        # installation key. Its ready row stays in control across refreshes.
+        with tempfile.TemporaryDirectory() as other_state:
+            self.cfg["state"] = other_state
+            successor = self.publisher()
+            successor.directory.mkdir(parents=True)
+            successor_id = successor.publication_id([{"offer": {"contract": descriptor}}])
+        for proof in (successor_id, original["published_by"][:-1] + "x", "vision-query-legacy"):
+            self.remote.rows[descriptor].update(registration="successor", published_by=proof)
+            self.advertised.clear()
+            self.remote.calls.clear()
+            self.assertFalse(self.update(restarted))
+            self.assertFalse(any(op in ("cap.offer", "cap.publish") for op, _, _ in self.remote.calls))
+            self.assertEqual(self.remote.rows[descriptor]["registration"], "successor")
+
+    def test_persisted_offline_descriptor_replayed_after_recovery_keeps_ownership(self):
+        name = "robot.descriptor:1"
+        self.defs[name] = dict(name="robot.descriptor", version=1, inputs={}, outputs={})
+        self.p.directory.mkdir(parents=True)
+        plan_id = "vision-query-legacy"
+        entry = self.p.make_entry(name, "offline", None)
+        plan = dict(id=plan_id, absent=[name],
+                    arguments=dict(self.p.scope, offers=[entry], publication_id=plan_id))
+        path = self.p.directory / (plan_id + ".json")
+        path.write_text(json.dumps(plan))
+        self.states = {name: "ready"}
+        self.assertFalse(self.update())
+        row = self.remote.rows[name]
+        self.assertEqual(row["state"], "ready")
+        restarted = self.publisher()
+        self.assertTrue(restarted.own_descriptor(name, row))
+        self.assertEqual(restarted.changed_publication_id(name, plan_id), row["published_by"])
+
     def test_stop_fences_a_pending_restore_even_if_the_old_offline_row_is_still_visible(self):
         self.states=dict(list(self.states.items())[:2]);self.remote.fail_before=True
         self.assertTrue(self.update())

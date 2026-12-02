@@ -4,6 +4,7 @@ import contextlib
 import json
 import sqlite3
 import time
+from .output_battery import OutputBattery
 from .stream_router import decode
 
 
@@ -18,6 +19,8 @@ class Rover:
         self.clock = clock
         self.require_provider_ready = require_provider_ready
         self.descriptors = {}
+        relay_resource = resources.get('device.outputs.stream:1')
+        self.output_battery = OutputBattery(self, 'rover', relay_resource) if relay_resource else None
         self.browsers = set()
         self.intent = asyncio.Queue(1)
         self.sequence = 0
@@ -36,6 +39,8 @@ class Rover:
     @control_ready.setter
     def control_ready(self, value):
         self._control_ready = value
+        if not value and getattr(self, 'output_battery', None) is not None:
+            self.output_battery.battery_connected = False
         if not value and getattr(self, 'drive_owner', None) is not None:
             self.drive_owner.detach()
 
@@ -87,15 +92,15 @@ class Rover:
             self._queues.pop(record, None)
 
     def broadcast(self, lane, message):
-        if lane == "control" and getattr(self, "drive_guard", None) is not None:
-            metadata, _ = decode(message)
-            if getattr(self, 'drive_owner', None) is not None:
-                self.drive_owner.observe(metadata)
-            battery = metadata.get("battery_percent")
-            descriptor = self.descriptors.get("device.outputs.stream:1", {})
-            if (descriptor and all(metadata.get(k) == descriptor.get(k) for k in ("authority","epoch","generation"))
-                    and type(battery) in (int,float) and 0 <= battery <= 100):
-                self.drive_battery = (time.monotonic(),battery)
+        if lane == 'control':
+            observer = getattr(self, 'output_battery', None)
+            owner = getattr(self, 'drive_owner', None)
+            if observer is not None or owner is not None:
+                metadata, _ = decode(message)
+                if observer is not None:
+                    observer.observe(metadata)
+                if owner is not None and getattr(self, 'drive_guard', None) is not None:
+                    owner.observe(metadata)
         if lane in ('vision', 'map'):
             metadata, unused = decode(message)
             if lane == 'vision' and metadata.get('type') in ('sensor_manifest', 'world_snapshot'):

@@ -14,11 +14,12 @@ import ssl
 import time
 import tempfile
 from collections import Counter
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from .runtime_metrics import metrics
-from . import checkpoint_peer, fresh_reads
+from . import checkpoint_delta, checkpoint_peer, fresh_reads
 from .completion_receipts import terminal_outcome
 from .checkpoint_archive import CheckpointArchive, CustodyPending
 from .app import Application
@@ -396,6 +397,7 @@ class CheckpointHelper:
         self.publication_membership = None
         self.replication = "unobserved"
         self.health_proof = None
+        self.receipt_delta_peers = {}
         self.replica_blocks = {}
         self.witness_reference_epoch = None
         self.catchup_reference_epoch = None
@@ -544,9 +546,8 @@ class CheckpointHelper:
         return linked
 
     async def _chunk_call(self, operation, *args):
-        # Resolving the chunks property takes the checkpoint-store mutex.
-        # Move that lookup into the worker too, so pruning or fsync cannot
-        # block HTTP health and grant handling on the event loop.
+        # Lazy initialization takes the checkpoint-store mutex. Keep both
+        # that lookup and disk I/O off the event loop that serves health.
         return await asyncio.to_thread(
             lambda: getattr(self.store.chunks, operation)(*args))
 
@@ -588,27 +589,56 @@ class CheckpointHelper:
         await self.validate(b)
         return {"receipts": receipts}
 
-    async def store_batch(self, blocks, *, peer=False):
+    async def store_batch(self, blocks, *, peer=False, copy_binding=None):
         if not isinstance(blocks, list) or not 1 <= len(blocks) <= UPLOAD_BATCH_BLOCKS:
             raise CheckpointError("Bounded nonempty checkpoint block batch required")
         # Account for per-block base64 padding without decoding an oversized batch.
         size = 0
         seen = set()
         for block in blocks:
-            if not isinstance(block, dict) or not isinstance(block.get("data"), str):
+            if not isinstance(block, dict):
                 raise CheckpointError("Encoded controller block required")
             digest = valid_digest(block.get("digest"))
-            data = block["data"]
-            if not data or len(data) % 4 or len(data) > ((BLOCK_BYTES + 2) // 3) * 4:
-                raise CheckpointError("Invalid checkpoint block size")
-            padding = 2 if data.endswith("==") else int(data.endswith("="))
-            size += len(data) // 4 * 3 - padding
+            if peer and "copy_v1" in block:
+                length = block.get("bytes")
+                if type(length) is not int or not 0 < length <= BLOCK_BYTES:
+                    raise CheckpointError("Invalid expanded checkpoint block size")
+                size += length
+            else:
+                data = block.get("data")
+                if (not isinstance(data, str) or not data or len(data) % 4 or
+                        len(data) > ((BLOCK_BYTES + 2) // 3) * 4):
+                    raise CheckpointError("Invalid checkpoint block size")
+                padding = 2 if data.endswith("==") else int(data.endswith("="))
+                size += len(data) // 4 * 3 - padding
             if digest in seen or size > UPLOAD_BATCH_BYTES:
                 raise CheckpointError("Duplicate or oversized checkpoint block batch")
             seen.add(digest)
         def persist():
+            decoded = {}
+            base_keys = {}
+            read_base = lru_cache(maxsize=8)(self.store.chunks.get)
+            def expand_copy(block):
+                base = block.get("basis")
+                prefix = block.get("receipt_prefix")
+                if not copy_binding or not isinstance(base, dict) or not isinstance(prefix, str):
+                    raise CheckpointError("Receipt copy lacks a current signed basis")
+                identity = (base.get("service_id"), base.get("sequence"), base.get("digest"), prefix)
+                if identity not in base_keys:
+                    buckets = self.store.receipt_buckets(base, copy_binding)
+                    base_keys[identity] = {b["digest"] for b in buckets.get(prefix, {}).get("blocks", [])}
+                permitted = base_keys[identity]
+                def read(key):
+                    if key not in permitted:
+                        raise CheckpointError("Receipt copy basis has expired")
+                    return read_base(key)
+                return checkpoint_delta.expand(block, read)
             try:
-                decoded = {block["digest"]: base64.b64decode(block["data"], validate=True) for block in blocks}
+                for block in blocks:
+                    decoded[block["digest"]] = (expand_copy(block) if peer and "copy_v1" in block
+                                                else base64.b64decode(block["data"], validate=True))
+            except (CheckpointError, ChunkError):
+                raise
             except (ValueError, TypeError):
                 raise CheckpointError("Invalid controller block encoding")
             if peer:
@@ -620,7 +650,8 @@ class CheckpointHelper:
     async def replicate_chunks(self, b, packet, targets):
         refs = state_blocks(packet["payload"]["state"])
         if refs is not None:
-            results = await asyncio.gather(*(checkpoint_peer.replicate(self, target, b, refs, metrics)
+            receipts = {s["prefix"]: s for s in packet["payload"]["state"]["shards"] if s["kind"] == "_receipt"}
+            results = await asyncio.gather(*(checkpoint_peer.replicate(self, target, b, refs, metrics, receipts, checkpoint_ref(packet))
                                               for target in targets), return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException):
@@ -1182,12 +1213,13 @@ class CheckpointHelper:
                         raise CheckpointError("Invalid bounded block upload")
                     reply["result"] = await asyncio.to_thread(self.store_block, block, peer=True)
                 elif message["type"] == "checkpoint.chunk.put_many":
-                    reply["result"] = {"receipts": await self.store_batch(message.get("blocks"), peer=True)}
+                    reply["result"] = {"receipts": await self.store_batch(message.get("blocks"), peer=True, copy_binding=b)}
                 elif message["type"] == "checkpoint.chunk.get_many":
                     reply["result"] = {"blocks": await asyncio.to_thread(
                         checkpoint_peer.read_batch, self, message.get("blocks"),
                         binding=b if all(b.get(k) == v for k, v in worker.items()) else None,
-                        reference=message.get("offered_checkpoint"), session=worker)}
+                        reference=message.get("offered_checkpoint"), session=worker,
+                        receipt_basis=message.get("receipt_basis"))}
                 elif message["type"] == "checkpoint.chunk.get":
                     key = valid_digest(message.get("chunk", {}).get("digest"))
                     raw = await self._chunk_call("get", key)
@@ -1232,6 +1264,9 @@ class CheckpointHelper:
                 reply["result"]["retained"]=await asyncio.to_thread(self.store.retained)
             else:
                 raise Fault("Unknown helper operation",400)
+            if message.get("receipt_copy_v1") is True and message["type"] in (
+                    "checkpoint.get", "checkpoint.chunk.missing", "checkpoint.chunk.put_many"):
+                reply["result"]["receipt_copy_v1"] = True
         except (CheckpointError,ChunkError,Fault,KeyError,TypeError,ValueError) as error:
             reply.update(status=getattr(error,"status",409),error=str(error),result={})
         except (asyncio.TimeoutError,OSError):

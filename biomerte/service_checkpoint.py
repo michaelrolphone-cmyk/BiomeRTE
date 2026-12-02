@@ -114,6 +114,7 @@ class CheckpointStore:
         self._chunks = None
         # Transfer history is disposable. It is never a custody receipt or a failover head.
         self._transfer_roots = {}
+        self._receipt_bases = {}
         self._orphan_scan_after = 0
         self._pull_blocks = set()
         self._pull_cancelled = None
@@ -150,10 +151,11 @@ class CheckpointStore:
 
     @property
     def chunks(self):
-        with self.lock:
-            if self._chunks is None:
-                self._chunks = ChunkStore(self.path + ".chunks")
-            return self._chunks
+        if self._chunks is None:
+            with self.lock:
+                if self._chunks is None:
+                    self._chunks = ChunkStore(self.path + ".chunks")
+        return self._chunks
 
     def require_chunks(self, state):
         try:
@@ -261,6 +263,36 @@ class CheckpointStore:
             if not row:
                 raise CheckpointError("Requested retained checkpoint is unavailable")
             return json.loads(row[0])
+
+    def receipt_buckets(self, reference, current_binding, *, offered=False):
+        """Read only retained signed receipts of this placement. Never extend an offer pin."""
+        if not isinstance(reference, dict) or reference.get("service_id") != self.service_id:
+            return {}
+        key = reference.get("digest")
+        if not isinstance(key, str) or type(reference.get("sequence")) is not int:
+            return {}
+        with self.lock:
+            entry = self._transfer_roots.get(key)
+            pinned = (entry and entry["binding"] == current_binding and same_ref(entry["ref"], reference)
+                      and entry["until"] > time.monotonic())
+            if offered and not (pinned and entry["requested"]):
+                return {}
+            retained = self.db.execute("SELECT 1 FROM archive WHERE digest=? AND sequence=?",
+                                       (key, reference["sequence"])).fetchone()
+            if not retained and not pinned:
+                return {}
+            cached = self._receipt_bases.get(key)
+            if cached is None:
+                packet = json.loads(entry["raw"]) if pinned else self.get(reference)
+                payload = self.verify(packet)
+                if not same_ref(checkpoint_ref(packet), reference) or payload["state"].get("format") != STATE_FORMAT:
+                    return {}
+                buckets = {s["prefix"]: s for s in payload["state"]["shards"] if s["kind"] == "_receipt"}
+                cached = payload.get("binding"), buckets
+                if len(self._receipt_bases) >= 4:
+                    self._receipt_bases.pop(next(iter(self._receipt_bases)))
+                self._receipt_bases[key] = cached
+            return cached[1] if cached[0] == current_binding else {}
 
     def _offered(self, reference, current_binding):
         entry = self._transfer_roots.get(reference.get("digest"))

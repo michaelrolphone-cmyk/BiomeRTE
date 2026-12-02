@@ -70,6 +70,20 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.text(os.path.join(self.root, 'effects')), 'once\n')
         with self.assertRaises(ValueError):
             runner.ensure(self.root, 'one', 'different', argv, request)
+
+    def test_output_delivery_keeps_original_runner_identity_across_upgrade_and_rollback(self):
+        argv = self.argv()
+        for operation, first_uses_supervisor in [('old', False), ('new', True)]:
+            plain = {'operation': operation, 'inputs': {}}
+            retained = dict(plain, deliver_retained_output=True)
+            first, resumed = (retained, plain) if first_uses_supervisor else (plain, retained)
+            runner.ensure(self.root, operation, 'sig', argv, first)
+            runner.ensure(self.root, operation, 'sig', argv, resumed)
+            directory = runner.location(self.root, operation)
+            self.assertEqual(self.wait(directory)['state'], 'finished')
+            self.assertEqual(runner.read(os.path.join(directory, 'request.json'))['request'], plain)
+            self.assertEqual(runner.read(os.path.join(directory, 'input.json')), first)
+        self.assertEqual(self.text(os.path.join(self.root, 'effects')), 'once\nonce\n')
     def test_runner_survives_requesting_process_death(self):
         argv = self.argv(.4)
         script = ("from biomerte.command_runner import ensure; import os; "
@@ -422,6 +436,48 @@ if __name__ == '__main__':
 
 
 class DockerDeliveryRecoveryTests(unittest.TestCase):
+    def test_supervisor_uploads_retained_docker_output_once(self):
+        import base64
+        import hashlib
+        from tests.test_docker_cli import adapter
+
+        publications = []
+        class Delivery(Remote):
+            def call(self, name, args, rid=None):
+                if name == 'artifact.put':
+                    raw = base64.b64decode(args['data'])
+                    publications.append(raw)
+                    return {'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}
+                if name == 'provider.claim':
+                    from biomerte.api import schema
+                    return {'state': 'claimed', 'output_schema': schema(adapter['OUTPUTS'])}
+                return super().call(name, args, rid)
+
+        with tempfile.TemporaryDirectory() as root:
+            remote = Delivery()
+            config = dict(executable=sys.executable, spool=root, workspace=root, client_config=root, socket='/unused')
+            action = dict(id='docker-output', contract='docker.cli:1', provider=remote.node, resource='docker',
+                          guard='slot', lease='lease', generation=1, inputs={'argv': [
+                              '-c', 'import sys;print("out");sys.stderr.write("err");sys.exit(7)']})
+            offer = dict(contract=action['contract'], resource=action['resource'], argv=[sys.executable])
+            worker = Worker(os.path.join(root, 'worker.sqlite'), remote, [offer], None)
+            self.addCleanup(worker.db.close)
+            worker.db.execute('INSERT INTO fences VALUES(?,?,?)', ('slot', 1, 'lease'))
+
+            def launch(directory, operation, signature, argv, request, timeout):
+                path = os.path.dirname(request['progress_path'])
+                os.makedirs(path, exist_ok=True)
+                adapter['execute'](config, request['inputs'], remote, request['progress_path'],
+                                   deliver_retained_output=request.get('deliver_retained_output', False))
+                return {'state': 'finished', 'returncode': 0}
+
+            with mock.patch.object(runner, 'ensure', side_effect=launch) as start:
+                worker.perform(action)
+            start.assert_called_once()
+            self.assertEqual(publications, [b'out\n', b'err'])
+            result = remote.results[action['id']]['result']
+            self.assertEqual((result['exit_code'], result['stdout'], result['stderr']), (7, 'out\n', 'err'))
+
     def test_upload_failure_keeps_exact_completion_without_reexecution(self):
         import types,hashlib,base64
         path=os.path.join(os.path.dirname(__file__),'..','providers','pi-docker','docker_cli.py')
