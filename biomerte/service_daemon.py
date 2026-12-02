@@ -671,30 +671,40 @@ class CheckpointHelper:
             self.replication = "degraded"
             raise CustodyPending()
 
+    def defer_join_probe(self, binding, target, base, sizes):
+        worker = target["worker_id"]
+        key = self.replica_key(binding, target)
+        previous, due, failed_sequence = self.join_probes.get(worker, (None, 0, None))
+        now = time.monotonic()
+        if previous == key and failed_sequence is not None:
+            # A new owner root isn't peer progress. The coordinator advertises a
+            # push base only after the standby acknowledged that exact root.
+            if now < due and base["sequence"] <= failed_sequence:
+                return True
+            del self.join_probes[worker]
+            return False
+        known = self.replica_blocks.get(key)
+        if known is None:
+            return False
+        changed = sizes.keys() - known
+        if len(changed) <= UPLOAD_BATCH_BLOCKS and sum(sizes[k] for k in changed) <= UPLOAD_BATCH_BYTES:
+            return False
+        if previous == key and now < due:
+            return True
+        # Periodically check a large delta for blocks already staged by the
+        # independent pull, even before the next complete root is acknowledged.
+        self.join_probes[worker] = key, now + CATCHUP_LARGE_PROBE_S, None
+        return previous != key
+
     async def custody_targets(self, b, packet, targets, joining, reaffirm):
         selected = targets
         if targets and joining and getattr(self, "archive", None):
             sizes = state_blocks(packet["payload"]["state"]) or {}
             selected = []
             for target in targets:
-                identity = target["worker_id"], target["worker_incarnation"]
-                key = self.replica_key(b, target)
-                known = self.replica_blocks.get(key)
-                if identity in joining and known is not None:
-                    changed = sizes.keys() - known
-                    if len(changed) > UPLOAD_BATCH_BLOCKS or sum(sizes[d] for d in changed) > UPLOAD_BATCH_BYTES:
-                        # A cold pull continues independently. Occasionally check
-                        # the peer's actual inventory: it can already have staged
-                        # new blocks since acknowledging its last complete root.
-                        now = time.monotonic()
-                        previous, due = self.join_probes.get(target["worker_id"], (None, 0))
-                        if previous != key:
-                            self.join_probes[target["worker_id"]] = (key, now + CATCHUP_LARGE_PROBE_S)
-                            continue
-                        if now < due:
-                            continue
-                        self.join_probes[target["worker_id"]] = (key, now + CATCHUP_LARGE_PROBE_S)
-                selected.append(target)
+                base = joining.get((target["worker_id"], target["worker_incarnation"]))
+                if base is None or not self.defer_join_probe(b, target, base, sizes):
+                    selected.append(target)
         try:
             await self.ensure_remote_custody(b, packet, selected, reaffirm)
         except CustodyPending:
@@ -742,10 +752,13 @@ class CheckpointHelper:
             raise Fault("Witness restart requires every configured replica",503)
         body={"binding":b,"local_durable":True,
               "checkpoint":dict(checkpoint_ref(packet),package=packet),"targets":targets}
+        chunks_ready = False
         async def replicate(publication, recipients):
+            nonlocal chunks_ready
             if recipients:
                 with metrics.checkpoint_stage("replicate_chunks"):
                     await self.replicate_chunks(b, packet, recipients)
+                chunks_ready = True
             with metrics.checkpoint_stage("replicate_request"):
                 return await self.transport.request("/api/service-checkpoints/replicate", publication)
 
@@ -775,12 +788,17 @@ class CheckpointHelper:
                     raise CheckpointError("Unsupported controller replication policy")
                 # Refresh exact identities. Retry regular members. A peer that
                 # is still catching up may use independent custody for this root.
-                current_workers = await self.publication_workers(b, refresh=True)
                 # Do not repeat a timed-out transfer to the same incarnation
                 # before trying independent archive custody for this exact root.
                 failed_peer = targets[0] if len(targets) == 1 and (
                         isinstance(failure, (OSError, asyncio.TimeoutError))
                         or getattr(failure, "status", 0) in (502, 503, 504, 507)) else None
+                if failed_peer and not chunks_ready:
+                    base = joining.get((failed_peer["worker_id"], failed_peer["worker_incarnation"]))
+                    if base is not None:
+                        self.join_probes[failed_peer["worker_id"]] = (
+                            self.replica_key(b, failed_peer), time.monotonic() + CATCHUP_LARGE_PROBE_S, base["sequence"])
+                current_workers = await self.publication_workers(b, refresh=True)
                 acknowledged_targets = [row for worker,row in current_workers.items()
                                         if worker != self.config["worker_id"] and row != failed_peer and not (
                                             (worker, row["worker_incarnation"]) in joining and
