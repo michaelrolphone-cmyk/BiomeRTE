@@ -197,6 +197,9 @@ def send(tx, ctx, to, body, correlation=''):
     from .delegation_evidence import WINDOW, window_body
     if to == WINDOW:
         msg['body'], msg['verified_lease_window'] = window_body(tx, ctx, body, correlation)
+        if body.get('event')=='qualification_complete':
+            from .delegated_stream_window import record_marker
+            record_marker(tx,ctx,msg)
     tx.put('messages', msg['id'], msg)
     from .knowledge import put
     put(tx, ctx, 'message.' + msg['id'], msg, type='mail')

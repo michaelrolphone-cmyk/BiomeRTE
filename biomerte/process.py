@@ -568,6 +568,8 @@ def _compact_assistant_temporaries(run, version):
 
 
 def tick(tx, ctx, budget=64):
+    from . import delegated_stream_window
+    delegated_stream_window.expire(tx, ctx)
     from .api import events_after
     budget = max(1, min(256, budget))
     providers.promote(tx, ctx)

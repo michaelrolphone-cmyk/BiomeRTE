@@ -93,6 +93,21 @@ Use a fresh request ID for each new observation. A message with
 controller's observation timestamp. Signed subsequent `cap.release` operations
 are retained with the original wait, including releases received after timeout.
 
+For the 32-minute qualification, the coordinator adds `completion_token_sha256`
+to the delegation context and keeps the random token private. The Grok claimant
+opens both stream sessions, then uses its own Mac terminal lease to run the
+installed `delegated_stream_runner.py` with the wait ID and terminal operation
+ID. Once that supervised command is running, the same claimant calls
+`delegation.stream_window.start` with its private `claim_proof`, `claimant`,
+`id`, ordered `leases` and `sessions`, and `runner_operation`.
+
+The enrolled terminal sends signed pulses for that one pair. A gap over ten
+seconds, a changed fence or lost runner custody ends the hold. After the full
+interval and independent checks, the coordinator sends `qualification_complete`
+to the same address and correlation with `delegation_id` and `completion_token`.
+The controller records the marker ID and both release outcomes. Read
+`delegation.get` to confirm the stored result and parent `run_state`.
+
 The gateway advertises events on both MCP transports. The host persists
 subscriptions and cursors alongside its outbound link key. It verifies callback
 ownership and signs webhook deliveries. Transient failures retry with the same
