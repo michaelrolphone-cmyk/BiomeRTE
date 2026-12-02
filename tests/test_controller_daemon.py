@@ -444,6 +444,22 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
                 break
         self.assertEqual([f["id"] for f in poll["result"]["fences"]], [pending["result"]["id"]])
 
+    async def test_poll_exposes_witnessed_fence_while_another_slot_is_publishing(self):
+        self.app.call("cap.define", dict(name="job", inputs={}, outputs={}), "define-job")
+        self.app.call("cap.offer", dict(contract="job:1", provider="board", resource="robot", capacity=2), "offer-job")
+        self.config["witness_wait_s"] = .05
+        first = self.signed("cap.acquire", dict(task="first", contract="job:1", resource="robot"))
+        second = self.signed("cap.acquire", dict(task="second", contract="job:1", resource="robot"))
+        publisher = await self.start_publisher()
+        grant = await self.daemon.dispatch(first)
+        self.assertEqual(grant["status"], 200)
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+        other = await self.daemon.dispatch(second)
+        self.assertEqual(other["status"], 202)
+        poll = await self.daemon.dispatch(self.signed("provider.poll", dict(provider="board")))
+        self.assertEqual([f["id"] for f in poll["result"]["fences"]], [grant["result"]["id"]])
+
     async def test_aliased_operators_only_list_their_own_signatures(self):
         from biomerte.api import Context
         from biomerte.providers import owned_leases

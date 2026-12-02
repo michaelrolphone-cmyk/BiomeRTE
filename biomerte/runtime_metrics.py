@@ -21,6 +21,7 @@ class RuntimeMetrics:
         self.writer_wait = {}
         self.http = Counter()
         self.archive = {}
+        self.checkpoint_stages = {}
         self.archive_warning_at = {}
         self.publications = self.read_publications = self.blocks = 0
         self.first_dirty = self.next_dirty = None
@@ -57,6 +58,17 @@ class RuntimeMetrics:
     def replicated(self, count):
         with self.lock:
             self.blocks += count
+
+    @contextmanager
+    def checkpoint_stage(self, name):
+        started = monotonic()
+        try:
+            yield
+        finally:
+            elapsed = round(1000 * (monotonic() - started), 2)
+            with self.lock:
+                row = self.checkpoint_stages.setdefault(name, dict(count=0, max_ms=0))
+                row.update(count=row['count'] + 1, last_ms=elapsed, max_ms=max(row['max_ms'], elapsed))
 
     def archive_request(self, operation, outcome, started_at):
         # Operation and outcome are protocol labels; never accept an object digest,
@@ -110,6 +122,7 @@ class RuntimeMetrics:
                         publishes_total=self.publications,
                         publishes_on_read_total=self.read_publications,
                         heroku_requests_total=dict(self.http),
+                        checkpoint_stages={stage: dict(row) for stage, row in self.checkpoint_stages.items()},
                         checkpoint_archive_requests={op: dict(row, errors=dict(row['errors']))
                                                      for op, row in self.archive.items()},
                         blocks_replicated_total=self.blocks,

@@ -97,12 +97,14 @@ class CheckpointArchive:
                 logging.getLogger(__name__).warning("Checkpoint archive %s failed (%s) after %.3fs",
                                                      op, outcome, time.monotonic() - started_at)
 
-    async def stage_page(self, binding, ref, refs, page):
-        reply = await self.request("missing", binding, ref, digests=page)
-        missing = reply.get("missing")
-        if (not isinstance(missing, list) or not all(isinstance(key, str) for key in missing)
-                or len(missing) != len(set(missing)) or not set(missing).issubset(page)):
-            raise CheckpointError("Invalid archive missing-block receipt")
+    async def stage_page(self, binding, ref, refs, page, *, warm_delta=False):
+        missing = page
+        if not warm_delta:
+            reply = await self.request("missing", binding, ref, digests=page)
+            missing = reply.get("missing")
+            if (not isinstance(missing, list) or not all(isinstance(key, str) for key in missing)
+                    or len(missing) != len(set(missing)) or not set(missing).issubset(page)):
+                raise CheckpointError("Invalid archive missing-block receipt")
         def encode(group):
             blocks = []
             for key in group:
@@ -111,11 +113,23 @@ class CheckpointArchive:
                     raise CheckpointError("Local bytes differ from signed root")
                 blocks.append(dict(digest=key, bytes=len(raw), data=self.encrypt("block", key, raw)))
             return blocks
-        for group in batches(missing, refs):
+        async def upload(group):
             blocks = await asyncio.to_thread(encode, group)
             ack = await self.request("put", binding, ref, blocks=blocks)
             if ack.get("durable") is not True or ack.get("digests") != group:
                 raise CheckpointError("Partial archive block acknowledgement")
+        groups = iter(batches(missing, refs))
+        for first in groups:
+            second = next(groups, None)
+            if second is None:
+                await upload(first)
+            else:
+                # Immutable, idempotent packs are independent. Settle both
+                # requests before sealing, even after an ambiguous failure.
+                results = await asyncio.gather(upload(first), upload(second), return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
 
     async def seal_root(self, binding, packet, refs):
         ref = checkpoint_ref(packet)
@@ -142,7 +156,12 @@ class CheckpointArchive:
             raise CheckpointError("Complete controller shard root required")
         keys = [key for key in refs if key not in self.sealed_blocks]
         for start in range(0, len(keys), 256):
-            await self.stage_page(binding, ref, refs, keys[start:start + 256])
+            page = keys[start:start + 256]
+            # A warm small delta normally consists entirely of newly written
+            # shards. PUT already checks exact sizes and deduplicates at the
+            # archive. Keep the missing probe on cold or large windows.
+            warm_delta = self.sealed_reference is not None and sum(refs[k] for k in page) <= 2 * 1024 * 1024
+            await self.stage_page(binding, ref, refs, page, warm_delta=warm_delta)
         await self.seal_root(binding, packet, refs)
 
     async def collect(self, binding, ref):

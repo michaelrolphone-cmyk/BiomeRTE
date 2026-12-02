@@ -10,6 +10,7 @@ import re
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 
 BLOCK_BYTES = 256 * 1024
 UPLOAD_BATCH_BYTES = 4 * BLOCK_BYTES
@@ -97,6 +98,7 @@ class ChunkStore:
         self.lock = threading.RLock()
         self.verified = {}
         self.latest_ctime_ns = {}
+        self.defer_directory_sync = False
 
     def _path(self, key):
         return os.path.join(self.directory, valid_digest(key))
@@ -107,6 +109,19 @@ class ChunkStore:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+    @contextmanager
+    def grouped_writes(self):
+        """One directory barrier covers every rename in this acknowledged batch."""
+        with self.lock:
+            outer = self.defer_directory_sync
+            self.defer_directory_sync = True
+            try:
+                yield
+            finally:
+                self.defer_directory_sync = outer
+                if not outer:
+                    self._sync_directory()
 
     @staticmethod
     def _identity(st):
@@ -164,7 +179,8 @@ class ChunkStore:
                         os.unlink(temporary)
             # A previous writer may have failed or stopped between rename and
             # directory fsync. Existing bytes alone cannot acknowledge that entry.
-            self._sync_directory()
+            if not self.defer_directory_sync:
+                self._sync_directory()
             if not self.has(key, len(raw)):
                 raise ChunkError("Stored block did not verify")
         return {"digest": key, "bytes": len(raw), "durable": True}

@@ -26,7 +26,7 @@ try:
 except ModuleNotFoundError as exc:
     if exc.name != 'model_runtime': raise
     ModelRuntime = None
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from context_recovery import complete as complete_text
 from context_memory import select_context
 GGUF = 'lmstudio-community/Qwen3.5-9B-GGUF/Qwen3.5-9B-Q4_K_M.gguf'
@@ -317,6 +317,25 @@ def infer(wait):
     mcp.save_json(checkpoint,{'state':'completed','delegation_id':wait['id'],'result':result,'response':response})
     return result
 
+@contextmanager
+def maintain_claim(wait, claimant):
+    stopped = threading.Event()
+
+    def renew():
+        while not stopped.wait(60):
+            try:
+                mcp.invoke('delegation.claim', {'id':wait['id'], 'claimant':claimant},
+                           'renew-' + uuid.uuid4().hex)
+            except Exception as exc:
+                log('Delegation renewal deferred for ' + wait['id'] + ': ' + type(exc).__name__)
+
+    if 'contact_deadline' in wait:
+        threading.Thread(target=renew, name='delegation-renewal', daemon=True).start()
+    try:
+        yield
+    finally:
+        stopped.set()
+
 def handle(db,event):
     ref=event['data']; wid=ref['delegation_id']
     if ref.get('realm')!='site' or event.get('name')!=TOPIC: return
@@ -333,7 +352,8 @@ def handle(db,event):
         if claimed.get('claimant')!=claimant: raise RuntimeError('Claim not confirmed')
     if outcome is None:
         try:
-            result=infer(wait)
+            with maintain_claim(wait, claimant):
+                result=infer(wait)
             outcome={'result':result}
         except Exception as exc:
             outcome={'error':'LM Studio inference failed: '+str(exc)[:1200]}

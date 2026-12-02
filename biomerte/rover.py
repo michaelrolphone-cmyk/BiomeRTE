@@ -7,7 +7,12 @@ import time
 from .stream_router import decode
 
 
+class StalledVision(ConnectionError):
+    """Reopen this subscriber's reservation after its media lane stops delivering."""
+
+
 class Rover:
+    vision_idle_seconds = 15
     def __init__(self, remote, resources, task='rover-server', require_provider_ready=False, clock=None):
         self.remote, self.resources, self.task = remote, resources, task
         self.clock = clock
@@ -131,7 +136,9 @@ class Rover:
                          for lane in descriptor['lanes']]
                 if descriptor.get('expires_at'):
                     lanes.append(asyncio.create_task(self.renew_grant(descriptor)))
-                await asyncio.gather(*lanes)
+                done, _ = await asyncio.wait(lanes, return_when=asyncio.FIRST_COMPLETED)
+                for finished in done:
+                    finished.result()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -218,6 +225,11 @@ class Rover:
                 status = getattr(error, 'status', getattr(error, 'code', None))
                 if status is None:
                     status = getattr(getattr(error, 'response', None), 'status_code', None)
+                close = getattr(error, 'rcvd', None)
+                if isinstance(error, StalledVision):
+                    raise
+                if close and close.code == 1008 and close.reason in ('Stream revoked', 'Stream rejected'):
+                    raise StalledVision(close.reason) from error
                 if status in (403, 404, 409, 410):
                     raise
                 if not attached:
@@ -277,7 +289,24 @@ class Rover:
                 task=None
             async def receive():
                 revision=None
-                async for message in socket:
+                messages = socket.__aiter__()
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self.vision_idle_seconds
+                while True:
+                    try:
+                        if lane == 'vision':
+                            message = await asyncio.wait_for(anext(messages), max(0, deadline - loop.time()))
+                            meta, _ = decode(message, descriptor['limits']['max_message_bytes'], lane=lane)
+                            if meta.get('type') not in ('sensor_manifest', 'world_snapshot', 'stream_status'):
+                                deadline = loop.time() + self.vision_idle_seconds
+                        else:
+                            message = await anext(messages)
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError as error:
+                        if lane == 'vision':
+                            raise StalledVision('Vision stream stopped delivering data') from error
+                        raise
                     if lane=='control' and self.require_provider_ready:
                         metadata,_=decode(message,descriptor['limits']['max_message_bytes'])
                         if metadata.get('type')=='stream_status':

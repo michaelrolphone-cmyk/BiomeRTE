@@ -131,6 +131,39 @@ class Delegation(unittest.TestCase):
         st.change('events/unsubscribe',self.params,'owner','grant')
         self.assertFalse(st.active());st.close()
 
+    def test_capability_wait_expires_without_claim_or_renewal_and_releases_submission(self):
+        self.call('routine.expose', {'name': self.definition['name'], 'capability': 'agent.test.delegate',
+                                    'version': 1}, 'expose')
+        now = time.time()
+        with patch('time.time', side_effect=lambda: now):
+            for claimed in (False, True):
+                operation = 'test-claimed' if claimed else 'test-unclaimed'
+                self.call('cap.submit', {'operation': operation, 'contract': 'agent.test.delegate:1',
+                                         'inputs': {'observation': 'health check'}}, operation)
+                self.tick()
+                action = self.call('cap.status', {'operation': operation})
+                wait, = self.call('process.waits', {'run': action['child']})
+                if claimed:
+                    args = {'id': wait['id'], 'claimant': 'worker-1'}
+                    self.call('delegation.claim', args, 'initial')
+                    now += 600
+                    renewed = self.call('delegation.claim', args, 'renew')
+                    self.assertGreater(renewed['contact_deadline'], wait['contact_deadline'])
+                    now = wait['contact_deadline'] + 1
+                    self.tick()
+                    self.assertEqual(self.call('cap.status', {'operation': operation})['state'], 'claimed')
+                    now = renewed['contact_deadline'] + 1
+                else:
+                    now = wait['contact_deadline'] + 1
+                with self.assertRaises(Fault):
+                    self.call('delegation.claim', {'id': wait['id'], 'claimant': 'worker-1'}, 'late-'+operation)
+                self.tick()
+                result = self.call('cap.status', {'operation': operation})
+                self.assertEqual(result['state'], 'failed')
+                self.assertIn('unknown' if claimed else 'without a worker', result['result']['error'])
+                self.assertGreater(result['expires_at'], now)
+                self.assertEqual(self.call('cap.lease', {'lease': result['lease']}, 'lease-'+operation)['state'], 'released')
+
     def test_filters_rotation_revocation_cancel(self):
         st=self.store()
         self.params['arguments']={'workflow':'unrelated'}

@@ -151,8 +151,8 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
             newer = store.advance(dict(state, shards=state["shards"]+[shard(12)]), binding)
             await archive.seal(binding, newer)
             pending = [op.kwargs["digests"] for op in archive.request.await_args_list if op.args[0] == "missing"]
-            self.assertEqual(len(pending), 1)
-            self.assertEqual(len(pending[0]), 1)
+            self.assertEqual(pending, [])
+            self.assertEqual([c.args[0] for c in archive.request.await_args_list], ["put", "seal"])
             self.assertEqual(len(objects.blocks), 12)
             self.assertEqual(objects.head, checkpoint_ref(packet))
 

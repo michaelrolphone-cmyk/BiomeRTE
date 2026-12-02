@@ -15,17 +15,22 @@ class LocalConnection(http.client.HTTPConnection):
     def __init__(self,path):
         super().__init__('localhost',timeout=None)
         self.stream_socket=None
+        self.aborted = threading.Event()
         self.path=path
     def connect(self):
         self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
         self.sock.settimeout(None)
         self.stream_socket=self.sock
+        if self.aborted.is_set():
+            self.sock.close()
+            raise ConnectionAbortedError()
         self.sock.connect(self.path)
 
     def abort(self):
         # HTTP/1.0 getresponse() clears self.sock while its response body still
         # owns the descriptor. Retain that socket so lease loss can interrupt
         # an otherwise valid idle stream read.
+        self.aborted.set()
         if self.stream_socket is not None:
             try:self.stream_socket.shutdown(socket.SHUT_RDWR)
             except OSError:pass
@@ -39,6 +44,50 @@ def exact(source,size):
         if not value:raise EOFError()
         parts.append(value);size-=len(value)
     return b''.join(parts)
+
+
+class LiveFeed:
+    """Reconnect the Unix feed independently from its authorized router socket."""
+
+    def __init__(self, path, lane):
+        self.path = path
+        self.target = '/v1/live/map' if lane == 'map' else '/v1/live'
+        self.connection = self.response = None
+        self.closed = threading.Event()
+
+    def abort(self):
+        self.closed.set()
+        connection = self.connection
+        if connection:
+            connection.abort()
+
+    def read(self):
+        while not self.closed.is_set():
+            try:
+                if self.response is None:
+                    self.connection = LocalConnection(self.path)
+                    if self.closed.is_set():
+                        break
+                    self.connection.request('GET', self.target)
+                    self.response = self.connection.getresponse()
+                    if self.response.status != 200:
+                        raise RuntimeError('live_feed_unavailable')
+                size, = struct.unpack('!I', exact(self.response, 4))
+                if not 4 <= size <= 16 * 1024 * 1024:
+                    raise ValueError('live_frame_size')
+                return exact(self.response, size)
+            except (OSError, EOFError, http.client.HTTPException):
+                self.close_source()
+                self.closed.wait(.25)
+        self.close_source()
+        raise EOFError('live feed closed')
+
+    def close_source(self):
+        if self.connection is not None:
+            self.connection.abort()
+        if self.response is not None:
+            self.response.close()
+        self.connection = self.response = None
 
 
 PUBLISHER_BINDING = ('id', 'authority', 'epoch', 'generation', 'contract', 'resource', 'provider')
@@ -207,7 +256,6 @@ class VisionStreams:
             lifecycle = PublisherGrant(grant)
         while not stop.is_set():
             local=None
-            response=None
             active=None
             expiry=None
             disconnected=None
@@ -241,20 +289,14 @@ class VisionStreams:
                             await asyncio.gather(clock_start, return_exceptions=True)
                             await clock.close()
                         continue
-                    local=LocalConnection(self.socket_path)
+                    local=LiveFeed(self.socket_path, grant['lane'])
                     self.connections[key]=local
                     if stop.is_set():return
                     expiry=asyncio.create_task(close_at_expiry(wire, active, local))
                     disconnected=asyncio.create_task(abort_on_wire_close(wire,local))
-                    await asyncio.to_thread(local.request,'GET','/v1/live'+('/map' if grant['lane']=='map' else ''))
-                    response=await asyncio.to_thread(local.getresponse)
-                    if response.status!=200:raise RuntimeError('live_feed_unavailable')
                     while not stop.is_set():
                         stage='local_read'
-                        header=await asyncio.to_thread(exact,response,4)
-                        size=struct.unpack('!I',header)[0]
-                        if not 4 <= size <= 16 * 1024 * 1024:raise ValueError('live_frame_size')
-                        value=await asyncio.to_thread(exact,response,size)
+                        value=await asyncio.to_thread(local.read)
                         metadata,image=decode(value,16 * 1024 * 1024,lane=grant["lane"])
                         # A slow transport resumes at fresh input rather than
                         # draining old images buffered before reconnection.
@@ -302,7 +344,6 @@ class VisionStreams:
                     disconnected.cancel()
                     await asyncio.gather(disconnected,return_exceptions=True)
                 if local:local.abort()
-                if response is not None:response.close()
                 if self.connections.get(key) is local:self.connections.pop(key,None)
 
     def close(self):

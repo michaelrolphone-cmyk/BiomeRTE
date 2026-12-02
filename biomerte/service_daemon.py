@@ -389,6 +389,7 @@ class CheckpointHelper:
         self.push_bases = {}
         self.catchup_progress = dict(phase="idle", completed=0, failures=0)
         self.membership_dirty = False
+        self.publication_membership = None
         self.replication = "unobserved"
         self.health_proof = None
         self.replica_blocks = {}
@@ -493,6 +494,11 @@ class CheckpointHelper:
         peers = [row for worker, row in workers.items() if worker != self.config["worker_id"]]
         if self.config.get("authority_kind") != "controller" or not peers:
             return workers
+        identities = frozenset(self.replica_key(b, peer) for peer in peers)
+        cached = getattr(self, "publication_membership", None)
+        if (not refresh and not getattr(self, "membership_dirty", False) and cached and cached[0] == identities
+                and time.monotonic() < cached[1]):
+            return cached[2]
         # A successful commit still needs every candidate's exact durable ACK.
         # A stale warm identity therefore fails closed into fresh link discovery.
         if (not refresh and not getattr(self, "membership_dirty", False)
@@ -516,14 +522,20 @@ class CheckpointHelper:
                 except (CheckpointError, ChunkError):
                     # Recover correctly by asking for the actual missing digests.
                     self.replica_blocks.pop(key, None)
-            return {worker: row for worker, row in linked.items()
-                    if (worker, row["worker_incarnation"]) not in self.catching_up
-                    or (worker, row["worker_incarnation"]) in self.push_bases}
-        if not refresh and any(self.replica_key(b, target) not in self.replica_blocks
-                               for worker, target in linked.items() if worker != self.config["worker_id"]):
+            linked = {worker: row for worker, row in linked.items()
+                      if (worker, row["worker_incarnation"]) not in self.catching_up
+                      or (worker, row["worker_incarnation"]) in self.push_bases}
+        elif not refresh and any(self.replica_key(b, target) not in self.replica_blocks
+                                 for worker, target in linked.items() if worker != self.config["worker_id"]):
             observed, linked = await self.status(observation)
-        if not refresh:
+            # Registration is not evidence of usable custody after the exact
+            # helper's status probe failed. Its next contact can restore it.
+            responsive = {row["worker_id"] for row in observed["workers"]
+                          if row.get("status") == 200 and (row.get("result") or {}).get("durable") is True}
+            linked = {worker: row for worker, row in linked.items()
+                      if worker == self.config["worker_id"] or worker in responsive}
             await self.seed_verified_blocks(b, observed, linked)
+        self.publication_membership = (identities, time.monotonic() + 10, linked)
         return linked
 
     async def _chunk_call(self, operation, *args):
@@ -589,7 +601,12 @@ class CheckpointHelper:
             if digest in seen or size > UPLOAD_BATCH_BYTES:
                 raise CheckpointError("Duplicate or oversized checkpoint block batch")
             seen.add(digest)
-        return await asyncio.to_thread(lambda: [self.store_block(block, peer=peer) for block in blocks])
+        def persist():
+            # Stage accounting takes the store mutex before the chunk mutex.
+            # Keep that order, and return receipts only after the shared fsync.
+            with self.store.lock, self.store.chunks.grouped_writes():
+                return [self.store_block(block, peer=peer) for block in blocks]
+        return await asyncio.to_thread(persist)
 
     async def replicate_chunks(self, b, packet, targets):
         refs = state_blocks(packet["payload"]["state"])
@@ -660,12 +677,15 @@ class CheckpointHelper:
               "checkpoint":dict(checkpoint_ref(packet),package=packet),"targets":targets}
         async def replicate(publication, recipients):
             if recipients:
-                await self.replicate_chunks(b, packet, recipients)
-            return await self.transport.request("/api/service-checkpoints/replicate", publication)
+                with metrics.checkpoint_stage("replicate_chunks"):
+                    await self.replicate_chunks(b, packet, recipients)
+            with metrics.checkpoint_stage("replicate_request"):
+                return await self.transport.request("/api/service-checkpoints/replicate", publication)
 
         acknowledged_targets = targets
         try:
-            await self.ensure_remote_custody(b, packet, targets, reaffirm)
+            with metrics.checkpoint_stage("ensure_remote_custody"):
+                await self.ensure_remote_custody(b, packet, targets, reaffirm)
             publication = body
             if (controller and not targets and not require_all and not getattr(self, "catching_up", ())
                     and self.witness_reference_epoch == b["boot_epoch"]):
@@ -691,12 +711,21 @@ class CheckpointHelper:
                 # Refresh exact identities. Retry regular members. A peer that
                 # is still catching up may use independent custody for this root.
                 current_workers = await self.publication_workers(b, refresh=True)
-                full_peer = targets[0] if len(targets) == 1 and getattr(failure, "status", 0) == 507 else None
+                # Do not repeat a timed-out transfer to the same incarnation
+                # before trying independent archive custody for this exact root.
+                failed_peer = targets[0] if len(targets) == 1 and (
+                        isinstance(failure, (OSError, asyncio.TimeoutError))
+                        or getattr(failure, "status", 0) in (502, 503, 504, 507)) else None
                 acknowledged_targets = [row for worker,row in current_workers.items()
-                                        if worker != self.config["worker_id"] and row != full_peer and not (
+                                        if worker != self.config["worker_id"] and row != failed_peer and not (
                                             (worker, row["worker_incarnation"]) in joining and
                                             (worker, row["worker_incarnation"]) in self.catching_up)]
-                await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
+                cached = getattr(self, "publication_membership", None)
+                if failed_peer and cached:
+                    self.publication_membership = (cached[0], cached[1],
+                        {worker: row for worker, row in cached[2].items() if row != failed_peer})
+                with metrics.checkpoint_stage("ensure_remote_custody"):
+                    await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
                 reply = await replicate(dict(body, targets=acknowledged_targets), acknowledged_targets)
                 self.replication = ("complete" if len(acknowledged_targets) + 1 ==
                     len(self.config["replica_workers"]) else "degraded")
@@ -889,7 +918,8 @@ class CheckpointHelper:
                     if (payload.get("previous_digest") != base["digest"] or payload.get("state") != state
                             or payload.get("binding") != b):
                         await asyncio.to_thread(self.store.select_witnessed, base)
-            packet=await asyncio.to_thread(self.store.advance,state,b)
+            with metrics.checkpoint_stage("local_checkpoint"):
+                packet=await asyncio.to_thread(self.store.advance,state,b)
             ref = checkpoint_ref(packet)
             workers = None
             if self.confirmed_controller_checkpoint == (b, ref):
@@ -1326,7 +1356,8 @@ class AuthorityDaemon:
             # even when snapshot construction already consumed the dirty list.
             self.confirmed_controller_publication = None
             metrics.publish_attempt()
-            result = await publish_controller(self)
+            with metrics.checkpoint_stage("publish_controller"):
+                result = await publish_controller(self)
             # This snapshot came from the exact transaction that constructed
             # the root. Tell the router only after its durable publication.
             for publisher in getattr(self.authority, "stream_publishers", {}).values():

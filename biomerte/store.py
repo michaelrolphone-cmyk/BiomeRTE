@@ -727,6 +727,8 @@ class Store:
                         if kind in ('guards', '_fence_generations'):
                             observed['critical'] = True
                             observed['keys'].add(('resource', key))
+                        if kind == 'guards':
+                            observed['keys'].add(('guard', key))
                         if kind not in ('guards', 'leases', 'actions', '_stream_grants'):
                             continue
                         if kind != 'guards':

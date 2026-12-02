@@ -43,6 +43,18 @@ class FakeClient:
 
 
 class QueryTests(unittest.TestCase):
+    def test_sensor_offer_effects_match_read_and_command_implementations(self):
+        for robot in ("rover", "spider"):
+            cfg = {"provider": "test", "resource": robot, "slots": 4, "robot_id": robot}
+            for contract in adapter.CONTRACTS:
+                settings = adapter.offer(cfg, contract, "ready").get("configuration", {})
+                if contract in adapter.MUTATING_CONTRACTS or contract.startswith((
+                        "robot.world.places.set", "robot.navigate.", "robot.run.",
+                        "robot.explore.")):
+                    self.assertIsNot(settings.get("write"), False, contract)
+                else:
+                    self.assertIs(settings.get("write"), False, contract)
+
     def test_spider_model_offers_reuse_deployed_immutable_contracts(self):
         from biomerte.providers import contract_record
         from biomerte.store import digest

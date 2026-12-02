@@ -269,6 +269,8 @@ async def catch_up_loop(helper, ws, worker, epoch, changed, latest):
             cancelled = threading.Event()
             try:
                 progress["offered_sequence"] = head["checkpoint"]["sequence"]
+                await ws.send_json(dict(type="checkpoint.pulling", service_id=head["service_id"],
+                                        binding=head["binding"], checkpoint=head["checkpoint"]))
                 receipt = await catch_up(helper, head, worker, epoch, cancelled)
                 progress["phase"] = "acknowledge"
                 await ws.send_json(receipt)

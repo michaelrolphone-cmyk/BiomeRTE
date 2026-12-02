@@ -147,7 +147,7 @@ class PoseGraph:
         stamp = sum(interval) / 2
         if not -.05 <= time.monotonic()-stamp <= 1.0:
             return
-        from lidar_fusion import defaults, zone_points
+        from lidar_fusion import vl53l5cx_optics, zone_points
         profile = config if config.get("schema") == "robot.sensor-rig/2" else self.service.robot_definition.get("rig", {})
         rig = profile.get("sensors", ())
         sensors = {s["facing"]: s for s in rig if s.get("type") == "lidar"}
@@ -168,7 +168,7 @@ class PoseGraph:
                 if transform is None:
                     continue
                 matrix = np.asarray(rigid_transform(transform))
-                optics = dict(defaults()["lidar"]["front"], **(mount or sensor.get("depth", {})))
+                optics = dict(vl53l5cx_optics(), **(mount or sensor.get("depth", {})))
                 tick = raw.get("observed_monotonic_us")
                 stream = packet["receiver_id"], packet["boot_id"], raw["id"]
                 if type(tick) is not int or self.seen.get(stream, -1) >= tick:

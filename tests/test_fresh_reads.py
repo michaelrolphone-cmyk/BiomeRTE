@@ -173,6 +173,31 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
             self.daemon.authority.call(self.signed('sensor','provider.claim',dict(provider=self.provider,
                               operation='audited',generation=self.lease['generation'])),False)
 
+    async def test_parameterized_read_uses_the_immutable_contract_and_current_lease(self):
+        app = self.daemon.app
+        app.call('cap.define', dict(name='frames', inputs={'frame_id': 'str?'}, outputs={}), uid())
+        app.call('cap.offer', dict(provider=self.provider, resource='camera', contract='frames:1',
+                                   configuration={'write': False}), uid())
+        def signed(who, method, **args):
+            return self.daemon.authority.call(self.signed(who, method, args), False)
+        lease = signed('holder', 'cap.acquire', task='frame-reader', resource='camera', contract='frames:1')
+        generation = lease['generation']
+        signed('sensor', 'cap.fenced', provider=self.provider, lease=lease['id'], generation=generation)
+        held = signed('holder', 'cap.lease', lease=lease['id'])
+        self.assertEqual((held['state'], held['generation']), ('bound', generation))
+        args = dict(lease=lease['id'], generation=generation, inputs={'frame_id': 'rear-7'},
+                    operation='specific-frame', require_read_only=True)
+        for invalid in ({'camera': 'x'}, {'frame_id': 12}):
+            with self.assertRaises(Fault):
+                signed('holder', 'cap.invoke', **dict(args, inputs=invalid))
+        with self.assertRaises(Fault):
+            signed('other', 'cap.invoke', **args)
+        with self.assertRaises(Fault):
+            signed('holder', 'cap.invoke', **dict(args, generation=generation + 1))
+        action = signed('holder', 'cap.invoke', **args)
+        self.assertEqual(action['inputs'], {'frame_id': 'rear-7'})
+        self.assertTrue(action['require_read_only'])
+
     async def test_lost_private_handout_can_be_relayed_once_on_demand(self):
         from biomerte.fresh_reads import RELAY_REDELIVERY_S
         c = await self.challenge()

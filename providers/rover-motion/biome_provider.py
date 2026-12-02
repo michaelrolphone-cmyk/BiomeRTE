@@ -151,6 +151,28 @@ def register_runner_contracts():
         tuple(supervised_commands.CONTRACTS)+tuple(CONTRACTS)))
     return supervised_commands.CONTRACTS
 
+def retry_loop(stopped, operation, label, interval):
+    """Keep healthy polling responsive and bound traffic during an outage."""
+    failure = None
+    delay = 1.
+    while not stopped.is_set():
+        try:
+            operation()
+        except Exception as error:
+            state = (type(error).__name__, getattr(error, "status", None))
+            if state != failure:
+                print(f"Motion {label} paused: {state[0]} (status={state[1]})",
+                      file=sys.stderr, flush=True)
+            failure = state
+            stopped.wait(delay)
+            delay = min(delay * 2., 60.)
+        else:
+            if failure is not None:
+                print(f"Motion {label} resumed", file=sys.stderr, flush=True)
+            failure = None
+            delay = 1.
+            stopped.wait(interval)
+
 def serve(cfg):
     sys.path.insert(0,cfg.get("worker_runtime",cfg["runtime"]))
     from biomerte.worker import Worker,ActionPool
@@ -164,32 +186,26 @@ def serve(cfg):
         offers=local_offers(cfg)
         worker=Worker(str(state/"worker.sqlite"),remote,offers,None)
         pool=ActionPool(worker,cfg["slots"])
+        published = {}
         def publish():
-            previous=None
-            while not stopped.is_set():
-                try:
-                    ModelBackend(cfg["database"]).read()
-                    status="ready"
-                except (QueryError,ValueError,OSError):status="offline"
-                try:
-                    if status!=previous:
-                        for contract,spec in CONTRACTS.items():
-                            remote.call("cap.define",spec)
-                            args={k:v for k,v in next(o for o in offers if o["contract"]==contract).items() if k!="argv"}
-                            args["state"]=status
-                            args["configuration"]={"execution_custody":True}
-                            remote.call("cap.offer",args)
-                        previous=status
-                except Exception as error:
-                    print("Motion registration retry:",type(error).__name__,file=sys.stderr,flush=True)
-                stopped.wait(2.)
-        publisher=threading.Thread(target=publish,name="motion-registration",daemon=True);publisher.start()
+            try:
+                ModelBackend(cfg["database"]).read()
+                status = "ready"
+            except (QueryError, ValueError, OSError):
+                status = "offline"
+            for offer in offers:
+                contract = offer["contract"]
+                if published.get(contract) == status:
+                    continue
+                remote.call("cap.define", CONTRACTS[contract])
+                args = {k: v for k, v in offer.items() if k != "argv"}
+                args.update(state=status, configuration={"execution_custody": True})
+                remote.call("cap.offer", args)
+                published[contract] = status
+        publisher=threading.Thread(target=retry_loop,args=(stopped,publish,"registration",2.),
+                                   name="motion-registration",daemon=True);publisher.start()
         try:
-            while not stopped.is_set():
-                try:worker.once(pool)
-                except Exception as error:
-                    print("Motion provider retry:",type(error).__name__,file=sys.stderr,flush=True)
-                stopped.wait(.1)
+            retry_loop(stopped, lambda: worker.once(pool), "provider", .1)
         finally:
             stopped.set()
             pool.executor.shutdown(wait=True)

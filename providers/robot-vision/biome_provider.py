@@ -547,11 +547,21 @@ def offer(cfg, contract, state):
             usage["before"] += " Read the gait, pose, calibration and joint commands on the Spider resource."
         if contract == "robot.vision.project_ground:1":
             usage["before"] = "Use confirmed_floor_contact only for a known floor pixel and a qualified current camera-to-floor pose."
-    read_only = contract.split(":")[0] in {
-        "robot.vision.status", "robot.ahrs.status", "robot.ahrs.snapshot", "robot.sonar.snapshot",
-        "robot.metric.status", "robot.odometry", "robot.body.model", "robot.control.model",
-        "robot.motion.status", "robot.tof.status", "robot.radio.status", "robot.world.status",
-        "robot.vision.schemas", "robot.vision.metadata", "robot.vision.rig.status"}
+    # Opt in each read implementation. Configuration, calibration and navigation
+    # can have effects even when some inputs to those contracts only inspect state.
+    read_only = CONTRACTS[contract]["name"] in {
+        "robot.descriptor", "robot.body.model", "robot.control.model", "robot.odometry",
+        "robot.motion.status", "robot.metric.status", "robot.sonar.snapshot",
+        "robot.ahrs.status", "robot.ahrs.snapshot", "robot.tof.status", "robot.tof.localize",
+        "robot.radio.status", "robot.radio.localize", "robot.camera.light.status",
+        "robot.camera.exposure.status", "robot.vision.schemas", "robot.vision.rig.status",
+        "robot.vision.status", "robot.vision.metadata", "robot.vision.snapshot",
+        "robot.vision.frame", "robot.vision.detections", "robot.vision.geometry",
+        "robot.vision.project_ground", "robot.map.snapshot", "robot.map.read",
+        "robot.map.changes", "robot.map.obstacles", "robot.map.radio.read",
+        "robot.map.metric.read", "robot.map.scale.status", "robot.world.status",
+        "robot.world.read", "robot.world.places.list", "robot.video.import.read",
+    }
     value = dict(provider=cfg["provider"], contract=contract, resource=cfg["resource"],
                  service="robot-vision", capacity=cfg["slots"], state=state, usage=usage)
     if read_only:
@@ -947,6 +957,7 @@ def serve(cfg):
             while not stopping.is_set():
                 phase = "native health"
                 try:
+                    endpoint_gone = False
                     try:
                         status = client.query("robot.vision.status", {"provider_only": True})
                         ready = supported_contracts(status, cfg)
@@ -964,6 +975,7 @@ def serve(cfg):
                             # Retain the acquisition while the native service drains its checkpoint.
                             raise
                         if missing or error.code == "unsafe_socket":
+                            endpoint_gone = True
                             status = {}
                             ready = set()
                         else:
@@ -988,6 +1000,8 @@ def serve(cfg):
                         phase = "stream offer"
                         if not (status.get("state") == "stopping" and vision_service_has_custody(cfg["state"])):
                             for value in stream_offers(cfg, status):
+                                if endpoint_gone:
+                                    stream_offline_confirmation.add(value["resource"])
                                 publish_stream_offer(remote, value, stream_offers_published, stream_offline_confirmation)
                     except Exception as error:
                         print("Vision advertisement retry:", phase, retry_diagnostic(error), file=sys.stderr, flush=True)
@@ -998,6 +1012,8 @@ def serve(cfg):
                         for page in pending_withdrawals.glob("*.json"):
                             entry = json.loads(page.read_text())
                             held.update(entry.get("arguments",entry).get("registrations",{}))
+                    # Only withdraw previously registered queries. FTM-only receivers
+                    # have no RSSI implementation to enroll as an offline offer.
                     states = {name: "ready" if name in ready else "offline" for name in (ready | defined) - held}
                     result = fast_queries.reconcile(states, registrations, advertised, remember_query, stopping,
                                                     retire_query_revisions)
@@ -1011,7 +1027,6 @@ def serve(cfg):
                         if stopping.is_set():return
                         define_once(spec)
                     if stopping.is_set():return
-                    # Withdraw stale RSSI offers on FTM-only installations.
                     profile = stream_profile(cfg, status)
                     if (profile.get("motion_stream") and "rear" not in profile["camera_roles"] and
                             "spider.rear" not in retired_withdrawn):
@@ -1030,11 +1045,6 @@ def serve(cfg):
                                     "service":"robot-vision", "registrations":{prior["contract"]:entry["registration"]}})
                             write_registry_json(marker, {"resource":prior["resource"]})
                         retired_withdrawn.add("spider.rear")
-                    retired_withdrawn.difference_update(ready)
-                    for retired in ({"robot.radio.status:1","robot.radio.localize:1","robot.map.radio.read:1"} if "radio" in status.get("profile_features", ["radio"]) else set()) - ready - retired_withdrawn:
-                        remote.call("cap.offer",dict(provider=cfg["provider"],contract=retired,
-                            resource=cfg["resource"],service="robot-vision",capacity=cfg["slots"],state="offline"))
-                        retired_withdrawn.add(retired)
                     stopping.wait(5 if retry else cfg.get("health_seconds", 10))
                 except Exception as exc:
                     print("Vision advertisement retry:", phase, retry_diagnostic(exc), file=sys.stderr, flush=True)
