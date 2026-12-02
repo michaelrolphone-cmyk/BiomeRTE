@@ -391,6 +391,32 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
             put(dict(action, state="succeeded", result_expired=True))
             self.assertEqual((await self.daemon.dispatch(message))["status"], 410)
 
+    async def test_executor_result_and_status_cannot_acknowledge_an_unwitnessed_completion(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+
+        call("cap.define", name="docker.cli", inputs={}, outputs={"exit_code": "int"})
+        call("cap.offer", contract="docker.cli:1", resource="pi", provider="docker")
+        lease = call("cap.acquire", contract="docker.cli:1", resource="pi", task="test")
+        call("cap.fenced", provider="docker", lease=lease["id"], generation=lease["generation"])
+        call("cap.invoke", operation="ps", inputs={}, lease=lease["id"], release_after_result=False)
+        call("provider.claim", provider="docker", operation="ps", generation=lease["generation"])
+        message = self.signed("provider.result", dict(provider="docker", operation="ps",
+            state="succeeded", generation=lease["generation"], result={"exit_code": 0}))
+        self.config["witness_wait_s"] = .025
+        for pending in (message, self.signed("cap.status", dict(operation="ps")),
+                        self.signed("cap.status", dict(operation="ps", recovery=True)), message):
+            reply = await self.daemon.dispatch(pending)
+            self.assertEqual(reply["status"], 503, reply)
+            self.assertNotIn("result", reply)
+        await self.start_publisher()
+        self.assertTrue(await self.daemon.execution.wait_for(self.daemon.execution.sequence))
+        for confirmed in (message, self.signed("cap.status", dict(operation="ps"))):
+            reply = await self.daemon.dispatch(confirmed)
+            self.assertEqual(reply["status"], 200, reply)
+            self.assertEqual(reply["result"]["result"], {"exit_code": 0})
+
     async def test_witnessed_replay_rejects_different_args_under_same_request_id(self):
         await self.start_publisher()
         original = self.signed("cap.submit", {"operation": "echo", "contract": "core.echo:1",

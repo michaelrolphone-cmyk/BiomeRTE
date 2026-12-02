@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from .runtime_metrics import metrics
 from . import checkpoint_peer, fresh_reads
+from .completion_receipts import terminal_outcome
 from .checkpoint_archive import CheckpointArchive, CustodyPending
 from .app import Application
 from .store import Store, Fault
@@ -1503,8 +1504,10 @@ class AuthorityDaemon:
             if hands_out_work(message):
                 if not await execution.wait_for(execution.required_witness(execution.scope_keys(message, result))):
                     raise Fault("Witnessed work is pending", 503)
-            elif witnessed and not await execution.wait_for(sequence):
+            elif witnessed and not terminal_outcome(result) and not await execution.wait_for(sequence):
                 reply.update(status=202, durability="durability_pending")
+        if terminal_outcome(result):
+            await execution.confirm_completion(result["id"])
         if not passive:
             self.require_effect()
         reply[field] = result

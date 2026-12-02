@@ -123,6 +123,22 @@ class BulkQueries(unittest.TestCase):
         self.assertIsNone(self.revs[b])
         self.assertEqual(self.advertised,{a:'ready',b:'ready'})
 
+    def test_live_provider_restores_from_an_older_offline_controller_checkpoint(self):
+        healthy, absent = list(self.states)[:2]
+        self.states = {healthy: "ready", absent: "offline"}
+        for name in self.states:
+            self.revs[name] = "newer-local-revision"
+            self.remote.rows[name] = dict(status="found", registration="checkpoint-revision",
+                                          state="offline", withdrawn_from="older-publication")
+        self.update()
+        self.assertEqual(self.advertised, self.states)
+        self.assertEqual(self.remote.rows[healthy]["state"], "ready")
+        self.assertEqual(self.remote.rows[absent]["registration"], "checkpoint-revision")
+        entries = [entry for op, args, _ in self.remote.calls if op == "cap.publish"
+                   for entry in args["offers"]]
+        self.assertEqual([(e["offer"]["contract"], e["expected_registration"]) for e in entries],
+                         [(healthy, "checkpoint-revision")])
+
     def test_stop_fences_a_pending_restore_even_if_the_old_offline_row_is_still_visible(self):
         self.states=dict(list(self.states.items())[:2]);self.remote.fail_before=True
         self.assertTrue(self.update())

@@ -14,6 +14,8 @@ The result contains the command's exit code, the first 4096 bytes of each stream
 
 The service keeps its key, manifest, execution ledger, and per-operation logs in `~/.local/share/biomerte-terminal`. Reinstalling reuses this identity and refreshes the local terminal profile. The native worker fences leases and preserves uncertain effects for operator reconciliation. Use the runtime guide’s `resolve-effect` procedure with the provider home and manifest after inspecting the local job log. Service status and logs are available with `systemctl status biomerte-terminal` and `journalctl -u biomerte-terminal`.
 
+When site authority moves to a managed controller, set the enrolled worker manifest’s `url` to the gateway HTTPS endpoint `/api/controller-runtimes/<logical-authority-id>/call`. The worker and terminal artifact uploader use this address with their existing signing identity. Preserve the provider home and ledger during the switch. A native controller reporting that site writes are frozen continues to serve its local realm.
+
 
 ## Command lifetime and resource policy
 

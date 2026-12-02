@@ -260,6 +260,17 @@ class ManagedExecution:
             except asyncio.TimeoutError:
                 return False
 
+    async def confirm_completion(self, operation):
+        # SQLite can expose the result to a reader just before drain() records
+        # the writer's sequence. Never authorize removal of executor evidence
+        # or reveal a final outcome on that local commit alone.
+        current = self.transaction_finished
+        if current is not None:
+            await asyncio.shield(current)
+        required = self.required_witness({("completion", operation)})
+        if required > self.published and not await self.wait_for(required):
+            raise Fault("Command completion is awaiting its durable checkpoint", 503)
+
     async def publisher(self):
         delay = 1
         while True:

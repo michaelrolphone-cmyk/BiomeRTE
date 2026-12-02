@@ -4,13 +4,17 @@ from .store import Fault, digest
 
 KIND = '_completion_receipts'
 RETENTION = 172800
+CONTRACTS = ('host.terminal.run:1', 'docker.cli:1')
+
+
+def terminal_outcome(action):
+    return (isinstance(action, dict) and isinstance(action.get('id'), str) and action.get('contract') in CONTRACTS
+            and action.get('execution_state', action.get('state')) in ('succeeded', 'failed'))
 
 
 def remember(tx, action):
-    if action.get('contract') not in ('host.terminal.run:1', 'docker.cli:1'):
-        return
     outcome = action.get('execution_state', action.get('state'))
-    if outcome not in ('succeeded', 'failed') or not action.get('expires_at'):
+    if not terminal_outcome(action) or not action.get('expires_at'):
         return
     expires = action['expires_at'] + RETENTION
     if expires <= time.time():

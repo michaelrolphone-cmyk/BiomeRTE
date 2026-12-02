@@ -236,8 +236,14 @@ class QueryPublications:
                         if row["state"] == desired:
                             remember(name,desired,None)
                         continue
-                    elif ours and revision != ours and row.get("withdrawn_from") != ours:
+                    elif row["state"] == "offline" and desired == "offline":
+                        self.unclaimed.add(name)
+                        remember(name, desired, None)
                         continue
+                    # A restored controller may hold a withdrawal older than this
+                    # provider's on-disk receipt. Native health and the worker lock
+                    # establish current intent. CAS against the observed inactive
+                    # revision, so a concurrent successor still wins.
                     self.unclaimed.discard(name)
                     entries.append(self.make_entry(name,desired,revision))
                 # Existing offers use one conditional write. First enrollment

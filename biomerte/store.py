@@ -729,6 +729,9 @@ class Store:
                             observed['keys'].add(('resource', key))
                         if kind == 'guards':
                             observed['keys'].add(('guard', key))
+                        if kind == '_completion_receipts' and row is not None:
+                            observed['critical'] = True
+                            observed['keys'].add(('completion', key))
                         if kind not in ('guards', 'leases', 'actions', '_stream_grants'):
                             continue
                         if kind != 'guards':
