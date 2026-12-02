@@ -5,7 +5,7 @@ import operator
 import time
 from .api import op, ident, schema, validate, invoke
 from .store import Fault, uid, digest, text
-from . import providers, continuation
+from . import providers, continuation, delegation_evidence
 from .work import ready
 
 TYPES = set('start end fail set choose fork join service call human message delegate timer each select'.split())
@@ -722,22 +722,22 @@ def worker_get(tx, ctx, id):
     return dict(w, run_state=tx.need('runs', w['run'])['state'])
 
 
-@op('delegation.worker.claim', 'id:str claimant:str')
-def worker_claim(tx, ctx, id, claimant):
+@op('delegation.worker.claim', 'id:str claimant:str claim_proof?:str')
+def worker_claim(tx, ctx, id, claimant, claim_proof=''):
     w = worker_wait(tx, ctx, id)
     if w.get('claimant') and w.get('worker_actor') != ctx.actor:
         raise Fault('Delegation claimed by another worker', 409)
-    w = delegation_claim(tx, ctx, id, claimant)
+    w = delegation_claim(tx, ctx, id, claimant, claim_proof)
     w['worker_actor'] = ctx.actor
     return tx.put('waits', id, w)
 
 
-@op('delegation.worker.complete', 'id:str claimant:str result?:obj error?:str')
-def worker_complete(tx, ctx, id, claimant, result=None, error=None):
+@op('delegation.worker.complete', 'id:str claimant:str result?:obj error?:str claim_proof?:str claim_request_id?:str')
+def worker_complete(tx, ctx, id, claimant, result=None, error=None, claim_proof='', claim_request_id=''):
     w = worker_wait(tx, ctx, id)
     if w.get('worker_actor') != ctx.actor:
         raise Fault('Worker does not hold this claim', 403)
-    return delegation_complete(tx, ctx, id, claimant, result, error)
+    return delegation_complete(tx, ctx, id, claimant, result, error, claim_proof, claim_request_id)
 
 
 @op('delegation.get', 'id:str', False)
@@ -747,44 +747,51 @@ def delegation_get(tx, ctx, id):
     return dict(w, run_state=tx.need('runs', w['run'])['state'])
 
 
-@op('delegation.claim', 'id:str claimant:str')
-def delegation_claim(tx, ctx, id, claimant):
+@op('delegation.claim', 'id:str claimant:str claim_proof?:str')
+def delegation_claim(tx, ctx, id, claimant, claim_proof=''):
     """Acquire the right to work this request. Reuse the claimant after an interrupted call."""
     ident(claimant)
     w = delegation(tx, id)
     if w['state'] != 'open' or tx.need('runs', w['run'])['state'] != 'running':
         raise Fault('Delegation is no longer open', 409)
+    delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
     if w.get('claimant') and w['claimant'] != claimant:
         raise Fault('Delegation already claimed', 409)
     if 'contact_deadline' in w:
         if time.time() >= w['contact_deadline']:
             raise Fault('Delegation contact expired', 409)
         w['contact_deadline'] = time.time() + DELEGATION_CONTACT_SECONDS
+    if not w.get('claimant'):
+        delegation_evidence.bind_claim(tx, ctx, w, claim_proof)
     w['claimant'] = claimant
     return tx.put('waits', id, w)
 
 
-@op('delegation.release', 'id:str claimant:str')
-def delegation_release(tx, ctx, id, claimant):
+@op('delegation.release', 'id:str claimant:str claim_proof?:str')
+def delegation_release(tx, ctx, id, claimant, claim_proof=''):
     """Release a claim after reconciling any external effects."""
     w = delegation(tx, id)
     if w['state'] != 'open' or w.get('claimant') != claimant:
         raise Fault('Not the active delegation claim', 409)
+    delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
+    w.pop('claim_actor', None)
+    tx.drop('_delegation_claim_proofs', id)
     del w['claimant']
     w.pop('worker_actor', None)
     return tx.put('waits', id, w)
 
 
-@op('delegation.complete', 'id:str claimant:str result?:obj error?:str')
-def delegation_complete(tx, ctx, id, claimant, result=None, error=None):
+@op('delegation.complete', 'id:str claimant:str result?:obj error?:str claim_proof?:str claim_request_id?:str')
+def delegation_complete(tx, ctx, id, claimant, result=None, error=None, claim_proof='', claim_request_id=''):
     """Return the claimed result or failure; a matched retry has no further effect."""
     w = delegation(tx, id)
+    delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
     if w.get('claimant') != claimant or (result is None) == (error is None):
         raise Fault('Supply the current claimant and exactly one result or error', 409)
     if w['state'] != 'open':
         if (result is not None and w.get('answer') == result) or (error is not None and w.get('error') == error):
             return w
-        raise Fault('Delegation already resolved', 409)
+        return delegation_evidence.record_late(tx, ctx, w, claimant, result, error, claim_proof, claim_request_id)
     if tx.need('runs', w['run'])['state'] != 'running':
         raise Fault('Workflow no longer running', 409)
     if 'contact_deadline' in w and time.time() >= w['contact_deadline']:

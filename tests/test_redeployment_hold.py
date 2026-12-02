@@ -553,6 +553,38 @@ class RedeploymentHold(unittest.TestCase):
         self.complete(hold)
         self.assertEqual(self.lease(ordinary)['state'], 'fencing')
 
+    def test_parked_vision_viewer_needs_no_device_quiescence_including_legacy_holds(self):
+        self.a.config.update(stream_router_secret='s' * 32,
+                             stream_gateway_url='wss://stream.example')
+        self.call('cap.define', {'name':'robot.vision.stream', 'inputs':{}, 'outputs':{}})
+        self.call('cap.offer', {'contract':'robot.vision.stream:1', 'resource':'camera',
+            'provider':'device','configuration':{'lease_class':'persistent','stream':{
+                'enabled':True,'direction':'provider_to_server','lanes':['vision','map']}}})
+        first = self.fence(self.call('cap.acquire', {'contract':'robot.vision.stream:1',
+            'task':'viewer','resource':'camera'}))
+        stream = self.call('stream.open', {'lease':first['id']})
+        hold = self.begin(resource='camera')
+        self.assertEqual([stream['id']],hold['held_streams'])
+        self.assertEqual('held',self.lease(first)['state'])
+        self.assertTrue(hold['ready_to_deploy'])
+        with self.assertRaises(Fault):
+            self.call('stream.attach', {'session':stream['id'], 'role':'server','lease':first['id']})
+        def legacy_hold(tx, **overrides):
+            grant = tx.need('_stream_grants',stream['id'])
+            tx.put('_stream_grants',stream['id'],dict(grant,redeploy_quiescence_required=True,**overrides))
+        for direction in ('bidirectional','server_to_provider',None):
+            self.a.stores['site'].execute(lambda tx: legacy_hold(tx, direction=direction))
+            self.assertFalse(self.status(hold)['ready_to_deploy'])
+        self.a.stores['site'].execute(lambda tx: legacy_hold(tx, direction='provider_to_server', lanes=['control']))
+        self.assertFalse(self.status(hold)['ready_to_deploy'])
+        self.a.stores['site'].execute(lambda tx: legacy_hold(tx, lanes=['vision','map']))
+        self.assertTrue(self.status(hold)['ready_to_deploy'])
+        self.complete(hold,resources=('camera',))
+        restored = self.lease(first)
+        self.assertEqual('fencing',restored['state'])
+        self.assertGreater(restored['generation'],first['generation'])
+        self.assertEqual('bound',self.fence(restored)['state'])
+
     def test_bidirectional_stream_waits_for_current_quiescence_evidence(self):
         self.a.config.update(stream_router_secret='s' * 32,
                              stream_gateway_url='wss://stream.example')

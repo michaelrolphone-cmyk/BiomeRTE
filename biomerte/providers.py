@@ -388,6 +388,15 @@ def touch_reservation(tx, lease):
         tx.put('_reservation_activity', lease['id'], {'generation': lease['generation'], 'at': time.time()})
 
 
+def require_live_read_reservation(tx, lease, now):
+    idle = reservation_policy(tx, lease).get('idle_seconds')
+    if idle:
+        activity = tx.get('_reservation_activity', lease['id'])
+        if (not activity or activity.get('generation') != lease['generation']
+                or now >= activity['at'] + idle):
+            raise Fault('Read reservation expired', 409)
+
+
 def recover_reservations(tx, ctx):
     redeployment.reconcile(tx, ctx)
     now = time.time()
@@ -486,6 +495,8 @@ def bind(tx, ctx, request):
                      state='bound' if of['provider'] in ('builtin', 'routine') else 'fencing',
                      lease_class=lease_policy['lease_class'], lease_policy=lease_policy,
                      fencing_since=time.time(), last_progress_at=time.time(), missed_heartbeats=0)
+        if read_only_offer(of) and of.get('registration') and not shared_streams.enabled(of):
+            lease['read_registration'] = of['registration']
         tx.put('guards', guard_key, {'generation': generation, 'holder': lease['id'], 'resource': resource})
         if lease.get('queue_key'):
             lease.setdefault('reservation_order', lease['queue_key'])
@@ -582,7 +593,7 @@ def executor(tx, ctx, provider):
 
 @op('cap.renew', 'lease:str generation:int')
 def renew(tx, ctx, lease, generation):
-    """Refresh an idle exclusive reservation under its exact current fence."""
+    """Refresh a current read reservation in place. Extend stream grants with stream.open(renew=true)."""
     value = tx.need('leases', lease)
     if ctx.permissions is not None and value.get('owner') != ctx.actor:
         raise Fault('Lease renewal is controlled by the task owner', 403)
@@ -591,13 +602,36 @@ def renew(tx, ctx, lease, generation):
     guard = tx.need('guards', value['guard'])
     if (value['generation'], guard['holder'], guard['generation']) != (generation, lease, generation):
         raise Fault('Superseded generation', 409)
+    offer = tx.need('offers', value['offer'])
+    if shared_streams.enabled(offer):
+        raise Fault('Active stream subscriptions retain their provider fence', 409)
+    now = time.time()
+    read_only = read_only_offer(offer)
+    registration = offer.get('registration') if read_only else None
+    if read_only or value.get('read_registration'):
+        if (value.get('owner') != ctx.actor or
+                value.get('authenticated_owner', value['owner']) != getattr(ctx, 'authenticated_actor', ctx.actor)):
+            raise Fault('Lease renewal is controlled by the authenticated task owner', 403)
+        tx._session_write_allowed('leases', lease, value)
+        peer = tx.get('peers', value['provider'])
+        if (value['state'] != 'bound' or (peer and not peer['enabled'])
+                or not admitted(tx, effective_offer(tx, ctx, offer), value.get('maintenance_deployment', ''))
+                or not selection.matches(offer, value.get('requested_resource', ''), value.get('placement'))):
+            raise Fault('Read reservation unavailable for renewal', 409)
+        require_live_read_reservation(tx, value, now)
+        if registration and value.get('read_registration') == registration:
+            # Only the idle clock moves. A running provider operation keeps its own watch deadline.
+            touch_reservation(tx, value)
+            return value
     if tx.matching('actions', ('queued', 'claimed', 'uncertain', 'held'), lease=lease):
         raise Fault('Settle outstanding work before changing its fence', 409)
-    if shared_streams.enabled(tx.get('offers', value['offer'], {})):
-        raise Fault('Active stream subscriptions retain their provider fence', 409)
     guard['generation'] += 1
     tx.put('guards', value['guard'], guard)
-    now = time.time()
+    # Older leases and changed registrations must establish their first known current read fence.
+    if registration:
+        value['read_registration'] = registration
+    else:
+        value.pop('read_registration', None)
     value.update(generation=guard['generation'], last_progress_at=now, fencing_since=now)
     if value['provider'] not in ('builtin', 'routine'):
         value['state'] = 'fencing'
@@ -672,8 +706,13 @@ def release_lease(tx, ctx, lease, generation=None):
         raise Fault('Lease release is controlled by the task owner', 403)
     if generation is not None and generation != l['generation']:
         raise Fault('Superseded generation', 409)
+    observed = l.get('delegation_windows') and l['state'] != 'released' and not l.get('shared_owner_released')
+    previous_generation = shared_streams.lease_readiness(tx, l)['generation'] if observed else None
     if not release(tx, l, cancel_held=True):
         raise Fault('Reconcile outstanding operation before release', 409)
+    if observed:
+        from .delegation_evidence import record_release
+        record_release(tx, ctx, l, previous_generation)
     promote(tx, ctx)
     return l
 
