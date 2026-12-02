@@ -58,6 +58,8 @@ def resume(worker, action):
                        action['generation'], action['lease']])
     if row[0] != expected:
         raise Fault('Runner recovery identity conflict', 409)
+    saved = json.loads(row[1])
+    verify_delivery = False
     current = worker.db.execute('SELECT state FROM actions WHERE id=?', (action['id'],)).fetchone()
     if current and current[0] == 'uncertain':
         # Reattaching may launch a runner that never started. A terminal
@@ -77,7 +79,14 @@ def resume(worker, action):
                                  else digest(authority['result']))
                 worker.db.execute('INSERT OR REPLACE INTO supervised_delivery VALUES(?,?,?,?)',
                                   (action['id'], row[0], authority['state'], result_digest))
-    finish(worker, json.loads(row[1]), json.loads(row[2]), json.loads(row[3]), row[0])
+    elif current and current[0] in ('succeeded', 'failed'):
+        guard = saved.get('guard', saved['resource'])
+        accepted = worker.db.execute('SELECT service,epoch,generation FROM controller_grants WHERE resource=?',
+                                     (guard,)).fetchone()
+        original = saved.get('controller_fence') or {}
+        verify_delivery = accepted is not None and accepted != tuple(
+            original.get(key) for key in ('service_id', 'boot_epoch', 'grant_generation'))
+    finish(worker, saved, json.loads(row[2]), json.loads(row[3]), row[0], verify_delivery=verify_delivery)
     return True
 
 
@@ -93,7 +102,15 @@ def publication_id(signature, name, arguments):
     return 'supervised-' + digest([signature, name, arguments])
 
 
-def finish(worker, action, adapter, schema, signature):
+def park_missing_receipt(worker, action, signature, directory):
+    parked = dict(action, delivery_unresolved=dict(state='authoritative_receipt_missing',
+                  observed_at=time.time(), acknowledged=False, replay_allowed=False,
+                  recovery_path=directory, next_action='Reconcile original executor evidence; retained output is not acknowledged'))
+    worker.db.execute('UPDATE supervised_pending SET action=? WHERE id=? AND signature=?',
+                      (encode(parked), action['id'], signature))
+
+
+def finish(worker, action, adapter, schema, signature, *, verify_delivery=False):
     root = os.path.join(os.path.dirname(worker.path), 'command-runners')
     directory = runner.location(root, action['id'])
     request = {'operation': action['id'], 'inputs': action['inputs'],
@@ -112,6 +129,23 @@ def finish(worker, action, adapter, schema, signature):
         cleanup(worker, action, adapter, signature)
         return
     state, out = local[1], json.loads(local[2])
+    if verify_delivery:
+        # A restored claimed action could accept a result immediately using
+        # only provider, operation and generation. Match the original command
+        # identity before submitting any result across controller handoff.
+        if state not in ('succeeded', 'failed'):
+            raise Fault('Terminal execution receipt required for redelivery', 409)
+        receipt = worker.remote.call('cap.status', {'operation': action['id'], 'recovery': True})
+        if (receipt.get('id') == action['id'] and receipt.get('state') == 'missing_unknown'
+                and receipt.get('acknowledged') is False):
+            park_missing_receipt(worker, action, signature, directory)
+            return
+        fields = ('contract', 'inputs', 'resource', 'generation', 'lease')
+        identity = (receipt.get('identity_digest') if receipt.get('result_expired') is True
+                    else digest([receipt.get(key) for key in fields]))
+        if (identity != signature or receipt.get('id') != action['id']
+                or receipt.get('provider') != worker.remote.node or receipt.get('generation') != action['generation']):
+            raise Fault('Restored controller operation differs from runner identity', 409)
     if state == 'uncertain':
         observation = runner.ensure(root, action['id'], signature, adapter['argv'], request, worker.timeout)
         next_report = 0
@@ -194,11 +228,7 @@ def finish(worker, action, adapter, schema, signature):
         acknowledged = worker.remote.call('cap.status', {'operation': action['id'], 'recovery': True})
         if (isinstance(acknowledged, dict) and acknowledged.get('id') == action['id'] and
                 acknowledged.get('state') == 'missing_unknown' and acknowledged.get('acknowledged') is False):
-            parked = dict(action, delivery_unresolved=dict(state='authoritative_receipt_missing',
-                          observed_at=time.time(), acknowledged=False, replay_allowed=False,
-                          recovery_path=directory, next_action='Reconcile original executor evidence; retained output is not acknowledged'))
-            worker.db.execute('UPDATE supervised_pending SET action=? WHERE id=? AND signature=?',
-                              (encode(parked), action['id'], signature))
+            park_missing_receipt(worker, action, signature, directory)
             return
         if (state in ('succeeded', 'failed') and isinstance(acknowledged, dict)
                 and acknowledged.get('state') == 'queued'):

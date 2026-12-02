@@ -72,7 +72,7 @@ def bno_snapshot(service):
     valid = elapsed >= 0 and age <= .15
     heading = {}
     room = getattr(service, "shared_room", None)
-    if room is not None and room.reference is not None:
+    if valid and room is not None and room.reference is not None:
         # The map and the sensor API use the same surveyed reference and
         # cross-boot calibration checks.
         orientation = room.orientation(tick)

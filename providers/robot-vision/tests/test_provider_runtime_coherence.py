@@ -139,6 +139,9 @@ class ProviderRuntimeTests(unittest.TestCase):
         self.assertEqual(cfg, original)
         self.assertIsNot(selected, cfg)
         self.assertEqual(selected, dict(original, repo=str(REPO)))
+        prior_adapter = REPO.parent / "vision-other" / "providers/robot-vision/biome_provider.py"
+        selected = adapter.runtime_config(dict(original, adapter_path=str(prior_adapter)))
+        self.assertEqual(selected["adapter_path"], str(PROVIDER / "biome_provider.py"))
 
 
 if __name__ == "__main__":

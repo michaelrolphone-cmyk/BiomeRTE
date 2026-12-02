@@ -46,6 +46,23 @@ test('one authenticated sparse seal persists both delta and exact root with reco
   assert.equal(f.sql.prepare('SELECT count(*) n FROM checkpoint_archive_roots WHERE seq=2').get().n,0);
 });
 
+test('sparse seal rolls back delta registration with a failed root transaction', async t => {
+  const f=await fixture(t), item=block('sparse-atomic-delta'), head=root(0,[item]);
+  const fields={...head.seal,delta:[item]};
+  await f.ok('missing',head.checkpoint,{digests:[item.digest]});
+  // Fail the D1 transaction after R2 durably accepted both objects.
+  f.sql.exec(`CREATE TRIGGER fail_archive_root BEFORE INSERT ON checkpoint_archive_roots
+    BEGIN SELECT RAISE(ABORT,'fixture'); END;`);
+  const failed=await f.send('seal-delta',head.checkpoint,fields);
+  assert.equal(failed.status,503);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM checkpoint_archive_blocks').get().n,0);
+  assert.equal(f.sql.prepare('SELECT count(*) AS n FROM checkpoint_archive_roots').get().n,0);
+  f.sql.exec('DROP TRIGGER fail_archive_root');
+  await f.ok('seal-delta',head.checkpoint,fields);
+  await f.commit(head.checkpoint);
+  assert.deepEqual((await f.ok('blocks',head.checkpoint,{digests:[item.digest]})).blocks,[item]);
+});
+
 test('sealed ciphertext restores only from the exact witnessed head and original block receipt', async t => {
   const f = await fixture(t);
   const one = block('the old block'), shared = block('shared between roots'), newer = block('the new block');

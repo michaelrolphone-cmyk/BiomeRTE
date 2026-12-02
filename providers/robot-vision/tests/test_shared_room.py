@@ -1,6 +1,7 @@
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import time
 import unittest
@@ -70,6 +71,17 @@ class SharedRoomTest(unittest.TestCase):
         self.assertFalse(pose["positionHeld"])
         move(origin_epoch=4)
         self.assertTrue(self.frame.orientation(self.sample())["pose"]["positionHeld"])
+
+    def test_live_ahrs_heading_expires_with_its_measurement(self):
+        from robot_alignment import bno_snapshot
+        self.frame.zero(self.inputs, self.sample())
+        ticks = SimpleNamespace(latest_sensor=self.sample(.3))
+        service = SimpleNamespace(sensor_ticks=ticks, ahrs=SimpleNamespace(enabled=True), shared_room=self.frame)
+        self.assertIn("survey_heading", bno_snapshot(service))
+        ticks.latest_sensor = self.sample(.3, delay=.4)
+        stale = bno_snapshot(service)
+        self.assertFalse(stale["fresh"])
+        self.assertNotIn("survey_heading", stale)
 
     def test_sideways_sensor_zero_and_live_forward_depth_with_pitch(self):
         import numpy as np

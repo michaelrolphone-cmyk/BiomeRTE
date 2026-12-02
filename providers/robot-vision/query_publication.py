@@ -48,8 +48,9 @@ class QueryPublications:
             if getattr(error, 'status', None) != 403 or str(error).strip() != 'Offer or resource outside provider grant':
                 raise
             if len(names) == 1:
+                if names[0] not in self.denied_until:
+                    print('Vision contract awaits provider enrollment:', names[0], file=sys.stderr, flush=True)
                 self.denied_until[names[0]] = time.monotonic() + 60
-                print('Vision contract awaits provider enrollment:', names[0], file=sys.stderr, flush=True)
                 return {}
         # The authority rejects the whole page if one new native capability is
         # outside the machine grant. Recover each expressly authorized sibling.

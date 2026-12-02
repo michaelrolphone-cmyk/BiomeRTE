@@ -249,7 +249,10 @@ class RunnerTests(unittest.TestCase):
             worker.perform(action)
         restored = dict(action, state='queued', lease='foreign')
         call = remote.call
+        submitted = []
         def gateway(name, args, rid=None):
+            if name == 'provider.result':
+                submitted.append(args)
             if name == 'provider.result' and restored['state'] == 'queued':
                 raise Fault('Action has not been claimed', 409)
             if name == 'cap.status':
@@ -271,6 +274,11 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(Fault, 'differs from runner identity'):
                 worker.perform(action)
             self.assertEqual(restored['state'], 'queued')
+            restored['state'] = 'claimed'
+            with self.assertRaisesRegex(Fault, 'differs from runner identity'):
+                worker.perform(action)
+            self.assertEqual(submitted, [])
+            restored['state'] = 'queued'
             restored['lease'] = action['lease']
             worker.perform(action)
         self.assertEqual(remote.results['command']['state'], 'succeeded')

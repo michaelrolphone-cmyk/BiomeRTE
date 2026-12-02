@@ -29,8 +29,8 @@ class NativeMotionTests(unittest.TestCase):
 
     def save(self):
         self.db.execute("INSERT OR REPLACE INTO model VALUES(1,?,?)",(json.dumps(self.model.export()),time.time()))
-        self.db.execute("INSERT INTO events(kind,payload,received_monotonic) VALUES('vision',?,?)",
-            (json.dumps({"frame":{"capture_host_monotonic_interval_s":[time.monotonic()-.1,time.monotonic()]}}),time.monotonic()))
+        self.db.execute("INSERT INTO events(kind,payload,received_monotonic,recorded_utc) VALUES('vision',?,?,?)",
+            (json.dumps({"frame":{"capture_host_monotonic_interval_s":[time.monotonic()-.1,time.monotonic()]}}),time.monotonic(),time.time()))
         self.db.commit()
 
     def test_generic_contracts_have_no_host_placement_requirement(self):
@@ -81,6 +81,13 @@ class NativeMotionTests(unittest.TestCase):
         with self.assertRaises(provider.QueryError) as error:
             provider.ModelBackend(Path(self.directory.name)/"missing.sqlite").query("robot.motion.model:1",{})
         self.assertEqual(error.exception.code,"model_unavailable")
+
+    def test_prior_boot_capture_cannot_become_fresh_when_uptime_repeats(self):
+        self.db.execute("UPDATE events SET recorded_utc=?", (time.time()-time.monotonic()-60,))
+        self.db.commit()
+        freshness = self.backend.read()[1]
+        self.assertIsNone(freshness["capture_age_s"])
+        self.assertFalse(freshness["live_state_available"])
 
     def test_native_inverse_has_revision_guard_and_no_invented_timings(self):
         before=self.db.execute("SELECT payload FROM model").fetchone()[0]
