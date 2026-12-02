@@ -44,7 +44,7 @@ def requires_witness(message, result):
     if operation in REGISTRATION_WRITES:
         return True
     if operation in ("cap.acquire", "cap.renew", "cap.release", "cap.fenced", "cap.submit", "session.acquire",
-                     "session.release", "robot.session.acquire", "robot.session.release"):
+                     "session.release", "robot.session.acquire", "robot.session.release", "delegation.stream_window.start"):
         return True
     return (operation == "cap.invoke" and isinstance(result, dict)
             and "relay" in str(result.get("contract", "")).lower())

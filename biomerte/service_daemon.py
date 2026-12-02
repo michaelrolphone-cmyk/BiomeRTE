@@ -1848,7 +1848,7 @@ class AuthorityDaemon:
         if operation == "cap.submit":
             return "submission"
         if operation in ("provider.claim", "provider.result", "provider.reconcile",
-                         "provider.custody", "cap.heartbeat", "agent.progress"):
+                         "provider.custody", "cap.heartbeat", "agent.progress", "provider.stream_window.pulse"):
             return "provider_progress"
         if operation == "stream.open":
             return "stream_open"

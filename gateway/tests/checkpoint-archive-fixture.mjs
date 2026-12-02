@@ -144,7 +144,7 @@ async function fixture(t, handler = checkpointArchive) {
     assert.equal(reply.body.root, undefined);
     assert.equal(reply.body.blocks, undefined);
   }
-  return {sql, bucket, validations, send, ok, denied, commit};
+  return {sql, db, bucket, validations, send, ok, denied, commit};
 }
 
 export {binding, block, blockSize, encrypted, fixture, hash, root, scope, secret, service};

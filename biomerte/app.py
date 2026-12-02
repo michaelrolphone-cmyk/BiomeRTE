@@ -15,7 +15,7 @@ from .store import Fault, Store, Etcd, uid, encode, mkdir, digest, text
 from .gateway_journal import GatewayJournal
 from .identity import secret, write_private, generate, fingerprint, verify
 from . import knowledge, work, process, providers, exchange, extensions, decisions, authorization, assistant_support, discovery
-from . import robot_session_api
+from . import robot_session_api, delegated_stream_window
 from . import fresh_reads, streams
 from . import provider_keys, retention, session_api
 from .release import identity as release_identity

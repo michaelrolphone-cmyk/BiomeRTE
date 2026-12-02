@@ -568,6 +568,8 @@ def _compact_assistant_temporaries(run, version):
 
 
 def tick(tx, ctx, budget=64):
+    from . import delegated_stream_window
+    delegated_stream_window.expire(tx, ctx)
     from .api import events_after
     budget = max(1, min(256, budget))
     providers.promote(tx, ctx)
@@ -786,6 +788,8 @@ def delegation_complete(tx, ctx, id, claimant, result=None, error=None, claim_pr
     """Return the claimed result or failure; a matched retry has no further effect."""
     w = delegation(tx, id)
     delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
+    if result is not None and tx.get('_delegated_stream_windows', id):
+        raise Fault('The authorized stream observation is still active', 409)
     if w.get('claimant') != claimant or (result is None) == (error is None):
         raise Fault('Supply the current claimant and exactly one result or error', 409)
     if w['state'] != 'open':

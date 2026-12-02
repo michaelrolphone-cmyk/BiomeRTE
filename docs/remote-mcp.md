@@ -93,6 +93,21 @@ Use a fresh request ID for each new observation. A message with
 controller's observation timestamp. Signed subsequent `cap.release` operations
 are retained with the original wait, including releases received after timeout.
 
+For the 32-minute qualification, the coordinator adds `completion_token_sha256`
+to the delegation context and keeps the random token private. The Grok claimant
+opens both stream sessions, then uses its own Mac terminal lease to run the
+installed `delegated_stream_runner.py` with the wait ID and terminal operation
+ID. Once that supervised command is running, the same claimant calls
+`delegation.stream_window.start` with its private `claim_proof`, `claimant`,
+`id`, ordered `leases` and `sessions`, and `runner_operation`.
+
+The enrolled terminal sends signed pulses for that one pair. A gap over ten
+seconds, a changed fence or lost runner custody ends the hold. After the full
+interval and independent checks, the coordinator sends `qualification_complete`
+to the same address and correlation with `delegation_id` and `completion_token`.
+The controller records the marker ID and both release outcomes. Read
+`delegation.get` to confirm the stored result and parent `run_state`.
+
 The gateway advertises events on both MCP transports. The host persists
 subscriptions and cursors alongside its outbound link key. It verifies callback
 ownership and signs webhook deliveries. Transient failures retry with the same
@@ -131,8 +146,16 @@ The default event is `workflow.delegation.requested` in the `site` realm.
 A Grok receiver gets delegations addressed to `"to":"grok"`. Existing
 ChatGPT subscriptions continue to receive `"to":"chatgpt"`. In the routine,
 read `delegation.get`, confirm the run is live and the request is addressed
-to Grok, claim it with a unique worker identity, then submit the typed result
-using `delegation.complete`. A webhook acceptance only starts the Grok run.
+to Grok, and claim it using `delegation.claim`. For a long-running job, call
+`delegation.claim` again with the same claimant and a fresh request ID before
+its contact deadline. The `delegation.worker.*` operations require a separately
+enrolled, target-scoped signer. On completion, call `delegation.complete`, then
+read `delegation.get` and check both `state` and `run_state`.
+
+For a persistent stream, read the held member with `cap.lease` and renew its
+stream grant with `stream.open` using the same lease, `renew: true`, and the
+required `ttl_seconds`. Check the returned session ID, generation, and expiry.
+`cap.renew` installs a new fence on exclusive reservations.
 See the [Grok workflow example](../examples/grok-delegation.json).
 
 A receiver can instead name an exact controller topic such as

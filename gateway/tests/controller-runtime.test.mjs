@@ -217,6 +217,30 @@ test('general tool invocation cannot forge internal event owner context',async()
   assert.equal(value.isError,true);assert.equal(value.structuredContent.status,403);assert.equal(calls.length,0);
  });
 });
+test('an operator using a worker claim receives a non-retryable permission denial and a readback',async()=>{
+ const id='wait-42',operation='delegation.worker.claim',claimant='grok-run';
+ await fetched(async calls=>{
+  const result=await controllerRuntimeTool(env(),'biome_invoke',{controller:pi,operation,arguments:{id,claimant},request_id:'contact-1'});
+  assert.equal(result.isError,true);
+  assert.equal(result.structuredContent.status,403);
+  assert.equal(result.structuredContent.error_code,'PERMISSION_DENIED');
+  assert.equal(result.structuredContent.retry_same_id,false);
+  assert.deepEqual(result.structuredContent.next_call,{operation:'delegation.get',arguments:{id},controller:pi});
+  assert.deepEqual(calls.map(call=>JSON.parse(call.body).operation),[operation]);
+ },()=>Response.json({error:'One enrolled delegation target required'},{status:403}));
+});
+test('delegation completion returns the stored outcome and a separately readable workflow state',async()=>{
+ const id='wait-42',claimant='grok-run',error='Only one stream bound';
+ const record={id,claimant,error,state:'failed',kind:'delegate',run:'run-42'};
+ await fetched(async()=>{
+  const e=env();
+  const completed=await controllerRuntimeTool(e,'biome_invoke',{operation:'delegation.complete',arguments:{id,claimant,error},request_id:'report-1'});
+  assert.deepEqual(completed.structuredContent,{...record,next_call:{operation:'delegation.get',arguments:{id},controller:authority}});
+  assert.deepEqual(JSON.parse(completed.content[0].text),completed.structuredContent);
+  const read=await controllerRuntimeTool(e,'biome_invoke',{...completed.structuredContent.next_call,request_id:'verify-1'});
+  assert.deepEqual(read.structuredContent,{...record,run_state:'failed'});
+ },(_url,init)=>Response.json({result:JSON.parse(init.body).operation==='delegation.get'?{...record,run_state:'failed'}:record}));
+});
 test('local event subscriptions retain local producer behavior',async()=>{
  await fetched(async calls=>{
   assert.equal(await controllerRuntimeEvent(env(),'change',{params:{arguments:{realm:'local'}}}),null);

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {gzipSync} from 'node:zlib';
+import {checkpointArchive} from '../lib/checkpoint-archive.mjs';
 import {binding, block, blockSize, fixture, hash, root, scope, secret, service} from './checkpoint-archive-fixture.mjs';
 
 test('two bounded sparse packs share one exact seal and restore through the existing object reader', async t => {
@@ -213,4 +215,37 @@ test('a collector bounds old root deletion and only removes their indexed member
   assert.equal(count('checkpoint_archive_pages'),1);
  }
  assert.deepEqual((await f.ok('blocks',latest,{digests:[shared.digest]})).blocks,[shared]);
+});
+
+
+test('negotiated gzip seal carries three packs and restores byte-identical legacy objects',async t=>{
+  let encoded;
+  const f=await fixture(t,async(req,env)=>{
+    if(!new URL(req.url).pathname.includes('/gzip-'))return checkpointArchive(req,env);
+    const headers=new Headers(req.headers);
+    headers.set('content-type','application/gzip');
+    return checkpointArchive(new Request(req.url,{method:'POST',headers,
+      body:encoded??gzipSync(Buffer.from(await req.arrayBuffer()))}),env);
+  });
+  const items=Array.from({length:13},(_,i)=>block(Buffer.alloc(blockSize,i)));
+  const head=root(0,items.slice(0,9)), ref=head.checkpoint, payload={...head.seal,delta:items.slice(0,9)};
+  assert.equal((await f.send('seal-delta',ref,payload)).status,413);
+  const four=root(1,items);
+  assert.equal((await f.send('gzip-seal-delta',four.checkpoint,{...four.seal,delta:items})).status,413);
+  assert.equal((await f.send('gzip-seal-delta',ref,{...payload,binding:{...binding,grant_token:'expired'}})).status,409);
+  encoded=Buffer.from('invalid gzip');
+  assert.equal((await f.send('gzip-seal-delta',ref,payload)).status,400);
+  encoded=gzipSync(Buffer.alloc(7*1024*1024+1,32));
+  assert.equal((await f.send('gzip-seal-delta',ref,payload)).status,413);
+  assert.equal(f.bucket.objects.size,0);
+  encoded=undefined;
+  assert.equal((await f.ok('gzip-seal-delta',ref,payload)).gzip_three_pack,true);
+  assert.equal(f.bucket.objects.size,4);
+  const writes=f.sql.prepare('SELECT total_changes() n').get().n;
+  await f.ok('seal',ref,head.seal);
+  assert.equal(f.sql.prepare('SELECT total_changes() n').get().n,writes);
+  await f.commit(ref);
+  assert.equal((await f.ok('root',ref)).root,head.seal.root);
+  for(const row of items.slice(0,9))assert.deepEqual((await f.ok('blocks',ref,{digests:[row.digest]})).blocks,[row]);
+  assert.equal((await f.send('gzip-root',ref,{})).status,404);
 });

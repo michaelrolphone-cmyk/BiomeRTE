@@ -29,8 +29,11 @@ function upstreamFault(status,message){
  return fault(message||(status===503?'The shared controller runtime is temporarily unavailable':'Controller runtime reply unavailable'),
   status,'controller_runtime','upstream_response');
 }
-const failureDetails=error=>({error_code:'CONTROLLER_RUNTIME_UNAVAILABLE',status:error.status??503,
- dependency:error.dependency??'controller_configuration',reason:error.reason??'unavailable',...(error.placement?{placement:error.placement}:{}),retry_same_id:error.retrySameId??true,
+const requestFaultCodes=new Map([[400,'INVALID_ARGUMENT'],[401,'UNAUTHENTICATED'],[403,'PERMISSION_DENIED'],
+ [404,'NOT_FOUND'],[409,'CONFLICT'],[410,'GONE'],[413,'PAYLOAD_TOO_LARGE']]);
+const failureDetails=error=>({error_code:requestFaultCodes.get(error.status)??'CONTROLLER_RUNTIME_UNAVAILABLE',status:error.status??503,
+ dependency:error.dependency??'controller_configuration',reason:error.reason??'unavailable',...(error.placement?{placement:error.placement}:{}),retry_same_id:error.retrySameId??(error.status!==401&&error.status!==403),
+ ...(error.nextCall?{next_call:error.nextCall}:{}),
  ...(error.requestId?{request_id:error.requestId}:{}),
  ...(error.band?{band:error.band}:{}),...(error.retryAfter!==undefined?{retry_after:error.retryAfter}:{})});
 function admissionDetails(error,body){
@@ -416,8 +419,12 @@ export async function controllerRuntimeTool(env,name,args){
       ['system.discovery','discovery.page'].includes(args.operation)&&['offers','contracts'].includes(value.section)))
     value=await projectLogicalOffers(value, provider=>declaredServiceScope(env,'provider',provider),
       authority=>scopedCall(authority,'cap.discover',{},'catalog-'+crypto.randomUUID()));
+   const delegation=['delegation.get','delegation.claim','delegation.complete'].includes(args.operation)
+    &&object(value)&&value.id===args.arguments?.id&&value.kind==='delegate';
+   if(delegation&&args.operation==='delegation.complete')
+    value={...value,next_call:{operation:'delegation.get',arguments:{id:value.id},controller:args.controller??config.authority}};
    const reply=success(value);
-   if(value?.status===202&&value.durability==='durability_pending')reply.structuredContent=value;
+   if(delegation||value?.status===202&&value.durability==='durability_pending')reply.structuredContent=value;
    return withFence(reply,observed.fence);
   }
   if(name==='biome_work_list')return withFence(success(await operatorCall(env,config,'work.list',{},
@@ -425,7 +432,15 @@ export async function controllerRuntimeTool(env,name,args){
   if(name==='biome_status')return withFence(success(await statusSnapshot(env,config,args.controller,30000,observed)),observed.fence);
   return null;
  }catch(error){
-  if(name==='biome_invoke')error.requestId=args.request_id;
+  if(name==='biome_invoke'){
+   error.requestId=args.request_id;
+   // This MCP path signs as the operator. Native target-scoped workers keep
+   // their own signer and actor checks; never resubmit a rejected mutation.
+   if(error.status===403&&error.message==='One enrolled delegation target required'&&
+      ['delegation.worker.claim','delegation.worker.complete','delegation.worker.get'].includes(args.operation)&&
+      typeof args.arguments?.id==='string')
+    error.nextCall={operation:'delegation.get',arguments:{id:args.arguments.id},...(args.controller?{controller:args.controller}:{})};
+  }
   return withFence(failure(error),error.controllerFence);
  }
 }

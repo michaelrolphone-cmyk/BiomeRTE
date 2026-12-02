@@ -173,14 +173,25 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.app.call("cap.offer", {"provider": "board", "contract": "job:1", "resource": "two", "capacity": 1}, "offer2")
         messages = [self.signed("cap.acquire", {"contract": "job:1", "resource": resource,
                         "task": str(i), "enqueue": False}) for i, resource in enumerate(("one", "one", "two"))]
-        entered, allow = asyncio.Event(), asyncio.Event()
+        entered, allow, both_waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
         async def publish():
             entered.set()
             await allow.wait()
-        self.config["publish_debounce_s"] = .08
+        # Start the witness once both independent commits have reached it. A
+        # slow filesystem can otherwise separate the two by an entire debounce.
+        pending_sequences = set()
+        wait_for_witness = self.daemon.execution.wait_for
+        async def wait_for(sequence):
+            pending_sequences.add(sequence)
+            if len(pending_sequences) == 2:
+                both_waiting.set()
+            return await wait_for_witness(sequence)
+        self.config["witness_wait_s"] = 2
+        self.daemon.execution.wait_for = wait_for
         self.daemon.publish.side_effect = publish
-        await self.start_publisher()
         requests = [asyncio.create_task(self.daemon.dispatch(m)) for m in messages]
+        await asyncio.wait_for(both_waiting.wait(), 2)
+        await self.start_publisher()
         await asyncio.wait_for(entered.wait(), 2)
         self.assertFalse(requests[0].done())
         self.assertEqual((await requests[1])["status"], 409)

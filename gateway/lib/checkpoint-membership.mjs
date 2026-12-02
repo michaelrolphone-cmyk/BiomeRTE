@@ -50,10 +50,13 @@ export async function membershipPages(unique) {
   return {pages, links, hash: await hash(links)};
 }
 
-export async function previousSeal(db, ns, ref, unique, membership) {
-  const previous = await statement(db, `SELECT m.membership FROM checkpoint_archive_roots r
+function sealedRoot(db, ns, ref) {
+  return statement(db, `SELECT m.membership FROM checkpoint_archive_roots r
     LEFT JOIN checkpoint_archive_compact_roots m ON m.ns=r.ns AND m.seq=r.seq AND m.digest=r.digest
-    WHERE r.ns=? AND r.seq=? AND r.digest=?`, ns, ref.sequence, ref.digest).first();
+    WHERE r.ns=? AND r.seq=? AND r.digest=?`, ns, ref.sequence, ref.digest);
+}
+
+async function matchesSeal(db, ns, ref, unique, membership, previous) {
   if (!previous) return null;
   if (previous.membership != null) return previous.membership === membership.hash;
   // Compatibility with pre-page roots. Replays do not relabel or rewrite them.
@@ -66,11 +69,32 @@ export async function previousSeal(db, ns, ref, unique, membership) {
   return !mismatch;
 }
 
-export async function establishMembership(db, ns, ref, rootKey, membership, stagedBlocks = []) {
+export async function previousSeal(db, ns, ref, unique, membership) {
+  return matchesSeal(db, ns, ref, unique, membership, await sealedRoot(db, ns, ref).first());
+}
+
+function cachedPages(db, ns, links) {
+  return statement(db, `SELECT id FROM checkpoint_archive_pages WHERE ns=?
+    AND id IN (SELECT value->>1 FROM json_each(?))`, ns, JSON.stringify(links));
+}
+
+export async function reserveSeal(db, ns, ref, unique, membership, keys) {
+  // A replay must leave no staged objects, even if its exact legacy membership
+  // has to be checked separately. A new seal reserves every pack before R2.
+  const [prior, , cached] = await db.batch([
+    sealedRoot(db, ns, ref),
+    statement(db, `INSERT INTO checkpoint_archive_packs(key,ns,created)
+      SELECT value,?,unixepoch() FROM json_each(?) WHERE NOT EXISTS
+        (SELECT 1 FROM checkpoint_archive_roots WHERE ns=? AND seq=? AND digest=?)`,
+      ns, JSON.stringify(keys), ns, ref.sequence, ref.digest),
+    cachedPages(db, ns, membership.links)
+  ]);
+  return {matches: await matchesSeal(db, ns, ref, unique, membership, prior.results[0]),
+    existing: new Set(cached.results.map(row => row.id))};
+}
+
+export async function establishMembership(db, ns, ref, rootKey, membership, existing, stagedBlocks = []) {
   const {pages, links} = membership;
-  const cached = await statement(db, `SELECT id FROM checkpoint_archive_pages WHERE ns=?
-    AND id IN (SELECT value->>1 FROM json_each(?))`, ns, JSON.stringify(links)).all();
-  const existing = new Set(cached.results.map(row => row.id));
   const fresh = pages.filter(page => !existing.has(page.id));
   const encodedLinks = JSON.stringify(links);
   const commands = [...stagedBlocks];
@@ -106,7 +130,17 @@ export async function establishMembership(db, ns, ref, rootKey, membership, stag
     SELECT r.ns,r.seq,r.digest,j.value->>0,j.value->>1 FROM checkpoint_archive_roots r,json_each(?) j WHERE r.pack=?`,
     encodedLinks, rootKey));
   const results = await db.batch(commands);
-  return !!results[insertionIndex].meta?.changes;
+  if (results[insertionIndex].meta?.changes) return true;
+  // Collection may remove an unpinned cached page during the upload. Retry
+  // once with every page eligible for exact validation inside the transaction.
+  if (existing.size) {
+    const cached = await cachedPages(db, ns, links).all();
+    const present = new Set(cached.results.map(row => row.id));
+    if ([...existing].some(id => !present.has(id))) {
+      return establishMembership(db, ns, ref, rootKey, membership, new Set(), stagedBlocks);
+    }
+  }
+  return false;
 }
 
 export function collectUnusedPages(db, ns) {
