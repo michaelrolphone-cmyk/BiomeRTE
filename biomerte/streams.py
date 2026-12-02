@@ -42,14 +42,15 @@ def valid(tx, ctx, grant):
     guard = tx.get('guards', lease.get('guard', '')) if lease else None
     if (grant['state'] != 'open' or redeployment.current(tx, grant['resource']) or grant['expires_at'] <= time.time() or
             grant['authority'] not in authorities or grant['realm'] != ctx.scope or
-            not lease or lease['state'] != 'bound' or not guard or
+            not lease or lease['state'] != 'bound' or lease['generation'] != grant['generation'] or not guard or
             (guard['holder'], guard['generation']) != (lease['id'], grant['generation'])):
         raise Fault('Stream authority superseded', 409)
     peer = tx.get('peers', grant['server'])
     provider = tx.get('peers', grant['provider'])
     if (peer and not peer['enabled']) or (provider and not provider['enabled']):
         raise Fault('Stream identity revoked', 403)
-    return grant
+    # Grants restored from older checkpoints may predate per-slot guard metadata.
+    return dict(grant, guard=lease['guard'])
 
 
 def token(ctx, grant, role, consumer=''):

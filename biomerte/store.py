@@ -83,6 +83,13 @@ def text(value, label='name', maximum=160):
     return value
 
 
+# Exact authority records for an already-bound stream. Guard allocation floors
+# belong to future leases and are deliberately separate from the installed guard.
+STREAM_WITNESS_FIELDS = {'_stream_grants': 'session', 'guards': 'guard', 'leases': 'stream_lease',
+                         'peers': 'credential', '_provider_machine_keys': 'credential',
+                         'offers': 'offer', '_redeploy_resources': 'stream_config'}
+
+
 class Records:
     def __init__(self, db, read_only=False):
         self.db = db
@@ -482,7 +489,7 @@ class Store:
         self._writer_thread.check = check
         # A maintenance or provider result may release a lease inside an
         # otherwise local operation. Observe guard changes in the same commit.
-        changed = dict(critical=False, changed=False, keys=set())
+        changed = dict(critical=False, changed=False, keys=set(), stream_keys=set())
         self._writer_thread.changed_fences = changed
         try:
             yield changed
@@ -724,6 +731,15 @@ class Store:
                 if observed is not None and tx.changes:
                     observed['changed'] = True
                     for (kind, key), row in tx.changes.items():
+                        field = STREAM_WITNESS_FIELDS.get(kind)
+                        if field:
+                            observed['stream_keys'].add((field, key))
+                        if kind == 'activations' and isinstance(row, dict):
+                            observed['stream_keys'].add(('stream_config', row['resource']))
+                        if kind == 'leases' and isinstance(row, dict) and row.get('shared_parent'):
+                            # A new subscriber is missing from an older read's
+                            # consumer list. Fence the parent on membership writes.
+                            observed['stream_keys'].add(('stream_lease', row['shared_parent']))
                         if kind in ('guards', '_fence_generations'):
                             observed['critical'] = True
                             observed['keys'].add(('resource', key))
