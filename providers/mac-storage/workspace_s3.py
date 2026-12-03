@@ -84,6 +84,62 @@ def number(value, low, high, error="InvalidArgument"):
     raise S3Error(error)
 
 
+def list_buckets(q):
+    if set(q) - {"max-buckets", "continuation-token", "prefix", "bucket-region"}:
+        raise S3Error("InvalidRequest")
+    if q.get("bucket-region", "us-east-1") != "us-east-1":
+        raise S3Error("InvalidArgument")
+    limit = number(q.get("max-buckets", 10000), 1, 10000) if q else None
+    after = ""
+    if "continuation-token" in q:
+        try:
+            after = base64.b64decode(
+                q["continuation-token"], altchars=b"-_", validate=True
+            ).decode("ascii")
+            obj.bucket_name(after)
+        except (ValueError, UnicodeError, S3Error):
+            raise S3Error("InvalidToken") from None
+    root = doc("ListAllMyBucketsResult")
+    fields(ET.SubElement(root, "Owner"), ID="biome", DisplayName="Biome")
+    buckets = ET.SubElement(root, "Buckets")
+    if "prefix" in q:
+        fields(root, Prefix=q["prefix"])
+    last = ""
+    for path in sorted(
+        (volumes.MOUNT / "namespaces").glob("*.sqlite"), key=lambda p: p.stem
+    ):
+        name = path.stem
+        if (
+            name <= after
+            or not name.startswith(q.get("prefix", ""))
+            or path.is_symlink()
+            or not path.is_file()
+        ):
+            continue
+        try:
+            obj.bucket_name(name)
+        except S3Error:
+            continue
+        if limit is not None and len(buckets) == limit:
+            fields(
+                root,
+                ContinuationToken=base64.urlsafe_b64encode(last.encode("ascii")).decode(
+                    "ascii"
+                ),
+            )
+            break
+        stat = path.stat()
+        entry = fields(
+            ET.SubElement(buckets, "Bucket"),
+            Name=name,
+            CreationDate=iso(getattr(stat, "st_birthtime", stat.st_mtime)),
+        )
+        if q:
+            fields(entry, BucketRegion="us-east-1")
+        last = name
+    return xml(root)
+
+
 def metadata(h):
     out = {k: v for k, v in h.items() if k in SYSTEM_HEADERS or k.startswith("x-amz-meta-")}
     enc = ",".join(
@@ -315,7 +371,7 @@ def multipart(db, bucket, key, q, h, body, method):
     raise S3Error("NotImplemented", 501)
 
 
-def dispatch(method, route, q, h, body, stack):
+def dispatch(method, route, q, h, body, stack, mount):
     if not volumes.mounted():
         raise S3Error("ServiceUnavailable", 503, "Workspace is offline")
     unsupported = (
@@ -335,24 +391,10 @@ def dispatch(method, route, q, h, body, stack):
     if h.get("x-amz-expected-bucket-owner", "biome") != "biome":
         raise S3Error("AccessDenied", 403)
     bucket, _, key = route.partition("/")
-    if not bucket and (method != "GET" or key or q):
-        raise S3Error("InvalidRequest")
     if not bucket:
-        root = doc("ListAllMyBucketsResult")
-        fields(ET.SubElement(root, "Owner"), ID="biome", DisplayName="Biome")
-        buckets = ET.SubElement(root, "Buckets")
-        for path in sorted((volumes.MOUNT / "namespaces").glob("*.sqlite")):
-            try:
-                obj.bucket_name(path.stem)
-            except S3Error:
-                continue
-            if path.is_file() and not path.is_symlink():
-                fields(
-                    ET.SubElement(buckets, "Bucket"),
-                    Name=path.stem,
-                    CreationDate=iso(path.stat().st_mtime),
-                )
-        return xml(root)
+        if method != "GET" or key:
+            raise S3Error("InvalidRequest")
+        return list_buckets(q)
     obj.bucket_name(bucket)
     # Explicit operation-specific query sets prevent an unsupported subresource
     # (e.g. DELETE ?tagging) from becoming a different, destructive request.
@@ -398,7 +440,7 @@ def dispatch(method, route, q, h, body, stack):
             raise S3Error("InvalidLocationConstraint")
         with namespace(bucket, create=True) as db:
             obj.initialize(db)
-        return empty(Location="/s3/" + bucket)
+        return empty(Location=mount + "/" + bucket)
     if not key and method == "DELETE":
         body.small()
         with namespace(bucket, remove=True):
@@ -491,8 +533,9 @@ def application(env, start_response):
         try:
             target = env["RAW_URI"]
             raw, _, query = target.partition("?")
-            if raw != "/s3" and not raw.startswith("/s3/"):
+            if not raw.startswith("/") or raw.startswith("//"):
                 raise S3Error("InvalidURI", 404)
+            mount = "/s3" if raw == "/s3" or raw.startswith("/s3/") else ""
             headers = {
                 k[5:].lower().replace("_", "-"): v for k, v in env.items() if k.startswith("HTTP_")
             }
@@ -500,7 +543,7 @@ def application(env, start_response):
                 if env.get(k):
                     headers[k.lower().replace("_", "-")] = env[k]
             digest = verify(method, target, headers, credentials())
-            route = unquote(raw[4:], encoding="utf-8", errors="strict")
+            route = unquote(raw[len(mount) + 1 :], encoding="utf-8", errors="strict")
             params = [
                 (k, v)
                 for k, v in parse_qsl(query, keep_blank_values=True)
@@ -515,6 +558,7 @@ def application(env, start_response):
                 headers,
                 Payload(env["wsgi.input"], headers, digest),
                 stack,
+                mount,
             )
         except (S3Error, WorkspaceError, OSError, sqlite3.Error, ValueError) as exc:
             if isinstance(exc, S3Error):

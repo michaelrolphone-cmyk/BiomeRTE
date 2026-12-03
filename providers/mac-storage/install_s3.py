@@ -91,8 +91,8 @@ def install(args):
             port=args.port,
             origin=origin,
             bridge_key=key,
-            lan=f"http://{hostname}:{args.port}/s3",
-            gateway=origin + "/s3",
+            lan=f"http://{hostname}:{args.port}",
+            gateway=origin,
         ),
     )
     python = volumes.BASE / "s3-venv/bin/python"
@@ -136,7 +136,7 @@ def install(args):
     agent("workspace-s3-link", [python, HERE / "s3_uplink.py"])
     if args.storage_worker:
         agent("storage", [args.storage_worker, HERE / "provider.py", "serve"])
-    print("S3 endpoints:", f"http://{hostname}:{args.port}/s3", origin + "/s3")
+    print("S3 endpoints:", f"http://{hostname}:{args.port}", origin)
 
 
 if __name__ == "__main__":

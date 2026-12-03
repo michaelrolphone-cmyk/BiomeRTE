@@ -55,7 +55,10 @@ def settings():
     # the advertised URL so curl and other consumers send that Host verbatim.
     for route in ("lan", "gateway"):
         parts = urlsplit(cfg[route])
-        cfg[route] = urlunsplit(parts._replace(netloc=parts.netloc.lower()))
+        # Earlier installations advertised /s3. Native drive clients need an
+        # origin endpoint and existing /s3 requests remain valid on the server.
+        path = "" if parts.path in ("/s3", "/s3/") else parts.path
+        cfg[route] = urlunsplit(parts._replace(netloc=parts.netloc.lower(), path=path))
     return cfg
 
 

@@ -27,7 +27,8 @@ async def transfer(session, cfg, auth, notice):
     if (
         not re.fullmatch(r"[a-f0-9]{32}", notice["id"])
         or not isinstance(target, str)
-        or not (target.partition("?")[0] == "/s3" or target.startswith("/s3/"))
+        or not target.startswith("/")
+        or target.startswith("//")
         or any(ord(c) < 32 or c == "#" for c in target)
     ):
         raise ValueError("Invalid S3 lane")

@@ -81,6 +81,61 @@ class S3Integration(unittest.TestCase):
         )
         self.assertIn("mixed.example", settings()["lan"])
         self.assertIn("://mixed.example:", target["url"])
+        self.assertTrue(target["url"].startswith(settings()["lan"] + "/" + self.bucket + "/key?"))
+        self.assertFalse(settings()["lan"].endswith("/s3"))
+
+    def test_service_root_and_legacy_endpoint_share_signed_bucket_and_object_routes(
+        self,
+    ):
+        import boto3
+        from botocore.config import Config
+        from urllib.error import HTTPError
+
+        origin = self.url.removesuffix("/s3")
+        root = boto3.client(
+            "s3",
+            endpoint_url=origin,
+            region_name="us-east-1",
+            aws_access_key_id=self.identity[0],
+            aws_secret_access_key=self.identity[1],
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        )
+        self.assertEqual(
+            [b["Name"] for b in root.list_buckets()["Buckets"]], [self.bucket]
+        )
+        self.assertEqual(root.create_bucket(Bucket="s3drive")["Location"], "/s3drive")
+        args = {"Bucket": "s3drive", "Key": "space +//document"}
+        root.put_object(**args, Body=b"across")
+        self.assertEqual(self.client.get_object(**args)["Body"].read(), b"across")
+        signed = root.generate_presigned_url("get_object", Params=args)
+        with urlopen(signed) as response:
+            self.assertEqual(response.read(), b"across")
+        with self.assertRaises(HTTPError) as error:
+            urlopen(signed.replace(origin + "/", origin + "/s3/", 1))
+        self.assertEqual(error.exception.code, 403)
+
+    def test_paginated_bucket_discovery_with_region_prefix_and_invalid_token(self):
+        for name in ("and-alpha", "and-bravo", "and-charlie"):
+            self.client.create_bucket(Bucket=name)
+        pages = list(
+            self.client.get_paginator("list_buckets").paginate(
+                Prefix="and-",
+                BucketRegion="us-east-1",
+                PaginationConfig={"PageSize": 2},
+            )
+        )
+        self.assertEqual(
+            [[b["Name"] for b in p["Buckets"]] for p in pages],
+            [["and-alpha", "and-bravo"], ["and-charlie"]],
+        )
+        self.assertEqual(pages[1]["Prefix"], "and-")
+        self.assertEqual(pages[0]["Buckets"][0]["BucketRegion"], "us-east-1")
+        self.assertNotIn("ContinuationToken", pages[-1])
+        with self.assertRaises(self.error) as error:
+            self.client.list_buckets(ContinuationToken="invalid!")
+        self.assertEqual(
+            error.exception.response["ResponseMetadata"]["HTTPStatusCode"], 400
+        )
 
     def test_existing_native_file_and_both_writers(self):
         from workspace_db import namespace, storage
