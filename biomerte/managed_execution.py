@@ -5,7 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
-from .api import OPERATIONS
+from .api import read_operation
 from .checkpoint_archive import CustodyPending
 from .runtime_metrics import metrics
 from .store import Fault, digest, encode
@@ -17,9 +17,8 @@ REGISTRATION_WRITES = frozenset(("cap.offer", "cap.publish", "cap.withdraw"))
 def read_only(message):
     if message.get("type") in ("inspect", "capability_demand"):
         return True
-    name = (message.get("envelope") or {}).get("operation")
-    entry = OPERATIONS.get(name) if isinstance(name, str) else None
-    return bool(message.get("type") == "call" and entry and not entry[2])
+    envelope = message.get("envelope") or {}
+    return message.get("type") == "call" and read_operation(envelope.get("operation"), envelope.get("arguments"))
 
 
 def resource_key(message):
@@ -44,7 +43,7 @@ def requires_witness(message, result):
     if operation in REGISTRATION_WRITES:
         return True
     if operation in ("cap.acquire", "cap.renew", "cap.release", "cap.fenced", "cap.submit", "session.acquire",
-                     "session.release", "robot.session.acquire", "robot.session.release"):
+                     "session.release", "robot.session.acquire", "robot.session.release", "delegation.stream_window.start"):
         return True
     return (operation == "cap.invoke" and isinstance(result, dict)
             and "relay" in str(result.get("contract", "")).lower())
@@ -199,6 +198,13 @@ class ManagedExecution:
                 result, changed, changed_fences = await loop.run_in_executor(self.writer, transaction)
                 witness = changed_fences['critical'] or requires_witness(message or {}, result)
                 keys = changed_fences['keys'] | self.scope_keys(message or {}, result)
+                # A provider may execute immediately after receiving its claim.
+                # Fence the action transition itself, including retries while its
+                # checkpoint is pending. A new request receipt alone isn't a new claim.
+                if not witness and (message or {}).get('envelope', {}).get('operation') == 'provider.claim':
+                    claim_key = ('operation', result['id'])
+                    if result.get('state') == 'claimed' and claim_key in changed_fences['keys']:
+                        witness, keys = True, {claim_key}
                 sequence = (self.dirty(witness, keys, changed_fences['stream_keys']) if changed
                             else self.required_witness(keys))
                 if not future.done():
@@ -215,6 +221,11 @@ class ManagedExecution:
     def scope_keys(message, result):
         args = (message.get("envelope") or {}).get("arguments") or message.get("scope") or {}
         operation = (message.get("envelope") or {}).get("operation")
+        if (operation == "cap.renew" and isinstance(result, dict) and result.get("read_registration")
+                and result.get("state") == "bound" and result.get("generation") == args.get("generation")):
+            # Witness the heartbeat receipt. Actual guard, lease and idle clock changes
+            # are recorded independently by the transaction's change observer.
+            return {("read_renewal", args["lease"])}
         if operation in REGISTRATION_WRITES or operation == "cap.registrations":
             if operation == "cap.offer":
                 contracts = [args["contract"]]
@@ -241,12 +252,37 @@ class ManagedExecution:
         return keys
 
     @staticmethod
+    def action_keys(message, action):
+        # A sibling lease can allocate the next resource generation while this
+        # slot still holds an independently witnessed action. Check the guard
+        # installed for this lease and the shared admission records directly.
+        lease, resource = action["lease"], action["resource"]
+        provider, contract = action["provider"], action["contract"]
+        keys = {("operation", action["id"]), ("lease", lease),
+                ("guard", action.get("guard") or resource), ("stream_config", resource),
+                ("offer", digest([provider, contract, resource])), ("credential", provider),
+                ("fresh_contract", contract), ("fresh_allocation", "current"),
+                ("fresh_protection", digest([contract, resource]))}
+        if not action.get("guard"):
+            # Older action receipts lack a slot key. Keep the broad resource
+            # fence until a newly dispatched action records its own guard.
+            keys.add(("resource", resource))
+        actor = ((message.get("envelope") or {}).get("auth") or {}).get("actor")
+        if actor:
+            keys.add(("credential", actor))
+        return keys
+
+    @staticmethod
     def stream_keys(message, grant):
         # The resource generation floor only allocates future guards. A bound
         # stream is governed by its own slot and the leases sharing that slot.
         keys = {("session", grant["id"]), ("guard", grant["guard"]),
-                ("stream_config", grant["resource"]),
-                ("offer", digest([grant["provider"], grant["contract"], grant["resource"]]))}
+                ("stream_config", grant["resource"])}
+        if grant.get("contract"):
+            keys.add(("offer", digest([grant["provider"], grant["contract"], grant["resource"]])))
+        else:
+            # Archived grants can predate contract identity and per-slot metadata.
+            keys.add(("resource", grant["resource"]))
         for lease in (grant["lease"], *grant.get("consumers", [])):
             keys.update((("lease", lease), ("stream_lease", lease)))
         actor = ((message.get("envelope") or {}).get("auth") or {}).get("actor")
@@ -285,9 +321,10 @@ class ManagedExecution:
                 if any(version > self.published for _, version in stream_versions):
                     self.witness_requested.set()
                 result["streams"] = [item for item, version in stream_versions if version <= self.published]
-                for field in ("actions", "activations"):
-                    result[field] = [item for item in result.get(field, [])
-                                     if self.required_witness(self.scope_keys(message, item)) <= self.published]
+                result["actions"] = [item for item in result.get("actions", [])
+                                     if self.required_witness(self.action_keys(message, item)) <= self.published]
+                result["activations"] = [item for item in result.get("activations", [])
+                                         if self.required_witness(self.scope_keys(message, item)) <= self.published]
                 return result
             is_stream = message.get("type") == "inspect" or operation in (
                 "stream.inspect", "stream.attach", "stream.resume")

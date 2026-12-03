@@ -15,6 +15,7 @@ import tempfile
 import threading
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from biomerte.checkpoint_chunks import (
@@ -44,6 +45,35 @@ class Blocks(unittest.TestCase):
         self.path = os.path.join(self.directory.name, "checkpoint.sqlite")
         self.store = CheckpointStore(self.path, "controller", "scope", b"k" * 32)
         self.addCleanup(self.store.close)
+
+    def test_inventory_allows_peer_reads_and_rechecks_concurrent_gc_before_its_barrier(self):
+        chunks = self.store.chunks
+        lost, reuploaded, last = [chunks.put(raw)["digest"] for raw in (b"first", b"again", b"last")]
+        reached, resume = threading.Event(), threading.Event()
+        has = chunks.has
+        def paused(key, size=None):
+            if key == last:
+                reached.set()
+                self.assertTrue(resume.wait(5))
+            return has(key, size)
+        def inventory_on_store():
+            with self.store.lock:
+                return self.store.chunks.missing([lost, reuploaded, last])
+        def query_on_store():
+            return self.store.chunks.missing([lost])
+        with patch.object(chunks, "has", paused), ThreadPoolExecutor(max_workers=2) as pool:
+            inventory = pool.submit(inventory_on_store)
+            try:
+                self.assertTrue(reached.wait(2))
+                # All three bytesets still exist, and the full inventory has
+                # already seen the two that concurrent staging GC will evict.
+                self.assertEqual([], pool.submit(query_on_store).result(2))
+                self.assertEqual(b"first", pool.submit(chunks.get, lost).result(2))
+                self.assertEqual(2, chunks.prune({last}, staging_budget=0))
+                chunks.put(b"again")
+            finally:
+                resume.set()
+            self.assertEqual([lost], inventory.result(2))
 
     def test_unmapped_checkpoint_store_reopens_the_same_witness(self):
         path = os.path.join(self.directory.name, "unmapped-checkpoint.sqlite")
@@ -208,6 +238,54 @@ class Blocks(unittest.TestCase):
             sync.assert_not_called()
             self.assertEqual(chunks.missing([*keys, missing]), [missing])
             sync.assert_called_once_with()
+
+    def test_only_an_unchanged_verified_name_reuses_a_completed_directory_barrier(self):
+        chunks, raw = self.store.chunks, b"original immutable data"
+        key = chunks.put(raw)["digest"]
+        path = pathlib.Path(chunks.directory) / key
+        # An independently observed later filesystem ctime makes this identity
+        # reusable. Wall-clock passage alone cannot disambiguate a coarse tick.
+        other = chunks.put(b"later directory entry")["digest"]
+        metadata = path.stat()
+        chunks.latest_ctime_ns[metadata.st_dev] = max(chunks.latest_ctime_ns[metadata.st_dev],
+                                                       metadata.st_ctime_ns + 1)
+        with patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual([], chunks.missing([key]))
+            sync.assert_called_once_with()
+            self.assertEqual([], chunks.missing([key]))
+            self.assertTrue(chunks.put(raw)["durable"])
+            sync.assert_called_once_with()
+        with patch.object(ChunkStore, "_sync_directory", side_effect=OSError("failed barrier")):
+            with self.assertRaisesRegex(OSError, "failed barrier"):
+                ChunkStore(chunks.directory).missing([key])
+            replacement = path.with_name(".replacement")
+            replacement.write_bytes(raw)
+            os.replace(replacement, path)
+            for confirm in (lambda: chunks.missing([key]), lambda: chunks.put(raw)):
+                with self.assertRaisesRegex(OSError, "failed barrier"):
+                    confirm()
+        self.assertEqual([], chunks.missing([key]))
+        chunks.prune({other}, staging_budget=0)
+        self.assertEqual([key], chunks.missing([key]))
+
+    def test_ambiguous_file_tick_and_changed_directory_cannot_certify_a_future_barrier(self):
+        chunks, raw = self.store.chunks, b"only observed ctime"
+        key = chunks.put(raw)["digest"]
+        with patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual([], chunks.missing([key]))
+            self.assertTrue(chunks.put(raw)["durable"])
+            self.assertEqual(2, sync.call_count)
+        sync_directory = chunks._sync_directory
+        def changed_after_sync():
+            before = sync_directory()
+            (pathlib.Path(chunks.directory) / ".unrelated").touch()
+            return before
+        with patch.object(chunks, "_sync_directory", side_effect=changed_after_sync):
+            with self.assertRaisesRegex(ChunkError, "directory changed"):
+                chunks.missing([key])
+        with patch.object(chunks, "_sync_directory", side_effect=OSError("failed retry")):
+            with self.assertRaisesRegex(OSError, "failed retry"):
+                chunks.missing([key])
 
     def test_same_length_corruption_is_detected_after_verified_upload(self):
         desc = shard(self.store.chunks)
@@ -445,6 +523,97 @@ class Blocks(unittest.TestCase):
         self.store.require_chunks(self.store.get(fallback)["payload"]["state"])
         self.store.retain_witnessed_offer(latest)
         self.assertEqual([checkpoint_ref(latest)], self.store.retained())
+
+    def test_full_peer_wal_receipt_recovers_after_process_exit_before_publication(self):
+        raw = canonical([["artifacts", "artifact-1", "original contents"]])
+        packet = self.store.bootstrap(root([shard(self.store.chunks, "original contents")]),
+                                      {"source_receipt": "source"})
+        packet = self.store._sign(dict(packet["payload"], binding=B, sequence=1))
+        ref = checkpoint_ref(packet)
+        replica = os.path.join(self.directory.name, "replica.sqlite")
+        writer = """
+import json, os, sys
+from biomerte.service_checkpoint import CheckpointStore
+path, raw, packet = json.load(sys.stdin)
+store = CheckpointStore(path, "controller", "scope", b"k" * 32)
+store.chunks.put(raw.encode())
+store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+store.db.execute("PRAGMA wal_autocheckpoint=1")
+seen = []
+store.db.set_trace_callback(seen.append)
+store.retain(packet, peer=True)
+assert "PRAGMA wal_autocheckpoint=0" in seen
+assert store.db.execute("PRAGMA wal_autocheckpoint").fetchone() == (1,)
+assert store.db.execute("PRAGMA synchronous").fetchone() == (2,)
+os._exit(0)  # No SQLite connection close or published() checkpoint.
+"""
+        subprocess.run([sys.executable, "-c", writer],
+                       input=json.dumps([replica, raw.decode(), packet]), text=True, check=True)
+        self.assertGreater(os.stat(replica + "-wal").st_size, 0)
+        with sqlite3.connect(f"file:{replica}?immutable=1", uri=True) as main_file:
+            self.assertIsNone(main_file.execute("SELECT digest FROM packets").fetchone())
+        with contextlib.closing(CheckpointStore(replica, "controller", "scope", b"k"*32)) as reopened:
+            self.assertEqual(ref, reopened.head())
+            self.assertEqual(packet, reopened.get(ref))
+            reopened.verify(reopened.get(ref))
+            self.assertEqual(raw, reopened.chunks.get(hashlib.sha256(raw).hexdigest()))
+            reopened.published(ref)
+            self.assertEqual(0, os.stat(replica + "-wal").st_size)
+
+    def test_deferred_peer_wal_respects_size_mode_and_failed_commit(self):
+        db = self.store.db
+        self.assertEqual(0, self.store._peer_checkpoint_pages(2 * 1024 * 1024 + 1))
+        with patch("biomerte.service_checkpoint.PEER_WAL_START_BYTES", 0):
+            self.assertEqual(0, self.store._peer_checkpoint_pages(100))
+        with contextlib.closing(CheckpointStore(os.path.join(self.directory.name, "rollback.sqlite"),
+                                 "controller", "scope", b"k"*32, rollback_journal=True)) as rollback:
+            self.assertEqual(0, rollback._peer_checkpoint_pages(100))
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "source"})
+        packet = self.store._sign(dict(base["payload"], sequence=1, binding=B))
+        db.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_peer_commit AFTER INSERT ON lineage
+            BEGIN INSERT INTO child VALUES (1); END;
+            PRAGMA wal_checkpoint(TRUNCATE);
+            PRAGMA wal_autocheckpoint=7;
+        """)
+        traced = []
+        db.set_trace_callback(traced.append)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.retain(packet, peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.assertEqual((7,), db.execute("PRAGMA wal_autocheckpoint").fetchone())
+        self.assertEqual(checkpoint_ref(base), self.store.head())
+        self.assertEqual([checkpoint_ref(base)], self.store.retained())
+        db.execute("DROP TRIGGER fail_peer_commit")
+        self.assertEqual(checkpoint_ref(packet), self.store.retain(packet, peer=True))
+
+    def test_unpublished_roots_revert_to_normal_wal_scheduling_and_trim_reenables_it(self):
+        db = self.store.db
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "source"})
+        state = dict(base["payload"]["state"], description="m" * (512 * 1024))
+        def version(sequence):
+            return self.store._sign(dict(base["payload"], sequence=sequence, binding=B, state=state))
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        traced = []
+        db.set_trace_callback(traced.append)
+        first, second, third = map(version, (1, 2, 3))
+        self.store.retain(first, peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.assertGreater(os.stat(self.path + "-wal").st_size, 512 * 1024)
+        traced.clear()
+        self.store.retain(second, peer=True)
+        self.store.retain(third, peer=True)
+        with self.assertRaises(ReplicaStorageFull):
+            self.store.retain(version(4), peer=True)
+        self.assertNotIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.store.published(checkpoint_ref(third))
+        self.assertEqual(0, os.stat(self.path + "-wal").st_size)
+        traced.clear()
+        self.store.retain(version(4), peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
 
     def test_damaged_fallback_preserves_older_valid_roots_and_cancelled_pins_cannot_bypass_quota(self):
         import threading

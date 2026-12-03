@@ -150,6 +150,23 @@ def exchange(cfg,old,history,tmp,prior_stamp,host):
         finally:
             if p.poll() is None:p.kill()
 
+def pull_snapshot(cfg, old, history, prior_stamp):
+    # A busy Pi can drop SSH before the banner. An alternate name may point
+    # at the same host, so allow recovery within this scheduled backup cycle.
+    hosts = tuple(dict.fromkeys(cfg['hosts']))
+    errors = {}
+    for delay in (0, 3, 12):
+        if delay:
+            time.sleep(delay)
+        for host in hosts:
+            try:
+                with tempfile.TemporaryDirectory(prefix='.sync-', dir=BASE) as directory:
+                    return exchange(cfg, old, history, Path(directory), prior_stamp, host)
+            except (ConnectionError, EOFError, subprocess.TimeoutExpired) as exc:
+                errors[host] = 'SSH did not exit in time' if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+    details = ', '.join(f'{host}: {reason}' for host, reason in errors.items())
+    raise RuntimeError('Pi unreachable or snapshot interrupted: ' + details)
+
 def sync():
     cfg=json.loads(CONFIG.read_text())
     before=json.loads(HEALTH.read_text()) if HEALTH.exists() else {}
@@ -163,17 +180,7 @@ def sync():
             with tarfile.open(VAULT,'r:') as old:
                 history=entries(old)
                 stamp=before.get('stamp') if history and before.get('generation')==history[0]['id'] and time.time()-before.get('verified_at',0)<86400 else None
-                route_errors = []
-                for host in cfg['hosts']:
-                    try:
-                        with tempfile.TemporaryDirectory(prefix='.sync-',dir=BASE) as name:
-                            row,stamp,verified=exchange(cfg,old,history,Path(name),stamp,host)
-                        break
-                    except (ConnectionError, EOFError, subprocess.TimeoutExpired) as exc:
-                        reason = 'SSH did not exit in time' if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
-                        route_errors.append(f'{host}: {reason}')
-                else:
-                    raise RuntimeError('Pi unreachable or snapshot interrupted: ' + ', '.join(route_errors))
+                row,stamp,verified = pull_snapshot(cfg, old, history, stamp)
             now=time.time()
             write_json(HEALTH,dict(state='current',last_check=now,last_success=now,generation=row['id'],
                        source_sha256=row['sha256'],source_volume=row['volume'],stamp=stamp,

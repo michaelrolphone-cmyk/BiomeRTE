@@ -73,6 +73,47 @@ For each event use `biome_invoke` in its realm:
    from the correlated wait. `delegation.release` allows deliberate reassignment
    after an interrupted worker's effects have been reconciled.
 
+
+For a protected claim, generate a random 32-byte secret locally, hex-encode it
+as `claim_proof`, and include it in the initial claim, renewals and completion.
+Keep that secret with the original request ID. The controller stores only its
+digest and omits it from responses.
+If contact expires after work occurred, submit the original result or error to
+`delegation.complete` with that proof and the original claimant. The failed run
+retains its resolution and links the separate, timestamped late report.
+A pre-upgrade worker can supply its original signed `claim_request_id` instead.
+Such a report is attributed to the authenticated account. An operator can pin
+a separate immutable observation using `delegation.link_evidence`. Its
+`knowledge.put` revision must have type `delegation_evidence` and name the exact
+`delegation_id`, `run`, and `claimant`.
+
+For a verified two-robot window the caller sets the delegation context's
+`correlation` and ordered `lease_window` list of two exact `task`, `resource`,
+and `contract` objects. The receiver acquires those leases, refreshes its
+reservations using `cap.lease`, and sends `bus.send` to
+`automation.grok-lease.window` with that correlation and body
+`{event:"both_bound", delegation_id, claimant, claim_proof, leases:[rover_id,spider_id]}`.
+Use a fresh request ID for each new observation. A message with
+`verified_lease_window:true` carries both current bound generations and the
+controller's observation timestamp. To find a reported event, page `bus.inbox` with this address, exact correlation and a limit. Follow the returned `next` arguments until the matching event or the end of the mailbox.
+Signed subsequent `cap.release` operations
+are retained with the original wait, including releases received after timeout.
+
+For the 32-minute qualification, the coordinator adds `completion_token_sha256`
+to the delegation context and keeps the random token private. The Grok claimant
+opens both stream sessions, then uses its own Mac terminal lease to run the
+installed `delegated_stream_runner.py` with the wait ID and terminal operation
+ID. Once that supervised command is running, the same claimant calls
+`delegation.stream_window.start` with its private `claim_proof`, `claimant`,
+`id`, ordered `leases` and `sessions`, and `runner_operation`.
+
+The enrolled terminal sends signed pulses for that one pair. A gap over ten
+seconds, a changed fence or lost runner custody ends the hold. After the full
+interval and independent checks, the coordinator sends `qualification_complete`
+to the same address and correlation with `delegation_id` and `completion_token`.
+The controller records the marker ID and both release outcomes. Read
+`delegation.get` to confirm the stored result and parent `run_state`.
+
 The gateway advertises events on both MCP transports. The host persists
 subscriptions and cursors alongside its outbound link key. It verifies callback
 ownership and signs webhook deliveries. Transient failures retry with the same
@@ -178,9 +219,26 @@ OAuth revocation stops delivery.
 The default event is `workflow.delegation.requested` in the `site` realm.
 A Grok receiver gets delegations addressed to `"to":"grok"`. Existing
 ChatGPT subscriptions continue to receive `"to":"chatgpt"`. In the routine,
-read `delegation.get`, confirm the run is live and the request is addressed
-to Grok, claim it with a unique worker identity, then submit the typed result
-using `delegation.complete`. A webhook acceptance only starts the Grok run.
+start an independent execution for each event as it arrives. Follow its
+`next_call` to read the full `data.delegation_id`. Check the returned
+`run` against `data.run_id`, the open wait, running parent, and Grok target.
+Generate a claimant per execution and a private claim proof as above, then call
+`delegation.claim` with the full ID. Keep that ID, claimant and proof for every
+retry. A display prefix in notice text cannot identify a wait. For a long-running job, call
+`delegation.claim` again with the same claimant and a fresh request ID before
+its contact deadline. The `delegation.worker.*` operations require a separately
+enrolled, target-scoped signer. On completion, call `delegation.complete`, then
+read `delegation.get` and check both `state` and `run_state`.
+The completion reply reports both states as of the write transaction. The
+workflow can continue after the delegation has answered. For a sampled lease
+hold, retain the time, lease ID, state and generation of each observation through
+release. Derive first bound time, observed bound generations and gaps from the
+whole sample series, and identify unobserved intervals in the result.
+
+For a persistent stream, read the held member with `cap.lease` and renew its
+stream grant with `stream.open` using the same lease, `renew: true`, and the
+required `ttl_seconds`. Check the returned session ID, generation, and expiry.
+`cap.renew` installs a new fence on exclusive reservations.
 See the [Grok workflow example](../examples/grok-delegation.json).
 
 A receiver can instead name an exact controller topic such as

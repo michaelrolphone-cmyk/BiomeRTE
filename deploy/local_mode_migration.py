@@ -78,7 +78,7 @@ SHARED_META = frozenset(('initialized', 'events', 'delegation_sequence',
                          'operational_retention'))
 # Unknown extensions are not assumed inert. Add schema/dependency tests first.
 OWNED_KINDS = frozenset((
-    'offers', '_offer_usage', '_capacity', '_enforcers', 'guards', 'leases',
+    'offers', '_offer_usage', '_capacity', '_guard_layout', '_enforcers', 'guards', 'leases',
     'actions', 'activations', '_lease_queue', '_reservation_activity',
     '_submissions', '_submission_active', '_submission_leases',
     'work', 'runs', 'waits', 'subscriptions', 'messages', 'demands', 'events', 'mission',
@@ -580,10 +580,10 @@ def _plan(config, path, records, summary, manifest, retention_selection=None):
                     need(ref, 'runs', attempt)
         elif kind == '_enforcers':
             physical(ref, value, key)
-        elif kind == '_capacity' and key in resources:
+        elif kind in ('_capacity', '_guard_layout') and key in resources:
             if resources[key].get('owner') != owners.get(ref):
                 errors.add('Capacity owner mismatch: ' + key)
-        elif kind == '_capacity':
+        elif kind in ('_capacity', '_guard_layout'):
             offers = [r for r, item in records.items() if r[0] == 'offers' and item.get('resource') == key]
             if not offers or any(owners.get(r) not in (owners.get(ref), 'shared') for r in offers):
                 errors.add('Capacity has no qualified resource owner: ' + key)

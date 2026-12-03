@@ -23,6 +23,50 @@ class WorkerRecovery(unittest.TestCase):
                       [{'resource':'terminal','contract':'terminal:1','argv':['/bin/true']}],None)
         self.addCleanup(self.w.db.close)
 
+    def test_compact_publication_uses_original_signed_identity_and_only_downgrades_on_schema_rejection(self):
+        action=dict(id='read-operation',contract='terminal:1',inputs={},resource='terminal',
+                    provider='worker',generation=4,lease='lease')
+        signature=digest([action[k] for k in ('contract','inputs','resource','generation','lease')])
+        output={'reading':23}
+        self.w.db.execute('INSERT INTO fences VALUES(?,?,?)',('terminal',4,'lease'))
+        self.w.db.execute('INSERT INTO actions VALUES(?,?,?,?,?)',
+                          (action['id'],signature,'succeeded',encode(output),'terminal'))
+        calls=[]
+        mode=['unknown']
+        def call(name,args,rid=None):
+            if name=='provider.claim':
+                return dict(action,state='claimed',compact_result_ack=1)
+            self.assertEqual(name,'provider.result')
+            calls.append((dict(args),rid))
+            if 'ack_identity' in args:
+                if mode[0]=='unknown':
+                    raise Fault('Unknown argument: ack_identity',400)
+                if mode[0]=='timeout':
+                    raise TimeoutError('reply lost')
+                return dict(id=action['id'],state='succeeded',provider='worker',generation=4,
+                            compact_result_ack=1,identity_digest=signature,
+                            result_digest=digest(output) if mode[0]=='exact' else 'wrong')
+            return dict(action,state='succeeded',result=output)
+        self.remote.call=call
+        with patch.object(self.w,'retire_result',return_value=False) as retire:
+            self.w.perform(action)
+            first=calls[0][1]
+            self.assertEqual(calls[0][0]['ack_identity'],signature)
+            self.assertEqual(calls[1][1], first+'-legacy')
+            self.assertNotIn('ack_identity',calls[1][0])
+            retire.assert_called_once()
+            for behavior in ('timeout','bad','exact'):
+                retire.reset_mock()
+                calls.clear()
+                mode[0]=behavior
+                if behavior=='timeout':
+                    with self.assertRaises(TimeoutError):
+                        self.w.perform(action)
+                else:
+                    self.w.perform(action)
+                self.assertEqual([rid for _,rid in calls],[first])
+                self.assertEqual(retire.called,behavior=='exact')
+
     def test_completed_local_fence_wakes_the_next_worker_poll(self):
         from biomerte.worker import ActionPool
         pool = ActionPool(self.w, 1)

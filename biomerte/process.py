@@ -5,10 +5,10 @@ import operator
 import time
 from .api import op, ident, schema, validate, invoke
 from .store import Fault, uid, digest, text
-from . import providers, continuation
+from . import providers, continuation, delegation_evidence
 from .work import ready
 
-TYPES = set('start end fail set choose fork join service call human message delegate timer each select'.split())
+TYPES = set('start end fail set choose fork join service call human message delegate signal timer each select'.split())
 DELEGATION_CONTACT_SECONDS = 900
 INTERNAL = set(
     'knowledge.put knowledge.get knowledge.search bus.send bus.publish artifact.put artifact.get work.list continuation.prepare authorization.prepare authorization.resolve'.split())
@@ -421,6 +421,56 @@ def advance(tx, ctx, r, t, n, version):
             return False
         result = wait['answer']
         del t['wait']
+    elif kind == 'signal':
+        from .retention import check_event_cursor
+        wait = t.get('signal')
+        latest = tx.get('_meta', 'events', 0)
+        if wait is None:
+            topics = ev(n['topics'])
+            cursor = ev(n.get('after', latest))
+            if (not isinstance(topics, list) or not 1 <= len(topics) <= 64 or
+                    not all(isinstance(topic, str) and topic for topic in topics) or
+                    type(cursor) != int or not 0 <= cursor <= latest):
+                raise Fault('Signal requires event topics and a valid starting cursor')
+            deadlines = []
+            if 'seconds' in n:
+                start = ev(n.get('from', time.time()))
+                seconds = ev(n['seconds'])
+                if type(start) not in (float, int) or type(seconds) not in (float, int) or seconds < 0:
+                    raise Fault('Signal timer requires a timestamp and a nonnegative duration')
+                deadlines.append(start + seconds)
+            until = ev(n.get('until'))
+            if until is not None:
+                deadlines.append(until)
+            if any(type(d) not in (float, int) for d in deadlines):
+                raise Fault('Signal timer deadline must be a timestamp')
+            t['signal'] = {'cursor': cursor, 'topics': topics, 'deadline': min(deadlines, default=None)}
+            return True
+        cursor = wait['cursor']
+        try:
+            check_event_cursor(tx, cursor)
+        except Fault as exc:
+            if exc.status != 410:
+                raise
+            # The consumer must re-read current state when older signals have expired.
+            result = {'reason': 'history_expired'}
+        if result is None and cursor < latest:
+            placeholders = ','.join('?' for _ in wait['topics'])
+            event = tx.db.execute(
+                "SELECT json_extract(value,'$.topic'),id FROM records WHERE kind='events' "
+                "AND id>? AND json_extract(value,'$.topic') IN (" + placeholders + ") ORDER BY id LIMIT 1",
+                ('%020d' % cursor, *wait['topics'])).fetchone()
+            if event:
+                result = {'reason': 'signal', 'topic': event[0], 'sequence': int(event[1])}
+            else:
+                # Advance the watermark without consuming the business process step budget.
+                wait['cursor'] = latest
+                tx.put('runs', r['id'], r)
+        if result is None:
+            if wait['deadline'] is None or time.time() < wait['deadline']:
+                return False
+            result = {'reason': 'timer'}
+        del t['signal']
     elif kind == 'timer':
         if 'delay_id' not in t:
             seconds = ev(n['seconds'])
@@ -448,7 +498,7 @@ def advance(tx, ctx, r, t, n, version):
                 from .assistant_workspaces import hold_unresolved
                 result = hold_unresolved(result)
             workspace_return = n['operation'] in ('assistant.child', 'assistant.finish', 'assistant.fault') and result.get('frame', {}).get('workspace')
-            if (n['operation'] in ('assistant.stage', 'assistant.before', 'assistant.wait') or workspace_return) and result.get('disposition') == 'pending' and not result.get('result', {}).get('result_code', '').startswith('independent_'):
+            if (n['operation'] in ('assistant.stage', 'assistant.before', 'assistant.wait', 'assistant.coding') or workspace_return) and result.get('disposition') == 'pending' and not result.get('result', {}).get('result_code', '').startswith('independent_'):
                 # Keep the exact token/call stack. No inference lease is held by this wait.
                 variables['frame'] = result['frame']
                 t['assistant_wait'] = result['continuation']
@@ -568,6 +618,8 @@ def _compact_assistant_temporaries(run, version):
 
 
 def tick(tx, ctx, budget=64):
+    from . import delegated_stream_window
+    delegated_stream_window.expire(tx, ctx)
     from .api import events_after
     budget = max(1, min(256, budget))
     providers.promote(tx, ctx)
@@ -722,22 +774,22 @@ def worker_get(tx, ctx, id):
     return dict(w, run_state=tx.need('runs', w['run'])['state'])
 
 
-@op('delegation.worker.claim', 'id:str claimant:str')
-def worker_claim(tx, ctx, id, claimant):
+@op('delegation.worker.claim', 'id:str claimant:str claim_proof?:str')
+def worker_claim(tx, ctx, id, claimant, claim_proof=''):
     w = worker_wait(tx, ctx, id)
     if w.get('claimant') and w.get('worker_actor') != ctx.actor:
         raise Fault('Delegation claimed by another worker', 409)
-    w = delegation_claim(tx, ctx, id, claimant)
+    w = delegation_claim(tx, ctx, id, claimant, claim_proof)
     w['worker_actor'] = ctx.actor
     return tx.put('waits', id, w)
 
 
-@op('delegation.worker.complete', 'id:str claimant:str result?:obj error?:str')
-def worker_complete(tx, ctx, id, claimant, result=None, error=None):
+@op('delegation.worker.complete', 'id:str claimant:str result?:obj error?:str claim_proof?:str claim_request_id?:str')
+def worker_complete(tx, ctx, id, claimant, result=None, error=None, claim_proof='', claim_request_id=''):
     w = worker_wait(tx, ctx, id)
     if w.get('worker_actor') != ctx.actor:
         raise Fault('Worker does not hold this claim', 403)
-    return delegation_complete(tx, ctx, id, claimant, result, error)
+    return delegation_complete(tx, ctx, id, claimant, result, error, claim_proof, claim_request_id)
 
 
 @op('delegation.get', 'id:str', False)
@@ -747,54 +799,67 @@ def delegation_get(tx, ctx, id):
     return dict(w, run_state=tx.need('runs', w['run'])['state'])
 
 
-@op('delegation.claim', 'id:str claimant:str')
-def delegation_claim(tx, ctx, id, claimant):
+@op('delegation.claim', 'id:str claimant:str claim_proof?:str')
+def delegation_claim(tx, ctx, id, claimant, claim_proof=''):
     """Acquire the right to work this request. Reuse the claimant after an interrupted call."""
     ident(claimant)
     w = delegation(tx, id)
     if w['state'] != 'open' or tx.need('runs', w['run'])['state'] != 'running':
         raise Fault('Delegation is no longer open', 409)
+    delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
     if w.get('claimant') and w['claimant'] != claimant:
         raise Fault('Delegation already claimed', 409)
     if 'contact_deadline' in w:
         if time.time() >= w['contact_deadline']:
             raise Fault('Delegation contact expired', 409)
         w['contact_deadline'] = time.time() + DELEGATION_CONTACT_SECONDS
+    if not w.get('claimant'):
+        delegation_evidence.bind_claim(tx, ctx, w, claim_proof)
     w['claimant'] = claimant
     return tx.put('waits', id, w)
 
 
-@op('delegation.release', 'id:str claimant:str')
-def delegation_release(tx, ctx, id, claimant):
+@op('delegation.release', 'id:str claimant:str claim_proof?:str')
+def delegation_release(tx, ctx, id, claimant, claim_proof=''):
     """Release a claim after reconciling any external effects."""
     w = delegation(tx, id)
     if w['state'] != 'open' or w.get('claimant') != claimant:
         raise Fault('Not the active delegation claim', 409)
+    delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
+    w.pop('claim_actor', None)
+    tx.drop('_delegation_claim_proofs', id)
     del w['claimant']
     w.pop('worker_actor', None)
     return tx.put('waits', id, w)
 
 
-@op('delegation.complete', 'id:str claimant:str result?:obj error?:str')
-def delegation_complete(tx, ctx, id, claimant, result=None, error=None):
+@op('delegation.complete', 'id:str claimant:str result?:obj error?:str claim_proof?:str claim_request_id?:str')
+def delegation_complete(tx, ctx, id, claimant, result=None, error=None, claim_proof='', claim_request_id=''):
     """Return the claimed result or failure; a matched retry has no further effect."""
     w = delegation(tx, id)
+    delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
+    if result is not None and tx.get('_delegated_stream_windows', id):
+        raise Fault('The authorized stream observation is still active', 409)
     if w.get('claimant') != claimant or (result is None) == (error is None):
         raise Fault('Supply the current claimant and exactly one result or error', 409)
+    run_state = tx.need('runs', w['run'])['state']
     if w['state'] != 'open':
-        if (result is not None and w.get('answer') == result) or (error is not None and w.get('error') == error):
-            return w
-        raise Fault('Delegation already resolved', 409)
-    if tx.need('runs', w['run'])['state'] != 'running':
-        raise Fault('Workflow no longer running', 409)
-    if 'contact_deadline' in w and time.time() >= w['contact_deadline']:
-        raise Fault('Delegation contact expired', 409)
-    if result is not None:
-        validate(schema(w['answer_schema']), result)
-        w.update(state='answered', answer=result)
+        same_outcome = ((result is not None and w.get('answer') == result)
+                        or (error is not None and w.get('error') == error))
+        if not same_outcome:
+            w = delegation_evidence.record_late(tx, ctx, w, claimant, result, error, claim_proof, claim_request_id)
     else:
-        w.update(state='failed', error=text(error, 'error', 4000))
-    return tx.put('waits', id, w)
+        if run_state != 'running':
+            raise Fault('Workflow no longer running', 409)
+        if 'contact_deadline' in w and time.time() >= w['contact_deadline']:
+            raise Fault('Delegation contact expired', 409)
+        if result is not None:
+            validate(schema(w['answer_schema']), result)
+            w.update(state='answered', answer=result)
+        else:
+            w.update(state='failed', error=text(error, 'error', 4000))
+        tx.put('waits', id, w)
+    return dict(w, run_state=run_state)
 
 
 @op('process.waits', 'run?:str', False)

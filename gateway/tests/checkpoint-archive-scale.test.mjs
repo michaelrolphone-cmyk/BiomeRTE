@@ -312,7 +312,7 @@ test('cold page pins use the namespace and exact digest for each block lookup', 
     },
     async batch(commands) { return commands.map(() => ({meta:{changes:1}})); }
   };
-  await establishMembership(planner,ns,head.checkpoint,'plan-only pack',membership);
+  await establishMembership(planner,ns,head.checkpoint,'plan-only pack',membership,new Set());
   assert.ok(packPlan?.some(detail=>/SEARCH b USING .*\(ns=\? AND digest=\?\)/.test(detail)),JSON.stringify(packPlan));
 });
 
@@ -335,4 +335,97 @@ test('idle collection checks the retiring pack index without scanning live block
   const plan = prepare('EXPLAIN QUERY PLAN '+cleanup).all(ns,ns).map(row=>row.detail);
   assert.ok(plan.some(detail=>detail.includes('checkpoint_archive_blocks_pack (pack=?)')),JSON.stringify(plan));
   await readAll(f,head.checkpoint,[item]);
+});
+
+test('one D1 preflight reserves both packs before R2 and one publication commits the exact root', async t => {
+  const f=await fixture(t), first=block('prior member'), base=root(0,[first]);
+  await f.ok('put',base.checkpoint,{blocks:[first]});
+  await f.ok('seal',base.checkpoint,base.seal);
+  await f.commit(base.checkpoint);
+  const delta=Array.from({length:6},(_,i)=>block(Buffer.alloc(230000,i+1)));
+  const items=[first,...delta], next=root(1,items);
+  const calls=[], prepare=f.db.prepare.bind(f.db), batch=f.db.batch.bind(f.db), put=f.bucket.put.bind(f.bucket);
+  t.mock.method(f.db,'prepare',sql=>{
+    const stmt=prepare(sql);
+    for(const method of ['first','all','run']){
+      const original=stmt[method].bind(stmt);
+      stmt[method]=(...args)=>{calls.push(method);return original(...args)};
+    }
+    return stmt;
+  });
+  t.mock.method(f.db,'batch',statements=>{calls.push('batch');return batch(statements)});
+  t.mock.method(f.bucket,'put',(key,data,options)=>{
+    assert.equal(f.sql.prepare('SELECT retiring FROM checkpoint_archive_packs WHERE key=?').get(key)?.retiring,0);
+    assert.equal(count(f,'roots'),1);
+    calls.push('R2');
+    return put(key,data,options);
+  });
+  const seal=()=>f.send('seal-delta',next.checkpoint,{...next.seal,delta});
+  function stages(reply){
+    assert.equal(reply.status,200);
+    return reply.headers.get('Server-Timing').split(', ').map(metric=>{
+      const match=/^([a-z0-9]+);dur=([0-9]+\.[0-9])$/.exec(metric);
+      assert.ok(match,metric);
+      return match[1];
+    });
+  }
+  assert.deepEqual(stages(await seal()),['placement','prepare','membership','reserve','r2','commit']);
+  assert.deepEqual(calls,['batch','R2','R2','R2','batch']);
+  const writes=changes(f), objects=f.bucket.objects.size;
+  calls.length=0;
+  assert.deepEqual(stages(await seal()),['placement','prepare','membership','reserve']);
+  assert.deepEqual(calls,['batch']);
+  assert.equal(changes(f),writes);
+  assert.equal(f.bucket.objects.size,objects);
+  await f.commit(next.checkpoint,base.checkpoint);
+  assert.equal((await f.ok('root',next.checkpoint)).root,next.seal.root);
+  for(const rows of chunks(items,3)){
+    const got=await f.ok('blocks',next.checkpoint,{digests:rows.map(r=>r.digest)});
+    assert.deepEqual(got.blocks.map(row=>hash(open(row.data))),rows.map(row=>row.digest));
+  }
+});
+
+test('stale, conflicting and cross-scope seals reserve no packs or encrypted objects', async t => {
+  const f=await fixture(t), first=block('first head'), next=block('next head');
+  const prior=root(1,[first]), live=root(2,[first,next]);
+  await f.ok('seal-delta',prior.checkpoint,{...prior.seal,delta:[first]});
+  await f.commit(prior.checkpoint);
+  await f.ok('seal-delta',live.checkpoint,{...live.seal,delta:[next]});
+  await f.commit(live.checkpoint,prior.checkpoint);
+  const before=changes(f), objects=f.bucket.objects.size;
+  for(const [checkpoint,extra] of [
+    [prior.checkpoint, {}],
+    [{...live.checkpoint,digest:'1'.repeat(64)}, {}],
+    [live.checkpoint, {scope_digest:'2'.repeat(64)}]
+  ]){
+    const reply=await f.send('seal-delta',checkpoint,{...live.seal,delta:[next],...extra});
+    assert.equal(reply.status,409);
+    assert.equal(reply.headers.has('Server-Timing'),false);
+  }
+  assert.equal(changes(f),before);
+  assert.equal(f.bucket.objects.size,objects);
+  await readAll(f,live.checkpoint,[first,next]);
+});
+
+test('collection during R2 may evict a cached page while its exact blocks still permit a seal', async t => {
+  const f=await fixture(t), live=block('live head'), base=root(0,[live]), offered=block('still staged');
+  await f.ok('put',base.checkpoint,{blocks:[live,offered]});
+  await f.ok('seal',base.checkpoint,base.seal);
+  await f.commit(base.checkpoint);
+  let missing=block('absent');
+  while(bucket(offered.digest)===bucket(missing.digest))missing=block(missing.digest);
+  const incomplete=root(1,[offered,missing]);
+  const denied=await f.send('seal',incomplete.checkpoint,incomplete.seal);
+  assert.equal(denied.status,409);
+  assert.equal(f.sql.prepare('SELECT count(*) n FROM checkpoint_archive_pages WHERE uses=0').get().n,1);
+  const next=root(2,[offered]);
+  const put=f.bucket.put.bind(f.bucket);
+  t.mock.method(f.bucket,'put',async(...args)=>{
+    await f.ok('collect',base.checkpoint);
+    assert.equal(f.sql.prepare('SELECT count(*) n FROM checkpoint_archive_pages WHERE uses=0').get().n,0);
+    return put(...args);
+  });
+  await f.ok('seal',next.checkpoint,next.seal);
+  await f.commit(next.checkpoint,base.checkpoint);
+  await readAll(f,next.checkpoint,[offered]);
 });

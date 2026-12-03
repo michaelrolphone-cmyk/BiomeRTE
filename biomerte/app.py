@@ -10,13 +10,13 @@ import json
 import os
 import sqlite3
 import time
-from .api import Context, OPERATIONS, command, op, ident
+from .api import Context, OPERATIONS, command, op, ident, read_operation
 from .store import Fault, Store, Etcd, uid, encode, mkdir, digest, text
 from .gateway_journal import GatewayJournal
 from .identity import secret, write_private, generate, fingerprint, verify
 from . import knowledge, work, process, providers, exchange, extensions, decisions, authorization, assistant_support, discovery
-from . import robot_session_api
-from . import fresh_reads, streams
+from . import robot_session_api, delegated_stream_window
+from . import fresh_reads, streams, mailbox
 from . import provider_keys, retention, session_api
 from .release import identity as release_identity
 assistant_support.install_hooks()
@@ -155,7 +155,7 @@ class Application:
                         marker['authority_id'] + '; native site writes are frozen', 409)
 
     def call(self, name, args=None, request_id=None, realm='site', auth=None, cached=False, controller=None,
-             *, status_view=None, fresh_view=None, require_machine=False):
+             *, status_view=None, fresh_view=None, require_machine=False, scoped_status_resource=None):
         # Verify the original addressed controller below; never rewrite signed input.
         accepted = self.controller_aliases if realm == 'site' else frozenset()
         if controller is not None and controller != self.node and controller not in accepted:
@@ -186,12 +186,16 @@ class Application:
                     ctx.authenticated_provider = peer['id']
                 if operator_actor:
                     ctx.authenticated_actor = peer['id']
+                if name == 'cap.release':
+                    ctx.signed_release = {'actor':peer['id'], 'signature':auth['signature'], 'envelope':envelope}
                 if not operator_actor and (name.startswith('peer.') or name.startswith('pair.') or name == 'system.snapshot'):
                     raise Fault('Operator action', 403)
             return ctx
 
         def transaction(tx):
             ctx = authorize(tx)
+            if scoped_status_resource is not None:
+                ctx.scoped_status_resource = scoped_status_resource
             if require_machine and not getattr(ctx, "machine_key", None):
                 raise Fault("Enrolled provider machine key required", 403)
             if fresh_view is not None:
@@ -207,7 +211,7 @@ class Application:
                 if key not in answers:
                     answers[key] = command(tx, ctx, name, args, request_id)
                 return answers[key]
-            if operation is not None and operation[2] and self.config.get('operational_retention', {}).get('enabled', True):
+            if not read_only and operation is not None and self.config.get('operational_retention', {}).get('enabled', True):
                 with retention.tracking(tx):
                     return command(tx, ctx, name, args, request_id)
             return command(tx, ctx, name, args, request_id)
@@ -221,7 +225,7 @@ class Application:
             if cached and session_api.EXTERNAL[name][1]:
                 raise Fault('Cached site view is read-only', 409)
             return session_api.dispatch(self, name, args, request_id, realm, authorize)
-        read_only = operation is not None and not operation[2]
+        read_only = read_operation(name, args)
         if fresh_view is not None:
             if (name not in fresh_reads.OPERATIONS or not read_only or not fresh_view.read_only
                     or not auth or realm != 'site' or cached or not self.controller_runtime):
@@ -236,6 +240,11 @@ class Application:
             result = self.stores[realm].execute(transaction, cached=cached, read_only=read_only)
         if realm == 'site' and not passive:
             self._site_write_allowed()
+        if ((name == 'cap.acquire' or (name == 'cap.lease' and read_only)) and isinstance(result, dict)
+                and result.get('id') and result.get('state') in ('queued', 'fencing', 'held')):
+            # Managed and native callers get the same continuation as local MCP.
+            from .mcp import caller_view
+            return caller_view(name, result, realm)
         return result
 
     def tick(self, realm):

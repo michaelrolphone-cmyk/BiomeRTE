@@ -67,6 +67,50 @@ class AuthorityTests(unittest.TestCase):
                               generation=row["generation"]),"ack-"+lease)
             self.authority.call(env,preparing=True)
 
+    def test_resource_status_requires_exact_scope_and_the_normal_read_permission(self):
+        operation = "cap.resource.status"
+        with self.assertRaisesRegex(Fault, "Permission denied"):
+            self.authority.call(self.envelope(operation, {"resource": self.resource}), preparing=False)
+        def grant(tx):
+            peer = tx.need("peers", self.actor)
+            peer["scopes"].append(operation)
+            tx.put("peers", self.actor, peer)
+        self.app.stores["site"].execute(grant)
+        for args in ({}, {"resource": "outside"}):
+            with self.subTest(args=args), self.assertRaises(Fault) as denied:
+                self.authority.call(self.envelope(operation, args), preparing=False)
+            self.assertEqual(denied.exception.status, 403)
+        response = self.authority.call(self.envelope(operation, {"resource": self.resource}), preparing=False)
+        self.assertEqual(response["resource"], self.resource)
+        self.assertEqual([(row["provider"], row["state"]) for row in response["providers"]],
+                         [(self.actor, "ready")])
+        with self.assertRaisesRegex(Fault, "preparing"):
+            self.authority.call(self.envelope(operation, {"resource": self.resource}), preparing=True)
+
+    def test_scoped_consumer_sees_resource_occupancy_without_recovery_details(self):
+        key = os.path.join(self.tmp.name, "consumer.key")
+        pub = generate(key)
+        actor = fingerprint(pub)
+        op = "cap.resource.status"
+        def grant(scopes):
+            self.app.stores["site"].execute(lambda tx: tx.put("peers", actor,
+                dict(id=actor, key=pub, enabled=True, scopes=scopes)))
+        def signed(resource):
+            body = dict(site="site-one", realm="site", operation=op, arguments={"resource": resource},
+                        id="consumer-read", controller=self.app.node)
+            return dict(body, auth=dict(actor=actor, signature=sign(key, body)))
+        grant([op])
+        with self.assertRaisesRegex(Fault, "resource observation grant"):
+            self.authority.call(signed(self.resource), preparing=False)
+        grant([op, "resource:" + self.resource])
+        with self.assertRaisesRegex(Fault, "outside logical service"):
+            self.authority.call(signed("foreign"), preparing=False)
+        result = self.authority.call(signed(self.resource), preparing=False)
+        self.assertEqual(result["state"], "free")
+        self.assertFalse(result["owners_visible"])
+        self.assertNotIn("owners", result)
+        self.assertEqual(result["providers"][0]["state"], "ready")
+
     def test_signed_conditional_withdrawal_obeys_exact_logical_contract_scope(self):
         args=dict(provider=self.actor,resource=self.resource,service=self.offer['service'],
                   registrations={'relay.test:1':self.offer['registration']})

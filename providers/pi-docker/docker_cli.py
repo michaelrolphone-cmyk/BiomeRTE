@@ -138,7 +138,7 @@ def capture(proc, directory, deadline, limit, progress_path=None):
     return paths, counts, timed_out
 
 
-def execute(cfg, args, remote, progress_path=None):
+def execute(cfg, args, remote, progress_path=None, *, deliver_retained_output=False):
     argv = args['argv']
     if not isinstance(argv, list) or any(not isinstance(a, str) or '\0' in a for a in argv):
         return rejected('argv must be a list of strings without NUL')
@@ -176,6 +176,10 @@ def execute(cfg, args, remote, progress_path=None):
                 retained[name]={'sha256':sha,'total_bytes':counts[name]}
             save(os.path.join(os.path.dirname(progress_path),'docker-completion.json'),
                  {'input_digest':digest(args),'result':result,'streams':retained})
+            if deliver_retained_output:
+                # The supervisor verifies both retained files and uploads their
+                # chunks. Its recovery path also owns delivery after a crash.
+                return {'retained_completion': True}
         result.pop('evidence',None)  # Custody proof stays in the private receipt, outside the public contract.
         for name, path in paths.items():
             result[name], meta = store_stream(path, remote, cfg.get('chunk_bytes', 256 * 1024))
@@ -197,4 +201,5 @@ if __name__ == '__main__':
                                   'service': offer['service'], 'state': 'offline', 'capacity': offer['capacity']})
     else:
         request = json.load(sys.stdin)
-        json.dump(execute(cfg, request['inputs'], remote, request.get('progress_path')), sys.stdout)
+        json.dump(execute(cfg, request['inputs'], remote, request.get('progress_path'),
+                          deliver_retained_output=request.get('deliver_retained_output') is True), sys.stdout)

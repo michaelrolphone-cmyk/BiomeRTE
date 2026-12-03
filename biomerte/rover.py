@@ -4,11 +4,16 @@ import contextlib
 import json
 import sqlite3
 import time
+from .output_battery import OutputBattery
 from .stream_router import decode
 
 
 class StalledVision(ConnectionError):
-    """Reopen this subscriber's reservation after its media lane stops delivering."""
+    """The vision transport is open but has produced no media."""
+
+
+class GrantUnavailable(ConnectionError):
+    """Replace the stream grant while retaining its bound subscription."""
 
 
 class Rover:
@@ -18,6 +23,8 @@ class Rover:
         self.clock = clock
         self.require_provider_ready = require_provider_ready
         self.descriptors = {}
+        relay_resource = resources.get('device.outputs.stream:1')
+        self.output_battery = OutputBattery(self, 'rover', relay_resource) if relay_resource else None
         self.browsers = set()
         self.intent = asyncio.Queue(1)
         self.sequence = 0
@@ -27,6 +34,7 @@ class Rover:
         self.map_head = None
         self.vision_retry_window = self.vision_idle_seconds
         self.last_vision_media = 0.0
+        self.vision_state = "connecting"
 
     @property
     def control_ready(self):
@@ -35,6 +43,8 @@ class Rover:
     @control_ready.setter
     def control_ready(self, value):
         self._control_ready = value
+        if not value and getattr(self, 'output_battery', None) is not None:
+            self.output_battery.battery_connected = False
         if not value and getattr(self, 'drive_owner', None) is not None:
             self.drive_owner.detach()
 
@@ -61,20 +71,21 @@ class Rover:
             self._queues.pop(record, None)
 
     def broadcast(self, lane, message):
-        if lane == "control" and getattr(self, "drive_guard", None) is not None:
-            metadata, _ = decode(message)
-            if getattr(self, 'drive_owner', None) is not None:
-                self.drive_owner.observe(metadata)
-            battery = metadata.get("battery_percent")
-            descriptor = self.descriptors.get("device.outputs.stream:1", {})
-            if (descriptor and all(metadata.get(k) == descriptor.get(k) for k in ("authority","epoch","generation"))
-                    and type(battery) in (int,float) and 0 <= battery <= 100):
-                self.drive_battery = (time.monotonic(),battery)
+        if lane == 'control':
+            observer = getattr(self, 'output_battery', None)
+            owner = getattr(self, 'drive_owner', None)
+            if observer is not None or owner is not None:
+                metadata, _ = decode(message)
+                if observer is not None:
+                    observer.observe(metadata)
+                if owner is not None and getattr(self, 'drive_guard', None) is not None:
+                    owner.observe(metadata)
         if lane in ('vision', 'map'):
             metadata, unused = decode(message, 4194304, lane=lane)
             if lane == 'vision' and (unused or metadata.get('type') in ('frame', 'telemetry', 'sensor_tick')):
                 self.vision_retry_window = self.vision_idle_seconds
                 self.last_vision_media = time.monotonic()
+                self.vision_state = "live"
             revision = metadata.get('map_revision') if lane == 'vision' else metadata.get('revision')
             identity = metadata.get('map_id')
             if isinstance(identity, str) and type(revision) is int and revision >= 0:
@@ -125,6 +136,7 @@ class Rover:
             lease = None
             descriptor = None
             lanes = []
+            retain_subscription = False
             try:
                 lease = await self.call('cap.acquire', contract=contract, resource=resource,
                                         task=self.task+':'+contract)
@@ -132,7 +144,12 @@ class Rover:
                     if lease['state'] not in ('queued', 'fencing', 'held'):
                         raise ConnectionError('Lease unavailable')
                     await asyncio.sleep(.5)
-                    lease = await self.call('cap.lease', lease=lease['id'])
+                    # Older controllers advertise the heartbeat only.
+                    continuation = (lease.get('next_call') or {}).get('arguments', {})
+                    poll = {'lease': lease['id']}
+                    if continuation.get('refresh') is False:
+                        poll['refresh'] = False
+                    lease = await self.call('cap.lease', **poll)
                 # stream.open reattaches this subscription to the shared session.
                 descriptor = await self.call('stream.open', lease=lease['id'])
                 descriptor['subscription_lease'] = lease['id']
@@ -144,6 +161,11 @@ class Rover:
                 done, _ = await asyncio.wait(lanes, return_when=asyncio.FIRST_COMPLETED)
                 for finished in done:
                     finished.result()
+                # The renewer can finish when its grant expires. A bound
+                # subscription can open a replacement grant on the next pass.
+                retain_subscription = contract == 'robot.vision.stream:1' and not self.closed
+            except GrantUnavailable:
+                retain_subscription = contract == 'robot.vision.stream:1' and not self.closed
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -157,11 +179,12 @@ class Rover:
                     if descriptor is not None and 'map' in descriptor.get('lanes', []):
                         self.map_head = None
                         self.broadcast('map', json.dumps({'type':'snapshot_required'}))
-                preserve_reservation = False
+                preserve_reservation = retain_subscription
                 if lease is not None and not self.closed:
                     try:
                         current = await self.call('cap.lease', lease=lease['id'])
-                        preserve_reservation = (current['state'] == 'held' or
+                        preserve_reservation = (current['state'] == 'bound' and retain_subscription or
+                            current['state'] == 'held' or
                             current['state'] in ('bound', 'fencing') and
                             current.get('generation') != lease.get('generation'))
                     except Exception:
@@ -232,29 +255,36 @@ class Rover:
                     status = getattr(getattr(error, 'response', None), 'status_code', None)
                 close = getattr(error, 'rcvd', None)
                 if isinstance(error, StalledVision):
-                    # A powered-down board produces no frames across a fresh grant
-                    # either. Reduce repeated reservations until media returns.
+                    # Missing media is independent of the map lane and lease.
+                    self.vision_state = 'no_sensor_data'
                     self.vision_retry_window = min(120, 2 * self.vision_retry_window)
+                elif close and close.code == 1008:
+                    if lane == 'vision':
+                        self.vision_state = 'stream_rejected'
+                elif status in (403, 404, 409, 410):
+                    if lane == 'vision':
+                        self.vision_state = 'stream_rejected'
+                    # This is the controller's stream.attach result or an explicit
+                    # handshake denial. Retrying the same session cannot fix it.
+                    if not attached and subscription and lane in ('vision', 'map') and status != 403:
+                        raise GrantUnavailable('Stream grant no longer current') from error
                     raise
-                if close and close.code == 1008 and close.reason in ('Stream revoked', 'Stream rejected'):
-                    raise StalledVision(close.reason) from error
-                if status in (403, 404, 409, 410):
-                    raise
-                if not attached:
-                    # RPC adapters may lose the original HTTP status. Reconcile
-                    # against the authority instead of retrying a deleted/expired
-                    # grant forever or treating a network outage as a release.
+                elif lane == 'vision' and self.vision_state != 'no_sensor_data':
+                    self.vision_state = 'reconnecting'
+
+                if not attached or (close and close.code == 1008):
+                    # The router can reject a stale attachment while the
+                    # controller still owns the same subscription and grant.
                     try:
                         lease = await self.call('cap.lease', lease=subscription)
                         sessions = await self.call('stream.list', lease=descriptor['lease'])
                     except Exception:
-                        # An unreachable authority proves nothing about ownership.
                         pass
                     else:
-                        if (lease['state'] != 'bound' or
-                                lease['generation'] != descriptor['generation'] or
-                                not any(s['id'] == descriptor['id'] for s in sessions)):
+                        if (lease['state'] != 'bound' or lease['generation'] != descriptor['generation']):
                             raise ConnectionError('Stream ownership no longer current') from error
+                        if not any(s['id'] == descriptor['id'] for s in sessions):
+                            raise GrantUnavailable('Stream grant no longer current') from error
                 await asyncio.sleep(.5)
 
     async def lane(self, descriptor, lane):

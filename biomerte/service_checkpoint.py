@@ -23,6 +23,9 @@ TRANSFER_EXTRA_BLOCK_BYTES = 64 * 1024 * 1024
 REPLICA_STAGING_BYTES = 64 * 1024 * 1024
 REPLICA_FREE_BYTES = 64 * 1024 * 1024
 REPLICA_PENDING_ROOTS = 4
+PEER_WAL_START_BYTES = 512 * 1024
+PEER_WAL_MANIFEST_BYTES = 2 * 1024 * 1024
+SCOPED_COLLECTION_BATCH = 4
 
 ADAPTER_PROTOCOL = "biomerte-service-adapter/1"
 BINDING_FIELDS = ("service_id", "manifest_revision", "worker_id",
@@ -113,6 +116,7 @@ class CheckpointStore:
         self._chunks = None
         # Transfer history is disposable. It is never a custody receipt or a failover head.
         self._transfer_roots = {}
+        self._receipt_bases = {}
         self._orphan_scan_after = 0
         self._pull_blocks = set()
         self._pull_cancelled = None
@@ -149,10 +153,11 @@ class CheckpointStore:
 
     @property
     def chunks(self):
-        with self.lock:
-            if self._chunks is None:
-                self._chunks = ChunkStore(self.path + ".chunks")
-            return self._chunks
+        if self._chunks is None:
+            with self.lock:
+                if self._chunks is None:
+                    self._chunks = ChunkStore(self.path + ".chunks")
+        return self._chunks
 
     def require_chunks(self, state):
         try:
@@ -260,6 +265,36 @@ class CheckpointStore:
             if not row:
                 raise CheckpointError("Requested retained checkpoint is unavailable")
             return json.loads(row[0])
+
+    def receipt_buckets(self, reference, current_binding, *, offered=False):
+        """Read only retained signed receipts of this placement. Never extend an offer pin."""
+        if not isinstance(reference, dict) or reference.get("service_id") != self.service_id:
+            return {}
+        key = reference.get("digest")
+        if not isinstance(key, str) or type(reference.get("sequence")) is not int:
+            return {}
+        with self.lock:
+            entry = self._transfer_roots.get(key)
+            pinned = (entry and entry["binding"] == current_binding and same_ref(entry["ref"], reference)
+                      and entry["until"] > time.monotonic())
+            if offered and not (pinned and entry["requested"]):
+                return {}
+            retained = self.db.execute("SELECT 1 FROM archive WHERE digest=? AND sequence=?",
+                                       (key, reference["sequence"])).fetchone()
+            if not retained and not pinned:
+                return {}
+            cached = self._receipt_bases.get(key)
+            if cached is None:
+                packet = json.loads(entry["raw"]) if pinned else self.get(reference)
+                payload = self.verify(packet)
+                if not same_ref(checkpoint_ref(packet), reference) or payload["state"].get("format") != STATE_FORMAT:
+                    return {}
+                buckets = {s["prefix"]: s for s in payload["state"]["shards"] if s["kind"] == "_receipt"}
+                cached = payload.get("binding"), buckets
+                if len(self._receipt_bases) >= 4:
+                    self._receipt_bases.pop(next(iter(self._receipt_bases)))
+                self._receipt_bases[key] = cached
+            return cached[1] if cached[0] == current_binding else {}
 
     def _offered(self, reference, current_binding):
         entry = self._transfer_roots.get(reference.get("digest"))
@@ -486,18 +521,39 @@ class CheckpointStore:
             self._collect_staging(budget=REPLICA_STAGING_BYTES)
             return blocks
 
+    def _peer_checkpoint_pages(self, manifest_bytes):
+        # A FULL WAL commit syncs the root before its receipt. The subsequent
+        # published() notice checkpoints it to the main file. Leave SQLite's
+        # default scheduling in place if an earlier WAL is still substantial.
+        if (manifest_bytes > PEER_WAL_MANIFEST_BYTES
+                or self.db.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+                or self.db.execute("PRAGMA synchronous").fetchone()[0] < 2):
+            return 0
+        try:
+            if os.stat(self.path + "-wal").st_size > PEER_WAL_START_BYTES:
+                return 0
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return 0
+        return self.db.execute("PRAGMA wal_autocheckpoint").fetchone()[0]
+
     def retain(self, packet, *, peer=False, witnessed=False):
         """A replica ack certifies durable bytes, never publication or freshness."""
         payload=self.verify(packet)
         self.require_chunks(payload["state"])
-        encoded = canonical(packet).decode()
+        raw = canonical(packet)
+        encoded = raw.decode()
         with self.lock:
+            checkpoint_pages = 0
             if (peer or witnessed) and not self.db.execute(
                     "SELECT 1 FROM archive WHERE digest=?", (packet["digest"],)).fetchone():
                 if peer and self.db.execute("SELECT count(*) FROM archive").fetchone()[0] >= REPLICA_PENDING_ROOTS:
                     raise ReplicaStorageFull("Replica is waiting for outstanding root publication")
                 # SQLite writes both the archive and head rows through the journal.
-                self._room_for(6 * len(encoded.encode()) + 256 * 1024, manifest=True)
+                self._room_for(6 * len(raw) + 256 * 1024, manifest=True)
+                if peer and payload["state"].get("format") == STATE_FORMAT:
+                    checkpoint_pages = self._peer_checkpoint_pages(len(raw))
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 self.db.execute("INSERT OR IGNORE INTO archive VALUES(?,?,?)",
@@ -510,10 +566,16 @@ class CheckpointStore:
                     self.db.execute("INSERT OR REPLACE INTO packets VALUES(1,?,?,?)",
                         (payload["sequence"],packet["digest"],encoded))
                 self._observe_floors(packet)
+                if checkpoint_pages:
+                    self.db.execute("PRAGMA wal_autocheckpoint=0")
                 self.db.execute("COMMIT")
             except BaseException:
-                self.db.execute("ROLLBACK")
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
+            finally:
+                if checkpoint_pages:
+                    self.db.execute(f"PRAGMA wal_autocheckpoint={checkpoint_pages}")
         return checkpoint_ref(packet)
 
     def retain_witnessed_offer(self, packet):
@@ -579,8 +641,18 @@ class CheckpointStore:
                 self._staged_bytes = self.chunks.staged_bytes
                 self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             else:
-                self.db.execute("DELETE FROM archive WHERE sequence<? AND digest!=? AND digest!=?",
-                                (reference["sequence"]-1,reference["digest"],keep))
+                # Earlier scoped standbys never received publication notices.
+                # Avoid a single WAL transaction proportional to their history.
+                protected = {reference["digest"], packet["payload"].get("previous_digest", ""), keep}
+                head = self.head()
+                if head:
+                    protected.add(head["digest"])
+                protected.update(self._transfer_roots)
+                params = ",".join("?" for _ in protected)
+                self.db.execute(
+                    "DELETE FROM archive WHERE rowid IN (SELECT rowid FROM archive "
+                    f"WHERE sequence < ? AND digest NOT IN ({params}) LIMIT ?)",
+                    (reference["sequence"] - 1, *protected, SCOPED_COLLECTION_BATCH))
 
     def generation_floors(self, resources):
         floors={resource:0 for resource in resources}

@@ -44,12 +44,7 @@ def bound(tx, ctx, lease, generation, consumer):
     if (row['state'] != 'bound' or row['generation'] != generation or guard['generation'] != generation
             or guard['holder'] != row['id'] or row.get('shared_parent')):
         raise Fault('Fresh sample lease generation is no longer bound', 409)
-    idle = providers.reservation_policy(tx, row).get('idle_seconds')
-    if idle:
-        activity = tx.get('_reservation_activity', lease)
-        if (not activity or activity.get('generation') != generation
-                or time.time() >= activity['at'] + idle):
-            raise Fault('Fresh sample reservation expired', 409)
+    providers.require_live_read_reservation(tx, row, time.time())
     return row
 
 
@@ -60,7 +55,7 @@ def read(tx, ctx, lease, generation, not_before_ms):
     if not 0 < not_before_ms <= time.time_ns() // 1_000_000:
         raise Fault('Freshness cutoff must be a past UTC millisecond timestamp')
     scope(tx, ctx, row['provider'], row['resource'], row['contract'])
-    return {k: row[k] for k in ('id', 'generation', 'provider', 'resource', 'contract')}
+    return {k: row[k] for k in ('id', 'generation', 'guard', 'offer', 'provider', 'resource', 'contract')}
 
 
 @op('provider.read.wait', 'provider:str resource:str contract:str', False)
@@ -123,6 +118,37 @@ class Rendezvous:
                     else:
                         future.set_result(value)
 
+    async def authorize_read(self, daemon, envelopes, deadline):
+        """Witness the bound reader and all signers before disclosing a challenge or sample."""
+        execution = daemon.execution
+        while asyncio.get_running_loop().time() < deadline:
+            before = execution.sequence
+            values = await self.authorize(daemon, envelopes)
+            current = execution.transaction_finished
+            if current is not None:
+                await asyncio.shield(current)
+            if execution.published > before:
+                # Publication could have trimmed changes since the signed read's snapshot.
+                continue
+            reader = values[0]
+            lease, resource = reader['id'], reader['resource']
+            # Reservation and registration receipt witnesses can advance with unchanged
+            # authority. Track the actual signed reader's lease, guard and offer rows.
+            keys = {('stream_lease', lease), ('guard', reader['guard']),
+                    ('fresh_offer', reader['offer']), ('stream_config', resource),
+                    ('credential', reader['provider']), ('fresh_activity', lease),
+                    ('fresh_contract', reader['contract']), ('fresh_allocation', 'current'),
+                    ('fresh_session_scope', digest(['leases', lease])), ('fresh_ownership', 'site'),
+                    ('fresh_protection', digest([reader['contract'], resource]))}
+            keys.update(('credential', envelope['auth']['actor']) for envelope in envelopes)
+            required = execution.required_witness(keys)
+            if required <= execution.published:
+                return values
+            execution.witness_requested.set()
+            if not await execution.wait_for(required):
+                break
+        raise Fault('Fresh sensor lease still awaits its durability fence', 503)
+
     @staticmethod
     def relay_hint(item):
         if item['sample'].done():
@@ -163,7 +189,10 @@ class Rendezvous:
         operation, args = envelope['operation'], envelope['arguments']
         if len(encode(envelope).encode()) > MAX_BYTES + 8192:
             raise Fault('Fresh sensor envelope exceeds its size budget')
-        admission, = await self.authorize(daemon, (envelope,))
+        if operation == 'cap.read':
+            admission, = await self.authorize_read(daemon, (envelope,), deadline)
+        else:
+            await self.authorize(daemon, (envelope,))
         loop = asyncio.get_running_loop()
         if operation == 'provider.read.wait':
             key = (args['provider'], args['resource'], args['contract'])
@@ -173,7 +202,7 @@ class Rendezvous:
                 challenge = self.claim(key, relay=True)
                 if challenge is None:
                     return {}
-                await self.authorize(daemon, (envelope, challenge['subscriber']))
+                await self.authorize_read(daemon, (challenge['subscriber'], envelope), deadline)
                 return {k:v for k,v in challenge.items() if k != 'subscriber'}
             if key in self.waiting or len(self.waiting) >= MAX_PENDING:
                 raise Fault('Fresh provider wait capacity reached', 429)
@@ -182,7 +211,7 @@ class Rendezvous:
                 self.deliver(key)
                 async with asyncio.timeout_at(min(deadline, loop.time() + PROVIDER_WAIT_S)):
                     challenge = await future
-                await self.authorize(daemon, (envelope, challenge['subscriber']))
+                await self.authorize_read(daemon, (challenge['subscriber'], envelope), deadline)
                 return {k:v for k,v in challenge.items() if k != 'subscriber'}
             except TimeoutError:
                 return {}
@@ -202,11 +231,6 @@ class Rendezvous:
             request['sample'].set_result((envelope, signed_payload))
             return {'accepted': True}
         key = (admission['id'], admission['generation'])
-        required = daemon.execution.required_witness({('lease', key[0]), ('resource', admission['resource'])})
-        if required > daemon.execution.published:
-            if not await daemon.execution.wait_for(required):
-                raise Fault('Fresh sensor lease still awaits its durability fence', 503)
-            admission, = await self.authorize(daemon, (envelope,))
         offer = (admission['provider'], admission['resource'], admission['contract'])
         request = self.requests.get(key)
         if request is None:
@@ -230,7 +254,7 @@ class Rendezvous:
                 raise Fault('Observation is older than the requested freshness cutoff', 409)
             # One new committed snapshot rechecks both original signatures, site
             # scopes, the lease generation, provider membership and placement.
-            await self.authorize(daemon, (envelope, sample))
+            await self.authorize_read(daemon, (envelope, sample), deadline)
             return {'sample': sample, 'signed_payload': signed_payload}
         finally:
             request['subscribers'] -= 1

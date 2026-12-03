@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from http import HTTPStatus
+from sensor_board_status import SensorBoardStatus
 
 
 class ClockAlignment:
@@ -19,7 +20,9 @@ class ClockAlignment:
                 type(device_received) is not int or type(device_sent) is not int or
                 not 0 <= device_received <= device_sent or received < sent):
             raise ValueError('Invalid clock exchange')
-        lower, upper = sent-device_sent/1e6, received-device_received/1e6
+        # The outbound host timestamp precedes device receipt. Device reply
+        # precedes inbound host receipt. Device processing time is measurable.
+        lower, upper = sent-device_received/1e6, received-device_sent/1e6
         if upper < lower:
             raise ValueError('Invalid clock interval')
         if self.boot == boot and self.bounds is not None:
@@ -47,6 +50,7 @@ class ClockAlignment:
 class SensorPushReceiver:
     def __init__(self, stream):
         self.stream = stream
+        self.boards = SensorBoardStatus(stream.service.state_dir)
         path = stream.service.state_dir/'sensor-push.json'
         self.config = json.loads(path.read_text()) if path.exists() else None
         self.configured = self.config is not None
@@ -59,27 +63,27 @@ class SensorPushReceiver:
         self.metrics = dict(packets=0, errors=0, gaps=0, last_sequence=None)
         self._last_diagnostic=0.
         self._diagnostic_write = None
+        self._written_observations = {}
 
     def diagnostic(self,**fields):
         self.metrics.update(fields)
         now=time.monotonic()
         if not fields.get('last_error') and now-self._last_diagnostic<1:return
         snapshot = dict(self.metrics, observed_at=time.time())
-        if self.control is not None and self.loop is not None and self.loop.is_running():
+        observed = self.boards.observed.copy()
+        if self.loop is not None and self.loop.is_running():
             # Filesystem stalls or parent telemetry IPC cannot own the device loop.
             if self._diagnostic_write is not None and not self._diagnostic_write.done():
                 return
-            self._diagnostic_write = asyncio.create_task(asyncio.to_thread(self._write_diagnostic, snapshot))
+            self._diagnostic_write = asyncio.create_task(asyncio.to_thread(self._write_diagnostic, snapshot, observed))
         else:
-            self._write_diagnostic(snapshot)
+            self._write_diagnostic(snapshot, observed)
         self._last_diagnostic=now
 
-    def _write_diagnostic(self, snapshot):
+    def _write_diagnostic(self, snapshot, observed):
         try:
-            path=self.stream.service.state_dir/'sensor-push-status.json'
-            temporary=path.with_suffix('.new')
-            temporary.write_text(json.dumps(snapshot))
-            temporary.replace(path)
+            snapshot = self.boards.write(observed, snapshot)
+            self._written_observations = observed
             report=getattr(self.stream,'ingress_metrics',None)
             if report is not None:report(snapshot)
         except OSError:
@@ -136,7 +140,7 @@ class SensorPushReceiver:
                 clock.boot, clock.bounds, clock.observed = prior_clock
                 await receive_camera(socket,self.config['receiver_id'],camera_role,clock,self.stream.push_jpeg,
                     boot_hint=lambda: clock.boot, messages=messages_with_idle_recovery(socket, 15),
-                    include_radio=self.stream.service.config.get('radio', {}).get('enabled', False), offload=True)
+                    observed=self.boards.observe, include_radio=self.stream.service.config.get('radio', {}).get('enabled', False), offload=True)
                 return
             self.diagnostic(state='connected')
             clock = ClockAlignment()
@@ -174,6 +178,7 @@ class SensorPushReceiver:
                     packet = await asyncio.to_thread(validate_packet, value, allow_sensor_tick=True)
                     if packet['schema'] != 'biome.sensor_tick.v1' or packet['receiver_id'] != self.config['receiver_id']:
                         raise ValueError('Wrong sensor source')
+                    self.boards.observe(packet["receiver_id"])
                     peer=getattr(socket,"remote_address",None)
                     if peer and not getattr(socket,"_route_registered",False):
                         from device_routes import DeviceRoutes
@@ -233,6 +238,8 @@ class SensorPushReceiver:
             self.diagnostic(state='listening')
             while not self.stop.is_set():
                 await asyncio.sleep(.1)
+                if self.boards.observed != self._written_observations:
+                    self.diagnostic()
 
     def close(self):
         self.stop.set()

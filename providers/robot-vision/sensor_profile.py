@@ -1,6 +1,15 @@
 """Resolve physical instrument identities to profile roles at the ingress boundary."""
 
 
+def sonar_range_m(row):
+    """A reported HC-SR04 echo in its physical measuring interval, in metres."""
+    distance = row.get("distance_m")
+    if (row.get("valid") is True and row.get("status") == "ok" and
+            type(distance) in (int, float) and .02 <= distance <= 4):
+        return distance
+    return None
+
+
 def sensors(rig, kind):
     return [row for row in rig["sensors"] if row["type"] == kind]
 
@@ -80,6 +89,8 @@ def requirement(operation):
         return "imu"
     if operation == "robot.sonar.snapshot":
         return "sonar"
+    if operation == "robot.lidar.snapshot":
+        return "lidar"
     if operation.startswith("robot.motion.") and operation in ("robot.motion.command", "robot.motion.status"):
         return "spider_command.v1"
     if operation in ("robot.vision.frame", "robot.vision.detections", "robot.vision.project_ground",

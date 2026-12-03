@@ -13,7 +13,7 @@ from biomerte.controller_authority import ControllerAuthority
 from biomerte.identity import fingerprint, generate, sign
 from biomerte.managed_execution import ManagedExecution
 from biomerte.service_daemon import AuthorityDaemon
-from biomerte.store import Fault, uid
+from biomerte.store import Fault, digest, uid
 
 
 class FreshReads(unittest.IsolatedAsyncioTestCase):
@@ -100,6 +100,41 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.execute(lambda tx:tx.rows('actions'),read_only=True),[])
         self.daemon.publish.assert_not_awaited()
 
+    async def test_signed_renew_preserves_inflight_sample_and_restored_fence(self):
+        from biomerte.service_daemon import restore_state
+
+        challenge = await self.challenge()
+        args = dict(lease=challenge['lease'], generation=challenge['generation'])
+        with self.assertRaises(Fault) as foreign:
+            self.daemon.authority.call(self.signed('other', 'cap.renew', args), False)
+        self.assertEqual(403, foreign.exception.status)
+        owner = self.daemon.authority
+        self.daemon.config['witness_wait_s'] = .03
+        acknowledgement = await self.call('holder', 'cap.renew', args)
+        self.assertEqual(202, acknowledgement['status'])
+        renewed = acknowledgement['result']
+        self.assertEqual(('bound', args['generation']), (renewed['state'], renewed['generation']))
+        self.assertEqual(200, (await self.call('sensor', 'provider.read.sample', self.response(challenge)))['status'])
+        self.assertEqual(200, (await self.reader)['status'])
+
+        # A replacement controller reads this exact checkpoint through its normal prepare path.
+        state = owner.snapshot()
+        with tempfile.TemporaryDirectory() as home:
+            restore_state(home, self.daemon.app.directory, {'payload': {'state': state}},
+                          self.daemon.config, owner.snapshot_chunk)
+            standby = Application(home, controller_runtime=self.daemon.config)
+            self.addCleanup(standby.stores['site'].close)
+            self.addCleanup(standby.stores['local'].close)
+            successor = ControllerAuthority(standby, self.daemon.config,
+                    dict(self.binding, worker_id='two', worker_incarnation='c', boot_epoch='e-3'))
+            recovered = successor.call(self.signed('holder', 'cap.renew', args), False)
+            for name in ('id', 'state', 'guard', 'generation', 'read_registration'):
+                self.assertEqual(renewed[name], recovered[name])
+            successor.call(self.signed('holder', 'cap.release', args), False)
+            with self.assertRaises(Fault) as released:
+                successor.call(self.signed('holder', 'cap.renew', args), False)
+            self.assertEqual(409, released.exception.status)
+
     async def test_freshness_scope_and_stale_generation(self):
         self.assertEqual((await self.call('other','cap.read',self.read_args))['status'],403)
         self.assertEqual((await self.call('holder','cap.read',dict(self.read_args,generation=7)))['status'],409)
@@ -111,6 +146,136 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.reader.done())
         self.assertEqual((await self.call('sensor','provider.read.sample',self.response(c)))['status'],200)
         self.assertEqual((await self.reader)['status'],200)
+
+    async def test_receipt_only_reacquire_and_unchanged_offer_do_not_block_signed_sample(self):
+        self.daemon.config['witness_wait_s'] = .03
+        challenge = await self.challenge()
+        again = await self.call('holder', 'cap.acquire', dict(task='mine', resource='thermometer',
+                                                               contract='temp:1'))
+        self.assertEqual((202, self.lease['generation']), (again['status'], again['result']['generation']))
+        item = dict(definition=dict(name='temp', inputs={}, outputs={'value': 'int'}),
+                    offer={'contract':'temp:1'}, expected_registration=self.offer_row['registration'])
+        published = await self.call('holder','cap.publish', dict(provider=self.provider,
+                   resource='thermometer',service='',offers=[item]))
+        self.assertEqual(503, published['status'], published)
+        self.assertEqual(self.offer_row['registration'], self.store.execute(
+                lambda tx: tx.need('offers', self.offer_row['id'])['registration'], read_only=True))
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(challenge)))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+
+        # A real change to the same offer still requires a witnessed checkpoint.
+        definition = dict(self.offer, lease_class='persistent',
+                          configuration={'write':False, 'fresh_samples':True, 'execution_host':'replacement'})
+        changed = await self.call('holder','cap.offer',definition)
+        self.assertEqual(503, changed['status'], changed)
+        blocked = await self.call('holder','cap.read',self.read_args)
+        self.assertEqual((503, 'Fresh sensor lease still awaits its durability fence'),
+                         (blocked['status'], blocked['error']))
+
+    async def test_acquire_continuation_preserves_owner_clock_and_real_expiry(self):
+        from biomerte.api import Context
+        from biomerte import providers
+        read = self.lease['next_call']
+        args = {'lease': self.lease['id'], 'refresh': False}
+        self.assertEqual((read['operation'], read['arguments']), ('cap.lease', args))
+
+        def set_clock(tx, at):
+            lease = tx.need('leases', args['lease'])
+            lease['lease_policy']['reservation_policy']['idle_seconds'] = 30
+            tx.put('leases', lease['id'], lease)
+            tx.put('_reservation_activity', lease['id'], {'generation': lease['generation'], 'at': at})
+
+        def get_clock():
+            return self.store.execute(lambda tx: tx.need('_reservation_activity', args['lease'])['at'],
+                                      read_only=True)
+
+        original = time.time()
+        self.store.execute(lambda tx: set_clock(tx, original))
+        before = self.daemon.execution.sequence
+        self.assertEqual(403, (await self.call('other', read['operation'], args))['status'])
+        for _ in range(3):
+            ready = await self.call('holder', read['operation'], args)
+            self.assertEqual((ready['status'], ready['result']['state']), (200, 'bound'))
+        self.assertEqual(before, self.daemon.execution.sequence)
+        self.assertEqual(original, get_clock())
+        c = await self.challenge()
+        await self.call('sensor', 'provider.read.sample', self.response(c))
+        self.assertEqual(200, (await self.reader)['status'])
+
+        self.store.execute(lambda tx: set_clock(tx, original - 31))
+        observation = await self.call('holder', read['operation'], args)
+        self.assertEqual((409, 'Read reservation expired'), (observation['status'], observation['error']))
+        self.assertEqual(original - 31, get_clock())
+        expired = await self.call('holder', 'cap.read', self.read_args)
+        self.assertEqual((409, 'Read reservation expired'), (expired['status'], expired['error']))
+        def running(tx):
+            tx.put('actions', 'active-read', {'id': 'active-read', 'state': 'claimed',
+                   'lease': args['lease'], 'generation': self.lease['generation']})
+        self.store.execute(running)
+        self.assertEqual('bound', (await self.call('holder', read['operation'], args))['result']['state'])
+        self.store.execute(lambda tx: tx.drop('actions', 'active-read'))
+        self.store.execute(lambda tx: tx.drop('_reservation_activity', args['lease']))
+        self.assertEqual('bound', (await self.call('holder', read['operation'], args))['result']['state'])
+        self.store.execute(lambda tx: set_clock(tx, original - 31))
+        self.store.execute(lambda tx: providers.recover_reservations(tx, Context(self.daemon.app)))
+        end = await self.call('holder', read['operation'], args)
+        self.assertEqual('released', end['result']['state'])
+
+    async def test_passive_legacy_lease_requires_the_exact_generation_signer(self):
+        key = self.lease['id']
+        args = dict(lease=key, refresh=False)
+        def legacy(tx):
+            row = tx.need('leases', key)
+            row.pop('authenticated_owner')
+            tx.put('leases', key, row)
+        self.store.execute(legacy)
+        self.assertEqual(200, (await self.call('holder', 'cap.lease', args))['status'])
+        self.assertEqual(403, (await self.call('other', 'cap.lease', args))['status'])
+        def change_generation(tx):
+            row = tx.need('leases', key)
+            row['generation'] += 1
+            tx.put('leases', key, row)
+        self.store.execute(change_generation)
+        self.assertEqual(403, (await self.call('holder', 'cap.lease', args))['status'])
+
+    async def test_same_generation_idle_clock_refresh_still_requires_its_witness(self):
+        self.daemon.config['witness_wait_s'] = .03
+        def enable_expiry(tx):
+            lease = tx.need('leases', self.lease['id'])
+            lease['lease_policy']['reservation_policy']['idle_seconds'] = 30
+            tx.put('leases', lease['id'], lease)
+            tx.put('_reservation_activity', lease['id'],
+                   {'generation': lease['generation'], 'at':time.time() - 1})
+        self.store.execute(enable_expiry)
+        refreshed = await self.call('holder', 'cap.lease', {'lease':self.lease['id']})
+        self.assertEqual('bound', refreshed['result']['state'])
+        blocked = await self.call('holder', 'cap.read', self.read_args)
+        self.assertEqual((503, 'Fresh sensor lease still awaits its durability fence'),
+                         (blocked['status'], blocked['error']))
+
+    async def test_removing_a_coordination_or_ownership_fence_requires_a_witness(self):
+        self.daemon.config['witness_wait_s'] = .03
+        lease = self.lease['id']
+        fences = [
+            ('_session_scope', digest(['leases', lease]), {'session':'offline'}),
+            ('_ownership_pending', 'active', {'phase':'frozen', 'scope':[['leases', lease]], 'aliases':[]}),
+            ('_ownership_current', 'moved', {'owner':'away', 'local':'here', 'aliases':[lease]}),
+        ]
+        for kind, key, row in fences:
+            with self.subTest(kind=kind):
+                def install(tx):
+                    tx.ownership_control = True
+                    tx.put(kind, key, row)
+                self.store.execute(install)
+                self.assertEqual(409, (await self.call('holder', 'cap.read', self.read_args))['status'])
+                def remove(tx):
+                    tx.ownership_control = True
+                    tx.drop(kind, key)
+                await self.daemon.execution.write(None, lambda: self.store.execute(remove))
+                blocked = await self.call('holder', 'cap.read', self.read_args)
+                self.assertEqual((503, 'Fresh sensor lease still awaits its durability fence'),
+                                 (blocked['status'], blocked['error']))
+                self.daemon.execution.published = self.daemon.execution.sequence
 
     async def test_subscribers_cutoff_rechecked_against_same_valid_sample(self):
         c=await self.challenge()
@@ -124,6 +289,41 @@ class FreshReads(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('sensor','provider.read.sample',sampled))['status'],200)
         self.assertEqual((await self.reader)['status'],200)
         self.assertEqual((await later)['status'],409)
+
+    async def test_pending_sibling_lease_does_not_delay_bound_sensor_but_its_own_new_generation_waits(self):
+        self.daemon.config['witness_wait_s'] = .03
+        app = self.daemon.app
+        app.call('cap.define', dict(name='display', inputs={}, outputs={}), uid())
+        app.call('cap.offer', dict(self.offer, contract='display:1', capacity=2, lease_class='persistent'), uid())
+        sibling = await self.call('other', 'cap.acquire', dict(task='separate-slot',
+                                  resource=self.offer['resource'], contract='display:1'))
+        self.assertEqual(sibling['status'], 202)
+        self.assertNotEqual(sibling['result']['guard'], self.lease['guard'])
+        challenge = await self.challenge()
+        self.assertEqual((await self.call('sensor','provider.read.sample',self.response(challenge)))['status'],200)
+        self.assertEqual((await self.reader)['status'],200)
+
+        # A re-registration changes the authorization being installed; an ordinary reader heartbeat does not.
+        app.call('cap.offer', dict(self.offer, lease_class='persistent',
+                 configuration={'write':False,'fresh_samples':True,'execution_host':'replacement'}), uid())
+        renewal = await self.call('holder', 'cap.renew', dict(lease=self.lease['id'], generation=self.lease['generation']))
+        self.assertEqual(renewal['status'], 202, renewal)
+        generation = renewal['result']['generation']
+        await self.call('sensor', 'cap.fenced', dict(provider=self.provider,lease=self.lease['id'],generation=generation))
+        self.assertEqual((await self.call('holder','cap.read',self.read_args))['status'],409)
+        current = await self.call('holder','cap.read',dict(self.read_args,generation=generation))
+        self.assertEqual((current['status'],current['error']), (503, 'Fresh sensor lease still awaits its durability fence'))
+
+    async def test_machine_enrollment_during_challenge_must_be_witnessed_before_sample_disclosure(self):
+        self.daemon.config['witness_wait_s'] = .03
+        challenge = await self.challenge()
+        binding = await self.call('holder', 'peer.bind_provider_key', dict(public_key=self.public['machine'],
+                                  provider=self.provider,resources=['thermometer'],contracts=['temp:1']))
+        self.assertEqual(binding['status'], 200, binding)
+        accepted = await self.call('machine', 'provider.read.sample', self.response(challenge))
+        self.assertEqual(accepted['status'], 200, accepted)
+        reader = await self.reader
+        self.assertEqual((reader['status'],reader['error']), (503, 'Fresh sensor lease still awaits its durability fence'))
 
     async def test_revoke_caller_while_sensor_is_observing(self):
         c=await self.challenge()

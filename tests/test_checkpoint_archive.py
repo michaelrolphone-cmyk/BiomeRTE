@@ -1,4 +1,5 @@
 """Exercise release recovery from encrypted bytes after the only owner disappears."""
+import gzip
 import hashlib
 import json
 import math
@@ -7,10 +8,10 @@ import shutil
 import tempfile
 import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from biomerte.checkpoint_archive import CheckpointArchive
-from biomerte.checkpoint_chunks import STATE_FORMAT, canonical, iter_records
+from biomerte.checkpoint_chunks import ChunkError, STATE_FORMAT, canonical, iter_records, state_blocks
 from biomerte.service_checkpoint import CheckpointError, CheckpointStore, checkpoint_ref, same_ref, select_current
 from biomerte.service_daemon import CheckpointHelper
 from biomerte.store import Fault
@@ -89,6 +90,39 @@ async def stop_archive_worker(server):
 
 
 class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_negotiated_gzip_sends_exact_envelope_and_only_falls_back_on_unsupported_route(self):
+        store = types.SimpleNamespace(key=b"k" * 32, service_id="runtime", scope_digest="c"*64)
+        helper = types.SimpleNamespace(store=store, config={}, transport=types.SimpleNamespace(key="test"))
+        archive = CheckpointArchive(helper, "https://archive.test")
+        binding, ref = {"service_id": "runtime"}, {"digest": "b"*64}
+        encrypted = archive.encrypt("block", ref["digest"], b"exact archived bytes")
+        fields = dict(blocks=[{"digest": ref["digest"], "bytes": 20, "data": encrypted}])
+        def reply(status):
+            context = AsyncMock()
+            context.__aenter__.return_value = types.SimpleNamespace(status=status, json=AsyncMock(return_value={"ok": True}))
+            return context
+        for status in (200, 404, 405, 415, 400, 401, 403, 409, 503, 507):
+            with self.subTest(status=status):
+                archive.gzip_three_pack = True
+                helper.session = types.SimpleNamespace(post=Mock(side_effect=[reply(status), reply(200)]))
+                if status in (200, 404, 405, 415):
+                    self.assertEqual(await archive.request("put", binding, ref, **fields), {"ok": True})
+                else:
+                    with self.assertRaises(Fault) as raised:
+                        await archive.request("put", binding, ref, **fields)
+                    self.assertEqual(raised.exception.status, status)
+                calls = helper.session.post.call_args_list
+                self.assertTrue(calls[0].args[0].endswith("/gzip-put"))
+                self.assertEqual(calls[0].kwargs["headers"]["Content-Type"], "application/gzip")
+                wire = json.loads(gzip.decompress(calls[0].kwargs["data"]))
+                self.assertEqual(wire, dict(binding=binding, checkpoint=ref, scope_digest=store.scope_digest, **fields))
+                if status in (404, 405, 415):
+                    self.assertFalse(archive.gzip_three_pack)
+                    self.assertTrue(calls[1].args[0].endswith("/put"))
+                    self.assertEqual(calls[1].kwargs["json"], wire)
+                else:
+                    self.assertEqual(len(calls), 1)
+
     async def test_archive_collection_is_shared_and_drains_bounded_backlog(self):
         archive=CheckpointArchive(types.SimpleNamespace(store=types.SimpleNamespace(key=b'k'*32)),'https://archive.test')
         archive.request=AsyncMock(side_effect=[{'more':True},{'more':False}])
@@ -165,12 +199,39 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 for block in body["delta"]:
                     self.assertIn({"bytes": block["bytes"], "digest": block["digest"]}, body["blocks"])
                     objects.blocks[block["digest"]] = block
-                return dict(await objects.request("seal", binding, ref, **body), sparse_seal=True)
+                return dict(await objects.request("seal", binding, ref, **body), sparse_seal=True, two_pack_seal=True)
             archive.request = AsyncMock(side_effect=sparse)
             await archive.seal(binding, later)
             archive.request.assert_awaited_once()
             self.assertTrue(archive.sparse_seal)
             self.assertEqual(checkpoint_ref(later), archive.sealed_reference)
+
+            pair = store.advance(dict(state, shards=state["shards"]+[shard(i) for i in range(20, 27)]), binding)
+            archive.request.reset_mock()
+            await archive.seal(binding, pair)
+            archive.request.assert_awaited_once()
+            delta = archive.request.await_args.kwargs["delta"]
+            self.assertGreater(sum(row["bytes"] for row in delta), 1024 * 1024)
+            pair_digest = checkpoint_ref(pair)["digest"]
+            self.assertEqual(json.loads(archive.decrypt("root", pair_digest, objects.roots[pair_digest])), pair)
+            for row in delta:
+                plaintext = archive.decrypt("block", row["digest"], objects.blocks[row["digest"]]["data"])
+                self.assertEqual(hashlib.sha256(plaintext).hexdigest(), row["digest"])
+
+            # A gzip-capable archive can accept the third independently bounded
+            # pack without an earlier PUT. The sole surviving old reader still
+            # receives its ordinary v1 ciphertext for every member.
+            archive.gzip_three_pack = True
+            triple = store.advance(dict(state, shards=state["shards"]+[shard(i) for i in range(30, 42)]), binding)
+            archive.request.reset_mock()
+            await archive.seal(binding, triple)
+            archive.request.assert_awaited_once()
+            rows = archive.request.await_args.kwargs["delta"]
+            self.assertGreater(sum(row["bytes"] for row in rows), 2 * 1024 * 1024)
+            reader = CheckpointArchive(types.SimpleNamespace(store=store), "https://archive.test")
+            for row in rows:
+                raw = reader.decrypt("block", row["digest"], row["data"])
+                self.assertEqual((len(raw), hashlib.sha256(raw).hexdigest()), (row["bytes"], row["digest"]))
 
             # An archive rollback can reject the extension after negotiating
             # it. Recover through the original protocol on this same call.
@@ -201,14 +262,16 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
             objects = ArchiveObjects()
             archive = objects.connect(owner)
             def state(lease_state, generation):
-                raw = canonical([["leases", "lease", {"state": lease_state, "generation": generation}]])
-                prefix = hashlib.sha256(b"lease").hexdigest()[:2]
-                shard = owner.store.chunks.write_shard("leases", prefix, raw)
-                return dict(format=STATE_FORMAT, site="house", authority="authority", shards=[shard])
+                shards = []
+                for key in ("rover", "spider"):
+                    raw = canonical([["leases", key, {"state": lease_state, "generation": generation}]])
+                    prefix = hashlib.sha256(key.encode()).hexdigest()[:2]
+                    shards.append(owner.store.chunks.write_shard("leases", prefix, raw))
+                return dict(format=STATE_FORMAT, site="house", authority="authority", shards=shards)
             try:
                 held = owner.store.bootstrap(state("held", 1), {"source_receipt": "paired"})
-                block = held["payload"]["state"]["shards"][0]["blocks"][0]["digest"]
-                standby.store.chunks.put(owner.store.chunks.get(block), block)
+                for block in state_blocks(held["payload"]["state"]):
+                    standby.store.chunks.put(owner.store.chunks.get(block), block)
                 standby.store.install(held)
                 released = owner.store.advance(state("released", 2), binding)
                 ref = checkpoint_ref(released)
@@ -219,11 +282,26 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
                     select_current("runtime", objects.head, {"pi": standby.store.head()}, ["mac", "pi"], "two")
                 owner.store.close()
                 shutil.rmtree(pathlib.Path(directory) / "mac")
-                restored = await objects.connect(standby).restore(successor, objects.head)
+                recovery = objects.connect(standby)
+                refs = state_blocks(released["payload"]["state"])
+                last = list(refs)[-1]
+                bad_data = recovery.encrypt("block", last, b"x" * refs[last])
+                with patch.dict(objects.blocks[last], data=bad_data):
+                    with self.assertRaisesRegex(ChunkError, "digest mismatch"):
+                        await recovery.restore(successor, objects.head)
+                self.assertEqual(standby.store.chunks.missing(refs), list(refs))
+                self.assertEqual(standby.store.retained(), [checkpoint_ref(held)])
+
+                chunks = standby.store.chunks
+                with patch.object(chunks, "put_many", wraps=chunks.put_many) as install:
+                    restored = await recovery.restore(successor, objects.head)
+                install.assert_called_once()
+                self.assertEqual(list(install.call_args.args[0]), list(refs))
                 selection = select_current("runtime", objects.head, {"pi": restored}, ["mac", "pi"], "two")
                 restored_packet = standby.store.select_witnessed(selection["head"])
                 rows = list(iter_records(restored_packet["payload"]["state"], standby.store.chunks.get))
-                self.assertEqual([["leases", "lease", {"state": "released", "generation": 2}]], rows)
+                self.assertEqual(rows, [["leases", key, {"state": "released", "generation": 2}]
+                                        for key in ("rover", "spider")])
 
                 # A substituted old root fails authentication against the witnessed digest.
                 objects.roots[ref["digest"]] = archive.encrypt("root", held["digest"], canonical(held))

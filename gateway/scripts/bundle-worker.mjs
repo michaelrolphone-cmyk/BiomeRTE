@@ -21,7 +21,7 @@ for(const file of modules){
    ? /^export (?:const|(?:async )?function) ([A-Za-z_$][\w$]*)/gm
    : /^export (?:async )?function ([A-Za-z_$][\w$]*)/gm;
   const names=[...source.matchAll(exportsPattern)].map(match=>match[1]);
-  const expected=internalMembership?6:['lib/durable-witness.mjs','lib/checkpoint-archive.mjs'].includes(file)?1:file==='lib/controller-runtime.mjs'?8:file==='lib/controller-event-auth.mjs'?1:file==='lib/controller-network.mjs'?3:file==='lib/service-authorities.mjs'?2:['lib/console-read.mjs','lib/console-metrics.mjs'].includes(file)?1:file==='lib/capability-map.mjs'?4:file==='lib/provider-topology.mjs'?6:5;
+  const expected=internalMembership?7:['lib/durable-witness.mjs','lib/checkpoint-archive.mjs'].includes(file)?1:file==='lib/controller-runtime.mjs'?8:file==='lib/controller-event-auth.mjs'?1:file==='lib/controller-network.mjs'?3:file==='lib/service-authorities.mjs'?2:['lib/console-read.mjs','lib/console-metrics.mjs'].includes(file)?1:file==='lib/capability-map.mjs'?4:file==='lib/provider-topology.mjs'?6:5;
   if(names.length!==expected||new Set(names).size!==names.length)throw new Error('Review ownership exports before bundling');
   source=source.replace(/^export /gm,'');
   if(/^export /m.test(source))throw new Error('Unsupported ownership export');

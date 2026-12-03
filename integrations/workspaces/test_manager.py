@@ -1,4 +1,4 @@
-import importlib.util,json,tempfile,unittest
+import importlib.util,json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import manager as m
@@ -15,6 +15,22 @@ class WorkspaceTests(unittest.TestCase):
   for a in ({'holder':'old-agent','generation':3},{'holder':'new-agent','generation':3}):
    with self.assertRaises(ValueError):m.fence(w,a)
   m.fence(w,{'holder':'new-agent','generation':4})
+ def test_file_access_follows_only_source_tree_links_for_source_files(self):
+  source=m.ROOT/'source'
+  (source/'.git').mkdir(parents=True)
+  (source/'data').mkdir()
+  (source/'allowed').symlink_to('data')
+  (source/'hidden').symlink_to('.git')
+  (source/'outside').symlink_to('..')
+  def write(path):
+   return subprocess.run([sys.executable,'-c',m.FILE_ACCESS_PROGRAM,str(m.ROOT),path,'file.write'],
+                         input=b'dGVzdA==',capture_output=True)
+  self.assertEqual(write('source/allowed/new').returncode,0)
+  self.assertEqual((source/'data/new').read_bytes(),b'test')
+  for path in ['source/hidden/config','source/outside/elsewhere']:
+   with self.subTest(path=path):self.assertNotEqual(write(path).returncode,0)
+  self.assertFalse((source/'.git/config').exists())
+  self.assertFalse((m.ROOT/'elsewhere').exists())
  def test_unresolved_effect_blocks_writer(self):
   with self.assertRaises(RuntimeError):m.fence({'state':'active','holder':'a','generation':1,'active_operation':'uncertain'},{'holder':'a','generation':1})
  def test_ready_template_reuses_without_build(self):

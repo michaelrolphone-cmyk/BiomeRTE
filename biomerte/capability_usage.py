@@ -37,7 +37,7 @@ def caller_usage(contract, guide, resource=None, stream=None):
         return {
             'calls': [
                 {'operation':'cap.acquire','arguments':args,'request_id':'<acquire request ID>'},
-                {'operation':'cap.lease','arguments':{'lease':'<acquire.id>'},'request_id':'<lease read ID>'},
+                {'operation':'cap.lease','arguments':{'lease':'<acquire.id>','refresh':False},'request_id':'<lease read ID>'},
                 {'operation':'stream.open','arguments':{'lease':'<acquire.id>'},'request_id':'<open request ID>'},
                 {'operation':'stream.attach','arguments':{'session':'<stream.open.id>','role':'server','lease':'<acquire.id>'},'request_id':'<attach read ID>'},
                 {'operation':'cap.release','arguments':{'lease':'<acquire.id>'},'request_id':'<release request ID>'}],
@@ -53,7 +53,7 @@ def caller_usage(contract, guide, resource=None, stream=None):
                   for k, v in contract['inputs'].items() if v['required']}
     calls = [
         {'operation': 'cap.acquire', 'arguments': args, 'request_id': '<acquire request ID>'},
-        {'operation': 'cap.lease', 'arguments': {'lease': '<acquire.id>'}, 'request_id': '<lease read ID>'},
+        {'operation': 'cap.lease', 'arguments': {'lease': '<acquire.id>', 'refresh': False}, 'request_id': '<lease read ID>'},
         {'operation': 'cap.invoke', 'arguments': {'lease': '<acquire.id>', 'operation': '<unique command ID>',
                                                  'inputs': inputs}, 'request_id': '<invoke request ID>'},
         {'operation': 'cap.status', 'arguments': {'operation': '<same command ID>'}, 'request_id': '<status read ID>'},

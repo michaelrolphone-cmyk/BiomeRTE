@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 from biomerte.service_checkpoint import (
-    ADAPTER_PROTOCOL, CheckpointStore, CheckpointError, checkpoint_ref,
+    ADAPTER_PROTOCOL, SCOPED_COLLECTION_BATCH, CheckpointStore, CheckpointError, checkpoint_ref,
     select_current, digest)
 
 B = dict(service_id="relay-authority",manifest_revision="r1",worker_id="pi",
@@ -161,6 +161,24 @@ class Checkpoints(unittest.TestCase):
             self.store.published(checkpoint_ref(packet))
         self.assertLessEqual(len(self.store.retained()),2)
         self.assertEqual(self.store.generation_floors(["relay"])["relay"],200)
+
+    def test_scoped_replica_collects_old_packets_in_batches_after_publication(self):
+        prepared = self.store.head()
+        request = self.request("prepare")
+        proof = self.store.prepare(request, prepared)
+        roots = [checkpoint_ref(self.store.advance({"records": [["_fence_generations", "relay", generation]]}, B))
+                 for generation in range(3 * SCOPED_COLLECTION_BATCH)]
+        committed = roots[-2]
+        self.store._transfer_roots[roots[1]["digest"]] = {"until": float("inf")}
+        protected = [prepared, roots[1], roots[-3], committed, roots[-1]]
+        before = len(self.store.retained())
+        self.store.published(committed)
+        self.assertEqual(before - len(self.store.retained()), SCOPED_COLLECTION_BATCH)
+        for _ in range(before):
+            self.store.published(committed)
+        self.assertEqual({r["digest"] for r in self.store.retained()}, {r["digest"] for r in protected})
+        self.assertEqual(self.store.receipt(request), proof)
+        self.assertEqual(self.store.generation_floors(["relay"])["relay"], 3 * SCOPED_COLLECTION_BATCH - 1)
 
 
 class Freshness(unittest.TestCase):

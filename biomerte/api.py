@@ -24,6 +24,12 @@ def op(name, fields='', write=True, receipt='replay'):
     return register
 
 
+def read_operation(name, args):
+    entry = OPERATIONS.get(name) if isinstance(name, str) else None
+    return bool(entry and (not entry[2] or
+                (name == 'cap.lease' and isinstance(args, dict) and args.get('refresh') is False)))
+
+
 def match(value, typ):
     return isinstance(value, TYPES[typ]) and not (typ in ('int', 'num') and isinstance(value, bool))
 
@@ -86,7 +92,7 @@ def command(tx, ctx, name, args, request_id):
         raise Fault('Unknown operation', 404)
     if not ctx.allowed(name):
         raise Fault('Permission denied', 403)
-    if not OPERATIONS[name][2]:
+    if read_operation(name, args):
         return invoke(tx, ctx, name, args)
     if isinstance(request_id, dict):
         return stream_command(tx, ctx, name, args, request_id)
@@ -194,11 +200,15 @@ def send(tx, ctx, to, body, correlation=''):
     """Deliver an addressable message, preserving sender and work correlation."""
     msg = {'id': uid(), 'from': ctx.actor, 'to': text(to), 'body': body,
            'correlation': correlation, 'read': False}
-    tx.put('messages', msg['id'], msg)
+    from .delegation_evidence import WINDOW, window_body
+    if to == WINDOW:
+        msg['body'], msg['verified_lease_window'] = window_body(tx, ctx, body, correlation)
+        if body.get('event')=='qualification_complete':
+            from .delegated_stream_window import record_marker
+            record_marker(tx,ctx,msg)
     from .knowledge import put
     put(tx, ctx, 'message.' + msg['id'], msg, type='mail')
-    tx.emit('message.received', {'message': msg['id'], 'to': to})
-    return msg
+    return deliver_message(tx, msg)
 
 
 def send_operational(tx, ctx, to, body, correlation='', ttl_seconds=900):
@@ -206,16 +216,23 @@ def send_operational(tx, ctx, to, body, correlation='', ttl_seconds=900):
     from time import time
     msg = {'id': uid(), 'from': ctx.actor, 'to': text(to), 'body': body,
            'correlation': correlation, 'read': False, 'expires_at': time() + ttl_seconds}
-    tx.put('messages', msg['id'], msg)
-    tx.emit('message.received', {'message': msg['id'], 'to': to})
-    return msg
+    return deliver_message(tx, msg)
 
 
-@op('bus.inbox', 'address?:str', False)
-def inbox(tx, ctx, address=''):
+def deliver_message(tx, msg):
+    event = tx.emit('message.received', {'message': msg['id'], 'to': msg['to']})
+    return tx.put('messages', msg['id'], dict(msg, delivery_sequence=event['seq']))
+
+
+@op('bus.inbox', 'address?:str correlation?:str after?:int before?:int limit?:int cursor?:str', False)
+def inbox(tx, ctx, address='', correlation=None, after=None, before=None, limit=None, cursor=None):
+    """Read a mailbox. Supply a limit or filter for a bounded delivery-sequence page."""
     address = address or ctx.actor
     if ctx.permissions is not None and address != ctx.actor:
         raise Fault('Other inbox', 403)
+    if any(value is not None for value in (correlation, after, before, limit, cursor)):
+        from .mailbox import delivery_page
+        return delivery_page(tx, address, correlation, after, before, limit, cursor)
     from time import time
     now = time()
     return [r for r in tx.rows('messages') if r['to'] == address and r.get('expires_at', now + 1) > now]

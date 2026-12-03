@@ -6,6 +6,7 @@ import numpy as np
 from lidar_fusion import defaults,validate_config,zone_points,scale_matches,LidarFusion
 from sensor_tick_stream import SensorTickStream
 from importlib.util import module_from_spec, spec_from_file_location
+from unittest.mock import patch
 
 spec = spec_from_file_location("biomerte.lidar_portable_router",
     Path(__file__).resolve().parents[3] / "deploy/portable-services/source/biomerte/stream_router.py")
@@ -29,6 +30,18 @@ def packet(distance=1000):
          "capture_clock":"esp_timer","image_available":False,"capture_timestamp_semantics":"sensor_snapshot_tick_no_camera_frame",
          "stream_sequence":1,"lidar":{"sensors":[scan(distance)]}}
 class LidarTests(unittest.TestCase):
+ def test_signed_range_sample_includes_only_heads_captured_since_the_request(self):
+  from fresh_observation import lidar
+  def head(name, lower, ready=True):
+   return {"sensor_id": "lidar."+name, "ready": ready, "receiver_id": "camera", "boot_id": "first",
+           "observed_monotonic_lower_s": lower, "raw": scan()}
+  fresh, newer = head("front", 5.5), head("rear", 5.7)
+  sample = {"robot_id":"rover", "sensors":[fresh, newer, head("left", 4.), head("right", 5.8, False)]}
+  lower, source_id, result = lidar(sample, 5., 6.)
+  self.assertEqual(lower, 5.5)
+  self.assertEqual(result["sensors"], [fresh, newer])
+  self.assertEqual(source_id, lidar(dict(sample,sensors=[newer,fresh]), 5., 6.)[1])
+  self.assertIsNone(lidar(sample, 5.9, 6.))
  def test_axial_zone_geometry_and_opposing_mounts(self):
   mounts=defaults()["lidar"];p=zone_points(scan(),mounts["front"],1000000)
   self.assertEqual(64,len(p));self.assertTrue(all(x["xyz_sensor_m"][2]==1 for x in p))
@@ -74,6 +87,15 @@ class LidarTests(unittest.TestCase):
    fusion.enqueue(p,[12.,12.])
    self.assertFalse(fusion.head_readiness(front,12.)["ready"])
    self.assertFalse(fusion.head_readiness(rear,12.)["ready"])
+   with patch("lidar_fusion.time.monotonic", return_value=12.), patch("lidar_fusion.time.time", return_value=1002.):
+    snapshot = fusion.snapshot()
+   heads = {row["facing"]:row for row in snapshot["sensors"]}
+   self.assertEqual(heads["front"]["raw"]["distance_mm"], [600]*64)
+   self.assertEqual(heads["rear"]["raw"]["distance_mm"], [740]*64)
+   self.assertFalse(any(row["ready"] for row in heads.values()))
+   self.assertEqual(heads["rear"]["observed_at_lower_ms"], 1000500)
+   self.assertAlmostEqual(heads["front"]["age_s"], 1.4)
+   self.assertEqual((heads["front"]["receiver_id"],heads["front"]["boot_id"]), ("rear","boot"))
  def test_malformed_resolution_is_unavailable(self):
   mount=defaults()["lidar"]["front"]
   for size in (None, -1, 64.0, [], 9):

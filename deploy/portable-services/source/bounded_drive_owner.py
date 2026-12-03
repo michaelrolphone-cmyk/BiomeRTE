@@ -6,6 +6,7 @@ import math
 import os
 import secrets
 from pathlib import Path
+from biomerte.output_battery import OutputBattery
 import sqlite3
 import time
 
@@ -29,7 +30,13 @@ class DriveOwner:
         self.path = self.directory / SOCKET
         self.custody = self.directory / "robot-session.sqlite"
         self.prepared = self.pending = None
+        self.output_battery = getattr(rover, 'output_battery', None)
+        if self.output_battery is None or self.output_battery.robot_id != robot_id:
+            self.output_battery = rover.output_battery = OutputBattery(rover, robot_id, resource)
         self.rover.drive_owner = self
+
+    def battery_status(self, max_age=5):
+        return self.output_battery.battery_status(max_age)
 
     def detach(self):
         self.prepared = None
@@ -132,8 +139,8 @@ class DriveOwner:
         if data.get("robot_id") != self.robot_id or data.get("resource") != self.resource:
             raise ValueError("drive_resource_mismatch")
         if data.get("operation") == "status":
-            power = getattr(self.rover, "drive_battery", None)
-            motion = {"battery_percent": power[1]} if power and time.monotonic()-power[0] <= 1. else {}
+            level = self.battery_status(max_age=1)['percent']
+            motion = {"battery_percent": level} if level is not None else {}
             binding = self.manual_binding()
             return dict(command_route_ready=self.rover.control_ready and self.rover.require_provider_ready,
                         availability="available", resource=self.resource, motion=motion,

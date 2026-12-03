@@ -124,6 +124,10 @@ class Worker:
     def _initialize_result_recovery(self):
         # Disposable pending projection: never scan acknowledged history on a poll.
         # DDL stays inside executescript BEGIN for Python 3.4 compatibility.
+        present = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='result_recovery_schema'").fetchone()
+        if present and self.db.execute('SELECT 1 FROM result_recovery_schema WHERE version=1').fetchone():
+            return
         self.db.executescript("""BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS result_recovery_pending(id TEXT PRIMARY KEY,signature TEXT);
             CREATE TABLE IF NOT EXISTS result_recovery_schema(version INTEGER PRIMARY KEY);
@@ -329,19 +333,22 @@ class Worker:
 
     def accept_controller_fence(self, guard, value):
         """Persist the highest authenticated authority grant before physical work."""
+        query = 'SELECT service,epoch,generation FROM controller_grants WHERE resource=?'
+        previous = self.db.execute(query, (guard,)).fetchone()
+        if value is None and previous is None:
+            return
+        if (not isinstance(value, dict) or type(value.get('grant_generation')) is not int or
+                value['grant_generation'] < 1 or not isinstance(value.get('boot_epoch'), str)
+                or not value['boot_epoch'] or not isinstance(value.get('service_id'), str)
+                or not value['service_id']):
+            raise Fault('Missing managed controller fence', 409)
+        service, epoch, generation = value['service_id'], value['boot_epoch'], value['grant_generation']
+        if previous == (service, epoch, generation):
+            return
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            previous = self.db.execute('SELECT service,epoch,generation FROM controller_grants '
-                                       'WHERE resource=?', (guard,)).fetchone()
-            if value is None and previous is None:
-                self.db.commit()
-                return
-            if (not isinstance(value, dict) or type(value.get('grant_generation')) is not int or
-                    value['grant_generation'] < 1 or not isinstance(value.get('boot_epoch'), str)
-                    or not value['boot_epoch'] or not isinstance(value.get('service_id'), str)
-                    or not value['service_id']):
-                raise Fault('Missing managed controller fence', 409)
-            service, epoch, generation = value['service_id'], value['boot_epoch'], value['grant_generation']
+            # A concurrent slot can advance the grant after the first read.
+            previous = self.db.execute(query, (guard,)).fetchone()
             if previous:
                 old_service, old_epoch, old_generation = previous
                 if service != old_service:
@@ -397,10 +404,10 @@ class Worker:
                          'activation': a['id'], 'success': ret == 0, 'evidence': info})
 
     def perform(self, a):
-        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         from . import supervised_commands
         if supervised_commands.resume(self, a):
             return
+        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         args = {'provider': self.remote.node, 'operation': a['id'], 'generation': a['generation']}
         guard = a.get('guard', a['resource'])
         reading = bool(parallel_reads(self.offers, a))
@@ -470,6 +477,8 @@ class Worker:
                                         start_new_session=adapter.get('configuration', {}).get('lease_class') == 'long_command')
                 try:
                     request = {'operation': a['id'], 'inputs': a['inputs']}
+                    if a['contract'] == 'robot.camera.light.set:1':
+                        request.update(lease=a['lease'], request_actor=claimed.get('request_actor'))
                     if a['contract'] == 'robot.motion.command:1' and claimed.get('controller_fence') is not None:
                         request['controller_fence'] = claimed['controller_fence']
                     if a['contract'] == 'robot.session.control:1':
@@ -509,14 +518,27 @@ class Worker:
             self.db.execute('UPDATE actions SET state=?,result=? WHERE id=?',
                             (state, encode(out), a['id']))
         args.update(state=state, result=out)
-        acknowledged = self.remote.call('provider.result', args)
+        if claimed.get('compact_result_ack') == 1 and state in ('succeeded', 'failed'):
+            # All retries for this original execution share the same signed request.
+            # An old claim without the capability continues to use the original wire form.
+            request_id = 'provider-result-v1-' + digest([self.remote.node, a['id'], sig])
+            try:
+                acknowledged = self.remote.call('provider.result', dict(args, ack_identity=sig), request_id)
+            except Exception as error:
+                # A rolled-back authority may reject a newly negotiated argument
+                # before dispatch. Never convert an ambiguous outcome to a fresh ID.
+                if getattr(error, 'status', None) != 400 or 'Unknown argument: ack_identity' not in str(error):
+                    raise
+                acknowledged = self.remote.call('provider.result', args, request_id + '-legacy')
+        else:
+            acknowledged = self.remote.call('provider.result', args)
         if (state in ('succeeded', 'failed') and isinstance(acknowledged, dict) and
                 all(acknowledged.get(k) == v for k, v in (
                     ('id', a['id']), ('provider', self.remote.node),
                     ('generation', a['generation']), ('state', state))) and
                 (acknowledged.get('result') == out or
-                 (acknowledged.get('result_expired') is True and
-                  acknowledged.get('identity_digest') == sig and
+                 ((acknowledged.get('result_expired') is True or acknowledged.get('compact_result_ack') == 1)
+                  and acknowledged.get('identity_digest') == sig and
                   acknowledged.get('result_digest') == digest(out)))):
             adapter = next((o for o in self.offers if o['contract'] == a['contract']
                             and o['resource'] == a['resource']), {})
@@ -727,13 +749,32 @@ class Worker:
         queue = self.remote.call('provider.poll', dict(self.lease_binding, provider=self.remote.node))
         if callable(getattr(self, 'fresh_sample_handler', None)):
             self.fresh_sample_handler(queue)
-        for name in ('fences', 'actions', 'activations', 'streams'):
-            for item in queue.get(name, []):
-                guard = item.get('guard', item.get('resource'))
-                if guard:
-                    self.accept_controller_fence(guard, queue.get('controller_fence'))
-                    if 'controller_fence' in queue:
-                        item['controller_fence'] = queue['controller_fence']
+        from .supervised_commands import pending
+        previous_wait = self.db.execute('PRAGMA busy_timeout').fetchone()[0]
+        if previous_wait > 250:
+            self.db.execute('PRAGMA busy_timeout=250')
+        try:
+            for name in ('fences', 'actions', 'activations', 'streams'):
+                for item in queue.get(name, []):
+                    guard = item.get('guard', item.get('resource'))
+                    if guard:
+                        self.accept_controller_fence(guard, queue.get('controller_fence'))
+                        if 'controller_fence' in queue:
+                            item['controller_fence'] = queue['controller_fence']
+            recovering = pending(self)
+        except sqlite3.OperationalError as error:
+            # These reads and grant writes precede dispatch. Return to the
+            # normal poll/backoff with custody unchanged and no adapter launch.
+            code = getattr(error, 'sqlite_errorcode', None)
+            busy = ((code & 255) in (5, 6) if code is not None else
+                    str(error).split(':', 1)[0] in ('database is locked', 'database table is locked',
+                                                   'database schema is locked'))
+            if not busy:
+                raise
+            raise Fault('Worker ledger busy before admission', 503) from error
+        finally:
+            if previous_wait > 250:
+                self.db.execute('PRAGMA busy_timeout=%d' % previous_wait)
         try:
             from .worker_expiry import expire
             page=expire(self,after=getattr(self,'_whole_expiry_after',''),
@@ -759,8 +800,6 @@ class Worker:
                 failure('activation', a, error)
         if callable(getattr(self, 'stream_handler', None)):
             self.stream_handler(queue.get('streams', []))
-        from .supervised_commands import pending
-        recovering = pending(self)
         if self.lease_binding:
             recovering = [a for a in recovering if all(a.get(k) == v for k, v in self.lease_binding.items())]
         recovery_ids = {a['id'] for a in recovering}

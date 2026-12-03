@@ -60,7 +60,7 @@ CAPABILITIES = [
     "robot.map.read", "robot.map.changes", "robot.map.checkpoint",
     "robot.map.create", "robot.map.open", "robot.vision.calibration",
     "robot.vision.project_ground",
-    "robot.tof.status", "robot.tof.localize",
+    "robot.tof.status", "robot.tof.localize", "robot.lidar.snapshot",
     "robot.camera.light.status", "robot.camera.light.set",
     "robot.ahrs.status", "robot.ahrs.snapshot", "robot.ahrs.calibrate",
     robot_motion.STATUS, robot_motion.COMMAND, "robot.descriptor", "robot.odometry", "robot.ahrs.align",
@@ -1436,6 +1436,8 @@ class VisionService:
             return descriptor(self)
         if operation == "robot.odometry":
             return self.odometry.snapshot()
+        if operation == "robot.lidar.snapshot" and operation in self.capabilities:
+            return {**self.robot_identity, **self.lidar.snapshot()}
         if operation == "robot.ahrs.align" and operation in self.capabilities:
             from robot_alignment import align
             return align(self, inputs)

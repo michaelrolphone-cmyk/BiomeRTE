@@ -59,7 +59,7 @@ def target(tx, lease):
         hold = current(tx, resource) if resource else None
         if hold:
             return hold
-    if lease.get('state') not in ('queued', 'held'):
+    if lease.get('offer') or lease.get('state') not in ('queued', 'held'):
         return None
     candidates = [o for o in tx.rows('offers') if o['contract'] == lease['contract']
                   and placement.matches(o, lease.get('requested_resource', ''), lease.get('placement'))]
@@ -115,20 +115,29 @@ def hold_request(tx, ctx, lease):
     return park(tx, ctx, lease, hold) if hold else lease
 
 
+def needs_device_quiescence(grant):
+    # This grant carries only provider-originated frames and maps. Pausing its
+    # authority fences viewers, and there is no device command to stop.
+    return not (grant.get('contract') == 'robot.vision.stream:1'
+                and grant.get('direction') == 'provider_to_server'
+                and set(grant.get('lanes') or ()) == {'vision', 'map'})
+
+
 def pause_streams(tx, hold):
     now = time.time()
-    for grant in tx.matching('_stream_grants', ('open',)):
+    for grant in tx.matching('_stream_grants', ('open', 'awaiting_rebind')):
         if grant['resource'] not in hold['resources']:
             continue
         if grant['expires_at'] <= now:
             grant.update(state='closed', expires_at=now)
             tx.put('_stream_grants', grant['id'], grant)
             continue
+        was_open = grant['state'] == 'open'
         grant.update(state='held', redeployment=hold['id'], held_at=now,
                      held_remaining=max(0, grant['expires_at'] - now))
         # The router rejects held authority on its next validation. Transport
         # closure alone does not prove the device-owning adapter has stopped.
-        grant['redeploy_quiescence_required'] = True
+        grant['redeploy_quiescence_required'] = was_open and needs_device_quiescence(grant)
         grant['expires_at'] = None
         tx.put('_stream_grants', grant['id'], grant)
         tx.emit('stream.held', {'session': grant['id'], 'redeployment': hold['id']})
@@ -172,7 +181,10 @@ def snapshot(tx, hold):
     streams = [g for g in tx.matching('_stream_grants', ('held',))
                if g.get('redeployment') == hold['id']]
     for grant in streams:
-        if grant.get('redeploy_quiescence_required') and not grant.get('redeploy_quiescence'):
+        # An in-flight hold from an earlier release may have marked the vision
+        # grant as device-controlling. Recheck the persisted grant itself.
+        if (grant.get('redeploy_quiescence_required') and not grant.get('redeploy_quiescence')
+                and needs_device_quiescence(grant)):
             blockers.append(dict(kind='stream', session=grant['id'], resource=grant['resource'],
                 state='quiescence_required',
                 next_action='Stop the control stream at its enforcement point and record quiescence'))
@@ -375,6 +387,19 @@ def resume_actions(tx, ctx, lease):
         activate_action(tx, ctx, action)
 
 
+def rebind_streams(tx, previous, lease):
+    # Admission stays closed to the router until the provider installs the
+    # new generation. Never revive a revoked, expired or superseded session.
+    from .streams import can_restore
+    for grant in tx.matching('_stream_grants', ('awaiting_rebind',), lease=lease['id']):
+        if (grant['expires_at'] > time.time() and grant['generation'] == previous['generation']
+                and can_restore(tx, grant, lease)):
+            grant.update(state='open', generation=lease['generation'], epoch=uid())
+        else:
+            grant.update(state='closed', expires_at=time.time())
+        tx.put('_stream_grants', grant['id'], grant)
+
+
 @op('cap.redeploy.complete', 'id:str generation:int evidence:obj outcome?:str')
 def complete(tx, ctx, id, generation, evidence, outcome='deployed'):
     """Resume the same reservations after observed health and version verification."""
@@ -432,11 +457,14 @@ def complete(tx, ctx, id, generation, evidence, outcome='deployed'):
                 tx.put('_lease_queue', lease['queue_key'], lease['id'])
             tx.put('leases', lease['id'], lease)
     promote(tx, ctx)
+    from .streams import can_restore
     for grant in tx.matching('_stream_grants', ('held',)):
         if grant.get('redeployment') != id:
             continue
         lease = tx.get('leases', grant['lease'], {})
-        if lease.get('state') not in ('bound', 'fencing'):
+        if lease.get('state') == 'queued':
+            grant.update(state='awaiting_rebind', expires_at=time.time() + grant.get('held_remaining', 0))
+        elif lease.get('state') not in ('bound', 'fencing') or not can_restore(tx, grant, lease):
             grant.update(state='closed', expires_at=time.time())
         else:
             grant.update(state='open', generation=lease['generation'], provider=lease['provider'],

@@ -1,7 +1,7 @@
 // The witness selects the recoverable head. R2 holds encrypted bytes only.
 // Unique pack keys make collection and concurrent re-uploads independent.
 import {gatewayErrorKind} from './diagnostics.mjs';
-import {authorizedBlocks, collectUnusedPages, establishMembership, membershipPages, membershipSchema, previousSeal} from './checkpoint-membership.mjs';
+import {authorizedBlocks, collectUnusedPages, establishMembership, membershipPages, membershipSchema, previousSeal, reserveSeal} from './checkpoint-membership.mjs';
 const batchBytes=1024*1024, blockBytes=256*1024, graceSeconds=3600;
 const schemas=new WeakMap();
 const validDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
@@ -44,9 +44,22 @@ async function principal(req,env){
  if(!await crypto.subtle.verify('HMAC',key,raw,utf8.encode('biomerte/service-coordinator/v1')))fail(401,'Coordinator authentication required');
 }
 
-async function body(req){
- const limit=4*batchBytes,reader=req.body?.getReader();
- if(!reader)fail(400,'JSON body required');
+async function body(req,op,compressed){
+ // The original root and its membership keep their four-MiB limit. The
+ // sparse operation may also carry the negotiated independently bounded encrypted packs.
+ const limit=(op==='seal-delta'?7:4)*batchBytes;
+ let stream=req.body;
+ if(!stream)fail(400,'JSON body required');
+ if(compressed){
+  if(req.headers.get('Content-Type')!=='application/gzip'||typeof DecompressionStream==='undefined')fail(415,'Gzip body required');
+  let received=0;
+  stream=stream.pipeThrough(new TransformStream({transform(chunk,controller){
+   received+=chunk.byteLength;
+   if(received>limit)fail(413,'Archive request too large');
+   controller.enqueue(chunk);
+  }})).pipeThrough(new DecompressionStream('gzip'));
+ }
+ const reader=stream.getReader();
  let count=0,text='';
  const decoder=new TextDecoder('utf-8',{fatal:true});
  try{
@@ -56,7 +69,13 @@ async function body(req){
    if(count>limit){await reader.cancel();fail(413,'Archive request too large')}
    text+=decoder.decode(value,{stream:true});
   }
-  return JSON.parse(text+decoder.decode());
+  const value=JSON.parse(text+decoder.decode());
+  if(count>4*batchBytes&&op==='seal-delta'){
+   const rootEnvelope={...value,delta:[]};
+   if(new TextEncoder().encode(JSON.stringify(rootEnvelope)).byteLength>4*batchBytes)
+    fail(413,'Archive root request too large');
+  }
+  return value;
  }catch(error){if(error.status)throw error;fail(400,'Invalid JSON')}
 }
 
@@ -97,14 +116,14 @@ function encrypted(data,expected){
  let size;try{size=atob(data).length}catch{fail(400,'Invalid encrypted payload')}
  if(size<28||(expected!==undefined&&size!==expected+28))fail(400,'Invalid encrypted payload length');
 }
-async function stage(env,ns,contents){
- const key='controller-checkpoint/v1/'+ns+'/'+crypto.randomUUID();
- await env.DB.prepare('INSERT INTO checkpoint_archive_packs(key,ns,created) VALUES(?,?,unixepoch())').bind(key,ns).run();
- await env.JOURNAL_ARCHIVE.put(key,JSON.stringify(contents),{httpMetadata:{contentType:'application/json'}});
- return key;
-}
+const packKey=ns=>'controller-checkpoint/v1/'+ns+'/'+crypto.randomUUID();
+const writePack=(env,key,pack)=>env.JOURNAL_ARCHIVE.put(key,JSON.stringify(pack),
+ {httpMetadata:{contentType:'application/json'}});
 const statement=(db,sql,...args)=>db.prepare(sql).bind(...args);
 const lookup=(db,ns,list)=>statement(db,'SELECT digest,bytes,pack FROM checkpoint_archive_blocks WHERE ns=? AND digest IN (SELECT value FROM json_each(?))',ns,JSON.stringify(list)).all();
+const registerBlocks=(db,ns,key,blocks)=>statement(db,`INSERT OR IGNORE INTO checkpoint_archive_blocks(ns,digest,bytes,pack)
+ SELECT ?,j.value->>'$.digest',j.value->>'$.bytes',p.key FROM json_each(?) j JOIN checkpoint_archive_packs p ON p.key=? AND p.retiring=0`,
+ ns,JSON.stringify(blocks.map(({digest,bytes})=>({digest,bytes}))),key);
 async function rowsFrom(env,key){
  const object=await env.JOURNAL_ARCHIVE.get(key);
  if(!object)fail(503,'Archived bytes unavailable');
@@ -124,17 +143,17 @@ async function storeBlocks(env,ns,blocks,wanted=validateBlockBatch(blocks)){
  if(blocks.some(row=>sizes.has(row.digest)&&sizes.get(row.digest)!==row.bytes))fail(409,'Block size conflict');
  const fresh=blocks.filter(row=>!sizes.has(row.digest));
  if(fresh.length){
-  const key=await stage(env,ns,fresh.map(({bytes,digest,data})=>({bytes,digest,data})));
-  await statement(env.DB,`INSERT OR IGNORE INTO checkpoint_archive_blocks(ns,digest,bytes,pack)
-    SELECT ?,j.value->>'$.digest',j.value->>'$.bytes',p.key FROM json_each(?) j JOIN checkpoint_archive_packs p ON p.key=? AND p.retiring=0`,
-    ns,JSON.stringify(fresh.map(({digest,bytes})=>({digest,bytes}))),key).run();
+  const key=packKey(ns);
+  await statement(env.DB,'INSERT INTO checkpoint_archive_packs(key,ns,created) VALUES(?,?,unixepoch())',key,ns).run();
+  await writePack(env,key,fresh.map(({bytes,digest,data})=>({bytes,digest,data})));
+  await registerBlocks(env.DB,ns,key,fresh).run();
  }
  const found=await lookup(env.DB,ns,wanted),byId=new Map(found.results.map(row=>[row.digest,row.bytes]));
  if(!blocks.every(row=>byId.get(row.digest)===row.bytes))fail(409,'Incomplete archive block receipt');
  return {durable:true,digests:wanted};
 }
 
-async function seal(env,ns,ref,root,blocks,delta){
+async function seal(env,ns,ref,scope,record,root,blocks,delta,packLimit){
  encrypted(root);
  if(!Array.isArray(blocks)||blocks.length>24000)fail(400,'Invalid archive root');
  const unique=new Map();
@@ -143,25 +162,42 @@ async function seal(env,ns,ref,root,blocks,delta){
   if(unique.has(row.digest)&&unique.get(row.digest)!==row.bytes)fail(400,'Conflicting archive block sizes');
   unique.set(row.digest,row.bytes);
  }
- let wanted;
+ const deltaPacks=[];
  if(delta!==undefined){
-  wanted=validateBlockBatch(delta);
-  if(delta.some(row=>unique.get(row.digest)!==row.bytes))fail(400,'Delta outside checkpoint membership');
+  if(!Array.isArray(delta)||!delta.length||delta.length>256)fail(400,'Invalid archive delta');
+  digests(delta.map(row=>row?.digest));
+  let pack=[],size=0;
+  for(const row of delta){
+   blockSize(row);
+   if(unique.get(row.digest)!==row.bytes)fail(400,'Delta outside checkpoint membership');
+   if(size+row.bytes>batchBytes){deltaPacks.push(pack);pack=[];size=0}
+   pack.push(row);size+=row.bytes;
+  }
+  deltaPacks.push(pack);
+  if(deltaPacks.length>packLimit)fail(413,'Archive delta exceeds negotiated pack count');
+  for(const rows of deltaPacks)validateBlockBatch(rows);
  }
  const db=env.DB,membership=await membershipPages(unique);
- let matches=await previousSeal(db,ns,ref,unique,membership);
+ record('membership');
+ const keys=Array.from({length:1+deltaPacks.length},()=>packKey(ns));
+ let {matches,existing}=await reserveSeal(db,ns,ref,unique,membership,keys,env.DURABLE_WITNESS_ID??'biomerte-services',scope);
+ record('reserve');
  if(matches===null){
-  // Root bytes and new immutable blocks may be uploaded concurrently. Only
-  // the existing membership transaction can publish a complete durable root.
-  const [key]=await Promise.all([stage(env,ns,{root}),
-    delta===undefined?undefined:storeBlocks(env,ns,delta,wanted)]);
-  if(!await establishMembership(db,ns,ref,key,membership)){
+  // Keep the legacy R2 layouts. A sparse seal can register the uploaded
+  // blocks in the same transaction that validates their sizes and pins them.
+  const packs=deltaPacks.map(rows=>rows.map(({bytes,digest,data})=>({bytes,digest,data})));
+  await Promise.all([{root},...packs].map((pack,i)=>writePack(env,keys[i],pack)));
+  record('r2');
+  const [key,...deltaKeys]=keys;
+  const writes=deltaPacks.map((rows,index)=>registerBlocks(db,ns,deltaKeys[index],rows));
+  if(!await establishMembership(db,ns,ref,key,membership,existing,writes)){
    matches=await previousSeal(db,ns,ref,unique,membership);
    if(matches===null)fail(409,'Checkpoint blocks are missing');
   }
+  record('commit');
  }
  if(matches===false)fail(409,'Conflicting archive seal');
- return {durable:true,checkpoint:ref,sparse_seal:true};
+ return {durable:true,checkpoint:ref,sparse_seal:true,two_pack_seal:true,gzip_three_pack:typeof DecompressionStream!=='undefined'};
 }
 
 async function collect(env,ns,ref,scope){
@@ -200,13 +236,32 @@ async function collect(env,ns,ref,scope){
 export async function checkpointArchive(req,env){
  try{
   await principal(req,env);
-  const op=new URL(req.url).pathname.slice('/internal/controller-checkpoint/v1/'.length);
-  if(!operations.has(op))fail(404,'Unknown archive operation');
-  const value=await body(req),{binding,scope,ref,ns}=envelope(value);
+  const route=new URL(req.url).pathname.slice('/internal/controller-checkpoint/v1/'.length);
+  const compressed=route.startsWith('gzip-'),op=compressed?route.slice(5):route;
+  if(!operations.has(op)||(compressed&&!['put','seal','seal-delta'].includes(op)))fail(404,'Unknown archive operation');
+  const value=await body(req,op,compressed),{binding,scope,ref,ns}=envelope(value);
+  const started=performance.now();
   await validate(req,env,binding);
+  const validated=performance.now();
   if(!env.DB||!env.JOURNAL_ARCHIVE)fail(503,'Checkpoint archive unavailable');
   const db=env.DB;
   await prepare(db);
+  if(op==='seal'||op==='seal-delta'){
+   if(op==='seal-delta'&&!Array.isArray(value.delta))fail(400,'Archive delta required');
+   // Expose only fixed stage names and elapsed milliseconds on authenticated success.
+   const timings=[];
+   let previous=started;
+   function record(stage,now=performance.now()){
+    timings.push(stage+';dur='+Math.max(0,now-previous).toFixed(1));
+    previous=now;
+   }
+   record('placement',validated);
+   record('prepare');
+   const delta=op==='seal-delta'?value.delta:undefined;
+   const reply=respond(await seal(env,ns,ref,scope,record,value.root,value.blocks,delta,compressed?3:2));
+   reply.headers.set('Server-Timing',timings.join(', '));
+   return reply;
+  }
   const head=await statement(db,'SELECT scope_digest,sequence,digest FROM service_witness_heads WHERE witness=? AND service_id=?',
    env.DURABLE_WITNESS_ID??'biomerte-services',ref.service_id).first();
   if(head&&head.scope_digest!==scope)fail(409,'Checkpoint scope changed');
@@ -218,11 +273,6 @@ export async function checkpointArchive(req,env){
    return respond({missing:wanted.filter(digest=>!present.has(digest))});
   }
   if(op==='put')return respond(await storeBlocks(env,ns,value.blocks));
-  if(op==='seal')return respond(await seal(env,ns,ref,value.root,value.blocks));
-  if(op==='seal-delta'){
-   if(!Array.isArray(value.delta))fail(400,'Archive delta required');
-   return respond(await seal(env,ns,ref,value.root,value.blocks,value.delta));
-  }
   if(op==='collect')return respond(await collect(env,ns,ref,scope));
   const sealed=await statement(db,`SELECT r.pack,m.membership FROM checkpoint_archive_roots r LEFT JOIN checkpoint_archive_compact_roots m
    ON m.ns=r.ns AND m.seq=r.seq AND m.digest=r.digest WHERE r.ns=? AND r.seq=? AND r.digest=?`,ns,ref.sequence,ref.digest).first();

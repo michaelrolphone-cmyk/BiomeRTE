@@ -131,7 +131,7 @@ async function fixture(t, handler = checkpointArchive) {
       body: JSON.stringify({binding, scope_digest: scope, checkpoint, ...fields})});
     const response = await route(req, env);
     const body = await response.json();
-    return {status: response.status, body};
+    return {status: response.status, body, headers: response.headers};
   }
   async function ok(action, checkpoint, fields) {
     const reply = await send(action, checkpoint, fields);
@@ -144,7 +144,7 @@ async function fixture(t, handler = checkpointArchive) {
     assert.equal(reply.body.root, undefined);
     assert.equal(reply.body.blocks, undefined);
   }
-  return {sql, bucket, validations, send, ok, denied, commit};
+  return {sql, db, bucket, validations, send, ok, denied, commit};
 }
 
 export {binding, block, blockSize, encrypted, fixture, hash, root, scope, secret, service};

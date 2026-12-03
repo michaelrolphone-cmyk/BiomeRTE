@@ -1,6 +1,7 @@
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import time
 import unittest
@@ -71,6 +72,31 @@ class SharedRoomTest(unittest.TestCase):
         move(origin_epoch=4)
         self.assertTrue(self.frame.orientation(self.sample())["pose"]["positionHeld"])
 
+    def test_fitted_camera_accelerometer_uses_report_time(self):
+        from bno_capture import acceleration_vector
+        packet, _ = self.sample()
+        row = {"x": -.8, "y": 4.7, "z": 8.5, "valid": True, "observed_monotonic_us": 10000}
+        packet["bno085"]["accel_ms2"] = row
+        self.assertEqual(acceleration_vector(packet), [-.8, 4.7, 8.5])
+        packet["capture_monotonic_us"] += 150000
+        self.assertIsNone(acceleration_vector(packet))
+
+    def test_live_ahrs_heading_expires_with_its_measurement(self):
+        from robot_alignment import bno_snapshot
+        self.frame.zero(self.inputs, self.sample())
+        ticks = SimpleNamespace(latest_sensor=self.sample(.3))
+        service = SimpleNamespace(sensor_ticks=ticks, ahrs=SimpleNamespace(enabled=True), shared_room=self.frame)
+        self.assertIn("survey_heading", bno_snapshot(service))
+        ticks.latest_sensor = self.sample(.3, delay=.4)
+        stale = bno_snapshot(service)
+        attitude = stale["sensors"]["attitude"]
+        self.assertAlmostEqual(attitude["capture_sample_age_ms"], 2.)
+        self.assertGreaterEqual(attitude["capture_to_query_upper_ms"], 400.)
+        self.assertAlmostEqual(attitude["effective_age_ms"],
+                               attitude["capture_to_query_upper_ms"] + attitude["capture_sample_age_ms"])
+        self.assertFalse(stale["fresh"])
+        self.assertNotIn("survey_heading", stale)
+
     def test_sideways_sensor_zero_and_live_forward_depth_with_pitch(self):
         import numpy as np
         q0 = [math.sqrt(.5), -math.sqrt(.5), 0, 0]
@@ -102,6 +128,7 @@ class SharedRoomTest(unittest.TestCase):
             p, interval = self.sample(angle, boot=boot, delay=lag)
             p['bno085'].update(product={'part_number':10003608}, coordinate_frame='sensor_body_unmounted',
                                resets=0, last_command={'command_id':'','completed_monotonic_us':0})
+            p['bno085']['quaternion']['accuracy'] = 3
             return p, interval
 
         self.frame.zero(self.inputs, reading(.4, 'first'))
@@ -110,6 +137,14 @@ class SharedRoomTest(unittest.TestCase):
         self.assertFalse(self.frame.orientation(current)['valid'])
         self.assertAlmostEqual(self.frame.orientation(current, at_capture=True)['pose']['yaw'], -.2)
         self.assertEqual(saved, self.frame.zero_path.read_bytes())
+        current[0]['bno085']['quaternion']['accuracy'] = 0
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
+        current[0]['bno085']['quaternion']['accuracy'] = 3
+        # A pre-upgrade zero works in its own epoch but cannot certify north after a reboot.
+        del self.frame.reference['imu_accuracy']
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
+        self.assertTrue(self.frame.orientation(reading(.5, 'first'))['valid'])
+        self.frame.reference['imu_accuracy'] = 3
         current[0]['bno085']['product']['part_number'] += 1
         self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
         current[0]['bno085']['product']['part_number'] -= 1

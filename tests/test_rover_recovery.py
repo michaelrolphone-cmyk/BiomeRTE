@@ -3,7 +3,8 @@ import asyncio
 import types
 import unittest
 from unittest import mock
-from biomerte.rover import Rover
+from biomerte.rover import Rover, StalledVision
+from tests.test_owner_stream_renewal import portable_rover
 
 
 class StreamRecoveryTests(unittest.IsolatedAsyncioTestCase):
@@ -70,15 +71,39 @@ class StreamRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_unreachable_authority_does_not_prove_session_loss(self):
         await self.retry_case(False)
 
-    async def test_router_close_frame_returns_policy_loss_to_owner(self):
-        rover = Rover(None, {})
-        rover.call = mock.AsyncMock(return_value=self.descriptor())
-        error = ConnectionError("router closed")
-        error.rcvd = types.SimpleNamespace(code=1008, reason="Stream revoked")
-        rover.lane = mock.AsyncMock(side_effect=error)
-        with self.assertRaisesRegex(ConnectionError, "Stream revoked"):
-            await asyncio.wait_for(rover.maintain_lane(self.descriptor(), 'vision'), .2)
-        self.assertEqual(1, rover.call.await_count)
+    async def test_router_policy_closes_and_media_silence_preserve_current_subscription(self):
+        for module, implementation, stall in (
+                ('biomerte.rover', Rover, StalledVision),
+                ('biomerte.portable_rover', portable_rover.Rover, portable_rover.StalledVision)):
+            for reason in ('Stream revoked', 'Stream rejected', 'Stream lease expired', None):
+                with self.subTest(module=module, reason=reason):
+                    rover = implementation(None, {})
+                    descriptor = dict(self.descriptor(), subscription_lease='child')
+                    events = []
+                    async def call(op, **args):
+                        events.append((op, args))
+                        if op == 'stream.attach':
+                            self.assertEqual(args['lease'], 'child')
+                            return descriptor
+                        if op == 'cap.lease':
+                            return dict(state='bound', generation=3)
+                        if op == 'stream.list':
+                            self.assertEqual(args['lease'], 'lease')
+                            return [descriptor]
+                        self.fail(op)
+                    async def lane(grant, name):
+                        if len([op for op,args in events if op == 'stream.attach']) == 1:
+                            if reason is None:
+                                raise stall('No media')
+                            error = ConnectionError(reason)
+                            error.rcvd = types.SimpleNamespace(code=1008, reason=reason)
+                            raise error
+                        self.assertEqual(rover.vision_state, 'no_sensor_data' if reason is None else 'stream_rejected')
+                        rover.closed = True
+                    rover.call, rover.lane = call, lane
+                    with mock.patch('asyncio.sleep', new=mock.AsyncMock()):
+                        await rover.maintain_lane(descriptor, 'vision')
+                    self.assertEqual(sum(op == 'stream.attach' for op,_ in events), 2)
 
     async def test_nested_websocket_rejection_returns_to_owner(self):
         rover = Rover(None, {})
@@ -96,19 +121,19 @@ class StreamRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_owner_reacquires_after_deleted_grant_without_replaying_intent(self):
         rover = Rover(None, {})
         events = []
-        generation = 0
+        opens = 0
         async def call(operation, **args):
-            nonlocal generation
+            nonlocal opens
             events.append((operation, args))
             if operation == 'cap.acquire':
-                generation += 1
-                return dict(id='lease'+str(generation), state='bound', generation=generation)
+                return dict(id='lease', state='bound', generation=2)
             if operation == 'cap.lease':
-                return dict(state='bound', generation=generation)
+                return dict(state='bound', generation=2)
             if operation == 'stream.list':
                 return []
             if operation == 'stream.open':
-                return dict(id='s'+str(generation), lease='lease'+str(generation), generation=generation, lanes=['vision'])
+                opens += 1
+                return dict(id='s'+str(opens), lease='lease', generation=2, lanes=['vision'])
             if operation == 'stream.attach':
                 if args['session'] == 's1':
                     raise RuntimeError('Unknown _stream_grants s1')
@@ -123,8 +148,9 @@ class StreamRecoveryTests(unittest.IsolatedAsyncioTestCase):
         rover.call, rover.lane = call, lane
         with mock.patch('biomerte.rover.asyncio.sleep', new=mock.AsyncMock()):
             await rover.owner('robot.vision.stream:1', 'camera')
-        self.assertEqual(generation, 2)
-        self.assertIn(('cap.release', {'lease':'lease1'}), events)
+        self.assertEqual(opens, 2)
+        first = events[:events.index(('stream.attach', {'session':'s2','role':'server','lease':'lease'}))]
+        self.assertFalse(any(op in ('cap.release','stream.close') for op,_ in first))
         self.assertEqual([args['session'] for op, args in events if op == 'stream.attach'], ['s1', 's2'])
 
 

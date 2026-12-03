@@ -31,12 +31,14 @@ inline uint32_t millis() {
 }
 struct Tcp {
     int fd;
-    bool connected() const { return true; }
+    bool aborted = false;
+    bool connected() const { return !aborted; }
+    void abort() { aborted = true; }
     int available() const { int n=0; assert(ioctl(fd,FIONREAD,&n)==0); return n; }
     int read(uint8_t* p,size_t n) { return recv(fd,p,n,MSG_DONTWAIT); }
 };
 enum WSopcode_t { WSop_continuation=0, WSop_text=1, WSop_binary=2, WSop_close=8, WSop_ping=9, WSop_pong=10 };
-enum { WSC_NOT_CONNECTED, WSC_CONNECTED };
+enum { WSC_NOT_CONNECTED, WSC_HEADER, WSC_CONNECTED };
 struct WSMessageHeader_t {
     bool fin{},rsv1{},rsv2{},rsv3{},mask{};
     WSopcode_t opCode{};
@@ -82,7 +84,7 @@ protected:
 public:
     using WebSockets::sent;
     std::vector<Event> received;
-    void attach(Tcp* t) { _client.tcp=t; _client.status=WSC_CONNECTED; }
+    void attach(Tcp* t, int state=WSC_CONNECTED) { t->aborted=false; _client.tcp=t; _client.status=state; }
     void loop() { if (_client.tcp->available()) handleWebsocket(&_client); }
     bool connected() const { return _client.status==WSC_CONNECTED; }
 };

@@ -31,8 +31,8 @@ class Delivery(unittest.TestCase):
  def grant(self,tx,p,id='grant'):
   row={'id':id,'state':'active','proposal_revision':p['revision'],'proposal_digest':digest(p),'allowed_actions':[p['action']],'proposal':p,'scope':'single','request_id':'request','response_id':'response','decision_id':'decision'}
   tx.put('authorization_requests','request',{'id':'request','proposal_digest':digest(p)});tx.put('authorization_grants',id,row);return row
- def test_all_50_import_through_native_engine(self):
-  self.install();self.assertEqual(len(self.execute(lambda tx:tx.rows('definitions'))),50)
+ def test_all_definitions_import_through_native_engine(self):
+  self.install();self.assertEqual({row['id'] for row in self.execute(lambda tx:tx.rows('definitions'))},set(json.loads((R/'import-order.json').read_text())))
  def test_gate_implementations_cover_every_business_gateway(self):
   f=self.frame();f.update(responsibility_snapshot={},definition={},wake={},admission={})
   def check(tx):

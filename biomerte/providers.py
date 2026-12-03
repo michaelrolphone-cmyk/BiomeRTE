@@ -2,7 +2,7 @@
 import json
 import math
 import time
-from .api import OPERATIONS, op, ident, validate, schema
+from .api import Context, OPERATIONS, op, ident, validate, schema
 from .capability_usage import caller_usage, published_usage
 from .store import Fault, uid, text, digest
 from . import lifecycle, placement as selection, redeployment, shared_streams
@@ -91,6 +91,22 @@ def offer(tx, ctx, provider, contract, resource, state='ready', service='', conf
         if capacity < 0:
             raise Fault('Capacity must be 1 (exclusive), a positive slot count, or 0 (unbounded)')
         tx.put('_capacity', resource, capacity)
+    layout = configuration.get('guard_layout')
+    if layout is not None and layout != 'reader_slots':
+        raise Fault('Unknown guard layout')
+    if layout or tx.get('_guard_layout', resource):
+        if capacity_of(tx, rec) < 2:
+            raise Fault('Reader slots require a main command guard and at least one read slot')
+        if layout and not tx.get('_guard_layout', resource):
+            # A persistent pre-partition stream can renew forever. Keep the
+            # old registrations usable until an ordinary scoped deployment
+            # parks its owners and can rebind their original grant.
+            for lease in active_on(tx, resource):
+                current_offer = tx.get('offers', lease['offer'], {})
+                if (not lease.get('guard_class') and shared_streams.enabled(current_offer)
+                        and lifecycle.policy(tx, lease)['lease_class'] == 'persistent'):
+                    raise Fault('Park the active stream with cap.redeploy.begin before changing its guard layout', 409)
+            tx.put('_guard_layout', resource, layout)
     if usage is not None:
         tx.put('_offer_usage', key, published_usage(definition, usage))
     redeployment.register_offer(tx, ctx, rec)
@@ -167,6 +183,8 @@ def registrations(tx, ctx, provider, resource, service, contracts):
         row = tx.get('offers', key)
         if row and row.get('service') == service:
             receipt = registration_result(contract, 'found', row)
+            if service == 'robot-vision' and contract == 'robot.descriptor:1' and ctx.allowed('cap.define'):
+                receipt['can_refresh_descriptor'] = True
             proof = tx.get('_offer_provenance', key, {})
             if proof.get('registration') == row.get('registration'):
                 receipt.update({k:proof[k] for k in ('withdrawn_from', 'published_by') if k in proof})
@@ -176,7 +194,7 @@ def registrations(tx, ctx, provider, resource, service, contracts):
     return {'registrations': result}
 
 
-def restore_offer(tx, ctx, provider, resource, service, entry, publication_id):
+def restore_offer(tx, ctx, provider, resource, service, entry, publication_id, refresh_descriptor):
     desired, definition = entry['offer'], entry['definition']
     contract = desired['contract']
     key = digest([provider, contract, resource])
@@ -210,12 +228,23 @@ def restore_offer(tx, ctx, provider, resource, service, entry, publication_id):
         config = lifecycle.configuration(configuration, provider in ('builtin', 'routine'))
     except (Fault, ValueError, TypeError):
         return registration_result(contract, 'invalid')
-    if (config != lifecycle.configuration(row.get('configuration'), provider in ('builtin', 'routine'))
-            or ('capacity' in desired and desired['capacity'] != capacity_of(tx, row))
-            or ('usage' in desired and desired['usage'] != tx.get('_offer_usage', key))):
+    current_config = lifecycle.configuration(row.get('configuration'), provider in ('builtin', 'routine'))
+    if (('capacity' in desired and desired['capacity'] != capacity_of(tx, row)) or
+            ('usage' in desired and desired['usage'] != tx.get('_offer_usage', key))):
         return registration_result(contract, 'different', row)
     guide_changed = 'usage' in definition and definition['usage'] != tx.get('_contract_usage', contract)
-    if old is None or guide_changed:
+    if config != current_config:
+        # Only an expressly requested descriptor observation can change within the
+        # revision-checked restore. Other configuration still takes the scalar CAS.
+        if not (refresh_descriptor and service == 'robot-vision' and contract == 'robot.descriptor:1'
+                and ctx.allowed('cap.define') and old == record and not guide_changed
+                and row['state'] == state == 'ready' and tx.get('_enforcers', resource) == provider
+                and isinstance(config.get('robot_descriptor'), dict)
+                and isinstance(current_config.get('robot_descriptor'), dict)
+                and dict(current_config, robot_descriptor=config['robot_descriptor']) == config):
+            return registration_result(contract, 'different', row)
+        row['configuration'] = dict(row['configuration'], robot_descriptor=config['robot_descriptor'])
+    elif old is None or guide_changed:
         if not ctx.allowed('cap.define'):
             raise Fault('Definition change requires cap.define', 403)
         define(tx, ctx, **definition)
@@ -232,8 +261,8 @@ def restore_offer(tx, ctx, provider, resource, service, entry, publication_id):
     return registration_result(contract, 'published', row)
 
 
-@op('cap.publish', 'provider:str resource:str service:str offers:list publication_id?:str')
-def publish(tx, ctx, provider, resource, service, offers, publication_id=None):
+@op('cap.publish', 'provider:str resource:str service:str offers:list publication_id?:str refresh_descriptor?:bool')
+def publish(tx, ctx, provider, resource, service, offers, publication_id=None, refresh_descriptor=False):
     """Restore existing scoped offers from exact prior revisions, retaining active leases and settings."""
     if publication_id is not None:
         ident(publication_id)
@@ -249,7 +278,7 @@ def publish(tx, ctx, provider, resource, service, offers, publication_id=None):
             raise Fault('Invalid expected offer registration')
         contracts.append(entry['offer'].get('contract'))
     authorize_offer_page(ctx, provider, resource, contracts)
-    results = [restore_offer(tx, ctx, provider, resource, service, entry, publication_id) for entry in offers]
+    results = [restore_offer(tx, ctx, provider, resource, service, entry, publication_id, refresh_descriptor) for entry in offers]
     if any(result['status'] in ('published', 'unchanged') and result['state'] == 'ready' for result in results):
         observe_contact(ctx, provider, resource)
     return {'offers': results}
@@ -388,6 +417,15 @@ def touch_reservation(tx, lease):
         tx.put('_reservation_activity', lease['id'], {'generation': lease['generation'], 'at': time.time()})
 
 
+def require_live_read_reservation(tx, lease, now):
+    idle = reservation_policy(tx, lease).get('idle_seconds')
+    if idle:
+        activity = tx.get('_reservation_activity', lease['id'])
+        if (not activity or activity.get('generation') != lease['generation']
+                or now >= activity['at'] + idle):
+            raise Fault('Read reservation expired', 409)
+
+
 def recover_reservations(tx, ctx):
     redeployment.reconcile(tx, ctx)
     now = time.time()
@@ -440,12 +478,46 @@ def slot_guard(resource, slot):
     return resource if slot == 0 else '!slot:%s:%d' % (resource, slot)
 
 
+def read_slot_offer(offer):
+    settings = offer.get('configuration') or {}
+    if shared_streams.enabled(offer):
+        return (settings.get('stream_only') is True and
+                settings['stream'].get('direction') == 'provider_to_server' and
+                settings.get('write') is not True and settings.get('effect_class') in (None, 'read'))
+    return read_only_offer(offer)
+
+
+def available_guard(tx, offer, request):
+    resource = offer['resource']
+    capacity = capacity_of(tx, offer)
+    if not capacity:
+        return '!shared:' + digest([resource, request['id']])
+    active = active_on(tx, resource)
+    if tx.get('_guard_layout', resource) == 'reader_slots':
+        if not read_slot_offer(offer):
+            # A legacy off-main writer must finish before the new writer starts.
+            return resource if all(lease.get('guard_class') == 'read' for lease in active) else None
+        indices = range(1, capacity)
+    else:
+        if len(active) >= capacity:
+            return None
+        indices = range(len(active) + 1)
+    held = {lease['guard'] for lease in active}
+    for slot in indices:
+        key = slot_guard(resource, slot)
+        if key not in held:
+            return key
+    return None
+
+
 def bind(tx, ctx, request):
     if request.get('state') == 'held':
         return None
     for of in tx.rows('offers'):
         resource = of['resource']
-        if of['contract'] != request['contract']:
+        # A parked reservation already selected a physical implementation.
+        # Its queued commands and stream subscriptions must resume there.
+        if of['contract'] != request['contract'] or request.get('offer', of['id']) != of['id']:
             continue
         of = effective_offer(tx, ctx, of)
         if not admitted(tx, of, request.get('maintenance_deployment', '')):
@@ -454,8 +526,15 @@ def bind(tx, ctx, request):
             continue
         if any(a['resource'] == resource and a['state'] == 'pending' for a in tx.rows('activations')):
             continue
-        shared = shared_streams.join(tx, ctx, request, of)
-        if shared:
+        anchor = shared_streams.existing_anchor(tx, of)
+        if anchor:
+            if tx.get('_guard_layout', resource) == 'reader_slots':
+                required_class = 'read' if read_slot_offer(of) else 'command'
+                if anchor.get('guard_class') != required_class:
+                    # Let pre-upgrade and reclassified reservations drain. A
+                    # new subscriber must not keep an incompatible fence alive.
+                    continue
+            shared = shared_streams.join(tx, ctx, request, of, anchor)
             ready = shared_streams.lease_readiness(tx, shared)
             if ready['state'] == 'bound' and shared.get('reply_to'):
                 notify_bound(tx, ctx, shared)
@@ -463,19 +542,9 @@ def bind(tx, ctx, request):
                 ready['notified'] = shared['notified']
             redeployment.resume_actions(tx, ctx, shared)
             return ready
-        capacity = capacity_of(tx, of)
-        if capacity:
-            active = active_on(tx, resource)
-            if len(active) >= capacity:
-                continue
-            # Slot zero uses the original guard and on-device fence key.
-            held = {l['guard'] for l in active}
-            for slot in range(len(active) + 1):
-                guard_key = slot_guard(resource, slot)
-                if guard_key not in held:
-                    break
-        else:
-            guard_key = '!shared:' + digest([resource, request['id']])
+        guard_key = available_guard(tx, of, request)
+        if guard_key is None:
+            continue
         guard = tx.get('guards', guard_key, {'generation': tx.get('_fence_generations', resource, 0), 'holder': ''})
         if guard['holder']:
             continue
@@ -486,6 +555,10 @@ def bind(tx, ctx, request):
                      state='bound' if of['provider'] in ('builtin', 'routine') else 'fencing',
                      lease_class=lease_policy['lease_class'], lease_policy=lease_policy,
                      fencing_since=time.time(), last_progress_at=time.time(), missed_heartbeats=0)
+        if tx.get('_guard_layout', resource) == 'reader_slots':
+            lease['guard_class'] = 'command' if guard_key == resource else 'read'
+        if read_only_offer(of) and of.get('registration') and not shared_streams.enabled(of):
+            lease['read_registration'] = of['registration']
         tx.put('guards', guard_key, {'generation': generation, 'holder': lease['id'], 'resource': resource})
         if lease.get('queue_key'):
             lease.setdefault('reservation_order', lease['queue_key'])
@@ -496,6 +569,8 @@ def bind(tx, ctx, request):
             notify_bound(tx, ctx, lease)
         tx.put('leases', lease['id'], lease)
         touch_reservation(tx, lease)
+        if request.get('offer'):
+            redeployment.rebind_streams(tx, request, lease)
         redeployment.resume_actions(tx, ctx, lease)
         start_submission(tx, ctx, lease)
         return lease
@@ -564,13 +639,26 @@ def acquire(tx, ctx, task, contract, resource='', enqueue=True, reply_to='', pla
     return redeployment.hold_request(tx, ctx, req)
 
 
-@op('cap.lease', 'lease:str', receipt='refresh')
-def lease_status(tx, ctx, lease):
-    """Read current lease and refresh its reservation heartbeat; new request IDs retain no receipt."""
+@op('cap.lease', 'lease:str refresh?:bool', receipt='refresh')
+def lease_status(tx, ctx, lease, refresh=True):
+    """Read a lease and refresh its idle clock. Use refresh=false to inspect your own reservation without renewing it."""
     value = tx.need('leases', lease)
-    if ctx.permissions is not None and value.get('owner') != ctx.actor:
-        raise Fault('Lease belongs to another task owner', 403)
-    touch_reservation(tx, value)
+    if not refresh:
+        if not owned_lease_rows(tx, ctx, [value]):
+            raise Fault('Lease belongs to another task owner', 403)
+        tx._session_write_allowed('leases', lease, value)
+        if value['state'] == 'bound' and value.get('read_registration'):
+            clock = tx.get('_reservation_activity', lease)
+            idle = reservation_policy(tx, value).get('idle_seconds')
+            if (idle and clock and clock.get('generation') == value['generation']
+                    and time.time() >= clock['at'] + idle
+                    and not any(a['generation'] == value['generation']
+                                for a in tx.matching('actions', lease=lease))):
+                raise Fault('Read reservation expired', 409)
+    else:
+        if ctx.permissions is not None and value.get('owner') != ctx.actor:
+            raise Fault('Lease belongs to another task owner', 403)
+        touch_reservation(tx, value)
     return shared_streams.lease_readiness(tx, value)
 
 
@@ -582,7 +670,7 @@ def executor(tx, ctx, provider):
 
 @op('cap.renew', 'lease:str generation:int')
 def renew(tx, ctx, lease, generation):
-    """Refresh an idle exclusive reservation under its exact current fence."""
+    """Refresh a current read reservation in place. Extend stream grants with stream.open(renew=true)."""
     value = tx.need('leases', lease)
     if ctx.permissions is not None and value.get('owner') != ctx.actor:
         raise Fault('Lease renewal is controlled by the task owner', 403)
@@ -591,13 +679,36 @@ def renew(tx, ctx, lease, generation):
     guard = tx.need('guards', value['guard'])
     if (value['generation'], guard['holder'], guard['generation']) != (generation, lease, generation):
         raise Fault('Superseded generation', 409)
+    offer = tx.need('offers', value['offer'])
+    if shared_streams.enabled(offer):
+        raise Fault('Active stream subscriptions retain their provider fence', 409)
+    now = time.time()
+    read_only = read_only_offer(offer)
+    registration = offer.get('registration') if read_only else None
+    if read_only or value.get('read_registration'):
+        if (value.get('owner') != ctx.actor or
+                value.get('authenticated_owner', value['owner']) != getattr(ctx, 'authenticated_actor', ctx.actor)):
+            raise Fault('Lease renewal is controlled by the authenticated task owner', 403)
+        tx._session_write_allowed('leases', lease, value)
+        peer = tx.get('peers', value['provider'])
+        if (value['state'] != 'bound' or (peer and not peer['enabled'])
+                or not admitted(tx, effective_offer(tx, ctx, offer), value.get('maintenance_deployment', ''))
+                or not selection.matches(offer, value.get('requested_resource', ''), value.get('placement'))):
+            raise Fault('Read reservation unavailable for renewal', 409)
+        require_live_read_reservation(tx, value, now)
+        if registration and value.get('read_registration') == registration:
+            # Only the idle clock moves. A running provider operation keeps its own watch deadline.
+            touch_reservation(tx, value)
+            return value
     if tx.matching('actions', ('queued', 'claimed', 'uncertain', 'held'), lease=lease):
         raise Fault('Settle outstanding work before changing its fence', 409)
-    if shared_streams.enabled(tx.get('offers', value['offer'], {})):
-        raise Fault('Active stream subscriptions retain their provider fence', 409)
     guard['generation'] += 1
     tx.put('guards', value['guard'], guard)
-    now = time.time()
+    # Older leases and changed registrations must establish their first known current read fence.
+    if registration:
+        value['read_registration'] = registration
+    else:
+        value.pop('read_registration', None)
     value.update(generation=guard['generation'], last_progress_at=now, fencing_since=now)
     if value['provider'] not in ('builtin', 'routine'):
         value['state'] = 'fencing'
@@ -672,8 +783,13 @@ def release_lease(tx, ctx, lease, generation=None):
         raise Fault('Lease release is controlled by the task owner', 403)
     if generation is not None and generation != l['generation']:
         raise Fault('Superseded generation', 409)
+    observed = l.get('delegation_windows') and l['state'] != 'released' and not l.get('shared_owner_released')
+    previous_generation = shared_streams.lease_readiness(tx, l)['generation'] if observed else None
     if not release(tx, l, cancel_held=True):
         raise Fault('Reconcile outstanding operation before release', 409)
+    if observed:
+        from .delegation_evidence import record_release
+        record_release(tx, ctx, l, previous_generation)
     promote(tx, ctx)
     return l
 
@@ -725,6 +841,8 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
                 l.get('shared_parent', l['id']), l['generation']):
             raise Fault('Superseded generation', 409)
         offer = effective_offer(tx, ctx, tx.need('offers', l['offer']))
+        if l.get('guard_class') == 'read' and not read_only_offer(offer):
+            raise Fault('Offer now requires the command guard', 409)
         if not admitted(tx, offer, l.get('maintenance_deployment', '')):
             raise Fault('Lease unavailable', 409)
     from .authorization import guard, observe
@@ -734,7 +852,9 @@ def dispatch(tx, ctx, lease, inputs, operation, destination='', release_after_re
          'destination': destination, 'release_after_result': (reservation_policy(tx, l).get('release_after_result', False) if release_after_result is None else release_after_result), 'created_at': time.time(), 'expires_at': None,
          'queue_seq': tx.get('_meta', 'events', 0) + 1,
          'status_query': {'operation': 'cap.status', 'arguments': {'operation': key}}}
-    if require_read_only:
+    if l['contract'] == 'robot.camera.light.set:1':
+        a['request_actor'] = getattr(ctx, 'authenticated_actor', ctx.actor)
+    if require_read_only or l.get('guard_class') == 'read':
         a['require_read_only'] = True
     if hold:
         a.update(redeployment=hold['id'], held_at=time.time())
@@ -889,12 +1009,47 @@ def claim(tx, ctx, provider, operation, generation):
         tx.put('leases', l['id'], l)
         tx.put('actions', operation, a)
         observe(tx, operation, 'claimed')
-    return dict(a, output_schema=tx.need('contracts', a['contract'])['outputs'])
+    reply = dict(a, output_schema=tx.need('contracts', a['contract'])['outputs'])
+    if ctx.permissions is not None and ctx.actor == provider:
+        reply['compact_result_ack'] = 1
+    return reply
 
 
-@op('provider.result', 'provider:str operation:str generation:int state:str result:obj')
-def result(tx, ctx, provider, operation, generation, state, result):
+@op('provider.result', 'provider:str operation:str generation:int state:str result:obj ack_identity?:str')
+def result(tx, ctx, provider, operation, generation, state, result, ack_identity=None):
     executor(tx, ctx, provider)
+    if ack_identity is None:
+        return _settle_result(tx, ctx, provider, operation, generation, state, result)
+    if ctx.permissions is None or ctx.actor != provider:
+        raise Fault('Compact result acknowledgement requires a signed provider', 403)
+    if state not in ('succeeded', 'failed'):
+        raise Fault('Compact acknowledgement requires a settled result', 409)
+    from .completion_receipts import find
+    action = tx.get('actions', operation) or find(tx, operation)
+    if not action:
+        raise Fault('No original operation identity for result acknowledgement', 404)
+    if action.get('result_expired'):
+        identity = action.get('identity_digest')
+    else:
+        identity = digest([action['contract'], action['inputs'], action['resource'],
+                           action['generation'], action['lease']])
+    if identity != ack_identity or action['provider'] != provider or action['generation'] != generation:
+        raise Fault('Result acknowledgement identity mismatch', 409)
+    settled = _settle_result(tx, ctx, provider, operation, generation, state, result)
+    # The normal string receipt preserves this exact answer across replay, restore,
+    # rollback, and later mutation/expiry of the action. No output bytes are copied.
+    receipt = dict(compact_result_ack=1, id=operation, provider=provider, generation=generation,
+                   state=settled['state'], identity_digest=identity, result_digest=digest(result))
+    if settled.get('execution_state'):
+        receipt['execution_state'] = settled['execution_state']
+    for field in ('evidence', 'reconciliation'):
+        detail = result.get(field)
+        if isinstance(detail, dict) and detail.get('quiescent') is True:
+            receipt.setdefault('recovery_result', {})[field] = {'quiescent': True}
+    return receipt
+
+
+def _settle_result(tx, ctx, provider, operation, generation, state, result):
     a = tx.get('actions', operation)
     if not a:
         from .completion_receipts import acknowledge
@@ -1014,9 +1169,12 @@ def status(tx, ctx, operation, recovery=False):
 @op('cap.lease.list', write=False)
 def owned_leases(tx, ctx):
     """List the signed actor's outstanding reservations, including unbound grants."""
+    return owned_lease_rows(tx, ctx, tx.matching('leases', ('queued', 'fencing', 'bound', 'held')))
+
+
+def owned_lease_rows(tx, ctx, rows):
     actor = getattr(ctx, 'authenticated_actor', ctx.actor)
-    leases = [lease for lease in tx.matching('leases', ('queued', 'fencing', 'bound', 'held'))
-              if lease.get('owner') == ctx.actor]
+    leases = [lease for lease in rows if lease.get('owner') == ctx.actor]
     legacy = {l['id']: set() for l in leases if 'authenticated_owner' not in l and actor != ctx.actor}
     if legacy:
         # Operator aliases share a logical receipt namespace. An older lease
@@ -1044,6 +1202,15 @@ def start_submission(tx, ctx, lease):
     if not operation or lease['state'] not in ('bound', 'fencing'):
         return
     submission = tx.need('_submissions', operation)
+    if (operation != lease['task'] or
+            (submission['id'], submission['lease'], submission['contract'], submission['owner']) !=
+            (operation, lease['id'], lease['contract'], lease['owner'])):
+        raise Fault('Submission identity conflict', 409)
+    # A provider releasing a slot may promote a different owner's already
+    # accepted cap.submit. Only replay the operator-authorized stored inputs.
+    if ctx.permissions is not None or ctx.actor != submission['owner']:
+        ctx = Context(ctx.app, actor=submission['owner'], scope=ctx.scope)
+        ctx.authenticated_actor = lease.get('authenticated_owner', ctx.actor)
     dispatch(tx, ctx, lease['id'], submission['inputs'], operation, submission.get('destination', ''))
     finish_submission(tx, ctx, operation)
 
