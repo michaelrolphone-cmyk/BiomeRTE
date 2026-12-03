@@ -118,6 +118,15 @@ class GitRequest(http.server.BaseHTTPRequestHandler):
             upstream.close()
 
 
+def public_output(raw, options):
+    text = raw.decode(errors='replace')
+    for option in options:
+        if option.startswith('url.http://') and '.insteadOf=https://github.com/' in option:
+            bridge, source = option[4:].split('.insteadOf=', 1)
+            return text.replace(bridge, source)
+    return text
+
+
 @contextlib.contextmanager
 def git_config(project, container=False):
     url = source_url(project)

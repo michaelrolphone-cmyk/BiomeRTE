@@ -49,6 +49,8 @@ class GitHubTests(unittest.TestCase):
                 from urllib.parse import urlsplit
                 self.assertNotIn('example-dedicated-test-secret', repr(opts))
                 url = urlsplit(opts[3][4:].split('.insteadOf=')[0])
+                actual = opts[3][4:].split('.insteadOf=')[0]
+                self.assertEqual(transport.public_output(('To ' + actual).encode(), opts), 'To https://github.com/owner/repo.git')
                 for suffix in ('/info/refs?service=foreign', '/../other.git/git-upload-pack', '/../../user'):
                     c = http.client.HTTPConnection(url.hostname, url.port)
                     c.request('GET', url.path + suffix)
@@ -61,6 +63,13 @@ class GitHubTests(unittest.TestCase):
         for project in ('owner/..', 'owner/repo/evil', 'owner/repo?token', 'owner/%2e%2e'):
             with self.assertRaises(ValueError):
                 transport.source_url(project)
+
+    def test_local_model_discovers_github_through_existing_names(self):
+        facade = {'git_status': lambda args: args, 'TOOLS': [{'name': 'git_tools', 'description': 'GitLab'}]}
+        provider.bind_agent_tools(facade)
+        self.assertIn('GitHub', facade['TOOLS'][0]['description'])
+        tool = facade['git_tools']({})['mcp_tools'][0]
+        self.assertEqual((tool['name'], tool['contract']), ('create_pull_request', 'git.mcp.call:1'))
 
     def test_example_schema_is_current(self):
         import hashlib

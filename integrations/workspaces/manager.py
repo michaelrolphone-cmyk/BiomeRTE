@@ -201,7 +201,7 @@ def execute(w,a,operation,git=False):
   if git:argv=['git',*options,*argv]
   p=docker('exec','-i','-w',cwd,w['container'],*argv,input=a.get('stdin','').encode(),check=False)
  w.pop('active_operation');w['last_operation']={'id':operation,'exit_code':p.returncode};persist(w)
- return {'exit_code':p.returncode,'stdout':p.stdout.decode(errors='replace'),'stderr':p.stderr.decode(errors='replace')}
+ return {'exit_code':p.returncode,'stdout':github_transport.public_output(p.stdout,options),'stderr':github_transport.public_output(p.stderr,options)}
 def dispose(w):
  w.update(state='disposing',holder=None,generation=w['generation']+1);persist(w)
  docker('rm','-f',w['container'],check=False)

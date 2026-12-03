@@ -10,7 +10,7 @@ import subprocess
 import sys
 from urllib.parse import quote, urlencode
 
-from github_transport import git_config, host_token, project_name
+from github_transport import git_config, host_token, project_name, public_output
 
 GIT_HOME = Path.home() / '.local/share/biome-gitlab'
 PR_SCHEMA = {
@@ -114,9 +114,10 @@ def git_cli(legacy, tool, args):
             with git_config(project) as options:
                 result = run(options)
         else:
-            result = run(flags)
-        return {'ok': result.returncode == 0, 'result': {'exit_code': result.returncode, 'stdout': result.stdout.decode(errors='replace'),
-                'stderr': result.stderr.decode(errors='replace'), 'workspace': str(cwd)}}
+            options = flags
+            result = run(options)
+        return {'ok': result.returncode == 0, 'result': {'exit_code': result.returncode, 'stdout': public_output(result.stdout, options),
+                'stderr': public_output(result.stderr, options), 'workspace': str(cwd)}}
 
 
 def main(tool=None):
@@ -150,6 +151,13 @@ def bind_proxy(namespace):
 def bind_agent_tools(namespace):
     import workflow_client
     old_status = namespace['git_status']
+    descriptions = {
+        'git_tools': 'Discover GitHub pull request tools and native Git capabilities through Biome.',
+        'git_start': 'Start a Git or GitHub operation and retain its operation ID for git_status.',
+    }
+    for tool in namespace.get('TOOLS', []):
+        if tool.get('name') in descriptions:
+            tool['description'] = descriptions[tool['name']]
     def git_tools(args):
         return {'mcp_tools': [dict(t, contract='git.mcp.call:1') for t in TOOLS],
                 'native_git': workflow_client.GIT_CONTRACTS,

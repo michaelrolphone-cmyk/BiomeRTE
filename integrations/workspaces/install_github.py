@@ -1,6 +1,7 @@
 """Switch the existing Mac Git and workspace adapters to the GitHub backend."""
 import ast
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 
@@ -50,6 +51,16 @@ def install():
     replace(WORKSPACE / 'workspace_agent_tools.py', (SRC / 'agent_tools.py').read_bytes())
     bind(GIT / 'proxy.py', 'bind_proxy', before_main=True)
     bind(GIT / 'agent_tools.py', 'bind_agent_tools')
+    http = SHARE / 'biome-lmstudio/coding_http.mjs'
+    if http.is_file():
+        old = http.read_text()
+        new = old.replace('Discover GitLab MCP tools and native Git capabilities through Biome.',
+                          'Discover GitHub pull request tools and native Git capabilities through Biome.')
+        if old != new:
+            replace(http, new.encode())
+            target = 'gui/' + str(os.getuid()) + '/org.biomerte.lmstudio-coding-mcp'
+            if subprocess.run(['launchctl', 'print', target], capture_output=True).returncode == 0:
+                subprocess.run(['launchctl', 'kickstart', '-k', target], check=True)
 
 
 if __name__ == '__main__':
