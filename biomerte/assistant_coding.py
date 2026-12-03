@@ -175,7 +175,18 @@ def review_context(tx, ctx, f):
                   for i in range(0, len(encoded), 65536)]
         context = {'candidate_revision': f['tested_revision'], 'review_context_chunks': chunks,
                    'encoding': 'concatenated UTF-8 JSON; retrieve each chunk with artifact.get'}
+    context['criterion_evidence_format'] = 'Map each exact criterion to one nonempty string describing specific source and test evidence.'
     f['review_context'] = context
+
+
+def criterion_evidence_text(value):
+    if isinstance(value, str) and value.strip():
+        return value
+    if (isinstance(value, dict) and set(value) == {'status', 'source', 'tests'}
+            and isinstance(value['status'], str) and value['status'].strip().casefold() == 'met'
+            and all(isinstance(value[k], str) and value[k].strip() for k in ('source', 'tests'))):
+        return 'Source — ' + value['source'].strip() + ' | Tests — ' + value['tests'].strip()
+    raise Fault('Provide concrete source and test evidence for each satisfied criterion')
 
 
 def record_review(tx, f, reply):
@@ -186,11 +197,12 @@ def record_review(tx, f, reply):
             or not isinstance(findings, list) or not all(type(x) is str for x in findings)
             or reply.get('revision') != f['tested_revision']):
         raise Fault('Review must identify the exact tested revision, findings and criterion evidence')
+    review = copy.deepcopy(reply)
     if verdict == 'sign_off':
-        if (not f['tests_passed'] or set(evidence) != set(criteria(tx, f))
-                or not all(isinstance(value, str) and value.strip() for value in evidence.values())):
+        if not f['tests_passed'] or set(evidence) != set(criteria(tx, f)):
             raise Fault('Each current work criterion needs concrete evidence and all bound tests must pass')
-    f['review'] = copy.deepcopy(reply)
+        review['criterion_evidence'] = {key: criterion_evidence_text(value) for key, value in evidence.items()}
+    f['review'] = review
 
 
 def record_acceptance(tx, f):
