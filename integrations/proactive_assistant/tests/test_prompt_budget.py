@@ -91,4 +91,30 @@ class PromptBudget(Delivery):
 for name in list(dir(Delivery)):
     if name.startswith('test_') and name not in PromptBudget.__dict__:setattr(PromptBudget,name,None)
 del Delivery
+
+    def test_large_workboard_keeps_assigned_work_and_exact_capability(self):
+        f=self.frame()
+        assignment={'id':'selected','parent':'flow','dependencies':['prereq']}
+        work=[assignment,{'id':'flow'},{'id':'prereq'}]+[{'id':'other-'+str(i),'notes':'x'*180} for i in range(170)]
+        offers=[{'contract':'workspace.exec:1','resource':'workspace.mac.test','state':'ready'}]
+        offers.extend({'contract':'other:1','resource':'unrelated.'+str(i),'state':'ready'} for i in range(279))
+        f.update(assignment=assignment,context={'work':work,'capabilities':offers,'documents':[]})
+        f['last_result']=f['context']
+        def run(tx):
+            cfg=tx.need('assistant_config','current');cfg['context_bytes']=32768;tx.put('assistant_config','current',cfg)
+            tx.put('offers','local',{'contract':'agent.lmstudio.delegate:1','resource':'llm.test','state':'ready'})
+            with patch.object(a,'capability',return_value=a.outcome(f,'pending','test')) as call:
+                res=a.prompt_phase(tx,self.ctx,f,'governance.deep',{'prompt':'Check this step','schema':{}})
+            self.assertEqual(res['disposition'],'pending')
+            sent=call.call_args.args[4]['inputs']['context']
+            self.assertLessEqual(len(json.dumps(sent).encode()),32768)
+            self.assertEqual([x['id'] for x in sent['work']],['selected','flow','prereq'])
+            self.assertEqual(sent['capabilities'],offers[:1])
+            for key,full in [('work',work),('capabilities',offers)]:
+                ref=next(r for r in sent['omitted_refs'] if r['field']==key)
+                raw=b''.join(a.base64.b64decode(tx.need('artifacts',item['sha256'])['data']) for item in ref['artifact_chunks'])
+                self.assertEqual(json.loads(raw),full)
+        self.execute(run)
+
+
 if __name__=='__main__':unittest.main()

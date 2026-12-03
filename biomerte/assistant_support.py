@@ -3,6 +3,7 @@
 All effects use existing Biome providers/authorization. This module adds internal
 workflow operations and own-record transactions, not capability-registry types.
 """
+import base64
 import copy
 import json
 import time
@@ -140,6 +141,34 @@ def record_frame(tx,f):
     key=f.get('episode_id') or f.get('responsibility_id') or f['_runtime']['run_id']
     tx.put('assistant_frames',key,copy.deepcopy(f))
 
+def scope_protocol_inventory(tx,ctx,frame,config,context,omitted):
+    """Keep the assigned task and usable offers in view when the live board is large."""
+    assignment=frame.get('assignment') or {}
+    work_ids={assignment.get('id'),assignment.get('parent'),*assignment.get('dependencies',[]),
+              *assignment.get('sequence_dependencies',[])}
+    addresses=set(config.get('resources',{}).values())
+    for action in ((frame.get('proposal') or {}).get('action'),frame.get('proposed_action')):
+        if isinstance(action,dict):addresses.add(action.get('resource'))
+    filters={
+        'work':lambda row: row.get('id') in work_ids,
+        'capabilities':lambda row: row.get('resource') in addresses,
+        'documents':lambda row: row.get('id')=='assistant.task.'+str(assignment.get('id')),
+    }
+    for field,selected in filters.items():
+        rows=context.get(field)
+        if not isinstance(rows,list) or not all(isinstance(row,dict) for row in rows):continue
+        kept=[row for row in rows if selected(row)]
+        if len(kept)==len(rows):continue
+        raw=json.dumps(rows,sort_keys=True,separators=(',',':')).encode()
+        chunks=[]
+        for start in range(0,len(raw),131072):
+            block=base64.b64encode(raw[start:start+131072]).decode()
+            chunks.append(invoke(tx,ctx,'artifact.put',{'data':block}))
+        omitted.append({'field':field,'digest':digest(rows),'total':len(rows),'retained':len(kept),
+                        'artifact_chunks':chunks})
+        context[field]=kept
+
+
 def prompt_phase(tx,ctx,f,key,entry):
     cfg=configuration(tx)
     previous=f.get('_operations',{}).get(key)
@@ -173,8 +202,10 @@ def prompt_phase(tx,ctx,f,key,entry):
             if len(json.dumps(context).encode())<=budget:break
             values=context.get(field,[])
             if values:omitted.append({'field':field,'digest':digest(values)});context[field]=[]
-        if len(json.dumps(context).encode())>budget:return outcome(f,'unresolved','context_needs_decomposition')
         context.update(coding=False,purpose='workflow_reasoning',model=cfg['model'],omitted_refs=omitted,response_schema=entry['schema'])
+        if len(json.dumps(context).encode())>budget:
+            scope_protocol_inventory(tx,ctx,f,cfg,context,omitted)
+        if len(json.dumps(context).encode())>budget:return outcome(f,'unresolved','context_needs_decomposition')
         # Bind the supplied observation to an exact evidence ID and send the IDs
         # the validator accepts. A field path or the answer itself is not evidence.
         context_ref='context:'+digest(context)
@@ -426,7 +457,8 @@ def local_stage(tx,ctx,f,p,s):
         elif s=='coverage':f['impact_complete']=f['impact_index']>=len(f['impact_queue']) and not f.get('unknown_dependencies')
     elif p=='lifecycle':
         if s=='summary':
-            f['runnable']=bool([x for x in tx.rows('work') if x['kind']=='task' and x['state']=='open' and not tx.get('assistant_assignment',x['id']) and not tx.get('assistant_dispatch_failures',x['id']) and all(tx.need('work',d)['state']=='accepted' for d in x['dependencies'])]) and not f.get('pending_global_dependency')
+            from .assistant_routing import selectable_work
+            f['runnable']=any(selectable_work(tx,x) for x in tx.rows('work')) and not f.get('pending_global_dependency')
             r=responsibility(tx,f);f['expected_revision']=r['revision'];f['binding_revision']=r['binding_revision']
             pending_observation=any(x['state']=='running' and x['responsibility_id']==r['id'] for x in tx.rows('assistant_background'))
             f['next_inspection_at']=None if pending_observation else r.get('next_inspection_at')
