@@ -3,7 +3,13 @@ Unknown/missing evidence always selects the explicit default, never approval.
 """
 import time
 
-def selectable_work(tx,item):
+def selectable_work(tx,item,responsibility_id=None):
+    if responsibility_id is not None:
+        assigned = item.get('assigned')
+        if assigned and assigned != responsibility_id:
+            return False
+        if not assigned and tx.get('assistant_backlog_policies',responsibility_id):
+            return False
     if item.get('kind')!='task' or item.get('state')!='open':
         return False
     if tx.get('assistant_assignment',item['id']) or tx.get('assistant_dispatch_failures',item['id']):
@@ -59,7 +65,7 @@ def select(p,g,f,cfg,tx):
     if k=='checkpoint.merge':return 0 if v('merge_independent') is True else 1
     if k=='checkpoint.commit_failure':return 0 if v('last_result_code') in ('revision_conflict','receipt_uncertain') else 1
     if k=='discovery.probe':return yes(bool(v('probe_action')))
-    if k=='planning.fit':return yes(any(selectable_work(tx,x) for x in tx.rows('work')))
+    if k=='planning.fit':return yes(any(selectable_work(tx,x,v('responsibility_id')) for x in tx.rows('work')))
     if k=='planning.reserved':return 0 if v('assignment') else 1
     if k in ('supervision.valid','controller_recovery.valid'):return yes(v('owner_epoch')==state.get('epoch'))
     if k=='supervision.state':return 0 if state.get('desired') in ('pause','stop') or state.get('active_cycle') or state.get('coverage') else 2 if not safe else 1

@@ -2,6 +2,7 @@
   "assistant.architecture",
   "assistant.authorization",
   "assistant.cycle_admission",
+  "assistant.idle_wait",
   "assistant.cycle_commit",
   "assistant.external_recovery",
   "assistant.git_publish",

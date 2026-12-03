@@ -185,7 +185,8 @@
         "task": "transaction",
         "frame": {
           "$": "frame"
-        }
+        },
+        "workflow_idle": true
       },
       "operation": "assistant.stage",
       "next": "cycle_commit__transaction_status",
@@ -326,7 +327,7 @@
           "$": "step.frame"
         }
       },
-      "next": "cycle_commit__end"
+      "next": "idle_coverage"
     },
     "cycle_commit__end": {
       "type": "service",
@@ -487,6 +488,40 @@
       "result": {
         "$": "result"
       }
+    },
+    "idle_coverage": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "frame.managed_idle"
+              },
+              true
+            ]
+          },
+          "to": "wait_for_work"
+        }
+      ],
+      "default": "cycle_commit__end"
+    },
+    "wait_for_work": {
+      "type": "call",
+      "process": "assistant.idle_wait",
+      "args": {
+        "responsibility_id": {
+          "$": "frame.responsibility_id"
+        },
+        "cycle_id": {
+          "$": "frame.cycle_id"
+        },
+        "coverage": {
+          "$": "frame.finalization_receipt.coverage"
+        }
+      },
+      "next": "cycle_commit__end"
     }
   },
   "inputs": {

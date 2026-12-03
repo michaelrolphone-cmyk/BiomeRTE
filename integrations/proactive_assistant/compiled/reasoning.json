@@ -30,7 +30,7 @@
     "reasoning__start": {
       "type": "set",
       "values": {},
-      "next": "reasoning__context"
+      "next": "reasoning__admission"
     },
     "reasoning__context": {
       "type": "service",
@@ -2018,6 +2018,42 @@
       "type": "end",
       "result": {
         "$": "result"
+      }
+    },
+    "reasoning__admission": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "frame.enrolled_coding"
+              },
+              true
+            ]
+          },
+          "to": "reasoning__assigned_coding"
+        }
+      ],
+      "default": "reasoning__context"
+    },
+    "reasoning__assigned_coding": {
+      "type": "call",
+      "process": "assistant.development",
+      "args": {
+        "frame": {
+          "$": "frame"
+        }
+      },
+      "next": "reasoning__delivery",
+      "save": "coding_result",
+      "on_error": "fault_capture"
+    },
+    "reasoning__delivery": {
+      "type": "end",
+      "result": {
+        "$": "coding_result"
       }
     }
   },

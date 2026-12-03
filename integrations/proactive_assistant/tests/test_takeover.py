@@ -1,15 +1,19 @@
 import copy
+import base64
+import hashlib
 import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_delivery as fixture
 from biomerte import assistant_support as assistant, assistant_workspace_runner as runner
 from biomerte import assistant_workspaces as workspaces
-from biomerte import process
+from biomerte import process, assistant_coding as coding
+from biomerte.xmlprofile import compile_xml
 from biomerte.assistant_routing import select, selectable_work
 from biomerte.store import Fault
 
@@ -20,26 +24,134 @@ class Takeover(unittest.TestCase):
     execute = fixture.Delivery.execute
     frame = fixture.Delivery.frame
 
-    def test_three_reviews_and_fifteen_local_attempts(self):
-        graph = json.loads((fixture.R / 'compiled/development.json').read_text())['nodes']
-        frame = {'local_attempt': 0, 'feedback_round': 0}
-        def next_node(gateway):
-            index = select('development', gateway, frame, {}, None)
-            return graph['development__'+gateway+'_select']['cases'][index]['to']
-        for round_index in range(3):
-            for attempt in range(1, 6):
-                frame['local_attempt'] = attempt
-                self.assertEqual(next_node('attempts'), 'development__'+('review_park' if attempt==5 else 'resume'))
-            frame.update(review={'recommendation':'sign_off','revision':'old'},
-                         candidate_revision='new', tested_revision='new', tests_passed=True)
-            self.assertEqual(next_node('eligible'), 'development__rounds')
-            self.assertEqual(next_node('rounds'), 'development__'+('reset' if round_index<2 else 'grant'))
-            frame['feedback_round'] += 1
-        frame['implementation_owner'] = 'chatgpt'
-        self.assertEqual(next_node('attempts'),'development__grant')
-        self.assertEqual(next_node('rounds'),'development__grant')
-        frame['review']['revision']='new'
-        self.assertEqual(next_node('eligible'),'development__publish')
+    def test_deployed_process_counts_failed_and_early_rejected_attempts_then_hands_off(self):
+        graph = json.loads((fixture.R/'compiled/development.json').read_text())
+        self.assertEqual(graph, compile_xml((fixture.R/'bpmn/development.bpmn').read_text()))
+        fixture.Delivery.install(self)
+        f = self.frame()
+        f.update(episode_id='episode', assignment={'id':'coding-task'},
+                 source_request={'url':'https://github.com/team/repo.git','project':'team/repo',
+                                 'base_commit':'a'*40,'branch':'biome/test'},
+                 build_test_recipe={'commands':[['python3','test_value.py']]},
+                 git_mcp_request={'tool':'create_pull_request','schema_digest':assistant.digest({}),
+                                  'arguments':{'project':'team/repo','head':'biome/test'}})
+        self.app.call('work.create',{'kind':'task','id':'coding-task','title':'Deliver value',
+                                     'criteria':['Produces two','Host regression passes']},'task')
+        def setup(tx):
+            cfg = tx.need('assistant_config','current')
+            cfg['gitlab_url'] = 'https://github.com'
+            tx.put('assistant_config','current',cfg)
+            for name,resource in [('workspace.provision:1','workspace.mac.test'),
+                                  ('agent.lmstudio.delegate:1','llm.test')]:
+                tx.put('offers',name,{'contract':name,'resource':resource,'state':'ready'})
+            run = process.new_run(tx,'assistant.development',{'frame':f},task='coding-task')
+            task = tx.need('work','coding-task')
+            task.update(state='running',attempts=[run['id']])
+            tx.put('work','coding-task',task)
+            tx.put('assistant_episodes','episode',{'id':'episode','run_id':run['id'],
+                   'task_id':'coding-task','state':'running','epoch':1,'responsibility_id':'r'})
+            return run['id']
+        run_id = self.execute(setup)
+        turns, reviews, takeovers = [], [], []
+        state, files = {}, {'value.py':'x = 1'}
+        def cap(tx,ctx,frame,key,action,*args,**kw):
+            inputs = action['inputs'].get('arguments',{})
+            result = {}
+            if key == 'development.local_model':
+                number = action['inputs']['context']['attempt']
+                turns.append(number)
+                # A failed local response, repeated read-only/no-op replies and a
+                # passing but incomplete candidate must all consume just one turn.
+                if number == 1:
+                    text = json.dumps({'action':'write','path':'value.py','content':'x = 1'})
+                elif number == 2:
+                    return assistant.outcome(frame,'faulted','operation_failed')
+                else:
+                    text = 'malformed'
+                return assistant.outcome(frame,data={'result':{'model':'qwen3.5-9b','text':text}})
+            if key == 'workspace_open.provision':
+                state.update(id='ws',run_id=inputs['run_id'],generation=0,state='stored',holder=None)
+            elif action['contract'] in ('workspace.acquire:1','workspace.handoff:1','workspace.suspend:1'):
+                state['holder'] = inputs.get('to_holder',inputs.get('holder')) if 'suspend' not in key and key != 'development.review_park' else None
+                state.update(generation=state['generation']+1,state='active' if state['holder'] else 'suspended')
+            elif key == 'development.local_write':
+                files['value.py'] = base64.b64decode(inputs['data_base64']).decode()
+            elif key in ('workspace_open.snapshot','development.test','git_publish.commit'):
+                src = {'source_files':files,'source_revision':hashlib.sha256(json.dumps(files,sort_keys=True,separators=(',',':')).encode()).hexdigest()}
+                src.update(environment={'id':'ws'},commands=[{'argv':['python3','test_value.py'],'exit_code':0}],tests_passed=True,commit='b'*40)
+                result = {'exit_code':0,'stdout':json.dumps(src)}
+            elif key == 'git_publish.verify':
+                result = {'stdout':'b'*40+'\trefs/heads/biome/test'}
+            elif key == 'git_publish.catalog':
+                result = {'tools':[{'name':'create_pull_request','inputSchema':{}}]}
+            elif key == 'git_publish.review_request':
+                result = {'structuredContent':{'url':'https://github.com/team/repo/pull/1','head_sha':'b'*40}}
+            data = copy.deepcopy(state) if action['contract'] in ('workspace.acquire:1','workspace.handoff:1','workspace.suspend:1','workspace.provision:1') else result
+            return assistant.outcome(frame,data={'ok':True,'result':data})
+        with patch.object(assistant,'capability',cap):
+            for _ in range(1600):
+                # Advance the durable one-minute backoff after a failed inference.
+                clock = SimpleNamespace(monotonic=lambda:1000+100*_,time=lambda:1800000000+100*_)
+                with patch('biomerte.process.time',clock):
+                    self.app.tick('site')
+                waits = self.app.call('process.waits',{'run':run_id})
+                for wait in waits:
+                    if wait['state'] != 'open':
+                        continue
+                    self.assertEqual(wait['to'],'chatgpt')
+                    if wait['activity'] == 'review':
+                        c = wait['context']
+                        reviews.append((c['attempt'],c['owner']))
+                        self.assertEqual(c['criteria'],['Produces two','Host regression passes'])
+                        ok = c['owner'] == 'chatgpt'
+                        reply = {'recommendation':'sign_off' if ok else 'changes','revision':c['candidate_revision'],
+                                 'findings':[] if ok else ['The missing implementation must produce two.'],
+                                 'criterion_evidence':{'Produces two':'value.py now sets x to 2',
+                                                       'Host regression passes':'test_value.py exited 0'} if ok else {}}
+                    else:
+                        self.assertEqual(wait['activity'],'development__implement')
+                        w = wait['context']['workspace']
+                        takeovers.append(len(turns))
+                        files['value.py'] = 'x = 2'
+                        def edit(tx):
+                            tx.put('leases','writer',{'id':'writer','resource':w['resource']})
+                            tx.put('actions','real-edit',{'id':'real-edit','contract':'workspace.file.write:1',
+                                   'lease':'writer','state':'succeeded','inputs':{'arguments':{
+                                    'workspace_id':w['id'],'generation':w['generation'],'holder':w['holder']}},
+                                   'result':{'ok':True,'result':{}}})
+                        self.execute(edit)
+                        reply = {'workspace_id':w['id'],'generation':w['generation'],
+                                 'edit_operation':'real-edit','summary':'Implemented the requested result.'}
+                    self.app.call('delegation.claim',{'id':wait['id'],'claimant':'worker'},'claim-'+wait['id'])
+                    self.app.call('delegation.complete',{'id':wait['id'],'claimant':'worker','result':reply},'answer-'+wait['id'])
+                    if len(reviews)==2:
+                        self.app=fixture.Application(self.tmp.name)
+                        self.tx=self.app.stores['site']
+                r=self.app.call('process.get',{'run':run_id})
+                if r['state']!='running' or any(t['at']=='fault' for t in r['tokens']):
+                    break
+        self.assertEqual(r['state'],'completed',[(t['at'],t['vars'].get('error'),t.get('assistant_wait')) for t in r['tokens']])
+        self.assertEqual(r['result']['disposition'],'completed',r['result']['result_code'])
+        self.assertEqual(turns,list(range(1,16)))
+        self.assertEqual(reviews,[(1,'local'),(5,'local'),(10,'local'),(15,'local'),(15,'chatgpt')])
+        self.assertEqual(takeovers,[15])
+        item=self.execute(lambda tx:tx.need('work','coding-task'))
+        self.assertEqual(item['state'],'accepted')
+        self.assertIn('value.py now sets x to 2',item['evidence']['Produces two'])
+        self.assertIn('test_value.py exited 0',item['evidence']['Host regression passes'])
+
+    def test_review_requires_every_current_criterion_and_exact_revision(self):
+        self.app.call('work.create',{'kind':'task','id':'criteria','title':'Two criteria','criteria':['One','Two']},'criteria')
+        f=dict(assignment={'id':'criteria'},tested_revision='current',tests_passed=True)
+        reply=dict(recommendation='sign_off',revision='current',findings=[],criterion_evidence={'One':'Evidence'})
+        with self.assertRaises(Fault):
+            self.execute(lambda tx:coding.record_review(tx,f,reply))
+        reply['criterion_evidence']['Two']='  '
+        with self.assertRaises(Fault):
+            self.execute(lambda tx:coding.record_review(tx,f,reply))
+        reply.update(revision='stale',criterion_evidence={'One':'Evidence one','Two':'Evidence two'})
+        with self.assertRaises(Fault):
+            self.execute(lambda tx:coding.record_review(tx,f,reply))
 
     def test_durable_delegation_requires_same_writer_then_independent_test(self):
         f=self.frame()
