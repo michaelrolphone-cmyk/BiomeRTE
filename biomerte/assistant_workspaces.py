@@ -14,6 +14,7 @@ with (ROOT / 'workspace-contracts.json').open(encoding='utf-8') as stream:
     SCHEMAS = json.load(stream)
 with (ROOT / 'assistant_workspace_runner.py').open(encoding='utf-8') as stream:
     RUNNER = stream.read()
+SOURCE_FILE = (ROOT / 'assistant_source_file.py').read_text(encoding='utf-8')
 
 def owner_run(f):
     return f.get('workspace_run_id') or f['_runtime']['run_id']
@@ -77,6 +78,36 @@ def guarded_edit(f, proposed):
     expected = access(f); given = proposed['inputs'].get('arguments', {})
     if proposed['resource'] != descriptor(f)['resource'] or any(given.get(k) != v for k,v in expected.items()): raise Fault('Stale workspace generation or holder')
     return proposed
+
+def source_file_request(f):
+    """Bind page offsets and expected source identity to the current proposal."""
+    proposal = f['turn_action']
+    path = PurePosixPath(proposal['path'])
+    if (not path.parts or path.is_absolute() or '..' in path.parts
+            or any(part.casefold() == '.git' for part in path.parts)):
+        raise Fault('Expected a repository-relative source path')
+    request = {'path': str(path), 'action': proposal['action']}
+    page = f.get('recent_files', {}).get(str(path))
+    if not isinstance(page, dict):
+        page = {}  # Older persisted frames stored only the first page as text.
+    if proposal['action'] == 'read':
+        request['offset'] = proposal.get('offset', page.get('next_offset') or 0)
+        if type(request['offset']) is not int or request['offset'] < 0:
+            raise Fault('Read offset must be a nonnegative byte position')
+    elif proposal['action'] == 'replace':
+        if not page.get('sha256') or not proposal.get('old_text'):
+            raise Fault('Read this file first and supply the exact old text')
+        request.update(old_text=proposal['old_text'], content=proposal['content'], sha256=page['sha256'])
+    else:
+        raise Fault('Unsupported source helper action')
+    return request
+
+
+def source_file_action(f):
+    request = source_file_request(f)
+    return action(f, 'exec', dict(access(f), cwd='/workspace/source',
+                   argv=['python3', '-c', SOURCE_FILE, json.dumps(request, separators=(',', ':'))]))
+
 
 def runner_action(f, mode='test'):
     recipe = f.get('build_test_recipe', {})
@@ -163,6 +194,9 @@ def check_backlog_action(f, key, act, cfg, body):
                 valid = (contract == 'workspace.' + verb + ':1' and fence['holder'] == episode_writer
                          and path.is_relative_to('/workspace/source') and path != PurePosixPath('/workspace/source')
                          and not {'.git', '..'}.intersection(path.parts))
+            elif key in ('development.source_read', 'development.source_replace'):
+                valid = (key == 'development.source_' + f['turn_action']['action']
+                         and fence['holder'] == episode_writer and act == source_file_action(f))
             elif key in ('workspace_open.snapshot','development.test','git_publish.commit'):
                 mode = {'workspace_open.snapshot':'snapshot','development.test':'test','git_publish.commit':'commit'}[key]
                 valid = act == runner_action(f, mode)
