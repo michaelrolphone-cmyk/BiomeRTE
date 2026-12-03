@@ -29,7 +29,7 @@ class Takeover(unittest.TestCase):
         self.assertEqual(graph, compile_xml((fixture.R/'bpmn/development.bpmn').read_text()))
         fixture.Delivery.install(self)
         f = self.frame()
-        f.update(episode_id='episode', assignment={'id':'coding-task'},
+        f.update(episode_id='episode', assignment={'id':'coding-task'}, backlog_binding={'task_id':'coding-task'},
                  source_request={'url':'https://github.com/team/repo.git','project':'team/repo',
                                  'base_commit':'a'*40,'branch':'biome/test'},
                  build_test_recipe={'commands':[['python3','test_value.py']]},
@@ -85,6 +85,8 @@ class Takeover(unittest.TestCase):
             elif key == 'git_publish.catalog':
                 result = {'tools':[{'name':'create_pull_request','inputSchema':{}}]}
             elif key == 'git_publish.review_request':
+                self.assertIn('Source — value.py now sets x to 2 | Tests — test_value.py asserts the returned value',
+                              inputs['arguments']['body'])
                 result = {'structuredContent':{'url':'https://github.com/team/repo/pull/1','head_sha':'b'*40}}
             data = copy.deepcopy(state) if action['contract'] in ('workspace.acquire:1','workspace.handoff:1','workspace.suspend:1','workspace.provision:1') else result
             return assistant.outcome(frame,data={'ok':True,'result':data})
@@ -103,10 +105,12 @@ class Takeover(unittest.TestCase):
                         c = wait['context']
                         reviews.append((c['attempt'],c['owner']))
                         self.assertEqual(c['criteria'],['Produces two','Host regression passes'])
+                        self.assertIn('one nonempty string',c['criterion_evidence_format'])
                         ok = c['owner'] == 'chatgpt'
                         reply = {'recommendation':'sign_off' if ok else 'changes','revision':c['candidate_revision'],
                                  'findings':[] if ok else ['The missing implementation must produce two.'],
-                                 'criterion_evidence':{'Produces two':'value.py now sets x to 2',
+                                 'criterion_evidence':{'Produces two':{'status':'met','source':'value.py now sets x to 2',
+                                                                        'tests':'test_value.py asserts the returned value'},
                                                        'Host regression passes':'test_value.py exited 0'} if ok else {}}
                     else:
                         self.assertEqual(wait['activity'],'development__implement')
@@ -137,7 +141,8 @@ class Takeover(unittest.TestCase):
         self.assertEqual(takeovers,[15])
         item=self.execute(lambda tx:tx.need('work','coding-task'))
         self.assertEqual(item['state'],'accepted')
-        self.assertIn('value.py now sets x to 2',item['evidence']['Produces two'])
+        self.assertIn('Source — value.py now sets x to 2 | Tests — test_value.py asserts the returned value',
+                      item['evidence']['Produces two'])
         self.assertIn('test_value.py exited 0',item['evidence']['Host regression passes'])
 
     def test_review_requires_every_current_criterion_and_exact_revision(self):
@@ -149,6 +154,16 @@ class Takeover(unittest.TestCase):
         reply['criterion_evidence']['Two']='  '
         with self.assertRaises(Fault):
             self.execute(lambda tx:coding.record_review(tx,f,reply))
+        valid={'status':'met','source':'value.py implements x','tests':'test_value.py passed'}
+        for invalid in (dict(valid,status='unmet'),dict(valid,tests=' '),dict(valid,source=False),
+                        dict(valid,passed=False),{'status':'met'},['looks good']):
+            reply['criterion_evidence']['Two']=invalid
+            with self.subTest(evidence=invalid), self.assertRaises(Fault):
+                self.execute(lambda tx:coding.record_review(tx,f,reply))
+        reply['criterion_evidence']['Two']=valid
+        for changes in ({'tests_passed':False},{'tested_revision':'different'}):
+            with self.assertRaises(Fault):
+                self.execute(lambda tx:coding.record_review(tx,dict(f,**changes),reply))
         reply.update(revision='stale',criterion_evidence={'One':'Evidence one','Two':'Evidence two'})
         with self.assertRaises(Fault):
             self.execute(lambda tx:coding.record_review(tx,f,reply))
