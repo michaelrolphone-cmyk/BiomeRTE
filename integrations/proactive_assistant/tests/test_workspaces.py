@@ -102,6 +102,22 @@ class Workspaces(Delivery):
   for field,value in [('base_commit','main'),('url','https://token@git.example:8443/team/repo.git'),('url','https://elsewhere/team/repo.git')]:
    f=self.f();f['source_request'][field]=value
    with self.assertRaises(Fault):self.execute(lambda tx:w.source_request(f,a.configuration(tx)))
+ def test_github_pull_request_is_bound_to_published_workspace(self):
+  f=self.f();src=f['source_request'];src['url']='https://github.com/team/repo.git'
+  def configure(tx):
+   cfg=tx.need('assistant_config','current');cfg['gitlab_url']='https://github.com';tx.put('assistant_config','current',cfg)
+  self.execute(configure)
+  schema={'type':'object','properties':{'project':{'type':'string'},'head':{'type':'string'}},'required':['project','head']}
+  f['git_mcp_catalog']=[{'name':'create_pull_request','inputSchema':schema}]
+  f['git_mcp_request']={'tool':'create_pull_request','schema_digest':digest(schema),'arguments':{'project':'team/repo','head':'biome/test'}}
+  f['publication']={'verified':True,'commit':'a'*40}
+  def cap(tx,ctx,frame,key,act,*args):
+   self.assertEqual(act['inputs']['arguments']['arguments']['expected_head_sha'],'a'*40)
+   return a.outcome(frame,data={'ok':True,'result':{'structuredContent':{'head_sha':'a'*40}}})
+  with patch.object(a,'capability',cap):
+   self.execute(lambda tx:w.stage(tx,self.ctx,f,'git_publish','review_request'))
+  f['git_mcp_request']['arguments']['head']='biome/unreviewed'
+  with self.assertRaises(Fault):self.execute(lambda tx:w.stage(tx,self.ctx,f,'git_publish','review_request'))
  def test_unknown_receipt_preserves_same_operation_and_action(self):
   f=self.f();act=w.action(f,'exec',dict(w.access(f),argv=['true']));f['_operations']={'workspace_open.clone':{'operation':'old-op','action':act}}
   seen=[]

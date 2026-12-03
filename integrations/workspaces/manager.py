@@ -2,6 +2,8 @@
 """Run-owned Docker workspaces. All effects are serialized and journalled locally."""
 import base64, contextlib, fcntl, gzip, hashlib, json, os, re, secrets, shutil, subprocess, sys, time, uuid
 from pathlib import Path
+import github_transport
+import workflow_client
 ROOT=Path(os.environ.get('BIOME_WORKSPACE_HOME',Path.home()/'.local/share/biome-workspaces'))
 GITROOT=Path.home()/'.local/share/biome-gitlab'
 TERMINAL=Path.home()/'.local/share/biome-mac-terminal'
@@ -88,27 +90,36 @@ def ensure_image(a):
 def state_path(wid):return ROOT/'instances'/identifier(wid)/'state.json'
 def state(wid):return read(state_path(wid))
 def persist(w):save(state_path(w['id']),w)
-def run_state(run_id):return gateway().invoke('process.get',{'run':run_id})
+def run_state(run_id):return workflow_client.invoke('process.get',{'run':run_id})
 def provision(a):
  run=run_state(a['run_id'])
  if run['state']!='running':raise ValueError('Workspace needs a running Biome process')
+ project=a.get('git_project',a.get('gitlab_project'))
+ if project:github_transport.project_name(project)
+ if 'git_project' in a and 'gitlab_project' in a and a['gitlab_project'] != project:raise ValueError('Conflicting Git projects')
  wid='ws-'+digest([a['run_id'],a.get('name','main')])[:32]
  with lock(wid):
-  if state_path(wid).exists():return state(wid)
+  if state_path(wid).exists():
+   prior=state(wid)
+   if project and project!=prior.get('git_project',prior.get('gitlab_project')):raise ValueError('Workspace belongs to another Git project')
+   return prior
   image=ensure_image(a);volume=wid+'-data';docker('volume','create','--label','biome.workspace='+wid,volume)
-  w={'id':wid,'run_id':a['run_id'],'name':a.get('name','main'),'template':a.get('template','linux-basic@1'),'template_revision':image['revision'],'image':image['image'],'platform':image['platform'],'volume':volume,'container':wid,'state':'stored','generation':0,'holder':None,'checkpoint':None,'auto_suspend':a.get('auto_suspend',True),'gitlab_project':a.get('gitlab_project','biome-agent/biome-git-qualification'),'resources':a.get('resources',{}),'created_at':time.time()}
+  w={'id':wid,'run_id':a['run_id'],'name':a.get('name','main'),'template':a.get('template','linux-basic@1'),'template_revision':image['revision'],'image':image['image'],'platform':image['platform'],'volume':volume,'container':wid,'state':'stored','generation':0,'holder':None,'checkpoint':None,'auto_suspend':a.get('auto_suspend',True),'git_project':project,'resources':a.get('resources',{}),'created_at':time.time()}
   persist(w);return w
 def fence(w,a):
  if w['state']!='active' or w.get('holder')!=a.get('holder') or w['generation']!=a.get('generation'):raise ValueError('Stale or inactive workspace access')
  if w.get('active_operation'):raise RuntimeError('Uncertain prior command; reconcile before modifying workspace')
 def start(w):
  if exists('container',w['container']):docker('rm','-f',w['container'])
- ca=GITROOT/'tls/gitlab.crt';host=__import__('urllib.parse',fromlist=['urlsplit']).urlsplit(read(GITROOT/'config.json')['url']).hostname
- args=['create','--name',w['container'],'--label','biome.workspace='+w['id'],'--platform',w['platform'],'--mount','type=volume,src='+w['volume']+',dst=/workspace','--mount','type=bind,src='+str(ca)+',dst=/run/biome/gitlab.crt,readonly','--tmpfs','/run/biome-secrets:mode=0700','--add-host',host+':host-gateway','-w','/workspace','--entrypoint','/bin/bash']
+ args=['create','--name',w['container'],'--label','biome.workspace='+w['id'],'--platform',w['platform'],'--mount','type=volume,src='+w['volume']+',dst=/workspace','-w','/workspace','--entrypoint','/bin/bash']
+ if 'git_project' not in w:
+  from urllib.parse import urlsplit
+  host=urlsplit(read(GITROOT/'config.json')['url']).hostname
+  args.extend(['--mount','type=bind,src='+str(GITROOT/'tls/gitlab.crt')+',dst=/run/biome/gitlab.crt,readonly','--tmpfs','/run/biome-secrets:mode=0700','--add-host',host+':host-gateway'])
  for key,flag in [('memory','--memory'),('cpus','--cpus')]:
   if key in w['resources']:args.extend([flag,str(w['resources'][key])])
  args.extend([w['image'],'-lc','trap "exit 0" TERM INT; while true; do sleep 3600 & wait $!; done']);docker(*args);docker('start',w['container'])
- docker('exec',w['container'],'/bin/bash','-lc','mkdir -p /root/.config; cp /run/biome/gitlab.crt /usr/local/share/ca-certificates/biome-gitlab.crt; update-ca-certificates >/dev/null')
+ if 'git_project' not in w:docker('exec',w['container'],'/bin/bash','-lc','mkdir -p /root/.config; cp /run/biome/gitlab.crt /usr/local/share/ca-certificates/biome-gitlab.crt; update-ca-certificates >/dev/null')
 def git_env(w):
  sys.path.insert(0,str(GITROOT));import proxy
  token=proxy.token();host=__import__('urllib.parse',fromlist=['urlsplit']).urlsplit(proxy.settings()['url']).hostname
@@ -117,7 +128,19 @@ def git_env(w):
  docker('exec','-i',w['container'],'sh','-c','umask 077; cat > /run/biome-secrets/token',input=token.encode())
  docker('exec','-i',w['container'],'sh','-c','cat > /run/biome-secrets/git-helper; chmod 700 /run/biome-secrets/git-helper',input=script.encode())
  return ['-c','credential.helper=','-c','credential.helper=!sh /run/biome-secrets/git-helper','-c','http.sslCAInfo=/run/biome/gitlab.crt','-c','user.name=Biome Agent','-c','user.email=biome-agent@biome.local']
+@contextlib.contextmanager
+def git_options(w):
+ if 'git_project' not in w:
+  yield git_env(w)
+ elif w['git_project']:
+  with github_transport.git_config(w['git_project'],container=True) as flags:yield flags
+ else:
+  yield ['-c','credential.helper=','-c','user.name=Biome Agent','-c','user.email=biome-agent@biome.local']
 def probe_git(w):
+ if 'git_project' in w:
+  if w['git_project']:
+   with git_options(w) as flags:docker('exec',w['container'],'git',*flags,'ls-remote',github_transport.source_url(w['git_project']),'HEAD')
+  return
  url=read(GITROOT/'config.json')['url']+'/'+w['gitlab_project']+'.git'
  docker('exec',w['container'],'git',*git_env(w),'ls-remote',url)
 def acquire(w,a):
@@ -169,14 +192,14 @@ def execute(w,a,operation,git=False):
  if cwd!='/workspace' and not cwd.startswith('/workspace/'):raise ValueError('cwd must be in /workspace')
  from pathlib import PurePosixPath
  if '..' in PurePosixPath(cwd).parts:raise ValueError('cwd escapes workspace')
- if git:argv=['git',*git_env(w),*argv]
- # Record before dispatch. A service crash leaves explicit unresolved state.
- w['active_operation']=operation;persist(w)
- env=[]
  if not git:
   # SDK environment is loaded per command, preserving arbitrary argv quoting.
   argv=['/bin/bash','-c','if [ -n "$IDF_PATH" ]; then . "$IDF_PATH/export.sh" >/dev/null; fi; exec "$@"','biome',*argv]
- p=docker('exec','-i','-w',cwd,w['container'],*argv,input=a.get('stdin','').encode(),check=False)
+ with git_options(w) if git else contextlib.nullcontext([]) as options:
+  # A failure preparing the transport has no remote effect. Journal once dispatch becomes possible.
+  w['active_operation']=operation;persist(w)
+  if git:argv=['git',*options,*argv]
+  p=docker('exec','-i','-w',cwd,w['container'],*argv,input=a.get('stdin','').encode(),check=False)
  w.pop('active_operation');w['last_operation']={'id':operation,'exit_code':p.returncode};persist(w)
  return {'exit_code':p.returncode,'stdout':p.stdout.decode(errors='replace'),'stderr':p.stderr.decode(errors='replace')}
 def dispose(w):
@@ -199,7 +222,7 @@ def handle(tool,a,operation):
   t=template(a);d=ROOT/'images'/t['revision'];return {'template':t,'build':read(d/'state.json') if (d/'state.json').exists() else {'state':'unbuilt'},'build_log':(d/'build.log').read_text(errors='replace')[-12000:] if (d/'build.log').exists() else '', 'probe_log':(d/'probe.log').read_text(errors='replace')[-12000:] if (d/'probe.log').exists() else ''}
  if tool=='provision':
   if a.get('run_id')=='$current':
-   runs=gateway().invoke('process.list',{})['runs'];matches=[]
+   runs=workflow_client.invoke('process.list',{})['runs'];matches=[]
    for r in runs:
     if r['state']=='running':
      actual=run_state(r['id'])
@@ -236,7 +259,7 @@ def handle(tool,a,operation):
 def idle_wait(r):
  tokens=r.get('tokens',[])
  if not tokens or not all('wait' in t or 'delay_id' in t for t in tokens):return False
- waits={w['id']:w for w in gateway().invoke('process.waits',{'run':r['id']})} if any('wait' in t for t in tokens) else {}
+ waits={w['id']:w for w in workflow_client.invoke('process.waits',{'run':r['id']})} if any('wait' in t for t in tokens) else {}
  # A delegate wait represents an agent still doing work, not idle compute.
  return all('delay_id' in t or waits.get(t['wait'],{}).get('kind') in ('human','message') for t in tokens)
 def monitor_once():

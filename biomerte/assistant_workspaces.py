@@ -97,8 +97,10 @@ def source_request(f,cfg):
     s = f.get('source_request',{})
     if not all(s.get(k) for k in ('url','project','base_commit','branch')): raise Fault('Pinned source URL/project/base_commit/branch required')
     url = urlsplit(s['url']); canonical=urlsplit(cfg['gitlab_url'])
-    if url.scheme != 'https' or url.netloc.lower() != canonical.netloc.lower() or url.username or url.password or url.query or url.fragment: raise Fault('Use the canonical credential-free GitLab URL')
-    if url.path.rstrip('/') != '/'+s['project']+'.git': raise Fault('GitLab project and URL differ')
+    if url.scheme != 'https' or url.netloc.lower() != canonical.netloc.lower() or url.username or url.password or url.query or url.fragment: raise Fault('Use the canonical credential-free Git HTTPS URL')
+    github = canonical.hostname == 'github.com'
+    if github and (not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+',s['project']) or s['project'].split('/')[1] in ('.','..')): raise Fault('Invalid GitHub owner/repository')
+    if url.path.rstrip('/') != '/'+s['project']+'.git': raise Fault('Git project and URL differ')
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',s['base_commit']): raise Fault('Pin a full commit, not a moving branch')
     if not re.fullmatch(r'biome/[A-Za-z0-9_-]+',s['branch']): raise Fault('Use a dedicated biome/<name> output branch')
     return s
@@ -133,7 +135,7 @@ def stage(tx,ctx,f,p,s):
                 return a.outcome(f,'pending','workspace_provider_unavailable',continuation={'resource':resource,'contract':'workspace.provision:1'})
             template=request.get('template',cfg['workspace_template'])
             if template not in cfg['workspace_templates']: raise Fault('Template is not qualified for this provider')
-            args={'run_id':owner_run(f),'name':request.get('name','source'),'template':template,'gitlab_project':source['project'],'auto_suspend':True,'resources':request.get('resources',{})}
+            args={'run_id':owner_run(f),'name':request.get('name','source'),'template':template,('git_project' if urlsplit(source['url']).hostname=='github.com' else 'gitlab_project'):source['project'],'auto_suspend':True,'resources':request.get('resources',{})}
             act={'contract':'workspace.provision:1','resource':resource,'inputs':{'arguments':args}};workspace_result=True
         elif s=='acquire':
             act=action(f,'acquire',{'workspace_id':descriptor(f)['id'],'holder':'episode-'+owner_run(f)});workspace_result=True
@@ -168,9 +170,15 @@ def stage(tx,ctx,f,p,s):
             req=f.get('git_mcp_request')
             if not req:return a.outcome(f,data=f['publication'])
             tool=next((t for t in f['git_mcp_catalog'] if t['name']==req['tool']),None)
-            if not tool or digest(tool['inputSchema'])!=req['schema_digest']:raise Fault('GitLab MCP catalog/schema changed; reconcile the requested action')
+            if not tool or digest(tool['inputSchema'])!=req['schema_digest']:raise Fault('Git provider catalog/schema changed; reconcile the requested action')
             a.validate_response(req['arguments'],tool['inputSchema'])
-            act={'contract':'git.mcp.call:1','resource':cfg['resources']['git'],'inputs':{'arguments':{'tool':req['tool'],'arguments':req['arguments']}}}
+            args=dict(req['arguments'])
+            if urlsplit(source['url']).hostname=='github.com':
+                pub=f['publication']
+                if req['tool']!='create_pull_request' or not pub.get('verified') or args.get('project')!=source['project'] or args.get('head')!=source['branch'] or args.get('expected_head_sha',pub['commit'])!=pub['commit']:
+                    raise Fault('Pull request must use the verified repository, branch and commit')
+                args['expected_head_sha']=pub['commit']
+            act={'contract':'git.mcp.call:1','resource':cfg['resources']['git'],'inputs':{'arguments':{'tool':req['tool'],'arguments':args}}}
     if act is None: raise Fault('Unimplemented workspace stage '+key)
     result,data=execute(tx,ctx,f,key,act)
     if data is None:return result
@@ -186,7 +194,8 @@ def stage(tx,ctx,f,p,s):
             f['publication']['verified']=True;f['publication']['evidence_refs']=list(f.get('evidence_refs',[]))
         elif s=='catalog':f['git_mcp_catalog']=data['tools']
         elif s=='review_request':
-            if data.get('isError'):raise Fault('GitLab MCP returned a tool error')
+            if data.get('isError'):raise Fault('Git provider returned a tool error')
+            if urlsplit(source['url']).hostname=='github.com' and data.get('structuredContent',{}).get('head_sha')!=f['publication']['commit']:raise Fault('GitHub pull request receipt has a different head')
             f['publication']['review_receipt']=data
     a.record_frame(tx,f)
     return a.outcome(f,data=data)

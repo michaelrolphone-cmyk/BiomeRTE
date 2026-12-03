@@ -561,7 +561,7 @@ def configure(tx,ctx,definition):
     if definition['workspace_template'] not in definition['workspace_templates']:raise Fault('Default workspace template must be qualified')
     from urllib.parse import urlsplit
     origin=urlsplit(definition['gitlab_url'])
-    if origin.scheme!='https' or not origin.hostname or origin.username or origin.password:raise Fault('Canonical credential-free GitLab HTTPS URL required')
+    if origin.scheme!='https' or not origin.hostname or origin.username or origin.password or origin.path not in ('','/') or origin.query or origin.fragment:raise Fault('Canonical credential-free Git HTTPS origin required')
     for c in definition['required_contracts']:tx.need('contracts',c)
     tx.put('assistant_config','current',copy.deepcopy(definition));return {'revision':digest(definition)}
 
