@@ -257,6 +257,13 @@ def admit(tx,ctx,r,trigger,successor=None):
         r.setdefault('pending_triggers',[]).append(trigger);r['revision']+=1;tx.put('assistant_responsibilities',r['id'],r)
         result={'state':'coalesced','cycle_id':r['active_cycle']}
     else:
+        # A new admission rereads current work. Retire the old wait when a
+        # resume or an adopted definition gets there before its outbox delivery.
+        checkpoint = r.get('checkpoint') or {}
+        if r.get('coverage',{}).get('kind') == 'wait' and checkpoint.get('binding_revision'):
+            wid = 'wait-' + digest([checkpoint['cycle_id'], checkpoint['binding_revision']])
+            if tx.get('assistant_wake_outbox',wid):
+                tx.drop('assistant_wake_outbox',wid)
         cycle_id=successor or 'cycle-'+uid();r.update(active_cycle=cycle_id,cycle_permit=True,revision=r['revision']+1)
         data={'responsibility_id':r['id'],'cycle_id':cycle_id,'owner_epoch':r['epoch'],'expected_revision':r['revision'],'binding_revision':r['binding_revision'],'goal':r['goal'],'trigger_id':trigger}
         # Retain the identities coalesced during the prior cycle or pause.
@@ -266,7 +273,7 @@ def admit(tx,ctx,r,trigger,successor=None):
         tx.put('assistant_responsibilities',r['id'],r);result={'state':'reserved','cycle_id':cycle_id}
     tx.put('assistant_trigger_receipts',digest([r['id'],trigger]),result);return result
 
-def finalize(tx,f,r,runnable):
+def finalize(tx,f,r,runnable,wait_owner=None):
     key=f['cycle_id'];old=tx.get('assistant_finalizations',key)
     if old:return old
     validate_owner(r,f,True)
@@ -278,15 +285,37 @@ def finalize(tx,f,r,runnable):
         tx.put('assistant_wake_outbox',sid,{'id':sid,'responsibility':r['id'],'trigger':'successor:'+key,'successor':sid,'ready':True})
     elif r['desired']=='run':
         due=f.get('next_inspection_at')
-        topics=f.get('wait_topics') or ['work.created','work.updated','work.accepted','assistant.control','assistant.operation.settled','offer.updated']
-        coverage={'kind':'wait','events':topics,'due_at':due}
-        wid='wait-'+digest([key,r['binding_revision']])
-        tx.put('assistant_wake_outbox',wid,{'id':wid,'responsibility':r['id'],'trigger':wid,'due_at':due,'topics':topics,'cursor':f.get('event_cursor',0)})
+        if wait_owner:
+            # The pinned parent process and its token are persisted in this transaction.
+            coverage={'kind':'wait','owner_run':wait_owner,'cursor':f.get('event_cursor',0),
+                      'committed_at':time.time(),'due_at':due}
+        else:
+            # In-flight revisions published before BPMN-owned idle waits still use the outbox.
+            topics=f.get('wait_topics') or ['work.created','work.updated','work.accepted','assistant.control','assistant.operation.settled','offer.updated']
+            coverage={'kind':'wait','events':topics,'due_at':due}
+            wid='wait-'+digest([key,r['binding_revision']])
+            tx.put('assistant_wake_outbox',wid,{'id':wid,'responsibility':r['id'],'trigger':wid,'due_at':due,'topics':topics,'cursor':f.get('event_cursor',0)})
     else:coverage={'kind':r['desired'],'events':['operator_resume']}
     r['coverage']=coverage;tx.put('assistant_responsibilities',r['id'],r)
     receipt={'cycle_id':key,'coverage':coverage,'revision':r['revision'],'epoch':r['epoch']};tx.put('assistant_finalizations',key,receipt);return receipt
 
-def protocol_stage(tx,ctx,f,p,s):
+@op('assistant.resume_idle','responsibility_id:str cycle_id:str wake:obj')
+def resume_idle(tx,ctx,responsibility_id,cycle_id,wake):
+    """Admit only the successor of the wait this process was called to deliver."""
+    owner = wf_context(ctx, {})['_runtime']['run_id']
+    run = tx.need('runs', owner)
+    receipt = tx.need('assistant_finalizations', cycle_id)
+    coverage = receipt['coverage']
+    r = tx.need('assistant_responsibilities', responsibility_id)
+    if run['parent'] != coverage.get('owner_run'):
+        raise Fault('Idle wake belongs to another process instance', 403)
+    if (r.get('coverage') != coverage or r.get('active_cycle') or r['epoch'] != receipt['epoch']
+            or r['desired'] != 'run'):
+        return {'state':'superseded'}
+    return admit(tx,ctx,r,'wake:'+cycle_id+':'+wake['reason'])
+
+
+def protocol_stage(tx,ctx,f,p,s,workflow_idle=False):
     cfg=configuration(tx);key=p+'.'+s;f.setdefault('state',{})
     if p=='development' and s in ('grant','reclaim'):
         return assistant_workspaces.takeover_stage(tx,ctx,f,s)
@@ -308,10 +337,11 @@ def protocol_stage(tx,ctx,f,p,s):
             f['finalization_receipt']=tx.get('assistant_finalizations',f['cycle_id']);f['current_revision']=r['revision']
             if f.get('binding_revision')==r['binding_revision']:f['expected_revision']=r['revision']
         elif s=='transaction':
-            try:f['finalization_receipt']=finalize(tx,f,r,bool(f.get('runnable',False)));f['commit_state']='committed'
+            try:f['finalization_receipt']=finalize(tx,f,r,bool(f.get('runnable',False)),ctx.workflow['run_id'] if workflow_idle else None);f['commit_state']='committed'
             except Fault as exc:f['commit_state']='stale' if 'Stale' in str(exc) or 'permit' in str(exc) else 'conflict'
         elif s=='verify':
             receipt=tx.need('assistant_finalizations',f['cycle_id']);require_keys(receipt,['coverage','cycle_id'],'finalization receipt');f['finalization_receipt']=receipt
+            f['managed_idle']=receipt['coverage'].get('owner_run')==ctx.workflow['run_id']
     elif p in ('lifecycle','responsibility_reconcile','controller_recovery','supervision','watchdog'):
         if p=='watchdog':
             if s=='read':
@@ -548,13 +578,13 @@ def enter(tx,ctx,logical_process,frame):
         if f['enrolled_coding']:assistant_backlog.bound_input(tx,ctx,f)
     return f
 
-@op('assistant.stage','logical_process:str task:str frame:obj')
-def stage(tx,ctx,logical_process,task,frame):
+@op('assistant.stage','logical_process:str task:str frame:obj workflow_idle?:bool')
+def stage(tx,ctx,logical_process,task,frame,workflow_idle=False):
     f=wf_context(ctx,frame);key=logical_process+'.'+task;entry=CAT['stages'].get(key)
     if not entry:raise Fault('Unbound stage '+key)
     f['_origin']={'process':logical_process,'task':task,'run_id':f['_runtime']['run_id']}
     if entry['mode']=='reasoning':result=prompt_phase(tx,ctx,f,key,entry)
-    elif entry['mode']=='protocol':result=protocol_stage(tx,ctx,f,logical_process,task)
+    elif entry['mode']=='protocol':result=protocol_stage(tx,ctx,f,logical_process,task,workflow_idle)
     else:result=local_stage(tx,ctx,f,logical_process,task)
     if result['disposition']=='pending':
         result['continuation'].update(process=ctx.workflow['name'],node=ctx.workflow['node'],revision=ctx.workflow['revision'],run_id=ctx.workflow['run_id'])
@@ -562,12 +592,13 @@ def stage(tx,ctx,logical_process,task,frame):
     else:result['frame'].pop('continuation',None)
     return result
 
-@op('assistant.fault','logical_process:str error:str frame:obj')
-def fault(tx,ctx,logical_process,error,frame):
+@op('assistant.fault','logical_process:str error:str frame:obj workflow_idle?:bool')
+def fault(tx,ctx,logical_process,error,frame,workflow_idle=False):
     f=wf_context(ctx,frame);f['last_error']=error;record_frame(tx,f)
     if logical_process=='lifecycle':
         r=responsibility(tx,f);f['expected_revision']=r['revision'];f['pending_global_dependency']=True
-        f['finalization_receipt']=finalize(tx,f,r,False)
+        f['finalization_receipt']=finalize(tx,f,r,False,ctx.workflow['run_id'] if workflow_idle else None)
+        f['managed_idle']=f['finalization_receipt']['coverage'].get('owner_run')==ctx.workflow['run_id']
     return outcome(f,'faulted','workflow_exception',{'error':error})
 
 @op('assistant.child','logical_process:str task:str child:obj frame:obj')
@@ -615,7 +646,7 @@ def configure(tx,ctx,definition):
 def install_hooks():
     """Called only by the explicitly prepared app import; never edits a live service."""
     process.INTERNAL.update(('assistant.backlog_mode','assistant.backlog_start'))
-    process.INTERNAL.update({'assistant.enter','assistant.stage','assistant.before','assistant.child','assistant.route','assistant.finish','assistant.fault','assistant.wait','assistant.takeover_receipt'})
+    process.INTERNAL.update({'assistant.enter','assistant.stage','assistant.before','assistant.child','assistant.route','assistant.finish','assistant.fault','assistant.wait','assistant.resume_idle','assistant.takeover_receipt'})
 
 def pump(tx,ctx):
     """Nonblocking durable protocol delivery; runs in the normal controller tick transaction."""
@@ -1063,7 +1094,7 @@ def local_stage(tx,ctx,f,p,s):
 
 _base_protocol_stage=protocol_stage
 
-def protocol_stage(tx,ctx,f,p,s):
+def protocol_stage(tx,ctx,f,p,s,workflow_idle=False):
     if p=='control':
         receipt=tx.get('assistant_control_receipts',f.get('command_id',''))
         f['command_valid']=bool(receipt and receipt['responsibility_id']==f.get('responsibility_id') and receipt['command']==f.get('command'))
@@ -1071,7 +1102,7 @@ def protocol_stage(tx,ctx,f,p,s):
         return outcome(f)
     if p=='watchdog' and s=='handoff':
         tx.emit('assistant.controller.recovered',{'responsibility_id':f['responsibility_id'],'operation_id':f.get('operation_id')});return outcome(f)
-    return _base_protocol_stage(tx,ctx,f,p,s)
+    return _base_protocol_stage(tx,ctx,f,p,s,workflow_idle)
 
 _base_child=child
 @op('assistant.child','logical_process:str task:str child:obj frame:obj')

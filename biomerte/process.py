@@ -8,7 +8,7 @@ from .store import Fault, uid, digest, text
 from . import providers, continuation, delegation_evidence
 from .work import ready
 
-TYPES = set('start end fail set choose fork join service call human message delegate timer each select'.split())
+TYPES = set('start end fail set choose fork join service call human message delegate signal timer each select'.split())
 DELEGATION_CONTACT_SECONDS = 900
 INTERNAL = set(
     'knowledge.put knowledge.get knowledge.search bus.send bus.publish artifact.put artifact.get work.list continuation.prepare authorization.prepare authorization.resolve'.split())
@@ -421,6 +421,56 @@ def advance(tx, ctx, r, t, n, version):
             return False
         result = wait['answer']
         del t['wait']
+    elif kind == 'signal':
+        from .retention import check_event_cursor
+        wait = t.get('signal')
+        latest = tx.get('_meta', 'events', 0)
+        if wait is None:
+            topics = ev(n['topics'])
+            cursor = ev(n.get('after', latest))
+            if (not isinstance(topics, list) or not 1 <= len(topics) <= 64 or
+                    not all(isinstance(topic, str) and topic for topic in topics) or
+                    type(cursor) != int or not 0 <= cursor <= latest):
+                raise Fault('Signal requires event topics and a valid starting cursor')
+            deadlines = []
+            if 'seconds' in n:
+                start = ev(n.get('from', time.time()))
+                seconds = ev(n['seconds'])
+                if type(start) not in (float, int) or type(seconds) not in (float, int) or seconds < 0:
+                    raise Fault('Signal timer requires a timestamp and a nonnegative duration')
+                deadlines.append(start + seconds)
+            until = ev(n.get('until'))
+            if until is not None:
+                deadlines.append(until)
+            if any(type(d) not in (float, int) for d in deadlines):
+                raise Fault('Signal timer deadline must be a timestamp')
+            t['signal'] = {'cursor': cursor, 'topics': topics, 'deadline': min(deadlines, default=None)}
+            return True
+        cursor = wait['cursor']
+        try:
+            check_event_cursor(tx, cursor)
+        except Fault as exc:
+            if exc.status != 410:
+                raise
+            # The consumer must re-read current state when older signals have expired.
+            result = {'reason': 'history_expired'}
+        if result is None and cursor < latest:
+            placeholders = ','.join('?' for _ in wait['topics'])
+            event = tx.db.execute(
+                "SELECT json_extract(value,'$.topic'),id FROM records WHERE kind='events' "
+                "AND id>? AND json_extract(value,'$.topic') IN (" + placeholders + ") ORDER BY id LIMIT 1",
+                ('%020d' % cursor, *wait['topics'])).fetchone()
+            if event:
+                result = {'reason': 'signal', 'topic': event[0], 'sequence': int(event[1])}
+            else:
+                # Advance the watermark without consuming the business process step budget.
+                wait['cursor'] = latest
+                tx.put('runs', r['id'], r)
+        if result is None:
+            if wait['deadline'] is None or time.time() < wait['deadline']:
+                return False
+            result = {'reason': 'timer'}
+        del t['signal']
     elif kind == 'timer':
         if 'delay_id' not in t:
             seconds = ev(n['seconds'])

@@ -1525,6 +1525,15 @@
         "effects": "none",
         "caller": "lifecycle__commit",
         "default": "lifecycle__new_f61"
+      },
+      {
+        "id": "lifecycle__backlog",
+        "short": "backlog",
+        "kind": "exclusiveGateway",
+        "label": "Does this responsibility have eligible work?",
+        "detail": "",
+        "call": null,
+        "effects": "none"
       }
     ],
     "edges": [
@@ -1567,7 +1576,7 @@
       {
         "id": "lifecycle__f6",
         "source": "lifecycle__due",
-        "target": "lifecycle__select",
+        "target": "lifecycle__backlog",
         "label": "not due or pending observation"
       },
       {
@@ -1718,7 +1727,7 @@
       {
         "id": "lifecycle__new_f27",
         "source": "lifecycle__observe_disposition",
-        "target": "lifecycle__select",
+        "target": "lifecycle__backlog",
         "label": "completed",
         "condition": {
           "field": "observe.disposition",
@@ -2077,6 +2086,18 @@
         "target": "lifecycle__commit_wait",
         "label": "otherwise / unresolved",
         "default": true
+      },
+      {
+        "id": "lifecycle__eligible",
+        "source": "lifecycle__backlog",
+        "target": "lifecycle__select",
+        "label": "Eligible work exists"
+      },
+      {
+        "id": "lifecycle__empty",
+        "source": "lifecycle__backlog",
+        "target": "lifecycle__summary",
+        "label": "No eligible work"
       }
     ],
     "group": "Controller",
@@ -18404,6 +18425,24 @@
           "result_code": "$child.result_code",
           "forward_child": true
         }
+      },
+      {
+        "id": "cycle_commit__idle_coverage",
+        "short": "idle_coverage",
+        "kind": "exclusiveGateway",
+        "label": "Does this cycle own an idle wait?",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "cycle_commit__idle",
+        "short": "idle",
+        "kind": "callActivity",
+        "label": "Await new work or the next backlog check",
+        "detail": "",
+        "call": "idle_wait",
+        "effects": "subprocess"
       }
     ],
     "edges": [
@@ -18452,7 +18491,7 @@
       {
         "id": "cycle_commit__f7",
         "source": "cycle_commit__verify",
-        "target": "cycle_commit__end",
+        "target": "cycle_commit__idle_coverage",
         "label": ""
       },
       {
@@ -18486,6 +18525,24 @@
         "target": "cycle_commit__return_unresolved",
         "label": "otherwise / unresolved",
         "default": true
+      },
+      {
+        "id": "cycle_commit__idle_owned",
+        "source": "cycle_commit__idle_coverage",
+        "target": "cycle_commit__idle",
+        "label": "Wait owned by this run"
+      },
+      {
+        "id": "cycle_commit__other_coverage",
+        "source": "cycle_commit__idle_coverage",
+        "target": "cycle_commit__end",
+        "label": "Successor or operator control"
+      },
+      {
+        "id": "cycle_commit__idle_released",
+        "source": "cycle_commit__idle",
+        "target": "cycle_commit__end",
+        "label": ""
       }
     ],
     "group": "Controller",
@@ -20605,6 +20662,81 @@
         "harm_status": "none | suspected | contained | uncontained",
         "origin": "process/call/operation reference"
       }
+    }
+  },
+  {
+    "id": "idle_wait",
+    "title": "Wait for backlog work",
+    "purpose": "Recheck the native backlog on a work signal, a scheduled observation, or an hour of inactivity.",
+    "inputs": "Responsibility ID, finalized cycle ID, event cursor and commit time.",
+    "outputs": "One fenced admission or superseded wait.",
+    "nodes": [
+      {
+        "id": "idle_wait__start",
+        "short": "start",
+        "kind": "startEvent",
+        "label": "Enter the wait",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "idle_wait__await_work",
+        "short": "await_work",
+        "kind": "intermediateCatchEvent",
+        "label": "Wait for work or the hourly timer",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "idle_wait__resume",
+        "short": "resume",
+        "kind": "serviceTask",
+        "label": "Admit the next cycle if the wait still owns it",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "idle_wait__end",
+        "short": "end",
+        "kind": "endEvent",
+        "label": "Finish the wait",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      }
+    ],
+    "edges": [
+      {
+        "id": "idle_wait__to_wait",
+        "source": "idle_wait__start",
+        "target": "idle_wait__await_work",
+        "label": ""
+      },
+      {
+        "id": "idle_wait__to_resume",
+        "source": "idle_wait__await_work",
+        "target": "idle_wait__resume",
+        "label": ""
+      },
+      {
+        "id": "idle_wait__to_end",
+        "source": "idle_wait__resume",
+        "target": "idle_wait__end",
+        "label": ""
+      }
+    ],
+    "group": "Controller",
+    "notes": "Alternative timers and signal topics are declared by the BPMN catch event. The deadline survives controller restart.",
+    "contract": {
+      "inputs": [
+        "responsibility_id",
+        "cycle_id",
+        "coverage"
+      ],
+      "output": {}
     }
   }
 ]

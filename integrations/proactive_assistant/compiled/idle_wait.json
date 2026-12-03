@@ -1,0 +1,56 @@
+{
+  "start": "start",
+  "nodes": {
+    "start": {
+      "type": "start",
+      "next": "await_work"
+    },
+    "await_work": {
+      "type": "signal",
+      "topics": [
+        "work.created",
+        "work.updated",
+        "work.accepted",
+        "assistant.operation.settled"
+      ],
+      "after": {
+        "$": "input.coverage.cursor"
+      },
+      "seconds": 3600.0,
+      "from": {
+        "$": "input.coverage.committed_at"
+      },
+      "until": {
+        "$": "input.coverage.due_at"
+      },
+      "next": "resume",
+      "save": "wake"
+    },
+    "resume": {
+      "type": "service",
+      "args": {
+        "responsibility_id": {
+          "$": "input.responsibility_id"
+        },
+        "cycle_id": {
+          "$": "input.cycle_id"
+        },
+        "wake": {
+          "$": "wake"
+        }
+      },
+      "operation": "assistant.resume_idle",
+      "next": "end"
+    },
+    "end": {
+      "type": "end",
+      "result": {}
+    }
+  },
+  "inputs": {
+    "responsibility_id": "str",
+    "cycle_id": "str",
+    "coverage": "obj"
+  },
+  "outputs": {}
+}

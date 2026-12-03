@@ -100,3 +100,10 @@ The planner reserves an open BiomeRTE `work` task after its technical and sequen
 The local writer gets up to five measured attempts per round and three rounds total. A current passing candidate can go to review early. After the third unsuccessful review, the workflow grants ChatGPT the same workspace and sends a durable `workflow.delegation.requested` event. The receiver edits through the supplied writer generation and returns the native edit operation. The workflow reclaims the writer, runs the pinned tests independently and requests sign-off on that exact source. Corrections stay with ChatGPT. A PR-only task can finish after the reviewed commit is verified on GitHub and the native verification criteria pass. An explicit integration action retains the separate change-management path.
 
 Use `assistant.adopt` with the current responsibility revision and both the lifecycle and reasoning revision to update future episodes at a cycle boundary. Running episodes retain their pinned graph.
+
+
+### Hourly backlog checks
+
+The lifecycle reads eligible native work before asking the planner to rank it. On an empty backlog, cycle finalization records the event cursor and the owning process instance. Its pinned `assistant.idle_wait` BPMN subprocess waits for a work change, an earlier configured observation, or one hour from that commit. A wake admits one successor if the same responsibility still owns the wait and is running. Each empty successor arms its own wait. Controller restarts retain the original deadline.
+
+Other BPMN processes can bind their own bus topics through `b:topics` on a `signalEventDefinition`. A multiple intermediate catch can add an ISO duration (`PT1H` in this worker) and an optional absolute `timeDate` expression in Unix seconds. `b:after` accepts a snapshot cursor for signals arriving between the read and the wait. `b:from` on a duration anchors the deadline to a persisted business timestamp. The catch returns the wake reason, including `history_expired` when the consumer must reread current state.

@@ -1,0 +1,23 @@
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:b="urn:biomerte:v1" targetNamespace="urn:biome:assistant:delivery:1">
+  <bpmn:process id="assistant.idle_wait" name="Wait for backlog work" isExecutable="true"
+                b:inputs='{"responsibility_id":"str","cycle_id":"str","coverage":"obj"}'>
+    <bpmn:startEvent id="start"/>
+    <bpmn:intermediateCatchEvent id="await_work" name="Work changed or backlog check due"
+                                 b:after='{"$":"input.coverage.cursor"}' b:save="wake">
+      <bpmn:signalEventDefinition b:topics='["work.created","work.updated","work.accepted","assistant.operation.settled"]'/>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDuration b:from='{"$":"input.coverage.committed_at"}'>PT1H</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+      <bpmn:timerEventDefinition>
+        <bpmn:timeDate>{"$":"input.coverage.due_at"}</bpmn:timeDate>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="resume" b:operation="assistant.resume_idle"
+                      b:args='{"responsibility_id":{"$":"input.responsibility_id"},"cycle_id":{"$":"input.cycle_id"},"wake":{"$":"wake"}}'/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="start_wait" sourceRef="start" targetRef="await_work"/>
+    <bpmn:sequenceFlow id="wake_resume" sourceRef="await_work" targetRef="resume"/>
+    <bpmn:sequenceFlow id="resumed" sourceRef="resume" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>
