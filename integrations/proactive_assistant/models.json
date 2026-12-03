@@ -2477,13 +2477,40 @@
         "effects": "none",
         "caller": "reasoning__learn",
         "default": "reasoning__e86"
+      },
+      {
+        "id": "reasoning__admission",
+        "short": "admission",
+        "kind": "exclusiveGateway",
+        "label": "Select the enrolled coding episode",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "reasoning__assigned_coding",
+        "short": "assigned_coding",
+        "kind": "callActivity",
+        "label": "Execute the pinned coding task",
+        "detail": "",
+        "call": "development",
+        "effects": "subprocess"
+      },
+      {
+        "id": "reasoning__delivery",
+        "short": "delivery",
+        "kind": "endEvent",
+        "label": "Return the reviewed native delivery outcome",
+        "detail": "",
+        "call": null,
+        "effects": "none"
       }
     ],
     "edges": [
       {
         "id": "reasoning__f0",
         "source": "reasoning__start",
-        "target": "reasoning__context",
+        "target": "reasoning__admission",
         "label": ""
       },
       {
@@ -3247,6 +3274,24 @@
         "target": "reasoning__return_unresolved",
         "label": "otherwise / unresolved",
         "default": true
+      },
+      {
+        "id": "reasoning__admission_to_context",
+        "source": "reasoning__admission",
+        "target": "reasoning__context",
+        "label": "General work"
+      },
+      {
+        "id": "reasoning__admission_to_assigned_coding",
+        "source": "reasoning__admission",
+        "target": "reasoning__assigned_coding",
+        "label": "Bound coding episode"
+      },
+      {
+        "id": "reasoning__assigned_coding_to_delivery",
+        "source": "reasoning__assigned_coding",
+        "target": "reasoning__delivery",
+        "label": ""
       }
     ],
     "group": "Reasoning",
@@ -10596,6 +10641,33 @@
           "result_code": "dispatch_aborted",
           "forward_child": true
         }
+      },
+      {
+        "id": "dispatch__enrollment",
+        "short": "enrollment",
+        "kind": "serviceTask",
+        "label": "Read the native responsibility enrollment",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "dispatch__admission",
+        "short": "admission",
+        "kind": "exclusiveGateway",
+        "label": "Select the enrolled backlog path",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "dispatch__native_start",
+        "short": "native_start",
+        "kind": "serviceTask",
+        "label": "Admit the assigned pinned coding task",
+        "detail": "Match the live reservation, enrolled repository, owner-signed input revision and exact native task. Return the durable episode receipt.",
+        "call": null,
+        "effects": "none"
       }
     ],
     "edges": [
@@ -10608,7 +10680,7 @@
       {
         "id": "dispatch__f1",
         "source": "dispatch__intent",
-        "target": "dispatch__guard",
+        "target": "dispatch__enrollment",
         "label": ""
       },
       {
@@ -10695,6 +10767,30 @@
         "source": "dispatch__release",
         "target": "dispatch__aborted",
         "label": ""
+      },
+      {
+        "id": "dispatch__enrollment_to_admission",
+        "source": "dispatch__enrollment",
+        "target": "dispatch__admission",
+        "label": ""
+      },
+      {
+        "id": "dispatch__admission_to_guard",
+        "source": "dispatch__admission",
+        "target": "dispatch__guard",
+        "label": "General work"
+      },
+      {
+        "id": "dispatch__admission_to_native_start",
+        "source": "dispatch__admission",
+        "target": "dispatch__native_start",
+        "label": "Enrolled responsibility"
+      },
+      {
+        "id": "dispatch__native_start_to_end",
+        "source": "dispatch__native_start",
+        "target": "dispatch__end",
+        "label": "Episode receipt"
       }
     ],
     "group": "Orchestration",
@@ -14542,7 +14638,7 @@
       }
     ],
     "group": "Operations",
-    "notes": "Expected provider faults use local typed routes: inference \u2192 repair, dispatch \u2192 reconcile, CAS conflict \u2192 compare/merge. This handler is only the unexpected-error fallback; it does not overwrite pending, rejected or harm state. Revision 5: preserve workspace id, provider, owning episode run, template/platform, holder/generation, checkpoint and source/publication receipts through every context and continuation. Suspended work is not terminal. Cleanup follows the episode run after children finish, not a lifecycle cycle. Existing git.cli namespaces are separate host worktrees; use workspace.git for workspace source. Unknown workspace or Git effects require their original receipt and explicit reconciliation; never replay or infer cross-host recovery.",
+    "notes": "Expected provider faults use local typed routes: inference → repair, dispatch → reconcile, CAS conflict → compare/merge. This handler is only the unexpected-error fallback; it does not overwrite pending, rejected or harm state. Revision 5: preserve workspace id, provider, owning episode run, template/platform, holder/generation, checkpoint and source/publication receipts through every context and continuation. Suspended work is not terminal. Cleanup follows the episode run after children finish, not a lifecycle cycle. Existing git.cli namespaces are separate host worktrees; use workspace.git for workspace source. Unknown workspace or Git effects require their original receipt and explicit reconciliation; never replay or infer cross-host recovery.",
     "contract": {
       "inputs": [
         "request_id",

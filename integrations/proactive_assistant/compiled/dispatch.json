@@ -71,7 +71,7 @@
           "$": "step.frame"
         }
       },
-      "next": "dispatch__guard"
+      "next": "dispatch__enrollment"
     },
     "dispatch__guard": {
       "type": "service",
@@ -459,6 +459,48 @@
       "result": {
         "$": "result"
       }
+    },
+    "dispatch__enrollment": {
+      "type": "service",
+      "args": {
+        "frame": {
+          "$": "frame"
+        }
+      },
+      "operation": "assistant.backlog_mode",
+      "next": "dispatch__admission",
+      "save": "backlog_mode",
+      "on_error": "fault_capture"
+    },
+    "dispatch__admission": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "backlog_mode.enrolled"
+              },
+              true
+            ]
+          },
+          "to": "dispatch__native_start"
+        }
+      ],
+      "default": "dispatch__guard"
+    },
+    "dispatch__native_start": {
+      "type": "service",
+      "args": {
+        "frame": {
+          "$": "frame"
+        }
+      },
+      "operation": "assistant.backlog_start",
+      "next": "propagate",
+      "save": "step",
+      "on_error": "fault_capture"
     }
   },
   "inputs": {

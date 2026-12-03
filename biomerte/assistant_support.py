@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from .api import op, invoke, Context
 from .store import Fault, uid, digest
-from . import authorization, providers, process, assistant_workspaces, assistant_impact
+from . import authorization, providers, process, assistant_workspaces, assistant_impact, assistant_backlog
 
 ROOT=Path(__file__).resolve().parent
 with (ROOT/'assistant_catalog.json').open(encoding='utf-8') as stream:
@@ -435,7 +435,7 @@ def protocol_stage(tx,ctx,f,p,s):
         elif p=='planning':
             validate_owner(responsibility(tx,f),f,True)
             from .assistant_routing import selectable_work
-            candidates=sorted((x for x in tx.rows('work') if selectable_work(tx,x)),key=lambda x:(-x['priority'],x['sequence'],x['id']))
+            candidates=sorted((x for x in tx.rows('work') if selectable_work(tx,x,f['responsibility_id'])),key=lambda x:(-x['priority'],x['sequence'],x['id']))
             f['assignment']=None
             for x in candidates:
                 reservation={'task':x['id'],'epoch':f.get('owner_epoch'),'cycle':f.get('cycle_id')};tx.put('assistant_assignment',x['id'],reservation);f['assignment']=x;break
@@ -465,7 +465,7 @@ def local_stage(tx,ctx,f,p,s):
     elif p=='lifecycle':
         if s=='summary':
             from .assistant_routing import selectable_work
-            f['runnable']=any(selectable_work(tx,x) for x in tx.rows('work')) and not f.get('pending_global_dependency')
+            f['runnable']=any(selectable_work(tx,x,f['responsibility_id']) for x in tx.rows('work')) and not f.get('pending_global_dependency')
             r=responsibility(tx,f);f['expected_revision']=r['revision'];f['binding_revision']=r['binding_revision']
             pending_observation=any(x['state']=='running' and x['responsibility_id']==r['id'] for x in tx.rows('assistant_background'))
             f['next_inspection_at']=None if pending_observation else r.get('next_inspection_at')
@@ -542,7 +542,11 @@ def criteria_met(criteria,measurements):
 @op('assistant.enter','logical_process:str frame:obj')
 def enter(tx,ctx,logical_process,frame):
     configuration(tx);f=wf_context(ctx,frame);f.setdefault('harm_status','none');f.setdefault('evidence_refs',[]);f.setdefault('context',{});f.setdefault('results',{});f.setdefault('findings',[]);f['_logical_process']=logical_process
-    return assistant_workspaces.bind_owner(tx,ctx,f)
+    f=assistant_workspaces.bind_owner(tx,ctx,f)
+    if logical_process=='reasoning':
+        f['enrolled_coding']=bool(f.get('backlog_binding'))
+        if f['enrolled_coding']:assistant_backlog.bound_input(tx,ctx,f)
+    return f
 
 @op('assistant.stage','logical_process:str task:str frame:obj')
 def stage(tx,ctx,logical_process,task,frame):
@@ -610,6 +614,7 @@ def configure(tx,ctx,definition):
 
 def install_hooks():
     """Called only by the explicitly prepared app import; never edits a live service."""
+    process.INTERNAL.update(('assistant.backlog_mode','assistant.backlog_start'))
     process.INTERNAL.update({'assistant.enter','assistant.stage','assistant.before','assistant.child','assistant.route','assistant.finish','assistant.fault','assistant.wait','assistant.takeover_receipt'})
 
 def pump(tx,ctx):
@@ -944,7 +949,7 @@ def adopt(tx,ctx,definition):
     tx.put('assistant_responsibilities',r['id'],r);return r
 
 @op('assistant.episode_start','definition:obj')
-def episode_start(tx,ctx,definition):
+def episode_start(tx,ctx,definition,*,enrolled=False):
     from .decisions import operator
     operator(ctx);configuration(tx)
     if 'intent_digest' in definition:
@@ -961,13 +966,15 @@ def episode_start(tx,ctx,definition):
     if assignment['epoch']!=r['epoch']:raise Fault('Stale task assignment',409)
     if assignment.get('cycle')!=definition['frame'].get('cycle_id'):raise Fault('Stale assignment cycle',409)
     frame=copy.deepcopy(definition['frame']);frame['episode_id']=definition['id'];frame['goal']=frame['assignment'].get('goal',frame['goal']);frame['runtime_phase']='reasoning'
+    if not enrolled:frame.pop('backlog_binding',None)
     key='assistant.task.'+definition['task_id'];document=tx.get('documents',key)
     if document:
         if len(document['heads'])!=1:raise Fault('Task input document has conflicting revisions',409)
         revision=tx.need('revisions',document['heads'][0]);body=revision['body']
         allowed={'goal','proposed_action','verification_action','verification_probes','build_test_recipe','qualification_test_action','independent_check_action','integration_action','recovery_action','trusted_verifier_revision','changed_components','question','choices','workspace_request','source_request','git_mcp_request','workspace_to_holder','workspace_next_action'}
         if not isinstance(body,dict) or set(body)-allowed:raise Fault('Task input document has unsupported fields')
-        require_keys(body,['goal','verification_action','verification_probes'],'task inputs')
+        if enrolled:require_keys(body,assistant_backlog.CODING_FIELDS,'coding task inputs')
+        else:require_keys(body,['goal','verification_action','verification_probes'],'task inputs')
         frame.update(copy.deepcopy(body));frame.setdefault('evidence_refs',[]).append(revision['rev']);frame.setdefault('evidence',[]).append({'source':key,'revision':revision['rev'],'body':body})
 
     # Preserve admission evidence even if the engine fails before its first stage.
@@ -981,7 +988,9 @@ def episode_start(tx,ctx,definition):
         item.update(state='running',assigned=r['id'],revision=item['revision']+1)
         tx.put('work',item['id'],item)
         tx.emit('work.updated',{'id':item['id'],'state':'running','run':run['id']})
-    row={'id':definition['id'],'responsibility_id':r['id'],'task_id':definition['task_id'],'run_id':run['id'],'state':'running','epoch':r['epoch']};tx.put('assistant_episodes',row['id'],row)
+    row={'id':definition['id'],'responsibility_id':r['id'],'task_id':definition['task_id'],'run_id':run['id'],'state':'running','epoch':r['epoch']}
+    if enrolled:row['backlog_binding']=frame['backlog_binding']
+    tx.put('assistant_episodes',row['id'],row)
     tx.drop('assistant_dispatch_failures',definition['task_id'])
     return row
 
