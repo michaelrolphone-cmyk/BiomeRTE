@@ -343,7 +343,9 @@ def takeover_stage(tx, ctx, f, task):
             'last_tested_revision': f.get('tested_revision'),
             'review_findings': [str(x)[:550] for x in findings[:8]],
             'evidence_operations': f.get('evidence_refs', [])[-6:],
-            'feedback_round': f['feedback_round'] + 1,
+            'local_attempts': f['local_attempt'],
+            'criteria': (tx.get('work', task_id) or {}).get('criteria', []),
+            'feedback_round': f.get('feedback_round', 0) + 1,
         }
         if len(json.dumps(f['takeover_context']).encode())>32000:
             raise Fault('Takeover intent exceeds the native delegation limit')
@@ -403,4 +405,15 @@ def settle_native_work(tx,ctx,episode,run):
             or not tx.get('assistant_acceptances',episode['id'])):
         return
     evidence='Reviewed '+review['url']+' at '+commit+'; tested source '+revision+'; run '+run['id']
-    work.accept(tx,ctx,item['id'],item['revision'],{k:evidence for k in item['criteria']} or {'delivery':evidence})
+    evidence_by_criterion = {k:evidence for k in item['criteria']} or {'delivery':evidence}
+    if frame.get('coding_policy') == 'criterion_review':
+        signed = tx.need('assistant_acceptances', episode['id'])
+        details = signed.get('criterion_evidence', {})
+        if (signed.get('revision') != revision or signed.get('commit') != commit
+                or signed.get('task') != item['id'] or signed.get('pull_request') != review['url']
+                or details != frame['review'].get('criterion_evidence')
+                or set(details) != set(item['criteria'])
+                or not all(isinstance(v, str) and v.strip() for v in details.values())):
+            return
+        evidence_by_criterion = {k:v+' — '+evidence for k,v in details.items()}
+    work.accept(tx,ctx,item['id'],item['revision'],evidence_by_criterion)

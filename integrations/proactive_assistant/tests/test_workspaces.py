@@ -193,6 +193,15 @@ class Runner(unittest.TestCase):
   evidence=runner.run({'root':str(self.root),'_test_root':True,'commands':[['python3','-c','raise SystemExit(3)']]})
   self.assertFalse(evidence['tests_passed']);self.assertEqual(evidence['commands'][0]['exit_code'],3)
   self.assertEqual(evidence['source_revision'],runner.snapshot(self.root)['source_revision'])
+ def test_missing_executable_and_non_utf8_output_keep_test_receipts(self):
+  spec={'root':str(self.root),'_test_root':True}
+  missing=runner.run(dict(spec,commands=[['no-such-fixture-compiler']]))
+  self.assertFalse(missing['tests_passed'])
+  self.assertEqual(missing['commands'][0]['exit_code'],127)
+  self.assertEqual(missing['source_revision'],runner.snapshot(self.root)['source_revision'])
+  output=runner.run(dict(spec,commands=[['python3','-c','import os; os.write(1,bytes([255]))']]))
+  self.assertTrue(output['tests_passed'])
+  self.assertEqual(output['commands'][0]['stdout'],'\ufffd')
  def test_commit_binds_complete_tested_tree(self):
   (self.root/'test.py').write_text('print("updated")\n')
   tested=runner.run({'root':str(self.root),'_test_root':True,'commands':[['python3','test.py']]})

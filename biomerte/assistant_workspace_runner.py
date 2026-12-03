@@ -67,9 +67,16 @@ def run(spec):
         shutil.copytree(root, directory, dirs_exist_ok=True, symlinks=True)
         for argv in spec['commands']:
             if not isinstance(argv, list) or not argv or not all(type(v) is str for v in argv): raise ValueError('Commands must be argv arrays')
-            p = subprocess.run(argv, cwd=directory, capture_output=True, text=True)
-            evidence['commands'].append({'argv': argv, 'exit_code': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr})
-            if p.returncode: evidence['tests_passed'] = False; break
+            try:
+                p = subprocess.run(argv, cwd=directory, capture_output=True, encoding='utf-8', errors='replace')
+                command = {'argv': argv, 'exit_code': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr}
+            except (FileNotFoundError, PermissionError) as exc:
+                command = {'argv': argv, 'exit_code': 127 if isinstance(exc, FileNotFoundError) else 126,
+                           'stdout': '', 'stderr': str(exc)}
+            evidence['commands'].append(command)
+            if command['exit_code']:
+                evidence['tests_passed'] = False
+                break
     if snapshot(root, spec.get('base_commit'))['source_revision'] != evidence['source_revision']: raise ValueError('Source changed during build')
     return evidence
 

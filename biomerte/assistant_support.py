@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from .api import op, invoke, Context
 from .store import Fault, uid, digest
-from . import authorization, providers, process, assistant_workspaces, assistant_impact, assistant_backlog
+from . import assistant_coding, authorization, providers, process, assistant_workspaces, assistant_impact, assistant_backlog
 
 ROOT=Path(__file__).resolve().parent
 with (ROOT/'assistant_catalog.json').open(encoding='utf-8') as stream:
@@ -529,7 +529,7 @@ def local_stage(tx,ctx,f,p,s):
         if s=='init':f['local_attempt']=0;f['feedback_round']=0;f['tests_passed']=False
         elif s=='reset':f['local_attempt']=0;f['feedback_round']+=1;f['tests_passed']=False
         elif s=='evidence':
-            if f.get('implementation_owner')!='chatgpt':f['local_attempt']+=1
+            if f.get('implementation_owner')!='chatgpt' and not f.get('coding_policy'):f['local_attempt']+=1
             raw=assistant_workspaces.decode(tx,ctx,f.get('last_result',{}));evidence=json.loads(raw.get('stdout','{}'))
             require_keys(evidence,['source_revision','source_files','tests_passed','commands'],'container test evidence')
             import hashlib
@@ -645,8 +645,7 @@ def configure(tx,ctx,definition):
 
 def install_hooks():
     """Called only by the explicitly prepared app import; never edits a live service."""
-    process.INTERNAL.update(('assistant.backlog_mode','assistant.backlog_start'))
-    process.INTERNAL.update({'assistant.enter','assistant.stage','assistant.before','assistant.child','assistant.route','assistant.finish','assistant.fault','assistant.wait','assistant.resume_idle','assistant.takeover_receipt'})
+    process.INTERNAL.update({'assistant.backlog_mode','assistant.backlog_start','assistant.coding','assistant.enter','assistant.stage','assistant.before','assistant.child','assistant.route','assistant.finish','assistant.fault','assistant.wait','assistant.resume_idle','assistant.takeover_receipt'})
 
 def pump(tx,ctx):
     """Nonblocking durable protocol delivery; runs in the normal controller tick transaction."""

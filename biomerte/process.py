@@ -498,7 +498,7 @@ def advance(tx, ctx, r, t, n, version):
                 from .assistant_workspaces import hold_unresolved
                 result = hold_unresolved(result)
             workspace_return = n['operation'] in ('assistant.child', 'assistant.finish', 'assistant.fault') and result.get('frame', {}).get('workspace')
-            if (n['operation'] in ('assistant.stage', 'assistant.before', 'assistant.wait') or workspace_return) and result.get('disposition') == 'pending' and not result.get('result', {}).get('result_code', '').startswith('independent_'):
+            if (n['operation'] in ('assistant.stage', 'assistant.before', 'assistant.wait', 'assistant.coding') or workspace_return) and result.get('disposition') == 'pending' and not result.get('result', {}).get('result_code', '').startswith('independent_'):
                 # Keep the exact token/call stack. No inference lease is held by this wait.
                 variables['frame'] = result['frame']
                 t['assistant_wait'] = result['continuation']
