@@ -42,38 +42,67 @@ Keep the controller, independent maintenance route, updater, host terminal, Dock
 
 Docker's Linux VM has less free disk than the native host. Use shared lightweight layers, sequential builds and guest-space observations. This utility never prunes data, changes the storage mode or restarts the daemon.
 
-## Private GHCR publication from qualified main
+## One private GHCR publisher for qualified main
 
-The Publish private container images workflow runs after BiomeRTE qualification
-succeeds on main. Manual dispatch is accepted only on main and still requires
-the latest qualification run for that exact commit to have succeeded. The
-workflow checks out the qualified commit explicitly and rejects fork/PR runs.
-It builds and smoke-tests service-runner, service-authority and portable-services
-for linux/arm64 and linux/arm/v7 through the common tool above.
+The authoritative workflow for these images is
+[Publish qualified BiomeRTE main images](https://github.com/michaelrolphone-cmyk/BiomeRTE-Container-Registry/blob/main/.github/workflows/publish-qualified-main.yml)
+in the private `michaelrolphone-cmyk/BiomeRTE-Container-Registry` repository.
+This public source repository runs qualification and provides the common image
+tools. Its former `.github/workflows/ghcr.yml` publication route is retired.
+The historical pilot/import routes in the private repository are retired too;
+they are evidence of earlier releases, not alternative publishers.
 
-The build and publish steps share a temporary GitHub-hosted runner. This
-repository is public, so image archives are deliberately not uploaded to
-Actions artifacts. Only nonsecret source/qualification/visibility/digest
-receipts are retained as the ghcr-release-RUN-ATTEMPT artifact for 90 days.
-Copy these receipts into the deployment's retained release records. A partial
-push preserves every confirmed digest in images.lock.json; publication alone
-does not activate or replace any workload.
+Scheduled runs select source `main` once and retain its full commit throughout
+the run. Manual dispatch can supply an exact 40-character `source_commit` to
+recover an older qualified revision; an omitted value selects current source
+`main`. A requested commit must be reachable from source `main`. A branch name,
+short SHA, fork or pull-request result is not publication authority. The latest
+applicable push qualification for that exact main commit must have succeeded;
+a newer pending or failed qualification blocks publication. Qualification and
+private repository/package metadata are checked again immediately before any
+push. Advancing `main` during a build does not change the selected source.
 
-The workflow uses the built-in GITHUB_TOKEN with packages:write. It supplies
-that token only to the publication checks/login step, does not persist checkout
-credentials, and logs out afterward. No account PAT or repository secret is
-needed to publish to existing private packages that grant this workflow access.
-Existing destinations must be verified private. An absent package is allowed
-only after the actual publishing repository is verified private through the
-GitHub API. The workflow repository comes from GITHUB_REPOSITORY; an explicit
+The private publisher builds and smoke-tests service-runner, service-authority
+and portable-services for both linux/arm64 and linux/arm/v7 through the common
+tool above. The catalog's existing linux/amd64 support remains available to
+explicit builds. OCI source labels continue to identify the public BiomeRTE
+source and its full revision; they must not be changed to claim that the private
+publishing repository supplied the application source.
+
+Each selected revision has six required registry targets. A matching tag name
+alone is insufficient evidence: the publisher verifies immutable manifest and
+configuration digests, the full source revision and URL, logical image ID and
+platform. Confirmed absence is distinguished from authorization, transport or
+registry errors. An existing target with mismatched provenance fails closed.
+Retries retain verified existing targets and their digests while repairing
+missing targets, rather than overwriting a previously published image merely
+because another target is absent.
+
+The workflow retains nonsecret source, qualification, publisher identity,
+privacy and per-target digest receipts for successful publication, an already
+complete release, waiting for qualification, and partial failure. Copy these
+receipts into the deployment's retained release records. A partial push
+preserves every confirmed digest; a green workflow or a successful build alone
+does not prove that all six targets were published. Image archives are not
+uploaded to this public repository's Actions artifacts. Publication does not
+activate or replace any workload.
+
+The private workflow uses its own built-in GITHUB_TOKEN with packages:write;
+the public source workflow does not receive package-writing authority. Registry
+credentials are supplied only to the checks/login/publish operations, never to
+image build arguments, source labels, archives or receipts, and the job removes
+its registry login afterward. The publisher's exact identity and private
+visibility must be verified even when all destination packages already exist.
+Every existing destination must also be verified private. An absent package is
+allowed only after the actual publishing repository is verified private through
+the GitHub API. The workflow repository comes from GITHUB_REPOSITORY; an explicit
 --repository cannot override that identity. Missing publishing context and
 public, internal, or unknown repository visibility fail before any push.
 
 GitHub Actions creation using GITHUB_TOKEN inherits the publishing repository's
 visibility and permissions. It must not rely on the generic Container registry
-default-private statement. First creation therefore belongs in a verified
-private publishing repository, or the package must already have verified private
-visibility and grant this workflow access. A second check verifies all packages
+default-private statement. First creation and subsequent publication both belong
+in the verified private publishing repository. A second check verifies all packages
 are private after publication. An unreadable or nonprivate destination fails
 the run rather than changing visibility; errors report the actual visibility.
 Private publishing-repository metadata is a first-creation precondition, not
@@ -84,7 +113,7 @@ preserving its truthful public-source OCI label.
 See GitHub's Actions-specific defaults:
 https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions#default-permissions-and-access-settings-for-packages-modified-through-workflows
 
-The workflow publishes to these private destinations. Build and render keep the
+The private workflow publishes to these destinations. Build and render keep the
 logical IDs; publish uses --repository-prefix biomerte-, and every private
 preflight/postflight names the actual destination package.
 
@@ -94,9 +123,9 @@ preflight/postflight names the actual destination package.
 | service-authority | ghcr.io/michaelrolphone-cmyk/biomerte-service-authority |
 | portable-services | ghcr.io/michaelrolphone-cmyk/biomerte-portable-services |
 
-### Bootstrap evidence and required Actions access
+### Historical bootstrap evidence and Actions access
 
-The bootstrap publisher is
+The private publisher is
 [michaelrolphone-cmyk/BiomeRTE-Container-Registry](https://github.com/michaelrolphone-cmyk/BiomeRTE-Container-Registry),
 repository ID 1464834784. Its private visibility and identity were checked
 through the GitHub API before publication. The
@@ -109,25 +138,24 @@ Its immutable destination is:
     ghcr.io/michaelrolphone-cmyk/biomerte-service-runner@sha256:92d1d9803249b55ad2588b88291d033b3763a648de1ceeda095e394651ce6c05
 
 This proves the pilot's private publication through the bootstrap repository.
-It does not establish that this public source repository's GITHUB_TOKEN can
-access those packages. The observed pilot package's repository association was
-null, so source labels and bootstrap success must not be treated as an Actions
-permission grant.
+It does not establish publication of a different revision, either of the other
+two images, or the ARMv7 target. The observed pilot package's repository
+association was null, so source labels and bootstrap success must not be treated
+as an Actions permission grant.
 
-Before automatic main publication can succeed, each of the three private
-packages must grant the michaelrolphone-cmyk/BiomeRTE repository Write access
-under Package settings > Manage Actions access > Add repository. Keep package
-visibility private. This explicit Actions grant is separate from connecting a
-package to a source repository. Verify the grant using this repository's
-workflow token; a successful read-only probe establishes read access, while
-write access still requires the configured Write role and a qualified
-publication. The source configuration does not claim that grant is present.
+Each existing private package must permit the
+`michaelrolphone-cmyk/BiomeRTE-Container-Registry` workflow to publish under
+Package settings > Manage Actions access. Keep visibility private. This Actions
+grant is separate from connecting a package to a source repository. A successful
+read-only probe establishes read access; it does not establish Write access or
+a completed publication. The retired instructions to grant this public
+`BiomeRTE` source repository Write access no longer apply. This correction does
+not change package visibility or existing access settings.
 See [GitHub's workflow-access instructions](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#ensuring-workflow-access-to-your-package).
 
-If this repository's token cannot read a private destination, the initial
-private preflight blocks publication before any image build or push. Passing
-that check proves read access, not a successful write. This public repository
-cannot create an absent destination through the guarded workflow. Private host pulls
+If the private publisher's token cannot verify a destination, the initial
+preflight fails closed. The public source repository cannot create an absent
+private destination through the guarded helper. Private host pulls
 also need their own read:packages credential; the Actions permission grant does
 not supply persistent host credentials.
 
@@ -172,6 +200,6 @@ unchanged and are all checked before any tag or push. The confirmed registry_ref
 records the actual destination; render continues selecting the logical image ID.
 For a prefixed destination, the GHCR private guard's --image must name the actual
 registry package (for example biomerte-service-runner), while build/render keep
-using the logical ID service-runner. This repository's GHCR workflow explicitly
-selects the biomerte- prefix; other callers retain the default naming unless
+using the logical ID service-runner. The private publisher explicitly selects
+the biomerte- prefix; other callers retain the default naming unless
 they supply the option.
