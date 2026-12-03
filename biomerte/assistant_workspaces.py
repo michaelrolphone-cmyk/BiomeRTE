@@ -292,7 +292,7 @@ def takeover_receipt(tx,ctx,frame,receipt):
 def settle_native_work(tx,ctx,episode,run):
     """Accept only this attempt's exact, independently reviewed coding delivery."""
     from . import work
-    item=tx.get('work',episode['task_id'])
+    item=tx.get('work',episode.get('task_id',''))
     # Older pinned episodes did not register an attempt on the work item.
     if not item or run['id'] not in item['attempts'] or item['state']!='review':
         return
