@@ -91,3 +91,12 @@ Source publication is implemented. Other desired build files need explicit verif
 ## Recovery and validation scope
 
 The revision-4 archive and every included provenance hash were intact; all 26 recovered tests passed. Revision 5 updates models, native BPMN, controller glue, prompts, input schemas, mappings, configuration, atlas and delivery plan. The workspace/Git providers are already deployed and separately qualified; **the revised proactive assistant package has not been installed or live-run**. Offline tests exercise the native engine, nested process ownership, suspended recovery, fencing, schema drift, exact source publication and uncertain receipts. Live qualification scenarios remain in `reliability-qualification.md`.
+
+
+### Native work and ChatGPT takeover
+
+The planner reserves an open BiomeRTE `work` task after its technical and sequence prerequisites are accepted. The native work record carries the episode attempt and current owner. A pinned `assistant.task.<id>` document carries the source, criteria, test commands and requested GitHub delivery.
+
+The local writer gets up to five measured attempts per round and three rounds total. A current passing candidate can go to review early. After the third unsuccessful review, the workflow grants ChatGPT the same workspace and sends a durable `workflow.delegation.requested` event. The receiver edits through the supplied writer generation and returns the native edit operation. The workflow reclaims the writer, runs the pinned tests independently and requests sign-off on that exact source. Corrections stay with ChatGPT. A PR-only task can finish after the reviewed commit is verified on GitHub and the native verification criteria pass. An explicit integration action retains the separate change-management path.
+
+Use `assistant.adopt` with the current responsibility revision and both the lifecycle and reasoning revision to update future episodes at a cycle boundary. Running episodes retain their pinned graph.

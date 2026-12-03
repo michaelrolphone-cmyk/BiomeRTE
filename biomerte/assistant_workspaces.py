@@ -7,7 +7,7 @@ import base64, copy, hashlib, json, re
 from pathlib import Path
 from urllib.parse import urlsplit
 from .store import Fault, digest
-from .api import invoke
+from .api import invoke, op
 
 ROOT = Path(__file__).resolve().parent
 with (ROOT / 'workspace-contracts.json').open(encoding='utf-8') as stream:
@@ -42,6 +42,20 @@ def decode(tx, ctx, raw):
         data = json.loads(encoded.decode('utf-8'))
     return data
 
+def compact_source(tx, ctx, evidence):
+    encoded=evidence.pop('patch_base64',None)
+    if encoded is None:return evidence
+    patch=base64.b64decode(encoded,validate=True)
+    chunks=[]
+    for offset in range(0,len(patch),131072):
+        chunk=base64.b64encode(patch[offset:offset+131072]).decode()
+        chunks.append(invoke(tx,ctx,'artifact.put',{'data':chunk}))
+    evidence['patch']={'base_commit':evidence['base_commit'],'tree':evidence['source_files']['git_tree'],
+        'sha256':hashlib.sha256(patch).hexdigest(),'bytes':len(patch),'chunks':chunks,
+        'preview':patch[:1800].decode(errors='replace')}
+    return evidence
+
+
 def descriptor(f):
     w = f.get('workspace', {})
     if not all(k in w for k in ('id','resource','run_id','generation','state')): raise Fault('Workspace receipt required')
@@ -67,6 +81,8 @@ def guarded_edit(f, proposed):
 def runner_action(f, mode='test'):
     recipe = f.get('build_test_recipe', {})
     spec = {'root':'/workspace/source', 'mode':mode,'environment':{k:descriptor(f).get(k) for k in ('id','run_id','resource','generation','template','template_revision','image','platform')}}
+    if f.get('source_request',{}).get('base_commit'):
+        spec['base_commit']=f['source_request']['base_commit']
     if mode == 'test':
         if not recipe.get('commands'): raise Fault('Explicit build/test recipe required')
         spec['commands'] = recipe['commands']
@@ -184,7 +200,8 @@ def stage(tx,ctx,f,p,s):
     if data is None:return result
     if workspace_result:save_workspace(f,data,act['resource'])
     elif p=='workspace_open' and s=='snapshot':
-        f['source_snapshot']=json.loads(data['stdout'])
+        f['source_snapshot']=compact_source(tx,ctx,json.loads(data['stdout']))
+        f['last_result']=f['source_snapshot']
     elif p=='git_publish':
         if s=='commit':
             receipt=json.loads(data['stdout']);f['publication']={'commit':receipt['commit'],'source_revision':receipt['source_revision'],'branch':source['branch'],'url':source['url'],'verified':False}
@@ -199,3 +216,98 @@ def stage(tx,ctx,f,p,s):
             f['publication']['review_receipt']=data
     a.record_frame(tx,f)
     return a.outcome(f,data=data)
+
+
+def takeover_stage(tx, ctx, f, task):
+    """Move the same workspace between the delegate and the independent tester."""
+    from . import assistant_support as a
+    w = descriptor(f)
+    task_id = f.get('assignment', {}).get('id')
+    holder = ('chatgpt-' if task == 'grant' else 'episode-') + owner_run(f)
+    if task == 'reclaim' and not f.get('implementation_receipt'):
+        raise Fault('A verified implementation receipt is required')
+    if w['state'] == 'active' and w['holder'] != holder:
+        act = action(f, 'handoff', dict(access(f), to_holder=holder,
+                     context={'task': task_id, 'next': task}))
+    else:
+        act = action(f, 'acquire', {'workspace_id': w['id'], 'holder': holder})
+    result, data = execute(tx, ctx, f, 'development.' + task, act)
+    if data is None:
+        return result
+    save_workspace(f, data, act['resource'])
+    if access(f)['holder'] != holder:
+        raise Fault('Provider returned a different writer')
+    if task == 'grant':
+        f['implementation_owner'] = 'chatgpt'
+        f.pop('implementation_receipt', None)
+        w = f['workspace_context']
+        findings = f.get('review', {}).get('findings', [])
+        f['takeover_context'] = {
+            'role': 'implementation owner', 'native_task': task_id,
+            'source': f['source_request'], 'goal': f['goal'],
+            'workspace': {k:w[k] for k in ('id','resource','run_id','holder','generation')},
+            'directory': '/workspace/source', 'recipe': f['build_test_recipe'],
+            'last_tested_revision': f.get('tested_revision'),
+            'review_findings': [str(x)[:550] for x in findings[:8]],
+            'evidence_operations': f.get('evidence_refs', [])[-6:],
+            'feedback_round': f['feedback_round'] + 1,
+        }
+        if len(json.dumps(f['takeover_context']).encode())>32000:
+            raise Fault('Takeover intent exceeds the native delegation limit')
+        item = tx.get('work', task_id) if task_id else None
+        if item and item['state']=='running' and owner_run(f) in item['attempts'] and item.get('assigned')!='chatgpt':
+            item.update(assigned='chatgpt',revision=item['revision']+1)
+            tx.put('work',task_id,item)
+            tx.emit('work.updated',{'id':task_id,'assigned':'chatgpt','run':owner_run(f)})
+    a.record_frame(tx,f)
+    return a.outcome(f)
+
+
+
+@op('assistant.takeover_receipt','frame:obj receipt:obj')
+def takeover_receipt(tx,ctx,frame,receipt):
+    """Require a successful editing operation under this exact writer generation."""
+    from . import assistant_support as a
+    f=a.wf_context(ctx,frame)
+    w=access(f)
+    if f.get('implementation_owner')!='chatgpt' or receipt.get('workspace_id')!=w['workspace_id'] or receipt.get('generation')!=w['generation']:
+        raise Fault('Takeover reply does not match the workspace generation')
+    operation=receipt.get('edit_operation','')
+    record=tx.need('actions',operation)
+    lease=tx.need('leases',record['lease'])
+    args=record['inputs'].get('arguments',{})
+    if (record['state']!='succeeded' or lease['resource']!=descriptor(f)['resource']
+            or record['contract'] not in ('workspace.exec:1','workspace.file.write:1')
+            or any(args.get(key)!=value for key,value in w.items())):
+        raise Fault('Takeover edit operation does not belong to this writer')
+    data=decode(tx,ctx,record.get('result',{}))
+    if data.get('exit_code',0)!=0:raise Fault('Takeover edit operation failed')
+    f['implementation_receipt']={'operation':operation,'workspace_id':w['workspace_id'],
+                                 'generation':w['generation'],'summary':receipt['summary'][:1600]}
+    f['evidence_refs']=list(dict.fromkeys(f.get('evidence_refs',[])+[operation]))
+    a.record_frame(tx,f)
+    return f
+
+
+def settle_native_work(tx,ctx,episode,run):
+    """Accept only this attempt's exact, independently reviewed coding delivery."""
+    from . import work
+    item=tx.get('work',episode['task_id'])
+    # Older pinned episodes did not register an attempt on the work item.
+    if not item or run['id'] not in item['attempts'] or item['state']!='review':
+        return
+    result=run.get('result') or {}
+    frame=result.get('frame',{})
+    publication=frame.get('publication',{})
+    commit=publication.get('commit')
+    review=publication.get('review_receipt',{}).get('structuredContent',{})
+    revision=frame.get('tested_revision')
+    if (result.get('disposition')!='completed' or not frame.get('tests_passed')
+            or not revision or revision!=frame.get('review',{}).get('revision')
+            or frame.get('review',{}).get('recommendation')!='sign_off'
+            or publication.get('source_revision')!=revision or not publication.get('verified')
+            or not commit or review.get('head_sha')!=commit or not review.get('url')
+            or not tx.get('assistant_acceptances',episode['id'])):
+        return
+    evidence='Reviewed '+review['url']+' at '+commit+'; tested source '+revision+'; run '+run['id']
+    work.accept(tx,ctx,item['id'],item['revision'],{k:evidence for k in item['criteria']} or {'delivery':evidence})

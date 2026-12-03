@@ -462,6 +462,18 @@
             ]
           },
           "to": "development__review_park"
+        },
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "route.index"
+              },
+              2
+            ]
+          },
+          "to": "development__grant"
         }
       ],
       "default": "development__return_unresolved"
@@ -681,7 +693,7 @@
               1
             ]
           },
-          "to": "development__blocked"
+          "to": "development__grant"
         }
       ],
       "default": "development__return_unresolved"
@@ -1797,6 +1809,120 @@
       "result": {
         "$": "result"
       }
+    },
+    "development__grant": {
+      "type": "service",
+      "args": {
+        "logical_process": "development",
+        "task": "grant",
+        "frame": {
+          "$": "frame"
+        }
+      },
+      "operation": "assistant.stage",
+      "next": "development__grant_status",
+      "save": "step",
+      "on_error": "fault_capture"
+    },
+    "development__grant_frame": {
+      "type": "set",
+      "values": {
+        "frame": {
+          "$": "step.frame"
+        }
+      },
+      "next": "development__implement"
+    },
+    "development__grant_status": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "step.disposition"
+              },
+              "completed"
+            ]
+          },
+          "to": "development__grant_frame"
+        }
+      ],
+      "default": "propagate"
+    },
+    "development__reclaim": {
+      "type": "service",
+      "args": {
+        "logical_process": "development",
+        "task": "reclaim",
+        "frame": {
+          "$": "frame"
+        }
+      },
+      "operation": "assistant.stage",
+      "next": "development__reclaim_status",
+      "save": "step",
+      "on_error": "fault_capture"
+    },
+    "development__reclaim_frame": {
+      "type": "set",
+      "values": {
+        "frame": {
+          "$": "step.frame"
+        }
+      },
+      "next": "development__test"
+    },
+    "development__reclaim_status": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "step.disposition"
+              },
+              "completed"
+            ]
+          },
+          "to": "development__reclaim_frame"
+        }
+      ],
+      "default": "propagate"
+    },
+    "development__implement": {
+      "type": "delegate",
+      "to": "chatgpt",
+      "request": "Take ownership of the coding work. Use BiomeRTE cap.submit/cap.status on the supplied workspace resource, ID, holder and generation. Inspect /workspace/source, implement the goal, and run the supplied recipe. Use workspace.file.write:1 or workspace.exec:1 for the edit. Return the successful edit operation ID, workspace_id, generation and a short summary. Leave commit, push and independent tests/review to the workflow. If blocked, report the specific error via delegation completion.",
+      "context": {
+        "$": "frame.takeover_context"
+      },
+      "outputs": {
+        "workspace_id": "str",
+        "generation": "int",
+        "edit_operation": "str",
+        "summary": "str"
+      },
+      "next": "development__check_implementation",
+      "save": "implementation_reply",
+      "on_error": "development__blocked"
+    },
+    "development__check_implementation": {
+      "type": "service",
+      "args": {
+        "frame": {
+          "$": "frame"
+        },
+        "receipt": {
+          "$": "implementation_reply"
+        }
+      },
+      "operation": "assistant.takeover_receipt",
+      "next": "development__reclaim",
+      "save": "frame",
+      "on_error": "fault_capture"
     }
   },
   "inputs": {

@@ -11,9 +11,26 @@ def git(root, *args):
         raise ValueError(p.stderr.decode(errors='replace'))
     return p.stdout
 
-def snapshot(root):
+def snapshot(root, base_commit=None):
     root = pathlib.Path(root).resolve()
     names = sorted(set(git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split(b'\0')) - {b''})
+    # Keep big repositories out of the model and the controller journal. A temporary
+    # Git index captures tracked edits, deletions, executable bits and new files
+    # without changing the writer's index. The patch can reconstruct the exact tree.
+    if sum((root / os.fsdecode(name)).lstat().st_size for name in names if os.path.lexists(root / os.fsdecode(name))) > 6144:
+        base = base_commit or git(root, 'rev-parse', 'HEAD').decode().strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, GIT_INDEX_FILE=str(pathlib.Path(tmp) / 'index'))
+            def index(*args):
+                return subprocess.check_output(['git', *args], cwd=root, env=env)
+            index('read-tree', 'HEAD')
+            index('add', '-A', '--', '.')
+            tree = index('write-tree').decode().strip()
+            patch = index('diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', base, tree, '--')
+        files = {'git_tree': tree}
+        revision = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        return {'source_revision': revision, 'source_files': files, 'base_commit': base,
+                'patch_base64': base64.b64encode(patch).decode()}
     files = {}
     for raw in names:
         name = os.fsdecode(raw); path = root / name
@@ -32,7 +49,7 @@ def run(spec):
     root = pathlib.Path(spec['root']).resolve()
     if not root.is_relative_to(pathlib.Path('/workspace')) and not spec.get('_test_root'):
         raise ValueError('Source must be inside the workspace volume')
-    evidence = snapshot(root)
+    evidence = snapshot(root, spec.get('base_commit'))
     evidence['environment']=spec.get('environment',{})
     mode = spec.get('mode', 'test')
     if mode == 'snapshot': return evidence
@@ -41,7 +58,7 @@ def run(spec):
         git(root, 'add', '--all')
         if git(root, 'diff', '--cached', '--name-only'):
             git(root, '-c', 'user.name=Biome Agent', '-c', 'user.email=biome-agent@biome.local', 'commit', '-m', spec['message'])
-        after = snapshot(root)
+        after = snapshot(root, spec.get('base_commit'))
         if after['source_revision'] != evidence['source_revision']: raise ValueError('Commit changed reviewed source')
         return dict(after, commit=git(root, 'rev-parse', 'HEAD').decode().strip())
     if mode != 'test' or not spec.get('commands'): raise ValueError('Explicit build/test commands required')
@@ -53,7 +70,7 @@ def run(spec):
             p = subprocess.run(argv, cwd=directory, capture_output=True, text=True)
             evidence['commands'].append({'argv': argv, 'exit_code': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr})
             if p.returncode: evidence['tests_passed'] = False; break
-    if snapshot(root)['source_revision'] != evidence['source_revision']: raise ValueError('Source changed during build')
+    if snapshot(root, spec.get('base_commit'))['source_revision'] != evidence['source_revision']: raise ValueError('Source changed during build')
     return evidence
 
 if __name__ == '__main__':

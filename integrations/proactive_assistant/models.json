@@ -13082,6 +13082,42 @@
         "detail": "Preserve typed outcomes and continue only on completed.",
         "call": null,
         "effects": "none"
+      },
+      {
+        "id": "development__grant",
+        "short": "grant",
+        "kind": "serviceTask",
+        "label": "Acquire the writer generation for ChatGPT",
+        "detail": "Acquire the writer generation for ChatGPT",
+        "call": null,
+        "effects": "external"
+      },
+      {
+        "id": "development__implement",
+        "short": "implement",
+        "kind": "serviceTask",
+        "label": "ChatGPT implements the native task in the same workspace",
+        "detail": "ChatGPT implements the native task in the same workspace",
+        "call": null,
+        "effects": "external"
+      },
+      {
+        "id": "development__check_implementation",
+        "short": "check_implementation",
+        "kind": "serviceTask",
+        "label": "Check the provider edit receipt and writer generation",
+        "detail": "Check the provider edit receipt and writer generation",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "development__reclaim",
+        "short": "reclaim",
+        "kind": "serviceTask",
+        "label": "Hand the workspace back for independent testing",
+        "detail": "Hand the workspace back for independent testing",
+        "call": null,
+        "effects": "external"
       }
     ],
     "edges": [
@@ -13179,7 +13215,7 @@
         "id": "development__f15",
         "source": "development__rounds",
         "target": "development__reset",
-        "label": "feedback_round < 3"
+        "label": "local writer and feedback_round < 2"
       },
       {
         "id": "development__f16",
@@ -13190,8 +13226,8 @@
       {
         "id": "development__f17",
         "source": "development__rounds",
-        "target": "development__blocked",
-        "label": "allowance exhausted"
+        "target": "development__grant",
+        "label": "three local rounds exhausted or ChatGPT owns implementation"
       },
       {
         "id": "development__f18",
@@ -13678,10 +13714,46 @@
         "target": "development__return_unresolved",
         "label": "otherwise / unresolved",
         "default": true
+      },
+      {
+        "id": "development__takeover_flow_0",
+        "source": "development__attempts",
+        "target": "development__grant",
+        "label": "ChatGPT implementation needs another correction"
+      },
+      {
+        "id": "development__takeover_flow_1",
+        "source": "development__grant",
+        "target": "development__implement",
+        "label": ""
+      },
+      {
+        "id": "development__takeover_flow_2",
+        "source": "development__implement",
+        "target": "development__check_implementation",
+        "label": "completed"
+      },
+      {
+        "id": "development__takeover_flow_3",
+        "source": "development__implement",
+        "target": "development__blocked",
+        "label": "implementation error"
+      },
+      {
+        "id": "development__takeover_flow_4",
+        "source": "development__check_implementation",
+        "target": "development__reclaim",
+        "label": "verified writer operation"
+      },
+      {
+        "id": "development__takeover_flow_5",
+        "source": "development__reclaim",
+        "target": "development__test",
+        "label": ""
       }
     ],
     "group": "Reasoning",
-    "notes": "A reviewer cannot sign failing or stale tests into a release. These are the user-defined iteration limits, not CPU or elapsed-time limits. Model, review and build unavailability yields pending instead of consuming a completed iteration. Source is pinned at provisioning. Each reasoning/edit/test step shares the same workspace; review waits suspend it. Publication precedes release and terminal disposal. Other output artifacts need explicit verified external publication before terminal state.",
+    "notes": "A reviewer cannot sign failing or stale tests into a release. These are the user-defined iteration limits, not CPU or elapsed-time limits. Model, review and build unavailability yields pending instead of consuming a completed iteration. Source is pinned at provisioning. Each reasoning/edit/test step shares the same workspace; review waits suspend it. Publication precedes release and terminal disposal. Other output artifacts need explicit verified external publication before terminal state. The local writer has at most five measured attempts in each of three rounds. A durable ChatGPT implementation delegation then owns the workspace. Its output goes through independent tests, exact-source review and Git publication.",
     "contract": {
       "inputs": [
         "request_id",
