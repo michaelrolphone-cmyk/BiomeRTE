@@ -25,3 +25,7 @@ The standard templates are linux-basic@1 and esp-idf@2. The ESP-IDF 5.5.1 templa
 Run test_manager.py for state/fencing/cache/corruption/cleanup tests, and qualify.py for actual Biome lifecycle qualification. Qualification receipts retain original command IDs; retrying the qualifier does not blindly repeat completed effects. After terminal cleanup, start a new qualification record for a new run.
 
 qualify_workflow.py executes a real Biome process through provision, acquisition, writes, human wait, automatic suspension, acquisition by the next step, verification and successful completion. Every service result is checked before advancing. Service tasks use activity-scoped leases. Set provision.arguments.run_id to the literal "$current" to bind to the uniquely identified invoking process. Otherwise pass a concrete running process ID. Installation requires the existing Mac terminal and GitLab integrations; install.py adds the workspace tools without replacing existing coding tools.
+
+### GitHub coding access
+
+Run `python3 install_github.py` on the Mac to switch the existing adapters. Set the assistant configuration field `gitlab_url` (v1 wire name) to `https://github.com`. New workspaces accept `git_project` as `owner/repository`. The provider reads the existing Biome GitHub registry credential on the host, or a dedicated file selected through `BIOME_GITHUB_TOKEN_FILE`. Its loopback bridge authorizes Git smart HTTP for the selected repository for the duration of a Git command. Use `git.mcp.tools:1` to discover the current GitHub pull request schema.

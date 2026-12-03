@@ -14,6 +14,7 @@
       "type": "string"
     },
     "gitlab_url": {
+      "description": "Canonical Git HTTPS origin. This v1 configuration field retains its original wire name.",
       "type": "string"
     },
     "trusted_verifier_revision": {

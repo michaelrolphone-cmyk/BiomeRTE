@@ -18,6 +18,9 @@
         "auto_suspend": {
           "type": "boolean"
         },
+        "git_project": {
+          "type": "string"
+        },
         "gitlab_project": {
           "type": "string"
         },

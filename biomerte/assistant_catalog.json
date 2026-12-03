@@ -2781,6 +2781,16 @@
       "mode": "protocol",
       "purpose": "Optional git.mcp.call:1 validates the supplied tool/arguments against the current catalog digest. A changed schema, tool error or unknown effect requires reconciliation.",
       "label": "Dispatch the pinned review request"
+    },
+    "development.grant": {
+      "mode": "protocol",
+      "purpose": "Acquire the writer generation for ChatGPT",
+      "label": "Acquire the writer generation for ChatGPT"
+    },
+    "development.reclaim": {
+      "mode": "protocol",
+      "purpose": "Hand the workspace back for independent testing",
+      "label": "Hand the workspace back for independent testing"
     }
   },
   "terminals": {
@@ -4409,7 +4419,9 @@
     "git_publish.push": "git_publish__push",
     "git_publish.verify": "git_publish__verify",
     "git_publish.catalog": "git_publish__catalog",
-    "git_publish.review_request": "git_publish__review_request"
+    "git_publish.review_request": "git_publish__review_request",
+    "development.grant": "development__grant",
+    "development.reclaim": "development__reclaim"
   },
   "after_calls": {
     "impact.system": "impact__system_merge",
@@ -7312,6 +7324,10 @@
         "target": "development__review_park"
       },
       {
+        "label": "ChatGPT implementation needs another correction",
+        "target": "development__grant"
+      },
+      {
         "label": "otherwise / unresolved",
         "target": "development__return_unresolved"
       }
@@ -7346,12 +7362,12 @@
     ],
     "development.rounds": [
       {
-        "label": "feedback_round < 3",
+        "label": "local writer and feedback_round < 2",
         "target": "development__reset"
       },
       {
-        "label": "allowance exhausted",
-        "target": "development__blocked"
+        "label": "local allowance exhausted or ChatGPT owns implementation",
+        "target": "development__grant"
       },
       {
         "label": "otherwise / unresolved",
