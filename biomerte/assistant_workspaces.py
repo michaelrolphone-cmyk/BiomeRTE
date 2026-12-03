@@ -98,6 +98,24 @@ def save_workspace(f, data, resource):
     f['workspace'] = dict(data,resource=resource)
     f['workspace_context'] = {k:f['workspace'].get(k) for k in ('id','run_id','resource','holder','generation','state','template','template_revision','platform','checkpoint')}
 
+def review_request_arguments(f, request):
+    """Attach the reviewed evidence to the draft PR produced for native work."""
+    args = dict(request['arguments'], expected_head_sha=f['publication']['commit'])
+    if f.get('backlog_binding'):
+        commands = f['test_evidence']['commands']
+        evidence = f['review']['criterion_evidence']
+        lines = [args.get('body',''), '', '## Workflow verification', '',
+                 'Native work item `' + f['backlog_binding']['task_id'] + '`',
+                 'Tested source revision `' + f['tested_revision'] + '`',
+                 'Published commit `' + args['expected_head_sha'] + '`', '', '### Tests', '']
+        for command in commands:
+            lines.append('- `' + json.dumps(command['argv'],ensure_ascii=False) + '` exited ' + str(command['exit_code']))
+        lines.extend(['', '### ChatGPT criterion review', ''])
+        for criterion, finding in evidence.items():
+            lines.extend(['- ' + criterion, '  ' + finding])
+        args['body'] = '\n'.join(lines)
+    return args
+
 def check_backlog_action(f, key, act, cfg, body):
     """Bound native work can use only its own workspace and its reviewed PR."""
     source = source_request(body, cfg)
@@ -120,7 +138,7 @@ def check_backlog_action(f, key, act, cfg, body):
             valid = valid and act['contract'] == 'git.mcp.tools:1' and not args
         else:
             request = body['git_mcp_request']
-            expected = dict(request['arguments'], expected_head_sha=publication['commit'])
+            expected = review_request_arguments(f, request)
             valid = (valid and act['contract'] == 'git.mcp.call:1' and request['tool'] == 'create_pull_request'
                      and expected['project'] == source['project'] and expected['head'] == source['branch']
                      and expected.get('draft') is True and args == {'tool': 'create_pull_request', 'arguments': expected})
@@ -268,7 +286,7 @@ def stage(tx,ctx,f,p,s):
                 pub=f['publication']
                 if req['tool']!='create_pull_request' or not pub.get('verified') or args.get('project')!=source['project'] or args.get('head')!=source['branch'] or args.get('expected_head_sha',pub['commit'])!=pub['commit']:
                     raise Fault('Pull request must use the verified repository, branch and commit')
-                args['expected_head_sha']=pub['commit']
+                args=review_request_arguments(f, req)
             act={'contract':'git.mcp.call:1','resource':cfg['resources']['git'],'inputs':{'arguments':{'tool':req['tool'],'arguments':args}}}
     if act is None: raise Fault('Unimplemented workspace stage '+key)
     result,data=execute(tx,ctx,f,key,act)
