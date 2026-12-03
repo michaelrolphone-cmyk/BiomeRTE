@@ -62,7 +62,15 @@ def status(family, op):
             invoke('cap.invoke', {'lease': s['lease'], 'operation': op, 'inputs': {'arguments': s['arguments']}}, op + '-invoke')
             s['stage'] = 'submitted'
             manager.save(p, s)
-        result = invoke('cap.status', {'operation': op})
+        # Action receipts belong to the executor. Read only the recorded action
+        # on this provider, then verify it is bound to the caller's own lease.
+        if family == 'git':
+            provider_id = manager.read(manager.GITROOT / 'provider.json')['node']
+        else:
+            provider_id = manager.read(manager.ROOT / 'identity.json')['node']
+        result = manager.gateway().invoke_provider('cap.status', {'operation': op}, provider=provider_id)
+        if result.get('lease') != s['lease'] or result.get('resource') != s['resource'] or result.get('id') != op:
+            raise ValueError('Git or workspace result belongs to another operation')
         if result['state'] in ('succeeded', 'failed', 'cancelled') and s['stage'] != 'released':
             invoke('cap.release', {'lease': s['lease']}, op + '-release')
             s['stage'] = 'released'

@@ -30,6 +30,13 @@ class GitHubTests(unittest.TestCase):
             with patch.object(provider, 'api', side_effect=sequence), self.assertRaises(ValueError):
                 provider.pull_request(self.args)
 
+    def test_legacy_task_without_expected_sha_checks_remote_head(self):
+        args = dict(self.args)
+        args.pop('expected_head_sha')
+        moved = dict(self.pr, head=dict(self.pr['head'], sha='b' * 40))
+        with patch.object(provider, 'api', side_effect=[self.ref, [moved]]), self.assertRaises(ValueError):
+            provider.pull_request(args)
+
     def test_fork_head_cannot_satisfy_reconciliation(self):
         fork = dict(self.pr, head=dict(self.pr['head'], repo={'full_name': 'fork/repo'}))
         with patch.object(provider, 'api', side_effect=[self.ref, [fork], self.pr]) as api:

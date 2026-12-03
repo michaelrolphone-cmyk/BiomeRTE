@@ -56,7 +56,8 @@ def pull_request(args):
     expected = args.get('expected_head_sha')
     if expected is not None and (not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{40}', expected)):
         raise ValueError('Invalid published head SHA')
-    if expected and api('GET', root + '/git/ref/heads/' + quote(head, safe='/'))['object']['sha'] != expected:
+    published = api('GET', root + '/git/ref/heads/' + quote(head, safe='/'))['object']['sha']
+    if expected and published != expected:
         raise ValueError('GitHub branch has moved from the verified commit')
     query = urlencode({'state': 'open', 'head': project.split('/')[0] + ':' + head, 'base': base, 'per_page': 100})
 
@@ -76,7 +77,7 @@ def pull_request(args):
             pr = existing()
             if pr is None:
                 raise
-    if expected and pr['head']['sha'] != expected:
+    if pr['head']['sha'] != published:
         raise ValueError('Pull request head differs from the verified commit')
     return {'url': pr['html_url'], 'number': pr['number'], 'head_sha': pr['head']['sha'],
             'head': head, 'base': base, 'project': project}
