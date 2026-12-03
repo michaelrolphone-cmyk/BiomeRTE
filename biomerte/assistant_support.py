@@ -99,7 +99,7 @@ def select_resource(tx,contract,role,cfg):
     if not candidates:raise Fault('No ready provider for '+contract,409)
     return sorted(candidates,key=lambda o:o['resource'])[0]['resource']
 
-def capability(tx,ctx,f,key,action,question=None,protocol=False):
+def capability(tx,ctx,f,key,action,question=None,protocol=False,backlog_effect=False):
     cfg=configuration(tx)
     if f.get('responsibility_id'):validate_owner(responsibility(tx,f),f)
     steps=f.setdefault('_operations',{});record=steps.get(key)
@@ -109,7 +109,14 @@ def capability(tx,ctx,f,key,action,question=None,protocol=False):
     operation=record['operation']
     existing=tx.get('_submissions',operation)
     if not existing:
-        if protocol:
+        if backlog_effect:
+            from .assistant_backlog import bound_input
+            body = bound_input(tx, ctx, f)
+            assistant_workspaces.check_backlog_action(f, key, action, cfg, body)
+            providers.submit(tx,ctx,action['contract'],action['resource'],action['inputs'],operation)
+            tx.emit('assistant.backlog.effect', {'operation': operation, 'stage': key,
+                    'binding': f['backlog_binding'], 'episode_id': f['episode_id']})
+        elif protocol:
             allowed=cfg['protocol_contracts']
             if action['contract'] not in allowed:raise Fault('Not an approved protocol contract',403)
             providers.submit(tx,ctx,action['contract'],action['resource'],action['inputs'],operation)

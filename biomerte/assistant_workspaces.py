@@ -4,7 +4,7 @@ Every external effect uses the existing authorization/capability receipt path.
 Workspace identity is owned by the independent episode run, never a short cycle.
 """
 import base64, copy, hashlib, json, re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 from .store import Fault, digest
 from .api import invoke, op
@@ -98,12 +98,87 @@ def save_workspace(f, data, resource):
     f['workspace'] = dict(data,resource=resource)
     f['workspace_context'] = {k:f['workspace'].get(k) for k in ('id','run_id','resource','holder','generation','state','template','template_revision','platform','checkpoint')}
 
+def check_backlog_action(f, key, act, cfg, body):
+    """Bound native work can use only its own workspace and its reviewed PR."""
+    source = source_request(body, cfg)
+    resource = cfg['resources']['workspace']
+    args = act['inputs'].get('arguments', {})
+    root = owner_run(f)
+    episode_writer = 'episode-' + root
+    delegate_writer = 'chatgpt-' + root
+    if key == 'workspace_open.provision':
+        request = body.get('workspace_request', {})
+        expected = dict(run_id=root, name=request.get('name', 'source'), git_project=source['project'],
+                        template=request.get('template', cfg['workspace_template']), auto_suspend=True,
+                        resources=request.get('resources', {}))
+        valid = act['contract'] == 'workspace.provision:1' and args == expected
+    elif key in ('git_publish.catalog', 'git_publish.review_request'):
+        resource = cfg['resources']['git']
+        publication = f['publication']
+        valid = publication.get('verified') and publication.get('source_revision') == f['tested_revision']
+        if key == 'git_publish.catalog':
+            valid = valid and act['contract'] == 'git.mcp.tools:1' and not args
+        else:
+            request = body['git_mcp_request']
+            expected = dict(request['arguments'], expected_head_sha=publication['commit'])
+            valid = (valid and act['contract'] == 'git.mcp.call:1' and request['tool'] == 'create_pull_request'
+                     and expected['project'] == source['project'] and expected['head'] == source['branch']
+                     and expected.get('draft') is True and args == {'tool': 'create_pull_request', 'arguments': expected})
+    else:
+        w = descriptor(f)
+        if w['resource'] != resource or args.get('workspace_id') != w['id']:
+            raise Fault('Backlog action belongs to another workspace', 403)
+        contract = act['contract']
+        if contract == 'workspace.acquire:1':
+            holders = {'workspace_open.acquire': episode_writer, 'workspace_resume.acquire': episode_writer,
+                       'development.resume': episode_writer, 'development.grant': delegate_writer,
+                       'development.reclaim': episode_writer, 'git_publish.acquire': episode_writer}
+            valid = key in holders and args == {'workspace_id': w['id'], 'holder': holders[key]}
+        else:
+            fence = access(f)
+            if any(args.get(k) != v for k,v in fence.items()):
+                raise Fault('Backlog action uses a stale workspace writer', 403)
+            valid = False
+            if key in ('development.local_read', 'development.local_write'):
+                verb = 'file.read' if key.endswith('_read') else 'file.write'
+                path = PurePosixPath(args['path'])
+                valid = (contract == 'workspace.' + verb + ':1' and fence['holder'] == episode_writer
+                         and path.is_relative_to('/workspace/source') and path != PurePosixPath('/workspace/source')
+                         and not {'.git', '..'}.intersection(path.parts))
+            elif key in ('workspace_open.snapshot','development.test','git_publish.commit'):
+                mode = {'workspace_open.snapshot':'snapshot','development.test':'test','git_publish.commit':'commit'}[key]
+                valid = act == runner_action(f, mode)
+            elif key in ('workspace_open.clone','workspace_open.pin','git_publish.push','git_publish.verify'):
+                branch_ref = 'refs/heads/' + source['branch']
+                commands = {
+                    'workspace_open.clone': ['clone', '--', source['url'], '/workspace/source'],
+                    'workspace_open.pin': ['checkout', '-b', source['branch'], source['base_commit']],
+                    'git_publish.verify': ['ls-remote', 'origin', branch_ref],
+                }
+                if key == 'git_publish.push':
+                    commit = f['publication']['commit']
+                    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}',commit):
+                        raise Fault('Expected a publication commit',403)
+                    commands[key] = ['push','origin',commit + ':' + branch_ref]
+                cwd = '/workspace' if key == 'workspace_open.clone' else '/workspace/source'
+                valid = act == action(f,'git',dict(fence,argv=commands[key],cwd=cwd))
+            elif key in ('workspace_park.suspend','development.review_park','development.park'):
+                valid = act == action(f,'suspend',fence)
+            elif key in ('development.grant','development.reclaim'):
+                writer = delegate_writer if key == 'development.grant' else episode_writer
+                previous = episode_writer if key == 'development.grant' else delegate_writer
+                valid = (contract == 'workspace.handoff:1' and fence['holder'] == previous
+                         and args.get('to_holder') == writer)
+    if not valid or act['resource'] != resource:
+        raise Fault('Effect outside the enrolled coding workflow: ' + key, 403)
+
 def execute(tx,ctx,f,key,act):
     from . import assistant_support as a
     # Preserve the exact descriptor while a receipt or authorization is pending.
     previous = f.get('_operations',{}).get(key)
     if previous: act = previous['action']
-    result = a.capability(tx,ctx,f,key,act,'Perform '+key+' for this workflow workspace')
+    scope = {'backlog_effect': True} if f.get('backlog_binding') else {}
+    result = a.capability(tx,ctx,f,key,act,'Perform '+key+' for this workflow workspace',**scope)
     if result['disposition'] != 'completed': return result, None
     data = decode(tx,ctx,result['data'])
     if data.get('exit_code',0) != 0: return a.outcome(f,'faulted','workspace_command_failed',data),None

@@ -58,6 +58,29 @@ class Workspaces(Delivery):
  def test_tests_use_workspace_not_host_bind_mount(self):
   act=w.runner_action(self.f());self.assertEqual(act['contract'],'workspace.exec:1')
   spec=json.loads(act['inputs']['arguments']['argv'][-1]);self.assertEqual(spec['root'],'/workspace/source');self.assertNotIn('image',spec)
+ def test_enrolled_work_only_edits_source_and_publishes_the_bound_branch(self):
+  f=self.f()
+  f['source_request']['url']='https://github.com/team/repo.git'
+  f['publication']={'commit':'b'*40}
+  cfg=self.execute(lambda tx:dict(a.configuration(tx),gitlab_url='https://github.com'))
+  def check(key,act):
+   w.check_backlog_action(f,key,act,cfg,f)
+  def edit(path):
+   return w.action(f,'file.write',dict(w.access(f),path=path,data_base64='eA=='))
+  check('development.local_write',edit('/workspace/source/tests/new.py'))
+  for path in ['/workspace/source/.git/config','/workspace/source/../elsewhere','/tmp/other','/workspace/source']:
+   with self.subTest(path=path), self.assertRaises(Fault):
+    check('development.local_write',edit(path))
+  check('development.test',w.runner_action(f))
+  other=w.runner_action(f)
+  other['inputs']['arguments']['argv']=['true']
+  with self.assertRaises(Fault):check('development.test',other)
+  other=edit('/workspace/source/file');other['inputs']['arguments']['generation']+=1
+  with self.assertRaises(Fault):check('development.local_write',other)
+  push=w.action(f,'git',dict(w.access(f),argv=['push','origin','b'*40+':refs/heads/biome/test'],cwd='/workspace/source'))
+  check('git_publish.push',push)
+  push['inputs']['arguments']['argv'][-1]='b'*40+':refs/heads/main'
+  with self.assertRaises(Fault):check('git_publish.push',push)
  def test_failed_tests_cannot_publish(self):
   f=self.f();f.update(tests_passed=False,tested_revision='x',candidate_revision='x',review={'recommendation':'sign_off','revision':'x'})
   with self.assertRaises(Fault):w.runner_action(f,'commit')

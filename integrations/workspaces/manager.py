@@ -214,6 +214,28 @@ def dispose(w):
  if any(exists('image',image) for image in private_images-shared):raise RuntimeError('Private checkpoint image removal pending')
  shutil.rmtree(state_path(w['id']).parent/'checkpoints',ignore_errors=True)
  w.update(state='disposed',checkpoint=None,disposed_at=time.time());w.pop('active_operation',None);persist(w);return w
+FILE_ACCESS_PROGRAM = """
+import base64
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+requested = root / sys.argv[2]
+path = requested.resolve()
+if not path.is_relative_to(root):
+    raise ValueError('Path escapes workspace')
+source = root / 'source'
+if requested.is_relative_to(source) and '.git' not in requested.relative_to(source).parts:
+    if not path.is_relative_to(source) or '.git' in path.relative_to(source).parts:
+        raise ValueError('Path escapes the source tree')
+if sys.argv[3] == 'file.read':
+    print(base64.b64encode(path.read_bytes()).decode())
+else:
+    data = base64.b64decode(sys.stdin.read(), validate=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+"""
+
 def handle(tool,a,operation):
  if tool=='template.list':return {'templates':templates()}
  if tool=='template.publish':return template_publish(a)
@@ -252,9 +274,8 @@ def handle(tool,a,operation):
    return w
   if tool in ('exec','git'):return execute(w,a,operation,tool=='git')
   if tool in ('file.read','file.write'):
-   code='import pathlib,sys,base64; p=(pathlib.Path("/workspace")/sys.argv[1]).resolve(); assert p.is_relative_to(pathlib.Path("/workspace")), "path escapes workspace"; '
-   code+= 'print(base64.b64encode(p.read_bytes()).decode())' if tool=='file.read' else 'p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(base64.b64decode(sys.stdin.read(),validate=True))'
-   return execute(w,dict(a,argv=['python3','-c',code,a['path']],stdin=a.get('data_base64','')),operation)
+   return execute(w,dict(a,argv=['python3','-c',FILE_ACCESS_PROGRAM,'/workspace',a['path'],tool],
+                         stdin=a.get('data_base64','')),operation)
   raise ValueError('Unknown workspace operation')
 def idle_wait(r):
  tokens=r.get('tokens',[])
