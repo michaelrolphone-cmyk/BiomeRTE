@@ -88,10 +88,6 @@ class PromptBudget(Delivery):
             self.assertEqual(result['result_code'],'essential_context_does_not_fit')
         self.execute(run)
 
-for name in list(dir(Delivery)):
-    if name.startswith('test_') and name not in PromptBudget.__dict__:setattr(PromptBudget,name,None)
-del Delivery
-
     def test_large_workboard_keeps_assigned_work_and_exact_capability(self):
         f=self.frame()
         assignment={'id':'selected','parent':'flow','dependencies':['prereq']}
@@ -116,5 +112,9 @@ del Delivery
                 self.assertEqual(json.loads(raw),full)
         self.execute(run)
 
+
+for name in list(dir(Delivery)):
+    if name.startswith('test_') and name not in PromptBudget.__dict__:setattr(PromptBudget,name,None)
+del Delivery
 
 if __name__=='__main__':unittest.main()
