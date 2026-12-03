@@ -918,7 +918,9 @@ def assistant_status(tx,ctx,id):
     episodes=[brief(x) for x in tx.rows('assistant_episodes') if x['responsibility_id']==id]
     blocked=[x for x in tx.rows('assistant_dispatch_failures') if x['responsibility_id']==id]
     active=[x for x in background+episodes if x['state']=='running']
-    return {'id':id,'desired':r['desired'],'state':'running' if active or r.get('active_cycle') else 'blocked' if blocked else r.get('coverage',{}).get('kind','idle'),
+    return {'id':id,'desired':r['desired'],'revision':r['revision'],'epoch':r['epoch'],
+            'binding_revision':r['binding_revision'],'episode_revision':r.get('episode_revision'),
+            'state':'running' if active or r.get('active_cycle') else 'blocked' if blocked else r.get('coverage',{}).get('kind','idle'),
             'active_cycle':r.get('active_cycle'),'active_runs':active,'blocked_dispatches':blocked,
             'background':background,'episodes':episodes,'coverage':r.get('coverage')}
 
