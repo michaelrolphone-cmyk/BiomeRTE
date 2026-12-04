@@ -85,7 +85,7 @@ def fingerprint(finding):
     """Identify the same source issue across runs, model summaries and relocated lines."""
     anchor = text(finding.get('anchor'), 'source anchor', 8192).strip()
     neighborhood = finding.get('anchor_context') or [anchor]
-    return digest([finding[key] for key in ('responsibility_id', 'project', 'category', 'path')]
+    return digest([finding[key] for key in ('responsibility_id', 'project', 'base_branch', 'category', 'path')]
                   + [anchor, [line.strip() for line in neighborhood]])
 
 

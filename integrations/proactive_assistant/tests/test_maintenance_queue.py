@@ -123,6 +123,22 @@ class MaintenanceQueue(unittest.TestCase):
             self.record(wrong, review)
         self.assertFalse(self.app.call('work.list', {'kind': 'task'}))
 
+    def test_scoped_chatgpt_worker_and_controller_operator_can_direct_queue(self):
+        scope = ['delegation.target:chatgpt', 'delegation.worker.claim', 'delegation.worker.complete']
+        worker = Context(self.app, 'review-worker', permissions=scope)
+        self.execute(lambda tx: tx.put('peers', worker.actor, {'enabled': True, 'scopes': scope}))
+        frame, review = self.request()
+        wait = review['delegation_id']
+        self.execute(lambda tx: process.worker_claim(tx, worker, wait, 'reviewer'))
+        self.execute(lambda tx: process.worker_complete(tx, worker, wait, 'reviewer', result=review))
+        self.assertEqual(self.record(frame, review)['state'], 'queued')
+        alias = Context(self.app)
+        alias.authenticated_actor = 'controller-operator'
+        self.app.controller_operator_actors = frozenset([alias.authenticated_actor])
+        frame, review = self.request(commit='c'*40, decision='dismiss', test_path='')
+        self.answer(review, alias)
+        self.assertEqual(self.record(frame, review)['state'], 'duplicate')
+
     def test_dismissal_and_insufficiency_never_enqueue_and_changed_revision_can_return(self):
         for i, decision in enumerate(['dismiss', 'insufficient']):
             frame, review = self.request(str(i)*40, decision=decision, test_path='')
