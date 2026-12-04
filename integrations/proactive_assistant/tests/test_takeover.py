@@ -24,10 +24,25 @@ class Takeover(unittest.TestCase):
     execute = fixture.Delivery.execute
     frame = fixture.Delivery.frame
 
-    def test_deployed_process_counts_failed_and_early_rejected_attempts_then_hands_off(self):
+    def test_default_policy_checks_in_every_five_turns_and_preserves_fifteen_attempts(self):
+        self.run_development(passing_attempts=range(1, 16), expected_reviews=[5, 10, 15])
+
+    def test_early_rejections_consume_their_rounds_and_preserve_remaining_attempts(self):
+        self.run_development(passing_attempts=range(1, 16), expected_reviews=[1, 6, 15],
+                             early_candidate_review=True)
+
+    def test_configured_two_by_two_policy_survives_restart_and_changed_setting(self):
+        self.run_development(passing_attempts=(1, 3), expected_reviews=[1, 4], early_candidate_review=True,
+                             local_attempts_per_review=2, review_rounds=2, retry_seconds=7)
+
+    def run_development(self, passing_attempts, expected_reviews, **policy_overrides):
         graph = json.loads((fixture.R/'compiled/development.json').read_text())
         self.assertEqual(graph, compile_xml((fixture.R/'bpmn/development.bpmn').read_text()))
         fixture.Delivery.install(self)
+        setting = ('assistant.development', 'worker_policy')
+        policy = self.config_fixture.records[setting]
+        policy.update(policy_overrides)
+        limit = policy['local_attempts_per_review'] * policy['review_rounds']
         f = self.frame()
         f.update(episode_id='episode', assignment={'id':'coding-task'}, backlog_binding={'task_id':'coding-task'},
                  source_request={'url':'https://github.com/team/repo.git','project':'team/repo',
@@ -62,7 +77,7 @@ class Takeover(unittest.TestCase):
                 turns.append(number)
                 # A failed local response, repeated read-only/no-op replies and a
                 # passing but incomplete candidate must all consume just one turn.
-                if number == 1:
+                if number in passing_attempts:
                     text = json.dumps({'action':'write','path':'value.py','content':'x = 1'})
                 elif number == 2:
                     return assistant.outcome(frame,'faulted','operation_failed')
@@ -96,6 +111,7 @@ class Takeover(unittest.TestCase):
                 clock = SimpleNamespace(monotonic=lambda:1000+100*_,time=lambda:1800000000+100*_)
                 with patch('biomerte.process.time',clock):
                     self.app.tick('site')
+                    self.config_fixture.serve(self.app)
                 waits = self.app.call('process.waits',{'run':run_id})
                 for wait in waits:
                     if wait['state'] != 'open':
@@ -128,7 +144,10 @@ class Takeover(unittest.TestCase):
                                  'edit_operation':'real-edit','summary':'Implemented the requested result.'}
                     self.app.call('delegation.claim',{'id':wait['id'],'claimant':'worker'},'claim-'+wait['id'])
                     self.app.call('delegation.complete',{'id':wait['id'],'claimant':'worker','result':reply},'answer-'+wait['id'])
-                    if len(reviews)==2:
+                    if len(reviews)==1 and wait['activity']=='review':
+                        self.config_fixture.records[setting] = {'local_attempts_per_review': 1,
+                                                                'review_rounds': 1, 'retry_seconds': 8,
+                                                                'early_candidate_review': not policy['early_candidate_review']}
                         self.app=fixture.Application(self.tmp.name)
                         self.tx=self.app.stores['site']
                 r=self.app.call('process.get',{'run':run_id})
@@ -136,9 +155,9 @@ class Takeover(unittest.TestCase):
                     break
         self.assertEqual(r['state'],'completed',[(t['at'],t['vars'].get('error'),t.get('assistant_wait')) for t in r['tokens']])
         self.assertEqual(r['result']['disposition'],'completed',r['result']['result_code'])
-        self.assertEqual(turns,list(range(1,16)))
-        self.assertEqual(reviews,[(1,'local'),(5,'local'),(10,'local'),(15,'local'),(15,'chatgpt')])
-        self.assertEqual(takeovers,[15])
+        self.assertEqual(turns, list(range(1, limit + 1)))
+        self.assertEqual(reviews, [(attempt, 'local') for attempt in expected_reviews] + [(limit, 'chatgpt')])
+        self.assertEqual(takeovers, [limit])
         item=self.execute(lambda tx:tx.need('work','coding-task'))
         self.assertEqual(item['state'],'accepted')
         self.assertIn('Source — value.py now sets x to 2 | Tests — test_value.py asserts the returned value',

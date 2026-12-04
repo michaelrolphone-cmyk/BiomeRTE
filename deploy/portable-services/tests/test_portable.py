@@ -15,12 +15,13 @@ from urllib.error import HTTPError
 ROOT = Path(__file__).resolve().parents[3]
 PORTABLE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PORTABLE), str(PORTABLE / "source")]
-# The Docker build copies this one independently maintained stdlib client.
+# The Docker image overlays these maintained modules onto its captured closure.
 import biomerte
-spec = importlib.util.spec_from_file_location("biomerte.host_io_client", ROOT / "biomerte/host_io_client.py")
-host_client = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = host_client
-spec.loader.exec_module(host_client)
+for name in ("host_io_client", "configuration_client", "configuration_profiles"):
+    spec = importlib.util.spec_from_file_location("biomerte." + name, ROOT / "biomerte" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
 from biomerte.host_io_client import ClockBounds
 from biomerte.rover import Rover
 from biomerte.stream_router import Session, frame

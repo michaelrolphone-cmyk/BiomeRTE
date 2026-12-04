@@ -550,6 +550,6 @@ async def serve(config):
 
 if __name__ == '__main__':
     import sys
-    with open(sys.argv[1]) as source:
-        asyncio.run(serve(json.load(source)))
+    from .configuration_profiles import load_service_config
+    asyncio.run(serve(load_service_config(sys.argv[1], 'stream-router')))
 

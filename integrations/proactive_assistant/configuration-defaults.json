@@ -1,0 +1,17 @@
+[
+  {
+    "namespace": "assistant.development",
+    "key": "worker_policy",
+    "value": {
+      "local_attempts_per_review": 5,
+      "review_rounds": 3,
+      "early_candidate_review": false,
+      "retry_seconds": 60
+    }
+  },
+  {
+    "namespace": "assistant.idle_wait",
+    "key": "backlog_check_seconds",
+    "value": 3600
+  }
+]

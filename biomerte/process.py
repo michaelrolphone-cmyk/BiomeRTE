@@ -1,11 +1,12 @@
 """Versioned executable processes. Routines and BPMN imports target the same graph."""
 import copy
 import json
+import math
 import operator
 import time
 from .api import op, ident, schema, validate, invoke
 from .store import Fault, uid, digest, text
-from . import providers, continuation, delegation_evidence
+from . import providers, continuation, delegation_evidence, process_config
 from .work import ready
 
 TYPES = set('start end fail set choose fork join service call human message delegate signal timer each select'.split())
@@ -109,10 +110,19 @@ def validate_graph(g):
 def publish(tx, ctx, name, graph):
     """Publish an immutable graph revision. Existing runs retain their revision and call graph."""
     ident(name)
+    graph = process_config.lower_config(graph)
     validate_graph(graph)
+    if name == process_config.VALIDATOR and graph != process_config.validation_graph():
+        raise Fault('Reserved configuration validation process')
     calls = {}
     for n in graph['nodes'].values():
         if n['type'] == 'call':
+            if n['process'] == process_config.VALIDATOR and n['process'] not in calls:
+                validator = process_config.validation_graph()
+                if tx.get('definitions', n['process']) is None:
+                    publish(tx, ctx, n['process'], validator)
+                elif tx.need('definitions', n['process'])['rev'] != digest([n['process'], validator, {}]):
+                    raise Fault('Configuration validation process differs from its expected definition')
             child = tx.need('definitions', n['process'])
             calls[n['process']] = child['rev']
     rev = digest([name, graph, calls])
@@ -285,6 +295,18 @@ def finish(tx, ctx, run, state, result):
     tx.emit('process.' + state, {'run': run['id'], 'process': run['name']})
 
 
+def timer_deadline(start, seconds):
+    if type(start) not in (int, float) or type(seconds) not in (int, float) or seconds < 0:
+        raise Fault('Timer requires a timestamp and a nonnegative numeric duration')
+    try:
+        deadline = start + seconds
+        if not math.isfinite(start) or not math.isfinite(seconds) or not math.isfinite(deadline):
+            raise Fault('Timer duration and deadline must be finite')
+    except OverflowError:
+        raise Fault('Timer duration or deadline exceeds the supported numeric range') from None
+    return deadline
+
+
 def advance(tx, ctx, r, t, n, version):
     """Advance one token. Return False for an unchanged durable wait."""
     kind, variables = n['type'], t['vars']
@@ -436,14 +458,10 @@ def advance(tx, ctx, r, t, n, version):
             if 'seconds' in n:
                 start = ev(n.get('from', time.time()))
                 seconds = ev(n['seconds'])
-                if type(start) not in (float, int) or type(seconds) not in (float, int) or seconds < 0:
-                    raise Fault('Signal timer requires a timestamp and a nonnegative duration')
-                deadlines.append(start + seconds)
+                deadlines.append(timer_deadline(start, seconds))
             until = ev(n.get('until'))
             if until is not None:
-                deadlines.append(until)
-            if any(type(d) not in (float, int) for d in deadlines):
-                raise Fault('Signal timer deadline must be a timestamp')
+                deadlines.append(timer_deadline(until, 0))
             t['signal'] = {'cursor': cursor, 'topics': topics, 'deadline': min(deadlines, default=None)}
             if n.get('due_timer_first') and 'seconds' in n:
                 t['signal']['duration_deadline'] = start + seconds
@@ -479,10 +497,8 @@ def advance(tx, ctx, r, t, n, version):
     elif kind == 'timer':
         if 'delay_id' not in t:
             seconds = ev(n['seconds'])
-            if not isinstance(seconds, (int, float)) or seconds < 0:
-                raise Fault('Invalid delay')
+            t['deadline'] = timer_deadline(time.time(), seconds)
             t['delay_id'], t['seconds'] = uid(), seconds
-            t['deadline'] = time.time() + seconds
             ctx.app.timer_anchors[t['delay_id']] = time.monotonic()
             return True
         if 'deadline' not in t:

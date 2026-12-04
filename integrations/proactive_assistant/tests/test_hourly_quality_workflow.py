@@ -117,6 +117,7 @@ class HourlyQualityWorkflow(unittest.TestCase):
         return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}
 
     def serve(self):
+        self.config_fixture.serve(self.app)
         inbox = self.app.call('provider.poll', {'provider': 'fixture-provider'})
         for fence in inbox['fences']:
             self.call('cap.fenced', provider='fixture-provider', lease=fence['id'], generation=fence['generation'])

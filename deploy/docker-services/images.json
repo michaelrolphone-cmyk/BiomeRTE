@@ -46,6 +46,20 @@
       ]
     },
     {
+      "id": "configuration",
+      "dockerfile": "deploy/configuration/Dockerfile",
+      "platforms": [
+        "linux/arm64",
+        "linux/arm/v7",
+        "linux/amd64"
+      ],
+      "base_argument": "PYTHON_IMAGE",
+      "base_image": "python:3.11-alpine@sha256:7fbad8e4652eae0186429a6f26cf5b23e27e8c6fd7ac4d0cfd7a6988cdeea1e1",
+      "smoke": [
+        "check"
+      ]
+    },
+    {
       "id": "worker-docker-cli",
       "dockerfile": "deploy/workers/docker-cli/Dockerfile",
       "platforms": [
