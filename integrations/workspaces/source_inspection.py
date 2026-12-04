@@ -229,6 +229,94 @@ def around(path, blob, lines, line, radius, budget):
     return excerpt(path, blob, lines, before, line + radius - before + 1, budget)
 
 
+IDENTIFIER = r'[A-Za-z_][A-Za-z0-9_]{2,95}'
+SYMBOL_REF = re.compile(r'`(?:[A-Za-z_0-9]+(?:::|\.))*(' + IDENTIFIER + r')(?:\(\))?`|\b(' + IDENTIFIER + r')\s*\(')
+COMMON_SYNTAX = {'for', 'while', 'switch', 'return', 'sizeof', 'static_cast', 'if', 'else',
+                 'assert', 'raise', 'range', 'len', 'print', 'function', 'defined'}
+
+
+def source_symbols(lines, line, supplied):
+    if re.fullmatch(IDENTIFIER, supplied):
+        return [supplied]
+    found = []
+    for distance in (0, -1, 1, -2, 2, -3, 3, -4, 4):
+        at = line - 1 + distance
+        if 0 <= at < len(lines):
+            for match in SYMBOL_REF.finditer(lines[at][:2048]):
+                symbol = match[1] or match[2]
+                if symbol not in COMMON_SYNTAX and symbol not in found:
+                    found.append(symbol)
+                    if len(found) == 3:
+                        return found
+    return found
+
+
+def name_terms(name):
+    spaced = re.sub(r'([a-z0-9])([A-Z])', r'\1_\2', name)
+    return set(re.findall(r'[a-z0-9]+', spaced.lower()))
+
+
+def context_role(path):
+    terms = name_terms(path)
+    if terms & {'bench', 'benchmark', 'benchmarks', 'fixture', 'fixtures', 'mock', 'mocks', 'examples', 'testdata'}:
+        return 'support'
+    if PurePosixPath(path).suffix.lower() in ('.md', '.rst') or terms & {'docs', 'documentation'}:
+        return 'doc'
+    if terms & {'test', 'tests', 'spec', 'specs'}:
+        return 'test'
+    return 'source'
+
+
+def symbol_anchors(repo, commit, index, path, symbols, hints, read_peer):
+    if not symbols:
+        return {}
+    # Only eligible tracked files participate in the literal Git search. Bound the
+    # follow-up blob reads even when a common name occurs in thousands of files.
+    paths = list(index)
+    flags = [v for sym in symbols for v in ('-e', sym)]
+    matches = set()
+    prefix = (commit + ':').encode()
+    for start in range(0, len(paths), 128):
+        raw = git(repo, '--literal-pathspecs', 'grep', '-I', '-F', '-w', '-l', '-z', *flags, commit,
+                  '--', *paths[start:start+128], allow_no_match=True)
+        matches.update(v[len(prefix):].decode('utf-8', 'replace') for v in raw.split(b'\0') if v.startswith(prefix))
+    matches.discard(path)
+    terms = set().union(*(name_terms(s) for s in symbols))
+    refs = re.compile(r'\b(?:' + '|'.join(map(re.escape, symbols)) + r')\b', re.ASCII)
+    definitions = re.compile(r'\b(?:def|fn|func|function|class|struct)\s+' + refs.pattern
+                             + r'|' + refs.pattern + r'\s*\([^;{}]*\)\s*(?:const\s*)?(?:\{|=>)')
+    assertion = re.compile(r'\b(?:assert\w*|EXPECT_\w+|ASSERT_\w+|REQUIRE|CHECK|expect)\b', re.I)
+    by_role = {}
+    for role, limit in (('source', 3), ('test', 2), ('doc', 2), ('support', 1)):
+        candidates = [p for p in matches if p in index and context_role(p) == role]
+        candidates.sort(key=lambda p: (-len(terms & name_terms(PurePosixPath(p).stem)), p not in hints, p))
+        ranked = []
+        for candidate in candidates[:limit]:
+            best = None
+            for n, text in enumerate(read_peer(candidate), 1):
+                text = text[:LINE_CHARS]
+                hit = refs.search(text)
+                if not hit:
+                    continue
+                # Prefer a declaration for implementation or an assertion for tests;
+                # otherwise locate the closest subject, never its substring or line one.
+                strong = (role == 'source' and bool(definitions.search(text))
+                          or role == 'test' and bool(assertion.search(text)))
+                priority = (not strong, symbols.index(hit.group()), n)
+                if best is None or priority < best:
+                    best = priority
+            if best:
+                ranked.append((best[0], best[1], -len(terms & name_terms(PurePosixPath(candidate).stem)),
+                               candidate not in hints, candidate, best[2]))
+        by_role[role] = [(p, anchor) for *_, p, anchor in sorted(ranked)]
+    # Spend the first two peer windows on production behavior and its check. The
+    # third can show a caller or documented contract before considering weak hints.
+    first = by_role['source'][:1] + by_role['test'][:1]
+    remaining = (by_role['source'][1:] + by_role['doc'] if context_role(path) == 'doc'
+                 else by_role['doc'] + by_role['source'][1:])
+    return dict(first + remaining + by_role['test'][1:] + by_role['support'])
+
+
 def context(repo, commit, index, args):
     path, line = args['path'], args['line']
     if path not in index:
@@ -238,31 +326,25 @@ def context(repo, commit, index, args):
         raise ValueError('Location outside pinned source')
     primary = around(path, index[path], lines, line, 45, 5200)
     hints = [p for p in args.get('related_paths', []) if p in index and p != path]
-    symbol = args.get('symbol', '')
-    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{2,95}', symbol):
-        candidates = re.findall(r'\b([A-Za-z_][A-Za-z0-9_]{2,95})\s*\(', lines[line-1])
-        symbol = next((s for s in candidates if s not in {'for', 'while', 'switch', 'return', 'sizeof'}), '')
-    matches = []
-    if symbol:
-        prefix = (commit + ':').encode()
-        paths = list(index)
-        for start in range(0, len(paths), 128):
-            raw = git(repo, '--literal-pathspecs', 'grep', '-I', '-F', '-w', '-l', '-z',
-                      '-e', symbol, commit, '--', *paths[start:start+128], allow_no_match=True)
-            matches.extend(v[len(prefix):].decode('utf-8', 'replace')
-                           for v in raw.split(b'\0') if v.startswith(prefix))
-        matches = [p for p in matches if p in index and p != path]
-        matches.sort(key=lambda p: (-len(words(p) & words(path)), p))
+    cached = {}
+
+    def read_peer(candidate):
+        if candidate not in cached and len(cached) < 8:
+            cached[candidate] = read_lines(repo, index[candidate])
+        return cached.get(candidate, ())
+
+    symbols = source_symbols(lines, line, args.get('symbol', ''))
+    anchors = symbol_anchors(repo, commit, index, path, symbols, hints, read_peer)
     peers = nearby(index, path)
-    candidates = list(dict.fromkeys(hints[:1] + matches[:2] + hints[1:] + peers))
+    candidates = list(dict.fromkeys([*anchors, *hints, *peers]))
     excerpts = [primary]
     for candidate in candidates[:8]:
-        other = read_lines(repo, index[candidate])
+        other = read_peer(candidate)
         if not other:
             continue
-        anchor = next((n for n, value in enumerate(other, 1) if symbol and symbol in value), 1)
+        anchor = anchors.get(candidate, 1)
         part = around(candidate, index[candidate], other, anchor, 14, 1450)
-        part['relationship'] = ('symbol reference' if candidate in matches else
+        part['relationship'] = ('symbol reference' if candidate in anchors else
                                 'requested context' if candidate in hints else 'related name or directory')
         excerpts.append(part)
         if len(excerpts) >= 4:

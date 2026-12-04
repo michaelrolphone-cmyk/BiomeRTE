@@ -99,15 +99,16 @@ class HourlyQualityWorkflow(unittest.TestCase):
         self.assertEqual(context['commit'], self.pin)
         excerpts = {e['path']: e['lines'] for e in context['excerpts']}
         self.assertIn(self.primary['quote'], excerpts[self.primary['path']])
-        if 'category' in context['response_schema']['properties']:
+        if 'note' in context['response_schema']['properties']:
+            self.assertEqual(context['direct_inference'], {'reasoning': 'off', 'max_output_tokens': 320})
             self.history.append('screen')
-            answer = {'category': 'correctness', 'title': 'Count loses a row', 'observation': 'Count subtracts one.',
-                      'impact': 'A singleton displays zero.', 'location': self.primary, 'symbol': 'count',
-                      'related_paths': [self.secondary['path']]}
+            answer = dict(self.primary, note='Check how many rows callers expect.')
         else:
+            self.assertNotIn('direct_inference', context)
             self.history.append('examine')
             self.assertIn(self.secondary['quote'], excerpts[self.secondary['path']])
-            answer = {'decision': 'confirmed', 'analysis': 'A singleton is expected to have count one.',
+            answer = {'decision': 'confirmed', 'category': 'correctness', 'title': 'Count loses a row',
+                      'impact': 'A singleton displays zero.', 'analysis': 'A singleton is expected to have count one.',
                       'counterevidence': 'Neither caller nor contract specifies an excluded header.',
                       'citations': [self.primary, self.secondary]}
         return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}

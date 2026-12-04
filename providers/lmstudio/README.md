@@ -115,11 +115,20 @@ The ownership review on 2026-11-04 stopped after a 9,961-token prompt filled
 its 16,384-token loaded window (server n_tokens=16383, truncated=1), despite
 max_tokens=-1. Output-token limits and the model's loaded context are separate.
 
-Text-only requests now run through context_recovery.py and context_memory.py.
+By default, text-only requests run through context_recovery.py and context_memory.py.
 The existing shared ModelRuntime admission covers discovery, memory measurement,
 model resize, prediction and verification, preserving LLM/image serialization.
 The requested task model is preserved and different-model replies are rejected.
 Installations without the optional coordinator keep standalone loading behavior.
+
+A BPMN activity requesting a structured, text-only workflow reply can set
+`context.direct_inference` to `{"reasoning":"off"}`. It may supply a positive
+`max_output_tokens` alongside `reasoning` for that activity. This uses stateless
+native LM Studio chat on the same admitted model with no integrations. The
+adapter checks a single final JSON object against the workflow's closed, flat
+schema. Supported property types are string, integer, number, boolean and
+null. The receipt records the actual model and native token counts, including
+confirmation of zero reasoning tokens.
 
 On macOS every admitted request chooses **32K or 64K** from fresh RAM and memory
 pressure measurements, never from the previous request's remembered capacity.

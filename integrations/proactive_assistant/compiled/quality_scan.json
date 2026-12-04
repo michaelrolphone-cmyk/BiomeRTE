@@ -59,6 +59,11 @@
     "prepare_screen": {
       "type": "service",
       "args": {
+        "triage": true,
+        "direct_inference": {
+          "reasoning": "off",
+          "max_output_tokens": 320
+        },
         "frame": {
           "$": "frame"
         },
@@ -195,7 +200,7 @@
           "to": "reserve_review"
         }
       ],
-      "default": "no_finding"
+      "default": "local_conclusion"
     },
     "reserve_review": {
       "type": "service",
@@ -272,6 +277,15 @@
       "type": "end",
       "result": {
         "state": "superseded",
+        "task_id": ""
+      }
+    },
+    "local_conclusion": {
+      "type": "end",
+      "result": {
+        "state": {
+          "$": "frame.local_decision"
+        },
         "task_id": ""
       }
     },
