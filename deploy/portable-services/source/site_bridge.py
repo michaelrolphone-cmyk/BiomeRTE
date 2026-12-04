@@ -228,21 +228,35 @@ class SiteBridge:
             value = await self.snapshot(body.get('map_id'), body.get('revision'))
             return web.json_response(value)
 
-        async def spider_reply(source, data):
+        async def bind_spider(source):
+            if hasattr(source, 'bind_motion'):
+                return await source.bind_motion()
+            return getattr(source, 'motion_request', None)
+
+        async def spider_reply(command, data):
             value = None
             try:
                 value = json.loads(data)
                 if not isinstance(value,dict):
                     raise ValueError('invalid_request')
-                return await source.motion_request(value)
+                if command is None:
+                    raise ValueError('motion_stream_unavailable')
+                return await command(value)
             except (ValueError, RuntimeError) as error:
                 return dict(type='spider.error', robot_id='spider',
                             id=value.get('id') if isinstance(value,dict) else None,
                             reason=str(error)[:120])
 
+        async def write_spider(socket, value):
+            await socket.send_json(value)
+            if value.get('type') == 'spider.error' and value.get('reason') == 'superseded_controller_fence':
+                # The client reconnects and binds the replacement grant for a fresh input.
+                await socket.close(code=1012, message=b'Controller placement changed')
+
         async def spider_control(request):
             if self.spider is None:
                 raise web.HTTPNotFound()
+            command = await bind_spider(self.spider)
             socket = web.WebSocketResponse(heartbeat=20, max_msg_size=4096)
             await socket.prepare(request)
             async with self.spider.motion_updates() as observations:
@@ -252,7 +266,7 @@ class SiteBridge:
 
                 async def write(value):
                     async with writing:
-                        await socket.send_json(value)
+                        await write_spider(socket, value)
 
                 async def publish():
                     while True:
@@ -283,7 +297,7 @@ class SiteBridge:
                                     id=value.get('id') if isinstance(value, dict) else None,
                                     reason='motion_request_limit'))
                                 continue
-                        task = asyncio.create_task(spider_reply(self.spider, message.data))
+                        task = asyncio.create_task(spider_reply(command, message.data))
                         inflight.add(task)
                         task.add_done_callback(completed.put_nowait)
 
@@ -304,6 +318,7 @@ class SiteBridge:
             source = self.spider if lane == 'spider' else self.rover
             if source is None or lane not in ('vision', 'map', 'control', 'spider'):
                 raise web.HTTPNotFound()
+            command = await bind_spider(source) if lane == 'spider' else None
             socket = web.WebSocketResponse(heartbeat=20, max_msg_size=4096)
             await socket.prepare(request)
             status_queue = asyncio.Queue(1)
@@ -350,7 +365,7 @@ class SiteBridge:
                     previously_held = False
                     async for message in socket:
                         if lane == 'spider' and message.type == web.WSMsgType.TEXT:
-                            await socket.send_json(await spider_reply(source, message.data))
+                            await write_spider(socket, await spider_reply(command, message.data))
                             continue
                         if lane != 'control':continue
                         if message.type != web.WSMsgType.TEXT:continue

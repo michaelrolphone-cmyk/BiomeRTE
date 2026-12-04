@@ -115,9 +115,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_transport.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody.",
-      "bytes": 22524,
-      "packaged_sha256": "f41cc600486fdbbbfc89a68dd4489da7d42020ea1d3b0a8b2e0d6fd2d88c68e3",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody. Spider browser sockets bind the local provider placement at connection.",
+      "bytes": 25599,
+      "packaged_sha256": "06891dd7fb67dde712ab06e0b16176d9853e1a5f33ac1bcbc29c3939fcf2cbd3",
       "path": "site_bridge.py",
       "sha256": "7e1724fd22caf289e275dbcc763a916a7c8b8ceb07393bf5a769eb1e9a30c217",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/site_bridge.py"
