@@ -9,7 +9,7 @@
     <bpmn:sequenceFlow id="permitted_no" sourceRef="permitted" targetRef="superseded" />
     <bpmn:serviceTask id="prepare" name="Select an enrolled repository and cursor" b:operation="assistant.quality_prepare" b:args="{&quot;frame&quot;:{&quot;$&quot;:&quot;input.frame&quot;}}" b:save="frame" b:onError="failed" />
     <bpmn:serviceTask id="read_source" name="Read a bounded source page at a pinned revision" b:contract="git.mcp.call:1" b:resourceRef="frame.git_resource" b:leaseScope="activity" b:captureOutcome="true" b:args="{&quot;$&quot;:&quot;frame.scan_args&quot;}" b:save="source" b:onError="failed" />
-    <bpmn:serviceTask id="prepare_screen" name="Prepare local inspection from source evidence" b:operation="assistant.quality_screen" b:args="{&quot;triage&quot;:true,&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;},&quot;source&quot;:{&quot;$&quot;:&quot;source&quot;}}" b:save="frame" b:onError="failed" />
+    <bpmn:serviceTask id="prepare_screen" name="Prepare local inspection from source evidence" b:operation="assistant.quality_screen" b:args="{&quot;triage&quot;:true,&quot;reasoning&quot;:&quot;off&quot;,&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;},&quot;source&quot;:{&quot;$&quot;:&quot;source&quot;}}" b:save="frame" b:onError="failed" />
     <bpmn:exclusiveGateway id="has_source" default="has_source_no" />
     <bpmn:sequenceFlow id="has_source_to_screen_source" sourceRef="has_source" targetRef="screen_source">
       <bpmn:conditionExpression>{"$":"frame.has_source"}</bpmn:conditionExpression>
@@ -30,7 +30,7 @@
     <bpmn:sequenceFlow id="confirmed_to_reserve_review" sourceRef="confirmed" targetRef="reserve_review">
       <bpmn:conditionExpression>{"$":"frame.confirmed"}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="confirmed_no" sourceRef="confirmed" targetRef="no_finding" />
+    <bpmn:sequenceFlow id="confirmed_no" sourceRef="confirmed" targetRef="local_conclusion" />
     <bpmn:serviceTask id="reserve_review" name="Coalesce outstanding reviews of the same finding" b:operation="assistant.maintenance_review_slot" b:args="{&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;}}" b:save="slot" b:onError="failed" />
     <bpmn:exclusiveGateway id="new_review" default="new_review_no" />
     <bpmn:sequenceFlow id="new_review_to_verify_finding" sourceRef="new_review" targetRef="verify_finding">
@@ -41,6 +41,7 @@
     <bpmn:serviceTask id="queue_verified" name="Record ChatGPT’s disposition and queue its approved task" b:operation="assistant.maintenance_queue" b:args="{&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;},&quot;review&quot;:{&quot;$&quot;:&quot;review&quot;}}" b:save="result" b:onError="failed" />
     <bpmn:endEvent id="done" b:result="{&quot;state&quot;:{&quot;$&quot;:&quot;result.state&quot;},&quot;task_id&quot;:{&quot;$&quot;:&quot;result.task_id&quot;}}" />
     <bpmn:endEvent id="superseded" b:result="{&quot;state&quot;:&quot;superseded&quot;,&quot;task_id&quot;:&quot;&quot;}" />
+    <bpmn:endEvent id="local_conclusion" b:result="{&quot;state&quot;:{&quot;$&quot;:&quot;frame.local_decision&quot;},&quot;task_id&quot;:&quot;&quot;}" />
     <bpmn:endEvent id="no_finding" b:result="{&quot;state&quot;:&quot;no_finding&quot;,&quot;task_id&quot;:&quot;&quot;}" />
     <bpmn:endEvent id="already_reviewed" b:result="{&quot;state&quot;:&quot;already_reviewed&quot;,&quot;task_id&quot;:&quot;&quot;}" />
     <bpmn:endEvent id="failed" b:result="{&quot;state&quot;:&quot;failed&quot;,&quot;task_id&quot;:&quot;&quot;,&quot;error&quot;:{&quot;$&quot;:&quot;error&quot;}}" />
