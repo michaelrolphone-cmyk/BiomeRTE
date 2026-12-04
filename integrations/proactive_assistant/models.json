@@ -18423,33 +18423,6 @@
         "effects": "none"
       },
       {
-        "id": "quality_scan__retry_conclude",
-        "short": "retry_conclude",
-        "kind": "serviceTask",
-        "label": "Retry: Persist evidence supporting the local conclusion",
-        "detail": "",
-        "call": null,
-        "effects": "none"
-      },
-      {
-        "id": "quality_scan__conclude",
-        "short": "conclude",
-        "kind": "serviceTask",
-        "label": "Persist evidence supporting the local conclusion",
-        "detail": "",
-        "call": null,
-        "effects": "none"
-      },
-      {
-        "id": "quality_scan__confirmed",
-        "short": "confirmed",
-        "kind": "exclusiveGateway",
-        "label": "Confirmed",
-        "detail": "",
-        "call": null,
-        "effects": "none"
-      },
-      {
         "id": "quality_scan__reserve_review",
         "short": "reserve_review",
         "kind": "serviceTask",
@@ -18504,15 +18477,6 @@
         "effects": "none"
       },
       {
-        "id": "quality_scan__local_conclusion",
-        "short": "local_conclusion",
-        "kind": "endEvent",
-        "label": "Local conclusion",
-        "detail": "",
-        "call": null,
-        "effects": "none"
-      },
-      {
         "id": "quality_scan__no_finding",
         "short": "no_finding",
         "kind": "endEvent",
@@ -18535,6 +18499,141 @@
         "short": "failed",
         "kind": "endEvent",
         "label": "Failed",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__estimate",
+        "short": "estimate",
+        "kind": "serviceTask",
+        "label": "Record the initial explanation and choose a check",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__retry_estimate",
+        "short": "retry_estimate",
+        "kind": "serviceTask",
+        "label": "Record the retried estimate",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__reserve_proof",
+        "short": "reserve_proof",
+        "kind": "serviceTask",
+        "label": "Coalesce reviews for the same evidence",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__needs_proof",
+        "short": "needs_proof",
+        "kind": "exclusiveGateway",
+        "label": "Is this finding awaiting a decision?",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__read_proof",
+        "short": "read_proof",
+        "kind": "serviceTask",
+        "label": "Look up evidence that can test the explanation at its exact revision",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__prepare_proof",
+        "short": "prepare_proof",
+        "kind": "serviceTask",
+        "label": "Return the explanation and fresh source evidence to the selected model",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__prove_explanation",
+        "short": "prove_explanation",
+        "kind": "serviceTask",
+        "label": "Prove or revise the estimate",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__explain_retry",
+        "short": "explain_retry",
+        "kind": "serviceTask",
+        "label": "Return the rejected proof's specific validation error",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__retry_proof",
+        "short": "retry_proof",
+        "kind": "serviceTask",
+        "label": "Retry an unusable proof response",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__assess_proof",
+        "short": "assess_proof",
+        "kind": "serviceTask",
+        "label": "Validate cited proof and settle a demonstrated outcome",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__assess_retry",
+        "short": "assess_retry",
+        "kind": "serviceTask",
+        "label": "Validate the retried proof",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__settled",
+        "short": "settled",
+        "kind": "exclusiveGateway",
+        "label": "Did the selected model establish the outcome?",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__local_result",
+        "short": "local_result",
+        "kind": "endEvent",
+        "label": "Local result",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__unresolved",
+        "short": "unresolved",
+        "kind": "serviceTask",
+        "label": "Preserve the evidence and the reason verification could not finish",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__unresolved_proof",
+        "short": "unresolved_proof",
+        "kind": "serviceTask",
+        "label": "Preserve the rejected proof for independent review",
         "detail": "",
         "call": null,
         "effects": "none"
@@ -18566,18 +18665,6 @@
         "label": ""
       },
       {
-        "id": "quality_scan__screen_source_on_error",
-        "source": "quality_scan__screen_source",
-        "target": "quality_scan__retry_screen_source",
-        "label": "On error"
-      },
-      {
-        "id": "quality_scan__candidate_on_error",
-        "source": "quality_scan__candidate",
-        "target": "quality_scan__retry_screen_source",
-        "label": "On error"
-      },
-      {
         "id": "quality_scan__has_candidate_to_read_context",
         "source": "quality_scan__has_candidate",
         "target": "quality_scan__read_context",
@@ -18587,30 +18674,6 @@
         "id": "quality_scan__has_candidate_no",
         "source": "quality_scan__has_candidate",
         "target": "quality_scan__no_finding",
-        "label": ""
-      },
-      {
-        "id": "quality_scan__examine_context_on_error",
-        "source": "quality_scan__examine_context",
-        "target": "quality_scan__retry_examine_context",
-        "label": "On error"
-      },
-      {
-        "id": "quality_scan__conclude_on_error",
-        "source": "quality_scan__conclude",
-        "target": "quality_scan__retry_examine_context",
-        "label": "On error"
-      },
-      {
-        "id": "quality_scan__confirmed_to_reserve_review",
-        "source": "quality_scan__confirmed",
-        "target": "quality_scan__reserve_review",
-        "label": ""
-      },
-      {
-        "id": "quality_scan__confirmed_no",
-        "source": "quality_scan__confirmed",
-        "target": "quality_scan__local_conclusion",
         "label": ""
       },
       {
@@ -18692,30 +18755,6 @@
         "label": ""
       },
       {
-        "id": "quality_scan__retry_examine_context_to_conclude",
-        "source": "quality_scan__retry_examine_context",
-        "target": "quality_scan__retry_conclude",
-        "label": ""
-      },
-      {
-        "id": "quality_scan__examine_context_to_conclude",
-        "source": "quality_scan__examine_context",
-        "target": "quality_scan__conclude",
-        "label": ""
-      },
-      {
-        "id": "quality_scan__retry_conclude_to_confirmed",
-        "source": "quality_scan__retry_conclude",
-        "target": "quality_scan__confirmed",
-        "label": ""
-      },
-      {
-        "id": "quality_scan__conclude_to_confirmed",
-        "source": "quality_scan__conclude",
-        "target": "quality_scan__confirmed",
-        "label": ""
-      },
-      {
         "id": "quality_scan__reserve_review_to_new_review",
         "source": "quality_scan__reserve_review",
         "target": "quality_scan__new_review",
@@ -18732,10 +18771,118 @@
         "source": "quality_scan__queue_verified",
         "target": "quality_scan__done",
         "label": ""
+      },
+      {
+        "id": "quality_scan__examine_context_to_estimate",
+        "source": "quality_scan__examine_context",
+        "target": "quality_scan__estimate",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__retry_examine_context_to_retry_estimate",
+        "source": "quality_scan__retry_examine_context",
+        "target": "quality_scan__retry_estimate",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__estimate_to_reserve_proof",
+        "source": "quality_scan__estimate",
+        "target": "quality_scan__reserve_proof",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__retry_estimate_to_reserve_proof",
+        "source": "quality_scan__retry_estimate",
+        "target": "quality_scan__reserve_proof",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__reserve_proof_to_needs_proof",
+        "source": "quality_scan__reserve_proof",
+        "target": "quality_scan__needs_proof",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__needs_proof_to_read_proof",
+        "source": "quality_scan__needs_proof",
+        "target": "quality_scan__read_proof",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__needs_proof_else",
+        "source": "quality_scan__needs_proof",
+        "target": "quality_scan__already_reviewed",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__read_proof_to_prepare_proof",
+        "source": "quality_scan__read_proof",
+        "target": "quality_scan__prepare_proof",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__prepare_proof_to_prove_explanation",
+        "source": "quality_scan__prepare_proof",
+        "target": "quality_scan__prove_explanation",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__explain_retry_to_retry_proof",
+        "source": "quality_scan__explain_retry",
+        "target": "quality_scan__retry_proof",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__prove_explanation_to_assess_proof",
+        "source": "quality_scan__prove_explanation",
+        "target": "quality_scan__assess_proof",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__retry_proof_to_assess_retry",
+        "source": "quality_scan__retry_proof",
+        "target": "quality_scan__assess_retry",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__assess_proof_to_settled",
+        "source": "quality_scan__assess_proof",
+        "target": "quality_scan__settled",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__assess_retry_to_settled",
+        "source": "quality_scan__assess_retry",
+        "target": "quality_scan__settled",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__settled_to_local_result",
+        "source": "quality_scan__settled",
+        "target": "quality_scan__local_result",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__settled_else",
+        "source": "quality_scan__settled",
+        "target": "quality_scan__reserve_review",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__unresolved_to_reserve_review",
+        "source": "quality_scan__unresolved",
+        "target": "quality_scan__reserve_review",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__unresolved_proof_to_reserve_review",
+        "source": "quality_scan__unresolved_proof",
+        "target": "quality_scan__reserve_review",
+        "label": ""
       }
     ],
     "group": "Controller",
-    "notes": "The local model selects pinned evidence rows. An unsuccessful pass can be retried once. Explicit checkout instructions that conflict with two pinned tree reads reach ChatGPT with the local judgment. ChatGPT decides whether a repair should enter the ordinary backlog.",
+    "notes": "The configured local model receives its own preliminary explanation, searches pinned evidence, and proves or revises its estimate. Valid confirmations queue work and valid dismissals close locally. ChatGPT receives inconclusive or unusable proofs with their source context.",
     "contract": {
       "inputs": [
         "frame"

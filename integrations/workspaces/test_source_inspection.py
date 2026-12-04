@@ -94,6 +94,28 @@ class SourceInspection(unittest.TestCase):
                 self.inspect('context', commit=self.pin, path=path, line=1)
         self.assertEqual(github_provider.TOOLS[-1]['inputSchema'], source.SCHEMA)
 
+    def test_proof_search_is_literal_and_pinned_and_reports_its_scope(self):
+        focal = dict(commit=self.pin, path='src/report.py', line=2)
+        changed = self.repo / 'src/report.py'
+        changed.write_text('def replaced(): return None\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'replace implementation')
+        result = self.inspect('proof', **focal, query='make_report(', inspect_path='tests/test_report.py')
+        search = result['proof_search']
+        self.assertEqual(result['commit'], self.pin)
+        self.assertEqual(search['matching_files'], 3)
+        self.assertEqual(set(search['example_paths']), {'docs/REPORT.md', 'src/report.py', 'tests/test_report.py'})
+        self.assertTrue(search['path_tracked'])
+        self.assertGreaterEqual(search['eligible_files'], search['matching_files'])
+        self.assertIn('return list(items)', result['excerpts'][0]['text'])
+        absent = self.inspect('proof', **focal, query='make_report.*', inspect_path='tests/missing.py')
+        self.assertEqual(absent['proof_search']['matching_files'], 0)
+        self.assertFalse(absent['proof_search']['path_tracked'])
+        for change in ({'query': 'a\nb'}, {'query': 'x'}, {'query': 'ok', 'inspect_path': '../elsewhere'},
+                       {'query': 'ok', 'inspect_path': 'src/credentials/helpers.py'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.inspect('proof', **focal, **change)
+
     def test_document_checks_are_pinned_and_alternate_with_ordinary_source(self):
         doc = 'docs/REPORT.md'
         (self.repo / doc).write_text('Run from the checkout:\npython tools/first.py\n'
@@ -121,6 +143,11 @@ class SourceInspection(unittest.TestCase):
         self.assertNotIn('checkout_check', new)
         old = self.inspect('context', commit=page['commit'], path=doc, line=3)
         self.assertEqual(old['checkout_check'], check)
+        proof = self.inspect('proof', commit=page['commit'], path=doc, line=3, query='git ls-files')
+        self.assertEqual(proof['checkout_check'], check)
+        self.assertEqual(proof['proof_search']['matching_files'], 0)
+        self.assertEqual(proof['proof_search']['documented_script'],
+                         {'literal': 'missing.py', 'matching_files': 1, 'example_paths': [doc]})
 
     def test_distant_same_file_definition_precedes_unrelated_identically_named_function(self):
         path = 'src/dashboard.c'

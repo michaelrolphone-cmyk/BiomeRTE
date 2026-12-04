@@ -35,13 +35,14 @@ SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     'required': ['mode', 'project', 'base_branch'],
     'properties': {
-        'mode': {'type': 'string', 'enum': ['scan', 'context']},
+        'mode': {'type': 'string', 'enum': ['scan', 'context', 'proof']},
         'project': {'type': 'string'}, 'base_branch': {'type': 'string'},
         'cursor': {'type': 'object', 'additionalProperties': False, 'properties': {
             'path': {'type': 'string'}, 'line': {'type': 'integer', 'minimum': 1}}},
         'commit': {'type': 'string', 'pattern': '^[0-9a-f]{40}$'},
         'path': {'type': 'string'}, 'line': {'type': 'integer', 'minimum': 1},
         'symbol': {'type': 'string'}, 'related_paths': {'type': 'array', 'items': {'type': 'string'}},
+        'query': {'type': 'string'}, 'inspect_path': {'type': 'string'},
         'probe': PROBE_SCHEMA,
     },
 }
@@ -79,8 +80,10 @@ def validate(args):
                     or 'line' in probe and (type(probe['line']) is not int or probe['line'] < 0)
                     or any(type(probe[k]) is not bool for k in ('ordinary_next', 'complete') if k in probe)):
                 raise ValueError('Invalid document inspection cursor')
-    elif args['mode'] == 'context':
-        if (args.keys() - (SCHEMA['properties'].keys() - {'cursor', 'probe'})
+    elif args['mode'] in ('context', 'proof'):
+        fields = {'mode', 'project', 'base_branch', 'commit', 'path', 'line'}
+        fields.update(('query', 'inspect_path') if args['mode'] == 'proof' else ('related_paths', 'symbol'))
+        if (args.keys() - fields
                 or not isinstance(args.get('commit'), str) or not re.fullmatch(r'[0-9a-f]{40}', args['commit'])
                 or not valid_path(args.get('path')) or type(args.get('line')) is not int or args['line'] < 1):
             raise ValueError('Context requires an exact commit and source location')
@@ -89,6 +92,11 @@ def validate(args):
             raise ValueError('Invalid related source paths')
         if 'symbol' in args and (not isinstance(args['symbol'], str) or len(args['symbol']) > 160):
             raise ValueError('Invalid source symbol')
+        if args['mode'] == 'proof':
+            query = args.get('query')
+            if (not isinstance(query, str) or not 2 <= len(query) <= 128 or not query.isprintable()
+                    or not query.strip() or 'inspect_path' in args and not valid_path(args['inspect_path'])):
+                raise ValueError('Proof requires a bounded literal and an eligible optional path')
     else:
         raise ValueError('Unknown source inspection mode')
 
@@ -482,12 +490,66 @@ def context(repo, commit, index, args, tracked=None):
     return result
 
 
+def proof(repo, commit, index, args, tracked):
+    """Look for evidence for or against the estimate without executing repository code."""
+    page = context(repo, commit, index, args, tracked)
+    query, requested = args['query'], args.get('inspect_path', '')
+    paths = sorted(index)
+    prefix = (commit + ':').encode()
+
+    def matching_files(literal):
+        matches = []
+        for start in range(0, len(paths), 128):
+            raw = git(repo, '--literal-pathspecs', 'grep', '-I', '-F', '-l', '-z', '-e', literal, commit,
+                      '--', *paths[start:start + 128], allow_no_match=True)
+            matches.extend(p[len(prefix):].decode() for p in raw.split(b'\0') if p.startswith(prefix))
+        return matches
+
+    hits = matching_files(query)
+    # A model can request a literal that does not occur in source. Check the
+    # documented filename independently when the tracked-tree witness found it missing.
+    script = page.get('checkout_check', {}).get('script', '').rsplit('/', 1)[-1]
+    script_hits = (hits if query == script else matching_files(script)) if script else []
+    windows = []
+    for path in dict.fromkeys([requested, *script_hits[:4], *hits[:5]]):
+        if path not in index:
+            continue
+        lines = read_lines(repo, index[path])
+        if lines:
+            literal = script if path in script_hits else query
+            anchor = next((n for n, line in enumerate(lines, 1) if literal in line), 1)
+            window = around(path, index[path], lines, anchor, 10, 1800)
+            windows.append(window)
+    # Keep the anchor and the original behavioral evidence even if the requested
+    # literal also occurs in a lengthy list of unrelated call sites.
+    excerpts = page['excerpts'][:1]
+    for part in windows + page['excerpts'][1:]:
+        if (script and part['path'] != requested and part['path'] != args['path']
+                and part['path'] not in script_hits and part['path'] not in hits):
+            continue
+        if any(prior['path'] == part['path'] and prior['start_line'] <= part['start_line']
+               and prior['end_line'] >= part['end_line'] for prior in excerpts):
+            continue
+        excerpts.append(part)
+    page['excerpts'] = excerpts
+    page['proof_search'] = {'query': query, 'requested_path': requested,
+                            'path_tracked': requested in tracked if requested else None,
+                            'eligible_files': len(paths), 'matching_files': len(hits),
+                            'example_paths': hits[:8], 'scope': 'eligible tracked text at this commit'}
+    if script:
+        page['proof_search']['documented_script'] = {
+            'literal': script, 'matching_files': len(script_hits), 'example_paths': script_hits[:8]}
+    return page
+
+
 def inspect_source(args, cache):
     validate(args)
     with snapshot(cache, args) as (repo, commit):
         tracked = set()
         index = inventory(repo, commit, tracked)
-        if args['mode'] == 'context':
+        if args['mode'] == 'proof':
+            result = proof(repo, commit, index, args, tracked)
+        elif args['mode'] == 'context':
             result = context(repo, commit, index, args, tracked)
         elif 'probe' in args:
             result = inspect_documents(repo, commit, index, tracked, args.get('cursor', {}), args['probe'])
