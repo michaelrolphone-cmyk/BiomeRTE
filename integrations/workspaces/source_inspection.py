@@ -522,7 +522,16 @@ def proof(repo, commit, index, args, tracked):
             windows.append(window)
     # Keep the anchor and the original behavioral evidence even if the requested
     # literal also occurs in a lengthy list of unrelated call sites.
-    page['excerpts'] = page['excerpts'][:1] + windows + page['excerpts'][1:]
+    excerpts = page['excerpts'][:1]
+    for part in windows + page['excerpts'][1:]:
+        if (script and part['path'] != requested and part['path'] != args['path']
+                and part['path'] not in script_hits and part['path'] not in hits):
+            continue
+        if any(prior['path'] == part['path'] and prior['start_line'] <= part['start_line']
+               and prior['end_line'] >= part['end_line'] for prior in excerpts):
+            continue
+        excerpts.append(part)
+    page['excerpts'] = excerpts
     page['proof_search'] = {'query': query, 'requested_path': requested,
                             'path_tracked': requested in tracked if requested else None,
                             'eligible_files': len(paths), 'matching_files': len(hits),
