@@ -18735,7 +18735,7 @@
       }
     ],
     "group": "Controller",
-    "notes": "The local model selects pinned evidence rows. An unsuccessful local pass can be retried once. ChatGPT independently decides whether an actionable finding should enter the ordinary backlog.",
+    "notes": "The local model selects pinned evidence rows. An unsuccessful pass can be retried once. Explicit checkout instructions that conflict with two pinned tree reads reach ChatGPT with the local judgment. ChatGPT decides whether a repair should enter the ordinary backlog.",
     "contract": {
       "inputs": [
         "frame"

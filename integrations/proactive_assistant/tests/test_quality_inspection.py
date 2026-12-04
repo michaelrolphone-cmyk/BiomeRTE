@@ -261,3 +261,14 @@ class Inspection(unittest.TestCase):
         self.tx.need('assistant_quality_policies', 'developer')['revision'] += 1
         with self.assertRaisesRegex(Fault, 'policy changed'):
             quality.conclude(self.tx, self.ctx, self.frame, self.model('examine_args', self.last_answer()))
+
+    def test_checkout_disagreement_requires_an_explicit_working_directory_in_the_same_block(self):
+        path, script = 'docs/guide.md', 'python scripts/missing.py'
+        for heading, prefix, expected in [('Historical examples:', [], False),
+                                           ('Run from this checkout:', ['cd /another/checkout'], False),
+                                           ('Run from this checkout:', ['python tools/setup.py && cd generated'], False),
+                                           ('Run from this checkout:', [], True)]:
+            lines = [heading, '', '```sh', *prefix, script]
+            source = self.excerpt(path, 10, lines, partial_lines=[])
+            issue = {'path': path, 'line': 9+len(lines)}
+            self.assertEqual(bool(quality.checkout_instruction([source], issue)), expected)

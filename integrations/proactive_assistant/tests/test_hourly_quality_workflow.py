@@ -179,15 +179,15 @@ class HourlyQualityWorkflow(unittest.TestCase):
         auth = {'actor': self.reviewer, 'signature': identity.sign(self.review_key, envelope)}
         return self.app.call(name, arguments, request, auth=auth)
 
-    def decide(self, review, verdict):
+    def decide(self, review, verdict, *, test_path=None, title='Count every row', criteria=None, evidence=None):
         claim = {'id': review['id'], 'claimant': 'fixture-chatgpt'}
         self.reviewer_call('delegation.worker.claim', claim)
-        evidence = ('The singleton test expects one, while the implementation returns zero.' if verdict == 'queue'
-                    else 'These files alone do not establish the intended public contract for row totals.')
+        evidence = evidence or ('The singleton test expects one, while the implementation returns zero.' if verdict == 'queue'
+                                else 'These files alone do not establish the intended public contract for row totals.')
         result = {'decision': verdict, 'candidate_id': review['context']['id'], 'revision': self.pin,
                   'evidence': evidence,
-                  'title': 'Count every row', 'criteria': ['Counting one row returns one.'],
-                  'delegation_id': review['id'], 'test_path': self.secondary['path']}
+                  'title': title, 'criteria': criteria or ['Counting one row returns one.'],
+                  'delegation_id': review['id'], 'test_path': test_path or self.secondary['path']}
         self.reviewer_call('delegation.worker.complete', dict(claim, result=result))
         return self.advance_until(lambda tx: tx.get('assistant_quality_reviews', review['id']))
 
@@ -234,6 +234,42 @@ class HourlyQualityWorkflow(unittest.TestCase):
             review = self.run_to_review()
         self.assertEqual(review['context']['commit'], self.pin)
         self.assertEqual(self.decide(review, 'dismiss')['receipt']['state'], 'dismiss')
+
+    def test_two_pinned_checks_and_explicit_checkout_instruction_reach_independent_review(self):
+        doc = 'docs/host.md'
+        path = self.repo / doc
+        path.parent.mkdir()
+        path.write_text('Run from this checkout:\n\n```sh\npython scripts/verify_layout.py\n```\n')
+        subprocess.run(['git', '-C', self.repo, 'add', doc], check=True)
+        subprocess.run(['git', '-C', self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.test',
+                        'commit', '-qm', 'Describe host qualification'], check=True)
+        self.pin = subprocess.check_output(['git', '-C', self.repo, 'rev-parse', 'HEAD'], text=True).strip()
+        self.primary = {'path': doc, 'line': 4, 'quote': 'python scripts/verify_layout.py'}
+        self.secondary = {'path': doc, 'line': 1, 'quote': 'Run from this checkout:'}
+        original = self.provider_result
+        def disagree(action):
+            if 'checkout_check' not in action['inputs'].get('context', {}):
+                return original(action)
+            context = action['inputs']['context']
+            self.assertEqual(context['checkout_check']['script'], 'scripts/verify_layout.py')
+            if 'note' in context['response_schema']['properties']:
+                return original(action)
+            self.history.append('examine')
+            answer = {'decision': 'dismissed', 'category': 'none', 'title': '', 'impact': '',
+                      'analysis': 'Perhaps the test has not been written yet.', 'counterevidence': 'The guide mentions qualification.',
+                      'support_row': 0}
+            return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}
+        with patch.object(self, 'provider_result', side_effect=disagree):
+            review = self.run_to_review()
+        finding = review['context']
+        self.assertEqual(finding['local_decision'], 'dismissed')
+        self.assertIn('not been written', finding['analysis'])
+        self.assertEqual([(c['path'], c['line']) for c in finding['citations']], [(doc, 4), (doc, 1)])
+        stored = self.decide(review, 'queue', test_path='tests/test_documented_commands.py',
+                             title='Supply a runnable layout verification command',
+                             criteria=['The documented checker is available from the pinned checkout.'],
+                             evidence='The explicit checkout instructions reference a script absent from the tree.')
+        self.assertTrue(stored['receipt']['task_id'])
 
     def test_persistent_bad_screen_stops_after_one_retry_and_leaves_wait_armed(self):
         original = self.provider_result

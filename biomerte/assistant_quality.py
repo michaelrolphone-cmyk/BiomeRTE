@@ -324,6 +324,38 @@ def checkout_observation(page, evidence):
     return {'kind': check['kind'], 'path': path, 'line': cite['line'], 'script': script, 'absent_at': expected}
 
 
+def checkout_instruction(evidence, issue):
+    """Corroborate the working directory from instructions immediately introducing this command block."""
+    primary = evidence[0]
+    lines = primary['text'].split('\n')
+    at = issue['line'] - primary['start_line']
+    if not 0 <= at < len(lines):
+        return None
+    for opening in range(at-1, max(-1, at-24), -1):
+        line = lines[opening].strip()
+        if not line.startswith('```'):
+            # A directory change or a staged/generated command needs individual interpretation.
+            if line and not re.match(r'^(?:python3?|sh|bash)\s', line):
+                return None
+            if any(c in line for c in ('&&', '||', ';', '>', '|')):
+                return None
+            continue
+        if line not in ('```', '```sh', '```bash', '```shell', '```console'):
+            return None
+        for i in range(opening-1, max(-1, opening-4), -1):
+            instruction = lines[i].strip()
+            if not instruction:
+                continue
+            if re.search(r'\b(?:run|execute)\s+(?:from|in)\s+(?:this|the)\s+'
+                         r'(?:checkout|repo(?:sitory)? root|project root)\b', instruction, re.I):
+                n = primary['start_line'] + i
+                if n not in primary['partial_lines']:
+                    return citation([primary], {'path': issue['path'], 'line': n, 'quote': instruction})
+            break
+        break
+    return None
+
+
 @op('assistant.quality_screen', 'frame:obj source:obj triage?:bool direct_inference?:obj')
 def screen(tx, ctx, frame, source, triage=False, direct_inference=None):
     f = owned(tx, ctx, frame)
@@ -341,7 +373,7 @@ def screen(tx, ctx, frame, source, triage=False, direct_inference=None):
             if f.get('numbered_evidence'):
                 check = checkout_observation(page, evidence)
                 if check:
-                    hints['checkout_check'] = check
+                    f['scan_checkout_check'] = hints['checkout_check'] = check
                 args = model_input(tx, f, ROW_TRIAGE, ROW_SCREEN_PROMPT, evidence, hints, numbered=True)
             else:
                 args = model_input(tx, f, TRIAGE_SCHEMA, TRIAGE_PROMPT, evidence, hints)
@@ -407,7 +439,8 @@ def examine(tx, ctx, frame, source, direct_inference=None):
         if direct_inference is not None:
             details['direct_inference'] = direct_inference
         check = checkout_observation(page, evidence)
-        if check and (check.get('path'), check.get('line')) == (issue['path'], issue['line']):
+        if (check and check == f.pop('scan_checkout_check', None)
+                and (check['path'], check['line']) == (issue['path'], issue['line'])):
             f['checkout_check'] = details['checkout_check'] = check
     elif f.get('triage'):
         schema = CONTEXT_VERDICT_SCHEMA
@@ -417,8 +450,8 @@ def examine(tx, ctx, frame, source, direct_inference=None):
     return f
 
 
-@op('assistant.quality_conclude', 'frame:obj answer:obj')
-def conclude(tx, ctx, frame, answer):
+@op('assistant.quality_conclude', 'frame:obj answer:obj review_checkout_conflicts?:bool')
+def conclude(tx, ctx, frame, answer, review_checkout_conflicts=False):
     f = owned(tx, ctx, frame)
     numbered = f.get('numbered_evidence') and f.get('triage')
     schema = ROW_VERDICT if numbered else CONTEXT_VERDICT_SCHEMA if f.get('triage') else EXAMINE_SCHEMA
@@ -427,18 +460,29 @@ def conclude(tx, ctx, frame, answer):
     if result['decision'] not in EXAMINE_SCHEMA['properties']['decision']['enum']:
         raise Fault('Unknown contextual review decision')
     f['confirmed'] = result['decision'] == 'confirmed'
+    f['local_decision'] = result['decision']
     evidence = f.pop('context_evidence')
-    if not f['confirmed']:
-        f['local_decision'] = result['decision']
-        return f
     issue = f['candidate']
-    if f.get('triage'):
+    instruction = None
+    if review_checkout_conflicts and not f['confirmed'] and f.get('checkout_check'):
+        instruction = checkout_instruction(evidence, issue)
+    f['reviewable'] = f['confirmed'] or instruction is not None
+    if not f['reviewable']:
+        return f
+    if instruction:
+        script = f['checkout_check']['script']
+        issue.update(category='documentation', title='Document a runnable checkout command for ' + script,
+                     impact='The specified interpreter cannot open the documented script in the pinned checkout.')
+        citations = [selected_row(evidence, model_context['primary_row']), instruction]
+    elif numbered:
+        citations = [selected_row(evidence, model_context['primary_row']), selected_row(evidence, result['support_row'])]
+    else:
+        citations = [citation(evidence, c) for c in result['citations'][:8]]
+    if f.get('triage') and f['confirmed']:
         if result['category'] not in ('correctness', 'performance', 'documentation'):
             raise Fault('A confirmed contextual finding requires a concrete issue category')
         issue.update(category=result['category'], title=text_field(result, 'title', 200),
                      impact=text_field(result, 'impact', 800))
-    citations = ([selected_row(evidence, model_context['primary_row']), selected_row(evidence, result['support_row'])]
-                 if numbered else [citation(evidence, c) for c in result['citations'][:8]])
     positions = {(c['path'], c['line']) for c in citations}
     if (issue['path'], issue['line']) not in positions or len(positions) < 2:
         raise Fault('Confirmation requires a primary citation and independent surrounding source evidence')
@@ -459,6 +503,9 @@ def conclude(tx, ctx, frame, answer):
                   operations=f['quality_receipts'], validation=validation)
     if 'checkout_check' in f:
         record['checkout_check'] = f['checkout_check']
+    if numbered:
+        record['local_decision'] = result['decision']
+        record['review_basis'] = 'checkout evidence conflicts with local verdict' if instruction else 'local confirmation'
     record['id'] = digest([record['run_id'], record['project'], record['commit'], issue['path'], issue['line']])
     # Include the complete, immutable contextual source without exceeding the webhook transport.
     if len(json.dumps(record).encode()) > 30000:
@@ -472,5 +519,5 @@ def conclude(tx, ctx, frame, answer):
     f.update(finding_id=record['id'], review_context=record)
     tx.put('assistant_quality_findings', record['id'], record)
     if prior_review(tx, record):
-        f.update(confirmed=False, local_decision='already_reviewed')
+        f.update(confirmed=False, reviewable=False, local_decision='already_reviewed')
     return f
