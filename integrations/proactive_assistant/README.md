@@ -107,3 +107,13 @@ Use `assistant.adopt` with the current responsibility revision and both the life
 The lifecycle reads eligible native work before asking the planner to rank it. On an empty backlog, cycle finalization records the event cursor and the owning process instance. Its pinned `assistant.idle_wait` BPMN subprocess waits for a work change, an earlier configured observation, or one hour from that commit. A wake admits one successor if the same responsibility still owns the wait and is running. Each empty successor arms its own wait. Controller restarts retain the original deadline.
 
 Other BPMN processes can bind their own bus topics through `b:topics` on a `signalEventDefinition`. A multiple intermediate catch can add an ISO duration (`PT1H` in this worker) and an optional absolute `timeDate` expression in Unix seconds. `b:after` accepts a snapshot cursor for signals arriving between the read and the wait. `b:from` on a duration anchors the deadline to a persisted business timestamp. The catch returns the wake reason, including `history_expired` when the consumer must reread current state.
+
+### Source discovery after an empty hourly check
+
+After a full hourly wait, the worker checks its native board first. An empty check can start the `assistant.quality_scan` process for an enrolled repository. The regular work-event wait stays armed while source inspection or review is in progress.
+
+The source provider reads a bounded portion of the repository at a pinned Git commit. The local model identifies a possible correctness, performance, or documentation issue. A second inspection reads surrounding code and related usage, tests or documentation at the same commit. The local model must explain the intended behavior, cite the evidence and consider what could invalidate its initial finding. A scan can finish with no finding.
+
+ChatGPT receives the confirmed finding and its source references. Its native delegation decision can dismiss the finding or request a repair task with explicit acceptance criteria and a relevant host check. A queue decision creates an assigned native work item with its source pin, build/test recipe and GitHub draft-PR destination. The existing coding workflow picks up that task and uses its usual review and takeover policy.
+
+Use `assistant.enroll_quality` with the repository settings in [quality-enrollment.json](quality-enrollment.json). Each project must already be enrolled for the coding backlog. The `parent` identifies the native planning workflow for repairs. In the example, the reviewer selects a repository-relative Python check inside `test_dir` for the `{regression}` argument. The owner configures the command and destination branch.
