@@ -94,6 +94,40 @@ class SourceInspection(unittest.TestCase):
                 self.inspect('context', commit=self.pin, path=path, line=1)
         self.assertEqual(github_provider.TOOLS[-1]['inputSchema'], source.SCHEMA)
 
+    def test_behavior_and_callers_outrank_hints_and_benchmark_fixtures(self):
+        focus = 'docs/report_totals.md'
+        implementation = 'src/CountRows.inc'
+        caller = 'src/Table.cpp'
+        test = 'tests/test_rows.cpp'
+        lead = '// countRowsIgnored is a different symbol\n' + '// context\n' * 45
+        files = {
+            focus: 'A new table starts empty.\n`countRows` returns the visible total.\n'
+                   'A failed `read_total` keeps the previous count.\n',
+            implementation: lead + 'int countRows(Table t){ return read_total(t); }\n',
+            caller: lead + 'int display(Table t){ return countRows(t); }\n',
+            test: lead + 'void testTotals(){ assert(countRows(one) == 1); }\n',
+            'tests/test_report_totals.cpp': 'void unrelated(){ }\n',
+            'docs/report_examples.md': 'Different report options.\n',
+            'tests/report_totals_benchmark.cpp': 'int measured(){ return countRows(table); }\n',
+            'tests/fixtures/report_totals.cpp': 'int countRows(Table ignored){ return 0; }\n',
+        }
+        for path, content in files.items():
+            dest = self.repo / path
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            dest.write_text(content)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Confusing names and source-backed checks')
+        pin = self.git('rev-parse', 'HEAD')
+        for symbol in ('countRows', ''):
+            with self.subTest(symbol=symbol):
+                page = self.inspect('context', commit=pin, path=focus, line=3, symbol=symbol,
+                                    related_paths=['tests/test_report_totals.cpp', 'docs/report_examples.md'])
+                self.assertEqual([e['path'] for e in page['excerpts']], [focus, implementation, test, caller])
+                for e in page['excerpts'][1:]:
+                    self.assertIn('countRows(', e['text'])
+                    self.assertNotIn('countRowsIgnored', e['text'])
+                    self.assertEqual(e['relationship'], 'symbol reference')
+
     def test_context_handles_long_lines_without_losing_the_pinned_anchor(self):
         lines = ['a'*300]*100 + ['return selected'] + ['b'*300]*100
         e = source.around('a.py', 'a'*40, lines, 101, 45, 5200)
