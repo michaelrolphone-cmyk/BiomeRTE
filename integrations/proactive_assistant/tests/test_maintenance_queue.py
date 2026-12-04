@@ -123,7 +123,7 @@ class MaintenanceQueue(unittest.TestCase):
             self.record(wrong, review)
         self.assertFalse(self.app.call('work.list', {'kind': 'task'}))
 
-    def test_scoped_chatgpt_worker_and_controller_operator_can_direct_queue(self):
+    def test_scoped_chatgpt_worker_can_direct_queue(self):
         scope = ['delegation.target:chatgpt', 'delegation.worker.claim', 'delegation.worker.complete']
         worker = Context(self.app, 'review-worker', permissions=scope)
         self.execute(lambda tx: tx.put('peers', worker.actor, {'enabled': True, 'scopes': scope}))
@@ -132,12 +132,27 @@ class MaintenanceQueue(unittest.TestCase):
         self.execute(lambda tx: process.worker_claim(tx, worker, wait, 'reviewer'))
         self.execute(lambda tx: process.worker_complete(tx, worker, wait, 'reviewer', result=review))
         self.assertEqual(self.record(frame, review)['state'], 'queued')
-        alias = Context(self.app)
-        alias.authenticated_actor = 'controller-operator'
-        self.app.controller_operator_actors = frozenset([alias.authenticated_actor])
-        frame, review = self.request(commit='c'*40, decision='dismiss', test_path='')
-        self.answer(review, alias)
-        self.assertEqual(self.record(frame, review)['state'], 'duplicate')
+
+    def test_only_pinned_chatgpt_gateway_can_decide_with_owner_alias(self):
+        gateways = ['chatgpt-operator', 'other-operator']
+        self.app.controller_runtime = {'service_id': 'test'}
+        self.app.controller_operator_actors = frozenset(gateways)
+        self.app.controller_actor_aliases = {actor: 'admin' for actor in gateways}
+        self.execute(lambda tx: [tx.put('peers', actor, {'enabled': True}) for actor in gateways])
+        with self.assertRaises(Fault):
+            self.execute(lambda tx: queue.enroll(tx, self.ctx, 'r', {PROJECT: PROFILE}, 'unknown-gateway'))
+        self.policy = self.execute(lambda tx: queue.enroll(tx, self.ctx, 'r', {PROJECT: PROFILE}, gateways[0]))
+        gateway = Context(self.app)
+        gateway.authenticated_actor = gateways[1]
+        frame, review = self.request()
+        self.answer(review, gateway)
+        with self.assertRaises(Fault):
+            self.record(frame, review)
+        self.assertFalse(self.execute(lambda tx: tx.rows('assistant_quality_queue')))
+        gateway.authenticated_actor = gateways[0]
+        frame, review = self.request()
+        self.answer(review, gateway)
+        self.assertEqual(self.record(frame, review)['state'], 'queued')
 
     def test_dismissal_and_insufficiency_never_enqueue_and_changed_revision_can_return(self):
         for i, decision in enumerate(['dismiss', 'insufficient']):

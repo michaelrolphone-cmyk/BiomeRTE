@@ -4,6 +4,7 @@ import re
 from . import assistant_backlog, knowledge, work
 from .api import op
 from .decisions import operator
+from .delegation_evidence import principal
 from .store import Fault, digest, text
 
 REGRESSION = '{regression}'
@@ -50,8 +51,16 @@ def validate_profile(tx, project, profile):
             raise Fault('Use python3 with one repository regression path')
 
 
-@op('assistant.enroll_quality', 'id:str projects:obj')
-def enroll(tx, ctx, id, projects):
+def owner_gateway(tx, ctx, actor, owner):
+    if not ctx.app.controller_runtime and actor == owner:
+        return True
+    return (actor in ctx.app.controller_operator_actors
+            and ctx.app.controller_actor_aliases.get(actor, actor) == owner
+            and tx.get('peers', actor, {}).get('enabled') is True)
+
+
+@op('assistant.enroll_quality', 'id:str projects:obj reviewer_principal?:str')
+def enroll(tx, ctx, id, projects, reviewer_principal=''):
     """Authorize code-quality discovery and issue-specific validation on enrolled repositories."""
     operator(ctx)
     backlog = tx.need('assistant_backlog_policies', id)
@@ -61,7 +70,10 @@ def enroll(tx, ctx, id, projects):
         raise Fault('Discovery projects must already be enrolled for coding', 403)
     for project, profile in projects.items():
         validate_profile(tx, project, profile)
-    policy = {'id': id, 'owner': ctx.actor, 'authority': ctx.app.node,
+    reviewer = reviewer_principal or principal(ctx)
+    if projects and not owner_gateway(tx, ctx, reviewer, backlog['owner']):
+        raise Fault('Supply the enabled, owner-bound ChatGPT gateway principal', 403)
+    policy = {'id': id, 'owner': ctx.actor, 'authority': ctx.app.node, 'reviewer_principal': reviewer,
               'backlog_revision': backlog['revision'], 'projects': projects}
     previous = tx.get('assistant_quality_policies', id, {})
     if all(previous.get(k) == v for k, v in policy.items()):
@@ -161,11 +173,11 @@ def queue_work(tx, ctx, finding, review, profile, backlog, wait):
     return receipt
 
 
-def reviewer_authorized(tx, ctx, wait, owner):
+def reviewer_authorized(tx, ctx, wait, policy):
     actor = wait.get('claim_actor')
     if not actor:
         return False
-    if actor == owner or actor in ctx.app.controller_operator_actors:
+    if actor == policy.get('reviewer_principal') and owner_gateway(tx, ctx, actor, policy['owner']):
         return True
     peer = tx.get('peers', actor, {})
     return (wait.get('worker_actor') == actor and peer.get('enabled')
@@ -188,7 +200,7 @@ def record_decision(tx, ctx, frame, review, role):
     if (wait['kind'] != 'delegate' or wait.get('to') != 'chatgpt' or wait.get('state') != 'answered'
             or wait.get('run') != finding['run_id'] or wait.get('activity') != 'verify_finding'
             or wait.get('workflow') != 'assistant.quality_scan' or not wait.get('claimant')
-            or not reviewer_authorized(tx, ctx, wait, policy['owner'])
+            or not reviewer_authorized(tx, ctx, wait, policy)
             or wait.get('answer') != review or wait.get('context') != finding):
         raise Fault('The original, claimed ChatGPT verification is required to disposition a finding', 403)
     if (review.get('candidate_id') != finding['id'] or review.get('revision') != finding['commit']
