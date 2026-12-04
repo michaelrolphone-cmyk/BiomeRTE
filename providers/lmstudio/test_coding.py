@@ -82,7 +82,7 @@ class CodingTests(unittest.TestCase):
         fields = {'path': 'string', 'line': 'integer', 'quote': 'string', 'note': 'string'}
         schema = {'type': 'object', 'properties': {k: {'type': v} for k, v in fields.items()},
                   'required': list(fields), 'additionalProperties': False}
-        self.wait['context'].update(coding=False, purpose='workflow_reasoning', quality_screen_reasoning='off',
+        self.wait['context'].update(coding=False, purpose='workflow_reasoning', direct_inference={'reasoning': 'off', 'max_output_tokens': 320},
                                     model=agent.MODEL, response_schema=schema, excerpts=[{'lines': '1 flag = True'}])
         return {'model_instance_id': agent.MODEL, 'stats': {'input_tokens': 77, 'total_output_tokens': 14,
                 'reasoning_output_tokens': 0, 'ignored': 'provider-specific'},
@@ -132,7 +132,7 @@ class CodingTests(unittest.TestCase):
                 with self.subTest(response=response), patch.object(agent, 'api', return_value=response):
                     with self.assertRaises(ValueError):
                         agent.infer_text(self.wait)
-            self.wait['context']['response_schema']['properties']['decision'] = {'type': 'string'}
+            self.wait['context']['response_schema']['properties']['decision'] = {'type': 'array'}
             with patch.object(agent, 'api') as api, self.assertRaises(ValueError):
                 agent.infer_text(self.wait)
             api.assert_not_called()
@@ -143,6 +143,30 @@ class CodingTests(unittest.TestCase):
             result=agent.infer_text(self.wait)
         self.assertEqual(result['result']['text'],'Hello')
         self.assertEqual(api.call_args.args[1]['response_format']['json_schema']['schema']['properties'],{'text':{'type':'string'}})
+
+    def test_other_workflow_can_select_direct_inference_without_a_prediction_limit(self):
+        response = self.screen_wait()
+        context = self.wait['context']
+        context['direct_inference'] = {'reasoning': 'off'}
+        context['response_schema'] = {'type': 'object', 'additionalProperties': False, 'required': ['ready'],
+            'properties': {'ready': {'type': 'boolean'}, 'value': {'type': 'number'}, 'note': {'type': 'null'}}}
+        with patch.object(agent, 'model_ready'), patch.object(agent, 'api', return_value=response) as api:
+            for result in ({'ready': True}, {'ready': False, 'value': 4.5, 'note': None}):
+                response['output'] = [{'type': 'message', 'content': json.dumps(result)}]
+                self.assertEqual(json.loads(agent.infer_text(self.wait)['result']['text']), result)
+                self.assertNotIn('max_output_tokens', api.call_args.args[1])
+            for invalid in ('{"value":1}', '{"ready":1}', '{"ready":true,"value":false}',
+                            '{"ready":true,"value":1e9999}', '{"ready":true,"note":false}'):
+                response['output'] = [{'type': 'message', 'content': invalid}]
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    agent.infer_text(self.wait)
+        for invalid in ({'reasoning': 'high'}, {'reasoning': 'off', 'integrations': ['tool']},
+                        {'reasoning': 'off', 'max_output_tokens': False}, {'reasoning': 'off', 'max_output_tokens': 0}):
+            with self.subTest(options=invalid), patch.object(agent, 'api') as api, patch.object(agent, 'model_ready'):
+                context['direct_inference'] = invalid
+                with self.assertRaises(ValueError):
+                    agent.infer_text(self.wait)
+                api.assert_not_called()
 
     def test_native_results_are_checkpointed_with_evidence(self):
         with patch.object(agent,'ROOT',self.root),patch.object(agent,'model_ready'),patch.object(agent,'api',return_value=self.response) as api:
