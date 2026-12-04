@@ -60,7 +60,10 @@
       "type": "service",
       "args": {
         "triage": true,
-        "reasoning": "off",
+        "direct_inference": {
+          "reasoning": "off",
+          "max_output_tokens": 320
+        },
         "frame": {
           "$": "frame"
         },

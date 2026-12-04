@@ -239,18 +239,18 @@ def advance_cursor(tx, f):
         'cursor': f['next_cursor'], 'commit': f['commit'], 'run': f['_runtime']['run_id']})
 
 
-@op('assistant.quality_screen', 'frame:obj source:obj triage?:bool reasoning?:str')
-def screen(tx, ctx, frame, source, triage=False, reasoning=''):
+@op('assistant.quality_screen', 'frame:obj source:obj triage?:bool direct_inference?:obj')
+def screen(tx, ctx, frame, source, triage=False, direct_inference=None):
     f = owned(tx, ctx, frame)
-    if reasoning and (reasoning != 'off' or not triage):
-        raise Fault('Explicit direct inference is only available for a preliminary source screen')
+    if direct_inference is not None and not triage:
+        raise Fault('An explicit direct-inference profile requires the preliminary screen')
     page, evidence = source_page(tx, ctx, f, source, 'scan_args')
     f.update(commit=page['commit'], next_cursor=page['next_cursor'], has_source=bool(evidence))
     advance_cursor(tx, f)
     if evidence:
         f['triage'] = triage
         if triage:
-            hints = {'quality_screen_reasoning': reasoning} if reasoning else {}
+            hints = {'direct_inference': direct_inference} if direct_inference is not None else {}
             args = model_input(tx, f, TRIAGE_SCHEMA, TRIAGE_PROMPT, evidence, hints)
         else:
             nearby = [path_name(p) for p in page.get('nearby_paths', [])[:80]]

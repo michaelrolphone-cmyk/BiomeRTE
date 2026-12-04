@@ -100,11 +100,11 @@ class HourlyQualityWorkflow(unittest.TestCase):
         excerpts = {e['path']: e['lines'] for e in context['excerpts']}
         self.assertIn(self.primary['quote'], excerpts[self.primary['path']])
         if 'note' in context['response_schema']['properties']:
-            self.assertEqual(context['quality_screen_reasoning'], 'off')
+            self.assertEqual(context['direct_inference'], {'reasoning': 'off', 'max_output_tokens': 320})
             self.history.append('screen')
             answer = dict(self.primary, note='Check how many rows callers expect.')
         else:
-            self.assertNotIn('quality_screen_reasoning', context)
+            self.assertNotIn('direct_inference', context)
             self.history.append('examine')
             self.assertIn(self.secondary['quote'], excerpts[self.secondary['path']])
             answer = {'decision': 'confirmed', 'category': 'correctness', 'title': 'Count loses a row',

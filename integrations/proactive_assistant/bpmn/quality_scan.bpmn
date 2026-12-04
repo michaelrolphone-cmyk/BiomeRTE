@@ -9,7 +9,7 @@
     <bpmn:sequenceFlow id="permitted_no" sourceRef="permitted" targetRef="superseded" />
     <bpmn:serviceTask id="prepare" name="Select an enrolled repository and cursor" b:operation="assistant.quality_prepare" b:args="{&quot;frame&quot;:{&quot;$&quot;:&quot;input.frame&quot;}}" b:save="frame" b:onError="failed" />
     <bpmn:serviceTask id="read_source" name="Read a bounded source page at a pinned revision" b:contract="git.mcp.call:1" b:resourceRef="frame.git_resource" b:leaseScope="activity" b:captureOutcome="true" b:args="{&quot;$&quot;:&quot;frame.scan_args&quot;}" b:save="source" b:onError="failed" />
-    <bpmn:serviceTask id="prepare_screen" name="Prepare local inspection from source evidence" b:operation="assistant.quality_screen" b:args="{&quot;triage&quot;:true,&quot;reasoning&quot;:&quot;off&quot;,&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;},&quot;source&quot;:{&quot;$&quot;:&quot;source&quot;}}" b:save="frame" b:onError="failed" />
+    <bpmn:serviceTask id="prepare_screen" name="Prepare local inspection from source evidence" b:operation="assistant.quality_screen" b:args="{&quot;triage&quot;:true,&quot;direct_inference&quot;:{&quot;reasoning&quot;:&quot;off&quot;,&quot;max_output_tokens&quot;:320},&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;},&quot;source&quot;:{&quot;$&quot;:&quot;source&quot;}}" b:save="frame" b:onError="failed" />
     <bpmn:exclusiveGateway id="has_source" default="has_source_no" />
     <bpmn:sequenceFlow id="has_source_to_screen_source" sourceRef="has_source" targetRef="screen_source">
       <bpmn:conditionExpression>{"$":"frame.has_source"}</bpmn:conditionExpression>

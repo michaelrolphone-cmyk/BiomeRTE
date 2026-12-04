@@ -215,15 +215,16 @@ class Inspection(unittest.TestCase):
 
     def test_triage_requires_actual_context_before_assigning_category_and_impact(self):
         primary = self.excerpt(self.source_path, 11, [self.anchor])
-        self.frame = quality.screen(self.tx, self.ctx, self.frame, self.source('scan_args', [primary]), triage=True, reasoning='off')
-        self.assertEqual(self.frame['screen_args']['context']['quality_screen_reasoning'], 'off')
+        self.frame = quality.screen(self.tx, self.ctx, self.frame, self.source('scan_args', [primary]), triage=True,
+                                    direct_inference={'reasoning': 'off', 'max_output_tokens': 320})
+        self.assertEqual(self.frame['screen_args']['context']['direct_inference'], {'reasoning': 'off', 'max_output_tokens': 320})
         note = dict(self.first_answer()['location'], note='Check how many rows a caller expects.')
         self.frame = quality.candidate(self.tx, self.ctx, self.frame, self.model('screen_args', note))
         self.assertNotIn('category', self.frame['candidate'])
         self.assertNotIn('impact', self.frame['candidate'])
         excerpts = [primary, self.excerpt(self.test_path, 21, [self.supporting])]
         self.frame = quality.examine(self.tx, self.ctx, self.frame, self.source('context_args', excerpts))
-        self.assertNotIn('quality_screen_reasoning', self.frame['examine_args']['context'])
+        self.assertNotIn('direct_inference', self.frame['examine_args']['context'])
         answer = dict(self.last_answer(), category='correctness', title='Count loses one row',
                       impact='A singleton produces zero.')
         with self.assertRaisesRegex(Fault, 'category'):
