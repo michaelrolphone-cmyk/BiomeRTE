@@ -94,6 +94,46 @@ class SourceInspection(unittest.TestCase):
                 self.inspect('context', commit=self.pin, path=path, line=1)
         self.assertEqual(github_provider.TOOLS[-1]['inputSchema'], source.SCHEMA)
 
+    def test_document_checks_are_pinned_and_alternate_with_ordinary_source(self):
+        doc = 'docs/REPORT.md'
+        (self.repo / doc).write_text('Run from the checkout:\npython tools/first.py\n'
+                                    'python scripts/missing.py\npython scripts/second.py\n')
+        (self.repo / 'tools').symlink_to('src')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Document the commands')
+        page = self.inspect('scan', probe={})
+        check = page['checkout_check']
+        self.assertEqual((check['line'], check['absent_at']),
+                         (3, ['scripts/missing.py', 'docs/scripts/missing.py']))
+        self.assertEqual(page['next_cursor'], {})
+        ordinary = self.inspect('scan', probe=page['next_probe'], cursor=page['next_cursor'])
+        self.assertNotIn('checkout_check', ordinary)
+        second = self.inspect('scan', probe=ordinary['next_probe'], cursor=ordinary['next_cursor'])
+        self.assertEqual(second['checkout_check']['script'], 'scripts/second.py')
+        (self.repo / 'scripts').mkdir()
+        (self.repo / 'scripts/missing.py').write_text('print(1)\n')
+        (self.repo / 'docs/scripts').mkdir()
+        (self.repo / 'docs/scripts/second.py').write_text('print(2)\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Supply both scripts')
+        new = self.inspect('scan', probe=ordinary['next_probe'])
+        self.assertTrue(new['next_probe']['complete'])
+        self.assertNotIn('checkout_check', new)
+        old = self.inspect('context', commit=page['commit'], path=doc, line=3)
+        self.assertEqual(old['checkout_check'], check)
+
+    def test_distant_same_file_definition_precedes_unrelated_identically_named_function(self):
+        path = 'src/dashboard.c'
+        (self.repo / path).write_text('static bool publish(App *a){ return render(a); }\n' +
+                                     '// intervening code\n' * 100 + 'if(!publish(a)) return false;\n')
+        (self.repo / 'src/radio.c').write_text('bool publish(Radio *r){ return broadcast(r); }\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Two unrelated functions named publish')
+        page = self.inspect('context', commit=self.git('rev-parse', 'HEAD'), path=path, line=102)
+        definition = page['excerpts'][1]
+        self.assertEqual((definition['path'], definition['start_line']), (path, 1))
+        self.assertIn('return render(a)', definition['text'])
+
     def test_behavior_and_callers_outrank_hints_and_benchmark_fixtures(self):
         focus = 'docs/report_totals.md'
         implementation = 'src/CountRows.inc'

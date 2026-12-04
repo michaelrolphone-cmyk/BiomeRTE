@@ -98,19 +98,22 @@ class HourlyQualityWorkflow(unittest.TestCase):
             return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}
         self.assertEqual(context['commit'], self.pin)
         excerpts = {e['path']: e['lines'] for e in context['excerpts']}
+        def row_id(citation):
+            return next(int(line.split(']', 1)[0][1:]) for line in excerpts[citation['path']].splitlines()
+                        if citation['quote'] in line)
         self.assertIn(self.primary['quote'], excerpts[self.primary['path']])
         if 'note' in context['response_schema']['properties']:
             self.assertEqual(context['direct_inference'], {'reasoning': 'off', 'max_output_tokens': 320})
             self.history.append('screen')
-            answer = dict(self.primary, note='Check how many rows callers expect.')
+            answer = {'row': row_id(self.primary), 'note': 'Check how many rows callers expect.'}
         else:
-            self.assertNotIn('direct_inference', context)
+            self.assertEqual(context['direct_inference'], {'reasoning': 'off', 'max_output_tokens': 1800})
             self.history.append('examine')
             self.assertIn(self.secondary['quote'], excerpts[self.secondary['path']])
             answer = {'decision': 'confirmed', 'category': 'correctness', 'title': 'Count loses a row',
                       'impact': 'A singleton displays zero.', 'analysis': 'A singleton is expected to have count one.',
                       'counterevidence': 'Neither caller nor contract specifies an excluded header.',
-                      'citations': [self.primary, self.secondary]}
+                      'support_row': row_id(self.secondary)}
         return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}
 
     def serve(self):
@@ -177,15 +180,15 @@ class HourlyQualityWorkflow(unittest.TestCase):
         auth = {'actor': self.reviewer, 'signature': identity.sign(self.review_key, envelope)}
         return self.app.call(name, arguments, request, auth=auth)
 
-    def decide(self, review, verdict):
+    def decide(self, review, verdict, *, test_path=None, title='Count every row', criteria=None, evidence=None):
         claim = {'id': review['id'], 'claimant': 'fixture-chatgpt'}
         self.reviewer_call('delegation.worker.claim', claim)
-        evidence = ('The singleton test expects one, while the implementation returns zero.' if verdict == 'queue'
-                    else 'These files alone do not establish the intended public contract for row totals.')
+        evidence = evidence or ('The singleton test expects one, while the implementation returns zero.' if verdict == 'queue'
+                                else 'These files alone do not establish the intended public contract for row totals.')
         result = {'decision': verdict, 'candidate_id': review['context']['id'], 'revision': self.pin,
                   'evidence': evidence,
-                  'title': 'Count every row', 'criteria': ['Counting one row returns one.'],
-                  'delegation_id': review['id'], 'test_path': self.secondary['path']}
+                  'title': title, 'criteria': criteria or ['Counting one row returns one.'],
+                  'delegation_id': review['id'], 'test_path': test_path or self.secondary['path']}
         self.reviewer_call('delegation.worker.complete', dict(claim, result=result))
         return self.advance_until(lambda tx: tx.get('assistant_quality_reviews', review['id']))
 
@@ -216,6 +219,75 @@ class HourlyQualityWorkflow(unittest.TestCase):
         run = self.call('process.get', run=item['attempts'][0])
         self.assertEqual(run['name'], 'assistant.reasoning')
         self.assertEqual(run['task'], task_id)
+
+    def test_bad_row_and_malformed_context_recover_once_against_the_same_sources(self):
+        original = self.provider_result
+        failed = set()
+        def answer(action):
+            result = original(action)
+            stage = self.history[-1] if self.history else ''
+            if action['contract'] == 'agent.lmstudio.delegate:1' and stage in ('screen', 'examine') and stage not in failed:
+                failed.add(stage)
+                result['text'] = '{"row":9999,"note":"bad coordinate"}' if stage == 'screen' else '{'
+            return result
+        self.expected_actions = ['scan', 'screen', 'screen', 'context', 'examine', 'examine']
+        with patch.object(self, 'provider_result', side_effect=answer):
+            review = self.run_to_review()
+        self.assertEqual(review['context']['commit'], self.pin)
+        self.assertEqual(self.decide(review, 'dismiss')['receipt']['state'], 'dismiss')
+
+    def test_two_pinned_checks_and_explicit_checkout_instruction_reach_independent_review(self):
+        doc = 'docs/host.md'
+        path = self.repo / doc
+        path.parent.mkdir()
+        path.write_text('Run from this checkout:\n\n```sh\npython scripts/verify_layout.py\n```\n')
+        subprocess.run(['git', '-C', self.repo, 'add', doc], check=True)
+        subprocess.run(['git', '-C', self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.test',
+                        'commit', '-qm', 'Describe host qualification'], check=True)
+        self.pin = subprocess.check_output(['git', '-C', self.repo, 'rev-parse', 'HEAD'], text=True).strip()
+        self.primary = {'path': doc, 'line': 4, 'quote': 'python scripts/verify_layout.py'}
+        self.secondary = {'path': doc, 'line': 1, 'quote': 'Run from this checkout:'}
+        original = self.provider_result
+        def disagree(action):
+            if 'checkout_check' not in action['inputs'].get('context', {}):
+                return original(action)
+            context = action['inputs']['context']
+            self.assertEqual(context['checkout_check']['script'], 'scripts/verify_layout.py')
+            if 'note' in context['response_schema']['properties']:
+                return original(action)
+            self.history.append('examine')
+            answer = {'decision': 'dismissed', 'category': 'none', 'title': '', 'impact': '',
+                      'analysis': 'Perhaps the test has not been written yet.', 'counterevidence': 'The guide mentions qualification.',
+                      'support_row': 0}
+            return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}
+        with patch.object(self, 'provider_result', side_effect=disagree):
+            review = self.run_to_review()
+        finding = review['context']
+        self.assertEqual(finding['local_decision'], 'dismissed')
+        self.assertIn('not been written', finding['analysis'])
+        self.assertEqual([(c['path'], c['line']) for c in finding['citations']], [(doc, 4), (doc, 1)])
+        stored = self.decide(review, 'queue', test_path='tests/test_documented_commands.py',
+                             title='Supply a runnable layout verification command',
+                             criteria=['The documented checker is available from the pinned checkout.'],
+                             evidence='The explicit checkout instructions reference a script absent from the tree.')
+        self.assertTrue(stored['receipt']['task_id'])
+
+    def test_persistent_bad_screen_stops_after_one_retry_and_leaves_wait_armed(self):
+        original = self.provider_result
+        def answer(action):
+            result = original(action)
+            if 'note' in action['inputs'].get('context', {}).get('response_schema', {}).get('properties', {}):
+                result['text'] = '{'
+            return result
+        wait = self.advance_until(self.settled_initial_catch)
+        self.clock.return_value = wait['deadline']
+        with patch.object(self, 'provider_result', side_effect=answer):
+            scan = self.advance_until(lambda tx: next((r for r in tx.rows('runs')
+                                      if r['name'] == 'assistant.quality_scan' and r['state'] == 'completed'), None))
+        self.assertEqual(self.history, ['scan', 'screen', 'screen'])
+        self.assertEqual(scan['result']['state'], 'failed')
+        self.assertFalse(self.execute(lambda tx: tx.rows('assistant_quality_queue')))
+        self.assertGreater(self.advance_until(self.catch)['deadline'], self.clock.return_value)
 
     def test_ordinary_work_is_picked_up_while_chatgpt_review_is_open(self):
         review = self.run_to_review()
