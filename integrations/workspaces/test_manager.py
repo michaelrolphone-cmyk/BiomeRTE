@@ -17,13 +17,15 @@ class WorkspaceTests(unittest.TestCase):
   m.fence(w,{'holder':'new-agent','generation':4})
  def test_file_access_follows_only_source_tree_links_for_source_files(self):
   source=m.ROOT/'source'
+  root_alias=m.ROOT/'workspace-link'
+  root_alias.symlink_to(m.ROOT, target_is_directory=True)
   (source/'.git').mkdir(parents=True)
   (source/'data').mkdir()
   (source/'allowed').symlink_to('data')
   (source/'hidden').symlink_to('.git')
   (source/'outside').symlink_to('..')
   def write(path):
-   return subprocess.run([sys.executable,'-c',m.FILE_ACCESS_PROGRAM,str(m.ROOT),path,'file.write'],
+   return subprocess.run([sys.executable,'-c',m.FILE_ACCESS_PROGRAM,str(root_alias),path,'file.write'],
                          input=b'dGVzdA==',capture_output=True)
   self.assertEqual(write('source/allowed/new').returncode,0)
   self.assertEqual((source/'data/new').read_bytes(),b'test')

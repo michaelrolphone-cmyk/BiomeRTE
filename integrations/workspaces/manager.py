@@ -219,7 +219,7 @@ import base64
 from pathlib import Path
 import sys
 
-root = Path(sys.argv[1])
+root = Path(sys.argv[1]).resolve()
 requested = root / sys.argv[2]
 path = requested.resolve()
 if not path.is_relative_to(root):
