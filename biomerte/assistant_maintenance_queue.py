@@ -132,10 +132,13 @@ def coding_task(tx, finding, review, profile, task_id):
         text(criterion, 'acceptance criterion', 2000)
     project, commit = finding['project'], finding['commit']
     location = f"{finding['path']}:{finding['line']}"
+    references = list(dict.fromkeys(f"{c['path']}:{c['line']}" for c in finding.get('citations', [])))
     description = (f"{title}\n\n{project}@{commit} ({location})\n"
                    f"Observed: {finding['observation']}\nImpact: {finding['impact']}\n"
-                   f"Context: {finding['analysis']}\nIndependent verification: {review['evidence']}\n"
-                   "Acceptance criteria:\n" + '\n'.join('- ' + c for c in criteria))
+                   f"Context: {finding['analysis']}\nIndependent verification: {review['evidence']}")
+    # Native backlog admission supplies the full criteria separately on every coding turn.
+    if references:
+        description += '\nSource references: ' + ', '.join(references)
     branch = 'biome/' + task_id
     return {'goal': {'description': description},
             'workspace_request': {'template': configuration(tx)['workspace_template'], 'name': 'source'},
