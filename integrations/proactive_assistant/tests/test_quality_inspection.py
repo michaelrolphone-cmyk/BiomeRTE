@@ -195,6 +195,27 @@ class Inspection(unittest.TestCase):
         with self.assertRaisesRegex(Fault, 'absent or ambiguous'):
             quality.candidate(self.tx, self.ctx, self.frame, self.model('screen_args', self.first_answer()))
 
+    def test_row_selection_reconstructs_original_lines_and_excludes_clipped_or_blank_rows(self):
+        self.frame = quality.prepare(self.tx, self.ctx, self.role, evidence_scan=True)
+        primary = self.excerpt(self.source_path, 8, ['truncated', '', '    ' + self.anchor], partial_lines=[8])
+        self.frame = quality.screen(self.tx, self.ctx, self.frame, self.source('scan_args', [primary]), triage=True)
+        rendered = self.frame['screen_args']['context']['excerpts'][0]['lines']
+        self.assertIn('[1]     ' + self.anchor, rendered)
+        with self.assertRaisesRegex(Fault, 'outside'):
+            quality.candidate(self.tx, self.ctx, self.frame, self.model('screen_args', {'row': 2, 'note': 'invalid'}))
+        self.frame = quality.candidate(self.tx, self.ctx, self.frame,
+                                       self.model('screen_args', {'row': 1, 'note': 'Check singleton result.'}))
+        self.assertEqual(self.frame['candidate']['line'], 10)
+        other = self.excerpt(self.test_path, 21, [self.supporting])
+        self.frame = quality.examine(self.tx, self.ctx, self.frame, self.source('context_args', [primary, other]))
+        answer = dict(self.last_answer(), category='correctness', title='Off by one', impact='Wrong count', support_row=2)
+        del answer['citations']
+        with self.assertRaisesRegex(Fault, 'independent'):
+            quality.conclude(self.tx, self.ctx, self.frame, self.model('examine_args', dict(answer, support_row=1)))
+        verdict = quality.conclude(self.tx, self.ctx, self.frame, self.model('examine_args', answer))
+        self.assertEqual([(c['line'], c['quote']) for c in verdict['review_context']['citations']],
+                         [(10, self.anchor), (21, self.supporting)])
+
     def test_prior_review_suppresses_repeated_delegation(self):
         self.examine()
         with patch.object(quality, 'prior_review', return_value={'action': 'queue'}):
@@ -240,3 +261,14 @@ class Inspection(unittest.TestCase):
         self.tx.need('assistant_quality_policies', 'developer')['revision'] += 1
         with self.assertRaisesRegex(Fault, 'policy changed'):
             quality.conclude(self.tx, self.ctx, self.frame, self.model('examine_args', self.last_answer()))
+
+    def test_checkout_disagreement_requires_an_explicit_working_directory_in_the_same_block(self):
+        path, script = 'docs/guide.md', 'python scripts/missing.py'
+        for heading, prefix, expected in [('Historical examples:', [], False),
+                                           ('Run from this checkout:', ['cd /another/checkout'], False),
+                                           ('Run from this checkout:', ['python tools/setup.py && cd generated'], False),
+                                           ('Run from this checkout:', [], True)]:
+            lines = [heading, '', '```sh', *prefix, script]
+            source = self.excerpt(path, 10, lines, partial_lines=[])
+            issue = {'path': path, 'line': 9+len(lines)}
+            self.assertEqual(bool(quality.checkout_instruction([source], issue)), expected)
