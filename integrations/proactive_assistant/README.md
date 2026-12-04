@@ -90,7 +90,7 @@ Source publication is implemented. Other desired build files need explicit verif
 
 ## Recovery and validation scope
 
-The revision-4 archive and every included provenance hash were intact; all 26 recovered tests passed. Revision 5 updates models, native BPMN, controller glue, prompts, input schemas, mappings, configuration, atlas and delivery plan. The workspace/Git providers are already deployed and separately qualified; **the revised proactive assistant package has not been installed or live-run**. Offline tests exercise the native engine, nested process ownership, suspended recovery, fencing, schema drift, exact source publication and uncertain receipts. Live qualification scenarios remain in `reliability-qualification.md`.
+At the revision-5 archive recovery, the revision-4 provenance hashes matched and all 26 recovered tests passed. That qualification covered the BPMN package offline and the deployed workspace and Git providers separately. Offline tests exercise the native engine, nested process ownership, suspended recovery, fencing, schema drift, exact source publication and uncertain receipts. See `reliability-qualification.md` for the original live qualification scenarios.
 
 
 ### Native work and ChatGPT takeover
@@ -110,7 +110,7 @@ Other BPMN processes can bind their own bus topics through `b:topics` on a `sign
 
 ### Source discovery after an empty hourly check
 
-After a full hourly wait, the worker checks its native board first. An empty check can start the `assistant.quality_scan` process for an enrolled repository. The regular work-event wait stays armed while source inspection or review is in progress.
+After an idle hour, the worker checks its native board first. An empty check can start the `assistant.quality_scan` process for an enrolled repository. A board event that yields no eligible work preserves the hourly deadline. The regular work-event wait stays armed while source inspection or review is in progress. Pending ChatGPT reviews are durable, so subsequent hours can inspect other source while a reviewer is busy.
 
 The source provider reads a bounded portion of the repository at a pinned Git commit. The local model identifies a possible correctness, performance, or documentation issue. A second inspection reads surrounding code and related usage, tests or documentation at the same commit. The local model must explain the intended behavior, cite the evidence and consider what could invalidate its initial finding. A scan can finish with no finding.
 
