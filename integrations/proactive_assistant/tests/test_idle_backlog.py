@@ -27,6 +27,8 @@ class IdleBacklog(unittest.TestCase):
             if value:
                 return value
             self.app.tick('site')
+            if hasattr(self, 'config_fixture'):
+                self.config_fixture.serve(self.app)
         self.fail('Worker did not reach expected BPMN state')
 
     def catch(self, exclude=None):
@@ -58,7 +60,26 @@ class IdleBacklog(unittest.TestCase):
             clock.return_value += 3600
             self.catch(exclude=second_id)
             self.assertEqual(len(self.inputs()), 3)
-            self.assertFalse(self.execute(lambda tx: tx.rows('actions')))
+            self.assertEqual({a['contract'] for a in self.execute(lambda tx: tx.rows('actions'))}, {'config.get:1'})
+
+    def test_updated_interval_is_used_by_next_wait_after_restart(self):
+        now = time.time()
+        with patch('time.time', return_value=now) as clock:
+            self.start_worker()
+            setting = ('assistant.idle_wait', 'backlog_check_seconds')
+            self.config_fixture.records[setting] = 41
+            first_id, first = self.catch()
+            self.assertEqual(first['deadline'], now + 41)
+            self.config_fixture.records[setting] = 73
+            self.app = Application(self.tmp.name)
+            self.tx = self.app.stores['site']
+            clock.return_value += 40
+            self.app.tick('site')
+            self.assertEqual(len(self.inputs()), 1)
+            clock.return_value += 1
+            _, second = self.catch(exclude=first_id)
+            self.assertEqual(second['deadline'], now + 41 + 73)
+            self.assertEqual(len(self.inputs()), 2)
 
     def test_event_before_catch_is_armed_wakes_once(self):
         self.start_worker()

@@ -1,5 +1,5 @@
 {
-  "start": "entry",
+  "start": "_config_get_0",
   "nodes": {
     "entry": {
       "type": "start",
@@ -12,9 +12,10 @@
           "$": "input.frame"
         },
         "attempt": 0,
-        "review_every": 5,
-        "next_review": 5,
-        "attempt_limit": 15
+        "review_round": 1,
+        "next_review": {
+          "$": "config.policy.local_attempts_per_review"
+        }
       },
       "next": "enter"
     },
@@ -201,8 +202,10 @@
       "default": "count_turn"
     },
     "model_recovery": {
+      "seconds": {
+        "$": "config.policy.retry_seconds"
+      },
       "type": "timer",
-      "seconds": 60.0,
       "next": "count_turn"
     },
     "test": {
@@ -265,7 +268,55 @@
         },
         {
           "when": {
-            "$": "frame.tests_passed"
+            "op": "and",
+            "args": [
+              {
+                "$": "config.policy.early_candidate_review"
+              },
+              {
+                "op": "and",
+                "args": [
+                  {
+                    "$": "frame.tests_passed"
+                  },
+                  {
+                    "op": "and",
+                    "args": [
+                      {
+                        "op": "gt",
+                        "args": [
+                          {
+                            "$": "attempt"
+                          },
+                          {
+                            "op": "sub",
+                            "args": [
+                              {
+                                "$": "next_review"
+                              },
+                              {
+                                "$": "config.policy.local_attempts_per_review"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "op": "lt",
+                        "args": [
+                          {
+                            "$": "review_round"
+                          },
+                          {
+                            "$": "config.policy.review_rounds"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
           },
           "to": "park"
         },
@@ -385,8 +436,10 @@
       "on_error": "retry_review"
     },
     "retry_review": {
+      "seconds": {
+        "$": "config.policy.retry_seconds"
+      },
       "type": "timer",
-      "seconds": 60.0,
       "next": "review"
     },
     "record_review": {
@@ -461,34 +514,36 @@
         },
         {
           "when": {
-            "op": "ge",
+            "op": "and",
             "args": [
               {
-                "$": "attempt"
+                "op": "ge",
+                "args": [
+                  {
+                    "$": "attempt"
+                  },
+                  {
+                    "$": "next_review"
+                  }
+                ]
               },
               {
-                "$": "attempt_limit"
+                "op": "ge",
+                "args": [
+                  {
+                    "$": "review_round"
+                  },
+                  {
+                    "$": "config.policy.review_rounds"
+                  }
+                ]
               }
             ]
           },
           "to": "grant"
-        },
-        {
-          "when": {
-            "op": "ge",
-            "args": [
-              {
-                "$": "attempt"
-              },
-              {
-                "$": "next_review"
-              }
-            ]
-          },
-          "to": "advance_review"
         }
       ],
-      "default": "resume"
+      "default": "advance_review"
     },
     "advance_review": {
       "type": "set",
@@ -500,8 +555,17 @@
               "$": "next_review"
             },
             {
-              "$": "review_every"
+              "$": "config.policy.local_attempts_per_review"
             }
+          ]
+        },
+        "review_round": {
+          "op": "add",
+          "args": [
+            {
+              "$": "review_round"
+            },
+            1
           ]
         }
       },
@@ -607,8 +671,10 @@
       "on_error": "retry_implementation"
     },
     "retry_implementation": {
+      "seconds": {
+        "$": "config.policy.retry_seconds"
+      },
       "type": "timer",
-      "seconds": 60.0,
       "next": "development__implement"
     },
     "implementation_receipt": {
@@ -843,6 +909,290 @@
       "result": {
         "$": "failure"
       }
+    },
+    "_config_snapshot": {
+      "type": "set",
+      "values": {
+        "config": {
+          "policy": {
+            "$": "_config_receipt_0"
+          }
+        },
+        "_config_receipt_0": null
+      },
+      "next": "entry"
+    },
+    "_config_constraint_0_4_invalid": {
+      "type": "fail",
+      "reason": "Invalid public configuration assistant.development/worker_policy.review_rounds for policy: expected int, minimum 1, maximum 100000"
+    },
+    "_config_constraint_0_4_range": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "and",
+            "args": [
+              {
+                "op": "ge",
+                "args": [
+                  {
+                    "$": "_config_receipt_0.review_rounds"
+                  },
+                  1
+                ]
+              },
+              {
+                "op": "le",
+                "args": [
+                  {
+                    "$": "_config_receipt_0.review_rounds"
+                  },
+                  100000
+                ]
+              }
+            ]
+          },
+          "to": "_config_snapshot"
+        }
+      ],
+      "default": "_config_constraint_0_4_invalid",
+      "on_error": "_config_constraint_0_4_invalid"
+    },
+    "_config_constraint_0_4": {
+      "type": "call",
+      "process": "bpmn.config.validate.v1",
+      "args": {
+        "int": {
+          "$": "_config_receipt_0.review_rounds"
+        }
+      },
+      "next": "_config_constraint_0_4_range",
+      "on_error": "_config_constraint_0_4_invalid"
+    },
+    "_config_constraint_0_3_invalid": {
+      "type": "fail",
+      "reason": "Invalid public configuration assistant.development/worker_policy.retry_seconds for policy: expected int, minimum 1, maximum 2147483647"
+    },
+    "_config_constraint_0_3_range": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "and",
+            "args": [
+              {
+                "op": "ge",
+                "args": [
+                  {
+                    "$": "_config_receipt_0.retry_seconds"
+                  },
+                  1
+                ]
+              },
+              {
+                "op": "le",
+                "args": [
+                  {
+                    "$": "_config_receipt_0.retry_seconds"
+                  },
+                  2147483647
+                ]
+              }
+            ]
+          },
+          "to": "_config_constraint_0_4"
+        }
+      ],
+      "default": "_config_constraint_0_3_invalid",
+      "on_error": "_config_constraint_0_3_invalid"
+    },
+    "_config_constraint_0_3": {
+      "type": "call",
+      "process": "bpmn.config.validate.v1",
+      "args": {
+        "int": {
+          "$": "_config_receipt_0.retry_seconds"
+        }
+      },
+      "next": "_config_constraint_0_3_range",
+      "on_error": "_config_constraint_0_3_invalid"
+    },
+    "_config_constraint_0_2_invalid": {
+      "type": "fail",
+      "reason": "Invalid public configuration assistant.development/worker_policy.local_attempts_per_review for policy: expected int, minimum 1, maximum 100000"
+    },
+    "_config_constraint_0_2_range": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "and",
+            "args": [
+              {
+                "op": "ge",
+                "args": [
+                  {
+                    "$": "_config_receipt_0.local_attempts_per_review"
+                  },
+                  1
+                ]
+              },
+              {
+                "op": "le",
+                "args": [
+                  {
+                    "$": "_config_receipt_0.local_attempts_per_review"
+                  },
+                  100000
+                ]
+              }
+            ]
+          },
+          "to": "_config_constraint_0_3"
+        }
+      ],
+      "default": "_config_constraint_0_2_invalid",
+      "on_error": "_config_constraint_0_2_invalid"
+    },
+    "_config_constraint_0_2": {
+      "type": "call",
+      "process": "bpmn.config.validate.v1",
+      "args": {
+        "int": {
+          "$": "_config_receipt_0.local_attempts_per_review"
+        }
+      },
+      "next": "_config_constraint_0_2_range",
+      "on_error": "_config_constraint_0_2_invalid"
+    },
+    "_config_constraint_0_1_invalid": {
+      "type": "fail",
+      "reason": "Invalid public configuration assistant.development/worker_policy.early_candidate_review for policy: expected bool"
+    },
+    "_config_constraint_0_1": {
+      "type": "call",
+      "process": "bpmn.config.validate.v1",
+      "args": {
+        "bool": {
+          "$": "_config_receipt_0.early_candidate_review"
+        }
+      },
+      "next": "_config_constraint_0_2",
+      "on_error": "_config_constraint_0_1_invalid"
+    },
+    "_config_constraint_0_0_invalid": {
+      "type": "fail",
+      "reason": "Invalid public configuration assistant.development/worker_policy for policy: expected obj"
+    },
+    "_config_constraint_0_0": {
+      "type": "call",
+      "process": "bpmn.config.validate.v1",
+      "args": {
+        "obj": {
+          "$": "_config_receipt_0"
+        }
+      },
+      "next": "_config_constraint_0_1",
+      "on_error": "_config_constraint_0_0_invalid"
+    },
+    "_config_get_0_unavailable": {
+      "type": "fail",
+      "reason": "Public configuration unavailable: assistant.development/worker_policy"
+    },
+    "_config_get_0_value": {
+      "type": "set",
+      "values": {
+        "_config_receipt_0": {
+          "$": "_config_receipt_0.result.value"
+        }
+      },
+      "next": "_config_constraint_0_0",
+      "on_error": "_config_get_0_unavailable"
+    },
+    "_config_get_0_record": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "and",
+            "args": [
+              {
+                "op": "and",
+                "args": [
+                  {
+                    "op": "eq",
+                    "args": [
+                      {
+                        "$": "_config_receipt_0.result.visibility"
+                      },
+                      "public"
+                    ]
+                  },
+                  {
+                    "op": "eq",
+                    "args": [
+                      {
+                        "$": "_config_receipt_0.result.namespace"
+                      },
+                      "assistant.development"
+                    ]
+                  }
+                ]
+              },
+              {
+                "op": "eq",
+                "args": [
+                  {
+                    "$": "_config_receipt_0.result.key"
+                  },
+                  "worker_policy"
+                ]
+              }
+            ]
+          },
+          "to": "_config_get_0_value"
+        }
+      ],
+      "default": "_config_get_0_unavailable",
+      "on_error": "_config_get_0_outcome"
+    },
+    "_config_get_0_outcome": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "_config_receipt_0.result.error"
+              },
+              "service_unavailable"
+            ]
+          },
+          "to": "_config_get_0_retry"
+        }
+      ],
+      "default": "_config_get_0_unavailable",
+      "on_error": "_config_get_0_unavailable"
+    },
+    "_config_get_0_retry": {
+      "type": "timer",
+      "seconds": 30,
+      "next": "_config_get_0"
+    },
+    "_config_get_0": {
+      "type": "service",
+      "contract": "config.get:1",
+      "resource": "configuration.site",
+      "args": {
+        "namespace": "assistant.development",
+        "key": "worker_policy"
+      },
+      "save": "_config_receipt_0",
+      "lease_scope": "activity",
+      "next": "_config_get_0_record",
+      "on_error": "_config_get_0_retry"
     }
   },
   "inputs": {

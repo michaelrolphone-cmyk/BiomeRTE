@@ -3,6 +3,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from .store import Fault
+from .process_config import lower_config
 
 B = '{http://www.omg.org/spec/BPMN/20100524/MODEL}'
 X = '{urn:biomerte:v1}'
@@ -109,10 +110,21 @@ def compile_xml(xml):
                 if len(timer) != 1:
                     raise Fault('A timer requires one duration or date')
                 if duration is not None:
-                    m = re.fullmatch(r'PT(\d+(?:\.\d+)?)([HMS])', duration.text or '')
-                    if not m or 'seconds' in n:
-                        raise Fault('Use one duration of PTnH, PTnM or PTnS')
-                    n['seconds'] = float(m.group(1)) * {'H': 3600, 'M': 60, 'S': 1}[m.group(2)]
+                    dynamic = duration.get(X + 'seconds')
+                    if 'seconds' in n:
+                        raise Fault('Use one timer duration')
+                    if dynamic is not None:
+                        if (duration.text or '').strip():
+                            raise Fault('Choose a literal duration or a seconds expression')
+                        try:
+                            n['seconds'] = json.loads(dynamic)
+                        except ValueError:
+                            raise Fault('Invalid JSON timer duration expression') from None
+                    else:
+                        m = re.fullmatch(r'PT(\d+(?:\.\d+)?)([HMS])', duration.text or '')
+                        if not m:
+                            raise Fault('Use one duration of PTnH, PTnM or PTnS')
+                        n['seconds'] = float(m.group(1)) * {'H': 3600, 'M': 60, 'S': 1}[m.group(2)]
                     if duration.get(X + 'from'):
                         n['from'] = json.loads(duration.get(X + 'from'))
                 elif date is not None and signals and 'until' not in n:
@@ -165,5 +177,11 @@ def compile_xml(xml):
         nodes[key] = n
     if len(starts) != 1:
         raise Fault('Exactly one start event is supported')
-    return {'start': starts[0], 'nodes': nodes, 'inputs': json.loads(p.get(X + 'inputs', '{}')),
-            'outputs': json.loads(p.get(X + 'outputs', '{}'))}
+    graph = {'start': starts[0], 'nodes': nodes, 'inputs': json.loads(p.get(X + 'inputs', '{}')),
+             'outputs': json.loads(p.get(X + 'outputs', '{}'))}
+    if X + 'config' in p.attrib:
+        try:
+            graph['config'] = json.loads(p.get(X + 'config'))
+        except ValueError:
+            raise Fault('Invalid JSON configuration declaration') from None
+    return lower_config(graph)

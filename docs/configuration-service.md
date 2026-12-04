@@ -65,3 +65,7 @@ python3 integrations/workspaces/install_github.py --configuration-url "$CONFIG_O
 ```
 
 The server identity, TLS keys, storage encryption key and consumer reader keys bootstrap access and must be available independently of the service. The initial deployment uses one durable host. See [deployment and recovery](../deploy/configuration/README.md).
+
+## BPMN consumers
+
+A process can declare configuration entries and refer to them by name in its expressions. See [reading configuration in a process](runtime.md#reading-configuration-in-a-process) and the [worker policy and timer settings](../integrations/proactive_assistant/README.md#worker-configuration).

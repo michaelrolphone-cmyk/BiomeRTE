@@ -6,6 +6,7 @@ from biomerte import assistant_support as a,process,providers,authorization
 from biomerte.api import Context
 from biomerte.store import Fault,digest
 from biomerte.assistant_routing import select
+from configuration_fixture import ConfigurationFixture
 
 CFG={'observation_policy':{'mode':'events_only'},'operator_approved':True,'context_bytes':1000000,'model':'qwen3.5-9b','model_aliases':['qwen3.5-9b'],'protocol_contracts':['agent.lmstudio.delegate:1','human.decision:1'],'required_contracts':['human.decision:1'],'resources':{'workspace':'workspace.mac.test','git':'git.mac.test'},'controller_home':'/isolated/test/home','python_executable':'python3','container_runner_path':'/isolated/runner.py','workspace_template':'linux-basic@1','workspace_templates':['linux-basic@1','esp-idf@2'],'gitlab_url':'https://git.example:8443','systems':[{'id':'builtin.echo','dependencies':[]}],'protected_components':['authorization','governance','execution','supervision'],'trusted_verifier_revision':'known-good','trusted_verifier_component':'verifier'}
 class Delivery(unittest.TestCase):
@@ -17,6 +18,7 @@ class Delivery(unittest.TestCase):
  def execute(self,fn):return self.tx.execute(fn)
  def frame(self):return {'context':{},'evidence_refs':[],'findings':[],'goal':{'description':'test','criteria':[{'path':'x','operator':'eq','expected':1}]},'_runtime':copy.deepcopy(self.ctx.workflow),'harm_status':'none'}
  def install(self):
+  self.config_fixture=ConfigurationFixture(self.app)
   for name in json.loads((R/'import-order.json').read_text()):
    graph=json.loads((R/'compiled'/(name.split('.')[-1]+'.json')).read_text());self.app.call('process.publish',{'name':name,'graph':graph},'publish-'+name)
  def r(self):
@@ -32,7 +34,7 @@ class Delivery(unittest.TestCase):
   row={'id':id,'state':'active','proposal_revision':p['revision'],'proposal_digest':digest(p),'allowed_actions':[p['action']],'proposal':p,'scope':'single','request_id':'request','response_id':'response','decision_id':'decision'}
   tx.put('authorization_requests','request',{'id':'request','proposal_digest':digest(p)});tx.put('authorization_grants',id,row);return row
  def test_all_definitions_import_through_native_engine(self):
-  self.install();self.assertEqual({row['id'] for row in self.execute(lambda tx:tx.rows('definitions'))},set(json.loads((R/'import-order.json').read_text())))
+  self.install();self.assertEqual({row['id'] for row in self.execute(lambda tx:tx.rows('definitions'))},set(json.loads((R/'import-order.json').read_text())) | {'bpmn.config.validate.v1'})
  def test_gate_implementations_cover_every_business_gateway(self):
   f=self.frame();f.update(responsibility_snapshot={},definition={},wake={},admission={})
   def check(tx):

@@ -1,9 +1,9 @@
 <bpmn:definitions xmlns:b="urn:biomerte:v1" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:biome:assistant:delivery:2">
-  <bpmn:process id="assistant.development" name="Review and deliver an assigned coding task" isExecutable="true" b:inputs="{&quot;frame&quot;:&quot;obj&quot;}" b:outputs="{&quot;disposition&quot;:&quot;str&quot;,&quot;result_code&quot;:&quot;str&quot;,&quot;data&quot;:&quot;obj&quot;,&quot;evidence_refs&quot;:&quot;list&quot;,&quot;continuation&quot;:&quot;obj&quot;,&quot;harm_status&quot;:&quot;str&quot;,&quot;origin&quot;:&quot;obj&quot;,&quot;frame&quot;:&quot;obj&quot;}">
-    <bpmn:documentation>The model receives at most fifteen local turns. Every fifth turn, and every passing edit, goes to ChatGPT for exact-source review against each native task criterion. Rejected early candidates retain the remaining local turns. Once exhausted, a durable ChatGPT delegation takes the workspace writer and returns it for independent tests and review.</bpmn:documentation>
+  <bpmn:process id="assistant.development" name="Review and deliver an assigned coding task" isExecutable="true" b:config='{"policy":{"namespace":"assistant.development","key":"worker_policy","fields":{"early_candidate_review":{"type":"bool"},"local_attempts_per_review":{"type":"int","min":1,"max":100000},"review_rounds":{"type":"int","min":1,"max":100000},"retry_seconds":{"type":"int","min":1,"max":2147483647}}}}' b:inputs="{&quot;frame&quot;:&quot;obj&quot;}" b:outputs="{&quot;disposition&quot;:&quot;str&quot;,&quot;result_code&quot;:&quot;str&quot;,&quot;data&quot;:&quot;obj&quot;,&quot;evidence_refs&quot;:&quot;list&quot;,&quot;continuation&quot;:&quot;obj&quot;,&quot;harm_status&quot;:&quot;str&quot;,&quot;origin&quot;:&quot;obj&quot;,&quot;frame&quot;:&quot;obj&quot;}">
+    <bpmn:documentation>The public worker policy sets the number of local turns per scheduled ChatGPT review and the number of scheduled reviews before takeover. When early_candidate_review is enabled, a passing candidate can use a nonfinal round’s check-in early. A rejected candidate retains all remaining local turns. The final local check-in is reserved for the last turn. When the configured rounds are exhausted, a durable ChatGPT delegation takes the workspace writer and returns it for independent tests and review.</bpmn:documentation>
     <bpmn:startEvent id="entry" />
     <bpmn:sequenceFlow id="entry_to_policy_2" sourceRef="entry" targetRef="policy" />
-    <bpmn:task id="policy" b:set="{&quot;frame&quot;:{&quot;$&quot;:&quot;input.frame&quot;},&quot;attempt&quot;:0,&quot;review_every&quot;:5,&quot;next_review&quot;:5,&quot;attempt_limit&quot;:15}" />
+    <bpmn:task id="policy" b:set='{"frame":{"$":"input.frame"},"attempt":0,"review_round":1,"next_review":{"$":"config.policy.local_attempts_per_review"}}' />
     <bpmn:sequenceFlow id="policy_to_enter_4" sourceRef="policy" targetRef="enter" />
     <bpmn:serviceTask id="enter" b:operation="assistant.enter" b:args="{&quot;logical_process&quot;:&quot;development&quot;,&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;}}" b:save="frame" b:onError="fault" />
     <bpmn:sequenceFlow id="enter_to_open_workspace_6" sourceRef="enter" targetRef="open_workspace" />
@@ -49,7 +49,7 @@
     <bpmn:sequenceFlow id="test_needed_default" sourceRef="test_needed" targetRef="count_turn" />
     <bpmn:intermediateCatchEvent id="model_recovery">
       <bpmn:timerEventDefinition>
-        <bpmn:timeDuration>PT1M</bpmn:timeDuration>
+        <bpmn:timeDuration b:seconds='{"$":"config.policy.retry_seconds"}'/>
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
     <bpmn:sequenceFlow id="model_recovery_to_count_turn_36" sourceRef="model_recovery" targetRef="count_turn" />
@@ -67,7 +67,7 @@
       <bpmn:conditionExpression>{"op":"eq","args":[{"$":"frame.implementation_owner"},"chatgpt"]}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="review_needed_to_park_46" sourceRef="review_needed" targetRef="park">
-      <bpmn:conditionExpression>{"$":"frame.tests_passed"}</bpmn:conditionExpression>
+      <bpmn:conditionExpression>{"op":"and","args":[{"$":"config.policy.early_candidate_review"},{"op":"and","args":[{"$":"frame.tests_passed"},{"op":"and","args":[{"op":"gt","args":[{"$":"attempt"},{"op":"sub","args":[{"$":"next_review"},{"$":"config.policy.local_attempts_per_review"}]}]},{"op":"lt","args":[{"$":"review_round"},{"$":"config.policy.review_rounds"}]}]}]}]}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="review_needed_to_park_47" sourceRef="review_needed" targetRef="park">
       <bpmn:conditionExpression>{"op":"ge","args":[{"$":"attempt"},{"$":"next_review"}]}</bpmn:conditionExpression>
@@ -95,7 +95,7 @@
     <bpmn:sequenceFlow id="review_to_record_review_64" sourceRef="review" targetRef="record_review" />
     <bpmn:intermediateCatchEvent id="retry_review">
       <bpmn:timerEventDefinition>
-        <bpmn:timeDuration>PT1M</bpmn:timeDuration>
+        <bpmn:timeDuration b:seconds='{"$":"config.policy.retry_seconds"}'/>
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
     <bpmn:sequenceFlow id="retry_review_to_review_66" sourceRef="retry_review" targetRef="review" />
@@ -116,13 +116,10 @@
       <bpmn:conditionExpression>{"op":"eq","args":[{"$":"frame.implementation_owner"},"chatgpt"]}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="approved_to_grant_77" sourceRef="approved" targetRef="grant">
-      <bpmn:conditionExpression>{"op":"ge","args":[{"$":"attempt"},{"$":"attempt_limit"}]}</bpmn:conditionExpression>
+      <bpmn:conditionExpression>{"op":"and","args":[{"op":"ge","args":[{"$":"attempt"},{"$":"next_review"}]},{"op":"ge","args":[{"$":"review_round"},{"$":"config.policy.review_rounds"}]}]}</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="approved_to_advance_review_78" sourceRef="approved" targetRef="advance_review">
-      <bpmn:conditionExpression>{"op":"ge","args":[{"$":"attempt"},{"$":"next_review"}]}</bpmn:conditionExpression>
-    </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="approved_default" sourceRef="approved" targetRef="resume" />
-    <bpmn:task id="advance_review" b:set="{&quot;next_review&quot;:{&quot;op&quot;:&quot;add&quot;,&quot;args&quot;:[{&quot;$&quot;:&quot;next_review&quot;},{&quot;$&quot;:&quot;review_every&quot;}]}}" />
+    <bpmn:sequenceFlow id="approved_default" sourceRef="approved" targetRef="advance_review" />
+    <bpmn:task id="advance_review" b:set='{"next_review":{"op":"add","args":[{"$":"next_review"},{"$":"config.policy.local_attempts_per_review"}]},"review_round":{"op":"add","args":[{"$":"review_round"},1]}}' />
     <bpmn:sequenceFlow id="advance_review_to_resume_81" sourceRef="advance_review" targetRef="resume" />
     <bpmn:serviceTask id="resume" b:operation="assistant.stage" b:args="{&quot;logical_process&quot;:&quot;development&quot;,&quot;task&quot;:&quot;resume&quot;,&quot;frame&quot;:{&quot;$&quot;:&quot;frame&quot;}}" b:save="step" b:onError="fault" />
     <bpmn:sequenceFlow id="resume_to_resume_status_83" sourceRef="resume" targetRef="resume_status" />
@@ -146,7 +143,7 @@
     <bpmn:sequenceFlow id="development__implement_to_implementation_receipt_97" sourceRef="development__implement" targetRef="implementation_receipt" />
     <bpmn:intermediateCatchEvent id="retry_implementation">
       <bpmn:timerEventDefinition>
-        <bpmn:timeDuration>PT1M</bpmn:timeDuration>
+        <bpmn:timeDuration b:seconds='{"$":"config.policy.retry_seconds"}'/>
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
     <bpmn:sequenceFlow id="retry_implementation_to_development__implement_99" sourceRef="retry_implementation" targetRef="development__implement" />

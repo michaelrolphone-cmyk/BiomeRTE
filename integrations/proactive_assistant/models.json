@@ -12859,7 +12859,7 @@
   {
     "id": "development",
     "title": "Coding, build and external review cycle",
-    "purpose": "Use the deployed run-owned workspace and GitLab source lifecycle while preserving five local attempts, three feedback rounds and exact-source final review.",
+    "purpose": "Use the run-owned workspace and Git source lifecycle with the configured local-turn cadence, review-round allowance and exact-source final review.",
     "inputs": "Versioned request envelope and process-specific inputs described by each step.",
     "outputs": "Typed Outcome envelope; all terminal paths specify disposition and result_code.",
     "nodes": [
@@ -12877,7 +12877,7 @@
         "short": "init",
         "kind": "serviceTask",
         "label": "Initialize explicit counters",
-        "detail": "local_attempt=0; feedback_round=0; tests_passed=false. Local counter resets after returned review feedback, not after an unchanged retry.",
+        "detail": "Start the local attempt count at zero and read the development policy for this run.",
         "call": null,
         "effects": "none"
       },
@@ -12913,7 +12913,7 @@
         "short": "evidence",
         "kind": "serviceTask",
         "label": "Bind test result to exact revision",
-        "detail": "Increment local_attempt only for a completed coding/build/test iteration.",
+        "detail": "The local turn consumes one attempt. Bind the test result to the source actually tested.",
         "call": null,
         "effects": "none"
       },
@@ -12931,7 +12931,7 @@
         "id": "development__attempts",
         "short": "attempts",
         "kind": "exclusiveGateway",
-        "label": "Five local attempts exhausted?",
+        "label": "Scheduled review due?",
         "detail": "",
         "call": null,
         "effects": "none",
@@ -12980,8 +12980,8 @@
         "id": "development__reset",
         "short": "reset",
         "kind": "serviceTask",
-        "label": "Apply feedback and reset local counter",
-        "detail": "Increment feedback_round; reset local_attempt=0; invalidate tests_passed until current revision is built/tested.",
+        "label": "Apply feedback and advance the review window",
+        "detail": "Advance to the next configured review window and retain the total local attempt count.",
         "call": null,
         "effects": "none"
       },
@@ -13332,7 +13332,7 @@
         "id": "development__f15",
         "source": "development__rounds",
         "target": "development__reset",
-        "label": "local writer and feedback_round < 2"
+        "label": "local writer with remaining review windows"
       },
       {
         "id": "development__f16",
@@ -13344,7 +13344,7 @@
         "id": "development__f17",
         "source": "development__rounds",
         "target": "development__grant",
-        "label": "three local rounds exhausted or ChatGPT owns implementation"
+        "label": "configured rounds exhausted or ChatGPT owns implementation"
       },
       {
         "id": "development__f18",
@@ -13870,7 +13870,7 @@
       }
     ],
     "group": "Reasoning",
-    "notes": "A reviewer cannot sign failing or stale tests into a release. These are the user-defined iteration limits, not CPU or elapsed-time limits. Model, review and build unavailability yields pending instead of consuming a completed iteration. Source is pinned at provisioning. Each reasoning/edit/test step shares the same workspace; review waits suspend it. Publication precedes release and terminal disposal. Other output artifacts need explicit verified external publication before terminal state. The local writer has at most five measured attempts in each of three rounds. A durable ChatGPT implementation delegation then owns the workspace. Its output goes through independent tests, exact-source review and Git publication.",
+    "notes": "The executable BPMN reads assistant.development/worker_policy at the start of each run. local_attempts_per_review and review_rounds determine the local turn budget. With early_candidate_review enabled, a passing candidate may use a nonfinal round’s review early. The final local review takes place at the end of the final window. retry_seconds governs the provider and reviewer recovery timers. When local attempts are exhausted, a durable ChatGPT implementation delegation takes over the same workspace. Its output goes through independent tests, exact-source review and Git publication.",
     "contract": {
       "inputs": [
         "request_id",
