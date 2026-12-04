@@ -445,6 +445,8 @@ def advance(tx, ctx, r, t, n, version):
             if any(type(d) not in (float, int) for d in deadlines):
                 raise Fault('Signal timer deadline must be a timestamp')
             t['signal'] = {'cursor': cursor, 'topics': topics, 'deadline': min(deadlines, default=None)}
+            if n.get('due_timer_first') and 'seconds' in n:
+                t['signal']['duration_deadline'] = start + seconds
             return True
         cursor = wait['cursor']
         try:
@@ -454,6 +456,9 @@ def advance(tx, ctx, r, t, n, version):
                 raise
             # The consumer must re-read current state when older signals have expired.
             result = {'reason': 'history_expired'}
+        if (n.get('due_timer_first') and wait['deadline'] is not None and time.time() >= wait['deadline']):
+            # The following business activity rereads authoritative state, even if signals also arrived.
+            result = {'reason': 'timer', 'timer_kind': 'duration' if wait.get('duration_deadline') == wait['deadline'] else 'date'}
         if result is None and cursor < latest:
             placeholders = ','.join('?' for _ in wait['topics'])
             event = tx.db.execute(

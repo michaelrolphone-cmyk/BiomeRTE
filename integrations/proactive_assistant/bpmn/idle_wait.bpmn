@@ -4,10 +4,10 @@
                 b:inputs='{"responsibility_id":"str","cycle_id":"str","coverage":"obj"}'>
     <bpmn:startEvent id="start"/>
     <bpmn:intermediateCatchEvent id="await_work" name="Work changed or backlog check due"
-                                 b:after='{"$":"input.coverage.cursor"}' b:save="wake">
+                                 b:dueTimerFirst="true" b:after='{"$":"input.coverage.cursor"}' b:save="wake">
       <bpmn:signalEventDefinition b:topics='["work.created","work.updated","work.accepted","assistant.operation.settled"]'/>
       <bpmn:timerEventDefinition>
-        <bpmn:timeDuration b:from='{"$":"input.coverage.committed_at"}'>PT1H</bpmn:timeDuration>
+        <bpmn:timeDuration b:from='{"$":"input.coverage.hourly_anchor"}'>PT1H</bpmn:timeDuration>
       </bpmn:timerEventDefinition>
       <bpmn:timerEventDefinition>
         <bpmn:timeDate>{"$":"input.coverage.due_at"}</bpmn:timeDate>

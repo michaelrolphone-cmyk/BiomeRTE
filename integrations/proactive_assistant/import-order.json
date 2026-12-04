@@ -3,6 +3,7 @@
   "assistant.authorization",
   "assistant.cycle_admission",
   "assistant.idle_wait",
+  "assistant.quality_scan",
   "assistant.cycle_commit",
   "assistant.external_recovery",
   "assistant.git_publish",

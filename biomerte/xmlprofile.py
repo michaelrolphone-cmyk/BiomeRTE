@@ -94,6 +94,8 @@ def compile_xml(xml):
             timers = e.findall(B + 'timerEventDefinition')
             signals = e.findall(B + 'signalEventDefinition')
             if signals:
+                if e.get(X + 'dueTimerFirst') == 'true':
+                    n['due_timer_first'] = True
                 # A BPMN multiple catch proceeds when any one declared event occurs.
                 if (len(signals) != 1 or e.get('parallelMultiple') == 'true' or
                         e.find(B + 'messageEventDefinition') is not None or not signals[0].get(X + 'topics')):
