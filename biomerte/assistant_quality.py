@@ -31,7 +31,7 @@ EXAMINE_SCHEMA = object_schema({
 })
 SCREEN_PROMPT = (
     'Read the pinned code excerpts. Report one concrete ordinary correctness, performance, or documentation '
-    'problem, or choose category=none. Look for an observable wrong result, evidenced repeated work, or an '
+    'problem, or choose category=none. Look for an observable wrong result, evidenced repeated work, or '
     'missing or misleading guidance about an API or a non-obvious internal invariant with a concrete '
     'effect on a caller or maintainer. For correctness, identify '
     'the trigger, expected result and actual result. For performance, identify repeated work on a real path '
