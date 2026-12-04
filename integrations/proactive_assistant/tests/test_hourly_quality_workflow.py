@@ -129,23 +129,37 @@ class HourlyQualityWorkflow(unittest.TestCase):
             self.app.tick('site')
             self.serve()
         self.fail(self.execute(lambda tx: [(r['name'], r['state'], [t['at'] for t in r['tokens']],
-                                            r.get('result', {}).get('error')) for r in tx.rows('runs')]))
+                                            (r.get('result') or {}).get('error')) for r in tx.rows('runs')]))
 
     @staticmethod
     def catch(tx):
-        return next((t['signal'] for r in tx.matching('runs', states=('running',)) if r['name']=='assistant.idle_wait'
+        return next((t['signal'] for r in tx.matching('runs', states=('running',)) if r['name'] == 'assistant.idle_wait'
                      for t in r['tokens'] if t.get('signal')), None)
 
+    def settled_initial_catch(self, tx):
+        # Registration also schedules the existing general observer. Its settlement is a wake
+        # event. Let that real activity and wake settle before simulating an idle hour.
+        events = [e['seq'] for e in tx.rows('events') if e['topic'] == 'assistant.operation.settled']
+        if not events:
+            return None
+        role = tx.need('assistant_responsibilities', 'r')
+        owner = role.get('coverage', {}).get('owner_run')
+        if not owner or role.get('active_cycle'):
+            return None
+        return next((t['signal'] for r in tx.matching('runs', states=('running',))
+                     if r['name'] == 'assistant.idle_wait' and r['parent'] == owner
+                     for t in r['tokens'] if t.get('signal', {}).get('cursor', -1) >= max(events)), None)
+
     def run_to_review(self):
-        wait = self.advance_until(self.catch)
+        wait = self.advance_until(self.settled_initial_catch)
         self.assertEqual(wait['deadline'], self.clock.return_value + 3600)
         self.clock.return_value = wait['deadline'] - 1
         self.app.tick('site')
         self.assertEqual(self.history, [])
-        self.assertFalse(self.execute(lambda tx: any(r['name']=='assistant.quality_scan' for r in tx.rows('runs'))))
+        self.assertFalse(self.execute(lambda tx: any(r['name'] == 'assistant.quality_scan' for r in tx.rows('runs'))))
         self.clock.return_value += 1
         review = self.advance_until(lambda tx: next((w for w in tx.rows('waits')
-                                  if w.get('activity')=='verify_finding' and w['state']=='open'), None))
+                                  if w.get('activity') == 'verify_finding' and w['state'] == 'open'), None))
         self.assertEqual(self.history, self.expected_actions)
         self.assertEqual(review['to'], 'chatgpt')
         finding = review['context']
@@ -164,8 +178,10 @@ class HourlyQualityWorkflow(unittest.TestCase):
     def decide(self, review, verdict):
         claim = {'id': review['id'], 'claimant': 'fixture-chatgpt'}
         self.reviewer_call('delegation.worker.claim', claim)
+        evidence = ('The singleton test expects one, while the implementation returns zero.' if verdict == 'queue'
+                    else 'These files alone do not establish the intended public contract for row totals.')
         result = {'decision': verdict, 'candidate_id': review['context']['id'], 'revision': self.pin,
-                  'evidence': 'The singleton test expects one, while the implementation returns zero.',
+                  'evidence': evidence,
                   'title': 'Count every row', 'criteria': ['Counting one row returns one.'],
                   'delegation_id': review['id'], 'test_path': self.secondary['path']}
         self.reviewer_call('delegation.worker.complete', dict(claim, result=result))
@@ -173,7 +189,7 @@ class HourlyQualityWorkflow(unittest.TestCase):
 
     def test_verified_finding_is_picked_up_through_the_ordinary_backlog(self):
         review = self.run_to_review()
-        # As on the unattended controller, the timer and evidence survive a process restart.
+        # The pending reviewer handoff and its evidence must survive a controller restart.
         self.app = fixture.Application(self.tmp.name)
         self.tx = self.app.stores['site']
         stored = self.decide(review, 'queue')
@@ -181,7 +197,7 @@ class HourlyQualityWorkflow(unittest.TestCase):
         receipt = stored['receipt']
         task_id = receipt['task_id']
         item = self.advance_until(lambda tx: next((w for w in tx.rows('work')
-                                      if w['id']==task_id and w['state']=='running' and w['attempts']), None))
+                                      if w['id'] == task_id and w['state'] == 'running' and w['attempts']), None))
         self.assertEqual((item['assigned'], item['parent']), ('r', 'backlog'))
         self.assertEqual(item['criteria'], ['Counting one row returns one.'])
         signed = self.execute(lambda tx: assistant_backlog.input_revision(tx, tx.need('assistant_backlog_policies','r'), item))
@@ -199,13 +215,33 @@ class HourlyQualityWorkflow(unittest.TestCase):
         self.assertEqual(run['name'], 'assistant.reasoning')
         self.assertEqual(run['task'], task_id)
 
+    def test_ordinary_work_is_picked_up_while_chatgpt_review_is_open(self):
+        review = self.run_to_review()
+        task = 'scheduled-fix'
+        body = json.loads((fixture.R / 'coding-task-example.json').read_text())
+        body.pop('note')
+        body.update(goal={'description': 'Carry out the scheduled fix.'})
+        body['source_request'].update(project=self.project, url='https://github.com/' + self.project + '.git',
+                                      base_commit=self.pin, branch='biome/' + task)
+        body['git_mcp_request']['arguments'].update(project=self.project, head='biome/' + task)
+        key = 'assistant.task.' + task
+        revision = self.call('knowledge.put', key=key, body=body)['rev']
+        item = self.call('work.create', kind='task', id=task, title='Scheduled fix', parent='backlog',
+                         criteria=['The existing test passes.'], context=[key + '@' + revision])
+        self.call('work.update', id=task, revision=item['revision'], changes={'assigned': 'r'})
+        item = self.advance_until(lambda tx: next((w for w in tx.rows('work')
+                                      if w['id'] == task and w['state'] == 'running' and w['attempts']), None))
+        self.assertEqual(self.call('process.get', run=item['attempts'][0])['name'], 'assistant.reasoning')
+        self.assertEqual(self.call('delegation.get', id=review['id'])['state'], 'open')
+        self.assertFalse(self.execute(lambda tx: tx.rows('assistant_quality_queue')))
+
     def test_rejected_finding_rearms_the_hourly_wait_without_queueing(self):
         review = self.run_to_review()
         stored = self.decide(review, 'dismiss')
         self.assertEqual(stored['receipt']['state'], 'dismiss')
         self.assertEqual(self.advance_until(self.catch)['deadline'], self.clock.return_value + 3600)
         self.assertFalse(self.execute(lambda tx: tx.rows('assistant_quality_queue')))
-        self.assertFalse(self.execute(lambda tx: any(w['kind']=='task' for w in tx.rows('work'))))
+        self.assertFalse(self.execute(lambda tx: any(w['kind'] == 'task' for w in tx.rows('work'))))
 
 
 if __name__ == '__main__':
