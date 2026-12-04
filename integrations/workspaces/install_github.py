@@ -46,7 +46,7 @@ def install():
     for path in (GIT / 'proxy.py', GIT / 'agent_tools.py', WORKSPACE / 'provider.py'):
         if not path.is_file():
             raise RuntimeError('Missing existing Biome integration: ' + str(path))
-    for name in ('github_transport.py', 'workflow_client.py', 'github_provider.py', 'manager.py', 'schemas.json'):
+    for name in ('github_transport.py', 'workflow_client.py', 'source_inspection.py', 'github_provider.py', 'manager.py', 'schemas.json'):
         replace(WORKSPACE / name, (SRC / name).read_bytes())
     replace(WORKSPACE / 'workspace_agent_tools.py', (SRC / 'agent_tools.py').read_bytes())
     bind(GIT / 'proxy.py', 'bind_proxy', before_main=True)

@@ -11,6 +11,7 @@ import sys
 from urllib.parse import quote, urlencode
 
 from github_transport import git_config, host_token, project_name, public_output
+import source_inspection
 
 GIT_HOME = Path.home() / '.local/share/biome-gitlab'
 PR_SCHEMA = {
@@ -22,7 +23,9 @@ PR_SCHEMA = {
         'expected_head_sha': {'type': 'string', 'pattern': '^[0-9a-f]{40}$'},
     },
 }
-TOOLS = [{'name': 'create_pull_request', 'description': 'Create or recover a GitHub pull request for the published branch.', 'inputSchema': PR_SCHEMA}]
+TOOLS = [{'name': 'create_pull_request', 'description': 'Create or recover a GitHub pull request for the published branch.', 'inputSchema': PR_SCHEMA},
+         {'name': 'inspect_source', 'description': 'Read a bounded source window or supporting context at a pinned GitHub revision.',
+          'inputSchema': source_inspection.SCHEMA}]
 
 
 class GitHubError(RuntimeError):
@@ -129,9 +132,12 @@ def main(tool=None):
         if tool == 'git.mcp.tools':
             out = {'ok': True, 'result': {'tools': TOOLS}}
         elif tool == 'git.mcp.call':
-            if args.get('tool') != 'create_pull_request':
+            if args.get('tool') == 'create_pull_request':
+                receipt = pull_request(args['arguments'])
+            elif args.get('tool') == 'inspect_source':
+                receipt = source_inspection.inspect_source(args['arguments'], GIT_HOME / 'source-inspection')
+            else:
                 raise ValueError('Unknown GitHub tool')
-            receipt = pull_request(args['arguments'])
             out = {'ok': True, 'result': {'isError': False, 'structuredContent': receipt,
                    'content': [{'type': 'text', 'text': json.dumps(receipt)}]}}
         else:

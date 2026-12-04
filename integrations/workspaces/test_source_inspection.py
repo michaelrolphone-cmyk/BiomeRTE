@@ -1,0 +1,102 @@
+"""Prove read-only commit pinning, moving-head pagination and contextual evidence with real Git."""
+import contextlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import github_provider
+import source_inspection as source
+
+
+class SourceInspection(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = Path(self.tmp.name)
+        self.repo = self.folder / 'upstream'
+        self.cache = self.folder / 'cache'
+        self.repo.mkdir()
+        self.git('init', '-q', '-b', 'main')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.test')
+        for path, text in {
+            'src/report.py': 'def make_report(items):\n    return list(items)\n' + '# context\n'*130,
+            'tests/test_report.py': 'from report import make_report\nassert make_report([]) == []\n',
+            'docs/REPORT.md': 'Call make_report() to get a new list.\n',
+            'vendor/unrelated.py': 'must not return',
+            'src/tokenAuthorization.cc': 'make_report()',
+            'src/credentials/helpers.py': 'make_report()',
+            '.settings/private.py': 'must not return',
+        }.items():
+            file = self.repo / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+        (self.repo / 'src/redirect.py').symlink_to('../.settings/private.py')
+        (self.repo / 'src/blob.py').write_bytes(b'\0not source')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'initial source')
+        self.pin = self.git('rev-parse', 'HEAD')
+        self.addCleanup(patch.stopall)
+        patch.object(source, 'source_url', side_effect=lambda project: self.repo.as_uri()).start()
+        patch.object(source, 'git_config', side_effect=lambda project: contextlib.nullcontext([])).start()
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-C', str(self.repo), *args]).decode().strip()
+
+    def inspect(self, mode, **kwargs):
+        args = dict(mode=mode, project='owner/example', base_branch='main', **kwargs)
+        return source.inspect_source(args, self.cache)
+
+    def test_scan_pages_and_context_keep_original_source_identity(self):
+        cursor = {}
+        pages = []
+        for _ in range(8):
+            result = self.inspect('scan', cursor=cursor)
+            self.assertEqual(result['commit'], self.pin)
+            pages.extend(result['excerpts'])
+            cursor = result['next_cursor']
+            if not cursor:
+                break
+        self.assertFalse(cursor)
+        self.assertEqual({e['path'] for e in pages}, {'src/report.py','tests/test_report.py','docs/REPORT.md'})
+        counts = [e for e in pages if e['path']=='src/report.py']
+        self.assertEqual(counts[0]['start_line'], 1)
+        self.assertEqual(counts[-1]['end_line'], 132)
+        self.assertGreater(len(counts), 1)
+        (self.repo / 'src/report.py').write_text('def make_report(items): return None\n')
+        self.git('add','.')
+        self.git('commit','-qm','changed')
+        self.assertNotEqual(self.inspect('scan')['commit'], self.pin)
+        context = self.inspect('context', commit=self.pin, path='src/report.py', line=2, symbol='make_report')
+        e = context['excerpts'][0]
+        self.assertEqual(e['blob'], self.git('rev-parse', self.pin+':src/report.py'))
+        self.assertIn('return list(items)', e['text'])
+        self.assertLessEqual(e['start_line'], 2)
+        self.assertGreaterEqual(e['end_line'], 2)
+        peers = {x['path']:x for x in context['excerpts'][1:]}
+        self.assertIn('assert make_report', peers['tests/test_report.py']['text'])
+        self.assertIn('new list', peers['docs/REPORT.md']['text'])
+        self.assertTrue(all(x['relationship']=='symbol reference' for x in peers.values()))
+
+    def test_restrictions_are_enforced_before_reading_source(self):
+        src = dict(mode='context', project='owner/example', base_branch='main', commit=self.pin,
+                   path='src/report.py', line=1)
+        for change in [dict(project='x/../bad'), dict(base_branch='--unsafe'), dict(commit='main'),
+                       dict(path='../outside'), dict(path='.git/config'), dict(related_paths=['a/../../other']),
+                       dict(argv=['command']), dict(line=True)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                source.validate(dict(src, **change))
+        for path in ('src/redirect.py','vendor/unrelated.py','.settings/private.py','src/blob.py','src/tokenAuthorization.cc','src/credentials/helpers.py'):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.inspect('context', commit=self.pin, path=path, line=1)
+        self.assertEqual(github_provider.TOOLS[-1]['inputSchema'], source.SCHEMA)
+
+    def test_context_handles_long_lines_without_losing_the_pinned_anchor(self):
+        lines = ['a'*300]*100 + ['return selected'] + ['b'*300]*100
+        e = source.around('a.py', 'a'*40, lines, 101, 45, 5200)
+        self.assertIn('return selected', e['text'])
+        self.assertEqual(e['text'].splitlines()[101-e['start_line']], 'return selected')
+        self.assertLess(len(json.dumps(e)), 6500)
