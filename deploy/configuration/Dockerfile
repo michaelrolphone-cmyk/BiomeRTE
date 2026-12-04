@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY biomerte /app/biomerte
 COPY deploy/configuration/run.py /app/run.py
-RUN mkdir -p /state && chown 65532:65532 /state && chmod 700 /state
+RUN chmod -R a+rX /app && mkdir -p /state && chown 65532:65532 /state && chmod 700 /state
 USER 65532:65532
 EXPOSE 8788
 ENTRYPOINT ["python", "/app/run.py"]
