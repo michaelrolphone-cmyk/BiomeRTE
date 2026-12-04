@@ -241,11 +241,12 @@ async def run(config):
         await clock.close()
 
 def main():
+    from biomerte.configuration_profiles import load_service_config
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="/config/rover.json")
     parser.add_argument("--check-config", action="store_true")
     args = parser.parse_args()
-    config = configure(read_json(args.config))
+    config = configure(load_service_config(args.config, "rover"))
     if args.check_config:
         print(json.dumps({"state": "configuration_valid", "service": "rover",
                           "automatic_failover_qualified": False}))

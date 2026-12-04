@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+import tempfile
 from unittest.mock import patch
 
 import github_provider as provider
@@ -56,6 +57,55 @@ class GitHubTests(unittest.TestCase):
                     c.request('GET', url.path + suffix)
                     self.assertEqual(c.getresponse().status, 404)
                     c.close()
+
+    def test_central_credential_is_protected_and_never_falls_back(self):
+        from biomerte.configuration_client import ConfigurationError
+        settings = {'BIOME_GIT_CONFIG_URL': 'https://config.example',
+                    'BIOME_GIT_CONFIG_KEY_FILE': '/run/reader',
+                    'BIOME_GITHUB_TOKEN_FILE': '/unrelated/legacy'}
+        with patch.dict(transport.os.environ, settings, clear=True), patch(
+                'biomerte.configuration_client.ConfigurationClient') as factory:
+            client = factory.return_value
+            client.get.return_value = {'value': 'rotatable-test-value', 'visibility': 'protected'}
+            self.assertEqual(transport.host_token(), 'rotatable-test-value')
+            client.get.assert_called_once_with('git.mcp.call:1', 'github_token')
+            factory.assert_called_once_with('https://config.example', key_file='/run/reader', ca_file=None)
+            client.get.return_value['visibility'] = 'public'
+            with self.assertRaisesRegex(RuntimeError, 'protected'):
+                transport.host_token()
+            client.get.side_effect = ConfigurationError('Service unavailable')
+            with self.assertRaises(ConfigurationError):
+                transport.host_token()
+
+    def test_git_migration_is_create_only_and_retains_rotated_token(self):
+        import install_github
+        from biomerte.configuration_client import ConfigurationError
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(transport.os.environ, {}, clear=True):
+            workspace = Path(tmp)
+            (workspace / 'github_transport.py').touch()
+            writer, reader = Mock(), Mock()
+            with patch.object(install_github, 'WORKSPACE', workspace), patch.object(
+                    transport, 'host_token', return_value='sample') as source, patch(
+                    'biomerte.configuration_client.ConfigurationClient', side_effect=[writer, reader] * 3):
+                args = ('https://config.example', workspace/'writer', workspace/'reader', workspace/'ca')
+                writer.put.side_effect = ConfigurationError('Already present', 412)
+                reader.get.return_value = {'value': 'different', 'visibility': 'protected'}
+                with self.assertRaisesRegex(RuntimeError, 'differs'):
+                    install_github.centralize_token(*args)
+                binding = workspace / 'github-config-source.json'
+                self.assertFalse(binding.exists())
+                reader.get.return_value['value'] = 'sample'
+                with patch('builtins.print'):
+                    install_github.centralize_token(*args)
+                    reader.get.return_value['value'] = 'rotated'
+                    install_github.centralize_token(*args)
+                writer.put.assert_called_with('git.mcp.call:1', 'github_token', 'sample',
+                                              visibility='protected', create_only=True)
+                self.assertEqual(writer.put.call_count, 2)
+                self.assertEqual(source.call_count, 2)
+                self.assertEqual(set(json.loads(binding.read_bytes())), {'url', 'ca_file', 'key_file'})
+                self.assertNotIn('sample', binding.read_text())
 
     def test_chunked_git_push_stream_and_invalid_project(self):
         raw = io.BytesIO(b'3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n')
