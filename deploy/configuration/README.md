@@ -40,3 +40,16 @@ curl --cacert "$BIOME_CONFIG_HOME/runtime/ca.pem" https://localhost:8788/healthz
 ```
 
 For a LAN-only bind, use the advertised origin for the health check. The service always uses TLS and defaults to publishing on loopback. Reuse the bootstrap and volume when replacing the container with a qualified image. Run Compose with the previous immutable image ID to roll back the binary. Follow the migration instructions for each consumer before retiring its former private settings.
+
+### Host-backed storage
+
+A host with a full Docker VM disk can place the service's database on a dedicated host directory. Use this option on the initial deployment or transfer a complete, quiesced state directory including its storage key before switching an existing service. The container is the sole SQLite user. Create the directory on a local filesystem that supports durable writes and SQLite file locking.
+
+```sh
+mkdir -p "$BIOME_CONFIG_HOME/state"
+chmod 700 "$BIOME_CONFIG_HOME/state"
+export BIOME_CONFIG_UID=$(id -u) BIOME_CONFIG_GID=$(id -g)
+docker compose -f deploy/configuration/compose.yaml -f deploy/configuration/host-state.yaml up -d
+```
+
+Run under the unprivileged owner of that directory. Keep both Compose files and the same uid/gid for subsequent upgrades, backups and restarts.

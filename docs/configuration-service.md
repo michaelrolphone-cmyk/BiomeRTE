@@ -10,7 +10,7 @@ The configuration service runs as one container with a persistent SQLite volume.
 | Read protected values | Send a bearer key in the Authorization header directly to the advertised HTTPS origin. A namespace reader can read protected entries only within that namespace. |
 | Create, update or delete | Use the writer key with PUT or DELETE on the entry URL. A read key has no write permission. |
 
-The capability guide includes the HTTPS origin. BiomeRTE retains capability inputs and results. Keep credentials and protected data on the direct TLS connection. Values that have already been read or recorded while public can remain with earlier readers. Changing a record to protected applies to subsequent reads.
+The capability guide includes the HTTPS origin. On the deployed site, use the existing trusted BiomeRTE connection to read `configuration.site/origin` and `configuration.site/ca_certificate` with `config.get:1`. The latter is the public PEM trust anchor for LAN clients. BiomeRTE retains capability inputs and results. Keep credentials and protected data on the direct TLS connection. Values that have already been read or recorded while public can remain with earlier readers. Changing a record to protected applies to subsequent reads.
 
 ## Operator commands
 
