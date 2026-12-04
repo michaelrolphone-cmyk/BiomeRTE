@@ -216,6 +216,12 @@ verify a new boot ID, the requested `spider_motion.ota_release`, the stored
 trims, and a ready actuator socket. Firmware accepts password-authenticated,
 signed updates independently of the camera and control connection.
 
+If the controller has lost the actuator's address, run
+`python3 tools/actuator_ota.py locate --mac ENROLLED_MAC --last-address LAST_IPV4`
+on the Mac or Pi. This probes the last address, checks the neighbor's hardware
+address and follows address changes advertised on the LAN. Use the reported
+address with `upload --host` and verify the new boot as above.
+
 Session-counted walks require the `lafvin-motion` actuator image that
 advertises `spider_motion.bounded_walk_cycles_v1` and publishes
 `spider_motion.completed_walk_cycles`. The counter increases
