@@ -71,6 +71,7 @@
     "modes": {
       "walk": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right"],
       "gait": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right", "finish"],
+      "carpet_gait": ["forward", "backward"],
       "pose": ["stand", "lie", "sleep", "zero"],
       "joint_pose": ["custom"],
       "calibration": ["save"],

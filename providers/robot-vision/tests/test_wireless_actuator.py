@@ -36,6 +36,33 @@ def tick(seq):
 
 
 class WirelessActuatorTest(unittest.IsolatedAsyncioTestCase):
+    def test_carpet_gait_is_capability_gated_and_signed(self):
+        identity = {"robot_id": "spider"}
+        control = json.loads((Path(__file__).parents[1] / "spider-body-model.json").read_text())["control"]
+        packet = tick(1)
+        packet["spider_motion"]["timed_gaits"] = True
+        self.assertFalse(command_ready(packet, "carpet_gait"))
+        packet["spider_motion"]["carpet_gait_v1"] = True
+        self.assertTrue(command_ready(packet, "carpet_gait"))
+        for direction in ("forward", "backward"):
+            desired = validate_intent({**identity, "mode": "carpet_gait", "action": direction}, identity, control)
+            signed = sign(packet, desired, 1, SECRET, issued=100, expires=200)
+            canonical = f"spider_command.v1\n{SESSION}\n{SOURCE}\n1\ncarpet_gait\n{direction}\n100\n200"
+            self.assertEqual(signed["signature"], hmac.digest(SECRET.encode(), canonical.encode(), "sha256").hex())
+        with self.assertRaises(ValueError):
+            validate_intent({**identity, "mode": "carpet_gait", "action": "shift_left"}, identity, control)
+
+    def test_installed_spider_profile_inherits_only_permitted_carpet_directions(self):
+        from robot_profiles import model_definition
+        model = json.loads((Path(__file__).parents[1] / "spider-body-model.json").read_text())
+        modes = model["control"]["modes"]
+        del modes["carpet_gait"]
+        modes["gait"] = ["backward", "finish"]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "robot-model.json").write_text(json.dumps(model))
+            installed = model_definition(directory, {"robot_id":"spider", "model":"lafvin-spider"})
+        self.assertEqual(installed["control"]["modes"]["carpet_gait"], ["backward"])
+
     def test_signed_counted_walk_target_requires_capable_actuator(self):
         packet = tick(1)
         identity = {"robot_id": "spider"}

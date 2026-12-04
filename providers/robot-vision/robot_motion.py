@@ -86,6 +86,8 @@ def command_ready(packet, mode, placement=None):
         return False
     if mode == "gait" and motion.get("timed_gaits") is not True:
         return False
+    if mode == "carpet_gait" and motion.get("carpet_gait_v1") is not True:
+        return False
     return (mode == "origin" or ready is True) and (
         mode != "joint_pose" or motion.get("joint_pose_available") is True)
 

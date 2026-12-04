@@ -1,6 +1,6 @@
 #pragma once
 
-#include "factory_keyframes.h"
+#include "carpet_gait.h"
 #include "spider_uart.h"
 
 namespace spider {
@@ -37,7 +37,8 @@ public:
     Action action() const { return action_; }
     uint32_t completedWalkCycles() const { return completedCycles_; }
     bool reachedWalkTarget() const { return targetReached_; }
-    uint8_t stance() const { return stance_; }
+    bool carpetWalking() const { return active_.frames == carpet_.frames; }
+    uint8_t stance() const { return carpetWalking() ? carpet_.support[frame_] : stance_; }
     uint8_t keyframe() const { return active_.length ? frame_ : 255; }
 
     bool command(const Message& message, uint32_t now, bool requireHeartbeat = true,
@@ -55,8 +56,8 @@ public:
             boundedWalk_ = true;
             cycleTarget_ = *cycleTarget;
             targetReached_ = false;
-        } else if (message.kind == Kind::Walk || message.kind == Kind::Gait || message.kind == Kind::Pose ||
-                   message.kind == Kind::JointPose || message.kind == Kind::FactoryFrame) {
+        } else if (message.kind == Kind::Walk || message.kind == Kind::Gait || message.kind == Kind::CarpetGait ||
+                   message.kind == Kind::Pose || message.kind == Kind::JointPose || message.kind == Kind::FactoryFrame) {
             boundedWalk_ = false;
             targetReached_ = false;
         }
@@ -64,11 +65,13 @@ public:
         switch (message.kind) {
             case Kind::Walk:
             case Kind::Gait:
-                completeCycle_ = message.kind == Kind::Gait;
+            case Kind::CarpetGait:
+                completeCycle_ = message.kind != Kind::Walk;
                 walkStart_ = now;
                 walkLease_ = message.value;
-                if (state_ != State::Walking || action_ != message.action) {
-                    start(message.action, State::Walking, now);
+                if (state_ != State::Walking || action_ != message.action ||
+                    carpetWalking() != (message.kind == Kind::CarpetGait)) {
+                    start(message.action, State::Walking, now, message.kind == Kind::CarpetGait);
                 }
                 break;
             case Kind::FinishGait:
@@ -142,10 +145,15 @@ private:
         started_ = now;
     }
 
-    void start(Action action, State state, uint32_t now) {
+    void start(Action action, State state, uint32_t now, bool carpet = false) {
         action_ = action;
         state_ = state;
-        active_ = action == Action::Custom ? Program{&custom_, 1} : programFor(action);
+        if (carpet) {
+            carpet_.prepare(action);
+            active_ = program(carpet_.frames);
+        } else {
+            active_ = action == Action::Custom ? Program{&custom_, 1} : programFor(action);
+        }
         stance_ = inferStance;
         frame_ = 0;
         beginFrame(now);
@@ -159,6 +167,7 @@ private:
     }
 
     Keyframe custom_{};
+    CarpetGait carpet_{};
     uint8_t stance_ = inferStance;
     uint8_t angles_[8] = {};
     uint8_t origin_[8] = {};

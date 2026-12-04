@@ -363,6 +363,8 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["ota_hostname"] = ArduinoOTA.getHostname();
 #endif
     status["timed_gaits"] = true;
+    status["carpet_gait_v1"] = true;
+    if (motion.state() == State::Walking) status["gait_profile"] = motion.carpetWalking() ? "carpet" : "factory";
     status["completed_walk_cycles"] = motion.completedWalkCycles();
     status["bounded_walk_cycles_v1"] = true;
     if (motion.reachedWalkTarget()) status["reached_walk_target"] = motion.completedWalkCycles();

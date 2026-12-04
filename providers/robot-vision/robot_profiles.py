@@ -81,6 +81,8 @@ def model_definition(state, identity, *, use_builtin=True):
         modes = model.get("control", {}).get("modes", {})
         if isinstance(modes.get("walk"), list) and modes["walk"]:
             modes.setdefault("gait", [*modes["walk"], "finish"])
+        if isinstance(modes.get("gait"), list):
+            modes.setdefault("carpet_gait", [a for a in modes["gait"] if a in ("forward", "backward")])
     # Merge missing profile fields only. Installed geometry, calibration and identities win.
     builtin = MODELS.get(identity["model"])
     if override.exists() and builtin:
