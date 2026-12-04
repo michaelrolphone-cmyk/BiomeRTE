@@ -15,6 +15,17 @@ CONTRACT = "device.outputs.stream:1"
 SOCKET = "leased-drive.sock"
 
 
+def manual_controller_fence(custody):
+    """Snapshot the placement recorded by this robot's authenticated provider."""
+    if not custody.is_file():
+        return None
+    with closing(sqlite3.connect(custody.as_uri()+"?mode=ro", uri=True, timeout=.02)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='placement'").fetchone():
+            return None
+        high = db.execute('SELECT fence FROM placement WHERE slot=1').fetchone()
+    return json.loads(high[0]) if high else None
+
+
 class DriveOwner:
     def __init__(self, rover, directory, robot_id, resource, masks):
         self.rover, self.directory = rover, Path(directory)
@@ -97,13 +108,8 @@ class DriveOwner:
     def manual_binding(self):
         # Capture once per authenticated operator socket. Never upgrade an attached
         # browser to a replacement controller placement just because it sends again.
-        if not self.custody.is_file():
-            return None
-        with closing(sqlite3.connect(self.custody.as_uri()+"?mode=ro", uri=True, timeout=.02)) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='placement'").fetchone():
-                return None
-            high = db.execute('SELECT fence FROM placement WHERE slot=1').fetchone()
-        return [None, 0, json.loads(high[0])] if high else None
+        fence = manual_controller_fence(self.custody)
+        return [None, 0, fence] if fence is not None else None
 
     def check_owner(self, owner):
         if not self.custody.is_file():

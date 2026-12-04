@@ -1,6 +1,7 @@
 """Site transport for a robot whose private sensor and actuator sockets are on this host."""
 import asyncio
 from contextlib import asynccontextmanager
+from functools import partial
 import json
 import math
 import os
@@ -138,7 +139,12 @@ class LocalRobotStreams:
                 value = await reply.json()
                 return web.json_response(value, status=reply.status)
 
-    async def motion_request(self, message):
+    async def bind_motion(self):
+        from bounded_drive_owner import manual_controller_fence
+        fence = await asyncio.to_thread(manual_controller_fence, self.directory / "robot-session.sqlite")
+        return partial(self.motion_request, controller_fence=fence)
+
+    async def motion_request(self, message, *, controller_fence=None):
         tag = message.get("id")
         if not isinstance(tag, str) or not 1 <= len(tag) <= 96:
             raise ValueError("invalid_request_id")
@@ -149,6 +155,8 @@ class LocalRobotStreams:
         if kind == "spider.status" and set(message) == {"robot_id","id","type"}:
             operation, inputs, timeout = "robot.motion.status", {}, 1
         elif kind == "spider.command":
+            if {"controller_fence", "session_id", "generation"} & message.keys():
+                raise ValueError("stream_cannot_assert_session_custody")
             now = self.clock.upper() if self.clock and self.clock.ready else time.time()
             issued, expires = message.get("issued_at_ms", now*1000), message.get("expires_at_ms")
             if not all(type(v) in (int,float) and math.isfinite(v) for v in (issued, expires)):
@@ -159,6 +167,9 @@ class LocalRobotStreams:
             deadline = time.monotonic() + timeout
             operation = "robot.motion.command"
             inputs = {k:v for k,v in message.items() if k not in ("type","id","issued_at_ms","expires_at_ms")}
+            # An emergency stop remains available on both managed and legacy boards.
+            if controller_fence is not None and (inputs.get("mode"), inputs.get("action")) != ("stop", "none"):
+                inputs["controller_fence"] = controller_fence
         else:
             raise ValueError("invalid_motion_request")
         try:

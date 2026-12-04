@@ -7,10 +7,12 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import AsyncMock, Mock
 
 SOURCE = Path(__file__).resolve().parents[1] / "source"
-sys.path.insert(0, str(SOURCE))
+sys.path[:0] = [str(SOURCE), str(SOURCE.parents[2] / "providers/robot-vision")]
 from local_robot_stream import LocalRobotStreams
+from robot_sessions import RobotSessions
 
 
 class LocalMotion(unittest.IsolatedAsyncioTestCase):
@@ -20,6 +22,7 @@ class LocalMotion(unittest.IsolatedAsyncioTestCase):
         self.directory = Path(self.temp.name)
         self.path = self.directory / "motion.sock"
         self.commands = []
+        self.sessions = RobotSessions(self.directory)
         self.server = await asyncio.start_unix_server(self.serve, path=self.path)
         self.path.chmod(0o600)
         self.route = LocalRobotStreams(self.directory, "spider", "spider-resource", None)
@@ -38,8 +41,15 @@ class LocalMotion(unittest.IsolatedAsyncioTestCase):
                          "capture_age_upper_s": 0.1, "status_observed_monotonic_s": time.monotonic()}
             else:
                 reply = {"result": {"robot_id": "spider", "delivery": "queued", "sequence": 8}}
+                if body["operation"] == "robot.motion.command":
+                    try:
+                        self.sessions.allow_motion(body["inputs"])
+                    except ValueError as exc:
+                        reply = {"error": str(exc)}
             writer.write(json.dumps(reply).encode() + b"\n")
             await writer.drain()
+            if body["operation"] == "subscribe":
+                await reader.read()
         finally:
             writer.close()
             await writer.wait_closed()
@@ -63,10 +73,56 @@ class LocalMotion(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_intent_never_reaches_the_actuator(self):
         for change, error in (({"robot_id": "rover"}, "wrong_robot"),
-                              ({"expires_at_ms": 0}, "expired_intent")):
+                              ({"expires_at_ms": 0}, "expired_intent"),
+                              ({"controller_fence": {}}, "stream_cannot_assert_session_custody"),
+                              ({"session_id": "another"}, "stream_cannot_assert_session_custody"),
+                              ({"generation": 7}, "stream_cannot_assert_session_custody")):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
                 await self.route.motion_request({**self.intent(), **change})
         self.assertEqual(self.commands, [])
+
+    async def test_browser_placement_is_bound_per_socket_and_reconnects_after_handoff(self):
+        from aiohttp import WSMsgType
+        from aiohttp.test_utils import TestClient, TestServer
+        from site_bridge import SiteBridge
+
+        rover = Mock(control_ready=False, descriptors={}, clock=None, output_battery=None, vision_state=None,
+                     start=AsyncMock(), close=AsyncMock())
+        token = "fixture-token-" * 4
+        headers = {"Authorization": "Bearer " + token}
+        channels = dict(forward=1, reverse=2, left=3, right=4)
+        bridge = SiteBridge(rover, token, channels, spider=self.route)
+
+        async def send(socket, **fields):
+            await socket.send_json({**self.intent(), **fields})
+            while True:
+                reply = await socket.receive_json(timeout=2)
+                if reply["type"] != "spider.motion":
+                    return reply
+
+        async with TestClient(TestServer(bridge.app())) as client:
+            for generation, lane in enumerate(("spider-control", "spider"), start=1):
+                path = "/api/live/" + lane
+                fence = dict(service_id="site-controller-runtime", boot_epoch="boot-38",
+                             grant_generation=generation * 2)
+                self.sessions.observe_placement(fence)
+                async with client.ws_connect(path, headers=headers) as old:
+                    for _ in range(2):
+                        self.assertEqual((await send(old))["type"], "spider.result")
+                        self.assertEqual(self.commands[-1]["inputs"]["controller_fence"], fence)
+                    grant = dict(lease="autonomy", generation=generation, created_at=time.time(),
+                                 controller_fence=fence)
+                    self.sessions.apply({"action": "open"}, grant)
+                    self.assertEqual((await send(old))["reason"], "robot_session_held")
+                    self.assertEqual((await send(old, mode="stop", action="none"))["type"], "spider.result")
+                    self.sessions.apply({"action": "close"}, grant)
+                    newer = dict(fence, grant_generation=fence["grant_generation"] + 1)
+                    self.sessions.observe_placement(newer)
+                    self.assertEqual((await send(old))["reason"], "superseded_controller_fence")
+                    self.assertEqual((await old.receive(timeout=2)).type, WSMsgType.CLOSE)
+                async with client.ws_connect(path, headers=headers) as fresh:
+                    self.assertEqual((await send(fresh))["type"], "spider.result")
+                    self.assertEqual(self.commands[-1]["inputs"]["controller_fence"], newer)
 
     async def test_publicly_writable_socket_is_rejected(self):
         self.path.chmod(0o666)
