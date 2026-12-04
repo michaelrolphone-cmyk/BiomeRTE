@@ -1,4 +1,4 @@
-"""Translate a claimed ChatGPT discovery decision into enrolled native work."""
+"""Translate an authenticated maintenance review into enrolled native work."""
 import re
 
 from . import assistant_backlog, knowledge, work
@@ -107,8 +107,15 @@ def revision_key(finding):
 
 def review_history(tx, finding):
     """Queued work survives new commits. Dismissals expire on source or enrollment change."""
-    return (tx.get('assistant_quality_queue', fingerprint(finding))
-            or tx.get('assistant_quality_decisions', revision_key(finding)))
+    categories = [finding['category']]
+    if finding.get('verification_mode') == 'local_proof':
+        categories.extend(('correctness', 'documentation', 'performance', 'unclassified'))
+    for category in dict.fromkeys(categories):
+        keyed = dict(finding, category=category)
+        previous = (tx.get('assistant_quality_queue', fingerprint(keyed))
+                    or tx.get('assistant_quality_decisions', revision_key(keyed)))
+        if previous:
+            return previous
 
 
 def commands_for(profile, path):
@@ -116,7 +123,7 @@ def commands_for(profile, path):
     if any(REGRESSION in argv for argv in commands):
         if (not safe_components(path) or not path.startswith(profile['test_dir'] + '/')
                 or not path.endswith('.py')):
-            raise Fault('ChatGPT must identify a Python check inside the enrolled test directory')
+            raise Fault('The reviewer must identify a Python check inside the enrolled test directory')
     elif path:
         raise Fault('This enrolled recipe has no variable test path')
     return [[path if arg == REGRESSION else arg for arg in cmd] for cmd in commands]
@@ -132,10 +139,13 @@ def coding_task(tx, finding, review, profile, task_id):
         text(criterion, 'acceptance criterion', 2000)
     project, commit = finding['project'], finding['commit']
     location = f"{finding['path']}:{finding['line']}"
-    references = list(dict.fromkeys(f"{c['path']}:{c['line']}" for c in finding.get('citations', [])))
+    citations = finding.get('citations', []) + finding.get('proof_citations', [])
+    references = list(dict.fromkeys(f"{c['path']}:{c['line']}" for c in citations))
+    reviewer = ('Local verification' if finding.get('review_basis') == 'verified by selected local model'
+                else 'Independent verification')
     description = (f"{title}\n\n{project}@{commit} ({location})\n"
                    f"Observed: {finding['observation']}\nImpact: {finding['impact']}\n"
-                   f"Context: {finding['analysis']}\nIndependent verification: {review['evidence']}")
+                   f"Context: {finding['analysis']}\n{reviewer}: {review['evidence']}")
     # Native backlog admission supplies the full criteria separately on every coding turn.
     if references:
         description += '\nSource references: ' + ', '.join(references)
@@ -151,7 +161,7 @@ def coding_task(tx, finding, review, profile, task_id):
                                               'body': f"Resolves {task_id}, identified in {location} at {commit}."}}}
 
 
-def queue_work(tx, ctx, finding, review, profile, backlog, wait):
+def queue_work(tx, ctx, finding, review, profile, backlog, provenance):
     key = fingerprint(finding)
     task_id = 'quality-' + key[:32]
     task_doc = 'assistant.task.' + task_id
@@ -162,7 +172,7 @@ def queue_work(tx, ctx, finding, review, profile, backlog, wait):
     body = coding_task(tx, finding, review, profile, task_id)
     assistant_backlog.validate_input(tx, backlog, {'criteria': review['criteria']}, body)
     evidence = knowledge.put(tx, ctx, evidence_doc, {'finding': finding, 'decision': review,
-                         'claimant': wait['claimant'], 'claim_actor': wait['claim_actor']}, type='context')
+                                                     **provenance}, type='context')
     evidence_pin = evidence_doc + '@' + evidence['rev']
     revision = knowledge.put(tx, ctx, task_doc, body, links=[evidence_pin])
     item = work.create(tx, ctx, 'task', review['title'], id=task_id, parent=profile['parent'],
@@ -170,7 +180,8 @@ def queue_work(tx, ctx, finding, review, profile, backlog, wait):
     item = work.update(tx, ctx, task_id, item['revision'], {'assigned': finding['responsibility_id']})
     assistant_backlog.input_revision(tx, backlog, item)
     receipt = {'state': 'queued', 'task_id': task_id, 'input_revision': revision['rev'],
-               'finding_id': finding['id'], 'delegation_id': wait['id']}
+               'finding_id': finding['id'], **{k: provenance[k] for k in
+               ('delegation_id', 'proof_operation') if k in provenance}}
     tx.put('assistant_quality_queue', key, receipt)
     tx.emit('assistant.quality.queued', receipt)
     return receipt
@@ -187,7 +198,7 @@ def reviewer_authorized(tx, ctx, wait, policy):
             and 'delegation.target:chatgpt' in peer.get('scopes', []))
 
 
-def record_decision(tx, ctx, frame, review, role):
+def authorized_finding(tx, ctx, frame, role):
     backlog = tx.need('assistant_backlog_policies', role)
     policy = tx.need('assistant_quality_policies', role)
     finding = tx.need('assistant_quality_findings', frame['finding_id'])
@@ -199,6 +210,11 @@ def record_decision(tx, ctx, frame, review, role):
             or finding['base_branch'] != profile['base_branch']
             or finding['backlog_revision'] != backlog['revision'] or finding['policy_revision'] != policy['revision']):
         raise Fault('Quality finding, live coding enrollment or execution owner changed', 409)
+    return finding, profile, backlog, policy
+
+
+def record_decision(tx, ctx, frame, review, role):
+    finding, profile, backlog, policy = authorized_finding(tx, ctx, frame, role)
     wait = tx.need('waits', text(review.get('delegation_id'), 'delegation ID'))
     if (wait['kind'] != 'delegate' or wait.get('to') != 'chatgpt' or wait.get('state') != 'answered'
             or wait.get('run') != finding['run_id'] or wait.get('activity') != 'verify_finding'
@@ -206,9 +222,13 @@ def record_decision(tx, ctx, frame, review, role):
             or not reviewer_authorized(tx, ctx, wait, policy)
             or wait.get('answer') != review or wait.get('context') != finding):
         raise Fault('The original, claimed ChatGPT verification is required to disposition a finding', 403)
-    if (review.get('candidate_id') != finding['id'] or review.get('revision') != finding['commit']
-            or finding['category'] not in ('correctness', 'performance', 'documentation')):
+    if review.get('candidate_id') != finding['id'] or review.get('revision') != finding['commit']:
         raise Fault('The review must verify the exact source finding', 409)
+    if finding.get('verification_mode') == 'local_proof' and review.get('category'):
+        finding = dict(finding, category=review['category'])
+    if finding['category'] not in ('correctness', 'performance', 'documentation') and not (
+            finding.get('verification_mode') == 'local_proof' and review.get('decision') != 'queue'):
+        raise Fault('The review must classify the source finding', 409)
     text(review.get('evidence'), 'independent verification evidence', 8000)
     decision = review.get('decision')
     if decision not in ('queue', 'dismiss', 'insufficient'):
@@ -220,8 +240,11 @@ def record_decision(tx, ctx, frame, review, role):
     receipt = {'state': decision, 'task_id': '', 'finding_id': finding['id'], 'delegation_id': wait['id']}
     if prior and prior.get('task_id'):
         receipt.update(state='duplicate', task_id=prior['task_id'])
+    elif prior and finding.get('verification_mode') == 'local_proof':
+        receipt.update(state='already_reviewed')
     elif decision == 'queue':
-        receipt = queue_work(tx, ctx, finding, review, profile, backlog, wait)
+        receipt = queue_work(tx, ctx, finding, review, profile, backlog,
+                             {'delegation_id': wait['id'], 'claimant': wait['claimant'], 'claim_actor': wait['claim_actor']})
     else:
         tx.put('assistant_quality_decisions', revision_key(finding), receipt)
     tx.put('assistant_quality_reviews', wait['id'], {'receipt': receipt, 'decision': review,

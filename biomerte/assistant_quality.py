@@ -148,7 +148,7 @@ def source_page(tx, ctx, frame, packet, key):
     if (result.get('isError') or page.get('project') != frame['project']
             or page.get('base_branch') != frame['base_branch']
             or not re.fullmatch(r'[a-f0-9]{40}', str(page.get('commit', '')))
-            or (key == 'context_args' and page['commit'] != frame['commit'])
+            or (key != 'scan_args' and page['commit'] != frame['commit'])
             or not isinstance(page.get('excerpts'), list) or len(page['excerpts']) > 32):
         raise Fault('Git source receipt has no matching pinned revision and coverage')
     excerpts = []
@@ -194,10 +194,10 @@ def selected_row(evidence, number):
     return rows[number-1]
 
 
-def model_input(tx, f, schema, prompt, excerpts, details, focus=None, numbered=False):
+def model_input(tx, f, schema, prompt, excerpts, details, focus=None, numbered=False, corroboration=None, reserve=0):
     """Fit numbered source windows to the enrolled model's actual input budget."""
     cfg = assistant.configuration(tx)
-    context = {'coding': False, 'purpose': 'workflow_reasoning', 'model': cfg['model'],
+    context = {'coding': False, 'purpose': 'workflow_reasoning', 'model': f.get('selected_model', cfg['model']),
                'response_schema': schema, 'project': f['project'], 'commit': f['commit'], **details}
     evidence = copy.deepcopy(excerpts)
     while True:
@@ -206,11 +206,14 @@ def model_input(tx, f, schema, prompt, excerpts, details, focus=None, numbered=F
             if focus:
                 context['primary_row'] = next((i for i, r in enumerate(rows, 1)
                     if (r['path'], r['line']) == (focus['path'], focus['line'])), 0)
+            if corroboration:
+                context['checkout_instruction_row'] = next((i for i, r in enumerate(rows, 1)
+                    if (r['path'], r['line']) == (corroboration['path'], corroboration['line'])), 0)
         else:
             context['excerpts'] = [
                 {'path': e['path'], 'lines': '\n'.join(str(n) + ' ' + line for n, line in
                  enumerate(e['text'].split('\n'), e['start_line']))} for e in evidence]
-        if len(json.dumps(context).encode()) <= min(30000, cfg['context_bytes']):
+        if len(json.dumps(context).encode()) <= min(30000, cfg['context_bytes']) - reserve:
             return {'request': prompt, 'context': context}, evidence
         if context.get('nearby_paths'):
             context['nearby_paths'] = context['nearby_paths'][:len(context['nearby_paths'])//2]
@@ -251,8 +254,8 @@ def citation(evidence, raw):
     raise Fault('Citation is absent or ambiguous in the actual supplied source')
 
 
-@op('assistant.quality_prepare', 'frame:obj evidence_scan?:bool')
-def prepare(tx, ctx, frame, evidence_scan=False):
+@op('assistant.quality_prepare', 'frame:obj evidence_scan?:bool self_verify?:bool')
+def prepare(tx, ctx, frame, evidence_scan=False, self_verify=False):
     f = owned(tx, ctx, frame)
     role = f['responsibility_id']
     projects = profiles(tx, role)
@@ -279,6 +282,8 @@ def prepare(tx, ctx, frame, evidence_scan=False):
                                    mode='scan', **options))
     if evidence_scan:
         f['numbered_evidence'] = True
+    if self_verify:
+        f.update(selected_model=cfg['model'], selected_model_aliases=list(cfg['model_aliases']))
     return f
 
 
@@ -386,7 +391,17 @@ def screen(tx, ctx, frame, source, triage=False, direct_inference=None):
 
 def model_result(tx, ctx, frame, answer, key, schema):
     raw = receipt(tx, ctx, frame, answer, key, 'agent.lmstudio.delegate:1', frame['llm_resource'])
-    return assistant.parse_model_result(raw, schema, assistant.configuration(tx)['model_aliases'])
+    aliases = frame.get('selected_model_aliases', assistant.configuration(tx)['model_aliases'])
+    # Provider aliases may cover multiple installations. The proof must come
+    # from the same actual model that returned this estimate.
+    reply = raw.get('result', raw)
+    actual = reply.get('model') if isinstance(reply, dict) else None
+    if key == 'proof_args' and actual != frame['estimate_model']:
+        raise Fault('The proof came from a different model than the estimate')
+    parsed = assistant.parse_model_result(raw, schema, aliases)
+    if key == 'examine_args' and 'selected_model' in frame:
+        frame['estimate_model'] = actual
+    return parsed
 
 
 @op('assistant.quality_candidate', 'frame:obj answer:obj')
@@ -436,6 +451,9 @@ def examine(tx, ctx, frame, source, direct_inference=None):
     numbered = bool(f.get('numbered_evidence') and f.get('triage'))
     if numbered:
         schema, prompt = ROW_VERDICT, ROW_REVIEW_PROMPT
+        if 'selected_model' in f:
+            from .assistant_quality_proof import ESTIMATE, ESTIMATE_PROMPT
+            schema, prompt = ESTIMATE, ESTIMATE_PROMPT
         if direct_inference is not None:
             details['direct_inference'] = direct_inference
         check = checkout_observation(page, evidence)
@@ -507,7 +525,13 @@ def conclude(tx, ctx, frame, answer, review_checkout_conflicts=False):
         record['local_decision'] = result['decision']
         record['review_basis'] = 'checkout evidence conflicts with local verdict' if instruction else 'local confirmation'
     record['id'] = digest([record['run_id'], record['project'], record['commit'], issue['path'], issue['line']])
+    return save_finding(tx, ctx, f, record, evidence)
+
+
+def save_finding(tx, ctx, f, record, evidence):
     # Include the complete, immutable contextual source without exceeding the webhook transport.
+    record['evidence'] = evidence
+    record.pop('evidence_artifact', None)
     if len(json.dumps(record).encode()) > 30000:
         raw = json.dumps(evidence, ensure_ascii=False).encode()
         if len(raw) > 131072:
