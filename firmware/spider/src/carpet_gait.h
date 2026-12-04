@@ -6,44 +6,38 @@
 
 namespace spider {
 
-// One foot advances at a time. Once all four have been planted ahead of
-// the body, the common return of the hips moves the body over the feet.
 struct CarpetGait {
-    static constexpr size_t length = 1 + 5 * legCount + 1;
+    static constexpr size_t length = sizeof(forward) / sizeof(forward[0]);
+    static_assert(length == sizeof(backward) / sizeof(backward[0]), "Fore/aft gait lengths differ");
     Keyframe frames[length];
     uint8_t support[length];  // Planned contacts, in leg-odometry bit order.
 
     void prepare(Action direction) {
-        constexpr uint8_t planted[jointCount] = {65, 90, 90, 115, 115, 90, 90, 65};
-        constexpr uint8_t lifted[legCount] = {105, 75, 75, 105};
-        constexpr size_t footfall[legCount] = {3, 2, 1, 0};  // LH, LF, RH, RF.
-        constexpr uint8_t allFeet = (1u << legCount) - 1;
-        Keyframe pose{};
-        memcpy(pose.angles, planted, sizeof(planted));
-        size_t index = 0;
-        auto append = [&](uint16_t duration, uint8_t feet) {
-            pose.durationMs = duration;
-            frames[index] = pose;
-            support[index++] = feet;
-        };
-
-        // Contact is unknown when entering from another pose or gait.
-        append(300, 0);
-        for (size_t leg : footfall) {
-            const uint8_t threeFeet = allFeet & ~(1u << leg);
-            const size_t lift = liftChannel[leg];
-            pose.angles[lift] = lifted[leg];
-            append(400, threeFeet);
-            append(80, threeFeet);  // Settle at full lift before swinging.
-            const int forwardSwing = leg < 2 ? 20 : -20;  // Mirrored hips.
-            pose.angles[hipChannel[leg]] = 90 + (direction == Action::Forward ? forwardSwing : -forwardSwing);
-            append(260, threeFeet);
-            pose.angles[lift] = planted[lift];
-            append(400, threeFeet);  // Keep the hip still while lowering.
-            append(80, allFeet);
+        const Keyframe* stock = direction == Action::Forward ? forward : backward;
+        for (size_t i = 0; i < length; ++i) {
+            frames[i] = stock[i];
+            support[i] = 0;
+            for (size_t leg = 0; leg < legCount; ++leg) {
+                const size_t lift = liftChannel[leg];
+                const int planted = stock[0].angles[lift];
+                const int rise = stock[i].angles[lift] - planted;
+                // Retain the kit's planted stance. A 20-degree lift becomes 35 degrees.
+                frames[i].angles[lift] += rise * 3 / 4;
+                if (i == 0 || stock[i - 1].angles[lift] != planted) continue;
+                if (rise == 0) {
+                    support[i] |= 1u << leg;
+                    continue;
+                }
+                const size_t hip = hipChannel[leg];
+                const int start = stock[i].angles[hip];
+                if (i + 1 == length || start != stock[i - 1].angles[hip]) continue;
+                // Begin the upcoming swing during lift. If the next phase lands,
+                // finish the swing here and lower the foot at its new position.
+                const Keyframe& next = stock[i + 1];
+                const int swing = next.angles[hip] - start;
+                frames[i].angles[hip] = start + (next.angles[lift] == planted ? swing : swing / 2);
+            }
         }
-        memcpy(pose.angles, planted, sizeof(planted));
-        append(320, allFeet);
     }
 };
 

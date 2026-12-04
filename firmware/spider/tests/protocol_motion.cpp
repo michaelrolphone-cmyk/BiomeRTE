@@ -163,64 +163,78 @@ static void verifyStopsAndPoses() {
 }
 
 static void verifyCarpetGaits() {
-    const uint8_t neutral[] = {65, 90, 90, 115, 115, 90, 90, 65};
-    const uint8_t farLift[] = {105, 75, 75, 105};
-    const size_t order[] = {3, 2, 1, 0};
-    const uint16_t durations[] = {400, 80, 260, 400, 80};
+    // In factory GPIO order the two right hip servos advance in the opposite
+    // direction from the left pair. Each foot has its own advancing beat.
+    const size_t forwardBeat[] = {6, 3, 9, 1};
+    const size_t backwardBeat[] = {1, 9, 3, 6};
     for (auto direction : {Action::Forward, Action::Backward}) {
+        const bool forwards = direction == Action::Forward;
+        const auto* stock = forwards ? forward : backward;
+        const auto* advancingBeat = forwards ? forwardBeat : backwardBeat;
         MotionEngine tap;
         assert(tap.command({Kind::CarpetGait, direction, 1, 350}, 0));
         assert(tap.command({Kind::FinishGait, Action::None}, 20));
-        assert(tap.carpetWalking() && tap.stance() == 0);
-        uint32_t now = 300;
-        tap.tick(now);
-        uint8_t targets[8];
-        memcpy(targets, neutral, sizeof(targets));
-        assert(memcmp(tap.angles(), neutral, 8) == 0);
-        size_t frame = 1;
-        for (const size_t leg : order) {
-            const size_t lift = liftChannel[leg], hip = hipChannel[leg];
-            const uint8_t support = 15 ^ (1u << leg);
-            const int sweep = (direction == Action::Forward) == (leg < 2) ? 20 : -20;
-            for (unsigned phase = 0; phase < 5; ++phase) {
-                assert(tap.keyframe() == frame++ && tap.stance() == (phase == 4 ? 15 : support));
-                uint8_t start[8];
-                memcpy(start, targets, sizeof(start));
-                if (phase == 0) targets[lift] = farLift[leg];
-                if (phase == 2) targets[hip] = 90 + sweep;
-                if (phase == 3) targets[lift] = neutral[lift];
-                for (int elapsed = 10; elapsed <= durations[phase]; elapsed += 10) {
-                    tap.tick(now + elapsed);
-                    for (size_t i = 0; i < 8; ++i) {
-                        const int expected = start[i] + (int(targets[i]) - start[i]) * elapsed / durations[phase];
-                        assert(tap.angles()[i] == expected);
+        int minHip[4] = {90, 90, 90, 90}, maxHip[4] = {90, 90, 90, 90};
+        for (size_t frame = 0; frame < 11; ++frame) {
+            assert(tap.keyframe() == frame);
+            uint8_t start[jointCount];
+            memcpy(start, tap.angles(), sizeof(start));
+            unsigned contact = 0;
+            for (size_t leg = 0; leg < legCount; ++leg) {
+                const size_t lift = liftChannel[leg];
+                if (frame && stock[frame-1].angles[lift] == stock[0].angles[lift]
+                          && stock[frame].angles[lift] == stock[0].angles[lift])
+                    contact |= 1u << leg;
+            }
+            assert(tap.stance() == contact);
+            for (int elapsed = 10; elapsed <= 200; elapsed += 10) {
+                tap.tick(static_cast<uint32_t>(frame * 200 + elapsed));
+                for (size_t leg = 0; leg < legCount; ++leg) {
+                    const size_t lift = liftChannel[leg], hip = hipChannel[leg];
+                    const int liftSign = stock[0].angles[lift] == 70 ? 1 : -1;
+                    const int swingSign = (leg < 2) == forwards ? 1 : -1;
+                    if (frame == advancingBeat[leg] && elapsed == 50) {
+                        assert(liftSign * (int(tap.angles()[lift]) - start[lift]) >= 8);
+                        assert(swingSign * (int(tap.angles()[hip]) - start[hip]) >= 5);
+                    }
+                    if (contact & (1u << leg)) {
+                        assert(tap.angles()[lift] == stock[0].angles[lift]);
+                        const int delta = int(stock[frame].angles[hip]) - start[hip];
+                        assert(tap.angles()[hip] == start[hip] + delta * elapsed / 200);
+                    }
+                    if (elapsed == 200) {
+                        const bool raised = stock[frame].angles[lift] != stock[0].angles[lift];
+                        assert(tap.angles()[lift] == stock[0].angles[lift] + (raised ? 35 * liftSign : 0));
+                        const int angle = tap.angles()[hip];
+                        if (angle < minHip[leg]) minHip[leg] = angle;
+                        if (angle > maxHip[leg]) maxHip[leg] = angle;
+                        if (frame != advancingBeat[leg]) assert(angle == stock[frame].angles[hip]);
                     }
                 }
-                now += durations[phase];
             }
         }
-        assert(tap.stance() == 15);
-        tap.tick(now + 320);
-        assert(now + 320 == 5500 && tap.completedWalkCycles() == 1);
-        assert(!tap.carpetWalking() && tap.state() == State::Returning);
-        assert(memcmp(tap.angles(), neutral, 8) == 0);
-        tap.tick(now + 820);
-        assert(tap.state() == State::Idle && memcmp(tap.angles(), stand[0].angles, 8) == 0);
+        for (size_t leg = 0; leg < legCount; ++leg) {
+            assert(maxHip[leg] - minHip[leg] == (forwards && leg < 2 ? 51 : 45));
+        }
+        assert(tap.completedWalkCycles() == 1 && !tap.carpetWalking() && tap.state() == State::Returning);
+        assert(memcmp(tap.angles(), stock[0].angles, jointCount) == 0);
+        tap.tick(2700);
+        assert(tap.state() == State::Idle && memcmp(tap.angles(), stand[0].angles, jointCount) == 0);
     }
 
     MotionEngine held;
-    for (uint32_t ms = 0; ms <= 6100; ms += 10) {
+    for (uint32_t ms = 0; ms <= 2600; ms += 10) {
         if (ms % 150 == 0) assert(held.command({Kind::CarpetGait, Action::Forward, 1, 350}, ms));
         held.tick(ms);
     }
-    assert(held.carpetWalking() && held.completedWalkCycles() == 1 && held.keyframe() == 1);
-    assert(held.command({Kind::Stop, Action::None}, 6101));
+    assert(held.carpetWalking() && held.completedWalkCycles() == 1 && held.keyframe() == 2);
+    assert(held.command({Kind::Stop, Action::None}, 2601));
     assert(!held.carpetWalking() && held.state() == State::Returning);
-    assert(held.command({Kind::CarpetGait, Action::Forward, 1, 350}, 6500));
-    assert(held.command({Kind::Gait, Action::Forward, 2, 350}, 6510));
+    assert(held.command({Kind::CarpetGait, Action::Forward, 1, 350}, 3100));
+    assert(held.command({Kind::Gait, Action::Forward, 2, 350}, 3110));
     assert(!held.carpetWalking() && held.stance() == inferStance && held.keyframe() == 0);
-    assert(!held.command({Kind::CarpetGait, Action::ShiftRight, 2, 350}, 6520));
-    assert(!held.command({Kind::CarpetGait, Action::Forward, 2, 0}, 6520));
+    assert(!held.command({Kind::CarpetGait, Action::ShiftRight, 2, 350}, 3120));
+    assert(!held.command({Kind::CarpetGait, Action::Forward, 2, 0}, 3120));
 }
 
 static void verifyCommandLeases() {

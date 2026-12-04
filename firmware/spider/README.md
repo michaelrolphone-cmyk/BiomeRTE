@@ -41,11 +41,12 @@ the reported offsets. The ESP8266 applies the trims once to each joint target.
 
 The manual walk selector offers **Factory** and **Carpet** for forward and
 reverse when the actuator advertises `carpet_gait_v1`. A carpet tap sends
-`mode=carpet_gait` and one direction. The ESP8266 starts with all hips
-centered, lifts one foot through 40 degrees over 400 ms, holds 80 ms, swings
-its hip 20 degrees over 260 ms, lowers for 400 ms and settles for 80 ms.
-After four footfalls, the planted feet push the chassis as the hips return
-to center. One cycle takes 5.5 s plus the normal return to stand. Hold, release
+`mode=carpet_gait` and one direction. The ESP8266 follows the factory footfall
+order, planted pushing strokes and 45–51° forward hip excursions (45° in
+reverse). Each advancing foot begins sweeping as it rises through 35°.
+When the next phase would land, the foot finishes swinging before it lowers.
+Each cycle takes eleven 200 ms phases (2.2 s) plus the normal return to stand
+at the end of a tap. Hold, release
 and Stop follow the timed-gait controls. The contact mask describes planned
 support. Foot height and distance traveled depend on the linkage and surface.
 
