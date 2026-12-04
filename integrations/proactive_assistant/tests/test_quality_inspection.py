@@ -200,6 +200,37 @@ class Inspection(unittest.TestCase):
             outcome = quality.conclude(self.tx, self.ctx, self.frame, self.model('examine_args', self.last_answer()))
         self.assertFalse(outcome['confirmed'])
 
+    def test_triage_can_choose_no_location_without_claiming_a_defect(self):
+        source = self.source('scan_args', [self.excerpt(self.source_path, 11, [self.anchor])])
+        self.frame = quality.screen(self.tx, self.ctx, self.frame, source, triage=True)
+        self.assertEqual(set(self.frame['screen_args']['context']['response_schema']['properties']),
+                         {'path', 'line', 'quote', 'note'})
+        empty = {'path': '', 'line': 0, 'quote': '', 'note': ''}
+        result = quality.candidate(self.tx, self.ctx, self.frame, self.model('screen_args', empty))
+        self.assertFalse(result['candidate_found'])
+        with self.assertRaises(Fault):
+            quality.candidate(self.tx, self.ctx, self.frame, self.model('screen_args', dict(empty, note='Check this.')))
+        self.assertNotIn('assistant_quality_findings', self.tx.tables)
+
+    def test_triage_requires_actual_context_before_assigning_category_and_impact(self):
+        primary = self.excerpt(self.source_path, 11, [self.anchor])
+        self.frame = quality.screen(self.tx, self.ctx, self.frame, self.source('scan_args', [primary]), triage=True)
+        note = dict(self.first_answer()['location'], note='Check how many rows a caller expects.')
+        self.frame = quality.candidate(self.tx, self.ctx, self.frame, self.model('screen_args', note))
+        self.assertNotIn('category', self.frame['candidate'])
+        self.assertNotIn('impact', self.frame['candidate'])
+        excerpts = [primary, self.excerpt(self.test_path, 21, [self.supporting])]
+        self.frame = quality.examine(self.tx, self.ctx, self.frame, self.source('context_args', excerpts))
+        answer = dict(self.last_answer(), category='correctness', title='Count loses one row',
+                      impact='A singleton produces zero.')
+        with self.assertRaisesRegex(Fault, 'category'):
+            quality.conclude(self.tx, self.ctx, self.frame, self.model('examine_args', dict(answer, category='none')))
+        frame = quality.conclude(self.tx, self.ctx, self.frame, self.model('examine_args', answer))
+        record = self.tx.need('assistant_quality_findings', frame['finding_id'])
+        self.assertEqual(record['impact'], answer['impact'])
+        self.assertEqual(record['category'], answer['category'])
+        self.assertEqual(record['anchor'], self.anchor)
+
     def test_changed_policy_cannot_promote_finding(self):
         self.examine()
         self.tx.need('assistant_quality_policies', 'developer')['revision'] += 1

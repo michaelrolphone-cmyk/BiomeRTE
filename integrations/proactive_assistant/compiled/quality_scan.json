@@ -59,6 +59,7 @@
     "prepare_screen": {
       "type": "service",
       "args": {
+        "triage": true,
         "frame": {
           "$": "frame"
         },
