@@ -39,6 +39,17 @@ from −45 to +45. The signature appends the eight signed integers as a
 comma-separated line. Confirmation is the matching device acknowledgement and
 the reported offsets. The ESP8266 applies the trims once to each joint target.
 
+The manual **Carpet** profile uses all six directions when the actuator advertises
+`carpet_gait_v2`. Older `carpet_gait_v1` boards support forward and reverse.
+A tap sends `mode=carpet_gait` and one direction. As each stepping foot starts
+its 35° lift, its hip sweeps 3° opposite its upcoming swing in the first 60 ms.
+It then advances toward its landing position while raised. Supporting feet keep
+their factory push strokes. Forward, reverse and lateral cycles take eleven
+200 ms phases (2.2 s). Turns take eight (1.6 s). A tap returns to stand after
+one cycle. Hold, release and Stop follow the timed-gait controls. The contact
+mask and servo angles are targets. Actual foot clearance depends on the
+linkage, load and carpet.
+
 The optional `lafvin-motion-uart` build retains the earlier wired S3-to-ESP8266
 topology. UART wire assignments and UART commissioning details below apply to
 that alternate target.
@@ -204,6 +215,12 @@ The first OTA-capable build is installed by USB. Subsequent uploads use
 verify a new boot ID, the requested `spider_motion.ota_release`, the stored
 trims, and a ready actuator socket. Firmware accepts password-authenticated,
 signed updates independently of the camera and control connection.
+
+If the controller has lost the actuator's address, run
+`python3 tools/actuator_ota.py locate --mac ENROLLED_MAC --last-address LAST_IPV4`
+on the Mac or Pi. This probes the last address, checks the neighbor's hardware
+address and follows address changes advertised on the LAN. Use the reported
+address with `upload --host` and verify the new boot as above.
 
 Session-counted walks require the `lafvin-motion` actuator image that
 advertises `spider_motion.bounded_walk_cycles_v1` and publishes

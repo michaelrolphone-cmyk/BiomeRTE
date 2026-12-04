@@ -24,6 +24,7 @@ namespace {
 constexpr uint8_t servoPins[] = {14, 12, 13, 15, 16, 5, 4, 2};
 constexpr int pulseMinUs = 400;
 constexpr int pulseMaxUs = 2400;
+constexpr uint32_t servoStartSpacingMs = 10;
 constexpr uint32_t updateMs = 10;
 Servo servos[8];
 int8_t trims[8] = {};
@@ -36,12 +37,30 @@ uint32_t lastSample;
 uint32_t boot;
 uint8_t targets[spider::jointCount];
 
+int trimmedTarget(size_t channel) {
+    return constrain(int(motion.angles()[channel]) + trims[channel], 1, 180);
+}
+
+int pulseWidthUs(int angle) {
+    return map(angle, 1, 180, pulseMinUs, pulseMaxUs);
+}
+
+void attachServos() {
+    for (size_t i = 0; i < spider::jointCount; ++i) {
+        const int angle = trimmedTarget(i);
+        // Select the calibrated first pulse on attach, then pace channels as the kit does.
+        servos[i].attach(servoPins[i], pulseMinUs, pulseMaxUs, pulseWidthUs(angle));
+        targets[i] = angle;
+        delay(servoStartSpacingMs);
+    }
+}
+
 void writeServo(size_t channel) {
-    const int angle = constrain(int(motion.angles()[channel]) + trims[channel], 1, 180);
+    const int angle = trimmedTarget(channel);
     // The hardware timer already repeats this pulse every servo frame.
     if (targets[channel] == angle) return;
     targets[channel] = angle;
-    servos[channel].writeMicroseconds(map(angle, 1, 180, pulseMinUs, pulseMaxUs));
+    servos[channel].writeMicroseconds(pulseWidthUs(angle));
 }
 
 #ifdef SPIDER_MOTION_UART
@@ -161,11 +180,7 @@ void recoverOta() {
     edgeOverflow = false;
     interrupts();
     motion.tick(millis(), false);
-    for (size_t i = 0; i < spider::jointCount; ++i) {
-        servos[i].attach(servoPins[i], pulseMinUs, pulseMaxUs);
-        targets[i] = 0;
-        writeServo(i);
-    }
+    attachServos();
 }
 #endif
 
@@ -363,6 +378,9 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["ota_hostname"] = ArduinoOTA.getHostname();
 #endif
     status["timed_gaits"] = true;
+    status["carpet_gait_v1"] = true;
+    status["carpet_gait_v2"] = true;  // All six directions, with a reverse hip stroke at lift-off.
+    if (motion.state() == State::Walking) status["gait_profile"] = motion.carpetWalking() ? "carpet" : "factory";
     status["completed_walk_cycles"] = motion.completedWalkCycles();
     status["bounded_walk_cycles_v1"] = true;
     if (motion.reachedWalkTarget()) status["reached_walk_target"] = motion.completedWalkCycles();
@@ -462,10 +480,7 @@ void setup() {
 #else
     if (erased || !valid) memset(trims, 0, sizeof(trims));
 #endif
-    for (size_t i = 0; i < sizeof(trims); ++i) {
-        servos[i].attach(servoPins[i], pulseMinUs, pulseMaxUs);
-        writeServo(i);
-    }
+    attachServos();
 #ifndef SPIDER_MOTION_UART
     if (!*SPIDER_WIFI_SSID) return;
     WiFi.persistent(false);
