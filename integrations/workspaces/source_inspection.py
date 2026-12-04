@@ -237,18 +237,26 @@ COMMON_SYNTAX = {'for', 'while', 'switch', 'return', 'sizeof', 'static_cast', 'i
 
 def source_symbols(lines, line, supplied):
     if re.fullmatch(IDENTIFIER, supplied):
-        return [supplied]
-    found = []
+        return [supplied], {supplied}
+    found, focal = [], set()
     for distance in (0, -1, 1, -2, 2, -3, 3, -4, 4):
         at = line - 1 + distance
         if 0 <= at < len(lines):
-            for match in SYMBOL_REF.finditer(lines[at][:2048]):
-                symbol = match[1] or match[2]
-                if symbol not in COMMON_SYNTAX and symbol not in found:
+            text = lines[at][:2048]
+            candidates = [m[1] or m[2] for m in SYMBOL_REF.finditer(text)]
+            if distance == 0:
+                # Distinctive named thresholds and flags identify the surrounding
+                # contract even when its helper calls occur all over the project.
+                constants = re.findall(r'\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b', text)
+                candidates.extend(sorted(dict.fromkeys(constants), key=len, reverse=True))
+            for symbol in candidates:
+                if len(symbol) <= 96 and symbol not in COMMON_SYNTAX and symbol not in found:
                     found.append(symbol)
+                    if distance == 0:
+                        focal.add(symbol)
                     if len(found) == 3:
-                        return found
-    return found
+                        return found, focal
+    return found, focal
 
 
 def name_terms(name):
@@ -267,54 +275,71 @@ def context_role(path):
     return 'source'
 
 
-def symbol_anchors(repo, commit, index, path, symbols, hints, read_peer):
+def symbol_anchors(repo, commit, index, path, symbols, focal, hints, read_peer):
     if not symbols:
         return {}
     # Only eligible tracked files participate in the literal Git search. Bound the
     # follow-up blob reads even when a common name occurs in thousands of files.
     paths = list(index)
-    flags = [v for sym in symbols for v in ('-e', sym)]
-    matches = set()
+    # Keep individual matches before applying each role's read budget. A
+    # neighboring identifier alone must not displace files with exact focal hits.
+    matches = {}
     prefix = (commit + ':').encode()
-    for start in range(0, len(paths), 128):
-        raw = git(repo, '--literal-pathspecs', 'grep', '-I', '-F', '-w', '-l', '-z', *flags, commit,
-                  '--', *paths[start:start+128], allow_no_match=True)
-        matches.update(v[len(prefix):].decode('utf-8', 'replace') for v in raw.split(b'\0') if v.startswith(prefix))
-    matches.discard(path)
+    for symbol in symbols:
+        for start in range(0, len(paths), 128):
+            raw = git(repo, '--literal-pathspecs', 'grep', '-I', '-F', '-w', '-l', '-z', '-e', symbol,
+                      commit, '--', *paths[start:start+128], allow_no_match=True)
+            for entry in raw.split(b'\0'):
+                if entry.startswith(prefix):
+                    candidate = entry[len(prefix):].decode('utf-8', 'replace')
+                    if candidate != path and candidate in index:
+                        matches.setdefault(candidate, set()).add(symbol)
     terms = set().union(*(name_terms(s) for s in symbols))
     refs = re.compile(r'\b(?:' + '|'.join(map(re.escape, symbols)) + r')\b', re.ASCII)
     definitions = re.compile(r'\b(?:def|fn|func|function|class|struct)\s+' + refs.pattern
                              + r'|' + refs.pattern + r'\s*\([^;{}]*\)\s*(?:const\s*)?(?:\{|=>)')
     assertion = re.compile(r'\b(?:assert\w*|EXPECT_\w+|ASSERT_\w+|REQUIRE|CHECK|expect)\b', re.I)
     by_role = {}
+    implementation_terms = set()
+
+    def file_priority(candidate):
+        matched = matches[candidate]
+        stem = name_terms(PurePosixPath(candidate).stem)
+        return (-len(matched & focal), -len(matched), -len(stem & implementation_terms),
+                -len(stem & terms), candidate not in hints, min(symbols.index(name) for name in matched))
+
     for role, limit in (('source', 3), ('test', 2), ('doc', 2), ('support', 1)):
-        candidates = [p for p in matches if p in index and context_role(p) == role]
-        candidates.sort(key=lambda p: (-len(terms & name_terms(PurePosixPath(p).stem)), p not in hints, p))
+        candidates = [p for p in matches if context_role(p) == role]
+        candidates.sort(key=lambda p: (file_priority(p), p))
         ranked = []
         for candidate in candidates[:limit]:
             best = None
             for n, text in enumerate(read_peer(candidate), 1):
                 text = text[:LINE_CHARS]
-                hit = refs.search(text)
-                if not hit:
+                hits = set(refs.findall(text))
+                if not hits:
                     continue
-                # Prefer a declaration for implementation or an assertion for tests;
-                # otherwise locate the closest subject, never its substring or line one.
+                # Prefer co-occurring identifiers, then a declaration or assertion.
                 strong = (role == 'source' and bool(definitions.search(text))
                           or role == 'test' and bool(assertion.search(text)))
-                priority = (not strong, symbols.index(hit.group()), n)
+                priority = (-len(hits), not strong, -len(hits & focal), min(symbols.index(s) for s in hits), n)
                 if best is None or priority < best:
                     best = priority
             if best:
-                ranked.append((best[0], best[1], -len(terms & name_terms(PurePosixPath(candidate).stem)),
-                               candidate not in hints, candidate, best[2]))
+                rank = file_priority(candidate)
+                ranked.append((rank[:2], best[:-1], rank[2:], candidate, best[-1]))
         by_role[role] = [(p, anchor) for *_, p, anchor in sorted(ranked)]
+        if role == 'source' and by_role[role]:
+            primary_path = by_role[role][0][0]
+            implementation_terms = name_terms(PurePosixPath(primary_path).stem)
     # Spend the first two peer windows on production behavior and its check. The
     # third can show a caller or documented contract before considering weak hints.
     first = by_role['source'][:1] + by_role['test'][:1]
     remaining = (by_role['source'][1:] + by_role['doc'] if context_role(path) == 'doc'
                  else by_role['doc'] + by_role['source'][1:])
-    return dict(first + remaining + by_role['test'][1:] + by_role['support'])
+    peers = first + remaining + by_role['test'][1:]
+    peers.sort(key=lambda pair: not (matches[pair[0]] & focal))
+    return dict(peers + by_role['support'])
 
 
 def context(repo, commit, index, args):
@@ -333,8 +358,8 @@ def context(repo, commit, index, args):
             cached[candidate] = read_lines(repo, index[candidate])
         return cached.get(candidate, ())
 
-    symbols = source_symbols(lines, line, args.get('symbol', ''))
-    anchors = symbol_anchors(repo, commit, index, path, symbols, hints, read_peer)
+    symbols, focal = source_symbols(lines, line, args.get('symbol', ''))
+    anchors = symbol_anchors(repo, commit, index, path, symbols, focal, hints, read_peer)
     peers = nearby(index, path)
     candidates = list(dict.fromkeys([*anchors, *hints, *peers]))
     excerpts = [primary]
