@@ -98,19 +98,22 @@ class HourlyQualityWorkflow(unittest.TestCase):
             return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}
         self.assertEqual(context['commit'], self.pin)
         excerpts = {e['path']: e['lines'] for e in context['excerpts']}
+        def row_id(citation):
+            return next(int(line.split(']', 1)[0][1:]) for line in excerpts[citation['path']].splitlines()
+                        if citation['quote'] in line)
         self.assertIn(self.primary['quote'], excerpts[self.primary['path']])
         if 'note' in context['response_schema']['properties']:
             self.assertEqual(context['direct_inference'], {'reasoning': 'off', 'max_output_tokens': 320})
             self.history.append('screen')
-            answer = dict(self.primary, note='Check how many rows callers expect.')
+            answer = {'row': row_id(self.primary), 'note': 'Check how many rows callers expect.'}
         else:
-            self.assertNotIn('direct_inference', context)
+            self.assertEqual(context['direct_inference'], {'reasoning': 'off', 'max_output_tokens': 1800})
             self.history.append('examine')
             self.assertIn(self.secondary['quote'], excerpts[self.secondary['path']])
             answer = {'decision': 'confirmed', 'category': 'correctness', 'title': 'Count loses a row',
                       'impact': 'A singleton displays zero.', 'analysis': 'A singleton is expected to have count one.',
                       'counterevidence': 'Neither caller nor contract specifies an excluded header.',
-                      'citations': [self.primary, self.secondary]}
+                      'support_row': row_id(self.secondary)}
         return {'model': fixture.CFG['model'], 'text': json.dumps(answer)}
 
     def serve(self):
@@ -215,6 +218,39 @@ class HourlyQualityWorkflow(unittest.TestCase):
         run = self.call('process.get', run=item['attempts'][0])
         self.assertEqual(run['name'], 'assistant.reasoning')
         self.assertEqual(run['task'], task_id)
+
+    def test_bad_row_and_malformed_context_recover_once_against_the_same_sources(self):
+        original = self.provider_result
+        failed = set()
+        def answer(action):
+            result = original(action)
+            stage = self.history[-1] if self.history else ''
+            if action['contract'] == 'agent.lmstudio.delegate:1' and stage in ('screen', 'examine') and stage not in failed:
+                failed.add(stage)
+                result['text'] = '{"row":9999,"note":"bad coordinate"}' if stage == 'screen' else '{'
+            return result
+        self.expected_actions = ['scan', 'screen', 'screen', 'context', 'examine', 'examine']
+        with patch.object(self, 'provider_result', side_effect=answer):
+            review = self.run_to_review()
+        self.assertEqual(review['context']['commit'], self.pin)
+        self.assertEqual(self.decide(review, 'dismiss')['receipt']['state'], 'dismiss')
+
+    def test_persistent_bad_screen_stops_after_one_retry_and_leaves_wait_armed(self):
+        original = self.provider_result
+        def answer(action):
+            result = original(action)
+            if 'note' in action['inputs'].get('context', {}).get('response_schema', {}).get('properties', {}):
+                result['text'] = '{'
+            return result
+        wait = self.advance_until(self.settled_initial_catch)
+        self.clock.return_value = wait['deadline']
+        with patch.object(self, 'provider_result', side_effect=answer):
+            scan = self.advance_until(lambda tx: next((r for r in tx.rows('runs')
+                                      if r['name'] == 'assistant.quality_scan' and r['state'] == 'completed'), None))
+        self.assertEqual(self.history, ['scan', 'screen', 'screen'])
+        self.assertEqual(scan['result']['state'], 'failed')
+        self.assertFalse(self.execute(lambda tx: tx.rows('assistant_quality_queue')))
+        self.assertGreater(self.advance_until(self.catch)['deadline'], self.clock.return_value)
 
     def test_ordinary_work_is_picked_up_while_chatgpt_review_is_open(self):
         review = self.run_to_review()

@@ -18342,10 +18342,28 @@
         "effects": "none"
       },
       {
+        "id": "quality_scan__retry_screen_source",
+        "short": "retry_screen_source",
+        "kind": "serviceTask",
+        "label": "Retry: Identify a potential defect, slow path or documentation gap",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
         "id": "quality_scan__screen_source",
         "short": "screen_source",
         "kind": "serviceTask",
         "label": "Identify a potential defect, slow path or documentation gap",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__retry_candidate",
+        "short": "retry_candidate",
+        "kind": "serviceTask",
+        "label": "Retry: Anchor the potential issue in source",
         "detail": "",
         "call": null,
         "effects": "none"
@@ -18387,10 +18405,28 @@
         "effects": "none"
       },
       {
+        "id": "quality_scan__retry_examine_context",
+        "short": "retry_examine_context",
+        "kind": "serviceTask",
+        "label": "Retry: Decide whether the surrounding context supports the finding",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
         "id": "quality_scan__examine_context",
         "short": "examine_context",
         "kind": "serviceTask",
         "label": "Decide whether the surrounding context supports the finding",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__retry_conclude",
+        "short": "retry_conclude",
+        "kind": "serviceTask",
+        "label": "Retry: Persist evidence supporting the local conclusion",
         "detail": "",
         "call": null,
         "effects": "none"
@@ -18468,6 +18504,15 @@
         "effects": "none"
       },
       {
+        "id": "quality_scan__local_conclusion",
+        "short": "local_conclusion",
+        "kind": "endEvent",
+        "label": "Local conclusion",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
         "id": "quality_scan__no_finding",
         "short": "no_finding",
         "kind": "endEvent",
@@ -18521,6 +18566,18 @@
         "label": ""
       },
       {
+        "id": "quality_scan__screen_source_on_error",
+        "source": "quality_scan__screen_source",
+        "target": "quality_scan__retry_screen_source",
+        "label": "On error"
+      },
+      {
+        "id": "quality_scan__candidate_on_error",
+        "source": "quality_scan__candidate",
+        "target": "quality_scan__retry_screen_source",
+        "label": "On error"
+      },
+      {
         "id": "quality_scan__has_candidate_to_read_context",
         "source": "quality_scan__has_candidate",
         "target": "quality_scan__read_context",
@@ -18533,6 +18590,18 @@
         "label": ""
       },
       {
+        "id": "quality_scan__examine_context_on_error",
+        "source": "quality_scan__examine_context",
+        "target": "quality_scan__retry_examine_context",
+        "label": "On error"
+      },
+      {
+        "id": "quality_scan__conclude_on_error",
+        "source": "quality_scan__conclude",
+        "target": "quality_scan__retry_examine_context",
+        "label": "On error"
+      },
+      {
         "id": "quality_scan__confirmed_to_reserve_review",
         "source": "quality_scan__confirmed",
         "target": "quality_scan__reserve_review",
@@ -18541,7 +18610,7 @@
       {
         "id": "quality_scan__confirmed_no",
         "source": "quality_scan__confirmed",
-        "target": "quality_scan__no_finding",
+        "target": "quality_scan__local_conclusion",
         "label": ""
       },
       {
@@ -18587,9 +18656,21 @@
         "label": ""
       },
       {
+        "id": "quality_scan__retry_screen_source_to_candidate",
+        "source": "quality_scan__retry_screen_source",
+        "target": "quality_scan__retry_candidate",
+        "label": ""
+      },
+      {
         "id": "quality_scan__screen_source_to_candidate",
         "source": "quality_scan__screen_source",
         "target": "quality_scan__candidate",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__retry_candidate_to_has_candidate",
+        "source": "quality_scan__retry_candidate",
+        "target": "quality_scan__has_candidate",
         "label": ""
       },
       {
@@ -18611,9 +18692,21 @@
         "label": ""
       },
       {
+        "id": "quality_scan__retry_examine_context_to_conclude",
+        "source": "quality_scan__retry_examine_context",
+        "target": "quality_scan__retry_conclude",
+        "label": ""
+      },
+      {
         "id": "quality_scan__examine_context_to_conclude",
         "source": "quality_scan__examine_context",
         "target": "quality_scan__conclude",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__retry_conclude_to_confirmed",
+        "source": "quality_scan__retry_conclude",
+        "target": "quality_scan__confirmed",
         "label": ""
       },
       {
@@ -18642,7 +18735,7 @@
       }
     ],
     "group": "Controller",
-    "notes": "Each candidate requires a separate local context examination. ChatGPT may queue, dismiss or decline for insufficient evidence. Identical outstanding reviews coalesce while normal work continues.",
+    "notes": "The local model selects pinned evidence rows. An unsuccessful local pass can be retried once. ChatGPT independently decides whether an actionable finding should enter the ordinary backlog.",
     "contract": {
       "inputs": [
         "frame"
