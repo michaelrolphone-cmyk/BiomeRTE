@@ -119,6 +119,9 @@ class MaintenanceAdmission(unittest.TestCase):
             self.assertEqual(slot('one'), {'requested': True})
             self.assertTrue(self.execute(lambda tx: assistant_maintenance.available(tx, 'r')))
             self.assertEqual(slot('two'), {'requested': False})
+            # Old terminal runs may have left history retention by the next inspection.
+            self.execute(lambda tx: tx.drop('runs', 'one'))
+            self.assertEqual(slot('two'), {'requested': True})
 
     def test_short_observation_and_running_work_are_ineligible(self):
         with patch('time.time', return_value=time.time()) as clock, patch(

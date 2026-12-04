@@ -39,7 +39,9 @@ def available(tx, role):
     active = tx.get('assistant_maintenance_active', role)
     if active:
         receipt = tx.need('assistant_maintenance_receipts', active)
-        if receipt['phase'] == 'scan' and tx.need('runs', receipt['run_id'])['state'] == 'running':
+        owner = tx.need('assistant_responsibilities', role)
+        if (receipt['owner_epoch'] == owner['epoch'] and receipt['phase'] == 'scan'
+                and tx.get('runs', receipt['run_id'], {}).get('state') == 'running'):
             return False
     return True
 
@@ -114,10 +116,10 @@ def review_slot(tx, ctx, frame):
     cycle, role = frame['cycle_id'], frame['responsibility_id']
     receipt = tx.need('assistant_maintenance_receipts', cycle)
     finding = tx.need('assistant_quality_findings', frame['finding_id'])
-    key = digest([role, frame['owner_epoch'], fingerprint(finding)])
+    key = digest([role, frame['owner_epoch'], finding['policy_revision'], fingerprint(finding)])
     prior_id = tx.get('assistant_maintenance_reviews', key)
     if (review_history(tx, finding)
-            or prior_id and prior_id != receipt['run_id'] and tx.need('runs', prior_id)['state'] == 'running'):
+            or prior_id and prior_id != receipt['run_id'] and tx.get('runs', prior_id, {}).get('state') == 'running'):
         return {'requested': False}
     receipt.update(phase='review', finding_id=frame['finding_id'])
     tx.put('assistant_maintenance_receipts', cycle, receipt)
