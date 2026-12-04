@@ -90,7 +90,7 @@ Source publication is implemented. Other desired build files need explicit verif
 
 ## Recovery and validation scope
 
-The revision-4 archive and every included provenance hash were intact; all 26 recovered tests passed. Revision 5 updates models, native BPMN, controller glue, prompts, input schemas, mappings, configuration, atlas and delivery plan. The workspace/Git providers are already deployed and separately qualified; **the revised proactive assistant package has not been installed or live-run**. Offline tests exercise the native engine, nested process ownership, suspended recovery, fencing, schema drift, exact source publication and uncertain receipts. Live qualification scenarios remain in `reliability-qualification.md`.
+At the revision-5 archive recovery, the revision-4 provenance hashes matched and all 26 recovered tests passed. That qualification covered the BPMN package offline and the deployed workspace and Git providers separately. Offline tests exercise the native engine, nested process ownership, suspended recovery, fencing, schema drift, exact source publication and uncertain receipts. See `reliability-qualification.md` for the original live qualification scenarios.
 
 
 ### Native work and ChatGPT takeover
@@ -107,3 +107,15 @@ Use `assistant.adopt` with the current responsibility revision and both the life
 The lifecycle reads eligible native work before asking the planner to rank it. On an empty backlog, cycle finalization records the event cursor and the owning process instance. Its pinned `assistant.idle_wait` BPMN subprocess waits for a work change, an earlier configured observation, or one hour from that commit. A wake admits one successor if the same responsibility still owns the wait and is running. Each empty successor arms its own wait. Controller restarts retain the original deadline.
 
 Other BPMN processes can bind their own bus topics through `b:topics` on a `signalEventDefinition`. A multiple intermediate catch can add an ISO duration (`PT1H` in this worker) and an optional absolute `timeDate` expression in Unix seconds. `b:after` accepts a snapshot cursor for signals arriving between the read and the wait. `b:from` on a duration anchors the deadline to a persisted business timestamp. The catch returns the wake reason, including `history_expired` when the consumer must reread current state.
+
+### Source discovery after an empty hourly check
+
+After an idle hour, the worker checks its native board first. An empty check can start the `assistant.quality_scan` process for an enrolled repository. A board event that yields no eligible work preserves the hourly deadline. The regular work-event wait stays armed while source inspection or review is in progress. Pending ChatGPT reviews are durable, so subsequent hours can inspect other source while a reviewer is busy.
+
+The source provider reads a bounded portion of the repository at a pinned Git commit. The local model identifies a possible correctness, performance, or documentation issue. A second inspection reads surrounding code and related usage, tests or documentation at the same commit. The local model must explain the intended behavior, cite the evidence and consider what could invalidate its initial finding. A scan can finish with no finding.
+
+ChatGPT receives the confirmed finding and its source references. Its native delegation decision can dismiss the finding or request a repair task with explicit acceptance criteria and a relevant host check. A queue decision creates an assigned native work item with its source pin, build/test recipe and GitHub draft-PR destination. The existing coding workflow picks up that task and uses its usual review and takeover policy.
+
+Use `assistant.enroll_quality` with the repository settings in [quality-enrollment.json](quality-enrollment.json). Each project must already be enrolled for the coding backlog. The `parent` identifies the native planning workflow for repairs. In the example, the reviewer selects a repository-relative Python check inside `test_dir` for the `{regression}` argument. The owner configures the command and destination branch.
+
+Enrollment through the ChatGPT gateway pins its authenticated principal for review. When enrolling through another operator route, supply the ChatGPT gateway principal in `reviewer_principal`. The native delegation also accepts a peer explicitly enrolled for the ChatGPT target. Each verdict binds to the claimed wait, finding and source commit. Replaying an accepted verdict returns the existing native task.

@@ -6,6 +6,7 @@
       "next": "await_work"
     },
     "await_work": {
+      "due_timer_first": true,
       "type": "signal",
       "topics": [
         "work.created",
@@ -18,7 +19,7 @@
       },
       "seconds": 3600.0,
       "from": {
-        "$": "input.coverage.committed_at"
+        "$": "input.coverage.hourly_anchor"
       },
       "until": {
         "$": "input.coverage.due_at"

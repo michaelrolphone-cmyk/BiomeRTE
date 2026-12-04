@@ -1,0 +1,17 @@
+{
+  "id": "biome-proactive-assistant",
+  "projects": {
+    "michaelrolphone-cmyk/RiscRTE": {
+      "base_branch": "main",
+      "parent": "riscrte-reviewed-source-maintenance",
+      "test_dir": "test",
+      "recipe": {"commands": [["git", "diff", "--check", "HEAD"], ["python3", "{regression}"]]}
+    },
+    "michaelrolphone-cmyk/RiscRTE-Utilities": {
+      "base_branch": "main",
+      "parent": "riscrte-reviewed-source-maintenance",
+      "test_dir": "tests",
+      "recipe": {"commands": [["git", "diff", "--check", "HEAD"], ["python3", "{regression}"]]}
+    }
+  }
+}

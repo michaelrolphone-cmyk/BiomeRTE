@@ -279,6 +279,8 @@ def finalize(tx,f,r,runnable,wait_owner=None):
     validate_owner(r,f,True)
     if f.get('expected_revision')!=r['revision']:raise Fault('Responsibility revision changed',409)
     if f.get('binding_revision')!=r['binding_revision']:raise Fault('Workflow binding changed',409)
+    if f.get('assignment') and tx.get('assistant_maintenance_due', r['id']):
+        tx.drop('assistant_maintenance_due', r['id'])
     r['active_cycle']=None;r['cycle_permit']=False;r['checkpoint']=copy.deepcopy(f);r['revision']+=1
     if r['desired']=='run' and (runnable or r.get('pending_triggers')):
         sid='successor-'+digest([key,r['binding_revision']]);coverage={'kind':'successor','cycle_id':sid}
@@ -287,8 +289,11 @@ def finalize(tx,f,r,runnable,wait_owner=None):
         due=f.get('next_inspection_at')
         if wait_owner:
             # The pinned parent process and its token are persisted in this transaction.
+            now = time.time()
+            prior_wake = tx.get('assistant_idle_wakes', key, {})
+            anchor = now if f.get('assignment') or prior_wake.get('period_elapsed') else prior_wake.get('anchor', now)
             coverage={'kind':'wait','owner_run':wait_owner,'cursor':f.get('event_cursor',0),
-                      'committed_at':time.time(),'due_at':due}
+                      'committed_at':now,'hourly_anchor':anchor,'due_at':due}
         else:
             # In-flight revisions published before BPMN-owned idle waits still use the outbox.
             topics=f.get('wait_topics') or ['work.created','work.updated','work.accepted','assistant.control','assistant.operation.settled','offer.updated']
@@ -312,7 +317,32 @@ def resume_idle(tx,ctx,responsibility_id,cycle_id,wake):
     if (r.get('coverage') != coverage or r.get('active_cycle') or r['epoch'] != receipt['epoch']
             or r['desired'] != 'run'):
         return {'state':'superseded'}
-    return admit(tx,ctx,r,'wake:'+cycle_id+':'+wake['reason'])
+    trigger = 'wake:' + cycle_id + ':' + wake['reason']
+    first = not tx.get('assistant_trigger_receipts', digest([r['id'], trigger]))
+    admission = admit(tx, ctx, r, trigger)
+    # Persist the signal catch's native outcome, never an operator-supplied trigger.
+    token = next((t for t in run['tokens'] if t['id'] == ctx.workflow['token_id']), {})
+    if (first and admission['state'] == 'reserved' and run['name'] == 'assistant.idle_wait'
+            and token.get('vars', {}).get('wake') == wake):
+        anchor = coverage.get('hourly_anchor', coverage['committed_at'])
+        fired = time.time()
+        if wake['reason'] == 'timer' and coverage.get('due_at') is not None:
+            fired = min(fired, coverage['due_at'])
+        elapsed = max(0, fired - anchor)
+        period_elapsed = wake.get('timer_kind') == 'duration'
+        if wake['reason'] == 'timer' and 'timer_kind' not in wake:
+            # Already published wait revisions did not label which timer had fired.
+            # Recover the actual interval from their pinned BPMN catch definition.
+            graph = tx.need('process_versions', run['rev'])['graph']
+            seconds = graph['nodes']['await_work'].get('seconds')
+            period_elapsed = type(seconds) in (float, int) and fired - coverage['committed_at'] >= seconds
+        tx.put('assistant_idle_wakes', admission['cycle_id'], {
+            'reason': wake['reason'], 'elapsed': elapsed, 'anchor': anchor, 'period_elapsed': period_elapsed,
+            'wait_run': owner, 'origin_cycle': cycle_id})
+        if period_elapsed:
+            from .assistant_maintenance import record_due
+            record_due(tx, r, admission['cycle_id'])
+    return admission
 
 
 def protocol_stage(tx,ctx,f,p,s,workflow_idle=False):
@@ -645,6 +675,12 @@ def configure(tx,ctx,definition):
 
 def install_hooks():
     """Called only by the explicitly prepared app import; never edits a live service."""
+    from . import assistant_maintenance, assistant_quality, assistant_maintenance_queue
+    process.INTERNAL.update({'assistant.maintenance_facts', 'assistant.maintenance_admit',
+                             'assistant.maintenance_review_slot', 'assistant.quality_prepare',
+                             'assistant.quality_screen', 'assistant.quality_candidate',
+                             'assistant.quality_examine', 'assistant.quality_conclude',
+                             'assistant.maintenance_queue'})
     process.INTERNAL.update({'assistant.backlog_mode','assistant.backlog_start','assistant.coding','assistant.enter','assistant.stage','assistant.before','assistant.child','assistant.route','assistant.finish','assistant.fault','assistant.wait','assistant.resume_idle','assistant.takeover_receipt'})
 
 def pump(tx,ctx):

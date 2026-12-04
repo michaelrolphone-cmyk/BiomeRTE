@@ -18272,6 +18272,389 @@
     }
   },
   {
+    "id": "quality_scan",
+    "title": "Find and verify code maintenance work",
+    "purpose": "Inspect pinned source after an hourly idle check and queue corroborated software maintenance findings.",
+    "inputs": "Finalized cycle, responsibility and epoch.",
+    "outputs": "Review disposition and native backlog task ID when queued.",
+    "nodes": [
+      {
+        "id": "quality_scan__start",
+        "short": "start",
+        "kind": "startEvent",
+        "label": "Start",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__admit",
+        "short": "admit",
+        "kind": "serviceTask",
+        "label": "Claim this finalized idle cycle",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__permitted",
+        "short": "permitted",
+        "kind": "exclusiveGateway",
+        "label": "Permitted",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__prepare",
+        "short": "prepare",
+        "kind": "serviceTask",
+        "label": "Select an enrolled repository and cursor",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__read_source",
+        "short": "read_source",
+        "kind": "serviceTask",
+        "label": "Read a bounded source page at a pinned revision",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__prepare_screen",
+        "short": "prepare_screen",
+        "kind": "serviceTask",
+        "label": "Prepare local inspection from source evidence",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__has_source",
+        "short": "has_source",
+        "kind": "exclusiveGateway",
+        "label": "Has source",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__screen_source",
+        "short": "screen_source",
+        "kind": "serviceTask",
+        "label": "Identify a potential defect, slow path or documentation gap",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__candidate",
+        "short": "candidate",
+        "kind": "serviceTask",
+        "label": "Anchor the potential issue in source",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__has_candidate",
+        "short": "has_candidate",
+        "kind": "exclusiveGateway",
+        "label": "Has candidate",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__read_context",
+        "short": "read_context",
+        "kind": "serviceTask",
+        "label": "Read surrounding code and supporting use sites at the same revision",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__prepare_examination",
+        "short": "prepare_examination",
+        "kind": "serviceTask",
+        "label": "Prepare context and counterevidence for the local model",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__examine_context",
+        "short": "examine_context",
+        "kind": "serviceTask",
+        "label": "Decide whether the surrounding context supports the finding",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__conclude",
+        "short": "conclude",
+        "kind": "serviceTask",
+        "label": "Persist evidence supporting the local conclusion",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__confirmed",
+        "short": "confirmed",
+        "kind": "exclusiveGateway",
+        "label": "Confirmed",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__reserve_review",
+        "short": "reserve_review",
+        "kind": "serviceTask",
+        "label": "Coalesce outstanding reviews of the same finding",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__new_review",
+        "short": "new_review",
+        "kind": "exclusiveGateway",
+        "label": "New review",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__verify_finding",
+        "short": "verify_finding",
+        "kind": "serviceTask",
+        "label": "ChatGPT verifies the finding and directs disposition",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__queue_verified",
+        "short": "queue_verified",
+        "kind": "serviceTask",
+        "label": "Record ChatGPT’s disposition and queue its approved task",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__done",
+        "short": "done",
+        "kind": "endEvent",
+        "label": "Done",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__superseded",
+        "short": "superseded",
+        "kind": "endEvent",
+        "label": "Superseded",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__no_finding",
+        "short": "no_finding",
+        "kind": "endEvent",
+        "label": "No finding",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__already_reviewed",
+        "short": "already_reviewed",
+        "kind": "endEvent",
+        "label": "Already reviewed",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "quality_scan__failed",
+        "short": "failed",
+        "kind": "endEvent",
+        "label": "Failed",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      }
+    ],
+    "edges": [
+      {
+        "id": "quality_scan__permitted_to_prepare",
+        "source": "quality_scan__permitted",
+        "target": "quality_scan__prepare",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__permitted_no",
+        "source": "quality_scan__permitted",
+        "target": "quality_scan__superseded",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__has_source_to_screen_source",
+        "source": "quality_scan__has_source",
+        "target": "quality_scan__screen_source",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__has_source_no",
+        "source": "quality_scan__has_source",
+        "target": "quality_scan__no_finding",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__has_candidate_to_read_context",
+        "source": "quality_scan__has_candidate",
+        "target": "quality_scan__read_context",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__has_candidate_no",
+        "source": "quality_scan__has_candidate",
+        "target": "quality_scan__no_finding",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__confirmed_to_reserve_review",
+        "source": "quality_scan__confirmed",
+        "target": "quality_scan__reserve_review",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__confirmed_no",
+        "source": "quality_scan__confirmed",
+        "target": "quality_scan__no_finding",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__new_review_to_verify_finding",
+        "source": "quality_scan__new_review",
+        "target": "quality_scan__verify_finding",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__new_review_no",
+        "source": "quality_scan__new_review",
+        "target": "quality_scan__already_reviewed",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__start_to_admit",
+        "source": "quality_scan__start",
+        "target": "quality_scan__admit",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__admit_to_permitted",
+        "source": "quality_scan__admit",
+        "target": "quality_scan__permitted",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__prepare_to_read_source",
+        "source": "quality_scan__prepare",
+        "target": "quality_scan__read_source",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__read_source_to_prepare_screen",
+        "source": "quality_scan__read_source",
+        "target": "quality_scan__prepare_screen",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__prepare_screen_to_has_source",
+        "source": "quality_scan__prepare_screen",
+        "target": "quality_scan__has_source",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__screen_source_to_candidate",
+        "source": "quality_scan__screen_source",
+        "target": "quality_scan__candidate",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__candidate_to_has_candidate",
+        "source": "quality_scan__candidate",
+        "target": "quality_scan__has_candidate",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__read_context_to_prepare_examination",
+        "source": "quality_scan__read_context",
+        "target": "quality_scan__prepare_examination",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__prepare_examination_to_examine_context",
+        "source": "quality_scan__prepare_examination",
+        "target": "quality_scan__examine_context",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__examine_context_to_conclude",
+        "source": "quality_scan__examine_context",
+        "target": "quality_scan__conclude",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__conclude_to_confirmed",
+        "source": "quality_scan__conclude",
+        "target": "quality_scan__confirmed",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__reserve_review_to_new_review",
+        "source": "quality_scan__reserve_review",
+        "target": "quality_scan__new_review",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__verify_finding_to_queue_verified",
+        "source": "quality_scan__verify_finding",
+        "target": "quality_scan__queue_verified",
+        "label": ""
+      },
+      {
+        "id": "quality_scan__queue_verified_to_done",
+        "source": "quality_scan__queue_verified",
+        "target": "quality_scan__done",
+        "label": ""
+      }
+    ],
+    "group": "Controller",
+    "notes": "Each candidate requires a separate local context examination. ChatGPT may queue, dismiss or decline for insufficient evidence. Identical outstanding reviews coalesce while normal work continues.",
+    "contract": {
+      "inputs": [
+        "frame"
+      ],
+      "output": {
+        "state": "str",
+        "task_id": "str",
+        "error": "str?"
+      }
+    }
+  },
+  {
     "id": "cycle_commit",
     "title": "Atomic cycle finalization and successor",
     "purpose": "Couple cycle completion, checkpoint and future responsibility coverage in one durable transaction.",
@@ -18443,6 +18826,51 @@
         "detail": "",
         "call": "idle_wait",
         "effects": "subprocess"
+      },
+      {
+        "id": "cycle_commit__split_idle",
+        "short": "split_idle",
+        "kind": "parallelGateway",
+        "label": "Keep the ordinary work wait active",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "cycle_commit__idle_facts",
+        "short": "idle_facts",
+        "kind": "serviceTask",
+        "label": "Read the admitted wake and current native backlog",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "cycle_commit__consider_scan",
+        "short": "consider_scan",
+        "kind": "exclusiveGateway",
+        "label": "An hour elapsed and this worker is still idle",
+        "detail": "",
+        "call": null,
+        "effects": "none"
+      },
+      {
+        "id": "cycle_commit__run_scan",
+        "short": "run_scan",
+        "kind": "callActivity",
+        "label": "Inspect the enrolled repository for maintenance work",
+        "detail": "",
+        "call": "quality_scan",
+        "effects": "subprocess"
+      },
+      {
+        "id": "cycle_commit__join_idle",
+        "short": "join_idle",
+        "kind": "parallelGateway",
+        "label": "Join the idle branches",
+        "detail": "",
+        "call": null,
+        "effects": "none"
       }
     ],
     "edges": [
@@ -18529,7 +18957,7 @@
       {
         "id": "cycle_commit__idle_owned",
         "source": "cycle_commit__idle_coverage",
-        "target": "cycle_commit__idle",
+        "target": "cycle_commit__split_idle",
         "label": "Wait owned by this run"
       },
       {
@@ -18541,6 +18969,48 @@
       {
         "id": "cycle_commit__idle_released",
         "source": "cycle_commit__idle",
+        "target": "cycle_commit__join_idle",
+        "label": ""
+      },
+      {
+        "id": "cycle_commit__split_idle_to_idle",
+        "source": "cycle_commit__split_idle",
+        "target": "cycle_commit__idle",
+        "label": ""
+      },
+      {
+        "id": "cycle_commit__split_idle_to_idle_facts",
+        "source": "cycle_commit__split_idle",
+        "target": "cycle_commit__idle_facts",
+        "label": ""
+      },
+      {
+        "id": "cycle_commit__idle_facts_to_consider_scan",
+        "source": "cycle_commit__idle_facts",
+        "target": "cycle_commit__consider_scan",
+        "label": ""
+      },
+      {
+        "id": "cycle_commit__consider_scan_to_run_scan",
+        "source": "cycle_commit__consider_scan",
+        "target": "cycle_commit__run_scan",
+        "label": ""
+      },
+      {
+        "id": "cycle_commit__consider_scan_to_join_idle",
+        "source": "cycle_commit__consider_scan",
+        "target": "cycle_commit__join_idle",
+        "label": ""
+      },
+      {
+        "id": "cycle_commit__run_scan_to_join_idle",
+        "source": "cycle_commit__run_scan",
+        "target": "cycle_commit__join_idle",
+        "label": ""
+      },
+      {
+        "id": "cycle_commit__join_idle_to_end",
+        "source": "cycle_commit__join_idle",
         "target": "cycle_commit__end",
         "label": ""
       }
@@ -20729,7 +21199,7 @@
       }
     ],
     "group": "Controller",
-    "notes": "Alternative timers and signal topics are declared by the BPMN catch event. The deadline survives controller restart.",
+    "notes": "The model keeps the duration anchored across unrelated work signals and shorter observation timers. An expired deadline has priority. The following lifecycle admission always rereads authoritative backlog state.",
     "contract": {
       "inputs": [
         "responsibility_id",

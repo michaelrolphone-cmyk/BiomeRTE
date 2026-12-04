@@ -502,7 +502,7 @@
               true
             ]
           },
-          "to": "wait_for_work"
+          "to": "split_idle"
         }
       ],
       "default": "cycle_commit__end"
@@ -521,6 +521,68 @@
           "$": "frame.finalization_receipt.coverage"
         }
       },
+      "next": "join_idle"
+    },
+    "split_idle": {
+      "type": "fork",
+      "branches": [
+        "wait_for_work",
+        "idle_facts"
+      ]
+    },
+    "idle_facts": {
+      "type": "service",
+      "args": {
+        "frame": {
+          "$": "frame"
+        }
+      },
+      "operation": "assistant.maintenance_facts",
+      "next": "consider_scan",
+      "save": "maintenance",
+      "on_error": "join_idle"
+    },
+    "consider_scan": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "and",
+            "args": [
+              {
+                "$": "maintenance.available"
+              },
+              {
+                "$": "maintenance.period_elapsed"
+              }
+            ]
+          },
+          "to": "run_scan"
+        }
+      ],
+      "default": "join_idle"
+    },
+    "run_scan": {
+      "type": "call",
+      "process": "assistant.quality_scan",
+      "args": {
+        "frame": {
+          "responsibility_id": {
+            "$": "frame.responsibility_id"
+          },
+          "cycle_id": {
+            "$": "frame.cycle_id"
+          },
+          "owner_epoch": {
+            "$": "frame.owner_epoch"
+          }
+        }
+      },
+      "next": "join_idle",
+      "on_error": "join_idle"
+    },
+    "join_idle": {
+      "type": "join",
       "next": "cycle_commit__end"
     }
   },
