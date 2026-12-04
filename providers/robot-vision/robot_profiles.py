@@ -82,7 +82,13 @@ def model_definition(state, identity, *, use_builtin=True):
         if isinstance(modes.get("walk"), list) and modes["walk"]:
             modes.setdefault("gait", [*modes["walk"], "finish"])
         if isinstance(modes.get("gait"), list):
-            modes.setdefault("carpet_gait", [a for a in modes["gait"] if a in ("forward", "backward")])
+            directions = ("forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right")
+            # Upgrade the published v3 default. A custom subset remains an operator restriction.
+            legacy_default = (model["model_id"] == "lafvin-b0h699465l-quadruped" and
+                              model["revision"] <= 3 and modes.get("carpet_gait") == ["forward", "backward"])
+            permitted = directions if legacy_default else modes.get("carpet_gait", directions)
+            if isinstance(permitted, (list, tuple)):
+                modes["carpet_gait"] = [a for a in modes["gait"] if a in directions and a in permitted]
     # Merge missing profile fields only. Installed geometry, calibration and identities win.
     builtin = MODELS.get(identity["model"])
     if override.exists() and builtin:

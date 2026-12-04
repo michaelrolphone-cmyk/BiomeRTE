@@ -99,7 +99,7 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
         out.cycleTarget = request["cycle_target"].as<uint32_t>();
     }
     else if (!strcmp(mode, "gait") && isWalk(selected)) kind = Kind::Gait;
-    else if (!strcmp(mode, "carpet_gait") && isLongitudinal(selected)) kind = Kind::CarpetGait;
+    else if (!strcmp(mode, "carpet_gait") && isWalk(selected)) kind = Kind::CarpetGait;
     else if (!strcmp(mode, "gait") && !strcmp(action, "finish")) kind = Kind::FinishGait;
     else if (!strcmp(mode, "pose") && isPose(selected)) kind = Kind::Pose;
     else if (!strcmp(mode, "stop") && !strcmp(action, "none")) kind = Kind::Stop;

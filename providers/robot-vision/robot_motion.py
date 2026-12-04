@@ -74,7 +74,7 @@ def capture_binding(packet):
     return packet["receiver_id"], packet["boot_id"], session
 
 
-def command_ready(packet, mode, placement=None):
+def command_ready(packet, mode, placement=None, action=None):
     motion = packet["spider_motion"]
     if placement is None and mode not in ("route", "stop") and motion.get("controller_placement_managed") is True:
         return False
@@ -86,8 +86,9 @@ def command_ready(packet, mode, placement=None):
         return False
     if mode == "gait" and motion.get("timed_gaits") is not True:
         return False
-    if mode == "carpet_gait" and motion.get("carpet_gait_v1") is not True:
-        return False
+    if mode == "carpet_gait" and motion.get("carpet_gait_v2") is not True:
+        if motion.get("carpet_gait_v1") is not True or action not in (None, "forward", "backward"):
+            return False
     return (mode == "origin" or ready is True) and (
         mode != "joint_pose" or motion.get("joint_pose_available") is True)
 
@@ -144,7 +145,7 @@ def request(service, operation, inputs, deadline=None):
                 "motion": packet.get("spider_motion") if fresh else None,
                 "command_route_ready": fresh and outbox is not None and command_ready(packet, "route")}
     desired = validate_intent(inputs, identity, service.robot_definition["control"])
-    if not fresh or outbox is None or not command_ready(packet, desired["mode"], desired.get("controller_fence")):
+    if not fresh or outbox is None or not command_ready(packet, desired["mode"], desired.get("controller_fence"), desired["action"]):
         return {**identity, "availability": "unavailable", "reason": "fresh_motion_socket_required"}
     try:
         admission_deadline = min(deadline if deadline is not None else math.inf, now + MAX_SAMPLE_AGE_S)
@@ -164,7 +165,7 @@ async def deliver(socket, outbox, packet, interval, secret, last, sessions=None)
     current = capture_binding(packet)
     now = time.monotonic()
     if (current != binding or now > deadline or now-interval[0] > MAX_SAMPLE_AGE_S or
-            not command_ready(packet, desired["mode"], desired.get("controller_fence"))):
+            not command_ready(packet, desired["mode"], desired.get("controller_fence"), desired["action"])):
         return last
     accepted = packet["spider_motion"].get("last_accepted_sequence")
     if type(accepted) is not int or not 0 <= accepted < 2**32-1:

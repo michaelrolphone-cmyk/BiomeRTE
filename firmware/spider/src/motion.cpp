@@ -379,6 +379,7 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
 #endif
     status["timed_gaits"] = true;
     status["carpet_gait_v1"] = true;
+    status["carpet_gait_v2"] = true;  // All six directions, with a reverse hip stroke at lift-off.
     if (motion.state() == State::Walking) status["gait_profile"] = motion.carpetWalking() ? "carpet" : "factory";
     status["completed_walk_cycles"] = motion.completedWalkCycles();
     status["bounded_walk_cycles_v1"] = true;

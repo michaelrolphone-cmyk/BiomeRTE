@@ -2,7 +2,7 @@
   "schema_version": 1,
   "profile": "lafvin-spider",
   "model_id": "lafvin-b0h699465l-quadruped",
-  "revision": 3,
+  "revision": 4,
   "qualification_status": "documented_topology_nominal_geometry_mounts_unmeasured",
   "coordinate_frame": {
     "name": "robot_body",
@@ -71,7 +71,7 @@
     "modes": {
       "walk": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right"],
       "gait": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right", "finish"],
-      "carpet_gait": ["forward", "backward"],
+      "carpet_gait": ["forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right"],
       "pose": ["stand", "lie", "sleep", "zero"],
       "joint_pose": ["custom"],
       "calibration": ["save"],

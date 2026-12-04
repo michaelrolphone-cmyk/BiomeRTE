@@ -113,6 +113,7 @@ public:
                 const int delta = int(key.angles[i]) - origin_[i];
                 angles_[i] = origin_[i] + delta * int(elapsed) / key.durationMs;
             }
+            if (carpetWalking()) carpet_.applyBacksweep(frame_, int(elapsed), origin_, angles_);
             return;
         }
         memcpy(angles_, key.angles, sizeof(angles_));
@@ -148,11 +149,10 @@ private:
     void start(Action action, State state, uint32_t now, bool carpet = false) {
         action_ = action;
         state_ = state;
+        active_ = action == Action::Custom ? Program{&custom_, 1} : programFor(action);
         if (carpet) {
-            carpet_.prepare(action);
-            active_ = program(carpet_.frames);
-        } else {
-            active_ = action == Action::Custom ? Program{&custom_, 1} : programFor(action);
+            carpet_.prepare(active_.frames, active_.length);
+            active_.frames = carpet_.frames;
         }
         stance_ = inferStance;
         frame_ = 0;

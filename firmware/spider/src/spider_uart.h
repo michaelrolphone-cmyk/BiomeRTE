@@ -29,7 +29,6 @@ constexpr ActionName actions[] = {
 };
 
 inline bool isWalk(Action action) { return action >= Action::Forward && action <= Action::TurnRight; }
-inline bool isLongitudinal(Action action) { return action == Action::Forward || action == Action::Backward; }
 inline bool isPose(Action action) { return action >= Action::Stand && action <= Action::Zero; }
 
 constexpr uint8_t inferStance = 255;
@@ -64,9 +63,8 @@ inline bool isCommand(const Message& message) {
     switch (message.kind) {
         case Kind::Walk:
         case Kind::Gait:
-            return isWalk(message.action) && message.value > 0 && message.value <= maximumWalkMs;
         case Kind::CarpetGait:
-            return isLongitudinal(message.action) && message.value > 0 && message.value <= maximumWalkMs;
+            return isWalk(message.action) && message.value > 0 && message.value <= maximumWalkMs;
         case Kind::Pose:
             return isPose(message.action) && message.value == 0;
         case Kind::FactoryFrame:

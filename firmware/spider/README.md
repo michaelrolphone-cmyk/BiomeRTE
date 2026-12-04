@@ -39,16 +39,16 @@ from −45 to +45. The signature appends the eight signed integers as a
 comma-separated line. Confirmation is the matching device acknowledgement and
 the reported offsets. The ESP8266 applies the trims once to each joint target.
 
-The manual walk selector offers **Factory** and **Carpet** for forward and
-reverse when the actuator advertises `carpet_gait_v1`. A carpet tap sends
-`mode=carpet_gait` and one direction. The ESP8266 follows the factory footfall
-order, planted pushing strokes and 45–51° forward hip excursions (45° in
-reverse). Each advancing foot begins sweeping as it rises through 35°.
-When the next phase would land, the foot finishes swinging before it lowers.
-Each cycle takes eleven 200 ms phases (2.2 s) plus the normal return to stand
-at the end of a tap. Hold, release
-and Stop follow the timed-gait controls. The contact mask describes planned
-support. Foot height and distance traveled depend on the linkage and surface.
+The manual **Carpet** profile uses all six directions when the actuator advertises
+`carpet_gait_v2`. Older `carpet_gait_v1` boards support forward and reverse.
+A tap sends `mode=carpet_gait` and one direction. As each stepping foot starts
+its 35° lift, its hip sweeps 3° opposite its upcoming swing in the first 60 ms.
+It then advances toward its landing position while raised. Supporting feet keep
+their factory push strokes. Forward, reverse and lateral cycles take eleven
+200 ms phases (2.2 s). Turns take eight (1.6 s). A tap returns to stand after
+one cycle. Hold, release and Stop follow the timed-gait controls. The contact
+mask and servo angles are targets. Actual foot clearance depends on the
+linkage, load and carpet.
 
 The optional `lafvin-motion-uart` build retains the earlier wired S3-to-ESP8266
 topology. UART wire assignments and UART commissioning details below apply to
