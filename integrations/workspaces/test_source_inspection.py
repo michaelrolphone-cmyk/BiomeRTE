@@ -134,3 +134,35 @@ class SourceInspection(unittest.TestCase):
         self.assertIn('return selected', e['text'])
         self.assertEqual(e['text'].splitlines()[101-e['start_line']], 'return selected')
         self.assertLess(len(json.dumps(e)), 6500)
+
+    def test_focal_helpers_and_shared_condition_survive_shortlist_before_generic_neighbors(self):
+        focus = 'service/batch.h'
+        canonical = 'src/projection.h'
+        helpers = 'src/rules.h'
+        test = 'tests/projection_test.cpp'
+        predicate = 'valid_entry(row) && item_count(row) >= MIN_VISIBLE_ROWS'
+        files = {
+            focus: 'wipe_buffers(rows);\nif (' + predicate + ') emit(row);\n'
+                   'if (valid_entry(row) && item_count(row) >= 3) emit(row);\n',
+            canonical: '#define MIN_VISIBLE_ROWS 3\n' + '// setup\n' * 45 + 'if (' + predicate + ') deliver(row);\n',
+            helpers: 'bool valid_entry(Row row){ return row.ready; }\nint item_count(Row row){ return row.size; }\n',
+            test: '#include "../src/projection.h"\nvoid example(){ assert(valid_entry(row)); }\n',
+            'tests/test_rules.cpp': 'void other(){ assert(valid_entry(row)); }\n',
+        }
+        for n in range(5):
+            for area in ('src', 'tests'):
+                files[f'{area}/a{n}_wipe_buffers.cpp'] = 'void reset(){ wipe_buffers(rows); }\n'
+        for path, content in files.items():
+            dest = self.repo / path
+            dest.parent.mkdir(exist_ok=True, parents=True)
+            dest.write_text(content)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Shared condition and many unrelated generic calls')
+        pin = self.git('rev-parse', 'HEAD')
+        for line in (2, 3):
+            with self.subTest(line=line), patch.object(source, 'read_lines', wraps=source.read_lines) as reads:
+                page = self.inspect('context', commit=pin, path=focus, line=line, symbol='',
+                                    related_paths=['src/a0_wipe_buffers.cpp', 'tests/a0_wipe_buffers.cpp'])
+                self.assertEqual([e['path'] for e in page['excerpts']], [focus, canonical, test, helpers])
+                self.assertIn(predicate, page['excerpts'][1]['text'])
+                self.assertLessEqual(reads.call_count, 9)
