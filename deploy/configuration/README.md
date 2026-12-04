@@ -53,3 +53,29 @@ docker compose -f deploy/configuration/compose.yaml -f deploy/configuration/host
 ```
 
 Run under the unprivileged owner of that directory. Keep both Compose files and the same uid/gid for subsequent upgrades, backups and restarts.
+
+### Upgrade an existing two-contract provider
+
+The initial public-only release bound its signing key to two contracts. To add the encrypted read contract, retain the provider ID and state and enroll a separate signer. The following commands stage and verify the candidate while the existing worker is still running:
+
+```sh
+python3 deploy/configuration/upgrade_signer.py stage --directory "$BIOME_CONFIG_HOME"
+provider() {
+  docker run --rm -v "$BIOME_CONFIG_HOME/runtime:/config:ro" \
+    --entrypoint python "$BIOME_CONFIG_IMAGE" -m biomerte.configuration_provider "$@"
+}
+provider registrations --config /config/provider.next.json
+```
+
+Invoke the emitted `cap.registrations` request as an operator. Save its result object as `registrations.json`. Generate enrollment requests with the new image and submit each site operation in order:
+
+```sh
+docker run --rm --network none -v "$BIOME_CONFIG_HOME/runtime:/config:ro" \
+  -v "$PWD/registrations.json:/registrations.json:ro" --entrypoint python "$BIOME_CONFIG_IMAGE" \
+  -m biomerte.configuration_provider enrollment --config /config/provider.next.json \
+  --public-key-file /config/signer.pub --registrations /registrations.json
+provider auth-status --config /config/provider.next.json | \
+  python3 deploy/configuration/upgrade_signer.py activate --directory "$BIOME_CONFIG_HOME"
+```
+
+Recreate the configuration service using the new image and the same state mount. Verify all three contracts, including a client-decrypted protected read. Revoke the previous actor with `peer.revoke_provider_key` after verifying the new worker. Staging is idempotent and activation saves the previous public settings in `private/provider.before-signer.json`. The new signer uses the existing provider identity, TLS credentials, access keys and durable settings.

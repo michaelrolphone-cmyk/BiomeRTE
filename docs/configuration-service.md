@@ -7,10 +7,11 @@ The configuration service runs as one container with a persistent SQLite volume.
 | Discover available namespaces | Invoke `config.list:1` with `{}`, or GET `/v1/config` without a key. |
 | List public keys | Invoke `config.list:1` with `{"namespace":"stream-router"}`. Pass `next_after` as `after` for the next page. |
 | Read an ordinary setting | Invoke `config.get:1` with `{"namespace":"stream-router","key":"settings"}`, or GET `/v1/config/stream-router/settings`. The capability worker needs no configuration reader key. |
-| Read protected values | Send a bearer key in the Authorization header directly to the advertised HTTPS origin. A namespace reader can read protected entries only within that namespace. |
+| Read protected values through BiomeRTE | Invoke `config.protected.get:1` with a sealed request. The same namespace reader key is required to open the result locally. |
+| Read protected values directly | Send a bearer key in the Authorization header directly to the advertised HTTPS origin. A namespace reader can read protected entries only within that namespace. |
 | Create, update or delete | Use the writer key with PUT or DELETE on the entry URL. A read key has no write permission. |
 
-The capability guide includes the HTTPS origin. On the deployed site, use the existing trusted BiomeRTE connection to read `configuration.site/origin` and `configuration.site/ca_certificate` with `config.get:1`. The latter is the public PEM trust anchor for LAN clients. BiomeRTE retains capability inputs and results. Keep credentials and protected data on the direct TLS connection. Values that have already been read or recorded while public can remain with earlier readers. Changing a record to protected applies to subsequent reads.
+The capability guide includes the HTTPS origin. On the deployed site, use the existing trusted BiomeRTE connection to read `configuration.site/origin` and `configuration.site/ca_certificate` with `config.get:1`. The latter is the public PEM trust anchor for LAN clients. BiomeRTE retains capability inputs and results. Send only sealed requests and responses through the capability bus. The direct TLS API accepts bearer keys. Values that have already been read or recorded while public can remain with earlier readers. Changing a record to protected applies to subsequent reads.
 
 ## Operator commands
 
@@ -32,6 +33,24 @@ python3 -m biomerte.configuration_cli --url "$CONFIG_ORIGIN" \
 By default the CLI reads JSON. Use `--text` to import a file's exact UTF-8 contents, including a trailing newline. For a protected GET, give the CLI `--output /private/new-file.json`. It writes the JSON value to a new owner-only file. A PUT without visibility preserves an existing entry's classification. Mark new private data as protected, including secrets with ordinary-looking names. The service also recognizes common credential field names inside objects. Releasing a protected value as public requires explicit declassification.
 
 Each value supports up to 64 KiB of encoded JSON. HTTP requests support up to 512 KiB. Exact-key batch reads use repeated `key` query parameters. A PUT on the namespace accepts `{"entries":[{"key":"name","value":"example","visibility":"public"}]}`. The service commits the entire batch or rolls it back. Use `If-None-Match: *` when importing values that must not overwrite existing settings.
+
+## Protected reads through a capability
+
+A client that can reach the BiomeRTE controller can retrieve a protected entry without a route to the service LAN. Use a current configuration reader key and the `cryptography` Python package on the client. Acquire a lease for `config.protected.get:1` on `configuration.site`, then prepare the inputs locally.
+
+```sh
+python3 -m biomerte.configuration_cli --key-file reader.key \
+  seal-request git.mcp.call:1 github_token --context request.context > inputs.json
+```
+
+Submit the JSON object from `inputs.json` as the `inputs` field of `cap.invoke`. Save the completed `cap.status` JSON, then open it on the client that prepared the request. Provide a fresh output path each time.
+
+```sh
+python3 -m biomerte.configuration_cli --key-file reader.key \
+  open-response --context request.context --file status.json --output value.json
+```
+
+The client binds the encrypted reply to the original namespace, key and request nonce. The service accepts request proofs for five minutes, and the supplied client applies the same deadline when opening a reply. Generate fresh inputs if a command waits too long. The worker and controller handle ciphertext. The client writes plaintext only into the local owner-only output file.
 
 ## Move existing consumers
 

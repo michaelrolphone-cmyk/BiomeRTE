@@ -80,6 +80,12 @@ class ConfigurationClient:
     def get(self, namespace, key):
         return self._request("GET", namespace, key)
 
+    def sealed_read(self, request):
+        """Forward an encrypted read using the caller's self-authenticating envelope."""
+        if self.key_file is not None:
+            raise ConfigurationError("Sealed reads require a client without a bearer credential")
+        return self._request("POST", "sealed-read", data=request, max_response=196608 + 1024)
+
     def get_many(self, namespace, keys):
         if not isinstance(keys, (tuple, list)) or not 1 <= len(keys) <= 100:
             raise ConfigurationError("Select between one and 100 configuration keys")

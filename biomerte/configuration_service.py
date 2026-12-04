@@ -17,6 +17,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .configuration_envelope import EnvelopeError, EnvelopeKeys, HEX_ID, MAX_REQUEST_ENVELOPE
+
 MAX_VALUE = 64 * 1024
 MAX_BODY = 512 * 1024
 MAX_ENTRIES = 100
@@ -106,6 +108,10 @@ class ConfigurationStore:
         self.readers = {self._digest(token): ns for ns, token in self.readers.items()}
         self.read_key = self._digest(read_key)
         self.write_key = self._digest(write_key)
+        self.sealed_readers = {}
+        for bearer in keys:
+            envelope_keys = EnvelopeKeys(bearer)
+            self.sealed_readers[envelope_keys.kid] = (envelope_keys, self._access(bearer))
         state = Path(path)
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.database = state / "config.sqlite3"
@@ -162,6 +168,29 @@ class ConfigurationStore:
         visibility, blob = row
         value = self.cipher.decrypt(blob[:12], blob[12:], self._aad(namespace, key, visibility))
         return dict(namespace=namespace, key=key, value=json.loads(value), visibility=visibility)
+
+    def sealed_read(self, packet):
+        if (not isinstance(packet, dict) or set(packet) != {"kid", "envelope"}
+                or not isinstance(packet["kid"], str) or not HEX_ID.fullmatch(packet["kid"])):
+            raise ConfigError(401, "invalid_envelope")
+        grant = self.sealed_readers.get(packet["kid"])
+        if grant is None:
+            raise ConfigError(401, "invalid_envelope")
+        envelope_keys, access = grant
+        try:
+            request, issued_at = envelope_keys.open_request(packet["envelope"])
+            namespace = name(request["namespace"], NAMESPACE)
+            key = name(request["key"], KEY)
+        except (EnvelopeError, ConfigError):
+            raise ConfigError(401, "invalid_envelope") from None
+        try:
+            with closing(self._open()) as db:
+                record = self._read(db, namespace, key, access)
+        except ConfigError as error:
+            if error.status != 404:
+                raise
+            record = {"error": "not_found"}
+        return envelope_keys.seal_response(request, issued_at, record)
 
     def get_many(self, namespace, keys, token=None):
         name(namespace, NAMESPACE)
@@ -297,14 +326,14 @@ class ConfigurationHandler(BaseHTTPRequestHandler):
             raise ConfigError(401, "invalid_credentials")
         return token
 
-    def _body(self):
+    def _body(self, max_bytes=MAX_BODY):
         if self.headers.get_content_type() != "application/json":
             raise ConfigError(415, "json_required")
         lengths = self.headers.get_all("Content-Length") or []
         if self.headers.get("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,12}", lengths[0]):
             raise ConfigError(400, "invalid_length")
         length = int(lengths[0])
-        if length > MAX_BODY:
+        if length > max_bytes:
             raise ConfigError(413, "request_too_large")
         try:
             doc = json.loads(self.rfile.read(length).decode("utf-8"), object_pairs_hook=unique_object)
@@ -323,6 +352,12 @@ class ConfigurationHandler(BaseHTTPRequestHandler):
             raise ConfigError(400, "invalid_path")
         if self.command == "GET" and self.path == "/healthz":
             return 200, {"ok": True}
+        if self.command == "POST":
+            if self.path != "/v1/config/sealed-read":
+                raise ConfigError(404, "not_found")
+            if self.headers.get_all("Authorization"):
+                raise ConfigError(400, "sealed_authentication_required")
+            return 200, self.server.store.sealed_read(self._body(MAX_REQUEST_ENVELOPE + 256))
         segments = parts.path.split("/")
         if segments[:3] != ["", "v1", "config"] or len(segments) > 5:
             raise ConfigError(404, "not_found")
@@ -377,7 +412,7 @@ class ConfigurationHandler(BaseHTTPRequestHandler):
             status, body = 500, {"error": "internal_error"}
         self._send(status, body)
 
-    do_GET = do_PUT = do_DELETE = _handle
+    do_GET = do_PUT = do_DELETE = do_POST = _handle
 
 
 class ConfigurationServer(ThreadingHTTPServer):

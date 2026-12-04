@@ -8,6 +8,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from biomerte.configuration_envelope import open_response, seal_request
 from biomerte.configuration_service import ConfigError, ConfigurationServer, ConfigurationStore, MAX_VALUE
 
 
@@ -71,6 +72,20 @@ class ConfigurationServiceTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/config/vision:1/fps", "wrong")[0], 401)
         self.assertEqual(self.request("DELETE", "/v1/config/vision:1/apiKey", self.writer),
                          (200, {"namespace": "vision:1", "key": "apiKey", "deleted": True}))
+
+    def test_sealed_read_endpoint_accepts_only_an_envelope(self):
+        self.store.put("vision:1", "token", "value-never-in-response-body", "protected", self.writer)
+        wire, nonce = seal_request(self.scoped, "vision:1", "token")
+        status, sealed = self.request("POST", "/v1/config/sealed-read", body=wire)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(sealed), {"envelope"})
+        self.assertEqual(open_response(self.scoped, sealed, "vision:1", "token", nonce)["value"],
+                         "value-never-in-response-body")
+        self.assertEqual(self.request("POST", "/v1/config/sealed-read", self.scoped, wire)[0], 400)
+        self.assertEqual(self.request("POST", "/v1/config/sealed-read", body={"token": self.reader})[0], 401)
+        self.assertEqual(self.request("POST", "/v1/config/sealed-read?key=extra", body=wire)[0], 404)
+        self.assertEqual(self.request("POST", "/v1/config/vision:1/token", self.writer, {"value": 0})[0], 404)
+        self.assertEqual(self.request("POST", "/v1/config/sealed-read", body={"envelope": "x" * 5000})[0], 413)
 
     def test_classification_and_explicit_downgrade(self):
         path = "/v1/config/generic.calendar/settings"

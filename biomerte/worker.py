@@ -36,10 +36,11 @@ def post(url, path, body, ca=None, token=None, timeout=30):
 
 
 class Remote:
-    def __init__(self, url, site, node, key, ca=None, token=None, realm='site', controller=None):
+    def __init__(self, url, site, node, key, ca=None, token=None, realm='site', controller=None, actor=None):
         self.url, self.site, self.node, self.key = url, site, node, key
         self.ca, self.token, self.realm = ca, token, realm
         self.controller = controller
+        self.actor = actor or node  # A scoped signing key may represent a stable provider identity.
         self.call_path = '/v1/call'
         endpoint = urlparse(url)
         if re.fullmatch(r'/api/controller-runtimes/[0-9a-f]{64}/call', endpoint.path):
@@ -53,7 +54,7 @@ class Remote:
         if self.controller is not None:
             payload['controller'] = self.controller
         if not self.token:
-            payload['auth'] = {'actor': self.node, 'signature': sign(self.key, payload)}
+            payload['auth'] = {'actor': self.actor, 'signature': sign(self.key, payload)}
         return post(self.url, self.call_path, payload, self.ca, self.token)
 
 

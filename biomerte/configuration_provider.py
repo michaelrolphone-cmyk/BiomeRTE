@@ -1,4 +1,4 @@
-"""Signed Biome capability provider for the public view of the configuration service."""
+"""Signed Biome capability provider for public and encrypted reads from the configuration service."""
 import argparse
 import json
 import os
@@ -31,6 +31,18 @@ CONTRACTS = {
         'usage': {'example_inputs': {},
                   'read_result': 'Read result.result.namespaces or entries. Pass next_after as after for the next page.'},
     },
+    'config.protected.get:1': {
+        'name': 'config.protected.get',
+        'inputs': {'kid': 'str', 'envelope': 'str'},
+        'outputs': {'result': 'obj'},
+        'description': 'Read configuration with an authenticated encrypted request and response.',
+        'usage': {'parameters': {'kid': 'Key identifier returned by seal_request.',
+                                 'envelope': 'Encrypted Fernet request returned by seal_request.'},
+                  'before': 'Create inputs locally with biomerte.configuration_envelope.seal_request '
+                            'using the provisioned reader credential. Retain its request nonce locally.',
+                  'read_result': 'Open result.result.envelope locally with open_response using the original '
+                                 'credential, namespace, key and nonce. Only ciphertext crosses the controller.'},
+    },
 }
 
 
@@ -49,8 +61,8 @@ def base_url(value, controller=False):
 
 def read_settings(path):
     cfg = json.loads(Path(path).read_text())
-    if not re.fullmatch('[a-f0-9]{64}', cfg['provider']):
-        raise ValueError('Expected the provider signing key fingerprint')
+    if not all(re.fullmatch('[a-f0-9]{64}', identity) for identity in (cfg['provider'], cfg.get('actor', cfg['provider']))):
+        raise ValueError('Expected valid provider and signer fingerprints')
     ident(cfg['site'])
     ident(cfg['resource'])
     cfg['url'] = base_url(cfg['url'], controller=True)
@@ -66,17 +78,32 @@ def offers(cfg, path):
              'Never include credentials or protected values in capability inputs.')
     return [dict(contract=name, service='configuration', resource=cfg['resource'], capacity=4,
                  configuration={'effect_class': 'read', 'configuration_url': cfg['public_url'] + '/v1/config'},
-                 usage={'before': guide},
+                 usage={'before': CONTRACTS[name]['usage'].get('before', guide)},
                  argv=[sys.executable, '-m', 'biomerte.configuration_provider', 'execute',
                        '--config', str(Path(path).resolve()), '--contract', name])
             for name in CONTRACTS]
 
 
-def enrollment(cfg, path, public_key):
-    if fingerprint(public_key) != cfg['provider']:
-        raise ValueError('Provider does not match the public key fingerprint')
+def registration_query(cfg):
+    return dict(operation='cap.registrations',
+                arguments=dict(provider=cfg['provider'], resource=cfg['resource'],
+                               service='configuration', contracts=list(CONTRACTS)))
+
+
+def enrollment(cfg, path, public_key, current=None):
+    if fingerprint(public_key) != cfg.get('actor', cfg['provider']):
+        raise ValueError('Signer does not match the public key fingerprint')
+    missing = set(CONTRACTS)
+    if current is not None:
+        rows = current['registrations']
+        if (len(rows) != len(CONTRACTS) or {row['contract'] for row in rows} != set(CONTRACTS)
+                or any(row['status'] not in ('found', 'missing') for row in rows)):
+            raise ValueError('Expected exact current configuration registrations for this provider and resource')
+        missing = {row['contract'] for row in rows if row['status'] == 'missing'}
     calls = [('cap.define', definition) for definition in CONTRACTS.values()]
     for offer in offers(cfg, path):
+        if offer['contract'] not in missing:
+            continue
         fields = {key: value for key, value in offer.items() if key != 'argv'}
         calls.append(('cap.offer', dict(fields, provider=cfg['provider'], state='offline',
                                         expected_absent=True)))
@@ -84,6 +111,23 @@ def enrollment(cfg, path, public_key):
                                                  resources=[cfg['resource']], contracts=list(CONTRACTS))))
     return [dict(operation=name, arguments=args,
                  request_id='config-enroll-' + digest([cfg['site'], name, args])) for name, args in calls]
+
+
+def sealed_read(cfg, inputs):
+    from .configuration_envelope import HEX_ID, MAX_REQUEST_ENVELOPE, MAX_RESPONSE_ENVELOPE, valid_envelope
+    if (set(inputs) != {'kid', 'envelope'} or not isinstance(inputs['kid'], str)
+            or not HEX_ID.fullmatch(inputs['kid'])
+            or not valid_envelope(inputs['envelope'], MAX_REQUEST_ENVELOPE)):
+        return {'error': 'invalid_request'}
+    try:
+        client = ConfigurationClient(cfg['local_url'], ca_file=cfg.get('local_ca_file'))
+        reply = client.sealed_read(inputs)
+    except ConfigurationError as error:
+        return {'error': {400: 'invalid_request', 401: 'access_denied', 403: 'access_denied',
+                          404: 'not_found'}.get(error.status, 'service_unavailable')}
+    if set(reply) != {'envelope'} or not valid_envelope(reply['envelope'], MAX_RESPONSE_ENVELOPE):
+        return {'error': 'invalid_response'}
+    return {'envelope': reply['envelope']}
 
 
 def public_read(cfg, contract, inputs):
@@ -127,23 +171,35 @@ def public_read(cfg, contract, inputs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest='mode', required=True)
-    for mode in ('serve', 'execute', 'enrollment'):
+    for mode in ('serve', 'execute', 'enrollment', 'registrations', 'auth-status'):
         sub = modes.add_parser(mode)
         sub.add_argument('--config', required=True)
         if mode == 'execute':
             sub.add_argument('--contract', choices=CONTRACTS, required=True)
         if mode == 'enrollment':
             sub.add_argument('--public-key-file', required=True)
+            sub.add_argument('--registrations', help='Exact result from the cap.registrations query')
     args = parser.parse_args()
     cfg = read_settings(args.config)
     if args.mode == 'execute':
-        print(json.dumps({'result': public_read(cfg, args.contract, json.load(sys.stdin)['inputs'])},
-                         allow_nan=False))
+        inputs = json.load(sys.stdin)['inputs']
+        result = (sealed_read(cfg, inputs) if args.contract == 'config.protected.get:1'
+                  else public_read(cfg, args.contract, inputs))
+        print(json.dumps({'result': result}, allow_nan=False))
     elif args.mode == 'enrollment':
-        print(json.dumps(enrollment(cfg, args.config, Path(args.public_key_file).read_text()), indent=2))
+        current = json.loads(Path(args.registrations).read_text()) if args.registrations else None
+        print(json.dumps(enrollment(cfg, args.config, Path(args.public_key_file).read_text(), current), indent=2))
+    elif args.mode == 'registrations':
+        print(json.dumps(registration_query(cfg), indent=2))
     else:
         remote = Remote(cfg['url'], cfg['site'], cfg['provider'], cfg['key_file'],
-                        ca=cfg.get('ca_file'), controller=cfg.get('controller'))
+                        ca=cfg.get('ca_file'), controller=cfg.get('controller'), actor=cfg.get('actor'))
+        if args.mode == 'auth-status':
+            reply = remote.call('provider.auth_status', {})
+            if reply != dict(actor=remote.actor, provider=remote.node, authentication='machine_key'):
+                raise ValueError('Controller did not confirm the staged signer and provider')
+            print(json.dumps(reply))
+            return
         state = Path(cfg['state_dir'])
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         run_worker(str(state), remote, dict(offers=offers(cfg, args.config), poll_seconds=1, parallelism=4), False)

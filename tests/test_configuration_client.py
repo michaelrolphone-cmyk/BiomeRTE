@@ -64,3 +64,30 @@ class ConfigurationClientTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     main(args + ['--output', str(path)])
             self.assertNotIn('test-string', out.getvalue() + err.getvalue())
+
+    def test_offline_capability_client_from_request_to_private_output(self):
+        from biomerte.configuration_service import ConfigurationStore
+        from secrets import token_urlsafe
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            token, writer = token_urlsafe(48), token_urlsafe(48)
+            namespace = 'generic.private'
+            server = ConfigurationStore(root / 'state', token_urlsafe(48), writer, {namespace: token})
+            server.put(namespace, 'api_key', 'fixture-secret', 'protected', writer)
+            reader = root / 'reader'
+            reader.write_text(token)
+            base = ['--key-file', str(reader)]
+            context, status, value = (root / name for name in ('context', 'status.json', 'value.json'))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(base + ['seal-request', namespace, 'api_key', '--context', str(context)])
+            inputs = json.loads(out.getvalue())
+            self.assertEqual(set(inputs), {'kid', 'envelope'})
+            reply = server.sealed_read(inputs)
+            status.write_text(json.dumps({'state': 'succeeded', 'result': {'result': reply}}))
+            self.assertEqual(main(base + ['open-response', '--context', str(context), '--file', str(status),
+                                          '--output', str(value)]), 0)
+            self.assertEqual(json.loads(value.read_text()), 'fixture-secret')
+            self.assertEqual(stat.S_IMODE(value.stat().st_mode), 0o600)
+            for private in (token, 'fixture-secret', namespace, 'api_key'):
+                self.assertNotIn(private, out.getvalue() + status.read_text())
