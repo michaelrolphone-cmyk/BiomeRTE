@@ -1,32 +1,29 @@
 """External Mac file storage using BiomeRTE's shared worker and Pi file operations."""
 import errno
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
-import re
 import signal
 import socket
 import sqlite3
 import subprocess
 import sys
 import tarfile
-import tempfile
 import time
 import uuid
-from urllib.parse import quote
-from volumes import BASE,MOUNT,IMAGE,VAULT,WORKSPACE,SACRED,prepare,mounted
+from volumes import BASE,MOUNT,VAULT,WORKSPACE,SACRED,prepare,mounted
 from backup import HEALTH,entries
 
 HERE=Path(__file__).resolve().parent
 TERMINAL=Path.home()/'.local/share/biome-mac-terminal'
 sys.path[:0]=[str(HERE.parent/'pi-storage'),str(TERMINAL),str(TERMINAL/'runtime')]
 import storage
+from workspace_db import namespace, WorkspaceError
 from usage import file_usage
 import mac_provider as gateway
-NAMESPACE='Shared project namespace: 1–63 lowercase ASCII letters, digits or hyphens, beginning with a letter. Create it with storage.namespace.create:1 first.'
+NAMESPACE='Shared project namespace: 1–63 lowercase ASCII letters, digits, periods or hyphens, beginning with a letter or digit. Create it with storage.namespace.create:1 first.'
 DURABILITY='98 GiB Mac workspace, unreplicated and unavailable when the Mac is offline. Paths are relative to the required namespace. '
 SACRED_GUIDE='Read-only Mac backup of the authoritative 2 GiB Pi volume. Pulls every five minutes while both hosts are available. Local restore works without the Pi controller.'
 EXTRA={
@@ -64,39 +61,19 @@ def file_operation(op,a):
         fs=os.statvfs(MOUNT)
         return good(dict(reserved_bytes=WORKSPACE,usable_bytes=fs.f_blocks*fs.f_frsize,free_bytes=fs.f_bavail*fs.f_frsize,
                          tier='volatile_workspace',replicated=False,namespace_required=True))
+    if op in ('s3_endpoint', 's3_presign'):
+        from workspace_s3_config import capability
+        return capability(op, a)
     ns=a.get('namespace')
-    if not isinstance(ns,str) or not re.fullmatch('[a-z][a-z0-9-]{0,62}',ns):return bad('INVALID_NAMESPACE')
-    root=MOUNT/'namespaces'
-    root.mkdir(mode=0o700,exist_ok=True)
-    path=root/(ns+'.sqlite')
-    with (BASE/'namespaces.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX if op in ('create','remove') else fcntl.LOCK_SH)
-        if path.is_symlink():return bad('INVALID_NAMESPACE')
-        if op=='create':
-            if not path.exists():
-                with tempfile.TemporaryDirectory(dir=root) as td:
-                    tmp=Path(td)/'new'
-                    d=sqlite3.connect(tmp,isolation_level=None)
-                    try:
-                        d.executescript(storage.SCHEMA)
-                        d.execute('INSERT INTO volume VALUES(?)',(ns,))
-                    finally:d.close()
-                    os.replace(tmp,path)
-            return good(dict(namespace=ns))
-        if not path.exists():return bad('NAMESPACE_NOT_FOUND')
-        db=sqlite3.connect('file:'+quote(str(path))+'?mode=rw',uri=True,isolation_level=None,timeout=30)
-        try:
-            if db.execute('SELECT uuid FROM volume').fetchall()!=[(ns,)]:return bad('WRONG_NAMESPACE')
-            if op=='remove':
-                if db.execute('SELECT 1 FROM nodes WHERE id!=1 LIMIT 1').fetchone() or db.execute('SELECT 1 FROM handles LIMIT 1').fetchone():
-                    return bad('NAMESPACE_NOT_EMPTY')
-            else:
-                if (op in ('write','mkdir') or (op=='open' and a.get('mode','')[:1] in ('a','x'))) and journal_headroom_low():
-                    return bad('NO_SPACE')
-                return storage.dispatch(db,op,a)
-        finally:db.close()
-        path.unlink()
-        return good(dict(namespace=ns))
+    try:
+        with namespace(ns, create=op=='create', remove=op=='remove') as db:
+            if op in ('create','remove'):
+                return good(dict(namespace=ns))
+            if (op in ('write','mkdir') or (op=='open' and a.get('mode','')[:1] in ('a','x'))) and journal_headroom_low():
+                return bad('NO_SPACE')
+            return storage.dispatch(db,op,a)
+    except WorkspaceError as exc:
+        return bad(str(exc))
 
 def definitions():
     for op,(fields,description) in storage.OPERATIONS.items():
@@ -106,6 +83,9 @@ def definitions():
         for k,v in guide['parameters'].items():guide['parameters'][k]=v.replace('storage.file.open:1','storage.file.open:2').replace('inside the shared volume','inside the selected namespace')
         guide['example_inputs']=dict(guide['example_inputs'],namespace='project-demo')
         yield op,'storage.file.'+op,2,dict(fields,namespace='str'),description,guide
+    if (BASE/'s3.json').is_file():
+        from workspace_s3_config import definitions as s3_definitions
+        yield from s3_definitions()
     for op,(name,fields,description) in EXTRA.items():
         guide={'before':SACRED_GUIDE if op=='replica' else DURABILITY,'parameters':{'namespace':NAMESPACE} if fields else {},
                'example_inputs':{'namespace':'project-demo'} if fields else {},'read_result':'Check result.ok, then read result.result. '+description}
@@ -140,8 +120,14 @@ def serve():
     prepare()
     offers=[]
     for op,name,version,fields,description,guide in definitions():
-        register_definition(remote, dict(name=name, version=version, inputs=fields,
-                                         outputs=storage.OUTPUTS, description=description, usage=guide))
+        try:
+            register_definition(remote, dict(name=name, version=version, inputs=fields,
+                                             outputs=storage.OUTPUTS, description=description, usage=guide))
+        except RuntimeError as error:
+            if not name.startswith('storage.s3.') or 'Contract outside machine provider grant' not in str(error):
+                raise
+            print('S3 registration awaits scoped enrollment:', name, file=sys.stderr, flush=True)
+            continue
         replica=op=='replica'
         config=dict(tier='sacred_replica' if replica else 'volatile_workspace',reserved_bytes=SACRED if replica else WORKSPACE,
                     namespace_required=not replica,replicated=replica,read_only=replica,host=socket.gethostname())
@@ -155,11 +141,16 @@ def serve():
         stop=True
     signal.signal(signal.SIGTERM,stopped)
     states={}
+    from workspace_s3_config import available as s3_available
+    has_s3=any(o['contract'].startswith('storage.s3.') for o in offers)
     try:
         while not stop:
             try:
+                s3_ready = has_s3 and s3_available()
                 for o in offers:
                     state='ready' if (VAULT.exists() if o['service']=='sacred-replica' else mounted()) else 'offline'
+                    if o['contract'].startswith('storage.s3.') and not s3_ready:
+                        state='offline'
                     if states.get(o['contract'])!=state:
                         remote.call('cap.offer',dict({k:v for k,v in o.items() if k!='argv'},provider=remote.node,state=state))
                         states[o['contract']]=state

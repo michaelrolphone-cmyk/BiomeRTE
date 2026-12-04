@@ -1,0 +1,4 @@
+boto3==1.44.17
+gunicorn==26.2.0
+aiohttp==3.14.5
+awscrt==0.38.2
