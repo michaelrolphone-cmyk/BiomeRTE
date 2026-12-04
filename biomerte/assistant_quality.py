@@ -32,7 +32,8 @@ EXAMINE_SCHEMA = object_schema({
 SCREEN_PROMPT = (
     'Read the pinned code excerpts. Report one concrete ordinary correctness, performance, or documentation '
     'problem, or choose category=none. Look for an observable wrong result, evidenced repeated work, or an '
-    'missing or misleading public contract with a concrete effect on a caller. For correctness, identify '
+    'missing or misleading guidance about an API or a non-obvious internal invariant with a concrete '
+    'effect on a caller or maintainer. For correctness, identify '
     'the trigger, expected result and actual result. For performance, identify repeated work on a real path '
     'and how its cost could be checked. Do not invent measurements. Prefer none to a style preference. '
     'Do not investigate security vulnerabilities. Cite one exact text fragment on a named source line. '
@@ -47,7 +48,7 @@ EXAMINE_PROMPT = (
     'Choose dismissed for an explained behavior or unsupported complaint, and insufficient_context when '
     'additional facts are needed. Choose confirmed only for a concrete ordinary correctness, performance, '
     'or documentation issue. Give the trigger and expected versus actual result for a bug, the real call '
-    'path, repeated cost and measurement plan for performance, or the specific public behavior, intended '
+    'path, repeated cost and measurement plan for performance, or the specific contract or invariant, intended '
     'audience, and missing or contradictory guidance for documentation. Do not claim unobserved timings. '
     'Cite the primary source line and at least one distinct contextual line, quoting '
     'each exactly. Describe the strongest contrary explanation you considered in counterevidence. '
