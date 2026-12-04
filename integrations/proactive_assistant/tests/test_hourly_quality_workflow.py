@@ -308,6 +308,7 @@ class HourlyQualityWorkflow(unittest.TestCase):
                               query='verify_layout.py', inspect_path='scripts/verify_layout.py')
             if 'original_estimate' in ctx:
                 self.assertEqual(ctx['original_estimate']['decision'], 'dismissed')
+                self.assertEqual(ctx['answer_shape']['second_row'],ctx['checkout_instruction_row'])
                 self.assertFalse(ctx['proof_search']['path_tracked'])
                 self.assertEqual(ctx['proof_search']['documented_script']['example_paths'], ['docs/host.md'])
                 result.update(category='documentation', title='Supply a runnable layout verification command',
@@ -316,7 +317,7 @@ class HourlyQualityWorkflow(unittest.TestCase):
                               observed='The exact script is absent from the pinned tree.',
                               demonstration='Compare the command and working-directory instruction with the tracked paths.',
                               alternative_check='The only filename reference in eligible sources is the guide.',
-                              test_path='tests/test_documented_commands.py')
+                              test_path='tests')
             return dict(reply, text=json.dumps(result)) if 'text' in reply else reply
         with patch.object(self, 'provider_result', side_effect=answer):
             scan = self.finish_local_scan()

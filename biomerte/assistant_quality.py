@@ -209,6 +209,9 @@ def model_input(tx, f, schema, prompt, excerpts, details, focus=None, numbered=F
             if corroboration:
                 context['checkout_instruction_row'] = next((i for i, r in enumerate(rows, 1)
                     if (r['path'], r['line']) == (corroboration['path'], corroboration['line'])), 0)
+                if 'answer_shape' in context:
+                    context['answer_shape'] = dict(context['answer_shape'], first_row=context['primary_row'],
+                                                   second_row=context['checkout_instruction_row'])
         else:
             context['excerpts'] = [
                 {'path': e['path'], 'lines': '\n'.join(str(n) + ' ' + line for n, line in
@@ -452,8 +455,9 @@ def examine(tx, ctx, frame, source, direct_inference=None):
     if numbered:
         schema, prompt = ROW_VERDICT, ROW_REVIEW_PROMPT
         if 'selected_model' in f:
-            from .assistant_quality_proof import ESTIMATE, ESTIMATE_PROMPT
+            from .assistant_quality_proof import ESTIMATE, ESTIMATE_PROMPT, ESTIMATE_SHAPE
             schema, prompt = ESTIMATE, ESTIMATE_PROMPT
+            details['answer_shape'] = ESTIMATE_SHAPE
         if direct_inference is not None:
             details['direct_inference'] = direct_inference
         check = checkout_observation(page, evidence)
