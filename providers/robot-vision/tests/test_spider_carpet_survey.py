@@ -24,7 +24,7 @@ BASE = np.array([[0.,0.,1.], [-1.,0.,0.], [0.,-1.,0.]])
 
 class Room:
     """Ray-cast a small room against each actual optical zone, using an independent pose."""
-    def __init__(self, state, *, offline=False, change_epoch=False, no_turn=False, carry=False, stride=.16, partition=False, lost_after_step=False, drop=False, second_stride=None):
+    def __init__(self, state, *, offline=False, change_epoch=False, no_turn=False, carry=False, stride=.16, partition=False, lost_after_step=False, drop=False, second_stride=None, carpet=False):
         self.t = 100.
         self.heading = self.pitch = 0.
         self.xy = np.zeros(2)
@@ -40,6 +40,7 @@ class Room:
         self.offline, self.change_epoch, self.no_turn = offline, change_epoch, no_turn
         self.ack = self.cycles = 0
         self.carry = carry
+        self.carpet = carpet
         self.mapping = dict(world_id=survey.WORLD, world_db=str(state/"range.sqlite3"))
 
     def monotonic(self):
@@ -66,7 +67,7 @@ class Room:
     async def status(self):
         return dict(robot_id="spider",command_route_ready=not self.offline, capture_age_upper_s=.02,
                     motion=dict(session="test",state=int(self.action is not None),actuator_ready=True,
-                                timed_gaits=True,available_routines=["fighting"],control_source="socket",
+                                timed_gaits=True,carpet_gait_v2=self.carpet,available_routines=["fighting"],control_source="socket",
                                 completed_walk_cycles=self.cycles, last_acknowledged_sequence=self.ack))
 
     async def read(self):
@@ -79,7 +80,7 @@ class Room:
                 if t>=1.5:
                     self.ack+=len(survey.ROUTINES["fighting"])-1
                     self.action=None
-            elif self.action=="gait":
+            elif self.action in ("gait","carpet_gait"):
                 step=0. if self.no_turn or self.name=="forward" else (24. if self.name=="turn_left" else -24.)
                 self.heading=self.start_yaw+step*min(t,1)
                 rate=np.deg2rad(step) if t<=1 else 0.
@@ -332,6 +333,33 @@ class SurveyTest(unittest.TestCase):
             self.assertEqual(r["state"],"partial")
             self.assertIn("stalled",r["reason"])
             self.assertEqual(hw.commands.count(("gait","turn_left")),3)
+
+    def test_carpet_actuator_uses_high_lift_and_tries_measured_forward(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r,hw=self.run_room(Path(tmp),carpet=True,no_turn=True)
+            self.assertIn(("carpet_gait","turn_right"),hw.commands)
+            self.assertIn(("carpet_gait","forward"),hw.commands)
+            self.assertNotIn("gait",[mode for mode,_ in hw.commands])
+            self.assertEqual(r["state"],"partial")
+
+    def test_continuation_keeps_heading_and_rejects_changed_scan(self):
+        ident = dict(session="test",completed_walk_cycles=3,last_acknowledged_sequence=9,
+                     joints=dict(actuator_boot=45))
+        q = Rotation.from_euler("z",17,degrees=True)
+        d = dict(d=[500]*64,status=[5]*64,us=1000)
+        prior = [(d,dict(gyro=[0,0,0]),q)]
+        now = [(dict(d,us=2000),{},Rotation.identity())]
+        zero = dict(boot="b",epoch=["native","survey-relative","new"],q_xyzw=[0,0,0,1])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(survey,"records",return_value=prior):
+            p=Path(tmp)
+            for name,value in [("zero",dict(zero,epoch=["native","survey-relative","old"])),
+                ("status",dict(state="partial",phase="scanning_viewpoint",forward_commands=0)),
+                ("settled-actuator",survey.motion_receipt(ident))]:
+                (p/(name+".json")).write_text(json.dumps(value))
+            self.assertAlmostEqual(survey.continued_heading(p,zero,now,ident)["initial_heading_deg"],17)
+            now[0][0]["d"]=[800]*64
+            with self.assertRaisesRegex(ValueError,"fingerprint"):
+                survey.continued_heading(p,zero,now,ident)
 
     def test_capture_time_and_boot_fences(self):
         r=dict(src=SOURCE,boot="a",age=.1,us=200000)

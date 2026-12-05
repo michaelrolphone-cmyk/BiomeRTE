@@ -176,6 +176,10 @@ class Hardware:
         return (await self.bound(m))["result"]
 
 
+class TurnStalled(ValueError):
+    pass
+
+
 class TurnSweep:
     def __init__(self):
         self.turn = 0.
@@ -187,7 +191,7 @@ class TurnSweep:
             raise ValueError("turn disagrees with measured angular velocity")
         self.stalls = self.stalls+1 if abs(change)<2 else 0
         if self.stalls >= 3 or (abs(self.turn)>10 and self.turn*change < -3*abs(self.turn)):
-            raise ValueError("turn stalled or reversed on the carpet")
+            raise TurnStalled("turn stalled or reversed on the carpet")
         self.turn += change
 
     def complete(self, report):
@@ -201,6 +205,53 @@ def idle_motion(state):
             or not 0<=state["capture_age_upper_s"]<.7 or not motion.get("actuator_ready")):
         raise ValueError("waiting for fresh ESP8266 actuator feedback")
     return motion
+
+
+def motion_receipt(motion):
+    return dict(session=motion["session"], actuator_boot=(motion.get("joints") or {}).get("actuator_boot"),
+                last_acknowledged_sequence=motion["last_acknowledged_sequence"],
+                completed_walk_cycles=motion["completed_walk_cycles"])
+
+
+def continued_heading(previous, zero, first, motion):
+    """Tie a new inertial segment to an interrupted rotation at the marked station."""
+    status = json.loads((previous/"status.json").read_text())
+    receipt = json.loads((previous/"settled-actuator.json").read_text())
+    if (status.get("state") != "partial" or status.get("phase") != "scanning_viewpoint"
+            or status.get("forward_commands") != 0 or status.get("confirmed_steps",0) != 0
+            or not receipt.get("actuator_boot") or motion_receipt(motion) != receipt):
+        raise ValueError("original station has no matching settled actuator checkpoint")
+    old = json.loads((previous/"zero.json").read_text())
+    def native(epoch):
+        return epoch[:epoch.index("survey-relative")] if "survey-relative" in epoch else epoch
+    if old["boot"] != zero["boot"] or native(old["epoch"]) != native(zero["epoch"]):
+        raise ValueError("C3 native clock or reference changed since the last station scan")
+    pairs = records(previous/"raw.jsonl")
+    settled = [p for p in pairs if pairs[-1][0]["us"]-p[0]["us"] <= 700000
+               and np.linalg.norm(p[1].get("gyro") or [10.]) < .16]
+    if not settled:
+        raise ValueError("no settled LiDAR fingerprint at the previous station")
+    if first[0][0]["us"] <= settled[-1][0]["us"]:
+        raise ValueError("station continuation did not advance the acquisition clock")
+    def fingerprint(rows):
+        depths = [[] for _ in range(64)]
+        for scan,_,_ in rows:
+            for i,(d,s) in enumerate(zip(scan["d"],scan["status"])):
+                if s in (5,9) and 40 <= d <= 4000:
+                    depths[i].append(d)
+        return np.array([np.median(col) if col else np.nan for col in depths])
+    delta = abs(fingerprint(first)-fingerprint(settled))
+    overlap = delta[np.isfinite(delta)]
+    last = Rotation.concatenate([p[2] for p in settled]).mean()
+    current_up = Rotation.from_quat(zero["q_xyzw"]).inv().apply(UP)
+    if (len(overlap)<12 or np.median(overlap)>45 or np.quantile(overlap,.75)>100
+            or last.inv().apply(UP) @ current_up < np.cos(np.deg2rad(5))):
+        raise ValueError("current LiDAR fingerprint or gravity differs from the settled station")
+    return dict(reference_run=old.get("reference_run",previous.name),
+                continued_from=previous.name, matched_zones=len(overlap),
+                median_range_difference_mm=float(np.median(overlap)),
+                initial_heading_deg=old.get("initial_heading_deg",0.)+
+                delta_heading(last, Rotation.from_quat(old["q_xyzw"])))
 
 
 class Capture:
@@ -343,7 +394,8 @@ class Capture:
             raise ValueError("survey lost its idle sensor or actuator binding")
         # This call is a single finite routine or one gait. Never repeat an uncertain command.
         cycles_before = m.get("completed_walk_cycles")
-        reply = await self.hw.command(mode, action)
+        profile = "carpet_gait" if mode=="gait" and m.get("carpet_gait_v2") is True else mode
+        reply = await self.hw.command(profile, action)
         if reply.get("delivery")!="queued" or reply.get("session")!=self.session:
             raise ValueError(reply.get("reason","actuator did not queue this command"))
         self.sequence, self.mode = reply["sequence"], mode
@@ -360,6 +412,7 @@ class Capture:
                     raise ValueError("actuator returned without a completed gait cycle")
                 self.previous_sequence = target
                 self.sequence = None
+                self.record("action_complete",dict(mode=profile, action=action, **motion_receipt(m)))
                 return
             await asyncio.sleep(.065)
         raise ValueError("actuator did not acknowledge the complete finite action")
@@ -407,6 +460,7 @@ class WalkingSurvey:
         self.left_turns = []
         self.turns = self.attempts = 0
         self.heading = self.mapper.heading_offset
+        self.pan_direction = "turn_left"
 
     def status(self, phase):
         self.result.update(self.mapper.report(), phase=phase, turns=self.turns, forward_commands=self.attempts)
@@ -422,8 +476,8 @@ class WalkingSurvey:
         observed = sweep if sweep is not None else TurnSweep()
         observed.observe(before, self.heading, self.cap.gyro_turn(start_us))
         change = angle_error(self.heading, before)
-        if action == "turn_left" and abs(change) >= 2:
-            self.left_turns.append(change)
+        if abs(change) >= 2:
+            self.left_turns.append(change if action=="turn_left" else -change)
         self.turns += 1
         return change
 
@@ -447,7 +501,7 @@ class WalkingSurvey:
                     self.explorer.survey_viewpoint(self.mapper.station_xy, self.mapper.patches)
                 self.result["measured_turn_deg"] = round(sweep.turn, 1)
                 return
-            await self.turn("turn_left", sweep)
+            await self.turn(self.pan_direction, sweep)
             self.result["measured_turn_deg"] = round(sweep.turn,1)
             self.status("scanning_viewpoint")
             if time.monotonic()-self.start_time > 3600:
@@ -503,7 +557,7 @@ class WalkingSurvey:
             if attempt == 0:
                 await self.pitch()
             elif abs(sweep.turn) < 360:
-                await self.turn("turn_left", sweep)
+                await self.turn(self.pan_direction, sweep)
             else:
                 break
         raise ValueError("new viewpoint could not be localized in two horizontal directions")
@@ -591,7 +645,22 @@ class WalkingSurvey:
         raise ValueError("route did not converge to destination")
 
     async def run(self):
-        await self.panorama()
+        try:
+            await self.panorama()
+        except TurnStalled:
+            motion = idle_motion(self.cap.state)
+            if not motion.get("carpet_gait_v2"):
+                raise
+            self.pan_direction = "turn_right"
+            self.result["opening_sweep_recovery"] = "right turn from measured heading"
+            try:
+                await self.panorama()
+            except TurnStalled:
+                neutral = self.cap.fresh_neutral_view()
+                if not neutral or not self.explorer.clearance(neutral,self.heading):
+                    raise TurnStalled("both carpet turns stalled; forward route lacks measured clearance")
+                self.result["opening_sweep_recovery"] = "one clearance-checked step to a new viewpoint"
+                await self.advance()
         for _ in range(800):
             if time.monotonic()-self.start_time > 3600 or self.attempts >= 240:
                 raise ValueError("exploration budget reached with reachable coverage outstanding")
@@ -633,12 +702,18 @@ async def live(state, path, mission=None):
                 zero, first = await cap.acquire_zero()
                 zero.update(run_id=path.name, frame="local attitude reference for saved-map registration" if navigation
                             else "carpet mark under LiDAR, +X initial forward, +Y left, +Z up")
+                if mission.get("continue_initial"):
+                    zero.update(continued_heading(path.parent/mission["continue_initial"],zero,first,idle_motion(cap.state)))
                 atomic_json(path/"zero.json", zero)
                 mapper = StationMap(path, zero, path.name, load_mount(state/SURVEYS),
                                     world_file=None if navigation else hw.mapping["world_db"],
                                     resolution=hw.mapping.get("resolution_m", .1))
                 cap.zero, cap.mapper = zero, mapper
                 marker = dict(version=2, zero_start=zero["start_us"], zero_end=zero["zero_end_us"])
+                if "initial_heading_deg" in zero:
+                    mapper.heading_offset = zero["initial_heading_deg"]
+                    marker.update(initial_heading_deg=mapper.heading_offset,reference_run=zero["reference_run"])
+                    result.update(reference_run=zero["reference_run"], initial_heading_deg=mapper.heading_offset)
                 if navigation:
                     same_epoch = (zero["boot"],zero["epoch"]) == (room.zero["boot"],room.zero["epoch"])
                     at_mark = mission.get("from_mark",False)
@@ -668,6 +743,10 @@ async def live(state, path, mission=None):
                     else:
                         await walk.run()
                 finally:
+                    if cap.sequence is None:
+                        m = (cap.state or {}).get("motion") or {}
+                        if m.get("state")==0 and m.get("last_acknowledged_sequence")==cap.previous_sequence:
+                            atomic_json(path/"settled-actuator.json",motion_receipt(m))
                     if cap.sequence is not None:
                         with suppress(Exception):
                             m=idle_motion(await hw.status())
@@ -805,6 +884,8 @@ def replay(recording, output, mount, state=None):
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     atomic_json(output/"zero.json", zero)
     mapper=StationMap(output, zero, uuid.uuid4().hex, mount)
+    if marker:
+        mapper.heading_offset = marker.get("initial_heading_deg",0.)
     try:
         localized = room is None
         if marker:
@@ -920,6 +1001,7 @@ def main():
     survey = subs.add_parser("start")
     survey.add_argument("request_id")
     survey.add_argument("--scope",choices=("room","connected"),default="room")
+    survey.add_argument("--continue-initial",help="resume an interrupted in-place opening sweep in its original carpet frame")
     nav = subs.add_parser("navigate")
     nav.add_argument("request_id")
     nav.add_argument("--survey",help="source survey ID; defaults to the latest usable walking survey")
@@ -976,7 +1058,12 @@ def main():
     if args.command=="replay":
         return replay(args.recording,args.output,load_mount(root),state)
     if args.command=="start":
-        return start(state, root, args.request_id,dict(operation="survey",scope=args.scope))
+        mission = dict(operation="survey",scope=args.scope)
+        if args.continue_initial:
+            if not valid_id(args.continue_initial):
+                raise ValueError("invalid previous survey id")
+            mission["continue_initial"] = args.continue_initial
+        return start(state, root, args.request_id,mission)
     if args.command=="navigate":
         if args.survey is not None and not valid_id(args.survey):
             raise ValueError("invalid source survey id")
