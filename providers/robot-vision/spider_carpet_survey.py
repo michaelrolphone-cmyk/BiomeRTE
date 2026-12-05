@@ -1143,6 +1143,11 @@ def main():
     survey.add_argument("--origin-witness",help="original stationary native IMU witness run for an interrupted finite pose")
     survey.add_argument("--walk-from-overlap",action="store_true",help="take the first measured clear step from an overlapping survey segment")
     survey.add_argument("--opening-bearing-deg",type=float,help="seek a previously observed clear bearing and recheck a fresh neutral scan")
+    recovery=subs.add_parser("continue-walk",help="resume multi-station mapping from registered post-step observations")
+    recovery.add_argument("request_id")
+    recovery.add_argument("--survey",required=True)
+    recovery.add_argument("--origin-witness",required=True)
+    recovery.add_argument("--support-scan",required=True)
     nav = subs.add_parser("navigate")
     nav.add_argument("request_id")
     nav.add_argument("--survey",help="source survey ID; defaults to the latest usable walking survey")
@@ -1172,7 +1177,11 @@ def main():
         if not valid_id(request) or not os.path.samestat(os.fstat(int(fd)), (root/".live.lock").stat()):
             raise ValueError("worker requires the active survey lock")
         fcntl.flock(int(fd),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return asyncio.run(live(state,root/request,json.loads((root/request/"request.json").read_text())))
+        job=json.loads((root/request/"request.json").read_text())
+        if job.get("operation")=="continue_walk":
+            from spider_station_recovery import continue_walk
+            return asyncio.run(continue_walk(state,root/request,job))
+        return asyncio.run(live(state,root/request,job))
     if args.command=="preflight":
         async def check():
             async with Hardware(state) as hw:
@@ -1217,6 +1226,11 @@ def main():
                 raise ValueError("opening bearing requires a walking continuation and a finite angle")
             mission["opening_bearing_deg"]=args.opening_bearing_deg
         return start(state, root, args.request_id,mission)
+    if args.command=="continue-walk":
+        if not all(valid_id(v) for v in (args.survey,args.origin_witness,args.support_scan)):
+            raise ValueError("invalid survey, witness or support-scan ID")
+        return start(state,root,args.request_id,dict(operation="continue_walk",source_survey=args.survey,
+                     origin_witness=args.origin_witness,support_scan=args.support_scan))
     if args.command=="navigate":
         if args.survey is not None and not valid_id(args.survey):
             raise ValueError("invalid source survey id")
