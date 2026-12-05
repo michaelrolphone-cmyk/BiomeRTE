@@ -85,8 +85,10 @@ class SurveyAttitude:
         identity = (s["boot_id"],d["reference_epoch"])
         if self.identity is not None and identity != self.identity:
             raise ValueError("C3 boot or attitude reference changed")
-        if self.last is not None and tick == self.last["us"]:
-            return dict(self.last,age_ms=att["effective_age_ms"])
+        if self.last is not None and tick <= self.last["us"]:
+            if tick == self.last["us"]:
+                return dict(self.last,age_ms=att["effective_age_ms"])
+            return None
         g = np.linalg.norm(accel)
         quiet_gravity = 8.8 <= g <= 10.8
         if self.last is None:
@@ -97,16 +99,18 @@ class SurveyAttitude:
             self.identity, self.mode = identity, "relative"
         else:
             dt = (tick-self.last["us"])/1e6
-            if not 0 < dt < 1.0:
-                raise ValueError("relative inertial capture discontinuity")
+            increment = self.native.inv()*native
+            quiet_gap = (1 <= dt <= 3 and quiet_gravity and np.linalg.norm(gyro)<.18
+                         and np.linalg.norm(self.last["gyro"])<.18 and increment.magnitude()<np.deg2rad(7))
+            if dt >= 1 and not quiet_gap:
+                raise ValueError(f"relative inertial capture gap of {dt:.2f} seconds")
             rate = (np.array(self.last["gyro"])+gyro)*.5
             predicted = Rotation.from_rotvec(rate*dt)
-            increment = self.native.inv()*native
             # An absolute magnetic reference can jump during calibration. Admit its
             # short relative change only when independently supported by the gyro.
             angular_speed = max(np.linalg.norm(self.last["gyro"]),np.linalg.norm(gyro))
             discrepancy = (predicted.inv()*increment).magnitude()
-            if angular_speed > .035 and discrepancy < .035+.32*angular_speed*dt:
+            if quiet_gap or (angular_speed > .035 and discrepancy < .035+.32*angular_speed*dt):
                 predicted = increment
             self.local = self.local*predicted
             if quiet_gravity and angular_speed < .22:
@@ -116,7 +120,8 @@ class SurveyAttitude:
         self.native = native
         self.last = dict(src=SOURCE, boot=s["boot_id"], epoch=[*d["reference_epoch"],"survey-relative",self.frame_id],
                          us=tick,q=self.local.as_quat()[[3,0,1,2]].tolist(),accuracy=d.get("accuracy",0),
-                         gyro=gyro.tolist(),accel_ms2=accel.tolist(),attitude_basis="gyro_gravity_relative",
+                         gyro=gyro.tolist(),accel_ms2=accel.tolist(),native_q=d["quaternion_wxyz"],
+                         quiet_gap=bool(self.last and tick-self.last["us"]>=1000000),attitude_basis="gyro_gravity_relative",
                          age_ms=att["effective_age_ms"], t=time.time())
         return self.last
 
@@ -213,9 +218,11 @@ def motion_receipt(motion):
                 completed_walk_cycles=motion["completed_walk_cycles"])
 
 
-def continued_heading(previous, zero, first, motion):
+def continued_heading(previous, zero, first, motion, witness=None):
     """Tie a new inertial segment to an interrupted rotation at the marked station."""
     status = json.loads((previous/"status.json").read_text())
+    if witness is not None:
+        return witnessed_heading(previous,zero,first,motion,witness,status)
     receipt = json.loads((previous/"settled-actuator.json").read_text())
     if (status.get("state") != "partial" or status.get("phase") != "scanning_viewpoint"
             or status.get("forward_commands") != 0 or status.get("confirmed_steps",0) != 0
@@ -252,6 +259,51 @@ def continued_heading(previous, zero, first, motion):
                 median_range_difference_mm=float(np.median(overlap)),
                 initial_heading_deg=old.get("initial_heading_deg",0.)+
                 delta_heading(last, Rotation.from_quat(old["q_xyzw"])))
+
+
+def witnessed_heading(previous,zero,first,motion,witness,status):
+    """Recover an interrupted finite pose using the original native IMU and LiDAR overlap."""
+    if (status.get("state")!="partial" or status.get("phase")!="scanning_viewpoint"
+            or status.get("forward_commands")!=0 or status.get("confirmed_steps",0)!=0):
+        raise ValueError("the previous interval included a possible walking movement")
+    with (previous/"raw.jsonl").open() as raw:
+        receipts=[v for tag,v in map(json.loads,raw) if tag=="action_complete"]
+    receipt=receipts[-1] if receipts else {}
+    current=motion_receipt(motion)
+    if (not current["actuator_boot"] or not all(current[k]==receipt.get(k) for k in
+            ("actuator_boot","session","completed_walk_cycles"))
+            or not 0<=current["last_acknowledged_sequence"]-receipt["last_acknowledged_sequence"]<=len(ROUTINES["fighting"])+1):
+        raise ValueError("cannot account for all walking cycles since the interrupted pose")
+    with witness.open() as f:
+        base=[v for k,v in map(json.loads,f) if k=="imu" and v["src"]==SOURCE]
+    epoch=zero["epoch"]
+    native_epoch=epoch[:epoch.index("survey-relative")] if "survey-relative" in epoch else epoch
+    if (not base or any(v["boot"]!=zero["boot"] or v["epoch"]!=native_epoch for v in base)
+            or not first[0][1].get("native_q") or first[0][0]["us"]<=base[-1]["us"]):
+        raise ValueError("original native IMU witness is unavailable in the current clock and reference")
+    native=Rotation.concatenate([rotation(dict(q=p[1]["native_q"])) for p in first]).mean()
+    heading=delta_heading(native,Rotation.concatenate([rotation(v) for v in base]).mean())
+    old=json.loads((previous/"zero.json").read_text())
+    origin=Rotation.from_quat(old["q_xyzw"])
+    up=Rotation.from_quat(zero["q_xyzw"]).inv().apply(UP)
+    scan=first[-1][0]
+    choices=[]
+    for r,q,rot in records(previous/"raw.jsonl"):
+        angle=delta_heading(rot,origin)+old.get("initial_heading_deg",0.)
+        if abs(angle_error(angle,heading))>16 or rot.inv().apply(UP)@up < np.cos(np.deg2rad(6)):
+            continue
+        use=np.isin(r["status"],[5,9]) & np.isin(scan["status"],[5,9])
+        if sum(use)<12:
+            continue
+        d=abs(np.asarray(r["d"])[use]-np.asarray(scan["d"])[use])
+        if np.median(d)<=35 and np.quantile(d,.75)<=80:
+            choices.append((float(np.median(d)),int(sum(use)),r["us"]))
+    if not choices:
+        raise ValueError("the projected native heading has no overlapping prior LiDAR scan")
+    error,n,tick=min(choices)
+    return dict(reference_run=old.get("reference_run",previous.name),continued_from=previous.name,
+                matched_zones=n,median_range_difference_mm=error,matched_capture_us=tick,
+                heading_source="original native IMU with overlapping LiDAR",initial_heading_deg=heading)
 
 
 class Capture:
@@ -319,7 +371,7 @@ class Capture:
             if self.zero and tag=="q" and buf and row["us"] != buf[-1]["us"]:
                 previous=buf[-1]
                 dt=(row["us"]-previous["us"])/1e6
-                if not 0 < dt < 1.0:
+                if not 0 < dt < 1.0 and not row.get("quiet_gap"):
                     raise ValueError("attitude capture discontinuity")
                 old, current = rotation(previous), rotation(row)
                 up_at_zero = self.mapper.origin.inv().apply(UP)
@@ -449,6 +501,18 @@ def point_export(mapper, directory):
 
 def angle_error(target, current):
     return (target-current+180) % 360-180
+
+
+def prior_patches(world, patches, previous, revision):
+    frames=world.frames(revision,"spider",previous)
+    if not frames:
+        raise ValueError("the original survey's committed LiDAR frames are unavailable")
+    for frame in frames.values():
+        pose=np.asarray(frame["pose"])
+        normals=np.asarray(frame["normals"])@pose[:3,:3].T
+        for xyz,n in zip(transform_points(pose,frame["ends"]),normals):
+            if np.linalg.norm(n)>.9:
+                patches[tuple(np.floor(xyz/.07).astype(int))]=(xyz,n)
 
 
 class WalkingSurvey:
@@ -645,6 +709,22 @@ class WalkingSurvey:
         raise ValueError("route did not converge to destination")
 
     async def run(self):
+        if self.result.get("walk_from_overlap"):
+            self.status("finding_walkable_bearing")
+            self.heading=await self.cap.stable()
+            probe=TurnSweep()
+            for _ in range(50):
+                neutral=self.cap.fresh_neutral_view()
+                if neutral and self.explorer.clearance(neutral,self.heading):
+                    self.cap.admit([neutral])
+                    await self.advance()
+                    break
+                if abs(probe.turn)>=360:
+                    raise ValueError("forward clearance was unavailable throughout a measured revolution")
+                await self.turn(self.pan_direction,probe)
+                self.status("finding_walkable_bearing")
+            else:
+                raise ValueError("no verified clear step after checking available bearings")
         try:
             await self.panorama()
         except TurnStalled:
@@ -703,7 +783,8 @@ async def live(state, path, mission=None):
                 zero.update(run_id=path.name, frame="local attitude reference for saved-map registration" if navigation
                             else "carpet mark under LiDAR, +X initial forward, +Y left, +Z up")
                 if mission.get("continue_initial"):
-                    zero.update(continued_heading(path.parent/mission["continue_initial"],zero,first,idle_motion(cap.state)))
+                    witness = path.parent/mission["origin_witness"]/"witnessed-start.jsonl" if mission.get("origin_witness") else None
+                    zero.update(continued_heading(path.parent/mission["continue_initial"],zero,first,idle_motion(cap.state),witness))
                 atomic_json(path/"zero.json", zero)
                 mapper = StationMap(path, zero, path.name, load_mount(state/SURVEYS),
                                     world_file=None if navigation else hw.mapping["world_db"],
@@ -714,6 +795,11 @@ async def live(state, path, mission=None):
                     mapper.heading_offset = zero["initial_heading_deg"]
                     marker.update(initial_heading_deg=mapper.heading_offset,reference_run=zero["reference_run"])
                     result.update(reference_run=zero["reference_run"], initial_heading_deg=mapper.heading_offset)
+                    if mission.get("walk_from_overlap"):
+                        previous=path.parent/mission["continue_initial"]
+                        rev=json.loads((previous/"status.json").read_text())["revision"]
+                        prior_patches(mapper.world,mapper.patches,previous.name,rev)
+                        marker.update(reference_patches=dict(survey=previous.name,revision=rev))
                 if navigation:
                     same_epoch = (zero["boot"],zero["epoch"]) == (room.zero["boot"],room.zero["epoch"])
                     at_mark = mission.get("from_mark",False)
@@ -886,6 +972,16 @@ def replay(recording, output, mount, state=None):
     mapper=StationMap(output, zero, uuid.uuid4().hex, mount)
     if marker:
         mapper.heading_offset = marker.get("initial_heading_deg",0.)
+        if marker.get("reference_patches"):
+            if state is None:
+                raise ValueError("walking continuation replay requires the original survey world")
+            cfg=json.loads((state/"config.json").read_text())["mapping"]
+            parent=marker["reference_patches"]
+            world=RangeWorld(cfg["world_db"],WORLD,cfg.get("resolution_m",.1))
+            try:
+                prior_patches(world,mapper.patches,parent["survey"],parent["revision"])
+            finally:
+                world.close()
     try:
         localized = room is None
         if marker:
@@ -1002,6 +1098,8 @@ def main():
     survey.add_argument("request_id")
     survey.add_argument("--scope",choices=("room","connected"),default="room")
     survey.add_argument("--continue-initial",help="resume an interrupted in-place opening sweep in its original carpet frame")
+    survey.add_argument("--origin-witness",help="original stationary native IMU witness run for an interrupted finite pose")
+    survey.add_argument("--walk-from-overlap",action="store_true",help="take the first measured clear step from an overlapping survey segment")
     nav = subs.add_parser("navigate")
     nav.add_argument("request_id")
     nav.add_argument("--survey",help="source survey ID; defaults to the latest usable walking survey")
@@ -1063,6 +1161,14 @@ def main():
             if not valid_id(args.continue_initial):
                 raise ValueError("invalid previous survey id")
             mission["continue_initial"] = args.continue_initial
+        if args.origin_witness:
+            if not args.continue_initial or not valid_id(args.origin_witness):
+                raise ValueError("a valid original witness and previous in-place survey are required")
+            mission["origin_witness"]=args.origin_witness
+        if args.walk_from_overlap:
+            if not args.continue_initial:
+                raise ValueError("walking continuation requires a previous survey")
+            mission["walk_from_overlap"]=True
         return start(state, root, args.request_id,mission)
     if args.command=="navigate":
         if args.survey is not None and not valid_id(args.survey):
