@@ -18,9 +18,12 @@ def read_rows(path):
 
 def stationary_native(rows, witness_epoch):
     """Pair actual device quaternions and ranges at rest. Never bridge a hole in capture."""
+    def same_reference(epoch):
+        return epoch==witness_epoch or (len(epoch)==len(witness_epoch)+2 and
+                epoch[:-2]==witness_epoch and epoch[-2]=="survey-relative")
     q_by_tick = {q["us"]: q for tag,q in rows if tag=="q" and q.get("native_q")
                  and q.get("src")==SOURCE and 0<=q.get("age_ms",1000)<=300
-                 and q.get("epoch",[])[:len(witness_epoch)]==witness_epoch}
+                 and same_reference(q.get("epoch") or [])}
     ticks=sorted(q_by_tick)
     seen=set()
     for tag,r in rows:
@@ -52,6 +55,8 @@ def first_forward(rows):
                 raise ValueError("station capture contains multiple forward intervals")
             started=value["after_us"]
         if kind=="action_complete" and value["action"]=="forward":
+            if started is None or last is None or finished is not None:
+                raise ValueError("unexpected forward actuator receipt")
             finished=last
     if (started is None)!=(finished is None) or (started is not None and started>=finished):
         raise ValueError("forward interval has no complete actuator receipt")
@@ -139,9 +144,7 @@ def recover_station(root, initial_run, witness_run, supplemental, mount):
         if history.get("forward_commands")!=0:
             raise ValueError("reference segment contains unaccounted walking")
         name=json.loads((root/name/"zero.json").read_text()).get("continued_from")
-    if not ancestors:
-        raise ValueError("recovery requires an observed marked reference")
-    first=json.loads((root/ancestors[-1]/"zero.json").read_text())
+    first=json.loads((root/(ancestors[-1] if ancestors else initial_run)/"zero.json").read_text())
     base=witness_reference(root/witness_run/"witnessed-start.jsonl",mount,first["height_m"])
     groups=[]
     for name in reversed(ancestors):
@@ -156,7 +159,7 @@ def recover_station(root, initial_run, witness_run, supplemental, mount):
     origin=np.zeros(2)
     anchor_views=[v for group in groups for v in group]+recent
     main=surface_map(anchor_views,origin)
-    subset=surface_map(groups[0]+recent,origin)
+    subset=surface_map(groups[0]+recent if groups else recent[::2],origin)
     fit=verified_fit(post,main,subset,origin)
     if fit is None:
         raise ValueError("overlap has not independently constrained both horizontal coordinates")
@@ -210,6 +213,11 @@ async def continue_walk(state, path, mission):
         mount=load_mount(root)
         if not mount:
             raise ValueError("surveyed LiDAR mounting transform is unavailable")
+        if not support.exists():
+            zero=json.loads((source/"zero.json").read_text())
+            reference=witness_reference(root/mission["origin_witness"]/"witnessed-start.jsonl",mount,zero["height_m"])
+            publish("collecting_post_step_overlap")
+            await capture_support(state,source,support,reference,path)
         base,anchor,post,fit=recover_station(root,source.name,mission["origin_witness"],[support/"raw.jsonl"],mount)
         expected=json.loads((support/"status.json").read_text())["receipt"]
         async with Hardware(state) as hw:
@@ -423,6 +431,11 @@ async def continue_walk(state, path, mission):
                                 direction="turn_right" if direction=="turn_left" else "turn_left"
                     if fit is None:
                         raise ValueError("new station remains ambiguous after the pitched scan and measured turns")
+                    if np.linalg.norm(fit[0]-frozen)<.015:
+                        mapper.confirm_position(fit)
+                        mapper.admit(moved_views)
+                        result["localized"]=True
+                        raise ValueError("completed gait produced less than 1.5 cm of independently measured travel")
                     mapper.admit(moved_views,fit)
                     mark_if_surveyed(mapper.station_xy,moved_views)
                     cap.record("station_fix",dict(xy_m=fit[0].tolist(),evidence=fit[1]))
@@ -430,8 +443,6 @@ async def continue_walk(state, path, mission):
                     subset=surface_map(moved_views[::2],fit[0],subset)
                     export()
                     publish("registered_station",localized=True)
-                    if np.linalg.norm(fit[0]-frozen)<.015:
-                        raise ValueError("completed gait produced less than 1.5 cm of independently measured travel")
                     interval.clear()
                     heading=await settle()
                 raise ValueError("walking survey budget reached with unverified room boundaries")
@@ -446,3 +457,92 @@ async def continue_walk(state, path, mission):
                 mapper.world.close()
         atomic_json(path/"status.json",result)
     return result
+
+
+async def capture_support(state, source, support, base, mission_directory):
+    """Collect a bounded supplementary scan at an unlocated station, preserving the mark."""
+    import asyncio
+    import time
+    from contextlib import suppress
+    from spider_carpet_survey import Capture,Hardware,angle_error,idle_motion,motion_receipt
+    from vision_config import atomic_json
+
+    receipt=json.loads((source/"settled-actuator.json").read_text())
+    old_rows=read_rows(source/"raw.jsonl")
+    previous=list(stationary_native(old_rows,base["epoch"]))
+    if not previous:
+        raise ValueError("missing settled native observations after the first gait")
+    old_tick=previous[-1][0]["us"]
+    prior=[r for r,_,_ in previous if old_tick-r["us"]<750000]
+    cap=None
+    async with Hardware(state) as hw:
+        hw.attitude=NativeObservation(base)
+        motion=idle_motion(await hw.status())
+        if motion_receipt(motion)!=receipt or motion.get("state")!=0 or motion.get("routine"):
+            raise ValueError("source actuator receipt has changed before the supplementary scan")
+        support.mkdir(mode=0o700)
+        with (support/"raw.jsonl").open("x",buffering=1) as raw:
+            cap=Capture(hw,mission_directory,raw)
+            cap.session,cap.previous_sequence=motion["session"],motion["last_acknowledged_sequence"]
+            origin=Rotation.from_quat(base["q_xyzw"])
+            async def settled():
+                deadline=time.monotonic()+4.
+                first=None
+                while time.monotonic()<deadline:
+                    q,r=await cap.sample()
+                    if q and r and np.linalg.norm(q["gyro"])<.14 and 8.7<np.linalg.norm(q["accel_ms2"])<10.9:
+                        gravity=rotation(q).inv().apply(UP)
+                        if gravity@origin.inv().apply(UP)<np.cos(np.deg2rad(35)):
+                            raise ValueError("unusual body tilt during the supplementary scan")
+                        if first is None:
+                            first=q["us"]
+                        elif q["us"]-first>.3e6:
+                            return delta_heading(rotation(q),origin)
+                    else:
+                        first=None
+                    await asyncio.sleep(.045)
+                raise ValueError("no settled IMU and range sample")
+            proof=dict(state="collecting",forward_commands=0)
+            try:
+                start=await settled()
+                current=cap.scans[-1]
+                errors=[]
+                for r in prior:
+                    good=np.isin(r["status"],[5,9])&np.isin(current["status"],[5,9])
+                    if sum(good)>=12:
+                        errors.append(np.median(abs(np.asarray(r["d"])[good]-np.asarray(current["d"])[good])))
+                if not errors or min(errors)>48:
+                    raise ValueError("the last stationary range fingerprint has changed")
+                cap.record("native_witness",dict(boot=base["boot"],q0_xyzw=base["q_xyzw"],xy="unlocalized",receipt=receipt))
+                previous_turn=next((v["action"] for k,v in reversed(old_rows) if k=="action_complete" and
+                                    v["action"] in ("turn_left","turn_right")),"turn_right")
+                direction="turn_left" if previous_turn=="turn_right" else "turn_right"
+                await cap.action("routine","fighting")
+                heading=await settled()
+                last_pitch=heading
+                stalled=0
+                for i in range(20):
+                    before=heading
+                    await cap.action("gait",direction)
+                    heading=await settled()
+                    stalled=stalled+1 if abs(angle_error(heading,before))<2 else 0
+                    proof.update(turns=i+1,native_heading_deg=heading)
+                    atomic_json(support/"status.json",proof)
+                    if abs(angle_error(heading,start))>105 or stalled>=4:
+                        break
+                    if abs(angle_error(heading,last_pitch))>40:
+                        await cap.action("routine","fighting")
+                        heading=await settled()
+                        last_pitch=heading
+                proof.update(state="recorded",native_heading_deg=heading,receipt=motion_receipt(idle_motion(await hw.status())))
+            except Exception as exc:
+                proof.update(state="interrupted",reason=str(exc))
+                raise
+            finally:
+                atomic_json(support/"status.json",proof)
+                if cap.sequence is not None:
+                    with suppress(Exception):
+                        m=idle_motion(await hw.status())
+                        if m["session"]==cap.session and m.get("control_source")=="socket" and (
+                                m.get("last_acknowledged_sequence")==cap.sequence or m.get("routine")):
+                            await hw.command("stop","none")

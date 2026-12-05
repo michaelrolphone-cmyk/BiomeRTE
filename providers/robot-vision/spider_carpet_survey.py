@@ -45,7 +45,7 @@ def raw_attitude(response):
         return None
     g = b.get("gyro_rads") or {}
     return dict(src=SOURCE, boot=a["boot_id"], epoch=data["reference_epoch"],
-                us=data["observed_monotonic_us"], q=data["quaternion_wxyz"],
+                us=data["observed_monotonic_us"], q=data["quaternion_wxyz"],native_q=data["quaternion_wxyz"],
                 accuracy=data["accuracy"], gyro=[g[k] for k in "xyz"] if g.get("valid") else None,
                 age_ms=s["effective_age_ms"], t=time.time())
 
@@ -817,6 +817,15 @@ async def live(state, path, mission=None):
                     if mount:
                         floor=dict(R_imu_optical=mount["R_imu_optical"],height_m=source["height_m"])
                 zero, first = await cap.acquire_zero(floor)
+                if not navigation and not mission.get("continue_initial"):
+                    samples={q["us"]:q for _,q,_ in first}
+                    native_start=path/"witnessed-start.jsonl"
+                    with native_start.open("x") as witness:
+                        for q in samples.values():
+                            epoch=q["epoch"]
+                            native_epoch=epoch[:epoch.index("survey-relative")] if "survey-relative" in epoch else epoch
+                            observation=dict(q,epoch=native_epoch,q=q.get("native_q",q["q"]))
+                            witness.write(json.dumps(["imu",observation],separators=(",",":"))+"\n")
                 zero.update(run_id=path.name, frame="local attitude reference for saved-map registration" if navigation
                             else "carpet mark under LiDAR, +X initial forward, +Y left, +Z up")
                 if mission.get("continue_initial"):
@@ -1115,6 +1124,11 @@ def status(root, request):
     if not valid_id(request):
         raise ValueError("invalid request id")
     path=root/request
+    continuation=path/"continuation.json"
+    if continuation.exists():
+        child=json.loads(continuation.read_text())["run_id"]
+        if valid_id(child) and child!=request and (root/child/"status.json").exists():
+            return status(root,child)
     result=json.loads((path/"status.json").read_text())
     if result["state"] in ("starting","mapping"):
         with (root/".live.lock").open("a") as lock:
@@ -1147,7 +1161,7 @@ def main():
     recovery.add_argument("request_id")
     recovery.add_argument("--survey",required=True)
     recovery.add_argument("--origin-witness",required=True)
-    recovery.add_argument("--support-scan",required=True)
+    recovery.add_argument("--support-scan",default="post-step-support")
     nav = subs.add_parser("navigate")
     nav.add_argument("request_id")
     nav.add_argument("--survey",help="source survey ID; defaults to the latest usable walking survey")
@@ -1181,7 +1195,22 @@ def main():
         if job.get("operation")=="continue_walk":
             from spider_station_recovery import continue_walk
             return asyncio.run(continue_walk(state,root/request,job))
-        return asyncio.run(live(state,root/request,job))
+        result=asyncio.run(live(state,root/request,job))
+        if (job.get("operation")=="survey" and result.get("state")=="partial"
+                and result.get("phase")=="localizing_after_gait" and result.get("forward_commands")==1
+                and (root/request/"settled-actuator.json").exists() and (root/request/"witnessed-start.jsonl").exists()
+                and not (root/request/"stop").exists()):
+            from spider_station_recovery import continue_walk
+            child=request[:58]+"-registered-"+hashlib.sha256(request.encode()).hexdigest()[:8]
+            destination=root/child
+            destination.mkdir(mode=0o700)
+            restart=dict(operation="continue_walk",source_survey=request,origin_witness=request,support_scan="post-step-support")
+            atomic_json(destination/"request.json",restart)
+            atomic_json(destination/"status.json",dict(state="starting",run_id=child))
+            atomic_json(root/request/"continuation.json",dict(run_id=child))
+            atomic_json(root/"latest.json",dict(run_id=child))
+            return asyncio.run(continue_walk(state,destination,restart))
+        return result
     if args.command=="preflight":
         async def check():
             async with Hardware(state) as hw:

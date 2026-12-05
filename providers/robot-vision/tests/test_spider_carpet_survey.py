@@ -18,6 +18,7 @@ from range_world import RangeWorld
 from spider_room_exploration import CELL, RoomExplorer, doorway_cells
 from spider_survey_navigation import locate_in_saved_room
 from spider_survey_map import View
+from spider_station_recovery import stationary_native, first_forward
 
 BASE = np.array([[0.,0.,1.], [-1.,0.,0.], [0.,-1.,0.]])
 
@@ -127,6 +128,26 @@ class Room:
 
 
 class SurveyTest(unittest.TestCase):
+    def test_native_station_pairs_keep_clock_reference_and_reject_movement(self):
+        epoch=["test-c3","boot",0]
+        robot=dict(src=SOURCE,boot="boot")
+        q=dict(robot,epoch=epoch+["survey-relative","one"],age_ms=25,native_q=[1,0,0,0],gyro=[0,0,0],us=100000)
+        r=dict(robot,us=105000,age=.04)
+        rows=[("q",q),("r",r),("r",r)]
+        self.assertEqual(len(list(stationary_native(rows,epoch))),1)
+        for change in (dict(gyro=[0,1,0]),dict(epoch=epoch+["unknown"]),dict(age_ms=800),dict(boot="new")):
+            self.assertFalse(list(stationary_native([("q",dict(q,**change)),("r",r)],epoch)))
+        late=("q",dict(q,us=q["us"]+400000))
+        self.assertFalse(list(stationary_native([*rows,late],epoch)))
+
+    def test_only_partition_a_completed_forward_interval(self):
+        move=("motion",dict(action="forward",after_us=9))
+        end=("action_complete",dict(action="forward"))
+        self.assertEqual(first_forward([move,("q",dict(us=30)),end]),(9,30))
+        for rows in ([move],[end],[move,move]):
+            with self.assertRaises(ValueError):
+                first_forward(rows)
+
     def run_room(self, state, **conditions):
         hw=Room(state,**conditions)
         root=state/survey.SURVEYS
