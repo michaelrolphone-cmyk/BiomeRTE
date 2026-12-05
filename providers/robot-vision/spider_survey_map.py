@@ -203,6 +203,8 @@ class StationMap:
         self.patches = {}
         self.explorer = RoomExplorer()
         self.station_xy = np.zeros(2)
+        self.heading_offset = 0.
+        self.reference_patches = None
         self.path = [dict(xy_m=[0., 0.], source="carpet_zero")]
         self.sectors = {}
         self.scans = self.returns = self.matches = self.unobserved_xy = 0
@@ -239,6 +241,7 @@ class StationMap:
             optical = yaw(heading) @ self.zero_basis
         else:
             return False
+        optical = yaw(self.heading_offset) @ optical
         height = self.zero["height_m"]
         if plane is not None:
             surface = points[np.abs(points @ plane[0]+plane[1]) < .016]
@@ -274,7 +277,12 @@ class StationMap:
         return True
 
     def locate(self, views):
-        return translation_match(views, self.patches, self.station_xy)
+        reference = self.patches if self.reference_patches is None else self.reference_patches
+        return translation_match(views, reference, self.station_xy)
+
+    def confirm_position(self, fit):
+        self.station_xy, evidence = fit
+        self.path[-1]["pose_check"] = dict(xy_m=self.station_xy.tolist(), **evidence)
 
     def admit(self, views, fit=None):
         """Commit an entire settled viewpoint only after its position is established."""
@@ -335,7 +343,7 @@ class StationMap:
         return dict(map_id=self.map_id, confirmed_steps=len(path)-1,
                     travel_m=round(float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum()), 3),
                     furthest_from_zero_m=round(float(np.linalg.norm(path, axis=1).max()), 3),
-                    last_localized_xy_m=path[-1].round(3).tolist(), **self.explorer.coverage, revision=self.world.revision, scans=self.scans,
+                    last_localized_xy_m=self.station_xy.round(3).tolist(), **self.explorer.coverage, revision=self.world.revision, scans=self.scans,
                     returns=self.returns, lidar_xy_matches=self.matches, in_place_prior_scans=self.unobserved_xy,
                     azimuth_sectors=len(sectors), pitched_sectors=len(pitched), missing_pitch_sectors=sorted(set(range(12))-set(pitched)),
                     elevation_deg=[round(min(elevation),1), round(max(elevation),1)] if elevation else [],

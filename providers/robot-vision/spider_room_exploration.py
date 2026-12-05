@@ -142,7 +142,8 @@ def doorway_cells(patches):
 
 
 class RoomExplorer:
-    def __init__(self):
+    def __init__(self, scope="room"):
+        self.scope = scope
         self.open = {(0, 0)}
         self.obstacles = set()
         self.stations = []
@@ -169,7 +170,7 @@ class RoomExplorer:
 
     def survey_viewpoint(self, xy, patches):
         self.stations.append(np.asarray(xy).copy())
-        self.thresholds = doorway_cells(patches) & self.open
+        self.thresholds = doorway_cells(patches) & self.open if self.scope == "room" else set()
 
     def needs_panorama(self, xy):
         distance = min((np.linalg.norm(xy-p) for p in self.stations), default=np.inf)
@@ -177,16 +178,16 @@ class RoomExplorer:
         at_frontier = goal is not None and np.linalg.norm(xy-center(goal)) < CELL
         return distance >= VIEW_SPACING*.78 or (at_frontier and distance > .55)
 
-    def plan(self, xy):
-        start = cell(xy)
+    def blocked_cells(self):
         radius = ROBOT_RADIUS + CELL*.5
         margin = ceil(radius/CELL)
         blocked = {(x+dx, y+dy) for x,y in self.obstacles
                    for dx in range(-margin,margin+1) for dy in range(-margin,margin+1)
                    if hypot(dx,dy)*CELL <= radius}
-        blocked |= self.thresholds
-        safe = self.open - blocked
-        # Starting near a newly seen obstacle cannot turn that cell into a path.
+        return blocked | self.thresholds
+
+    def reachable(self, start, safe):
+        # Only previously observed free cells enter the path.
         parent = {start: None}
         depth = {start: 0}
         queue = deque([start])
@@ -198,6 +199,38 @@ class RoomExplorer:
                     parent[q] = p
                     depth[q] = depth[p]+1
                     queue.append(q)
+        return parent, depth
+
+    @staticmethod
+    def waypoint(parent, start, goal):
+        route = [goal]
+        while route[-1] != start:
+            route.append(parent[route[-1]])
+        route.reverse()
+        waypoint = route[1]
+        for q in route[2:]:
+            if q[0] != start[0] and q[1] != start[1]:
+                break
+            waypoint = q
+        return waypoint
+
+    def route(self, xy, destination, saved_floor):
+        start, goal = cell(xy), cell(destination)
+        safe = saved_floor - self.blocked_cells()
+        if goal not in safe:
+            raise ValueError("destination is outside observed traversable floor")
+        parent, _ = self.reachable(start, safe)
+        if goal not in parent:
+            raise ValueError("no remaining traversable route to destination")
+        if start == goal:
+            return np.asarray(destination)
+        return center(self.waypoint(parent, start, goal))
+
+    def plan(self, xy):
+        start = cell(xy)
+        blocked = self.blocked_cells()
+        safe = self.open - blocked
+        parent, depth = self.reachable(start, safe)
         frontiers, candidates = [], []
         observed = self.open | self.obstacles
         for p in parent:
@@ -233,16 +266,7 @@ class RoomExplorer:
         goal = self.last_plan.get("goal")
         if goal not in {p for p, _, _ in candidates}:
             goal = max(candidates, key=lambda v: (v[1], v[2]/(1+.10*depth[v[0]]), -depth[v[0]], v[0]))[0]
-        route = [goal]
-        while route[-1] != start:
-            route.append(parent[route[-1]])
-        route.reverse()
-        # Look ahead along a clear straight grid segment. Never cut corners.
-        waypoint = route[1]
-        for q in route[2:]:
-            if q[0] != start[0] and q[1] != start[1]:
-                break
-            waypoint = q
+        waypoint = self.waypoint(parent, start, goal)
         self.last_plan = dict(goal=goal, waypoint=waypoint)
         return center(waypoint)
 

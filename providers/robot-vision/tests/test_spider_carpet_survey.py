@@ -15,7 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import spider_carpet_survey as survey
 from spider_survey_map import SOURCE, UP, fit_mount, paired
 from range_world import RangeWorld
-from spider_room_exploration import CELL, doorway_cells
+from spider_room_exploration import CELL, RoomExplorer, doorway_cells
+from spider_survey_navigation import locate_in_saved_room
+from spider_survey_map import View
 
 BASE = np.array([[0.,0.,1.], [-1.,0.,0.], [0.,-1.,0.]])
 
@@ -29,6 +31,8 @@ class Room:
         self.truth = []
         self.stride, self.partition, self.lost_after_step, self.drop = stride, partition, lost_after_step, drop
         self.walked = False
+        self.boot = "boot"
+        self.imu_bias = 0.
         self.second_stride = second_stride
         self.start_at = 0.
         self.action = None
@@ -93,10 +97,10 @@ class Room:
         if self.offline:
             return None,None,status
         rotation=Rotation.from_euler("z",self.heading,degrees=True)*Rotation.from_euler("y",-self.pitch,degrees=True)
-        q=rotation.as_quat()
+        q=(Rotation.from_euler("z",self.imu_bias,degrees=True)*rotation).as_quat()
         tick=int(self.t*1e6)
-        epoch=[SOURCE,"boot",int(self.change_epoch and bool(self.commands))]
-        imu=dict(us=tick,q=q[[3,0,1,2]].tolist(),src=SOURCE,boot="boot",epoch=epoch,accuracy=2,
+        epoch=[SOURCE,self.boot,int(self.change_epoch and bool(self.commands))]
+        imu=dict(us=tick,q=q[[3,0,1,2]].tolist(),src=SOURCE,boot=self.boot,epoch=epoch,accuracy=2,
                  gyro=(rate*rotation.inv().apply(UP) + np.array([0.,-np.deg2rad(30*np.pi*np.cos(t*np.pi*2)) if self.action=="routine" and t<1.5 else 0.,0.])).tolist(),age_ms=18,t=self.t)
         idx=np.arange(64)
         rays=np.column_stack(((1-2*((idx%8+.5)/8))*np.tan(np.pi/8),
@@ -117,17 +121,17 @@ class Room:
             if self.drop and self.commands:
                 depth=np.where((dirs[:,2]<0)&(depth*dirs[:,2]<-.10),9.,depth)
             mm=np.round(depth*1000).astype(int)
-        r=dict(us=tick,seq=tick,src=SOURCE,boot="boot",age=.02,d=mm.tolist(),status=[5]*64,t=self.t)
+        r=dict(us=tick,seq=tick,src=SOURCE,boot=self.boot,age=.02,d=mm.tolist(),status=[5]*64,t=self.t)
         return imu,r,status
 
 
 class SurveyTest(unittest.TestCase):
     def run_room(self, state, **conditions):
         hw=Room(state,**conditions)
-        run=state/"test-run"
-        run.mkdir()
         root=state/survey.SURVEYS
         root.mkdir(parents=True)
+        run=root/"test-run"
+        run.mkdir()
         (root/"mount.json").write_text(json.dumps(dict(receiver=SOURCE, fit=dict(R_imu_optical=BASE.tolist()))))
         with patch.object(survey,"Hardware",return_value=hw), patch.object(survey,"time",hw), \
                 patch.object(survey,"asyncio",SimpleNamespace(sleep=hw.sleep)):
@@ -144,14 +148,14 @@ class SurveyTest(unittest.TestCase):
             self.assertGreater(result["furthest_from_zero_m"], .75)
             self.assertGreater(result["surveyed_viewpoints"], 2)
             self.assertEqual(result["frontier_cells"], 0)
-            path=json.loads((state/"test-run/trajectory.json").read_text())["positions"][1:]
+            path=json.loads((state/survey.SURVEYS/"test-run/trajectory.json").read_text())["positions"][1:]
             self.assertEqual(len(path), len(hw.truth))
             np.testing.assert_allclose([v["xy_m"] for v in path], hw.truth, atol=.045)
             self.assertTrue(all(v["observable_xy"]==2 for v in path))
-            points=np.loadtxt(state/"test-run/room.ply",skiprows=8)
+            points=np.loadtxt(state/survey.SURVEYS/"test-run/room.ply",skiprows=8)
             hidden=(abs(points[:,0]-.58)<.025)&(points[:,1]>.20)&(points[:,1]<.68)&(points[:,2]>.05)&(points[:,2]<.45)
             self.assertGreater(hidden.sum(), 2)
-            self.assertTrue((state/"test-run/room.ply").is_file())
+            self.assertTrue((state/survey.SURVEYS/"test-run/room.ply").is_file())
             world=RangeWorld(state/"range.sqlite3",survey.WORLD)
             try:
                 self.assertEqual(world.revision,result["revision"])
@@ -160,6 +164,69 @@ class SurveyTest(unittest.TestCase):
             finally:
                 world.close()
 
+            # Reopen the native range world after a reboot. The physical starting
+            # pose and new IMU yaw reference are independent of the first survey.
+            root=state/survey.SURVEYS
+            (state/"config.json").write_text(json.dumps(dict(mapping=hw.mapping)))
+            target=np.array([.91,.48])
+            goal=np.eye(4)
+            goal[:2,3]=target
+            world=RangeWorld(state/"range.sqlite3",survey.WORLD)
+            try:
+                world.save_place(dict(id="east-of-cabinet",world_id=survey.WORLD,
+                    T_world_pose=goal.tolist(),robot_classes=["lafvin-spider"],
+                    tolerance=dict(distance_m=.15,yaw_rad=float(np.deg2rad(15)))))
+                revision=world.revision
+            finally:
+                world.close()
+            nav_hw=Room(state,partition=True)
+            nav_hw.xy=np.array([-.75,.70])
+            nav_hw.heading=124.
+            nav_hw.boot, nav_hw.imu_bias="new-boot",-71.
+            route=root/"cabinet-trip"
+            route.mkdir()
+            mission=dict(operation="navigate",place="east-of-cabinet",survey=None,from_mark=False)
+            with patch.object(survey,"Hardware",return_value=nav_hw), patch.object(survey,"time",nav_hw), \
+                    patch.object(survey,"asyncio",SimpleNamespace(sleep=nav_hw.sleep)):
+                trip=asyncio.run(survey.live(state,route,mission))
+            self.assertEqual(trip["state"],"arrived",trip)
+            np.testing.assert_allclose(trip["localized_start_xy_m"],[-.75,.70],atol=.04)
+            self.assertLess(np.linalg.norm(nav_hw.xy-target),trip["arrival_tolerance_m"])
+            np.testing.assert_allclose(trip["arrival_xy_m"],nav_hw.xy,atol=.04)
+            self.assertLess(abs((nav_hw.heading+180)%360-180),15)
+            self.assertGreater(trip["travel_m"],np.linalg.norm(target-[-.75,.70])+.2)
+            self.assertTrue(all(not (.34<x<.58 and .12<y<.78) for x,y in nav_hw.truth))
+            self.assertEqual(trip["source_revision"],result["revision"])
+            self.assertEqual(trip["source_survey"],"test-run")
+            replay=survey.replay(route/"raw.jsonl",state/"nav-replay",survey.load_mount(root),state)
+            np.testing.assert_allclose(replay["last_localized_xy_m"],trip["arrival_xy_m"],atol=.003)
+            world=RangeWorld(state/"range.sqlite3",survey.WORLD)
+            try:
+                self.assertEqual(world.revision,revision)
+            finally:
+                world.close()
+
+    def test_symmetric_room_cannot_fix_an_unknown_heading(self):
+        # Opposite viewpoints in a featureless rectangular enclosure generate the same panorama.
+        patches={}
+        for orientation,extent,span in ((0,1.20,1.50),(1,1.50,1.20)):
+            for side in (-1,1):
+                for along in np.arange(-span,span,.12):
+                    pt=np.zeros(3)
+                    pt[orientation],pt[1-orientation],pt[2]=side*extent,along,.32
+                    n=np.zeros(3)
+                    n[orientation]=side
+                    patches[len(patches)]=(pt,n)
+        pts,normals=np.array(list(patches.values())).transpose(1,0,2)
+        origin=np.array([.32,.16,0.])
+        view=View({},None,None,.12,normals,pts-origin)
+        room=SimpleNamespace(patches=patches,floor={(x,y) for x in range(-6,7) for y in range(-8,9)})
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            locate_in_saved_room([view],room,False,False)
+        xy,heading,_=locate_in_saved_room([view],room,True,False)
+        np.testing.assert_allclose(xy,origin[:2],atol=.025)
+        self.assertLess(abs(heading),1)
+
     def test_doorway_threshold_requires_extended_tall_walls_on_both_sides(self):
         patches = {}
         for side in (-1,1):
@@ -167,6 +234,11 @@ class SurveyTest(unittest.TestCase):
                 for height in (.30, .95):
                     patches[side,x,height] = ([side*x*CELL, 1.6, height], [0., 1., 0.])
         self.assertIn((0,10),doorway_cells(patches))
+        for scope, boundary in (("room",True),("connected",False)):
+            planner=RoomExplorer(scope)
+            planner.open.add((0,10))
+            planner.survey_viewpoint(np.zeros(2),patches)
+            self.assertEqual((0,10) in planner.thresholds,boundary)
         self.assertFalse(doorway_cells({k:v for k,v in patches.items() if k[-1]<.8}))
         self.assertFalse(doorway_cells({k:v for k,v in patches.items() if k[0]==1}))
 
@@ -181,7 +253,7 @@ class SurveyTest(unittest.TestCase):
             self.assertEqual(result["confirmed_steps"],1)
             self.assertAlmostEqual(result["travel_m"],.075,delta=.015)
             output=state/"replay"
-            replay=survey.replay(state/"test-run/raw.jsonl",output,survey.load_mount(state/survey.SURVEYS))
+            replay=survey.replay(state/survey.SURVEYS/"test-run/raw.jsonl",output,survey.load_mount(state/survey.SURVEYS))
             self.assertEqual(replay["confirmed_steps"],1)
             np.testing.assert_allclose(replay["last_localized_xy_m"],hw.truth[0],atol=.015)
             self.assertEqual(replay["returns"],result["returns"])
@@ -195,7 +267,7 @@ class SurveyTest(unittest.TestCase):
             self.assertEqual((len(hw.truth),result["confirmed_steps"]),(1,0))
             world=RangeWorld(state/"range.sqlite3",survey.WORLD)
             try:
-                with (state/"test-run/raw.jsonl").open() as stream:
+                with (state/survey.SURVEYS/"test-run/raw.jsonl").open() as stream:
                     motions=[v for tag,v in map(json.loads,stream) if tag=="motion"]
                 frames=world.frames(world.revision,"spider","test-run").values()
                 self.assertLessEqual(max(f["capture_us"] for f in frames),motions[0]["after_us"])

@@ -1,6 +1,7 @@
 """On-demand spider room survey. Only 'start' can acquire the live actuator."""
 import argparse
 import asyncio
+from asyncio import create_task, to_thread, wait
 from collections import deque
 from contextlib import suppress
 import fcntl
@@ -20,6 +21,7 @@ from scipy.spatial.transform import Rotation
 
 from range_world import RangeWorld, transform_points
 from spider_factory_routines import ROUTINES
+from spider_survey_navigation import SavedRoom, locate_in_saved_room
 from spider_room_exploration import VIEW_SPACING, cell
 from spider_survey_map import SOURCE, UP, StationMap, cloud, delta_heading, fit_mount, floor_plane, paired, rotation, zero_pose
 from vision_config import atomic_json
@@ -252,7 +254,7 @@ class Capture:
             if (len(rows)>=2 and rows[-1]["us"]-rows[0]["us"]>=180000
                     and all(np.linalg.norm(q.get("gyro") or [10]) < .14 for q in rows)
                     and max((rotation(q)*rotation(rows[0]).inv()).magnitude() for q in rows)<np.deg2rad(2)):
-                return delta_heading(Rotation.concatenate([rotation(q) for q in rows]).mean(), self.mapper.origin)
+                return self.mapper.heading_offset + delta_heading(Rotation.concatenate([rotation(q) for q in rows]).mean(), self.mapper.origin)
             await asyncio.sleep(.06)
         raise ValueError("attitude did not settle between actions")
 
@@ -327,10 +329,12 @@ class WalkingSurvey:
         self.start_time = time.monotonic()
         self.left_turns = []
         self.turns = self.attempts = 0
-        self.heading = 0.
+        self.heading = self.mapper.heading_offset
 
     def status(self, phase):
         self.result.update(self.mapper.report(), phase=phase, turns=self.turns, forward_commands=self.attempts)
+        if self.result["operation"]=="navigate" and "localized_start_xy_m" not in self.result:
+            self.result.pop("last_localized_xy_m",None)
         self.publish()
 
     async def turn(self, action, sweep=None):
@@ -362,7 +366,8 @@ class WalkingSurvey:
                 await self.pitch()
                 last_pitch = sweep.turn
             if abs(sweep.turn) >= 360:
-                self.explorer.survey_viewpoint(self.mapper.station_xy, self.mapper.patches)
+                if self.cap.phase != "localizing":
+                    self.explorer.survey_viewpoint(self.mapper.station_xy, self.mapper.patches)
                 self.result["measured_turn_deg"] = round(sweep.turn, 1)
                 return
             await self.turn("turn_left", sweep)
@@ -372,12 +377,20 @@ class WalkingSurvey:
 
     async def face(self, waypoint):
         vector = waypoint - self.mapper.station_xy
-        target = np.degrees(np.arctan2(vector[1], vector[0]))
+        await self.turn_to(np.degrees(np.arctan2(vector[1], vector[0])))
+
+    async def turn_to(self, target, tolerance=None):
         left = float(np.median(self.left_turns[-16:])) if self.left_turns else 20.
+        tolerance = min(25., max(6., abs(left)*.60)) if tolerance is None else tolerance
+        best, misses = 181., 0
         for _ in range(40):
             error = angle_error(target, self.heading)
-            if abs(error) <= min(25., max(6., abs(left)*.60)):
+            if abs(error) <= tolerance:
                 return
+            misses = 0 if abs(error)<best-1 else misses+1
+            best = min(best,abs(error))
+            if misses>=3:
+                raise ValueError("finite turns cannot reach the requested bearing tolerance")
             action = "turn_left" if error*left > 0 else "turn_right"
             change = await self.turn(action)
             if abs(change)<2 or change*error <= 0:
@@ -387,6 +400,7 @@ class WalkingSurvey:
     async def advance(self):
         self.attempts += 1
         self.cap.set_phase("walking")
+        self.result["localized"] = False
         self.cap.record("motion", dict(action="forward", after_us=self.cap.mapper.last_tick))
         self.status("walking")
         await self.cap.action("gait", "forward")
@@ -401,8 +415,10 @@ class WalkingSurvey:
             if fit is not None:
                 movement = np.linalg.norm(fit[0]-self.mapper.station_xy)
                 if movement < .015:
+                    self.result["localized"] = True
                     raise ValueError("forward gait completed without measurable translation")
                 self.cap.admit(self.cap.views, fit)
+                self.result["localized"] = True
                 self.cap.set_phase("settled")
                 return
             if attempt == 0:
@@ -412,6 +428,88 @@ class WalkingSurvey:
             else:
                 break
         raise ValueError("new viewpoint could not be localized in two horizontal directions")
+
+    async def walk_toward(self, target):
+        await self.face(target)
+        neutral = self.cap.fresh_neutral_view()
+        if not neutral or not self.explorer.clearance(neutral, self.heading):
+            # Keep this approach unresolved and try another measured route.
+            # Persist the actual neutral frame so later rays/obstacles are visible.
+            if neutral:
+                self.cap.admit([neutral])
+            start = cell(self.mapper.station_xy)
+            step = np.sign(cell(target)-np.array(start)).astype(int)
+            edge = (start, (start[0]+step[0], start[1]+step[1]))
+            if edge in self.explorer.refused_edges:
+                raise ValueError("route lacks measured clearance or floor support")
+            self.explorer.refused_edges.add(edge)
+            return
+        await self.advance()
+
+    async def align_at_goal(self, target_heading, tolerance):
+        self.cap.set_phase("localizing")
+        self.result["localized"] = False
+        self.status("verifying_final_pose")
+        await self.turn_to(target_heading,tolerance)
+        self.heading = await self.cap.stable()
+        fit = self.mapper.locate(self.cap.views)
+        if fit is None:
+            await self.panorama()
+            await self.turn_to(target_heading,tolerance)
+            self.heading = await self.cap.stable()
+            fit = self.mapper.locate(self.cap.views)
+        if fit is None or abs(angle_error(target_heading,self.heading))>tolerance:
+            raise ValueError("could not verify the requested final position and heading")
+        self.mapper.confirm_position(fit)
+        self.cap.record("arrival_fix",dict(ticks=[v.scan["us"] for v in self.cap.views]))
+        self.cap.set_phase("settled")
+        self.result["localized"] = True
+
+    async def navigate(self, room, goal, marker):
+        # Collect the initial scan without writing a frame in the carpet world.
+        self.cap.set_phase("localizing")
+        await self.panorama()
+        views = list(self.cap.views)
+        job = create_task(to_thread(locate_in_saved_room, views, room, marker["known_heading"], marker["at_mark"]))
+        try:
+            while not job.done():
+                await self.cap.sample()
+                await wait({job},timeout=.08)
+            xy, correction, proof = job.result()
+        finally:
+            if not job.done():
+                job.cancel()
+        self.cap.record("navigation_fix",dict(ticks=[v.scan["us"] for v in views]))
+        self.mapper.station_xy = xy
+        self.mapper.heading_offset += correction
+        self.mapper.path = [dict(xy_m=xy.tolist(),source="saved_room_panorama", **proof)]
+        self.result.update(localized=True,localized_start_xy_m=xy.round(3).tolist(), start_fix=proof)
+        self.cap.set_phase("settled")
+        self.heading = await self.cap.stable()
+
+        destination, tolerance, target_heading, yaw_tol = goal
+        self.result.update(destination_xy_m=destination.tolist(),arrival_tolerance_m=tolerance)
+        for _ in range(800):
+            if time.monotonic()-self.start_time>3600 or self.attempts>=240:
+                raise ValueError("navigation budget reached before confirmed arrival")
+            xy = self.mapper.station_xy
+            waypoint = self.explorer.route(xy,destination,room.floor)
+            distance = float(np.linalg.norm(xy-destination))
+            self.result["distance_to_goal_m"] = round(distance,3)
+            self.status("routing_to_destination")
+            if distance<=tolerance:
+                if target_heading is not None:
+                    await self.align_at_goal(target_heading,yaw_tol)
+                    xy = self.mapper.station_xy
+                    distance = float(np.linalg.norm(xy-destination))
+                    self.result["distance_to_goal_m"] = round(distance,3)
+                    if distance>tolerance:
+                        continue
+                self.result.update(state="arrived",phase="verified_arrival",
+                                   arrival_xy_m=xy.round(3).tolist(), arrival_heading_deg=round(self.heading%360,1))
+                return
+            await self.walk_toward(waypoint)
+        raise ValueError("route did not converge to destination")
 
     async def run(self):
         await self.panorama()
@@ -434,25 +532,13 @@ class WalkingSurvey:
                     raise ValueError("reachable coverage has missing pitched LiDAR bearings")
                 self.result.update(state="complete", phase="reachable_room_surveyed")
                 return
-            await self.face(target)
-            neutral = self.cap.fresh_neutral_view()
-            if not neutral or not self.explorer.clearance(neutral, self.heading):
-                # Keep this approach unresolved and try another measured route.
-                # Persist the actual neutral frame so later rays/obstacles are visible.
-                if neutral:
-                    self.cap.admit([neutral])
-                start = cell(xy)
-                step = np.sign(cell(target)-np.array(start)).astype(int)
-                edge = (start, (start[0]+step[0], start[1]+step[1]))
-                if edge in self.explorer.refused_edges:
-                    raise ValueError("route lacks measured clearance or floor support")
-                self.explorer.refused_edges.add(edge)
-                continue
-            await self.advance()
+            await self.walk_toward(target)
         raise ValueError("planning budget reached before room coverage")
 
-async def live(state, path):
-    result = dict(state="starting", run_id=path.name, measured_turn_deg=0., source=SOURCE)
+async def live(state, path, mission=None):
+    mission = mission or dict(operation="survey",scope="room")
+    navigation = mission["operation"]=="navigate"
+    result = dict(state="starting", run_id=path.name, measured_turn_deg=0., source=SOURCE, **mission)
     def publish():
         atomic_json(path/"status.json", result)
     publish()
@@ -461,25 +547,47 @@ async def live(state, path):
         async with Hardware(state) as hw:
             if hw.mapping.get("world_id") != WORLD or not hw.mapping.get("world_db"):
                 raise ValueError("spider station world has not been configured")
+            room = SavedRoom(hw.mapping,state/SURVEYS,mission) if navigation else None
+            goal = room.destination(mission) if navigation else None
             with (path/"raw.jsonl").open("x", buffering=1) as raw:
                 cap = Capture(hw,path,raw)
                 zero, first = await cap.acquire_zero()
-                zero.update(run_id=path.name, frame="carpet mark under LiDAR, +X initial forward, +Y left, +Z up")
+                zero.update(run_id=path.name, frame="local attitude reference for saved-map registration" if navigation
+                            else "carpet mark under LiDAR, +X initial forward, +Y left, +Z up")
                 atomic_json(path/"zero.json", zero)
                 mapper = StationMap(path, zero, path.name, load_mount(state/SURVEYS),
-                                    world_file=hw.mapping["world_db"], resolution=hw.mapping.get("resolution_m", .1))
+                                    world_file=None if navigation else hw.mapping["world_db"],
+                                    resolution=hw.mapping.get("resolution_m", .1))
                 cap.zero, cap.mapper = zero, mapper
-                cap.record("survey", dict(version=2, zero_start=zero["start_us"], zero_end=zero["zero_end_us"]))
+                marker = dict(version=2, zero_start=zero["start_us"], zero_end=zero["zero_end_us"])
+                if navigation:
+                    same_epoch = (zero["boot"],zero["epoch"]) == (room.zero["boot"],room.zero["epoch"])
+                    at_mark = mission.get("from_mark",False)
+                    if same_epoch and not at_mark:
+                        mapper.heading_offset = delta_heading(mapper.origin, Rotation.from_quat(room.zero["q_xyzw"]))
+                    marker["navigation"] = dict(survey=room.id, revision=room.revision, known_heading=same_epoch or at_mark,
+                                                at_mark=at_mark, heading_prior=mapper.heading_offset)
+                    mapper.explorer, mapper.reference_patches = room.explorer, room.patches
+                    result.update(source_survey=room.id,source_revision=room.revision)
+                else:
+                    mapper.explorer.scope = mission.get("scope","room")
+                cap.record("survey", marker)
                 initial = [view for p in first if (view := mapper.project(p))]
                 if not initial:
                     raise ValueError("no admitted metric rays at zero")
-                cap.admit(initial)
+                if not navigation:
+                    cap.admit(initial)
                 mapper.last_tick = first[-1][0]["us"]
-                result.update(state="mapping", **mapper.report())
+                result.update(state="mapping", localized=not navigation, **mapper.report())
+                if navigation:
+                    result.pop("last_localized_xy_m",None)
                 publish()
                 walk = WalkingSurvey(cap, result, publish)
                 try:
-                    await walk.run()
+                    if navigation:
+                        await walk.navigate(room,goal,marker["navigation"])
+                    else:
+                        await walk.run()
                 finally:
                     if cap.sequence is not None:
                         with suppress(Exception):
@@ -493,8 +601,14 @@ async def live(state, path):
     finally:
         if mapper:
             try:
-                result.update(mapper.report(), exported_points=point_export(mapper,path))
-                atomic_json(path/"trajectory.json", dict(map_id=mapper.map_id, frame="carpet zero", positions=mapper.path))
+                if navigation and "localized_start_xy_m" not in result:
+                    result.pop("last_localized_xy_m",None)
+                    result["localized"] = False
+                else:
+                    result.update(mapper.report())
+                    if not navigation:
+                        result["exported_points"] = point_export(mapper,path)
+                    atomic_json(path/"trajectory.json", dict(map_id=mapper.map_id, frame="carpet zero", positions=mapper.path))
             finally:
                 mapper.world.close()
         publish()
@@ -563,7 +677,9 @@ def import_origin(state, recording, reference):
                 finally:
                     local.world.close()
         if not any(place["id"]=="carpet-mark" for place in world.places()):
-            world.save_place(dict(id="carpet-mark",name=saved["label"],T_world_pose=np.eye(4).tolist(),
+            world.save_place(dict(id="carpet-mark",name=saved["label"],label=saved["label"],kind="poi",
+                                  world_id=WORLD,T_world_pose=np.eye(4).tolist(),robot_classes=["lafvin-spider"],
+                                  tolerance=dict(distance_m=.15,yaw_rad=float(np.deg2rad(15))),
                                   zero_id=sid,frame="floor at initial sensor position, X initially forward"))
         frames=world.frames(world.revision,"spider",sid)
         return dict(world_id=WORLD,zero_id=sid,revision=world.revision,scans=len(frames),
@@ -586,7 +702,7 @@ def records(file):
     return list(paired([v for tag,v in data if tag=="r"],[v for tag,v in data if tag=="q"]))
 
 
-def replay(recording, output, mount):
+def replay(recording, output, mount, state=None):
     with recording.open() as stream:
         rows = [json.loads(line) for line in stream if line.strip()]
     pairs = list(paired([v for tag,v in rows if tag=="r"], [v for tag,v in rows if tag=="q"]))
@@ -598,27 +714,59 @@ def replay(recording, output, mount):
     start = marker["zero_start"] if marker else pairs[0][0]["us"]
     end = marker["zero_end"] if marker else start+1600000
     zero = zero_pose([p for p in pairs if start <= p[0]["us"] <= end])
+    nav = marker.get("navigation") if marker else None
+    room = None
+    if nav:
+        if state is None:
+            raise ValueError("navigation replay requires the original saved survey")
+        mapping = json.loads((state/"config.json").read_text())["mapping"]
+        room = SavedRoom(mapping,state/SURVEYS,nav)
+        if room.revision!=nav["revision"]:
+            raise ValueError("navigation replay source revision differs from the recorded survey")
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     atomic_json(output/"zero.json", zero)
     mapper=StationMap(output, zero, uuid.uuid4().hex, mount)
     try:
+        localized = room is None
         if marker:
             by_tick = {p[0]["us"]:p for p in pairs}
+            if room:
+                mapper.reference_patches, mapper.explorer = room.patches, room.explorer
+                mapper.heading_offset = nav["heading_prior"]
             for event, data in rows:
-                if event != "view":
+                if event not in ("view","navigation_fix","arrival_fix"):
                     continue
                 views = [mapper.project(by_tick[t]) for t in data["ticks"]]
                 if not views or not all(views):
                     raise ValueError("recorded viewpoint cannot be reconstructed")
+                if event=="navigation_fix":
+                    if room is None or localized:
+                        raise ValueError("unexpected navigation fix in recording")
+                    xy, correction, proof = locate_in_saved_room(views,room,nav["known_heading"],nav["at_mark"])
+                    mapper.station_xy, mapper.heading_offset = xy, mapper.heading_offset+correction
+                    mapper.path = [dict(xy_m=xy.tolist(),source="saved_room_panorama", **proof)]
+                    localized = True
+                    continue
+                if not localized:
+                    raise ValueError("navigation views precede a verified starting pose")
+                if event=="arrival_fix":
+                    fit = mapper.locate(views) if room else None
+                    if fit is None:
+                        raise ValueError("could not reproduce the final position check")
+                    mapper.confirm_position(fit)
+                    continue
                 fit = mapper.locate(views) if data["register"] else None
                 if data["register"] and fit is None:
                     raise ValueError("recorded walking position cannot be independently registered")
                 mapper.admit(views, fit)
-            atomic_json(output/"trajectory.json", dict(map_id=mapper.map_id, frame="carpet zero", positions=mapper.path))
+            if localized:
+                atomic_json(output/"trajectory.json", dict(map_id=mapper.map_id, frame="carpet zero", positions=mapper.path))
         else:
             for p in pairs:
                 mapper.add(p)
-        result=dict(state="replay", **mapper.report(), exported_points=point_export(mapper,output))
+        result=dict(state="replay", localized=localized, **mapper.report(), exported_points=point_export(mapper,output))
+        if not localized:
+            result.pop("last_localized_xy_m",None)
         atomic_json(output/"status.json", result)
         return result
     finally:
@@ -630,18 +778,24 @@ def valid_id(request):
         "mount.json","latest.json","range.sqlite3","range.sqlite3-wal","range.sqlite3-shm")
 
 
-def start(state, root, request):
+def start(state, root, request, mission=None):
+    mission = mission or dict(operation="survey",scope="room")
     if not valid_id(request):
         raise ValueError("invalid survey request id")
     path = root/request
     with (root/".live.lock").open("a") as lock:
         if (path/"status.json").exists():
+            recorded = path/"request.json"
+            original = json.loads(recorded.read_text()) if recorded.exists() else dict(operation="survey",scope="room")
+            if mission != original:
+                raise ValueError("request id already belongs to a different mission")
             return status(root, request)
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("another carpet survey is active")
         path.mkdir(mode=0o700)
+        atomic_json(path/"request.json",mission)
         atomic_json(path/"status.json",dict(state="starting",run_id=request))
         try:
             with (path/"worker.log").open("x") as log:
@@ -684,7 +838,16 @@ def main():
     origin=subs.add_parser("import-origin")
     origin.add_argument("recording",type=Path)
     origin.add_argument("reference",type=Path)
-    subs.add_parser("start").add_argument("request_id")
+    survey = subs.add_parser("start")
+    survey.add_argument("request_id")
+    survey.add_argument("--scope",choices=("room","connected"),default="room")
+    nav = subs.add_parser("navigate")
+    nav.add_argument("request_id")
+    nav.add_argument("--survey",help="source survey ID; defaults to the latest usable walking survey")
+    nav.add_argument("--from-mark",action="store_true",help="spider has been placed at its original mark and heading")
+    target = nav.add_mutually_exclusive_group(required=True)
+    target.add_argument("--place",help="named place ID in the spider world")
+    target.add_argument("--xy",nargs=2,type=float,metavar=("X","Y"),help="metres in the carpet frame")
     subs.add_parser("_worker").add_argument("worker",nargs=2)
     for name in ("status","stop"):
         subs.add_parser(name).add_argument("request_id",nargs="?")
@@ -696,7 +859,7 @@ def main():
     args=cli.parse_args()
     state=args.state.expanduser().resolve()
     root=state/SURVEYS
-    if args.command in ("calibrate","start","configure-world"):
+    if args.command in ("calibrate","start","navigate","configure-world"):
         root.mkdir(mode=0o700,parents=True,exist_ok=True)
     if args.command=="configure-world":
         return configure_world(state)
@@ -707,7 +870,7 @@ def main():
         if not valid_id(request) or not os.path.samestat(os.fstat(int(fd)), (root/".live.lock").stat()):
             raise ValueError("worker requires the active survey lock")
         fcntl.flock(int(fd),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        return asyncio.run(live(state,root/request))
+        return asyncio.run(live(state,root/request,json.loads((root/request/"request.json").read_text())))
     if args.command=="preflight":
         async def check():
             async with Hardware(state) as hw:
@@ -731,9 +894,16 @@ def main():
         atomic_json(root/"mount.json",result)
         return result
     if args.command=="replay":
-        return replay(args.recording,args.output,load_mount(root))
+        return replay(args.recording,args.output,load_mount(root),state)
     if args.command=="start":
-        return start(state, root, args.request_id)
+        return start(state, root, args.request_id,dict(operation="survey",scope=args.scope))
+    if args.command=="navigate":
+        if args.survey is not None and not valid_id(args.survey):
+            raise ValueError("invalid source survey id")
+        if args.xy and not np.all(np.isfinite(args.xy)):
+            raise ValueError("destination must contain finite coordinates")
+        return start(state,root,args.request_id,dict(operation="navigate",survey=args.survey,
+                     from_mark=args.from_mark,place=args.place,xy=args.xy))
     current=status(root,args.request_id)
     if args.command=="stop" and current["state"] in ("starting","mapping"):
         (root/current["run_id"]/"stop").touch()

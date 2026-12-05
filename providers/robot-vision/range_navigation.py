@@ -213,10 +213,10 @@ class Navigation:
         elif operation in ("robot.navigate.to", "robot.navigate.return_home"):
             place_id = "home."+self.graph.robot if operation.endswith("return_home") else inputs.get("place_id")
             place = next((p for p in self.world.places() if p["id"] == place_id), None)
-            if not place or ("pose" in inputs) or (place["robot_classes"] and self.service.robot_identity["model"] not in place["robot_classes"]):
+            if not place or ("pose" in inputs) or (place.get("robot_classes") and self.service.robot_identity["model"] not in place["robot_classes"]):
                 raise ValueError("eligible_named_place_required")
             target = place["T_world_pose"]
-            tol = tolerance(inputs.get("tolerance", place["tolerance"]))
+            tol = tolerance(inputs.get("tolerance", place.get("tolerance",{})))
         stop_on = inputs.get("stop_on", ["lost_localization", "low_battery"])
         if not isinstance(stop_on, list) or any(s not in ("lost_localization","low_battery") for s in stop_on):
             raise ValueError("invalid_stop_conditions")

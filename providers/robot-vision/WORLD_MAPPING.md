@@ -187,7 +187,10 @@ forward gait at a time. The planner routes around occupied cells using its nomin
 14 cm footprint radius. It checks a fresh view for floor support across the
 forward path and obstacles in the body envelope before each gait. A measured gap
 between tall coplanar wall sections can provide a doorway boundary. Open-plan
-spaces without a discernible boundary are one connected survey area.
+spaces without a discernible boundary are one connected survey area. When the
+assignment covers the whole connected space, `start REQUEST_ID --scope connected`
+lets the explorer continue through observed traversable doorways. The initial
+360° survey and subsequent pitched sweeps are part of both scopes.
 
 After each forward gait the mapper registers new settled views against the
 existing map using the IMU orientation and LiDAR planes in two independent
@@ -216,3 +219,28 @@ after changing worlds. `calibrate FILE...` fits the LiDAR/IMU mount from
 several tilts and records source hashes and held-out error. `import-origin
 RECORDING ZERO_JSON` publishes the specific recording identified by a witnessed
 carpet zero.
+
+### Navigate the saved space
+
+From the same Mac launcher, `navigate REQUEST_ID --place carpet-mark` returns to
+the carpet origin and original heading. Other named places come from the native
+spider world's place list. `navigate REQUEST_ID --xy X Y` takes metres forward
+and left in the carpet frame. Each trip uses the latest completed walking survey, falling back to a partial
+survey with localized floor, or uses the source specified by `--survey SURVEY_ID`. A partial
+survey can support destinations inside its observed traversable area.
+
+A new trip opens the saved native range frames and takes a fresh 360° panorama.
+It fits position and heading against independently observed surfaces. A matching
+IMU epoch narrows the heading search. After a reboot, the search can recover a
+unique pose from geometry alone. If the owner has returned the spider to the
+original mark facing the original direction, `--from-mark` narrows the search
+to that known starting pose. Ambiguous localization ends the trip before a
+forward gait. The spider plans around obstacles, checks live floor support,
+and registers its displacement against the saved map after each gait.
+
+`status REQUEST_ID` reports the source survey, current phase, last verified
+position and distance to the destination. An `arrived` result includes the
+estimated arrival position and tolerance. `stop REQUEST_ID` also works on a
+navigation trip. Trip observations and trajectory stay in the trip directory.
+Replaying a trip uses the original survey revision to verify its initial pose
+and subsequent positions.
