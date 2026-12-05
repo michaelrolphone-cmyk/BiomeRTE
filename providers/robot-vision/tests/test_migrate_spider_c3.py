@@ -19,6 +19,8 @@ class SpiderCutoverTests(unittest.TestCase):
         (self.state / "provider").mkdir()
         self.new = "spider-c3-00aabbccdde0"
         self.old_model = json.loads(Path(cutover.__file__).with_name("spider-body-model.json").read_text())
+        self.old_model.update(json.loads(Path(cutover.__file__).with_name("legacy-spider-s3-rig.json").read_text()))
+        self.old_model.pop("mapping", None)
         self.pose = [[1,0,0,.014],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
         self.profile = self.state / "profile.json"
         atomic_json(self.profile, {"receiver_id": self.new, "sensor_token": "s"*40, "port": 9879})

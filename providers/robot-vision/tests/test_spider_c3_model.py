@@ -31,6 +31,22 @@ class SpiderC3ModelTests(unittest.TestCase):
         (self.state / "sensor-push.json").write_text(json.dumps(self.ingress))
         self.identity = robot_identity(self.config)
 
+    def test_reinstall_bootstraps_only_registered_c3_sensors(self):
+        (self.state / "config.json").unlink()
+        (self.state / "robot-instance.json").write_text(json.dumps(self.identity))
+        model = model_definition(self.state, self.identity)
+        self.assertNotIn("camera", model)
+        self.assertEqual(model["sensor_ids"]["camera_roles"], [])
+        configured = load_config(self.state)
+        self.assertEqual(configured["mapping"]["sensor_source"]["source_id"], "c3-fixture")
+        self.assertNotIn("camera", json.loads((self.state / "config.json").read_text()))
+        (self.state / "config.json").unlink()
+        self.ingress["receiver_id"] = "rear-c40f3104291c"
+        (self.state / "sensor-push.json").write_text(json.dumps(self.ingress))
+        with self.assertRaisesRegex(ValueError, "C3 sensor receiver"):
+            load_config(self.state)
+        self.assertFalse((self.state / "config.json").exists())
+
     def test_installed_transport_enrolls_imu_lidar_and_actuator_sonar(self):
         service = VisionService(load_config(self.state), self.state, defer_backend_start=True)
         self.addCleanup(service.close)

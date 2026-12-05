@@ -146,9 +146,9 @@ class ProfileTests(unittest.TestCase):
             {"id":"spider-tof-0"}, {"id":"spider-tof-1"}]}})["lidar"]["sensors"]], ["front"])
         m=copy.deepcopy(self.profile)
         m.update(profile="fixture", control={}, features=[])
-        m["rig"]["sensors"]=[dict(m["rig"]["sensors"][0], facing="rear",id="camera.rear",
+        m["rig"]["sensors"]=[dict(m["rig"]["sensors"][0], type="camera", facing="rear", id="camera.rear",
                                    hardware={"board":"front","wire_ids":["front"]})]
-        del m["camera"]
+        m.pop("camera", None)
         ident={"robot_id":"third","model":"fixture"}
         service=self.service(ident,m)
         health=service.query("robot.vision.status", {"provider_only":True})

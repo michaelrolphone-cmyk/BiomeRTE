@@ -85,7 +85,7 @@ class VisionService:
         config = prepare_robot(config, self.state_dir, self.robot_identity)
         self.primary_camera_role = config["camera"].get("role", "front")
         bind_robot_state(self.state_dir, self.robot_identity)
-        self.robot_definition = model_definition(self.state_dir, self.robot_identity)
+        self.robot_definition = model_definition(self.state_dir, self.robot_identity, config=config)
         ingress_path = self.state_dir / "sensor-push.json"
         ingress = json.loads(ingress_path.read_text()) if ingress_path.is_file() else {}
         camera_config = config["camera"]
@@ -1391,7 +1391,7 @@ class VisionService:
     def _robot_model(self, *, summary=False):
         identity = getattr(self, "robot_identity", robot_identity({}))
         try:
-            definition = model_definition(self.state_dir, identity)
+            definition = model_definition(self.state_dir, identity, config=getattr(self, "config", None))
         except FileNotFoundError:
             return {"availability": "unavailable", "reason": "robot_model_not_configured"}
         except (OSError, ValueError, TypeError):

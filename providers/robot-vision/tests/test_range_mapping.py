@@ -235,7 +235,7 @@ class RangeTests(unittest.TestCase):
         rays = np.array([p["xyz_sensor_m"] for p in zone_points(raw,optics,0)]) @ body[:3,:3].T
         distances = np.rint(1000/np.maximum(rays[:,0],rays[:,1])).astype(int).tolist()
         for robot, model, filename, wire in (("rover","rover","rover-body-model.json","front"),
-                                              ("spider","lafvin-spider","spider-body-model.json","rear")):
+                                              ("spider","lafvin-spider","spider-body-model.json","spider-tof-1")):
             with self.subTest(robot=robot), tempfile.TemporaryDirectory() as td:
                 state = Path(td)
                 profile = json.loads((folder/filename).read_text())

@@ -1,12 +1,15 @@
 {
-  "revision": 4,
-  "mapping": {
-    "backends": [
-      "lidar"
-    ]
+  "revision": 3,
+  "camera": {
+    "role": "front",
+    "wire_role": "rear",
+    "T_robot_camera": null,
+    "mounting_qualification": "add_on_mount_unmeasured"
   },
   "sensor_ids": {
-    "camera_roles": [],
+    "camera_roles": [
+      "front"
+    ],
     "lidar": [
       "front"
     ],
@@ -17,33 +20,53 @@
   "lidar_mounts": {
     "front": {
       "direction": "forward",
-      "wire_id": "spider-tof-1",
+      "wire_id": "rear",
       "nominal_axis_body": [
         1,
         0,
         0
       ],
-      "projection_camera_id": null,
+      "ingress_camera_id": "front",
+      "projection_camera_id": "front",
       "T_robot_sensor": null
     }
   },
-  "features": [],
+  "features": [
+    "camera_light",
+    "camera_exposure"
+  ],
   "rig": {
     "schema": "robot.sensor-rig/2",
     "sensors": [
+      {
+        "id": "camera.front",
+        "type": "camera",
+        "facing": "front",
+        "hardware": {
+          "board": "rear",
+          "bus": "DVP",
+          "wire_ids": [
+            "rear"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
       {
         "id": "lidar.front",
         "type": "lidar",
         "facing": "front",
         "hardware": {
-          "board": "sensor",
-          "module": "ESP32-C3",
+          "board": "rear",
           "bus": "i2c",
           "model": "VL53L5CX",
           "wire_ids": [
+            "rear",
             "spider-tof-1"
           ],
-          "address_7bit": 43
+          "address_7bit": 43,
+          "mux_channel": 1,
+          "mux_address_7bit": 41
         },
         "T_robot_sensor": null,
         "qualification": "owner_reported_forward_unmeasured"
@@ -68,10 +91,8 @@
         "type": "imu",
         "facing": "front",
         "hardware": {
-          "board": "sensor",
-          "module": "ESP32-C3",
+          "board": "rear",
           "bus": "spi",
-          "model": "BNO085",
           "wire_ids": [
             "bno085",
             "bno"
