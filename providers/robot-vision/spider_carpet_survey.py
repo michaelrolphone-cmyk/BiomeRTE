@@ -224,7 +224,7 @@ def continued_heading(previous, zero, first, motion, witness=None):
     if witness is not None:
         return witnessed_heading(previous,zero,first,motion,witness,status)
     receipt = json.loads((previous/"settled-actuator.json").read_text())
-    if (status.get("state") != "partial" or status.get("phase") != "scanning_viewpoint"
+    if (status.get("state") != "partial" or status.get("phase") not in ("scanning_viewpoint","finding_walkable_bearing")
             or status.get("forward_commands") != 0 or status.get("confirmed_steps",0) != 0
             or not receipt.get("actuator_boot") or motion_receipt(motion) != receipt):
         raise ValueError("original station has no matching settled actuator checkpoint")
@@ -515,6 +515,20 @@ def prior_patches(world, patches, previous, revision):
                 patches[tuple(np.floor(xyz/.07).astype(int))]=(xyz,n)
 
 
+def stationary_segments(directory, name):
+    sources=[]
+    seen=set()
+    while name and name not in seen and valid_id(name):
+        seen.add(name)
+        path=directory/name
+        status=json.loads((path/"status.json").read_text())
+        if status.get("forward_commands")!=0 or status.get("confirmed_steps",0):
+            raise ValueError("a stationary reference segment contains walking")
+        sources.append(dict(survey=name,revision=status["revision"]))
+        name=json.loads((path/"zero.json").read_text()).get("continued_from")
+    return sources
+
+
 class WalkingSurvey:
     def __init__(self, cap, result, publish):
         self.cap, self.mapper = cap, cap.mapper
@@ -712,16 +726,33 @@ class WalkingSurvey:
         if self.result.get("walk_from_overlap"):
             self.status("finding_walkable_bearing")
             self.heading=await self.cap.stable()
-            probe=TurnSweep()
-            for _ in range(50):
+            target=self.result.get("opening_bearing_deg")
+            if target is not None:
+                self.pan_direction="turn_left" if angle_error(target,self.heading)>0 else "turn_right"
+            best, stuck, switched = 180., 0, False
+            seen=set()
+            for _ in range(96):
                 neutral=self.cap.fresh_neutral_view()
                 if neutral and self.explorer.clearance(neutral,self.heading):
                     self.cap.admit([neutral])
                     await self.advance()
                     break
-                if abs(probe.turn)>=360:
+                if len(seen)>=24:
                     raise ValueError("forward clearance was unavailable throughout a measured revolution")
-                await self.turn(self.pan_direction,probe)
+                before=self.heading
+                await self.turn(self.pan_direction)
+                sector=round(self.heading/15)%24
+                distance=abs(angle_error(target,self.heading)) if target is not None else 180.
+                progress=(target is not None and distance<best-2) or sector not in seen
+                seen.add(sector)
+                best=min(best,distance)
+                stuck=0 if progress else stuck+1
+                if stuck>=10:
+                    if switched:
+                        raise TurnStalled("both turning directions stalled before reaching clear carpet")
+                    self.pan_direction="turn_right" if self.pan_direction=="turn_left" else "turn_left"
+                    switched,stuck=True,0
+                self.result["measured_turn_deg"]=round(self.result.get("measured_turn_deg",0.)+angle_error(self.heading,before),1)
                 self.status("finding_walkable_bearing")
             else:
                 raise ValueError("no verified clear step after checking available bearings")
@@ -796,10 +827,10 @@ async def live(state, path, mission=None):
                     marker.update(initial_heading_deg=mapper.heading_offset,reference_run=zero["reference_run"])
                     result.update(reference_run=zero["reference_run"], initial_heading_deg=mapper.heading_offset)
                     if mission.get("walk_from_overlap"):
-                        previous=path.parent/mission["continue_initial"]
-                        rev=json.loads((previous/"status.json").read_text())["revision"]
-                        prior_patches(mapper.world,mapper.patches,previous.name,rev)
-                        marker.update(reference_patches=dict(survey=previous.name,revision=rev))
+                        references=stationary_segments(path.parent,mission["continue_initial"])
+                        for ref in reversed(references):
+                            prior_patches(mapper.world,mapper.patches,ref["survey"],ref["revision"])
+                        marker.update(reference_patches=references)
                 if navigation:
                     same_epoch = (zero["boot"],zero["epoch"]) == (room.zero["boot"],room.zero["epoch"])
                     at_mark = mission.get("from_mark",False)
@@ -976,10 +1007,13 @@ def replay(recording, output, mount, state=None):
             if state is None:
                 raise ValueError("walking continuation replay requires the original survey world")
             cfg=json.loads((state/"config.json").read_text())["mapping"]
-            parent=marker["reference_patches"]
+            parents=marker["reference_patches"]
+            if isinstance(parents,dict):
+                parents=[parents]
             world=RangeWorld(cfg["world_db"],WORLD,cfg.get("resolution_m",.1))
             try:
-                prior_patches(world,mapper.patches,parent["survey"],parent["revision"])
+                for ref in reversed(parents):
+                    prior_patches(world,mapper.patches,ref["survey"],ref["revision"])
             finally:
                 world.close()
     try:
@@ -1100,6 +1134,7 @@ def main():
     survey.add_argument("--continue-initial",help="resume an interrupted in-place opening sweep in its original carpet frame")
     survey.add_argument("--origin-witness",help="original stationary native IMU witness run for an interrupted finite pose")
     survey.add_argument("--walk-from-overlap",action="store_true",help="take the first measured clear step from an overlapping survey segment")
+    survey.add_argument("--opening-bearing-deg",type=float,help="seek a previously observed clear bearing and recheck a fresh neutral scan")
     nav = subs.add_parser("navigate")
     nav.add_argument("request_id")
     nav.add_argument("--survey",help="source survey ID; defaults to the latest usable walking survey")
@@ -1169,6 +1204,10 @@ def main():
             if not args.continue_initial:
                 raise ValueError("walking continuation requires a previous survey")
             mission["walk_from_overlap"]=True
+        if args.opening_bearing_deg is not None:
+            if not args.walk_from_overlap or not np.isfinite(args.opening_bearing_deg):
+                raise ValueError("opening bearing requires a walking continuation and a finite angle")
+            mission["opening_bearing_deg"]=args.opening_bearing_deg
         return start(state, root, args.request_id,mission)
     if args.command=="navigate":
         if args.survey is not None and not valid_id(args.survey):
