@@ -93,7 +93,9 @@ def requirement(operation):
         return "lidar"
     if operation.startswith("robot.motion.") and operation in ("robot.motion.command", "robot.motion.status"):
         return "spider_command.v1"
-    if operation in ("robot.vision.frame", "robot.vision.detections", "robot.vision.project_ground",
+    if operation in ("robot.vision.frame", "robot.vision.snapshot", "robot.vision.geometry",
+                     "robot.vision.rig.status", "robot.vision.rig.configure",
+                     "robot.vision.detections", "robot.vision.project_ground",
                      "robot.vision.calibration", "robot.video.import.read", "robot.video.import.write"):
         return "camera"
     return None
@@ -114,13 +116,12 @@ def profile_streams(model):
 
 def bind_receivers(model, camera, ingress):
     cameras = sensors(model["rig"], "camera")
-    if not cameras:
-        return
-    primary = cameras[0]["hardware"]
+    primary = cameras[0]["hardware"] if cameras else {}
     for row in model["rig"]["sensors"]:
         hw = row["hardware"]
         receiver = None
-        if row is cameras[0] or hw.get("board") and hw["board"] == primary.get("board"):
+        if hw.get("board") == "sensor" or (cameras and row is cameras[0]) or (
+                hw.get("board") and hw["board"] == primary.get("board")):
             receiver = ingress.get("receiver_id") or camera.get("source_id")
         elif hw.get("board") == "actuator":
             receiver = ingress.get("actuator_receiver_id")

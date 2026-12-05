@@ -137,6 +137,54 @@ class IsolatedIngressTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.to_thread(receiver.close)
             self.assertFalse(receiver.process.is_alive())
 
+    async def test_sensor_only_worker_refuses_images_and_records_sensor_route(self):
+        from websockets.asyncio.client import connect
+        from websockets.exceptions import InvalidStatus
+        from device_routes import DeviceRoutes
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            with socket.socket() as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                port = reservation.getsockname()[1]
+            token = "t" * 32
+            (state / "sensor-push.json").write_text(json.dumps({
+                "receiver_id": "sensor-c3", "port": port, "token": token, "listen": "127.0.0.1"}))
+            (state / "rear-sensor-push.json").write_text(json.dumps({"receiver_id": "retired-camera"}))
+            received = queue.Queue()
+            service = SimpleNamespace(state_dir=state, config={}, stream_profile={"camera_roles": []})
+            stream = SimpleNamespace(service=service, error=None, publish=lambda *a, **kw: received.put(a[0]))
+            receiver = SensorPushReceiver(stream)
+            receiver.start()
+            try:
+                self.assertIsNone(receiver._images)
+                status = state / "sensor-push-status.json"
+                async with asyncio.timeout(10):
+                    while not status.exists():
+                        self.assertTrue(receiver.process.is_alive(), stream.error)
+                        await asyncio.sleep(.02)
+                self.assertEqual(json.loads(status.read_text())["boards"],
+                                 {"sensor-c3": {"camera_role": None, "last_seen_at": None}})
+                url = f"ws://127.0.0.1:{port}"
+                headers = {"Authorization": "Sensor " + token}
+                with self.assertRaises(InvalidStatus) as denied:
+                    async with connect(url + "/camera", additional_headers=headers):
+                        self.fail("Undeclared camera accepted")
+                self.assertEqual(denied.exception.response.status_code, 401)
+                async with connect(url + "/sensors", additional_headers=headers) as sensor:
+                    clock = json.loads(await asyncio.wait_for(sensor.recv(), 3))
+                    await sensor.send(json.dumps({"type": "clock", "id": clock["id"], "boot_id": "b",
+                                                  "received_monotonic_us": 1234, "served_monotonic_us": 1234}))
+                    await sensor.send(json.dumps({"schema": "biome.sensor_tick.v1", "receiver_id": "sensor-c3",
+                        "boot_id": "b", "frame_id": "b:1234", "capture_monotonic_us": 1234,
+                        "served_monotonic_us": 1235, "capture_clock": "esp_timer", "stream_sequence": 1,
+                        "image_available": False, "capture_timestamp_semantics": "sensor_snapshot_tick_no_camera_frame"}))
+                    self.assertEqual((await asyncio.to_thread(received.get, True, 3))["boot_id"], "b")
+                    route = DeviceRoutes(state / "device-routes.sqlite3").get("sensor-c3")
+                    self.assertEqual(route["identity"]["kind"], "sensor")
+            finally:
+                await asyncio.to_thread(receiver.close)
+
     async def test_spawned_worker_preserves_enabled_radio_and_delivers_sensors(self):
         await self.exercise(True)
 

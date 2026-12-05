@@ -14,14 +14,17 @@ def read_object(path):
 
 
 class SensorBoardStatus:
-    def __init__(self, directory):
+    def __init__(self, directory, *, camera_enabled=True):
         self.path = directory / "sensor-push-status.json"
         self.boards = {}
-        for filename, default_role in (("sensor-push.json", "front"), ("rear-sensor-push.json", "rear")):
+        sources = [("sensor-push.json", "front")]
+        if camera_enabled:
+            sources.append(("rear-sensor-push.json", "rear"))
+        for filename, default_role in sources:
             config = read_object(directory / filename)
             identity = config.get("receiver_id")
             if isinstance(identity, str) and identity:
-                self.boards[identity] = config.get("camera_role", default_role)
+                self.boards[identity] = config.get("camera_role", default_role) if camera_enabled else None
         self.observed = {}
 
     def observe(self, receiver_id):

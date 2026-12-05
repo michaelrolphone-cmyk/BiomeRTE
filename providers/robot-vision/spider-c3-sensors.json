@@ -1,0 +1,85 @@
+{
+  "revision": 4,
+  "mapping": {
+    "backends": [
+      "lidar"
+    ]
+  },
+  "sensor_ids": {
+    "camera_roles": [],
+    "lidar": [
+      "front"
+    ],
+    "imu": [
+      "bno085"
+    ]
+  },
+  "lidar_mounts": {
+    "front": {
+      "direction": "forward",
+      "wire_id": "spider-tof-1",
+      "nominal_axis_body": [
+        1,
+        0,
+        0
+      ],
+      "projection_camera_id": null,
+      "T_robot_sensor": null
+    }
+  },
+  "features": [],
+  "rig": {
+    "schema": "robot.sensor-rig/2",
+    "sensors": [
+      {
+        "id": "lidar.front",
+        "type": "lidar",
+        "facing": "front",
+        "hardware": {
+          "board": "sensor",
+          "module": "ESP32-C3",
+          "bus": "i2c",
+          "model": "VL53L5CX",
+          "wire_ids": [
+            "spider-tof-1"
+          ],
+          "address_7bit": 43
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "ultrasonic.front",
+        "type": "sonar",
+        "facing": "front",
+        "hardware": {
+          "board": "actuator",
+          "bus": "gpio",
+          "wire_ids": [
+            "front",
+            "rear"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "bno085.front",
+        "type": "imu",
+        "facing": "front",
+        "hardware": {
+          "board": "sensor",
+          "module": "ESP32-C3",
+          "bus": "spi",
+          "model": "BNO085",
+          "wire_ids": [
+            "bno085",
+            "bno"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "mount_axes_unmeasured"
+      }
+    ]
+  }
+}

@@ -178,7 +178,8 @@ def enrich(service, operation, result):
         result["metric"]=metric_status(service)
         result["metric_scale_available"]=result["metric"]["metric_scale_available"]
         result["local_metric_geometry_available"]=result["metric"]["local_metric_geometry_available"]
-        result["camera_exposure_timing"]=copy.deepcopy(EXPOSURE_TIME)
+        if getattr(service, "stream_profile", {}).get("camera_roles", ["front"]):
+            result["camera_exposure_timing"]=copy.deepcopy(EXPOSURE_TIME)
         if getattr(service, "legacy_rover", True):
             result["camera_driving_light"]={"contract":"robot.camera.light.set:1",
                 "purpose":"illuminate_camera_view_for_driving"}
