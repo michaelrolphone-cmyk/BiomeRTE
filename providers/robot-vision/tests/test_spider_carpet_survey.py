@@ -21,7 +21,7 @@ BASE = np.array([[0.,0.,1.], [-1.,0.,0.], [0.,-1.,0.]])
 
 class Room:
     """Ray-cast a small room against each actual optical zone, using an independent pose."""
-    def __init__(self, state, *, offline=False, change_epoch=False, no_turn=False):
+    def __init__(self, state, *, offline=False, change_epoch=False, no_turn=False, carry=False):
         self.t = 100.
         self.heading = self.pitch = 0.
         self.start_at = 0.
@@ -29,6 +29,7 @@ class Room:
         self.commands = []
         self.offline, self.change_epoch, self.no_turn = offline, change_epoch, no_turn
         self.ack = self.cycles = 0
+        self.carry = carry
         self.mapping = dict(world_id=survey.WORLD, world_db=str(state/"range.sqlite3"))
 
     def monotonic(self):
@@ -47,6 +48,8 @@ class Room:
         self.commands.append((mode,action))
         self.start_at, self.action, self.start_yaw = self.t, mode, self.heading
         self.ack += 1
+        if self.carry:
+            self.heading += 110.
         return dict(delivery="queued",session="test",sequence=self.ack)
 
     async def status(self):
@@ -80,7 +83,7 @@ class Room:
         tick=int(self.t*1e6)
         epoch=[SOURCE,"boot",int(self.change_epoch and bool(self.commands))]
         imu=dict(us=tick,q=q[[3,0,1,2]].tolist(),src=SOURCE,boot="boot",epoch=epoch,accuracy=2,
-                 gyro=(rate*rotation.inv().apply(UP)).tolist(),age_ms=18,t=self.t)
+                 gyro=(rate*rotation.inv().apply(UP) + np.array([0.,-np.deg2rad(30*np.pi*np.cos(t*np.pi*2)) if self.action=="routine" and t<1.5 else 0.,0.])).tolist(),age_ms=18,t=self.t)
         idx=np.arange(64)
         rays=np.column_stack(((1-2*((idx%8+.5)/8))*np.tan(np.pi/8),
                               (1-2*((idx//8+.5)/8))*np.tan(np.pi/8),np.ones(64)))
@@ -132,6 +135,13 @@ class SurveyTest(unittest.TestCase):
             r,hw=self.run_room(Path(tmp),change_epoch=True)
             self.assertEqual(r["state"],"partial")
             self.assertIn("reference changed",r["reason"])
+            self.assertNotIn(("gait","turn_left"),hw.commands)
+
+    def test_uncommanded_reorientation_in_same_boot_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r,hw=self.run_room(Path(tmp),carry=True)
+            self.assertEqual(r["state"],"partial")
+            self.assertIn("attitude jumped",r["reason"])
             self.assertNotIn(("gait","turn_left"),hw.commands)
 
     def test_turn_without_rotation_is_partial(self):

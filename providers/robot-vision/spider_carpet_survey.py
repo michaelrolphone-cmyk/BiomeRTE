@@ -148,6 +148,19 @@ class Capture:
             if self.zero and (row["boot"] != self.zero["boot"] or
                               (tag=="q" and row["epoch"] != self.zero["epoch"])):
                 raise ValueError("sensor boot or attitude reference changed")
+            if self.zero and tag=="q" and buf and row["us"] != buf[-1]["us"]:
+                previous=buf[-1]
+                dt=(row["us"]-previous["us"])/1e6
+                if not 0 < dt < 1.0:
+                    raise ValueError("attitude capture discontinuity")
+                old, current = rotation(previous), rotation(row)
+                up_at_zero = self.mapper.origin.inv().apply(UP)
+                if current.inv().apply(UP) @ up_at_zero < np.cos(np.deg2rad(42)):
+                    raise ValueError("tilt exceeds the in-place survey envelope")
+                if previous.get("gyro") is not None and row.get("gyro") is not None:
+                    speed=max(np.linalg.norm(v["gyro"]) for v in (previous,row))
+                    if (current*old.inv()).magnitude() > max(.23,1.7*speed*dt+.12):
+                        raise ValueError("attitude jumped without corresponding angular velocity")
             if buf and (row["boot"],row["us"]) == (buf[-1]["boot"],buf[-1]["us"]):
                 continue
             buf.append(row)
@@ -293,7 +306,10 @@ async def live(state, path):
                         if last_swept is None or abs(sweep.turn-last_swept)>=18 or abs(sweep.turn)>=360:
                             await cap.action("routine","fighting")
                             last_swept = sweep.turn
-                        bearing = await cap.stable()
+                        settled = await cap.stable()
+                        if abs((settled-bearing+180)%360-180)>16:
+                            raise ValueError("neutral heading changed outside a commanded turn")
+                        bearing = settled
                         report = mapper.report()
                         result.update(report, measured_turn_deg=round(sweep.turn,1), turns=turn)
                         publish()
@@ -306,6 +322,7 @@ async def live(state, path):
                         await cap.action("gait","turn_left")
                         after = await cap.stable()
                         sweep.observe(bearing,after,cap.gyro_turn(start_us))
+                        bearing = after
                     else:
                         raise ValueError("finite turn budget exhausted")
                 finally:
