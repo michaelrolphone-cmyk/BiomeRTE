@@ -167,3 +167,33 @@ the actuator returns to stand and reports `reached_walk_target`, including
 when the provider is delayed. The terminal result includes
 the observed number of cycles and stop evidence. Replaying the same controller
 operation returns the original run.
+
+### Spider carpet station
+
+On the enrolled Mac, `~/.local/bin/spider-lidar-survey start REQUEST_ID` starts one
+finite survey when the owner places the spider on the carpet mark, facing the original
+direction. Use a fresh request ID for a new assignment. Retrying the same ID returns
+the recorded run. `status [REQUEST_ID]` reads progress and `stop [REQUEST_ID]` cancels
+a run. There is no background activation on power-up. `preflight` reads the sensor
+and actuator state without sending a motion command.
+
+The launcher records the front C3's native 8×8 ranges and BNO085 samples together
+on the board clock. Its zero is at carpet level beneath the initial optical center.
+X points forward at zero, Y left and Z up. The station runner uses the existing
+owner-local fenced actuator path to execute the factory fighting routine and single
+timed left turns. A full turn requires measured heading travel, supporting gyro
+observations, and pitched returns in all twelve 30-degree azimuth sectors. Unknown
+surfaces and regions beyond the sensor's reach stay unknown. The range scan matcher
+can correct planar drift where surfaces constrain it. Scans admitted using the
+in-place assumption record that separately. This mode is for a rotation at the mark.
+
+The native spider world reader and map stream read the station database. Each run
+also leaves its raw device records, zero, status and a metric point cloud in
+`~/.local/share/biome-spider-vision/surveys/carpet-station/REQUEST_ID/`.
+`configure-world` selects the station for the spider and saves its previous world
+pointer. Reload the spider vision service after switching worlds. `calibrate FILE...`
+fits the relative LiDAR/IMU mount from paired optical floor normals and IMU gravity
+at multiple poses. It records source hashes and the leave-one-pose-out error.
+`replay FILE --output NEW_DIRECTORY` runs the mapper entirely offline. `import-origin
+RECORDING ZERO_JSON` admits only the recording identified by a witnessed carpet zero
+into the native world. These operations have no actuator side effects.
