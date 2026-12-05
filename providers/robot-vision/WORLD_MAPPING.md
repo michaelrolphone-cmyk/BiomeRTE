@@ -167,3 +167,80 @@ the actuator returns to stand and reports `reached_walk_target`, including
 when the provider is delayed. The terminal result includes
 the observed number of cycles and stop evidence. Replaying the same controller
 operation returns the original run.
+
+### Spider room survey from the carpet mark
+
+On the enrolled Mac, `~/.local/bin/spider-lidar-survey start REQUEST_ID` starts
+a walking room survey when the owner has placed the spider on the carpet mark
+facing the original direction. Use one ID per assignment. A retry returns the
+same run. `status [REQUEST_ID]` shows the current phase, measured travel, last
+localized XY, surveyed viewpoints and remaining exploration targets.
+`stop [REQUEST_ID]` requests a stop. `preflight` reads the C3 and actuator state.
+Powering up alone leaves the launcher idle.
+
+The floor beneath the initial optical center is zero. X points forward at zero,
+Y left and Z up. The C3's front 8×8 ranges and BNO085 attitudes are paired on
+the capture clock. At the mark, the spider turns and uses its fighting routine
+to collect overlapping pitched views. It then chooses reachable viewpoints near
+unknown or poorly surveyed floor, steers with measured turns and walks a finite
+forward gait at a time. The planner routes around occupied cells using its nominal
+14 cm footprint radius. It checks a fresh view for floor support across the
+forward path and obstacles in the body envelope before each gait. A measured gap
+between tall coplanar wall sections can provide a doorway boundary. Open-plan
+spaces without a discernible boundary are one connected survey area. When the
+assignment covers the whole connected space, `start REQUEST_ID --scope connected`
+lets the explorer continue through observed traversable doorways. The initial
+360° survey and subsequent pitched sweeps are part of both scopes.
+
+After each forward gait the mapper registers new settled views against the
+existing map using the IMU orientation and LiDAR planes in two independent
+horizontal directions. It can turn for more overlapping views. An acknowledged
+gait can travel a different distance on each cycle. Ranges gathered in transit
+stay in the recording, and the native map receives the new views once their
+position has been established. Pitched and turning scans at each viewpoint
+carry an explicit in-place position prior. The IMU supplies relative heading.
+These pose assumptions and the sparse sensor limit the accuracy of the map.
+
+A completed survey requires several measured walking positions, distributed
+panoramas, pitched returns around the room, and exhaustion of reachable
+frontiers and viewpoint targets. A stall, lost localization, sensor outage,
+unresolved boundary or exhausted motion/time budget leaves a partial map with
+a reason. Unobserved surfaces remain unknown. The native spider world reader
+and map stream show the accumulated 3D occupancy.
+
+Each run keeps `raw.jsonl`, `zero.json`, `trajectory.json`, `status.json` and
+`room.ply` under
+`~/.local/share/biome-spider-vision/surveys/carpet-station/REQUEST_ID/`.
+`replay FILE --output NEW_DIRECTORY` independently reconstructs the admitted
+mobile views and their LiDAR positions from the recorded ranges and attitudes.
+It also supports the earlier stationary recordings. `configure-world` selects
+this world and saves the previous pointer. Reload the spider vision service
+after changing worlds. `calibrate FILE...` fits the LiDAR/IMU mount from
+several tilts and records source hashes and held-out error. `import-origin
+RECORDING ZERO_JSON` publishes the specific recording identified by a witnessed
+carpet zero.
+
+### Navigate the saved space
+
+From the same Mac launcher, `navigate REQUEST_ID --place carpet-mark` returns to
+the carpet origin and original heading. Other named places come from the native
+spider world's place list. `navigate REQUEST_ID --xy X Y` takes metres forward
+and left in the carpet frame. Each trip uses the latest completed walking survey, falling back to a partial
+survey with localized floor, or uses the source specified by `--survey SURVEY_ID`. A partial
+survey can support destinations inside its observed traversable area.
+
+A new trip opens the saved native range frames and takes a fresh 360° panorama.
+It fits position and heading against independently observed surfaces. A matching
+IMU epoch narrows the heading search. After a reboot, the search can recover a
+unique pose from geometry alone. If the owner has returned the spider to the
+original mark facing the original direction, `--from-mark` narrows the search
+to that known starting pose. Ambiguous localization ends the trip before a
+forward gait. The spider plans around obstacles, checks live floor support,
+and registers its displacement against the saved map after each gait.
+
+`status REQUEST_ID` reports the source survey, current phase, last verified
+position and distance to the destination. An `arrived` result includes the
+estimated arrival position and tolerance. `stop REQUEST_ID` also works on a
+navigation trip. Trip observations and trajectory stay in the trip directory.
+Replaying a trip uses the original survey revision to verify its initial pose
+and subsequent positions.
