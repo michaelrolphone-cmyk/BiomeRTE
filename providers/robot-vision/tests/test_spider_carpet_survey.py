@@ -280,6 +280,33 @@ class SurveyTest(unittest.TestCase):
             self.assertEqual(r["state"],"partial")
             self.assertNotIn(("gait","forward"),hw.commands)
 
+    def test_uncalibrated_magnetic_heading_uses_verified_relative_motion(self):
+        def snapshot(tick, yaw_deg, rate, acceleration=(0.,0.,9.81)):
+            q=Rotation.from_euler("z",yaw_deg,degrees=True).as_quat()[[3,0,1,2]].tolist()
+            def vec(values):
+                return dict(zip("xyz", values), valid=True,observed_monotonic_us=tick)
+            bno=dict(ready=True,valid=True,gyro_rads=vec([0.,0.,rate]),accel_ms2=vec(acceleration))
+            return dict(snapshot=dict(receiver_id=SOURCE,boot_id="b",fresh=True,
+                telemetry=dict(bno085=bno),sensors=dict(attitude=dict(valid=True,effective_age_ms=40,
+                data=dict(accuracy=0,observed_monotonic_us=tick,quaternion_wxyz=q,reference_epoch=[SOURCE,"b",0])))))
+        source=survey.SurveyAttitude()
+        self.assertIsNone(source.read(snapshot(100000,30,0.,acceleration=(0.,0.,0.))))
+        first=source.read(snapshot(200000,30,0.))
+        mag_jump=source.read(snapshot(400000,140,0.))
+        np.testing.assert_allclose(first["q"],mag_jump["q"])
+        self.assertEqual(mag_jump["accuracy"],0)
+        rotating=source.read(snapshot(600000,146,np.deg2rad(60)))
+        self.assertAlmostEqual(np.degrees(survey.rotation(rotating).magnitude()),6.,places=3)
+        lidar=dict(boot="b",us=600000,src=SOURCE,age=.03)
+        self.assertEqual(len(list(paired([lidar],[rotating]))),1)
+        invalid=snapshot(800000,153,0.)
+        invalid["snapshot"]["telemetry"]["bno085"]["gyro_rads"]["valid"]=False
+        self.assertIsNone(source.read(invalid))
+        foreign=snapshot(800000,153,0.)
+        foreign["snapshot"]["boot_id"]="other"
+        with self.assertRaisesRegex(ValueError,"reference changed"):
+            source.read(foreign)
+
     def test_offline(self):
         with tempfile.TemporaryDirectory() as tmp:
             r,hw=self.run_room(Path(tmp),offline=True)

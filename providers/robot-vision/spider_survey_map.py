@@ -30,7 +30,9 @@ def paired(scans, attitudes, source=SOURCE):
     """Use the sensor acquisition clock for both streams, within one reference epoch."""
     by_boot = defaultdict(dict)
     for q in attitudes:
-        if (q.get("src") == source and q.get("accuracy", 0) >= 1
+        relative = (q.get("attitude_basis") == "gyro_gravity_relative" and q.get("gyro") is not None
+                    and q.get("accel_ms2") is not None and "survey-relative" in (q.get("epoch") or []))
+        if (q.get("src") == source and (q.get("accuracy", 0) >= 1 or relative)
                 and 0 <= q.get("age_ms", 1000) <= 300 and q.get("epoch")):
             by_boot[q["boot"]][q["us"]] = q
     times = {boot: sorted(rows) for boot, rows in by_boot.items()}

@@ -50,6 +50,77 @@ def raw_attitude(response):
                 age_ms=s["effective_age_ms"], t=time.time())
 
 
+class SurveyAttitude:
+    """Use a gravity-levelled, gyro-checked local frame when absolute yaw is uncalibrated."""
+    def __init__(self):
+        self.mode = self.identity = self.last = None
+        self.local = self.native = None
+        self.frame_id = uuid.uuid4().hex
+
+    def read(self, response):
+        absolute = raw_attitude(response)
+        if self.mode == "absolute" or (self.mode is None and absolute):
+            self.mode = "absolute"
+            return absolute
+        s = response.get("snapshot") or {}
+        att = (s.get("sensors") or {}).get("attitude") or {}
+        d = att.get("data") or {}
+        bno = (s.get("telemetry") or {}).get("bno085") or {}
+        if (s.get("receiver_id") != SOURCE or not s.get("fresh") or not att.get("valid")
+                or not 0 <= att.get("effective_age_ms", 1000) <= 300 or not d.get("reference_epoch")
+                or not bno.get("ready") or not bno.get("valid")):
+            return None
+        tick = d["observed_monotonic_us"]
+        vectors = []
+        for sensor in ("gyro_rads","accel_ms2"):
+            report = bno.get(sensor) or {}
+            if not report.get("valid") or abs(tick-report.get("observed_monotonic_us",-1000000))>125000:
+                return None
+            vector = np.array([report[k] for k in "xyz"],float)
+            if not np.all(np.isfinite(vector)):
+                return None
+            vectors.append(vector)
+        gyro, accel = vectors
+        native = rotation(dict(q=d["quaternion_wxyz"]))
+        identity = (s["boot_id"],d["reference_epoch"])
+        if self.identity is not None and identity != self.identity:
+            raise ValueError("C3 boot or attitude reference changed")
+        if self.last is not None and tick == self.last["us"]:
+            return dict(self.last,age_ms=att["effective_age_ms"])
+        g = np.linalg.norm(accel)
+        quiet_gravity = 8.8 <= g <= 10.8
+        if self.last is None:
+            if (not quiet_gravity or np.linalg.norm(gyro)>.10 or
+                    native.inv().apply(UP) @ (accel/g) < np.cos(np.deg2rad(8))):
+                return None
+            self.local = Rotation.align_vectors([UP],[accel/g])[0]
+            self.identity, self.mode = identity, "relative"
+        else:
+            dt = (tick-self.last["us"])/1e6
+            if not 0 < dt < 1.0:
+                raise ValueError("relative inertial capture discontinuity")
+            rate = (np.array(self.last["gyro"])+gyro)*.5
+            predicted = Rotation.from_rotvec(rate*dt)
+            increment = self.native.inv()*native
+            # An absolute magnetic reference can jump during calibration. Admit its
+            # short relative change only when independently supported by the gyro.
+            angular_speed = max(np.linalg.norm(self.last["gyro"]),np.linalg.norm(gyro))
+            discrepancy = (predicted.inv()*increment).magnitude()
+            if angular_speed > .035 and discrepancy < .035+.32*angular_speed*dt:
+                predicted = increment
+            self.local = self.local*predicted
+            if quiet_gravity and angular_speed < .22:
+                measured_up = self.local.apply(accel/g)
+                correction = Rotation.align_vectors([UP],[measured_up])[0].as_rotvec()
+                self.local = Rotation.from_rotvec(correction*min(1.,2.0*dt))*self.local
+        self.native = native
+        self.last = dict(src=SOURCE, boot=s["boot_id"], epoch=[*d["reference_epoch"],"survey-relative",self.frame_id],
+                         us=tick,q=self.local.as_quat()[[3,0,1,2]].tolist(),accuracy=d.get("accuracy",0),
+                         gyro=gyro.tolist(),accel_ms2=accel.tolist(),attitude_basis="gyro_gravity_relative",
+                         age_ms=att["effective_age_ms"], t=time.time())
+        return self.last
+
+
 def raw_lidar(response):
     for s in response.get("sensors", []):
         raw = s.get("raw") or {}
@@ -64,6 +135,7 @@ def raw_lidar(response):
 class Hardware:
     def __init__(self, directory):
         self.directory = directory
+        self.attitude = SurveyAttitude()
         self.stream = LocalRobotStreams(directory, "spider", "spider", None)
 
     async def __aenter__(self):
@@ -95,7 +167,7 @@ class Hardware:
 
     async def read(self):
         a, r, m = await asyncio.gather(self.query("robot.ahrs.snapshot"), self.query("robot.lidar.snapshot"), self.status())
-        return raw_attitude(a), raw_lidar(r), m
+        return self.attitude.read(a), raw_lidar(r), m
 
     async def command(self, mode, action):
         now = int(time.time()*1000)
@@ -259,8 +331,13 @@ class Capture:
         raise ValueError("attitude did not settle between actions")
 
     async def action(self, mode, action):
-        q,r = await self.sample()
-        m = idle_motion(self.state)
+        until_fresh = time.monotonic()+1.4
+        while True:
+            q,r = await self.sample()
+            m = idle_motion(self.state)
+            if q and r or time.monotonic()>=until_fresh:
+                break
+            await asyncio.sleep(.04)
         if (not q or not r or m.get("session")!=self.session or m.get("state")!=0 or m.get("routine")
                 or m.get("last_acknowledged_sequence") != self.previous_sequence):
             raise ValueError("survey lost its idle sensor or actuator binding")
@@ -371,6 +448,8 @@ class WalkingSurvey:
                 self.result["measured_turn_deg"] = round(sweep.turn, 1)
                 return
             await self.turn("turn_left", sweep)
+            self.result["measured_turn_deg"] = round(sweep.turn,1)
+            self.status("scanning_viewpoint")
             if time.monotonic()-self.start_time > 3600:
                 break
         raise ValueError("survey time or turn budget reached during a panorama")
@@ -878,6 +957,7 @@ def main():
                 return dict(state="ready" if q and r and m.get("command_route_ready") and hw.mapping.get("world_id")==WORLD else "waiting_for_hardware",
                             world_id=hw.mapping.get("world_id"),
                             installed=True,receiver=SOURCE, fresh_attitude=bool(q),fresh_lidar=bool(r),
+                            attitude_basis=q.get("attitude_basis","rotation_vector") if q else None,
                             actuator_ready=bool(m.get("command_route_ready")),mount=load_mount(root))
         return asyncio.run(check())
     if args.command=="calibrate":
