@@ -19,7 +19,7 @@ import numpy as np
 from aiohttp import ClientSession, ClientTimeout, UnixConnector
 from scipy.spatial.transform import Rotation
 
-from range_world import RangeWorld, transform_points
+from range_world import RangeWorld, surface_voxels, transform_points
 from spider_factory_routines import ROUTINES
 from spider_survey_navigation import SavedRoom, locate_in_saved_room
 from spider_room_exploration import VIEW_SPACING, cell
@@ -485,15 +485,12 @@ class Capture:
 
 
 def point_export(mapper, directory):
-    # One representative point per 4 cm voxel for a portable 3-D deliverable.
-    cells = {}
-    for frame in mapper.world.frames(mapper.world.revision,"spider",mapper.map_id).values():
-        for xyz in transform_points(frame["pose"],frame["ends"]):
-            cells[tuple(np.floor(xyz/.04).astype(int))]=xyz
+    frames = mapper.world.frames(mapper.world.revision, "spider", mapper.map_id)
+    cells = surface_voxels(frames.values())
     with (directory/"room.ply.tmp").open("w") as f:
         f.write(f"ply\nformat ascii 1.0\ncomment metres, X forward at zero, Y left, Z up\nelement vertex {len(cells)}\n")
         f.write("property float x\nproperty float y\nproperty float z\nend_header\n")
-        for xyz in cells.values():
+        for xyz in cells:
             f.write("%.4f %.4f %.4f\n"%tuple(xyz))
     (directory/"room.ply.tmp").replace(directory/"room.ply")
     return len(cells)
