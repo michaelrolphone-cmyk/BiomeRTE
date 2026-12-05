@@ -2,6 +2,10 @@
 
 The LAFVIN B0H699465L kit uses an ESP8266 and eight MG90 servos. The custom ESP8266 motion firmware runs the kit’s motion tables and connects directly to the SpiderBot actuator WebSocket over Wi-Fi. The ESP32-S3-CAM independently publishes camera and BNO085 observations. It also supports the optional 8×8 ToF sensors.
 
+## ESP32-C3 sensor module
+
+The [ESP32-C3 SuperMini build and wiring guide](C3.md) covers the camera-free replacement that publishes the forward VL53L5CX and BNO085 on the spider’s sensor connection.
+
 ## Build
 
 Use PlatformIO from this directory.
