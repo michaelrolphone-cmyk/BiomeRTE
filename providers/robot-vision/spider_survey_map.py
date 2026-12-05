@@ -1,6 +1,7 @@
-"""LiDAR/inertial mapping for a bounded rotation at a named carpet station."""
+"""Capture-time LiDAR/inertial mapping in the carpet-origin frame."""
 from bisect import bisect_left
 from collections import defaultdict
+from dataclasses import dataclass
 from math import atan2, cos, degrees, radians, sin
 
 import numpy as np
@@ -9,6 +10,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from lidar_fusion import vl53l5cx_optics, zone_points
 from local_lidar_slam import plane_normals, register_scan
 from range_world import RangeWorld, transform_points
+from spider_room_exploration import RoomExplorer, translation_match
 
 UP = np.array([0., 0., 1.])
 OPTICAL_UP = np.array([0., -1., 0.])
@@ -175,6 +177,16 @@ def yaw(deg):
     return np.array([[c,-s,0], [s,c,0], [0,0,1.]])
 
 
+@dataclass
+class View:
+    scan: dict
+    points: np.ndarray
+    optical: np.ndarray
+    height: float
+    normals: np.ndarray
+    relative: np.ndarray
+
+
 class StationMap:
     def __init__(self, directory, zero, map_id, mount=None, *, world_file=None, resolution=.10):
         self.zero = zero
@@ -189,19 +201,21 @@ class StationMap:
             self.mount = None
         self.position = np.array([0., 0., zero["height_m"]])
         self.patches = {}
-        self.sectors = defaultdict(list)
+        self.explorer = RoomExplorer()
+        self.station_xy = np.zeros(2)
+        self.path = [dict(xy_m=[0., 0.], source="carpet_zero")]
+        self.sectors = {}
         self.scans = self.returns = self.matches = self.unobserved_xy = 0
         self.observations = []
         self.last_fit_count = 0
         self.last_tick = -1
 
-    def add(self, pair):
+    def project(self, pair):
         r, q, rot = pair
         if r["boot"] != self.zero["boot"] or q["epoch"] != self.zero["epoch"]:
             raise ValueError("C3 boot or attitude reference changed")
-        if r["us"] < self.zero["start_us"] or r["us"] <= self.last_tick:
+        if r["us"] < self.zero["start_us"]:
             return False
-        self.last_tick = r["us"]
         points, zones = cloud(r)
         if len(points) < 4:
             return False
@@ -225,51 +239,103 @@ class StationMap:
             optical = yaw(heading) @ self.zero_basis
         else:
             return False
-        pose = np.eye(4)
-        pose[:3,:3], pose[:3,3] = optical, self.position
+        height = self.zero["height_m"]
         if plane is not None:
-            if abs(plane[1]-self.zero["height_m"]) <= .09:
-                pose[2,3] = plane[1]
-        matched = False
+            surface = points[np.abs(points @ plane[0]+plane[1]) < .016]
+            levels = -surface @ optical[2]
+            if len(levels) >= 6:
+                level = float(np.median(levels))
+                if (np.quantile(abs(levels-level), .8) < .012 and abs(level-height) <= .09):
+                    height = level
+        normals = plane_normals(points, zones, [8]*len(points), ["front"]*len(points)) @ optical.T
+        relative = points @ optical.T + [0., 0., height]
+        return View(r, points, optical, height, normals, relative)
+
+    def add(self, pair):
+        """Legacy stationary recordings retain their original scan-match behavior."""
+        if pair[0]["us"] <= self.last_tick:
+            return False
+        self.last_tick = pair[0]["us"]
+        view = self.project(pair)
+        if not view:
+            return False
+        pose = np.eye(4)
+        pose[:3, :3] = view.optical
+        pose[:3, 3] = [*self.position[:2], view.height]
+        source = "in_place_rotation_prior"
         if len(self.patches) >= 12:
             refs, normals = np.array(list(self.patches.values())).transpose(1,0,2)
-            fit = register_scan(points, pose, refs, normals)
+            fit = register_scan(view.points, pose, refs, normals)
             if fit and fit[1]["observable_dof"] == 3 and np.linalg.norm(fit[0][:2,3]-pose[:2,3]) < .08:
-                if np.linalg.norm(fit[0][:2,3]) > .28:
-                    raise ValueError("station translation exceeded the in-place survey")
-                pose = fit[0]
-                matched = True
+                if np.linalg.norm(fit[0][:2,3]-self.station_xy) > .28:
+                    raise ValueError("unexpected translation in a stationary recording")
+                pose, source = fit[0], "lidar_scan_match"
+        self.write([self.frame(view, pose, source)])
+        return True
+
+    def locate(self, views):
+        return translation_match(views, self.patches, self.station_xy)
+
+    def admit(self, views, fit=None):
+        """Commit an entire settled viewpoint only after its position is established."""
+        if not views:
+            return
+        if fit is not None:
+            xy, evidence = fit
+            self.station_xy = xy.copy()
+            self.path.append(dict(xy_m=xy.tolist(), capture_us=views[-1].scan["us"],
+                                  source="lidar_station_match", **evidence))
+        source = "lidar_station_match" if fit is not None else "settled_station_prior"
+        frames = []
+        for view in views:
+            pose = np.eye(4)
+            pose[:3, :3], pose[:3, 3] = view.optical, [*self.station_xy, view.height]
+            frames.append(self.frame(view, pose, source))
+            self.explorer.observe(self.station_xy, view)
+        self.write(frames)
+
+    def write(self, frames):
+        self.world.put_frames("spider", self.map_id, frames, anchor=dict(robot_id="spider",
+            map_id=self.map_id, world_id=self.world.world_id, survey_revision="carpet-station-v1",
+            zero_id=self.map_id, T_world_submap=np.eye(4).tolist()))
+
+    def frame(self, view, pose, source):
+        r, points = view.scan, view.points
         self.position = pose[:3,3].copy()
         xyz = transform_points(pose, points)
-        normals = plane_normals(points, zones, [8]*len(points), ["front"]*len(points)) @ pose[:3,:3].T
+        local_normals = view.normals @ view.optical
+        normals = local_normals @ pose[:3,:3].T
         for x, n in zip(xyz, normals):
             if np.linalg.norm(n) > .9:
                 self.patches[tuple(np.floor(x/.07).astype(int))] = (x, n)
         frame = dict(key=self.scans, pose=pose.tolist(), ends=points.tolist(),
-                     origins=np.zeros_like(points).tolist(), normals=(normals @ pose[:3,:3]).tolist(),
+                     origins=np.zeros_like(points).tolist(), normals=local_normals.tolist(),
                      sensor="lidar.front", capture_us=r["us"], sequence=r.get("seq"), boot=r["boot"],
-                     xy_source="lidar_scan_match" if matched else "in_place_rotation_prior")
-        self.world.put_frames("spider", self.map_id, [frame], anchor=dict(robot_id="spider",
-            map_id=self.map_id, world_id=self.world.world_id, survey_revision="carpet-station-v1",
-            zero_id=self.map_id, T_world_submap=np.eye(4).tolist()))
+                     xy_source=source, station=len(self.path)-1)
         rays = points @ pose[:3,:3].T
         axis = pose[:3,2]
         pitch = degrees(atan2(axis[2], np.linalg.norm(axis[:2])))
-        for ray in rays:
-            az = degrees(atan2(ray[1], ray[0])) % 360
-            elev = degrees(atan2(ray[2], np.linalg.norm(ray[:2])))
-            self.sectors[int(az//30)%12].append((pitch,elev))
+        bearings = np.floor((np.degrees(np.arctan2(rays[:,1],rays[:,0])) % 360)/30).astype(int)
+        elev = np.degrees(np.arctan2(rays[:,2],np.linalg.norm(rays[:,:2],axis=1)))
+        for sector in np.unique(bearings):
+            lo,hi = np.min(elev[bearings==sector]), np.max(elev[bearings==sector])
+            old = self.sectors.get(int(sector), (pitch, pitch, lo, hi))
+            self.sectors[int(sector)] = (min(old[0],pitch), max(old[1],pitch), min(old[2],lo), max(old[3],hi))
         self.scans += 1
         self.returns += len(points)
-        self.matches += matched
-        self.unobserved_xy += not matched
-        return True
+        self.matches += source in ("lidar_scan_match", "lidar_station_match")
+        self.unobserved_xy += source in ("in_place_rotation_prior", "settled_station_prior")
+        return frame
 
     def report(self):
-        sectors = {i: np.array(v) for i,v in self.sectors.items()}
-        pitched = [i for i,v in sectors.items() if np.ptp(v[:,0]) >= 4.]
-        elevation = [a for v in sectors.values() for a in (float(v[:,1].min()), float(v[:,1].max()))]
-        return dict(map_id=self.map_id, revision=self.world.revision, scans=self.scans,
+        sectors = self.sectors
+        pitched = [i for i,(lo,hi,_,_) in sectors.items() if hi-lo >= 4.]
+        elevation = [float(a) for v in sectors.values() for a in v[2:]]
+        path = np.array([p["xy_m"] for p in self.path])
+        return dict(map_id=self.map_id, confirmed_steps=len(path)-1,
+                    travel_m=round(float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum()), 3),
+                    furthest_from_zero_m=round(float(np.linalg.norm(path, axis=1).max()), 3),
+                    last_localized_xy_m=path[-1].round(3).tolist(), **self.explorer.coverage, revision=self.world.revision, scans=self.scans,
                     returns=self.returns, lidar_xy_matches=self.matches, in_place_prior_scans=self.unobserved_xy,
                     azimuth_sectors=len(sectors), pitched_sectors=len(pitched), missing_pitch_sectors=sorted(set(range(12))-set(pitched)),
                     elevation_deg=[round(min(elevation),1), round(max(elevation),1)] if elevation else [],

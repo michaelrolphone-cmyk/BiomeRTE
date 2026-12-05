@@ -20,6 +20,7 @@ from scipy.spatial.transform import Rotation
 
 from range_world import RangeWorld, transform_points
 from spider_factory_routines import ROUTINES
+from spider_room_exploration import VIEW_SPACING, cell
 from spider_survey_map import SOURCE, UP, StationMap, cloud, delta_heading, fit_mount, floor_plane, paired, rotation, zero_pose
 from vision_config import atomic_json
 
@@ -136,7 +137,49 @@ class Capture:
         self.state = {}
         self.last_data = time.monotonic()
         self.previous_sequence = self.mode = None
-        self.last_mapped = time.monotonic()
+        self.phase = "settled"
+        self.views = []
+        self.last_view_rot = None
+
+    def record(self, tag, value):
+        self.raw.write(json.dumps([tag,value],separators=(",",":"))+"\n")
+
+    def set_phase(self, phase):
+        self.phase = phase
+        self.views = []
+        self.last_view_rot = None
+        if self.scans:
+            self.mapper.last_tick = max(self.mapper.last_tick, self.scans[-1]["us"])
+
+    def admit(self, views, fit=None):
+        self.mapper.admit(views, fit)
+        if fit is not None:
+            atomic_json(self.path/"trajectory.json", dict(map_id=self.mapper.map_id, frame="carpet zero", positions=self.mapper.path))
+        self.record("view", dict(ticks=[v.scan["us"] for v in views], register=fit is not None))
+
+    def consider(self, pair):
+        self.mapper.last_tick = pair[0]["us"]
+        if self.phase == "walking":
+            return
+        # Keep spatially distinct views. The complete device stream is also recorded.
+        rot = pair[2]
+        if self.last_view_rot is not None and (rot*self.last_view_rot.inv()).magnitude() < np.deg2rad(5):
+            return
+        view = self.mapper.project(pair)
+        if not view:
+            return
+        self.last_view_rot = rot
+        if self.phase == "localizing":
+            self.views.append(view)
+        else:
+            self.admit([view])
+
+    def fresh_neutral_view(self):
+        last = self.imu[-1]["us"]
+        pairs = list(paired([r for r in self.scans if last-350000 <= r["us"] <= last], self.imu))
+        if not pairs or np.linalg.norm(pairs[-1][1].get("gyro") or [10]) >= .14:
+            raise ValueError("no fresh neutral LiDAR for forward clearance")
+        return self.mapper.project(pairs[-1])
 
     async def sample(self):
         if (self.path/"stop").exists():
@@ -156,7 +199,7 @@ class Capture:
                 old, current = rotation(previous), rotation(row)
                 up_at_zero = self.mapper.origin.inv().apply(UP)
                 if current.inv().apply(UP) @ up_at_zero < np.cos(np.deg2rad(42)):
-                    raise ValueError("tilt exceeds the in-place survey envelope")
+                    raise ValueError("tilt exceeds the walking survey envelope")
                 if previous.get("gyro") is not None and row.get("gyro") is not None:
                     speed=max(np.linalg.norm(v["gyro"]) for v in (previous,row))
                     if (current*old.inv()).magnitude() > max(.23,1.7*speed*dt+.12):
@@ -164,7 +207,7 @@ class Capture:
             if buf and (row["boot"],row["us"]) == (buf[-1]["boot"],buf[-1]["us"]):
                 continue
             buf.append(row)
-            self.raw.write(json.dumps([tag,row],separators=(",",":"))+"\n")
+            self.record(tag, row)
         if q and r:
             self.last_data = time.monotonic()
         if self.mapper:
@@ -172,10 +215,10 @@ class Capture:
                 raise ValueError("C3 telemetry interrupted")
             candidates = [s for s in self.scans if self.mapper.last_tick < s["us"] <= self.imu[-1]["us"]]
             for pair in paired(candidates, self.imu):
-                if self.mapper.add(pair):
-                    self.last_mapped = time.monotonic()
-            if time.monotonic()-self.last_mapped > 12:
-                raise ValueError("no range scans could be localized")
+                self.consider(pair)
+            if self.phase != "walking" and self.scans and self.imu:
+                if self.imu[-1]["us"]-self.mapper.last_tick > 1400000:
+                    raise ValueError("C3 range and attitude captures stopped pairing")
         return q, r
 
     async def acquire_zero(self):
@@ -235,7 +278,7 @@ class Capture:
                 raise ValueError("actuator ownership changed")
             if ack==target and m.get("state")==0 and not m.get("routine") and m.get("control_source")=="socket":
                 if mode=="gait" and m.get("completed_walk_cycles") == cycles_before:
-                    raise ValueError("turn returned without a completed gait cycle")
+                    raise ValueError("actuator returned without a completed gait cycle")
                 self.previous_sequence = target
                 self.sequence = None
                 return
@@ -272,8 +315,143 @@ def point_export(mapper, directory):
     return len(cells)
 
 
+def angle_error(target, current):
+    return (target-current+180) % 360-180
+
+
+class WalkingSurvey:
+    def __init__(self, cap, result, publish):
+        self.cap, self.mapper = cap, cap.mapper
+        self.result, self.publish = result, publish
+        self.explorer = self.mapper.explorer
+        self.start_time = time.monotonic()
+        self.left_turns = []
+        self.turns = self.attempts = 0
+        self.heading = 0.
+
+    def status(self, phase):
+        self.result.update(self.mapper.report(), phase=phase, turns=self.turns, forward_commands=self.attempts)
+        self.publish()
+
+    async def turn(self, action, sweep=None):
+        before = self.heading
+        start_us = self.cap.imu[-1]["us"]
+        await self.cap.action("gait", action)
+        self.heading = await self.cap.stable()
+        observed = sweep if sweep is not None else TurnSweep()
+        observed.observe(before, self.heading, self.cap.gyro_turn(start_us))
+        change = angle_error(self.heading, before)
+        if action == "turn_left" and abs(change) >= 2:
+            self.left_turns.append(change)
+        self.turns += 1
+        return change
+
+    async def pitch(self):
+        await self.cap.action("routine", "fighting")
+        neutral = await self.cap.stable()
+        if abs(angle_error(neutral, self.heading)) > 16:
+            raise ValueError("neutral heading changed outside a commanded turn")
+        self.heading = neutral
+
+    async def panorama(self):
+        self.status("scanning_viewpoint")
+        sweep = TurnSweep()
+        last_pitch = None
+        for _ in range(150):
+            if last_pitch is None or abs(sweep.turn-last_pitch) >= 25:
+                await self.pitch()
+                last_pitch = sweep.turn
+            if abs(sweep.turn) >= 360:
+                self.explorer.survey_viewpoint(self.mapper.station_xy, self.mapper.patches)
+                self.result["measured_turn_deg"] = round(sweep.turn, 1)
+                return
+            await self.turn("turn_left", sweep)
+            if time.monotonic()-self.start_time > 3600:
+                break
+        raise ValueError("survey time or turn budget reached during a panorama")
+
+    async def face(self, waypoint):
+        vector = waypoint - self.mapper.station_xy
+        target = np.degrees(np.arctan2(vector[1], vector[0]))
+        left = float(np.median(self.left_turns[-16:])) if self.left_turns else 20.
+        for _ in range(40):
+            error = angle_error(target, self.heading)
+            if abs(error) <= min(25., max(6., abs(left)*.60)):
+                return
+            action = "turn_left" if error*left > 0 else "turn_right"
+            change = await self.turn(action)
+            if abs(change)<2 or change*error <= 0:
+                raise ValueError("steering gait failed to approach the selected route")
+        raise ValueError("could not align to the selected route")
+
+    async def advance(self):
+        self.attempts += 1
+        self.cap.set_phase("walking")
+        self.cap.record("motion", dict(action="forward", after_us=self.cap.mapper.last_tick))
+        self.status("walking")
+        await self.cap.action("gait", "forward")
+        self.heading = await self.cap.stable()
+        self.cap.set_phase("localizing")
+        self.status("localizing_after_gait")
+        # Never feed a walking scan or an as-yet unlocated new station back into its reference.
+        self.heading = await self.cap.stable()
+        sweep = TurnSweep()
+        for attempt in range(80):
+            fit = self.mapper.locate(self.cap.views)
+            if fit is not None:
+                movement = np.linalg.norm(fit[0]-self.mapper.station_xy)
+                if movement < .015:
+                    raise ValueError("forward gait completed without measurable translation")
+                self.cap.admit(self.cap.views, fit)
+                self.cap.set_phase("settled")
+                return
+            if attempt == 0:
+                await self.pitch()
+            elif abs(sweep.turn) < 360:
+                await self.turn("turn_left", sweep)
+            else:
+                break
+        raise ValueError("new viewpoint could not be localized in two horizontal directions")
+
+    async def run(self):
+        await self.panorama()
+        for _ in range(800):
+            if time.monotonic()-self.start_time > 3600 or self.attempts >= 240:
+                raise ValueError("exploration budget reached with reachable coverage outstanding")
+            xy = self.mapper.station_xy
+            if self.explorer.needs_panorama(xy):
+                await self.panorama()
+            target = self.explorer.plan(xy)
+            self.status("planning")
+            if target is None:
+                coverage = self.explorer.coverage
+                if (coverage["surveyed_viewpoints"] < 2 or len(self.mapper.path) < 3
+                        or self.mapper.report()["furthest_from_zero_m"] < VIEW_SPACING*.70):
+                    raise ValueError("insufficient distinct walking viewpoints for room coverage")
+                if coverage["frontier_cells"] or coverage["unresolved_approach_cells"]:
+                    raise ValueError("open or unsupported boundaries remain after reachable viewpoints were surveyed")
+                if self.mapper.report()["pitched_sectors"] < 12:
+                    raise ValueError("reachable coverage has missing pitched LiDAR bearings")
+                self.result.update(state="complete", phase="reachable_room_surveyed")
+                return
+            await self.face(target)
+            neutral = self.cap.fresh_neutral_view()
+            if not neutral or not self.explorer.clearance(neutral, self.heading):
+                # Keep this approach unresolved and try another measured route.
+                # Persist the actual neutral frame so later rays/obstacles are visible.
+                if neutral:
+                    self.cap.admit([neutral])
+                start = cell(xy)
+                step = np.sign(cell(target)-np.array(start)).astype(int)
+                edge = (start, (start[0]+step[0], start[1]+step[1]))
+                if edge in self.explorer.refused_edges:
+                    raise ValueError("route lacks measured clearance or floor support")
+                self.explorer.refused_edges.add(edge)
+                continue
+            await self.advance()
+        raise ValueError("planning budget reached before room coverage")
+
 async def live(state, path):
-    started = time.monotonic()
     result = dict(state="starting", run_id=path.name, measured_turn_deg=0., source=SOURCE)
     def publish():
         atomic_json(path/"status.json", result)
@@ -290,41 +468,18 @@ async def live(state, path):
                 atomic_json(path/"zero.json", zero)
                 mapper = StationMap(path, zero, path.name, load_mount(state/SURVEYS),
                                     world_file=hw.mapping["world_db"], resolution=hw.mapping.get("resolution_m", .1))
-                for p in first:
-                    mapper.add(p)
-                if not mapper.scans:
-                    raise ValueError("no admitted metric rays at zero")
                 cap.zero, cap.mapper = zero, mapper
-                sweep = TurnSweep()
+                cap.record("survey", dict(version=2, zero_start=zero["start_us"], zero_end=zero["zero_end_us"]))
+                initial = [view for p in first if (view := mapper.project(p))]
+                if not initial:
+                    raise ValueError("no admitted metric rays at zero")
+                cap.admit(initial)
+                mapper.last_tick = first[-1][0]["us"]
                 result.update(state="mapping", **mapper.report())
                 publish()
-                bearing = 0.
-                last_swept = None
+                walk = WalkingSurvey(cap, result, publish)
                 try:
-                    for turn in range(150):
-                        # Roughly 20 degrees between sweeps leaves overlap in the 45-degree LiDAR view.
-                        if last_swept is None or abs(sweep.turn-last_swept)>=18 or abs(sweep.turn)>=360:
-                            await cap.action("routine","fighting")
-                            last_swept = sweep.turn
-                        settled = await cap.stable()
-                        if abs((settled-bearing+180)%360-180)>16:
-                            raise ValueError("neutral heading changed outside a commanded turn")
-                        bearing = settled
-                        report = mapper.report()
-                        result.update(report, measured_turn_deg=round(sweep.turn,1), turns=turn)
-                        publish()
-                        if sweep.complete(report):
-                            result["state"]="complete"
-                            break
-                        if abs(sweep.turn)>425 or time.monotonic()-started>780:
-                            raise ValueError("survey envelope ended with incomplete coverage")
-                        start_us=cap.imu[-1]["us"]
-                        await cap.action("gait","turn_left")
-                        after = await cap.stable()
-                        sweep.observe(bearing,after,cap.gyro_turn(start_us))
-                        bearing = after
-                    else:
-                        raise ValueError("finite turn budget exhausted")
+                    await walk.run()
                 finally:
                     if cap.sequence is not None:
                         with suppress(Exception):
@@ -339,6 +494,7 @@ async def live(state, path):
         if mapper:
             try:
                 result.update(mapper.report(), exported_points=point_export(mapper,path))
+                atomic_json(path/"trajectory.json", dict(map_id=mapper.map_id, frame="carpet zero", positions=mapper.path))
             finally:
                 mapper.world.close()
         publish()
@@ -431,16 +587,37 @@ def records(file):
 
 
 def replay(recording, output, mount):
-    pairs = records(recording)
+    with recording.open() as stream:
+        rows = [json.loads(line) for line in stream if line.strip()]
+    pairs = list(paired([v for tag,v in rows if tag=="r"], [v for tag,v in rows if tag=="q"]))
     if not pairs:
         raise ValueError("recording contains no paired C3 observations")
-    zero = zero_pose([p for p in pairs if p[0]["us"]-pairs[0][0]["us"]<=1600000])
+    marker = next((v for tag,v in rows if tag=="survey"), None)
+    if marker and marker.get("version") != 2:
+        raise ValueError("unrecognized mobile recording version")
+    start = marker["zero_start"] if marker else pairs[0][0]["us"]
+    end = marker["zero_end"] if marker else start+1600000
+    zero = zero_pose([p for p in pairs if start <= p[0]["us"] <= end])
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     atomic_json(output/"zero.json", zero)
     mapper=StationMap(output, zero, uuid.uuid4().hex, mount)
     try:
-        for p in pairs:
-            mapper.add(p)
+        if marker:
+            by_tick = {p[0]["us"]:p for p in pairs}
+            for event, data in rows:
+                if event != "view":
+                    continue
+                views = [mapper.project(by_tick[t]) for t in data["ticks"]]
+                if not views or not all(views):
+                    raise ValueError("recorded viewpoint cannot be reconstructed")
+                fit = mapper.locate(views) if data["register"] else None
+                if data["register"] and fit is None:
+                    raise ValueError("recorded walking position cannot be independently registered")
+                mapper.admit(views, fit)
+            atomic_json(output/"trajectory.json", dict(map_id=mapper.map_id, frame="carpet zero", positions=mapper.path))
+        else:
+            for p in pairs:
+                mapper.add(p)
         result=dict(state="replay", **mapper.report(), exported_points=point_export(mapper,output))
         atomic_json(output/"status.json", result)
         return result

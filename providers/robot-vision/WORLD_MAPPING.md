@@ -168,32 +168,51 @@ when the provider is delayed. The terminal result includes
 the observed number of cycles and stop evidence. Replaying the same controller
 operation returns the original run.
 
-### Spider carpet station
+### Spider room survey from the carpet mark
 
-On the enrolled Mac, `~/.local/bin/spider-lidar-survey start REQUEST_ID` starts one
-finite survey when the owner places the spider on the carpet mark, facing the original
-direction. Use a fresh request ID for a new assignment. Retrying the same ID returns
-the recorded run. `status [REQUEST_ID]` reads progress and `stop [REQUEST_ID]` cancels
-a run. There is no background activation on power-up. `preflight` reads the sensor
-and actuator state without sending a motion command.
+On the enrolled Mac, `~/.local/bin/spider-lidar-survey start REQUEST_ID` starts
+a walking room survey when the owner has placed the spider on the carpet mark
+facing the original direction. Use one ID per assignment. A retry returns the
+same run. `status [REQUEST_ID]` shows the current phase, measured travel, last
+localized XY, surveyed viewpoints and remaining exploration targets.
+`stop [REQUEST_ID]` requests a stop. `preflight` reads the C3 and actuator state.
+Powering up alone leaves the launcher idle.
 
-The launcher records the front C3's native 8×8 ranges and BNO085 samples together
-on the board clock. Its zero is at carpet level beneath the initial optical center.
-X points forward at zero, Y left and Z up. The station runner uses the existing
-owner-local fenced actuator path to execute the factory fighting routine and single
-timed left turns. A full turn requires measured heading travel, supporting gyro
-observations, and pitched returns in all twelve 30-degree azimuth sectors. Unknown
-surfaces and regions beyond the sensor's reach stay unknown. The range scan matcher
-can correct planar drift where surfaces constrain it. Scans admitted using the
-in-place assumption record that separately. This mode is for a rotation at the mark.
+The floor beneath the initial optical center is zero. X points forward at zero,
+Y left and Z up. The C3's front 8×8 ranges and BNO085 attitudes are paired on
+the capture clock. At the mark, the spider turns and uses its fighting routine
+to collect overlapping pitched views. It then chooses reachable viewpoints near
+unknown or poorly surveyed floor, steers with measured turns and walks a finite
+forward gait at a time. The planner routes around occupied cells using its nominal
+14 cm footprint radius. It checks a fresh view for floor support across the
+forward path and obstacles in the body envelope before each gait. A measured gap
+between tall coplanar wall sections can provide a doorway boundary. Open-plan
+spaces without a discernible boundary are one connected survey area.
 
-The native spider world reader and map stream read the station database. Each run
-also leaves its raw device records, zero, status and a metric point cloud in
+After each forward gait the mapper registers new settled views against the
+existing map using the IMU orientation and LiDAR planes in two independent
+horizontal directions. It can turn for more overlapping views. An acknowledged
+gait can travel a different distance on each cycle. Ranges gathered in transit
+stay in the recording, and the native map receives the new views once their
+position has been established. Pitched and turning scans at each viewpoint
+carry an explicit in-place position prior. The IMU supplies relative heading.
+These pose assumptions and the sparse sensor limit the accuracy of the map.
+
+A completed survey requires several measured walking positions, distributed
+panoramas, pitched returns around the room, and exhaustion of reachable
+frontiers and viewpoint targets. A stall, lost localization, sensor outage,
+unresolved boundary or exhausted motion/time budget leaves a partial map with
+a reason. Unobserved surfaces remain unknown. The native spider world reader
+and map stream show the accumulated 3D occupancy.
+
+Each run keeps `raw.jsonl`, `zero.json`, `trajectory.json`, `status.json` and
+`room.ply` under
 `~/.local/share/biome-spider-vision/surveys/carpet-station/REQUEST_ID/`.
-`configure-world` selects the station for the spider and saves its previous world
-pointer. Reload the spider vision service after switching worlds. `calibrate FILE...`
-fits the relative LiDAR/IMU mount from paired optical floor normals and IMU gravity
-at multiple poses. It records source hashes and the leave-one-pose-out error.
-`replay FILE --output NEW_DIRECTORY` runs the mapper entirely offline. `import-origin
-RECORDING ZERO_JSON` admits only the recording identified by a witnessed carpet zero
-into the native world. These operations have no actuator side effects.
+`replay FILE --output NEW_DIRECTORY` independently reconstructs the admitted
+mobile views and their LiDAR positions from the recorded ranges and attitudes.
+It also supports the earlier stationary recordings. `configure-world` selects
+this world and saves the previous pointer. Reload the spider vision service
+after changing worlds. `calibrate FILE...` fits the LiDAR/IMU mount from
+several tilts and records source hashes and held-out error. `import-origin
+RECORDING ZERO_JSON` publishes the specific recording identified by a witnessed
+carpet zero.

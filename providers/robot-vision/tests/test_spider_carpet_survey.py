@@ -15,15 +15,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import spider_carpet_survey as survey
 from spider_survey_map import SOURCE, UP, fit_mount, paired
 from range_world import RangeWorld
+from spider_room_exploration import CELL, doorway_cells
 
 BASE = np.array([[0.,0.,1.], [-1.,0.,0.], [0.,-1.,0.]])
 
 
 class Room:
     """Ray-cast a small room against each actual optical zone, using an independent pose."""
-    def __init__(self, state, *, offline=False, change_epoch=False, no_turn=False, carry=False):
+    def __init__(self, state, *, offline=False, change_epoch=False, no_turn=False, carry=False, stride=.16, partition=False, lost_after_step=False, drop=False, second_stride=None):
         self.t = 100.
         self.heading = self.pitch = 0.
+        self.xy = np.zeros(2)
+        self.truth = []
+        self.stride, self.partition, self.lost_after_step, self.drop = stride, partition, lost_after_step, drop
+        self.walked = False
+        self.second_stride = second_stride
         self.start_at = 0.
         self.action = None
         self.commands = []
@@ -47,6 +53,7 @@ class Room:
     async def command(self, mode, action):
         self.commands.append((mode,action))
         self.start_at, self.action, self.start_yaw = self.t, mode, self.heading
+        self.name, self.start_xy = action, self.xy.copy()
         self.ack += 1
         if self.carry:
             self.heading += 110.
@@ -69,9 +76,16 @@ class Room:
                     self.ack+=len(survey.ROUTINES["fighting"])-1
                     self.action=None
             elif self.action=="gait":
-                step=0. if self.no_turn else 24.
+                step=0. if self.no_turn or self.name=="forward" else (24. if self.name=="turn_left" else -24.)
                 self.heading=self.start_yaw+step*min(t,1)
                 rate=np.deg2rad(step) if t<=1 else 0.
+                if self.name=="forward":
+                    h = np.deg2rad(self.start_yaw)
+                    stride = self.second_stride if self.truth and self.second_stride is not None else self.stride
+                    self.xy = self.start_xy + min(t,1)*stride*np.array([np.cos(h),np.sin(h)])
+                    self.walked = True
+                    if t>=1.2:
+                        self.truth.append(self.xy.copy())
                 if t>=1.2:
                     self.action=None
                     self.cycles+=1
@@ -89,8 +103,20 @@ class Room:
                               (1-2*((idx//8+.5)/8))*np.tan(np.pi/8),np.ones(64)))
         dirs=rotation.apply(rays@BASE.T)
         planes=np.where(dirs>0,np.array([1.25,1.5,1.8]),np.array([-1.25,-1.5,-.12]))
-        with np.errstate(divide="ignore"):
-            mm=np.round(np.min(planes/dirs,axis=1)*1000).astype(int)
+        origin = np.array([*self.xy, 0.])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            depth=np.min((planes-origin)/dirs,axis=1)
+            if self.partition:
+                # An opaque freestanding cabinet. Its far face is invisible at the origin.
+                low,high = np.array([.34,.12,-.12]),np.array([.58,.78,.60])
+                a,b = (low-origin)/dirs, (high-origin)/dirs
+                entry,leave = np.minimum(a,b).max(axis=1),np.maximum(a,b).min(axis=1)
+                depth=np.where((entry>0)&(entry<leave),np.minimum(entry,depth),depth)
+            if self.lost_after_step and self.walked:
+                depth=np.where(dirs[:,2]<-.01,-.12/dirs[:,2],9.)
+            if self.drop and self.commands:
+                depth=np.where((dirs[:,2]<0)&(depth*dirs[:,2]<-.10),9.,depth)
+            mm=np.round(depth*1000).astype(int)
         r=dict(us=tick,seq=tick,src=SOURCE,boot="boot",age=.02,d=mm.tolist(),status=[5]*64,t=self.t)
         return imu,r,status
 
@@ -111,11 +137,20 @@ class SurveyTest(unittest.TestCase):
     def test_complete_room(self):
         with tempfile.TemporaryDirectory() as tmp:
             state=Path(tmp)
-            result,hw=self.run_room(state)
+            result,hw=self.run_room(state, partition=True)
             self.assertEqual(result["state"],"complete",result)
             self.assertGreaterEqual(abs(result["measured_turn_deg"]),360)
             self.assertEqual(result["pitched_sectors"],12)
-            self.assertGreaterEqual(hw.commands.count(("routine","fighting")),12)
+            self.assertGreater(result["furthest_from_zero_m"], .75)
+            self.assertGreater(result["surveyed_viewpoints"], 2)
+            self.assertEqual(result["frontier_cells"], 0)
+            path=json.loads((state/"test-run/trajectory.json").read_text())["positions"][1:]
+            self.assertEqual(len(path), len(hw.truth))
+            np.testing.assert_allclose([v["xy_m"] for v in path], hw.truth, atol=.045)
+            self.assertTrue(all(v["observable_xy"]==2 for v in path))
+            points=np.loadtxt(state/"test-run/room.ply",skiprows=8)
+            hidden=(abs(points[:,0]-.58)<.025)&(points[:,1]>.20)&(points[:,1]<.68)&(points[:,2]>.05)&(points[:,2]<.45)
+            self.assertGreater(hidden.sum(), 2)
             self.assertTrue((state/"test-run/room.ply").is_file())
             world=RangeWorld(state/"range.sqlite3",survey.WORLD)
             try:
@@ -124,6 +159,54 @@ class SurveyTest(unittest.TestCase):
                 self.assertEqual(world.links(world.revision)["spider","test-run"]["zero_id"],"test-run")
             finally:
                 world.close()
+
+    def test_doorway_threshold_requires_extended_tall_walls_on_both_sides(self):
+        patches = {}
+        for side in (-1,1):
+            for x in range(3,9):
+                for height in (.30, .95):
+                    patches[side,x,height] = ([side*x*CELL, 1.6, height], [0., 1., 0.])
+        self.assertIn((0,10),doorway_cells(patches))
+        self.assertFalse(doorway_cells({k:v for k,v in patches.items() if k[-1]<.8}))
+        self.assertFalse(doorway_cells({k:v for k,v in patches.items() if k[0]==1}))
+
+    def test_slip_and_raw_replay(self):
+        # Same finite gait replies yield a short first travel and a stalled second gait.
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            result,hw=self.run_room(state, stride=.075, second_stride=0.)
+            self.assertEqual(result["state"],"partial",result)
+            self.assertIn("without measurable translation",result["reason"])
+            self.assertEqual(hw.commands.count(("gait","forward")),2)
+            self.assertEqual(result["confirmed_steps"],1)
+            self.assertAlmostEqual(result["travel_m"],.075,delta=.015)
+            output=state/"replay"
+            replay=survey.replay(state/"test-run/raw.jsonl",output,survey.load_mount(state/survey.SURVEYS))
+            self.assertEqual(replay["confirmed_steps"],1)
+            np.testing.assert_allclose(replay["last_localized_xy_m"],hw.truth[0],atol=.015)
+            self.assertEqual(replay["returns"],result["returns"])
+
+    def test_floor_only_after_moving_cannot_contaminate_world(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state=Path(tmp)
+            result,hw=self.run_room(state,lost_after_step=True)
+            self.assertEqual(result["state"],"partial",result)
+            self.assertIn("two horizontal directions",result["reason"])
+            self.assertEqual((len(hw.truth),result["confirmed_steps"]),(1,0))
+            world=RangeWorld(state/"range.sqlite3",survey.WORLD)
+            try:
+                with (state/"test-run/raw.jsonl").open() as stream:
+                    motions=[v for tag,v in map(json.loads,stream) if tag=="motion"]
+                frames=world.frames(world.revision,"spider","test-run").values()
+                self.assertLessEqual(max(f["capture_us"] for f in frames),motions[0]["after_us"])
+            finally:
+                world.close()
+
+    def test_missing_floor_support_prevents_a_forward_gait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r,hw=self.run_room(Path(tmp),drop=True)
+            self.assertEqual(r["state"],"partial")
+            self.assertNotIn(("gait","forward"),hw.commands)
 
     def test_offline(self):
         with tempfile.TemporaryDirectory() as tmp:
