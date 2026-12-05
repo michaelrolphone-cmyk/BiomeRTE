@@ -9,6 +9,9 @@
 #include "c3_lidar.h"
 #include "c3_provision.h"
 #include "c3_wire.h"
+#ifdef SPIDER_C3_HANDOFF
+#include "c3_handoff.h"
+#endif
 
 namespace {
 constexpr int64_t publishPeriodUs = 50000;
@@ -100,6 +103,9 @@ void setup() {
     Serial.setRxBufferSize(2048);
     Serial.begin(115200);
     C3Provision::begin();
+#ifdef SPIDER_C3_HANDOFF
+    C3Handoff::apply();
+#endif
     if (!C3Provision::configured()) {
         Serial.println("Spider ESP32-C3 awaiting USB provisioning");
         return;

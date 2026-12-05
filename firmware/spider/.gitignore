@@ -3,3 +3,4 @@ include/site_config.h
 include/leg_calibration.h
 include/actuator_config.h
 include/actuator_ota_config.h
+include/c3_handoff_target.h
