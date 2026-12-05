@@ -398,7 +398,7 @@ class Capture:
                     raise ValueError("C3 range and attitude captures stopped pairing")
         return q, r
 
-    async def acquire_zero(self):
+    async def acquire_zero(self, previous_floor=None):
         limit = time.monotonic()+7.
         last = "waiting for fresh C3 and actuator feedback"
         while time.monotonic() < limit:
@@ -411,7 +411,7 @@ class Capture:
                 if not q or not r:
                     raise ValueError("waiting for paired C3 LiDAR and IMU")
                 points = list(paired([s for s in self.scans if s["us"]>=r["us"]-1600000], self.imu))
-                zero = zero_pose(points)
+                zero = zero_pose(points,previous_floor)
                 self.session, self.previous_sequence = m["session"], m["last_acknowledged_sequence"]
                 return zero, points
             except ValueError as e:
@@ -810,7 +810,13 @@ async def live(state, path, mission=None):
             goal = room.destination(mission) if navigation else None
             with (path/"raw.jsonl").open("x", buffering=1) as raw:
                 cap = Capture(hw,path,raw)
-                zero, first = await cap.acquire_zero()
+                floor = None
+                if mission.get("continue_initial"):
+                    mount=load_mount(state/SURVEYS)
+                    source=json.loads((path.parent/mission["continue_initial"]/"zero.json").read_text())
+                    if mount:
+                        floor=dict(R_imu_optical=mount["R_imu_optical"],height_m=source["height_m"])
+                zero, first = await cap.acquire_zero(floor)
                 zero.update(run_id=path.name, frame="local attitude reference for saved-map registration" if navigation
                             else "carpet mark under LiDAR, +X initial forward, +Y left, +Z up")
                 if mission.get("continue_initial"):
@@ -822,6 +828,8 @@ async def live(state, path, mission=None):
                                     resolution=hw.mapping.get("resolution_m", .1))
                 cap.zero, cap.mapper = zero, mapper
                 marker = dict(version=2, zero_start=zero["start_us"], zero_end=zero["zero_end_us"])
+                if floor:
+                    marker["previous_floor"]=floor
                 if "initial_heading_deg" in zero:
                     mapper.heading_offset = zero["initial_heading_deg"]
                     marker.update(initial_heading_deg=mapper.heading_offset,reference_run=zero["reference_run"])
@@ -988,7 +996,7 @@ def replay(recording, output, mount, state=None):
         raise ValueError("unrecognized mobile recording version")
     start = marker["zero_start"] if marker else pairs[0][0]["us"]
     end = marker["zero_end"] if marker else start+1600000
-    zero = zero_pose([p for p in pairs if start <= p[0]["us"] <= end])
+    zero = zero_pose([p for p in pairs if start <= p[0]["us"] <= end],marker.get("previous_floor") if marker else None)
     nav = marker.get("navigation") if marker else None
     room = None
     if nav:

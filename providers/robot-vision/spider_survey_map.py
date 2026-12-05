@@ -93,7 +93,7 @@ def floor_plane(points):
     return normal, height
 
 
-def zero_pose(pairs):
+def zero_pose(pairs, previous_floor=None):
     if len(pairs) < 4 or pairs[-1][0]["us"] - pairs[0][0]["us"] < 650000:
         raise ValueError("awaiting paired stationary C3 scans")
     q0 = pairs[0][2]
@@ -101,6 +101,13 @@ def zero_pose(pairs):
     if any(q["epoch"] != epoch or np.linalg.norm(q.get("gyro") or [10]) > .10
            or (rot * q0.inv()).magnitude() > radians(2) for _, q, rot in pairs):
         raise ValueError("awaiting a stationary zero")
+    attitude = Rotation.concatenate([p[2] for p in pairs]).mean()
+    common = dict(receiver=pairs[0][0]["src"], boot=pairs[0][0]["boot"], epoch=epoch,
+                  q_xyzw=attitude.as_quat().tolist(),start_us=pairs[0][0]["us"],zero_end_us=pairs[-1][0]["us"])
+    if previous_floor:
+        up=Rotation.from_matrix(previous_floor["R_imu_optical"]).inv().apply(attitude.inv().apply(UP))
+        return dict(common,optical_up=up.tolist(),height_m=previous_floor["height_m"],
+                    carpet_reference="surveyed floor and fitted rigid IMU/LiDAR mount")
     planes = [p for r, _, _ in pairs if (p := floor_plane(cloud(r)[0])) is not None]
     if len(planes) < 3:
         raise ValueError("awaiting a visible carpet plane at zero")
@@ -109,10 +116,7 @@ def zero_pose(pairs):
     height = float(np.median([p[1] for p in planes]))
     if np.mean([n @ up > cos(radians(5)) and abs(h-height)<.02 for n,h in planes]) < .75:
         raise ValueError("carpet plane is changing at zero")
-    return dict(receiver=pairs[0][0]["src"], boot=pairs[0][0]["boot"], epoch=epoch,
-                q_xyzw=Rotation.concatenate([p[2] for p in pairs]).mean().as_quat().tolist(),
-                optical_up=up.tolist(), height_m=height,
-                start_us=pairs[0][0]["us"], zero_end_us=pairs[-1][0]["us"])
+    return dict(common,optical_up=up.tolist(),height_m=height)
 
 
 def fit_mount(observations):
