@@ -48,9 +48,13 @@ class ClockAlignment:
 
 
 class SensorPushReceiver:
-    def __init__(self, stream):
+    def __init__(self, stream, *, camera_enabled=None):
         self.stream = stream
-        self.boards = SensorBoardStatus(stream.service.state_dir)
+        if camera_enabled is None:
+            profile = getattr(stream.service, "stream_profile", {})
+            camera_enabled = bool(profile.get("camera_roles", ["front"]))
+        self.camera_enabled = camera_enabled
+        self.boards = SensorBoardStatus(stream.service.state_dir, camera_enabled=camera_enabled)
         path = stream.service.state_dir/'sensor-push.json'
         self.config = json.loads(path.read_text()) if path.exists() else None
         self.configured = self.config is not None
@@ -111,7 +115,9 @@ class SensorPushReceiver:
 
         from spider_actuator import configured, receive as receive_actuator
         direct = configured(self.config)
-        tokens = {"/sensors": token, "/camera": token}
+        tokens = {"/sensors": token}
+        if self.camera_enabled:
+            tokens["/camera"] = token
         if direct:
             tokens["/actuator"] = self.config["actuator_token"]
 
@@ -127,7 +133,7 @@ class SensorPushReceiver:
         from rear_transport_preview import messages_with_idle_recovery
         prior_clock = (None, None, None)
         camera_role = self.config.get("camera_role", "front")
-        if camera_role not in ("rear", "front"):
+        if self.camera_enabled and camera_role not in ("rear", "front"):
             raise ValueError("Invalid camera ingress role")
         async def receive(socket):
             nonlocal prior_clock
@@ -184,7 +190,7 @@ class SensorPushReceiver:
                         from device_routes import DeviceRoutes
                         def record_route():
                             DeviceRoutes(self.stream.service.state_dir/"device-routes.sqlite3").observe(
-                                packet["receiver_id"], peer[0], {"kind":"camera"})
+                                packet["receiver_id"], peer[0], {"kind": "camera" if self.camera_enabled else "sensor"})
                         await asyncio.to_thread(record_route)
                         socket._route_registered=True
                     if clock.boot != packet['boot_id']:
@@ -201,6 +207,7 @@ class SensorPushReceiver:
                         packet.pop("spider_motion", None)  # The actuator owns this field.
                     self.stream.publish(packet,received,received,capture_interval=interval)
                     self.metrics.update(packets=self.metrics['packets']+1,last_sequence=sequence,
+                                        receiver_id=packet["receiver_id"], last_wire_boot=packet["boot_id"],
                                         capture_age_upper_s=received-interval[0],
                                         clock_uncertainty_s=(interval[1]-interval[0])/2)
                     self.diagnostic(state='streaming',last_error=None)
@@ -248,8 +255,9 @@ class SensorPushReceiver:
             process.join()
             self.thread.join()
             self._delivery_queue.close()
-            self._image_thread.join()
-            self._images.close()
+            if self._images is not None:
+                self._image_thread.join()
+                self._images.close()
             if self._actuator is not None:
                 self._actuator_thread.join()
                 self._actuator.close()

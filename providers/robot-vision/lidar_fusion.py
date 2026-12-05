@@ -215,7 +215,7 @@ class LidarFusion:
             declarations = self.config if self.config.get("schema") == "robot.sensor-rig/2" else self.profile
             primary = next(iter(sensors(declarations, "camera")), {}) if declarations else {}
             if (packet.get("receiver_id") == self.service.config["camera"].get("source_id") and
-                    (role is None or role in primary.get("hardware", {}).get("wire_ids", []) or role == primary.get("facing"))):
+                    (not primary or role is None or role in primary["hardware"].get("wire_ids", []) or role == primary.get("facing"))):
                 role = self.service.primary_camera_role
                 packet = dict(packet, camera_id=role)
             if declarations and (not self.config.get("lidar") or self.config.get("schema") == "robot.sensor-rig/2"):

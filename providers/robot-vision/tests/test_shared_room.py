@@ -36,6 +36,36 @@ class SharedRoomTest(unittest.TestCase):
         t = time.monotonic()-delay
         return p,(t,t)
 
+    def test_camera_free_depth_is_published_with_fresh_body_orientation(self):
+        from dual_camera_feed import DualCameraFrames
+        from robot_profiles import model_definition
+        from vision_service import VisionService
+
+        identity = {"robot_id": "spider", "model": "lafvin-spider"}
+        model = model_definition(self.state, identity)
+        tick, interval = self.sample(boot="c3")
+        self.frame.zero(self.inputs, (tick, interval))
+        tick.update(camera_id="rear", lidar={"sensors": [{
+            "id": "spider-tof-1", "address_7bit": 43, "valid": True, "ready": True,
+            "resolution": 64, "observed_monotonic_us": 10000,
+            "sequence": 7, "distance_mm": [500] * 64, "target_status": [5] * 64}]})
+        service = SimpleNamespace(robot_identity=identity, robot_definition=model, sensor_profile=model["rig"],
+            legacy_rover=False, stream_profile={"camera_roles": []}, shared_room=self.frame,
+            sensor_ticks=SimpleNamespace(_push_snapshot=(tick, interval)),
+            stream_derivations=SimpleNamespace(enrich=lambda *args: None),
+            lidar=SimpleNamespace(status=lambda: {}), inventory=SimpleNamespace(observe=lambda *args: None))
+        feed = DualCameraFrames(lambda meta, image: VisionService._prepare_stream(service, meta, image))
+        with feed.subscribe() as subscriber:
+            feed.publish({"type": "sensor_tick", "sensor_tick": True, "image_available": False,
+                          "sensor_packet": tick, "capture_host_monotonic_interval_s": interval}, b"")
+            wire = subscriber.get(timeout=1)
+        metadata = json.loads(wire[8:])
+        self.assertNotIn("camera_id", metadata)
+        self.assertNotIn("camera_id", metadata["sensor_packet"])
+        self.assertEqual(tick["camera_id"], "rear")
+        self.assertEqual(len(metadata["lidar"]["world_hits"]), 64)
+        self.assertTrue(metadata["world_orientation"]["valid"])
+
     def test_room_and_zero_are_separate_per_robot(self):
         self.assertEqual(self.room["features"],[{"kind":"wall"}])
         self.assertEqual(self.room["atlas_id"],self.atlas)
