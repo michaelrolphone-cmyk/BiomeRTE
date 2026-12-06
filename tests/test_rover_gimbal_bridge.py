@@ -40,6 +40,18 @@ class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(first_read.body)['error'],
                          {'code': 'GIMBAL_UNAVAILABLE', 'message': 'Could not read the gimbal position.'})
 
+    async def test_scan_receipt_exposes_its_native_map(self):
+        pose = {'pan_deg': 0, 'tilt_deg': 0, 'scanning': True}
+        scan = {'map_id': 'local-scan-1', 'stationary_scan': {'active': True}}
+        query = AsyncMock(return_value={'availability': 'available', 'gimbal': pose,
+                                        **scan, 'private_detail': 'omit'})
+        start = {'type': 'gimbal', 'action': 'scan', 'enabled': True}
+        self.assertEqual(json.loads((await gimbal_control(query, start)).body), {'gimbal': pose, **scan})
+        read = {'type': 'gimbal', 'action': 'status'}
+        self.assertEqual(json.loads((await gimbal_control(query, read)).body), {'gimbal': pose})
+        query.return_value.update(map_id=' ', stationary_scan=[])
+        self.assertEqual(json.loads((await gimbal_control(query, start)).body), {'gimbal': pose})
+
     async def test_first_read_uses_paired_private_vision_query(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
