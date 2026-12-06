@@ -89,7 +89,8 @@ def metric_delta(before,after):
     return (front+rear)/2.,"opposed_sonar_translation_hypothesis"
 
 class MotionRecorder:
-    def __init__(self,path):
+    def __init__(self,path,hardware_revision=None):
+        self.hardware_revision=hardware_revision
         self.path=pathlib.Path(path)
         self.path.parent.mkdir(parents=True,exist_ok=True)
         self.events=queue.SimpleQueue()
@@ -118,7 +119,7 @@ class MotionRecorder:
             active_session=None
             last_prune=0.
             row=db.execute("SELECT payload FROM model WHERE id=1").fetchone()
-            model=MotionModel(json.loads(row[0]) if row else None)
+            model=MotionModel(json.loads(row[0]) if row else None,self.hardware_revision)
             previous=None
             sonar_history=[]
             timeline=[]

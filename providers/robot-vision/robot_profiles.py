@@ -67,6 +67,12 @@ def model_definition(state, identity, *, use_builtin=True, config=None):
     profile = identity["model"]
     builtin = MODELS.get(profile, profile + "-body-model.json") if use_builtin else None
     builtin_path = Path(__file__).with_name(builtin) if builtin else None
+    if profile == "rover" and use_builtin:
+        if config is None:
+            stored = Path(state) / "config.json"
+            config = json.loads(stored.read_text()) if stored.is_file() else {}
+        if config.get("hardware_revision") == "rover-c3-gimbal-v1":
+            builtin_path = Path(__file__).with_name("rover-gimbal-model.json")
     base = json.loads(builtin_path.read_text()) if builtin_path and builtin_path.is_file() else {}
     legacy_spider = False
     if profile == "lafvin-spider" and base:
@@ -81,6 +87,8 @@ def model_definition(state, identity, *, use_builtin=True, config=None):
             base.pop("mapping", None)
     if override.exists():
         model = json.loads(override.read_text())
+        if base.get("gimbal") and model.get("model_id") != base["model_id"]:
+            model = copy.deepcopy(base)
     elif base:
         model = copy.deepcopy(base)
     else:
@@ -153,7 +161,7 @@ def model_definition(state, identity, *, use_builtin=True, config=None):
             if mount.get("T_robot_sensor") is not None:
                 sensor.update(T_robot_sensor=mount["T_robot_sensor"], qualification=mount.get("qualification","installed_mount"))
     validate_rig(model["rig"])
-    installed = Path(state) / "sensor-rig.json"
+    installed = Path(state) / ("gimbal-sensor-rig.json" if model.get("gimbal") else "sensor-rig.json")
     if installed.is_file():
         from sensor_profile import installed_mounts
         config = json.loads(installed.read_text())

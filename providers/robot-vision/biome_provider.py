@@ -38,6 +38,10 @@ def contract_definitions():
     specs = [
         ("robot.descriptor", {}, "Declared sensors and locomotion, observed readiness and localized world."),
         ("robot.odometry", {}, "Latest body-frame motion delta, covariance, source and continuity epoch."),
+        ("robot.gimbal.status", {}, "Read the front pan/tilt target, settling state and scan status."),
+        ("robot.gimbal.set", {"pan_deg":field("int", True),"tilt_deg":field("int", True)},
+         "Aim the front head in body degrees, positive left and up. Pan ±60, tilt ±30."),
+        ("robot.gimbal.scan", {"enabled":field("bool", True)}, "Start or stop the front head raster scan."),
         ("robot.ahrs.align", {"stationary_up_imu":field("list",True),"left_turn_axis_imu":field("list",True),
             "forward_axis_imu":field("list"),"provenance":field("str",True)}, "Refine the IMU mount from stationary gravity, left-turn axis and surveyed body-forward direction."),
         ("robot.video.import.read", {"request": field("obj", True)}, "List recorded-video imports and available calibrations, or inspect a specific job."),
@@ -182,7 +186,7 @@ CONTRACTS = {item["name"] + ":" + str(item["version"]): item for item in contrac
 
 MUTATING_CONTRACTS = frozenset({
     "robot.video.import.write:1", "robot.motion.command:1", "robot.session.control:1",
-    "robot.vision.rig.configure:1",
+    "robot.vision.rig.configure:1", "robot.gimbal.set:1", "robot.gimbal.scan:1",
     "robot.camera.exposure.set:1",
     "robot.map.create:1", "robot.map.open:1", "robot.map.checkpoint:1",
     "robot.camera.light.set:1", "robot.ahrs.calibrate:1", "robot.ahrs.align:1",
@@ -557,7 +561,7 @@ def offer(cfg, contract, state):
     # can have effects even when some inputs to those contracts only inspect state.
     read_only = CONTRACTS[contract]["name"] in {
         "robot.descriptor", "robot.body.model", "robot.control.model", "robot.odometry",
-        "robot.motion.status", "robot.metric.status", "robot.sonar.snapshot", "robot.lidar.snapshot",
+        "robot.gimbal.status", "robot.motion.status", "robot.metric.status", "robot.sonar.snapshot", "robot.lidar.snapshot",
         "robot.ahrs.status", "robot.ahrs.snapshot", "robot.tof.status", "robot.tof.localize",
         "robot.radio.status", "robot.radio.localize", "robot.camera.light.status",
         "robot.camera.exposure.status", "robot.vision.schemas", "robot.vision.rig.status",
@@ -934,8 +938,18 @@ def serve(cfg):
             if retired_optics.intersection(registrations):
                 registrations = {name: rev for name, rev in registrations.items() if name not in retired_optics}
                 write_registered(registry, cfg, registrations, registrations)
-        defined = set(registrations)
         pending_withdrawals = worker_state / "query-withdrawals"
+        from robot_profiles import model_definition
+        identity = {"robot_id": cfg.get("robot_id","rover"), "model": cfg.get("model","rover")}
+        replacement = identity["robot_id"] == "rover" and bool(model_definition(Path(cfg["state"]), identity).get("gimbal"))
+        if replacement:
+            retired_opts = {"sonar", "imu", "radio", "ftm", "fixed_floor_contact"}
+            retired = {name: revision for name,revision in registrations.items() if requirement(name) in retired_opts}
+            if retired:
+                withdraw_registered_queries(remote, cfg, retired, pending_withdrawals)
+                registrations = {name: revision for name,revision in registrations.items() if name not in retired}
+                write_registered(registry, cfg, registrations, registrations)
+        defined = set(registrations)
         from query_publication import QueryPublications
         fast_queries = QueryPublications(remote, cfg, CONTRACTS, offer, write_registry_json, retry_diagnostic)
         def retire_query_revisions(revisions):
@@ -1055,13 +1069,13 @@ def serve(cfg):
                                                         skip=held | fast_queries.pending_names())
                     retry = retry or result
                     phase = "query and relay registry"
-                    for spec in relay_definitions:
+                    for spec in ([] if replacement else relay_definitions):
                         if stopping.is_set():return
                         define_once(spec)
                     if stopping.is_set():return
                     profile = stream_profile(cfg, status)
-                    if (profile.get("motion_stream") and "rear" not in profile["camera_roles"] and
-                            "spider.rear" not in retired_withdrawn):
+                    if ((replacement or profile.get("motion_stream")) and "rear" not in profile["camera_roles"] and
+                            "rear" not in retired_withdrawn):
                         prior = stream_offer(cfg, {})
                         prior["resource"] += ".rear"
                         prior["configuration"]["camera_id"] = "rear"
@@ -1076,7 +1090,7 @@ def serve(cfg):
                                 remote.call("cap.withdraw", {"provider":cfg["provider"], "resource":prior["resource"],
                                     "service":"robot-vision", "registrations":{prior["contract"]:entry["registration"]}})
                             write_registry_json(marker, {"resource":prior["resource"]})
-                        retired_withdrawn.add("spider.rear")
+                        retired_withdrawn.add("rear")
                     stopping.wait(5 if retry else cfg.get("health_seconds", 10))
                 except Exception as exc:
                     print("Vision advertisement retry:", phase, retry_diagnostic(exc), file=sys.stderr, flush=True)

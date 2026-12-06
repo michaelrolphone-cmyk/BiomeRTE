@@ -211,8 +211,12 @@ class CameraHTTPClient:
         # sources that do not have an HTTP endpoint.
         try:
             from device_routes import resolve_url
-            source = urlsplit(resolve_url(self._camera.get("url", ""), self._camera))
             configured = self._config.get("base_url")
+            resolved = resolve_url(self._camera.get("url", ""), self._camera)
+            if (not resolved and not configured and self._camera.get("capture_transport") == "websocket_push"
+                    and self._camera.get("route_registry") and self._camera.get("device_id")):
+                raise CameraHTTPError("camera_route_unavailable")
+            source = urlsplit(resolved)
             if configured:
                 base = urlsplit(configured)
                 if base.username is not None or base.password is not None:

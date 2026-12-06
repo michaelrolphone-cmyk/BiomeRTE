@@ -175,7 +175,22 @@ class RangeWorld:
                 "SELECT robot,map,data FROM range_links WHERE world=? AND rev<=? ORDER BY rev",
                 (self.world_id, revision))}
 
-    def put_frames(self, robot, map_id, frames, anchor=None):
+    def survey_zero_applied(self, robot, request_id, survey_revision):
+        with self.lock:
+            return self.db.execute(
+                "SELECT 1 FROM range_links WHERE world=? AND robot=? AND json_extract(data,'$.zero_id')=? "
+                "AND json_extract(data,'$.survey_revision')=? LIMIT 1",
+                (self.world_id, robot, request_id, survey_revision)).fetchone() is not None
+
+    def anchor_submap(self, robot, map_id, transform, survey_revision, request_id):
+        def write(revision):
+            data = dict(T_world_submap=rigid_transform(transform), method="gimbal_surveyed_start_enu",
+                        survey_revision=survey_revision, zero_id=request_id, revision=revision)
+            self.db.execute("INSERT INTO range_links VALUES(?,?,?,?,?)",
+                            (self.world_id, robot, map_id, revision, encoded(data)))
+        return self._write(write)
+
+    def put_frames(self, robot, map_id, frames, anchor=None, *, allow_first_origin=True):
         def write(revision):
             links = self.links(revision)
             evidence = None
@@ -186,7 +201,7 @@ class RangeWorld:
                     raise ValueError("survey_anchor_provenance_required")
                 evidence = dict(T_world_submap=rigid_transform(anchor["T_world_submap"]), method="survey_pose_zero",
                                 survey_revision=anchor["survey_revision"], zero_id=anchor["zero_id"], revision=revision)
-            elif not links:
+            elif not links and allow_first_origin:
                 evidence = dict(T_world_submap=np.eye(4).tolist(), method="first_range_submap", revision=revision)
             if evidence is not None:
                 self.db.execute("INSERT INTO range_links VALUES(?,?,?,?,?)",

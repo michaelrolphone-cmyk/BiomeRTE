@@ -25,9 +25,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/identity.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody. Placement-bound output handoff and operator custody.",
+      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody. Placement-bound output handoff and operator custody. Drive acknowledgments include the validated resource from their bound descriptor.",
       "bytes": 20650,
-      "packaged_sha256": "22015322fc4ae676c8213756787e2e43cfdc144ffe4f25c05a2a65a1a8566181",
+      "packaged_sha256": "458cf591d4b14513d0ba6c6c4115ea77b4a2fe4bf663886107281331d5ef4a11",
       "path": "biomerte/rover.py",
       "sha256": "9a47811b473fa385a724d910024ac319010b7ef43b259859ebb2b2c93bda3af1",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/biomerte/rover.py"
@@ -99,9 +99,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_routes.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained. Local navigation shares the paired output stream under robot-session custody.",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained. Local navigation shares the paired output stream under robot-session custody. The configured output stream binds the C3 drive resource.",
       "bytes": 25244,
-      "packaged_sha256": "04d71042d68874b2c24ed4f695ee6fdc322c813953be9cf6ea1e60eb30fbc66f",
+      "packaged_sha256": "584478c1173ee7ea3d95e0d35bafadfb0034fc662bb169497692b20d2c05b7cd",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"
@@ -115,16 +115,17 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_transport.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody. Spider browser sockets bind the local provider placement at connection.",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody. Spider browser sockets bind the local provider placement at connection. The driving rover serves resource-qualified control state and gimbal capabilities.",
       "bytes": 25599,
-      "packaged_sha256": "06891dd7fb67dde712ab06e0b16176d9853e1a5f33ac1bcbc29c3939fcf2cbd3",
+      "packaged_sha256": "4f6598a293e560ed2e21b3f38094c0508c961d8bd1d18f8b48e2a560a0432ca0",
       "path": "site_bridge.py",
       "sha256": "7e1724fd22caf289e275dbcc763a916a7c8b8ceb07393bf5a769eb1e9a30c217",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/site_bridge.py"
     },
     {
+      "adaptations": "Survey zero verifies a scan reference from the private rover vision socket.",
       "bytes": 1386,
-      "packaged_sha256": "f34712c47d2ce4fa342447eedfe6a41bba40ca57f7aa757f9c49b5443257d86b",
+      "packaged_sha256": "d157e814a78695f288c01ce15b1dd582024a86663ae230cdceb6bbe7771a2018",
       "path": "survey_zero.py",
       "sha256": "0e4f258ba867f11e2c7a971f7396201db8e3770de65296d5305db086671e759f",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/survey_zero.py"

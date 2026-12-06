@@ -454,7 +454,7 @@ async def run():
     clock=ControlClock()
     clock_start=asyncio.create_task(clock.start())
     rover=FreshRover(remote,{'robot.vision.stream:1':'robotvision.mac.ae3c74c06d1909a1ccdc',
-                           'device.outputs.stream:1':'relay6ch.30eda0d95f24'},task='rover-site-server',clock=clock)
+                           'device.outputs.stream:1':'stepper.c3.146393940f28'},task='rover-site-server',clock=clock)
     rover.local_router=local_router(os.environ.get('BIOMERTE_LOCAL_STREAM_ROUTER'))
     if rover.local_router:
         if not hasattr(rover,'require_provider_ready'):

@@ -152,7 +152,29 @@ class PoseGraph:
         rig = profile.get("sensors", ())
         sensors = {s["facing"]: s for s in rig if s.get("type") == "lidar"}
         points, origins, zones, sides, heads = [], [], [], [], []
+        parked = getattr(self.service, "parked_head", None)
+        proof = None
+        if parked:
+            from rover_gimbal import capture_mount
+            for raw in packet["lidar"].get("sensors", ()):
+                if raw.get("id") != "front" or capture_mount(self.service.robot_definition["gimbal"], raw) is None:
+                    continue
+                head = raw["gimbal"]
+                end = raw["observed_monotonic_us"]
+                start = raw.get("integration_start_monotonic_us", max(0, end-300000))
+                if type(start) is not int or not 0 <= start <= end <= packet["capture_monotonic_us"]:
+                    return
+                bounds = (interval[0] - (packet["capture_monotonic_us"]-start)/1e6,
+                          interval[1] - (packet["capture_monotonic_us"]-end)/1e6)
+                # Network sampling is independent of the pose/database lock. Capture
+                # can continue on the push and JPEG lanes while a board reconnects.
+                proof = parked.bracket(map_id, (head["pan_deg"], head["tilt_deg"]), bounds)
+                if proof and proof.get("defer"):
+                    return
+                break
         with self.lock:
+            if proof and proof["anchor"] is not parked.anchor:
+                proof = None
             if map_id != self.service.map_id:
                 return
             if self.map_id != map_id:
@@ -165,6 +187,10 @@ class PoseGraph:
                 transform = mount.get("T_body_sensor") if mount.get("validated") is True else None
                 if transform is None and sensor.get("qualification") in ("measured", "validated", "calibrated"):
                     transform = sensor.get("T_robot_sensor")
+                gimbal = getattr(self.service, "robot_definition", {}).get("gimbal")
+                if gimbal is not None and sensor and sensor["facing"] == "front":
+                    from rover_gimbal import capture_mount
+                    transform = capture_mount(gimbal, raw)
                 if transform is None:
                     continue
                 matrix = np.asarray(rigid_transform(transform))
@@ -201,13 +227,16 @@ class PoseGraph:
                 origin = body[:3,3]
                 end = origin + sample["distance_m"] * body[:3,0]
                 sonar.append({"id": sample["id"], "origin": origin.tolist(), "end": end.tolist()})
-            self.register(points, origins, normals, prior, stamp, sorted(set(heads)), sonar)
+            self.register(points, origins, normals, prior, stamp, sorted(set(heads)), sonar, proof)
+            if proof and self.state.get("source") == "lidar_scan_match" and self.state.get("observed_monotonic_s") == stamp:
+                parked.matched(map_id, proof, self.pose)
 
-    def register(self, points, origins, normals, prior, stamp, heads, sonar=()):
+    def register(self, points, origins, normals, prior, stamp, heads, sonar=(), proof=None):
         """Match a body-frame scan, reject deficient geometry, and persist accepted keyframes."""
         fit = None
-        pose = prior
-        if self.frames:
+        held = proof is not None and proof["pose"] is not None
+        pose = proof["pose"] if held else prior
+        if self.frames and not held:
             # Local keyframes also bound the work of one scan on long runs.
             nearest = sorted(self.frames, key=lambda f: np.linalg.norm(np.asarray(f["pose"])[:2, 3]-prior[:2, 3]))[:12]
             reference = np.concatenate([transform_points(f["pose"], f["ends"]) for f in nearest])
@@ -219,18 +248,22 @@ class PoseGraph:
                 return
             pose, fit = match
         self.pose = pose
-        self.state = dict(valid=fit is not None, status="tracking" if fit else "submap_origin",
-                          source="lidar_scan_match" if fit else "first_lidar_scan", T_submap_body=pose.tolist(),
+        self.state = dict(valid=held or fit is not None, status="tracking" if held or fit else "submap_origin",
+                          source="drive_idle_window" if held else ("lidar_scan_match" if fit else "first_lidar_scan"), T_submap_body=pose.tolist(),
                           covariance=fit.get("covariance_xy_yaw") if fit else None, observed_monotonic_s=stamp,
                           robot_id=self.robot, map_id=self.map_id, units="m", fit=fit)
         last = self.frames[-1] if self.frames else None
         edges = []
         if last:
             delta = coordinates(relative(last["pose"], pose))
-            if (np.linalg.norm(delta[:2]) < .10 and abs(delta[2]) < math.radians(8)
+            if held:
+                view = [*proof["drive"][:2], *proof["angles"]]
+                if any(f.get("parked_view") == view for f in self.frames[-64:]):
+                    return
+            elif (np.linalg.norm(delta[:2]) < .10 and abs(delta[2]) < math.radians(8)
                     and 0 <= time.time()-last["observed_at"] < 3):
                 return
-            edges.append(dict(source="scan_to_submap", **{"from": last["key"]},
+            edges.append(dict(source="drive_idle_window" if held else "scan_to_submap", **{"from": last["key"]},
                               delta=delta.tolist(), sigma=[.04, .04, .035]))
         if last:
             old, new = last.get("odometry"), self.odom_factor
@@ -260,8 +293,10 @@ class PoseGraph:
                      ends=np.asarray(points).tolist(), normals=np.asarray(normals).tolist(),
                      observed_at=time.time(), heads=heads, edges=edges, sonar=list(sonar), camera=camera,
                      odometry=self.odom_factor, ahrs=self.attitude_factor)
+        if held:
+            frame["parked_view"] = [*proof["drive"][:2], *proof["angles"]]
         changed = [frame]
-        if key >= 5:
+        if key >= 5 and not held:
             candidates = [f for f in self.frames[:-4] if np.linalg.norm(np.asarray(f["pose"])[:2, 3]-pose[:2, 3]) <= .4]
             if candidates:
                 ref = candidates[0]
@@ -280,7 +315,10 @@ class PoseGraph:
             anchor = None
         writes = [f for f in changed if f["key"] >= key or not np.allclose(
             f["pose"],self.frames[f["key"]]["pose"],rtol=0.,atol=1e-8)]
-        self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor)
+        if getattr(self.service, "robot_definition", {}).get("gimbal"):
+            self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor, allow_first_origin=False)
+        else:
+            self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor)
         self.frames = changed if len(changed) > 1 else self.frames + [frame]
         self.pose = np.array(frame["pose"])
         self.state["T_submap_body"] = self.pose.tolist()

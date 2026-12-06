@@ -98,10 +98,19 @@ class Rover:
 
     def broadcast(self, lane, message):
         if lane == 'control':
+            metadata, _ = decode(message)
+            if metadata.get('type') == 'ack':
+                descriptor = self.descriptors.get('device.outputs.stream:1', {})
+                resource = descriptor.get('resource')
+                if (not resource or resource != self.resources.get('device.outputs.stream:1') or
+                        any(metadata.get(key) != descriptor.get(key) for key in ('authority', 'generation', 'epoch')) or
+                        metadata.get('resource', resource) != resource):
+                    return
+                metadata['resource'] = resource
+                message = json.dumps(metadata)
             observer = getattr(self, 'output_battery', None)
             owner = getattr(self, 'drive_owner', None)
             if observer is not None or owner is not None:
-                metadata, _ = decode(message)
                 if observer is not None:
                     observer.observe(metadata)
                 if owner is not None and getattr(self, 'drive_guard', None) is not None:
