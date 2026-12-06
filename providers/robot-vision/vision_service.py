@@ -119,6 +119,8 @@ class VisionService:
         def observe_control(value, received):
             self.drive_response.control(value, received)
             self.odometry.applied(value, received)
+            if self.range_graph and self.range_graph.stationary:
+                self.range_graph.stationary.applied(value)
         self.applied_controls = AppliedControlStream(self.motion_events, config.get('motion_control_stream'), observe_control)
         from leased_maps import LiveMap
         self.live_maps = LiveMap(world=True)
@@ -152,6 +154,7 @@ class VisionService:
         self.camera = camera or CameraSource({**config["camera"], "include_radio": self.radio is not None})
         from camera_telemetry import CameraHTTPClient
         control_camera = config["camera"]
+        self.gimbal_command_lock = threading.Lock()
         self.parked_head = None
         private = self.state_dir / "gimbal-control-private.json"
         if self.robot_definition.get("gimbal") and private.is_file():

@@ -103,7 +103,14 @@ async def gimbal_control(query, body):
             any(type(gimbal.get(key)) not in (int, float) for key in ('pan_deg', 'tilt_deg'))):
         return web.json_response({'error': {'code': 'GIMBAL_UNAVAILABLE',
             'message': 'Camera has not reported a gimbal position.'}}, status=503)
-    return web.json_response({'gimbal': gimbal})
+    reply = {'gimbal': gimbal}
+    if action == 'scan' and result.get('availability') == 'available':
+        map_id = result.get('map_id')
+        if isinstance(map_id, str) and map_id.strip():
+            reply['map_id'] = map_id
+        if isinstance(result.get('stationary_scan'), dict):
+            reply['stationary_scan'] = result['stationary_scan']
+    return web.json_response(reply)
 
 
 class SiteBridge:
