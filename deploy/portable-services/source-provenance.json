@@ -115,9 +115,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_transport.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody. Spider browser sockets bind the local provider placement at connection. The driving rover serves resource-qualified control state and gimbal capabilities.",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody. Spider browser sockets bind the local provider placement at connection. The driving rover serves resource-qualified control state and gimbal capabilities. Gimbal controls use the paired driving rover vision endpoint.",
       "bytes": 25599,
-      "packaged_sha256": "4f6598a293e560ed2e21b3f38094c0508c961d8bd1d18f8b48e2a560a0432ca0",
+      "packaged_sha256": "8071cbe16019a59334c7b652069edbe75dbb42e6817c468a4a565513597fef39",
       "path": "site_bridge.py",
       "sha256": "7e1724fd22caf289e275dbcc763a916a7c8b8ceb07393bf5a769eb1e9a30c217",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/site_bridge.py"

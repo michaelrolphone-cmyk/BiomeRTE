@@ -181,7 +181,8 @@ async def run(config):
     light = CameraLight(config["camera_light"]["url"], resolve_url=resolve_light)
     bridge = SiteBridge(rover, derived(secret, "rover-site"), config["channels"],
         snapshot=map_snapshot(rover), intent_ttl_ms=config.get("intent_ttl_ms", 500),
-        camera_light=light, survey_zero=survey_adapter(host_io, robot_id="rover"))
+        camera_light=light, survey_zero=survey_adapter(host_io, robot_id="rover"),
+        gimbal_query=lambda action, inputs: asyncio.to_thread(host_io.gimbal, action, inputs))
     application = bridge.app()
     @web.middleware
     async def health(request, handler):

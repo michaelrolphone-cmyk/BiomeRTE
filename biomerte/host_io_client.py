@@ -267,6 +267,9 @@ class HostIOClient:
     def refresh_routes(self):
         return self._call("routes.refresh")["result"]
 
+    def gimbal(self, action, inputs):
+        return self._call("rover.gimbal", action=action, inputs=inputs)["result"]
+
     def survey_zero(self, world_id, request_id, *, robot_id=None):
         args = {"robot_id": robot_id} if robot_id else {}
         return self._call("survey.zero", world_id=world_id, request_id=request_id, **args)["result"]
