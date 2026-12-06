@@ -478,13 +478,22 @@ class ReplacementTests(unittest.TestCase):
         import sys
         svc=self.service
         session=uuid4().hex
+        from lidar_fusion import zone_points, vl53l5cx_optics
         rows=[]
+        extended=[]
         inputs=[]
         for idx,angle in enumerate((0,30)):
             t=1005000 + idx*800000
+            native=self.head_packet(t/1e6,angle,0,[35,37,38])["lidar"]["sensors"][0]
+            old_model=dict(svc.robot_definition["gimbal"],pan_positive="left",tilt_positive="up")
+            old=np.asarray(capture_mount(old_model,native))
+            xyz=[(old[:3,:3] @ point["xyz_sensor_m"]+old[:3,3]).tolist()
+                 for point in zone_points(native,vl53l5cx_optics(),t)]
             rows.append(dict(key=idx,parked_view=[session,RECEIVER,"s3-1",angle,0],heads=["front"],
-                             pose_source="operator_stationary",capture_monotonic_us=t,last_fill_monotonic_us=t+300000,
-                             pose=np.eye(4).tolist(),ends=[[1,0,0]],origins=[[0,0,0]],normals=[[0,0,0]],zones=[35]))
+                             pose_source="operator_stationary",capture_monotonic_us=t,
+                             pose=np.eye(4).tolist(),ends=xyz[:2],origins=[[0,0,0]]*2,normals=[[0,0,0]]*2,zones=[35,37]))
+            extended.append(dict(rows[-1],ends=xyz,origins=[[0,0,0]]*3,normals=[[0,0,0]]*3,zones=[35,37,38],
+                                 last_fill_monotonic_us=t+300000))
             for j in range(3):
                 tick=t+j*100000
                 raw=self.head_packet(tick/1e6,angle,0,[35,36])["lidar"]["sensors"][0]
@@ -493,7 +502,8 @@ class ReplacementTests(unittest.TestCase):
                 inputs.append(dict(file=path.name,frame_id=f"s3-1:{tick}",receiver_id=RECEIVER,boot_id="s3-1",
                     capture_monotonic_us=tick,camera_id="front",width=1280,height=720,
                     pan_deg=angle,tilt_deg=0,scanning=True,raw=raw))
-        source=svc.range_world.put_frames("rover",svc.map_id,rows,allow_first_origin=False)
+        svc.range_world.put_frames("rover",svc.map_id,rows,allow_first_origin=False)
+        source=svc.range_world.put_frames("rover",svc.map_id,extended,allow_first_origin=False)
         archive=self.state/"manifest.jsonl"
         archive.write_text("".join(json.dumps(row)+"\n" for row in inputs))
         class Estimator:
@@ -515,12 +525,17 @@ class ReplacementTests(unittest.TestCase):
             before=archive.read_bytes()
             preview=replay(False)
             self.assertEqual(svc.range_world.revision,source)
-            self.assertEqual(preview["zone_evidence"],{"consistent":4})
+            self.assertEqual(preview["zone_evidence"],{"consistent":4,"single":4})
+            self.assertEqual(preview["range_counts"]["native_tick_zones_recovered_beyond_jpegs"],4)
+            depth = reconstruct(svc.range_world,svc.map_id,session,source,source,archive,svc.robot_definition,
+                                self.state,depth_only=True)
+            self.assertEqual(depth["orientations"],{"commanded_gimbal":2})
+            self.assertEqual(depth["camera"]["status"],"not_used")
             committed=replay(True)
             self.assertEqual(committed["revision"], source+1)
             self.assertEqual(committed["orientations"],{"camera_pure_rotation":2})
             self.assertEqual(archive.read_bytes(),before)
-            self.assertEqual(list(svc.range_world.frames(source,"rover",svc.map_id).values()),rows)
+            self.assertEqual(list(svc.range_world.frames(source,"rover",svc.map_id).values()),extended)
             with self.assertRaisesRegex(ValueError,"changed_before"):
                 replay(True)
             inputs[2]["boot_id"]="wrong"

@@ -33,3 +33,8 @@ The default assumes the pivot and LiDAR optical center coincide, with zero body-
 
 
 A local scan stores its projection convention beside its keyframes. To correct a retained scan from the first stationary-mapping release, stop the scan and run `reproject_stationary.py` with the rover state directory, exact map and session IDs, and the submap's last updated range revision. Preview the affected keyframes, then add `--apply` to append the corrected projection. The original acquisition remains available at the source revision. The replay accepts only original, unregistered frames from that single enrolled head and session.
+
+
+For a session with an archived authenticated capture manifest, `replay_stationary_capture.py` verifies camera and depth records against their enrolled receiver, original boot, view identities and acquisition interval. The original native range-frame revision history supplies additional measured zones when a JPEG did not carry that sensor tick. The replay merges observations by zone and device tick. At a table edge, competing near/far measurements remain available in the evidence and are withheld from the displayed cloud and occupancy. Independently camera-supported angles and validated mechanical response interpolations carry distinct sources.
+
+Use `--depth-consensus-only` to apply repeated-depth correction using the installed gimbal directions while an independent optical fit is pending. A later visual reconstruction can reference that provisional revision for the complete sign-corrected angular preview. Both operations require the original map, session and source revision and an expected current submap revision. Applying an accepted reconstruction appends a new revision.

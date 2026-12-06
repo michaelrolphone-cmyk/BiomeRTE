@@ -146,46 +146,115 @@ def fit_camera(photos, heads, model, state, sidecar=None):
     return estimator,summary,sum(used.values()),sum(transit.values()),provenance
 
 
-def reconstruct(world, map_id, session, source_revision, expected_map_revision, manifest, model, state, *, apply=False):
+def range_observations(world, map_id, session, revision, model, ranges, heads):
+    axis = projection(model)
+    optics = dict(vl53l5cx_optics(),flip_x=axis["flip_x"],flip_y=axis["flip_y"])
+    observations = {}
+    counts = Counter()
+    def add(tick, aim, zone, ray, depth, source):
+        key = (tick,aim)
+        values = observations.setdefault(key,{})
+        counts[source] += 1
+        if zone in values:
+            before = values[zone]
+            if abs(before[1]-depth) > .00051 or not np.allclose(before[0],ray,atol=1e-5):
+                raise ValueError("conflicting_native_range_for_tick_and_zone")
+            counts["same_tick_zone_in_both"] += 1
+        else:
+            values[zone] = ray,depth
+    for tick,(capture,raw) in ranges.items():
+        pose = raw["gimbal"]
+        for point in zone_points(raw,optics,capture):
+            xyz = np.asarray(point["xyz_sensor_m"])
+            if np.linalg.norm(xyz) <= 4.1:
+                add(tick,(pose["pan_deg"],pose["tilt_deg"]),str(point["zone"]),
+                    (xyz/point["depth_m"]).tolist(),point["depth_m"],"jpeg_packet_zones")
+    # Original frames extended their zone list only on the native exposure that
+    # filled a previously empty cell. Each range_frames revision retains that
+    # tick and the previous geometry, including cells never sampled with a JPEG.
+    with world.lock:
+        versions = list(world.db.execute("SELECT key,data FROM range_frames WHERE world=? AND robot=? AND map=? "
+                 "AND rev<=? ORDER BY key,rev",(world.world_id,"rover",map_id,revision)))
+    recorded = {}
+    for key,data in versions:
+        f = json.loads(data)
+        view = f.get("parked_view",[])
+        if len(view) != 5 or view[0] != session or view[1] != "rover-gimbal-s3":
+            raise ValueError("mixed_historical_range_identity")
+        known = recorded.setdefault(key,set())
+        tick = f["last_fill_monotonic_us"] if known else f["capture_monotonic_us"]
+        aim = tuple(view[-2:])
+        if tick in heads and heads[tick] != (*aim,True):
+            raise ValueError("conflicting_native_range_pose")
+        heads[tick] = (*aim,True)
+        original_axis = f.get("projection",dict(pan_positive="left",tilt_positive="up",flip_x=True,flip_y=True))
+        old = f.get("head_mount")
+        if old is None:
+            old_model = dict(model,pan_positive=original_axis["pan_positive"],tilt_positive=original_axis["tilt_positive"])
+            old = capture_mount(old_model,dict(observed_monotonic_us=tick,gimbal=dict(
+                observed_monotonic_us=tick,settled=True,pan_deg=aim[0],tilt_deg=aim[1])))
+        optical = (np.asarray(f["ends"])-np.asarray(f["origins"])) @ np.asarray(old)[:3,:3]
+        for zone,xyz in zip(f["zones"],optical,strict=True):
+            if zone in known:
+                continue
+            known.add(zone)
+            depth = round(1000*xyz[2])/1000
+            if depth < .02 or abs(xyz[2]-depth) > 1.e-5:
+                raise ValueError("original_range_is_not_a_native_axial_millimetre")
+            ray = xyz/xyz[2]
+            for index,k in enumerate(("flip_x","flip_y")):
+                if axis[k] != original_axis[k]:
+                    ray[index] = -ray[index]
+            add(tick,aim,str(zone),ray.tolist(),depth,"native_keyframe_zones")
+    counts["native_tick_zones_recovered_beyond_jpegs"] = counts["native_keyframe_zones"] - counts["same_tick_zone_in_both"]
+    counts["distinct_tick_zones"] = sum(map(len,observations.values()))
+    return observations,dict(counts)
+
+
+def reconstruct(world, map_id, session, source_revision, expected_map_revision, manifest, model, state, *, apply=False, depth_only=False):
     robot = "rover"
     if ("rover",map_id) in world.links(world.revision):
         raise ValueError("stationary_map_already_registered")
     source = list(world.frames(source_revision,robot,map_id).values())
     photos,ranges,heads,manifest_hash,digest = read_capture(manifest,source,session,model["gimbal"])
+    observations,range_counts = range_observations(world,map_id,session,source_revision,model["gimbal"],ranges,heads)
     exposure_file = manifest.with_name("native-exposure-gimbal.v1.jsonl")
-    estimator,summary,settled,transit,origins = fit_camera(photos,heads,model,state,exposure_file)
+    prior = list(world.frames(expected_map_revision,robot,map_id).values())
+    prior_provisional = (expected_map_revision if prior and all(f.get("archive_replay",{}).get("analysis_kind")
+                           == "depth_consensus_commanded_angles" for f in prior) else None)
+    if depth_only:
+        estimator,summary,settled,transit,origins = None,{"status":"not_used","solved_views":0},0,0,{}
+        analysis = "depth_consensus_commanded_angles"
+    else:
+        estimator,summary,settled,transit,origins = fit_camera(photos,heads,model,state,exposure_file)
+        analysis = "visual_rotation_and_depth_consensus"
     frames = {tuple(f["parked_view"][-2:]):{k:v for k,v in f.items() if k not in (
             "zone_evidence","zone_rays","zone_selection","archive_replay")} for f in source}
     axis = projection(model["gimbal"])
-    optics = dict(vl53l5cx_optics(),flip_x=axis["flip_x"],flip_y=axis["flip_y"])
-    for tick,(capture,raw) in sorted(ranges.items()):
-        pose = raw["gimbal"]
-        aim = pose["pan_deg"],pose["tilt_deg"]
+    for (tick,aim),values in sorted(observations.items()):
         if aim not in frames:
-            continue
+            raise ValueError("range_observation_outside_original_view")
         original = frames[aim]
-        mount = capture_mount(model["gimbal"],raw)
-        estimate = estimator.rotation_for(*aim)
+        mount = capture_mount(model["gimbal"],dict(observed_monotonic_us=tick,gimbal=dict(
+            observed_monotonic_us=tick,settled=True,pan_deg=aim[0],tilt_deg=aim[1])))
+        estimate = estimator.rotation_for(*aim) if estimator else None
         if estimate:
             estimate = dict(estimate,boot_id=original["parked_view"][2],session_id=session,
                             rgb_evidence={fid:origins[fid] for fid in estimate.get("frame_ids",()) if fid in origins})
         applied = visual_mount(model["gimbal"],estimate["R_neutral_from_optical"]).tolist() if estimate else mount
         proof = dict(head_tick=tick,head_mount=applied,side=8,depths={},rays={},camera_rotation=estimate,
-                     angular_status=estimate["source"] if estimate else "awaiting_visual_orientation")
-        for point in zone_points(raw,optics,capture):
-            xyz = np.asarray(point["xyz_sensor_m"])
-            if np.linalg.norm(xyz) <= 4.1:
-                zone = str(point["zone"])
-                proof["depths"][zone] = point["depth_m"]
-                proof["rays"][zone] = (xyz/point["depth_m"]).tolist()
+                     angular_status=estimate["source"] if estimate else "commanded_gimbal" if depth_only else "awaiting_visual_orientation")
+        for zone,(ray,depth) in values.items():
+            proof["depths"][zone] = depth
+            proof["rays"][zone] = ray
         if proof["depths"]:
             frames[aim] = range_evidence(dict(original,commanded_mount=mount,projection=axis),proof)
     if any(not f.get("zone_evidence") for f in frames.values()):
         raise ValueError("archive_missing_original_range_view")
     for frame in frames.values():
         frame["archive_replay"] = dict(schema="rover.stationary-rgb-tof-replay/1",manifest_sha256=manifest_hash,capture_sha256=digest,
-                source_revision=source_revision, rgb_pose_evidence_counts=dict(Counter(origins.values())),
-                range_evidence="distinct_native_tof_exposure_ticks")
+                source_revision=source_revision,analysis_kind=analysis,provisional_revision=prior_provisional, rgb_pose_evidence_counts=dict(Counter(origins.values())),
+                range_evidence="distinct_native_tof_exposure_ticks",range_counts=range_counts)
     def current_rev(revision):
         return next((r for robot_,mid,_,r in world.submaps(revision) if (robot_,mid)==("rover",map_id)),None)
     def guard(revision):
@@ -193,18 +262,25 @@ def reconstruct(world, map_id, session, source_revision, expected_map_revision, 
             raise ValueError("range_map_changed_before_replay")
     guard(world.revision)
     revised = expected_map_revision
-    if apply:
+    duplicate = bool(prior) and all(f.get("archive_replay",{}).get("capture_sha256") == digest and
+        f.get("archive_replay",{}).get("analysis_kind") == analysis and f.get("projection") == axis
+        for f in prior)
+    # Recompute visual estimates when a newer independent calibration has been qualified.
+    already_applied = duplicate and depth_only
+    if apply and not already_applied:
         def write(revision):
             guard(revision-1)
             world.db.executemany("INSERT INTO range_frames VALUES(?,?,?,?,?,?)",[
                 (world.world_id,robot,map_id,f["key"],revision,encoded(f)) for f in frames.values()])
         revised = world._write(write)
     return dict(map_id=map_id,session_id=session,manifest_sha256=manifest_hash,capture_sha256=digest,source_revision=source_revision,
-                previous_map_revision=expected_map_revision,revision=revised,applied=apply,
+                previous_map_revision=expected_map_revision,revision=revised,applied=apply and not already_applied,already_applied=already_applied,analysis_kind=analysis,
                 settled_rgb_frames=settled,transit_rgb_frames=transit,tof_ticks=len(ranges),keyframes=len(frames),
                 orientations=dict(Counter(f["angular_status"] for f in frames.values())),
                 zone_evidence=dict(Counter(z["status"] for f in frames.values() for z in f["zone_selection"].values())),
-                camera=summary)
+                range_counts=range_counts,camera=summary,
+                views=[dict(pan=aim[0],tilt=aim[1],angular_status=f["angular_status"],
+                    depths=dict(Counter(s["status"] for s in f["zone_selection"].values()))) for aim,f in frames.items()])
 
 
 if __name__ == "__main__":
@@ -215,6 +291,7 @@ if __name__ == "__main__":
     parser.add_argument("--session-id",required=True)
     parser.add_argument("--source-revision",type=int,required=True)
     parser.add_argument("--expected-map-revision",type=int,required=True)
+    parser.add_argument("--depth-consensus-only",action="store_true")
     parser.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     state=args.state.expanduser()
@@ -227,6 +304,6 @@ if __name__ == "__main__":
                      mapping.get("resolution_m",.1))
     try:
         print(json.dumps(reconstruct(world,args.map_id,args.session_id,args.source_revision,args.expected_map_revision,
-                                     args.manifest,model,state,apply=args.apply)))
+                                     args.manifest,model,state,apply=args.apply,depth_only=args.depth_consensus_only)))
     finally:
         world.close()

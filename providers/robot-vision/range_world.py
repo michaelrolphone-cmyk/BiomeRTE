@@ -165,7 +165,9 @@ class RangeWorld:
                     source = ("camera_and_calibrated_response" if visual and response else
                               "camera_rotation" if visual else "calibrated_head_response" if response else
                               "awaiting_visual_orientation" if withheld else "commanded_gimbal")
-                self._local_surfaces[key] = dict(points=[point.round(4).tolist() for point in points],
+                earlier = {f.get("archive_replay",{}).get("provisional_revision") for f in frames.values()}
+                provisional = earlier.pop() if len(earlier) == 1 else None
+                self._local_surfaces[key] = dict(provisional_revision=provisional,points=[point.round(4).tolist() for point in points],
                     visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source,
                     zone_evidence_counts=dict(evidence), response_keyframe_count=response, withheld_keyframe_count=withheld)
                 if len(self._local_surfaces) > 16:
@@ -204,7 +206,7 @@ class RangeWorld:
             sample = [points[i * len(points) // count] for i in range(count)]
             local.append(dict(robot_id=item["robot_id"], map_id=item["map_id"], keyframe_count=item["keyframe_count"],
                               visual_keyframe_count=cloud["visual_keyframe_count"],pose_source=cloud["pose_source"],
-                              zone_evidence_counts=cloud["zone_evidence_counts"],
+                              zone_evidence_counts=cloud["zone_evidence_counts"],provisional_revision=cloud["provisional_revision"],
                               response_keyframe_count=cloud["response_keyframe_count"],
                               withheld_keyframe_count=cloud["withheld_keyframe_count"],
                               point_count=len(points), voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
