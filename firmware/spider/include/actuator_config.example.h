@@ -8,3 +8,7 @@
 #define SPIDER_ACTUATOR_ID "spider-actuator"
 #define SPIDER_ACTUATOR_TOKEN ""
 #define SPIDER_ROVER_CONTROL_SECRET ""
+
+// Optional limits for Servo1, Servo3, Servo5 and Servo7. Use the installed servos' specification.
+// #define SPIDER_HIP_PULSE_MIN_US 1000
+// #define SPIDER_HIP_PULSE_MAX_US 2000
