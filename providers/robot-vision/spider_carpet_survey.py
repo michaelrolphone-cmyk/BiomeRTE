@@ -1170,6 +1170,7 @@ def main():
     recovery.add_argument("--survey",required=True)
     recovery.add_argument("--origin-witness",required=True)
     recovery.add_argument("--support-scan",default="post-step-support")
+    recovery.add_argument("--continue-support",help="extend a recorded supplementary scan from its stationary checkpoint")
     nav = subs.add_parser("navigate")
     nav.add_argument("request_id")
     nav.add_argument("--survey",help="source survey ID; defaults to the latest usable walking survey")
@@ -1266,8 +1267,13 @@ def main():
     if args.command=="continue-walk":
         if not all(valid_id(v) for v in (args.survey,args.origin_witness,args.support_scan)):
             raise ValueError("invalid survey, witness or support-scan ID")
-        return start(state,root,args.request_id,dict(operation="continue_walk",source_survey=args.survey,
-                     origin_witness=args.origin_witness,support_scan=args.support_scan))
+        mission=dict(operation="continue_walk",source_survey=args.survey,
+                     origin_witness=args.origin_witness,support_scan=args.support_scan)
+        if args.continue_support is not None:
+            if not valid_id(args.continue_support) or args.continue_support == args.support_scan:
+                raise ValueError("a distinct recorded supplementary scan ID is required")
+            mission["continue_support"]=args.continue_support
+        return start(state,root,args.request_id,mission)
     if args.command=="navigate":
         if args.survey is not None and not valid_id(args.survey):
             raise ValueError("invalid source survey id")
