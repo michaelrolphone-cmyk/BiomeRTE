@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from gimbal_camera_fusion import visual_mount
-from gimbal_capture_calibration import capture_binding, load_qualified
+from gimbal_capture_calibration import CaptureEstimator, capture_binding
 from lidar_fusion import vl53l5cx_optics, zone_points
 from range_world import RangeWorld, encoded
 from robot_profiles import model_definition, robot_identity
@@ -75,13 +75,10 @@ def read_capture(path, frames, session, model):
 
 
 def fit_camera(photos, heads, model, state, sidecar=None):
-    from visual_gimbal_rotation import VisualGimbalRotation
     head_ticks = sorted(heads)
     source = next(iter(photos.values()))[0]
     binding = capture_binding(model,source)
-    profile = load_qualified(state,binding)
-    estimator = VisualGimbalRotation(*[source[k] for k in ("width","height")],
-                                     intrinsics=profile.get("intrinsics"),response=profile.get("head_response"))
+    estimator = CaptureEstimator(state,binding)
     exact = {}
     if sidecar and sidecar.is_file():
         for line in sidecar.read_text().splitlines():

@@ -5,7 +5,7 @@ maps a ray at exposure into the neutral exposure. There is no translation,
 gravity alignment, surveyed pose, or servo-angle observation in this estimator.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from itertools import combinations
 
@@ -565,6 +565,154 @@ class VisualGimbalRotation:
             qualified_edges=len(checked),
         )
         return self.summary
+
+    def validate_saved_optics(self, intrinsics, response=None):
+        """Requalify a prior lens on this boot before using it or its head response."""
+        from calibrate_stationary_camera import holdout_stats
+
+        if len(self.indices) < 4 or NEUTRAL not in self.indices:
+            return {
+                "status": "collecting",
+                "reason": "need_neutral_and_multiaxis_overlap",
+            }
+        # Validate full calibration shape, provenance, detector size and lens model.
+        try:
+            checked = VisualGimbalRotation(*self.size, intrinsics=intrinsics).fixed
+        except (TypeError, ValueError, KeyError):
+            checked = None
+        if checked is None:
+            return {"status": "rejected", "reason": "invalid_lens_prior"}
+        K, D, _ = checked
+        matches = self._collect_matches()
+        moving = []
+        for m in matches:
+            shift = np.median((m.pa - m.pb) / self.size, axis=0)
+            length = np.linalg.norm(shift)
+            if length > 0.045:
+                moving.append(shift / length)
+        if len(moving) < 4 or np.linalg.svd(moving, compute_uv=False)[1] < 0.6:
+            return {"status": "collecting", "reason": "axes_not_independently_observed"}
+        train = []
+        unseen = []
+        pixels = []
+        ordered = sorted(
+            matches, key=lambda m: ((m.a + 1) * 73856093) ^ ((m.b + 1) * 19349663)
+        )
+        for index, m in enumerate(ordered):
+            if index % 6 == 0:
+                unseen.append(m)
+                continue
+            mask = np.arange(len(m.pa)) % 5 != 0
+            train.append(replace(m, pa=m.pa[mask], pb=m.pb[mask]))
+            pixels.append(replace(m, pa=m.pa[~mask], pb=m.pb[~mask]))
+        anchor = self.indices[NEUTRAL][0]
+        observations = []
+        baseline_pairs = None
+        base_edges = [
+            edge for m in train if (edge := self._fit_edge(m, K, D)) is not None
+        ]
+        for ratio in (1.0, 0.80, 1.20):
+            candidate = K.copy()
+            candidate[0, 0] *= ratio
+            candidate[1, 1] *= ratio
+            edges = []
+            for edge in base_edges:
+                m = edge.match
+                a, b = rays(m.pa, candidate, D), rays(m.pb, candidate, D)
+                mask = np.ones(len(a), bool)
+                for _ in range(3):
+                    rot = align_rays(a[mask], b[mask])
+                    err = pixel_errors(symmetric_residual(a, b, rot, candidate))
+                    mask = err <= np.percentile(err, 80)
+                edges.append(replace(edge, rotation=align_rays(a[mask], b[mask])))
+            poses, residuals = self._graph(anchor, edges)
+            if len(poses) < 4:
+                return {"status": "collecting", "reason": "insufficient_shared_overlap"}
+            eligible = {(e.match.a, e.match.b) for e, d in residuals if d <= 2.0}
+            if baseline_pairs is None:
+                baseline_pairs = eligible
+            try:
+                seen_score = holdout_stats(pixels, poses, candidate, D, baseline_pairs)
+                unseen_score = holdout_stats(unseen, poses, candidate, D)
+            except ValueError:
+                return {"status": "collecting", "reason": "missing_independent_pairs"}
+            if (
+                min(seen_score["features"], unseen_score["features"]) < 25
+                or unseen_score["edges"] < 2
+            ):
+                return {
+                    "status": "collecting",
+                    "reason": "insufficient_independent_features",
+                }
+            observations.append((poses, seen_score, unseen_score))
+        _, ref, held = observations[0]
+        evidence = {
+            "heldout_features": ref,
+            "heldout_edges": held,
+            "tested_focal_factors": [0.8, 1.2],
+        }
+        scale = self.size[0] / 1280
+        if (
+            max(ref["median_px"], held["median_px"]) > 4 * scale
+            or max(ref["p85_px"], held["p85_px"]) > 9 * scale
+        ):
+            return {
+                "status": "rejected",
+                "reason": "prior_misses_heldout_features",
+                **evidence,
+            }
+        scores = [
+            0.5 * (p["median_px"] + h["median_px"]) + 0.25 * (p["p85_px"] + h["p85_px"])
+            for _, p, h in observations
+        ]
+        margin = max(0.12 * scale, 0.06 * scores[0])
+        evidence["heldout_lens_scores_px"] = scores
+        if min(scores[1:]) < scores[0] - margin:
+            return {
+                "status": "rejected",
+                "reason": "different_lens_explains_new_captures",
+                **evidence,
+            }
+        if min(scores[1:]) < scores[0] + margin:
+            return {
+                "status": "collecting",
+                "reason": "current_view_geometry_weak",
+                **evidence,
+            }
+        # Do not transfer head response just because its lens is consistent.
+        # This also catches reversed output geometry after camera replacement.
+        accepted_response = None
+        if response:
+            poses = observations[0][0]
+            rotation_errors = []
+            commands = []
+            for aim, members in self.indices.items():
+                pred = response_rotation(response, aim)
+                sample = next((i for i in members if i in poses), None)
+                if pred is not None and sample is not None and aim != NEUTRAL:
+                    rotation_errors.append(
+                        np.degrees(
+                            Rotation.from_matrix(
+                                np.asarray(pred).T @ poses[sample]
+                            ).magnitude()
+                        )
+                    )
+                    commands.append(aim)
+            if (
+                len(commands) >= 3
+                and np.linalg.matrix_rank(commands) == 2
+                and np.percentile(rotation_errors, 85) < 2.5
+                and max(rotation_errors) < 4
+            ):
+                accepted_response = response
+        self.fixed = checked
+        self.saved_response = self.response = accepted_response
+        self.dirty = True
+        return {
+            "status": "qualified",
+            "response_revalidated": accepted_response is not None,
+            **evidence,
+        }
 
     def rotation_for(self, pan, tilt):
         direct = self.result.get((pan, tilt))

@@ -3,7 +3,7 @@ import json
 import math
 import sqlite3
 import threading
-from collections import OrderedDict, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -158,7 +158,6 @@ class RangeWorld:
                 response = sum(f.get("angular_status") == "calibrated_head_response" for f in frames.values())
                 withheld = sum(f.get("angular_status") == "awaiting_visual_orientation" for f in frames.values())
                 gimbal = sum(bool(f.get("parked_view")) for f in frames.values())
-                from collections import Counter
                 evidence = Counter(v["status"] for f in frames.values() for v in f.get("zone_selection",{}).values())
                 source = "range_pose"
                 if gimbal:
@@ -167,7 +166,12 @@ class RangeWorld:
                               "awaiting_visual_orientation" if withheld else "commanded_gimbal")
                 earlier = {f.get("archive_replay",{}).get("provisional_revision") for f in frames.values()}
                 provisional = earlier.pop() if len(earlier) == 1 else None
-                self._local_surfaces[key] = dict(provisional_revision=provisional,points=[point.round(4).tolist() for point in points],
+                captured_at = max((f.get("observed_at",0.) for f in frames.values()),default=0.)
+                supported = sum(bool(f.get("ends")) and f.get("angular_status") != "awaiting_visual_orientation" and
+                    (bool(f.get("camera_rotation")) or any(selection["status"] == "consistent" for selection in
+                        f.get("zone_selection",{}).values())) for f in frames.values())
+                self._local_surfaces[key] = dict(provisional_revision=provisional,captured_at=captured_at,
+                    supported_keyframe_count=supported,points=[point.round(4).tolist() for point in points],
                     visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source,
                     zone_evidence_counts=dict(evidence), response_keyframe_count=response, withheld_keyframe_count=withheld)
                 if len(self._local_surfaces) > 16:
@@ -211,8 +215,17 @@ class RangeWorld:
                               withheld_keyframe_count=cloud["withheld_keyframe_count"],
                               point_count=len(points), voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
                               coordinate_frame="submap", coordinate_convention="x_forward_y_left_z_up", units="m",
+                              captured_at=cloud["captured_at"],supported_keyframe_count=cloud["supported_keyframe_count"],
                               updated_revision=item["updated_revision"]))
-        result = dict(coordinate_frame="world", voxel_m=SURFACE_VOXEL_M, submaps=surfaces, local_submaps=local)
+        # Reprojection advances a revision but does not change when a scan was taken.
+        # Favor a range acquisition supported across directions over a one-look diagnostic.
+        preferred = {}
+        for s in sorted(local,key=lambda s:(s["supported_keyframe_count"] >= 2,s["keyframe_count"] >= 2,
+                                           s["captured_at"],s["updated_revision"])):
+            if s["point_count"]:
+                preferred[s["robot_id"]] = s["map_id"]
+        result = dict(coordinate_frame="world", voxel_m=SURFACE_VOXEL_M, submaps=surfaces, local_submaps=local,
+                      preferred_local_map_ids=preferred,preferred_local_map_id=preferred.get("rover"))
         self._cached_surfaces = (revision, result)
         return result
 

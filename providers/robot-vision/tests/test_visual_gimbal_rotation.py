@@ -155,6 +155,23 @@ class CameraFixture(unittest.TestCase):
         )
         self.assert_poses(vis, 0.4)
 
+    def test_prior_revalidation_preserves_features_and_checks_focal_changes(self):
+        vis = self.collect(self.aims)
+        proof = vis.validate_saved_optics(self.cal)
+        self.assertEqual(proof["status"], "qualified", proof)
+        self.assertGreater(proof["heldout_features"]["features"], 25)
+        self.assertIsNotNone(vis.fixed)
+        self.assertEqual(len(vis.views), len(self.aims))
+        stale = self.collect(self.aims)
+        wrong = dict(self.cal, fx=self.f * 1.3, fy=self.f * 1.3)
+        self.assertNotEqual(stale.validate_saved_optics(wrong)["status"], "qualified")
+        self.assertIsNone(stale.fixed)
+
+    def test_prior_validation_waits_for_independent_axes(self):
+        vis = self.collect([(0, 0), (14, 0), (-12, 0)])
+        self.assertEqual(vis.validate_saved_optics(self.cal)["status"], "collecting")
+        self.assertIsNone(vis.fixed)
+
     def test_transit_is_never_a_range_pose(self):
         vis = self.collect([(0, 0), (14, 0)], self.cal)
         vis.add_view((0, 12), self.photos[(0, 12)], "moving", settled=False)

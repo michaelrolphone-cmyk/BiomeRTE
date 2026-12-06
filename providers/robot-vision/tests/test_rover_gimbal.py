@@ -466,10 +466,44 @@ class ReplacementTests(unittest.TestCase):
             save_qualified(self.state,binding,{"status":"provisional"},intrinsics=cal)
         stored = save_qualified(self.state,binding,{"status":"qualified","evidence":["test-held-out"]},intrinsics=cal)
         self.assertEqual(load_qualified(self.state,binding),stored)
-        for field,value in (("boot_id","replaced"),("receiver_id","old"),("width",640),("camera_id","rear"),
+        reboot=capture_binding(svc.robot_definition,dict(packet,boot_id="another-boot"))
+        self.assertTrue(load_qualified(self.state,reboot)["requires_current_validation"])
+        for field,value in (("receiver_id","old"),("width",640),("camera_id","rear"),
                             ("camera_geometry",{"crop":"different"})):
             other=capture_binding(svc.robot_definition,dict(packet,**{field:value}))
             self.assertEqual(load_qualified(self.state,other),{})
+
+    def test_reboot_prior_requires_fresh_optical_check_before_exposing_camera_pose(self):
+        from gimbal_capture_calibration import CaptureEstimator,capture_binding,save_qualified
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        svc = self.service
+        binding=capture_binding(svc.robot_definition,dict(receiver_id=RECEIVER,camera_id="front",width=1280,height=720,boot_id="first"))
+        save_qualified(self.state,binding,{"status":"qualified","evidence":["disjoint captures"]},
+                       intrinsics=dict(width=1280,height=720,fx=900,fy=900),head_response={"schema":"previous"})
+        checks=iter(["collecting","qualified"])
+        class Solver:
+            def __init__(self,w,h,intrinsics=None,response=None):
+                self.initial = intrinsics,response
+            def validate_saved_optics(self,intrinsics,response=None):
+                self.candidate=intrinsics,response
+                return {"status":next(checks)}
+            def solve(self):
+                return {"solved_views":2}
+            def rotation_for(self,*aim):
+                return dict(source="camera_pure_rotation")
+        with patch.dict(sys.modules,visual_gimbal_rotation=SimpleNamespace(VisualGimbalRotation=Solver)):
+            fresh=CaptureEstimator(self.state,dict(binding,boot_id="reboot"))
+            self.assertEqual(fresh.solver.initial,(None,None))
+            self.assertEqual(fresh.solve()["status"],"awaiting_current_optics_check")
+            self.assertIsNone(fresh.rotation_for(0,0))
+            self.assertEqual(fresh.solve()["solved_views"],2)
+            self.assertEqual(fresh.solver.candidate[1],{"schema":"previous"})
+            self.assertEqual(fresh.rotation_for(0,0)["current_optics_validation"]["status"],"qualified")
+            changed=CaptureEstimator(self.state,dict(binding,head_mount={"revision":200}))
+            self.assertEqual(changed.solver.initial[0]["fx"],900)
+            self.assertIsNone(changed.solver.initial[1])
 
     def test_offline_rgb_range_replay_appends_one_revision_and_validates_capture_identity(self):
         from types import SimpleNamespace

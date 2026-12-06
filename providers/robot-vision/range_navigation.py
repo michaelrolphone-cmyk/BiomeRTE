@@ -156,7 +156,8 @@ class Navigation:
         if operation == "robot.world.read":
             page = self.world.occupancy(revision, offset=offset, limit=inputs.get("limit", 500))
             if offset == 0:
-                result["lidar_surfaces"] = self.world.display_surfaces(revision, submaps)
+                display = self.world.display_surfaces(revision, submaps)
+                result["lidar_surfaces"] = dict(display,preferred_local_map_id=display["preferred_local_map_ids"].get(robot))
             result.update(entities=[dict(kind="occupancy_cell", entity_id=",".join(map(str,r["index"])),data=r)
                                     for r in page["cells"]], next_cursor=page["next_cursor"], cell_count=page["cell_count"])
         return result

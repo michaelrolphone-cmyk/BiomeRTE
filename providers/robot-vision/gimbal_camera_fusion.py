@@ -126,12 +126,9 @@ class CameraSweep:
                 if item:
                     key, settled, frame_id, jpeg, width, height = item
                     if run["estimator"] is None:
-                        from visual_gimbal_rotation import VisualGimbalRotation
-                        from gimbal_capture_calibration import load_qualified
-                        profile = load_qualified(self.graph.service.state_dir,run["binding"])
-                        run["estimator"] = VisualGimbalRotation(width,height,intrinsics=profile.get("intrinsics"),
-                                                               response=profile.get("head_response"))
-                        run["prior_response"] = profile.get("head_response") is not None
+                        from gimbal_capture_calibration import CaptureEstimator
+                        run["estimator"] = CaptureEstimator(self.graph.service.state_dir,run["binding"])
+                        run["prior_response"] = run["estimator"].prior_response
                     result = run["estimator"].add_view(key, jpeg, frame_id, settled=settled)
                     with self.changed:
                         if result.get("accepted"):
@@ -169,7 +166,7 @@ class CameraSweep:
                         run["last_solve"] = time.monotonic()
                         run["poses"] = poses
                         run["revision"] = summary.get("revision", run["revision"]+1)
-                        run["status"] = "camera_rotation" if poses else "awaiting_camera_overlap"
+                        run["status"] = "camera_rotation" if poses else summary.get("status","awaiting_camera_overlap")
                         finished = run["closed"] and not any(other is run for other,_ in self.pending.values())
                 if finished and poses:
                     self.graph.world.try_link(self.graph.robot,run["map_id"])
