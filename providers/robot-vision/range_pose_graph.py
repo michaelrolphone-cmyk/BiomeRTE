@@ -12,6 +12,7 @@ from local_lidar_slam import register_scan, plane_normals
 from multisensor_mapping import attitude_sample, sonar_observations
 from navigation_frames import rigid_transform
 from range_world import transform_points
+from stationary_range_view import range_evidence
 
 
 def planar(x=0., y=0., yaw=0.):
@@ -322,7 +323,7 @@ class PoseGraph:
                 existing = next((f for f in reversed(self.frames) if f.get("parked_view") == view), None)
                 if existing:
                     if "zones" in proof:
-                        updated = self._range_evidence(existing,proof)
+                        updated = range_evidence(existing,proof)
                         self.world.put_frames(self.robot,self.map_id,[updated],allow_first_origin=False)
                         self.frames[existing["key"]] = updated
                     return
@@ -370,7 +371,7 @@ class PoseGraph:
                 frame["zones"] = proof["zones"]
                 frame["capture_monotonic_us"] = proof["head_tick"]
                 frame["pose_source"] = "signed_neutral_drive" if proof["drive"] else "operator_stationary"
-                frame = self._range_evidence(frame,proof)
+                frame = range_evidence(frame,proof)
         changed = [frame]
         if key >= 5 and not held:
             candidates = [f for f in self.frames[:-4] if np.linalg.norm(np.asarray(f["pose"])[:2, 3]-pose[:2, 3]) <= .4]
@@ -424,21 +425,6 @@ class PoseGraph:
                 if active:
                     for frame in updates:
                         self.frames[frame["key"]] = frame
-
-    def _range_evidence(self, frame, proof):
-        from stationary_zone_consensus import update_zone_evidence
-        state, selection = update_zone_evidence(frame.get("zone_evidence",{}), proof["head_tick"], proof["depths"])
-        rays = {**frame.get("zone_rays",{}), **proof["rays"]}
-        mount = np.asarray(proof["head_mount"])
-        zones = sorted(int(zone) for zone,selected in selection.items() if selected["axial_z_m"] is not None)
-        points = [mount[:3,:3] @ (np.asarray(rays[str(z)]) * selection[str(z)]["axial_z_m"]) + mount[:3,3]
-                  for z in zones]
-        normals = plane_normals(points,zones,[proof["side"]]*len(zones),["front"]*len(zones))
-        return dict(frame, zones=zones, ends=[p.tolist() for p in points], origins=[mount[:3,3].tolist() for _ in zones],
-                    normals=normals.tolist(), zone_evidence=state, zone_selection=selection, zone_rays=rays,
-                    head_mount=proof["head_mount"], camera_rotation=proof.get("camera_rotation"),
-                    angular_status=proof["angular_status"],
-                    last_fill_monotonic_us=proof["head_tick"])
 
     def reanchor_home(self, home):
         """Reset odometry/IMU increment baselines after a confirmed return to the stored world pose."""

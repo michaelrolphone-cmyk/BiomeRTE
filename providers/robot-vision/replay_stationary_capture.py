@@ -1,0 +1,232 @@
+"""Revision-pinned offline reconstruction from original enrolled-head JPEGs and ToF grids."""
+import argparse
+from bisect import bisect_left
+from collections import Counter
+from hashlib import sha256
+import json
+from pathlib import Path
+
+import numpy as np
+
+from gimbal_camera_fusion import visual_mount
+from gimbal_capture_calibration import capture_binding, load_qualified
+from lidar_fusion import vl53l5cx_optics, zone_points
+from range_world import RangeWorld, encoded
+from robot_profiles import model_definition, robot_identity
+from rover_gimbal import capture_mount, projection, valid_angles
+from stationary_range_view import range_evidence
+
+
+def read_capture(path, frames, session, model):
+    views = [f.get("parked_view") or [] for f in frames]
+    if not views or any(len(v) != 5 or v[0] != session or f.get("heads") != ["front"]
+                        or f.get("pose_source") not in ("operator_stationary","signed_neutral_drive")
+                        for f,v in zip(frames,views)):
+        raise ValueError("unproven_stationary_session")
+    streams = {(v[1],v[2]) for v in views}
+    if len(streams) != 1 or len({tuple(v[-2:]) for v in views}) != len(views):
+        raise ValueError("mixed_native_views")
+    stream = streams.pop()
+    # Admit only the portion independently witnessed by the original range graph.
+    lo = min(f["capture_monotonic_us"] for f in frames)
+    hi = max(f.get("last_fill_monotonic_us",f["capture_monotonic_us"]) for f in frames)
+    manifest = path.read_bytes()
+    digest = sha256(manifest)
+    photos, ranges, heads = {}, {}, {}
+    mode = None
+    for line in manifest.splitlines():
+        row = json.loads(line)
+        tick = row["capture_monotonic_us"]
+        if type(tick) is not int or not lo <= tick <= hi:
+            continue
+        if ((row["receiver_id"],row["boot_id"]) != stream or row["frame_id"] != f"{stream[1]}:{tick}"
+                or row.get("camera_id") != "front" or (mode and (row["width"],row["height"]) != mode)):
+            raise ValueError("mixed_rgb_capture_identity")
+        mode = (row["width"],row["height"])
+        name = row["file"]
+        if Path(name).name != name or name != f"{stream[1]}_{tick}.jpg":
+            raise ValueError("unexpected_capture_filename")
+        if tick in photos:
+            raise ValueError("duplicate_rgb_tick")
+        jpeg = (path.parent/name).read_bytes()
+        digest.update(sha256(jpeg).digest())
+        photos[tick] = row, jpeg
+        raw = row["raw"]
+        end = raw.get("observed_monotonic_us")
+        pose = raw.get("gimbal") or {}
+        if (type(end) is not int or not lo <= end <= tick or tick-end > 250000
+                or pose.get("observed_monotonic_us") != end or not valid_angles(pose)
+                or pose.get("valid") is not True or pose.get("scanning") is not True
+                or raw.get("id") != "front" or raw.get("address_7bit") != 43):
+            continue
+        observation = (pose["pan_deg"],pose["tilt_deg"],pose.get("settled") is True)
+        if end in heads and heads[end] != observation:
+            raise ValueError("conflicting_gimbal_receipt")
+        heads[end] = observation
+        if (observation[2] and capture_mount(model,raw) is not None and raw.get("resolution") == 64
+                and raw.get("ready") is True and raw.get("valid") is True):
+            if end in ranges and (raw.get("distance_mm"),raw.get("target_status")) != (
+                    ranges[end][1].get("distance_mm"),ranges[end][1].get("target_status")):
+                raise ValueError("conflicting_range_receipt")
+            ranges[end] = tick,raw
+    if not photos or not ranges:
+        raise ValueError("missing_causal_sensor_evidence")
+    return photos,ranges,heads,sha256(manifest).hexdigest(),digest.hexdigest()
+
+
+def fit_camera(photos, heads, model, state, sidecar=None):
+    from visual_gimbal_rotation import VisualGimbalRotation
+    head_ticks = sorted(heads)
+    source = next(iter(photos.values()))[0]
+    binding = capture_binding(model,source)
+    profile = load_qualified(state,binding)
+    estimator = VisualGimbalRotation(*[source[k] for k in ("width","height")],
+                                     intrinsics=profile.get("intrinsics"),response=profile.get("head_response"))
+    exact = {}
+    if sidecar and sidecar.is_file():
+        for line in sidecar.read_text().splitlines():
+            item = json.loads(line)
+            if isinstance(item,list):
+                fid,receiver,boot,tick,pose = item
+            else:
+                fid,receiver,boot,tick,pose = (item[k] for k in ("frame_id","receiver_id","boot_id",
+                                                                  "capture_monotonic_us","capture_gimbal"))
+            if tick not in photos:
+                continue
+            rgb = photos[tick][0]
+            if (rgb["frame_id"],rgb["receiver_id"],rgb["boot_id"]) != (fid,receiver,boot):
+                raise ValueError("mismatched_archived_exposure_pose")
+            if valid_angles(pose) and pose.get("valid") and pose.get("observed_monotonic_us") == tick:
+                exact[tick] = pose
+    used, transit, provenance = Counter(),Counter(),{}
+    last = {}
+    for tick,(row,jpeg) in sorted(photos.items()):
+        i = bisect_left(head_ticks,tick)
+        bracket = None
+        if i < len(head_ticks) and head_ticks[i] == tick:
+            bracket = heads[tick]
+        elif 0 < i < len(head_ticks):
+            left,right = head_ticks[i-1:i+1]
+            if tick-left <= 250000 and right-tick <= 250000 and heads[left] == heads[right]:
+                bracket = heads[left]
+        if tick in exact:
+            pose = exact[tick]
+            if pose.get("scanning") is not True:
+                continue
+            key = pose["pan_deg"],pose["tilt_deg"]
+            stable = pose.get("settled") is True
+            if bracket and bracket[2] and stable and key != bracket[:2]:
+                raise ValueError("conflicting_native_rgb_bracket")
+            evidence = "native_exposure_gimbal"
+        elif bracket:
+            key, stable = bracket[:2],bracket[2]
+            evidence = "bracketed_settled_range_head" if stable else "transit"
+        elif row.get("scanning") and valid_angles(row):
+            # A label only for candidate image matches, never an exported range orientation.
+            key,stable = (row["pan_deg"],row["tilt_deg"]),False
+            evidence = "transit"
+        else:
+            continue
+        if stable:
+            if used[key] >= 2 or tick-last.get(key,-1000000) < 500000:
+                continue
+        elif transit[key] >= 2 or sum(transit.values()) >= 40:
+            continue
+        accepted = estimator.add_view(key,jpeg,row["frame_id"],settled=stable)
+        if accepted.get("accepted"):
+            provenance[row["frame_id"]] = evidence
+            if stable:
+                last[key] = tick
+                used[key] += 1
+            else:
+                transit[key] += 1
+    summary = estimator.solve()
+    if (0,0) not in used or not summary.get("solved_views"):
+        raise ValueError("no_independent_visual_solution")
+    return estimator,summary,sum(used.values()),sum(transit.values()),provenance
+
+
+def reconstruct(world, map_id, session, source_revision, expected_map_revision, manifest, model, state, *, apply=False):
+    robot = "rover"
+    if ("rover",map_id) in world.links(world.revision):
+        raise ValueError("stationary_map_already_registered")
+    source = list(world.frames(source_revision,robot,map_id).values())
+    photos,ranges,heads,manifest_hash,digest = read_capture(manifest,source,session,model["gimbal"])
+    exposure_file = manifest.with_name("native-exposure-gimbal.v1.jsonl")
+    estimator,summary,settled,transit,origins = fit_camera(photos,heads,model,state,exposure_file)
+    frames = {tuple(f["parked_view"][-2:]):{k:v for k,v in f.items() if k not in (
+            "zone_evidence","zone_rays","zone_selection","archive_replay")} for f in source}
+    axis = projection(model["gimbal"])
+    optics = dict(vl53l5cx_optics(),flip_x=axis["flip_x"],flip_y=axis["flip_y"])
+    for tick,(capture,raw) in sorted(ranges.items()):
+        pose = raw["gimbal"]
+        aim = pose["pan_deg"],pose["tilt_deg"]
+        if aim not in frames:
+            continue
+        original = frames[aim]
+        mount = capture_mount(model["gimbal"],raw)
+        estimate = estimator.rotation_for(*aim)
+        if estimate:
+            estimate = dict(estimate,boot_id=original["parked_view"][2],session_id=session,
+                            rgb_evidence={fid:origins[fid] for fid in estimate.get("frame_ids",()) if fid in origins})
+        applied = visual_mount(model["gimbal"],estimate["R_neutral_from_optical"]).tolist() if estimate else mount
+        proof = dict(head_tick=tick,head_mount=applied,side=8,depths={},rays={},camera_rotation=estimate,
+                     angular_status=estimate["source"] if estimate else "awaiting_visual_orientation")
+        for point in zone_points(raw,optics,capture):
+            xyz = np.asarray(point["xyz_sensor_m"])
+            if np.linalg.norm(xyz) <= 4.1:
+                zone = str(point["zone"])
+                proof["depths"][zone] = point["depth_m"]
+                proof["rays"][zone] = (xyz/point["depth_m"]).tolist()
+        if proof["depths"]:
+            frames[aim] = range_evidence(dict(original,commanded_mount=mount,projection=axis),proof)
+    if any(not f.get("zone_evidence") for f in frames.values()):
+        raise ValueError("archive_missing_original_range_view")
+    for frame in frames.values():
+        frame["archive_replay"] = dict(schema="rover.stationary-rgb-tof-replay/1",manifest_sha256=manifest_hash,capture_sha256=digest,
+                source_revision=source_revision, rgb_pose_evidence_counts=dict(Counter(origins.values())),
+                range_evidence="distinct_native_tof_exposure_ticks")
+    def current_rev(revision):
+        return next((r for robot_,mid,_,r in world.submaps(revision) if (robot_,mid)==("rover",map_id)),None)
+    def guard(revision):
+        if current_rev(revision) != expected_map_revision or ("rover",map_id) in world.links(revision):
+            raise ValueError("range_map_changed_before_replay")
+    guard(world.revision)
+    revised = expected_map_revision
+    if apply:
+        def write(revision):
+            guard(revision-1)
+            world.db.executemany("INSERT INTO range_frames VALUES(?,?,?,?,?,?)",[
+                (world.world_id,robot,map_id,f["key"],revision,encoded(f)) for f in frames.values()])
+        revised = world._write(write)
+    return dict(map_id=map_id,session_id=session,manifest_sha256=manifest_hash,capture_sha256=digest,source_revision=source_revision,
+                previous_map_revision=expected_map_revision,revision=revised,applied=apply,
+                settled_rgb_frames=settled,transit_rgb_frames=transit,tof_ticks=len(ranges),keyframes=len(frames),
+                orientations=dict(Counter(f["angular_status"] for f in frames.values())),
+                zone_evidence=dict(Counter(z["status"] for f in frames.values() for z in f["zone_selection"].values())),
+                camera=summary)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state",type=Path,required=True)
+    parser.add_argument("--manifest",type=Path,required=True)
+    parser.add_argument("--map-id",required=True)
+    parser.add_argument("--session-id",required=True)
+    parser.add_argument("--source-revision",type=int,required=True)
+    parser.add_argument("--expected-map-revision",type=int,required=True)
+    parser.add_argument("--apply",action="store_true")
+    args=parser.parse_args()
+    state=args.state.expanduser()
+    config=json.loads((state/"config.json").read_text())
+    model=model_definition(state,robot_identity(config),config=config)
+    if model.get("model_id") != "rover-c3-gimbal-v1":
+        raise ValueError("expected_rover_gimbal_model")
+    mapping=config["mapping"]
+    world=RangeWorld(Path(mapping["world_db"]).expanduser().resolve(strict=True),mapping["world_id"],
+                     mapping.get("resolution_m",.1))
+    try:
+        print(json.dumps(reconstruct(world,args.map_id,args.session_id,args.source_revision,args.expected_map_revision,
+                                     args.manifest,model,state,apply=args.apply)))
+    finally:
+        world.close()
