@@ -1,34 +1,68 @@
 import asyncio
+import json
+import os
+import tempfile
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy/portable-services/source'))
-from site_bridge import gimbal_control
+from site_bridge import gimbal_control, native_gimbal
 
 
 class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_route_validates_then_submits_one_native_operation(self):
         pose = {'pan_deg': -60, 'tilt_deg': 30, 'scanning': False}
-        rover = AsyncMock()
-        rover.read_capability.return_value = {'availability': 'available', 'gimbal': pose}
-        for action, inputs in [('set', {'pan_deg': -60, 'tilt_deg': 30}),
-                               ('scan', {'enabled': False}), ('status', {})]:
+        query = AsyncMock()
+        query.return_value = {'availability': 'available', 'gimbal': pose}
+        for action, inputs in [('status', {}), ('set', {'pan_deg': -60, 'tilt_deg': 30}),
+                              ('scan', {'enabled': False})]:
             with self.subTest(action=action):
-                reply = await gimbal_control(rover, dict(type='gimbal', action=action, **inputs))
+                reply = await gimbal_control(query, dict(type='gimbal', action=action, **inputs))
                 self.assertEqual(200, reply.status)
-                rover.read_capability.assert_awaited_once_with('robot.gimbal.' + action + ':1', inputs)
-                rover.read_capability.reset_mock()
+                query.assert_awaited_once_with(action, inputs)
+                query.reset_mock()
         for command in [{'action': 'set', 'pan_deg': 61, 'tilt_deg': 0},
                         {'action': 'set', 'pan_deg': True, 'tilt_deg': 0},
                         {'action': 'scan', 'enabled': 1}, {'action': 'scan', 'robot_id': 'spider', 'enabled': True}]:
             with self.assertRaises(web.HTTPBadRequest):
-                await gimbal_control(rover, {'type': 'gimbal', **command})
-        rover.read_capability.assert_not_called()
-        rover.read_capability.side_effect = asyncio.TimeoutError()
-        reply = await gimbal_control(rover, {'type': 'gimbal', 'action': 'scan', 'enabled': True})
+                await gimbal_control(query, {'type': 'gimbal', **command})
+        query.assert_not_called()
+        query.side_effect = asyncio.TimeoutError()
+        reply = await gimbal_control(query, {'type': 'gimbal', 'action': 'scan', 'enabled': True})
         self.assertEqual(503, reply.status)
-        rover.read_capability.assert_awaited_once()
+        query.assert_awaited_once()
+        self.assertEqual(json.loads(reply.body)['error']['code'], 'GIMBAL_UNCONFIRMED')
+        first_read = await gimbal_control(query, {'type': 'gimbal', 'action': 'status'})
+        self.assertEqual(json.loads(first_read.body)['error'],
+                         {'code': 'GIMBAL_UNAVAILABLE', 'message': 'Could not read the gimbal position.'})
+
+    async def test_first_read_uses_paired_private_vision_query(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / 'provider-manifest.json').write_text(json.dumps({'robot_id': 'rover'}))
+            received = []
+            pose = {'pan_deg': 7, 'tilt_deg': -9, 'scanning': False, 'settled': True}
+
+            async def read(request):
+                received.append(await request.json())
+                return web.json_response({'availability': 'available', 'gimbal': pose})
+
+            app = web.Application()
+            app.router.add_post('/v1/query', read)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            try:
+                sock = state / 'vision.sock'
+                await web.UnixSite(runner, str(sock)).start()
+                sock.chmod(0o600)
+                with patch.dict(os.environ, {'ROVER_NAVIGATION_STATE': directory}):
+                    reply = await gimbal_control(native_gimbal, {'type': 'gimbal', 'action': 'status'})
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(json.loads(reply.body), {'gimbal': pose})
+                self.assertEqual(received, [{'operation': 'robot.gimbal.status', 'inputs': {}}])
+            finally:
+                await runner.cleanup()

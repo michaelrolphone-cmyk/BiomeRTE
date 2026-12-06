@@ -107,6 +107,21 @@ class ServerTests(unittest.TestCase):
         self.client = HostIOClient(dict(url=self.url, token_file=str(self.token),
                                        allow_local_http=True, host_id="registered-host"))
 
+    def test_gimbal_client_is_bound_to_named_rover_operations_and_host_effects(self):
+        calls = []
+        def query(operation, inputs):
+            calls.append((operation, inputs))
+            return {"availability": "available", "gimbal": {"pan_deg": 4, "tilt_deg": 0, "scanning": False}}
+        self.backend._rover_vision_query = query
+        self.assertEqual(self.client.gimbal("status", {})["gimbal"]["pan_deg"], 4)
+        with self.assertRaises(HTTPError):
+            self.client.gimbal("scan", {"enabled": True})
+        with self.assertRaises(HTTPError):
+            self.client.gimbal("another.operation", {})
+        self.backend.settings["enable_effects"] = True
+        self.client.gimbal("set", {"pan_deg": 0, "tilt_deg": 0})
+        self.assertEqual(calls, [("robot.gimbal.status", {}), ("robot.gimbal.set", {"pan_deg": 0, "tilt_deg": 0})])
+
     def tearDown(self):
         self.backend.close()
         self.server.shutdown()

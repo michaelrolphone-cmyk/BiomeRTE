@@ -8,9 +8,11 @@ import contextlib
 import hmac
 import json
 import math
+import os
+from pathlib import Path
 import time
 import uuid
-from aiohttp import web
+from aiohttp import ClientError, ClientSession, ClientTimeout, UnixConnector, web
 if __package__:
     from .camera_light import CameraLight
 else:
@@ -59,20 +61,41 @@ class ControlOutbox:
 
 
 
-async def gimbal_control(rover, body):
+async def native_gimbal(action, inputs):
+    from local_robot_stream import private_endpoint
+    directory = Path(os.environ.get('ROVER_NAVIGATION_STATE', Path.home() / '.local/share/biome-robot-vision'))
+    endpoint = private_endpoint(directory, 'vision.sock')
+    binding = json.loads((directory / 'provider-manifest.json').read_text())
+    if binding.get('robot_id') != 'rover':
+        raise ValueError('Incorrect gimbal provider')
+    async with ClientSession(connector=UnixConnector(path=str(endpoint)), timeout=ClientTimeout(total=6)) as client:
+        request = {'operation': 'robot.gimbal.' + action, 'inputs': inputs}
+        async with client.post('http://localhost/v1/query', json=request) as response:
+            response.raise_for_status()
+            return await response.json()
+
+
+async def gimbal_control(query, body):
     action = body.get('action')
     fields = {'set': {'pan_deg', 'tilt_deg'}, 'scan': {'enabled'}, 'status': set()}
     if not isinstance(action, str) or action not in fields or set(body) != fields[action] | {'type', 'action'}:
         raise web.HTTPBadRequest(text='Invalid gimbal command')
     inputs = {key: body[key] for key in fields[action]}
-    if action == 'set' and not all(type(inputs[k]) in (int, float) and -limit <= inputs[k] <= limit
+    if action == 'set' and not all(type(inputs[k]) is int and -limit <= inputs[k] <= limit
                                    for k, limit in (('pan_deg', 60), ('tilt_deg', 30))):
         raise web.HTTPBadRequest(text='Pan must be within ±60° and tilt within ±30°')
     if action == 'scan' and type(inputs['enabled']) is not bool:
         raise web.HTTPBadRequest(text='Expected a Boolean scan state')
     try:
-        result = await asyncio.wait_for(rover.read_capability('robot.gimbal.' + action + ':1', inputs), 45)
-    except (asyncio.TimeoutError, OSError, RuntimeError):
+        result = await asyncio.wait_for(query(action, inputs), 8)
+    except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
+        if action == 'status':
+            return web.json_response({'error': {'code': 'GIMBAL_UNAVAILABLE',
+                'message': 'Could not read the gimbal position.'}}, status=503)
+        return web.json_response({'error': {'code': 'GIMBAL_UNCONFIRMED',
+            'message': 'Gimbal command unconfirmed. Read its state before sending another command.'}}, status=503)
+    if (action != 'status' and isinstance(result, dict) and result.get('availability') == 'unavailable'
+            and result.get('outcome_known') is False):
         return web.json_response({'error': {'code': 'GIMBAL_UNCONFIRMED',
             'message': 'Gimbal command unconfirmed. Read its state before sending another command.'}}, status=503)
     gimbal = result.get('gimbal') if isinstance(result, dict) else None
@@ -84,7 +107,7 @@ async def gimbal_control(rover, body):
 
 
 class SiteBridge:
-    def __init__(self, rover, token, channels, snapshot=None, intent_ttl_ms=500, camera_light=None, survey_zero=None, *, spider=None):
+    def __init__(self, rover, token, channels, snapshot=None, intent_ttl_ms=500, camera_light=None, survey_zero=None, *, spider=None, gimbal_query=native_gimbal):
         if not isinstance(token, str) or len(token) < 32:
             raise ValueError('A private bridge token of at least 32 characters is required')
         if (set(channels) != {'forward', 'reverse', 'left', 'right'} or
@@ -96,6 +119,7 @@ class SiteBridge:
         self.intent_ttl_ms = intent_ttl_ms
         self.rover, self.token, self.channels = rover, token, dict(channels)
         self.spider = spider
+        self.gimbal_query = gimbal_query
         self.snapshot = snapshot
         self.camera_light = camera_light or CameraLight()
         self.survey_zero = survey_zero
@@ -221,7 +245,7 @@ class SiteBridge:
         async def controls(request):
             body = await request.json()
             if isinstance(body, dict) and body.get('type') == 'gimbal':
-                return await gimbal_control(self.rover, body)
+                return await gimbal_control(self.gimbal_query, body)
             if isinstance(body, dict) and body.get('type') == 'survey_zero':
                 if "robot_id" in body and body["robot_id"] != "rover":
                     if (self.spider is None or body["robot_id"] != self.spider.robot_id or
