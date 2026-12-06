@@ -166,7 +166,7 @@ class RangeWorld:
                             (self.world_id,*key)).fetchone()
                     full = json.loads(data)
                     frame = {name:full[name] for name in ("pose","ends","origins","sonar","angular_status","observed_at",
-                             "parked_view","archive_replay") if name in full}
+                             "parked_view","archive_replay","projection") if name in full}
                     frame["zone_counts"] = Counter(v["status"] for v in full.get("zone_selection",{}).values())
                     frame["camera_source"] = (full.get("camera_rotation") or {}).get("source")
                     self._display_frames[key] = frame
@@ -207,6 +207,8 @@ class RangeWorld:
                     supported_keyframe_count=supported,points=[point.round(4).tolist() for point in points],
                     visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source,
                     zone_evidence_counts=dict(evidence), response_keyframe_count=response, withheld_keyframe_count=withheld)
+                if frames and frames[0].get("projection") and all(f.get("projection")==frames[0]["projection"] for f in frames):
+                    self._local_surfaces[key]["projection"] = frames[0]["projection"]
                 if len(self._local_surfaces) > 16:
                     self._local_surfaces.popitem(last=False)
             self._local_surfaces.move_to_end(key)
@@ -255,6 +257,8 @@ class RangeWorld:
                               coordinate_frame="submap", coordinate_convention="x_forward_y_left_z_up", units="m",
                               captured_at=cloud["captured_at"],supported_keyframe_count=cloud["supported_keyframe_count"],
                               updated_revision=item["updated_revision"]))
+            if cloud.get("projection"):
+                local[-1]["projection"] = cloud["projection"]
         # Reprojection advances a revision but does not change when a scan was taken.
         # Favor a range acquisition supported across directions over a one-look diagnostic.
         preferred = {}

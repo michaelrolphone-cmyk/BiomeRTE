@@ -16,6 +16,11 @@ def visual_mount(model, rotation):
             not np.allclose(relative.T @ relative, np.eye(3), atol=1e-4) or
             not np.isclose(np.linalg.det(relative), 1., atol=1e-4)):
         raise ValueError("invalid_optical_rotation")
+    if model.get("camera_optical_mirror_x"):
+        # Both optical frames of the raw JPEG rotation have reversed image X.
+        # Conjugating changes bases and keeps the physical alignment in SO(3).
+        reflection = np.diag([-1.,1.,1.])
+        relative = reflection @ relative @ reflection
     mount = np.eye(4)
     mount[:3,:3] = OPTICAL_TO_BODY @ relative
     head = mount[:3,:3] @ OPTICAL_TO_BODY.T
@@ -278,7 +283,8 @@ class CameraSweep:
                     estimate = run["estimator"].rotation_for(*key)
                     if estimate:
                         visual_mount(self.graph.service.robot_definition["gimbal"],estimate["R_neutral_from_optical"])
-                        poses[key] = dict(estimate, boot_id=run["boot"], session_id=run["session"])
+                        poses[key] = dict(estimate, rotation_basis="native_jpeg_optical",
+                                          boot_id=run["boot"], session_id=run["session"])
                 with self.graph.lock:
                     qualified = run["has_visual"] or bool(poses)
                     self.graph.apply_visual_sweep(run["map_id"],run["session"],run["boot"],poses,qualified)

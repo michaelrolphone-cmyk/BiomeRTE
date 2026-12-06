@@ -236,7 +236,48 @@ def range_observations(world, map_id, session, revision, model, ranges, heads):
     return observations,dict(counts)
 
 
-def reconstruct(world, map_id, session, source_revision, expected_map_revision, manifest, model, state, *, apply=False, depth_only=False):
+def recorded_orientations(world, map_id, session, revision, source_revision, source, digest, manifest_hash, photos, model):
+    """Reuse only the original measured rotation of this exact archived exposure set."""
+    native = world.frames(revision,"rover",map_id)
+    original_views = {tuple(f["parked_view"]) for f in source}
+    if not native or {tuple(f.get("parked_view",())) for f in native.values()} != original_views:
+        raise ValueError("archived_rotation_view_mismatch")
+    if next((r for robot,mid,_,r in world.submaps(revision) if (robot,mid)==("rover",map_id)),None)!=revision:
+        raise ValueError("not_an_exact_rotation_revision")
+    photos_ids = {row["frame_id"] for row,_ in photos.values()}
+    estimates = {}
+    for f in native.values():
+        receipt = f.get("archive_replay") or {}
+        if (receipt.get("analysis_kind")!="visual_rotation_and_depth_consensus" or receipt.get("source_revision")!=source_revision or
+                receipt.get("capture_sha256")!=digest or receipt.get("manifest_sha256")!=manifest_hash):
+            raise ValueError("archived_rotation_capture_digest_mismatch")
+        axis = f.get("projection") or {}
+        # Only the known output from the original unrectified JPEG solver can
+        # use this path. It stored raw rotations separately from applied mounts.
+        if (axis.get("pan_positive"),axis.get("tilt_positive"),axis.get("flip_x"),axis.get("flip_y"),
+                axis.get("camera_optical_mirror_x",False)) != ("right","down",False,True,False):
+            raise ValueError("unexpected_source_rotation_convention")
+        view = f["parked_view"]
+        aim = tuple(view[-2:])
+        estimate = f.get("camera_rotation")
+        if estimate is None and f.get("angular_status")=="awaiting_visual_orientation":
+            continue
+        if (not isinstance(estimate,dict) or estimate.get("source") not in ("camera_pure_rotation","calibrated_head_response")
+                or (estimate.get("session_id"),estimate.get("boot_id"))!=(session,view[2])
+                or estimate.get("rotation_basis","native_jpeg_optical")!="native_jpeg_optical"
+                or not estimate.get("frame_ids") or not set(estimate["frame_ids"]).issubset(photos_ids)):
+            raise ValueError("unbound_archived_camera_rotation")
+        before = dict(model,camera_optical_mirror_x=False)
+        mount = visual_mount(before,estimate["R_neutral_from_optical"])
+        if not np.allclose(mount,f["head_mount"],rtol=0,atol=1e-5):
+            raise ValueError("archived_measured_mount_mismatch")
+        estimates[aim] = dict(estimate,rotation_basis="native_jpeg_optical",source_rotation_revision=revision)
+    if not estimates or (0,0) not in estimates:
+        raise ValueError("archived_neutral_orientations_unavailable")
+    return estimates
+
+
+def reconstruct(world, map_id, session, source_revision, expected_map_revision, manifest, model, state, *, apply=False, depth_only=False, orientation_revision=None):
     robot = "rover"
     if ("rover",map_id) in world.links(world.revision):
         raise ValueError("stationary_map_already_registered")
@@ -245,26 +286,40 @@ def reconstruct(world, map_id, session, source_revision, expected_map_revision, 
     observations,range_counts = range_observations(world,map_id,session,source_revision,model["gimbal"],ranges,heads)
     exposure_file = manifest.with_name("native-exposure-gimbal.v1.jsonl")
     prior = list(world.frames(expected_map_revision,robot,map_id).values())
-    prior_provisional = (expected_map_revision if prior and all(f.get("archive_replay",{}).get("analysis_kind")
-                           == "depth_consensus_commanded_angles" for f in prior) else None)
+    axis = projection(model["gimbal"])
+    prior_provisional = None
+    if prior and all((f.get("archive_replay") or {}).get("analysis_kind") == "depth_consensus_commanded_angles" and
+                     f["archive_replay"].get("capture_sha256")==digest and f.get("projection")==axis for f in prior):
+        prior_provisional = expected_map_revision
+    archived = None
+    if orientation_revision is not None:
+        if depth_only or not source_revision <= orientation_revision <= expected_map_revision:
+            raise ValueError("incompatible_source_rotation_revision")
+        archived = recorded_orientations(world,map_id,session,orientation_revision,source_revision,source,digest,manifest_hash,photos,model["gimbal"])
     if depth_only:
         estimator,summary,settled,transit,origins = None,{"status":"not_used","solved_views":0},0,0,{}
         analysis = "depth_consensus_commanded_angles"
+    elif archived is not None:
+        estimator,settled,transit = None,0,0
+        origins = {fid:kind for pose in archived.values() for fid,kind in pose.get("rgb_evidence",{}).items()}
+        summary = dict(status="retained_native_jpeg_rotations",source_rotation_revision=orientation_revision,solved_views=len(archived))
+        analysis = "visual_rotation_and_depth_consensus"
     else:
         estimator,summary,settled,transit,origins = fit_camera(photos,heads,model,state,exposure_file,dense=len(source)>25)
         analysis = "visual_rotation_and_depth_consensus"
     frames = {tuple(f["parked_view"][-2:]):{k:v for k,v in f.items() if k not in (
             "zone_evidence","zone_rays","zone_selection","archive_replay")} for f in source}
-    axis = projection(model["gimbal"])
     for (tick,aim),values in sorted(observations.items()):
         if aim not in frames:
             raise ValueError("range_observation_outside_original_view")
         original = frames[aim]
         mount = capture_mount(model["gimbal"],dict(observed_monotonic_us=tick,gimbal=dict(
             observed_monotonic_us=tick,settled=True,pan_deg=aim[0],tilt_deg=aim[1])))
-        estimate = estimator.rotation_for(*aim) if estimator else None
-        if estimate:
-            estimate = dict(estimate,boot_id=original["parked_view"][2],session_id=session,
+        estimate = archived.get(aim) if archived is not None else None
+        if estimator is not None:
+            estimate = estimator.rotation_for(*aim)
+        if estimate and archived is None:
+            estimate = dict(estimate,rotation_basis="native_jpeg_optical",boot_id=original["parked_view"][2],session_id=session,
                             rgb_evidence={fid:origins[fid] for fid in estimate.get("frame_ids",()) if fid in origins})
         applied = visual_mount(model["gimbal"],estimate["R_neutral_from_optical"]).tolist() if estimate else mount
         proof = dict(head_tick=tick,head_mount=applied,side=8,depths={},rays={},camera_rotation=estimate,
@@ -278,7 +333,7 @@ def reconstruct(world, map_id, session, source_revision, expected_map_revision, 
         raise ValueError("archive_missing_original_range_view")
     for frame in frames.values():
         frame["archive_replay"] = dict(schema="rover.stationary-rgb-tof-replay/1",manifest_sha256=manifest_hash,capture_sha256=digest,
-                source_revision=source_revision,analysis_kind=analysis,provisional_revision=prior_provisional, rgb_pose_evidence_counts=dict(Counter(origins.values())),
+                source_revision=source_revision,source_rotation_revision=orientation_revision,analysis_kind=analysis,provisional_revision=prior_provisional, rgb_pose_evidence_counts=dict(Counter(origins.values())),
                 range_evidence="distinct_native_tof_exposure_ticks",range_counts=range_counts)
     def current_rev(revision):
         return next((r for robot_,mid,_,r in world.submaps(revision) if (robot_,mid)==("rover",map_id)),None)
@@ -291,7 +346,8 @@ def reconstruct(world, map_id, session, source_revision, expected_map_revision, 
         f.get("archive_replay",{}).get("analysis_kind") == analysis and f.get("projection") == axis
         for f in prior)
     # Recompute visual estimates when a newer independent calibration has been qualified.
-    already_applied = duplicate and depth_only
+    already_applied = duplicate and (depth_only or (orientation_revision is not None and
+            all(f["archive_replay"].get("source_rotation_revision")==orientation_revision for f in prior)))
     if apply and not already_applied:
         def write(revision):
             guard(revision-1)
@@ -317,6 +373,7 @@ if __name__ == "__main__":
     parser.add_argument("--source-revision",type=int,required=True)
     parser.add_argument("--expected-map-revision",type=int,required=True)
     parser.add_argument("--depth-consensus-only",action="store_true")
+    parser.add_argument("--orientation-revision",type=int,help="Reuse validated raw JPEG rotations from this exact v2 archive revision")
     parser.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     state=args.state.expanduser()
@@ -329,6 +386,7 @@ if __name__ == "__main__":
                      mapping.get("resolution_m",.1))
     try:
         print(json.dumps(reconstruct(world,args.map_id,args.session_id,args.source_revision,args.expected_map_revision,
-                                     args.manifest,model,state,apply=args.apply,depth_only=args.depth_consensus_only)))
+                                     args.manifest,model,state,apply=args.apply,depth_only=args.depth_consensus_only,
+                                     orientation_revision=args.orientation_revision)))
     finally:
         world.close()
