@@ -89,8 +89,11 @@ class Session:
     def cache_world_snapshot(self, metadata, forwarded):
         world = metadata["data"]["map"]
         survey = world["metadata"].get("survey_baseline") or {}
+        scan = (metadata["data"].get("localization") or {}).get("stationary_scan") or {}
+        visual = scan.get("visual") or {}
         version = (world["map_id"], world["revision"], survey.get("survey_revision"),
-                   world["metadata"].get("attitude_world_reference"))
+                   world["metadata"].get("attitude_world_reference"),scan.get("session_id"),
+                   scan.get("active"),scan.get("status"),visual.get("status"),visual.get("revision"))
         changed = version != self.world_version
         self.world_version = version
         self.world_snapshot = forwarded

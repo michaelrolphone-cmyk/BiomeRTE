@@ -68,6 +68,48 @@ class RangeTests(unittest.TestCase):
             dict(robot_id="spider",map_id="a",voxel_count=1,points=[[1.704,.5,.2]])])
         self.assertEqual(message["data"]["unlocalized_submaps"][0]["map_id"],"unplaced")
 
+    def test_full_dense_return_budget_in_world_message_with_seven_archived_maps(self):
+        from leased_publish import packet
+        from world_snapshot_stream import snapshot_message
+        nav = Navigation(self.service,self.graph,{})
+        self.addCleanup(nav.close)
+        points = [[(i%23)*.051,(i//23%23)*.051,(i//529)*.051] for i in range(169*64)]
+        def frames(count):
+            return [dict(key=i//64,pose=np.eye(4).tolist(),ends=points[i:i+64],
+                         origins=[[0.,0.,0.]]*64) for i in range(0,count,64)]
+        for m in range(7):
+            if m < 3:
+                anchor = dict(robot_id="spider",map_id=str(m),world_id="house",survey_revision="test",
+                              zero_id=str(m), T_world_submap=planar(m*.36,-m*.24).tolist())
+                self.world.put_frames("spider",str(m),frames(len(points)),anchor)
+            else:
+                self.world.put_frames("spider",str(m),frames(2048),allow_first_origin=False)
+        latest = self.world.put_frames("spider","dense",frames(len(points)),allow_first_origin=False)
+        message = snapshot_message(nav.read_world)
+        previews = message["data"]["lidar_surfaces"]["local_submaps"]
+        self.assertEqual(len(previews),8)
+        self.assertEqual((previews[0]["map_id"],previews[0]["keyframe_count"]),("dense",169))
+        self.assertEqual(len(previews[0]["points"]),10816)
+        self.assertTrue(previews[0]["preview_complete"])
+        self.assertLessEqual(sum(len(p["points"]) for p in previews),25000)
+        placed = message["data"]["lidar_surfaces"]["submaps"]
+        self.assertEqual(sum(len(s["points"]) for s in placed),32000)
+        self.assertGreater(message["data"]["cell_count"],1000)
+        from biomerte.stream_router import decode, frame
+        from rover_wire import envelope
+        snapshot, payload = decode(packet(message)[4:],16*1024*1024,lane="map")
+        wire = frame(envelope(snapshot,"robot.spider"),payload)
+        self.assertLess(len(wire),4194304)
+        self.assertEqual(decode(wire,4194304,lane="map")[0]["data"]["lidar_surfaces"]["local_submaps"][0]["point_count"],10816)
+        # A new exposure at one aim decodes only the new version, reuses the other
+        # 168 geometry records and keeps the original point at its pinned revision.
+        changed = dict(frames(64)[0],ends=[[2.,0.,0.]]+points[1:64])
+        revision = self.world.put_frames("spider","dense",[changed],allow_first_origin=False)
+        with patch("range_world.json.loads",wraps=json.loads) as loads:
+            self.assertEqual(self.world.local_surface_points("spider","dense",revision)[0],[2.,0.,0.])
+            self.assertEqual(loads.call_count,1)
+        self.assertEqual(self.world.local_surface_points("spider","dense",latest)[0],points[0])
+
     def test_camera_free_loop_uses_range_constraints_and_pins_geometry(self):
         points, normals = walls()
         offsets = [(0,0),(.15,0),(.30,0),(.30,.15),(.15,.15),(0,.15),(0,0)]

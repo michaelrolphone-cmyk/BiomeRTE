@@ -59,13 +59,14 @@ def save_qualified(state, binding, validation, *, intrinsics=None, head_response
 
 class CaptureEstimator:
     """Share one solver and its extracted features between prior validation and fitting."""
-    def __init__(self, state, binding):
+    def __init__(self, state, binding, *, dense=False):
         from visual_gimbal_rotation import VisualGimbalRotation
         profile = load_qualified(state,binding)
         self.candidate = profile if profile.get("requires_current_validation") else None
         active = {} if self.candidate else profile
         self.solver = VisualGimbalRotation(binding["width"],binding["height"],
-                                           intrinsics=active.get("intrinsics"),response=active.get("head_response"))
+                                           intrinsics=active.get("intrinsics"),response=active.get("head_response"),
+                                           **({"dense":True} if dense else {}))
         self.prior_response = active.get("head_response") is not None
         self.validation = None
 

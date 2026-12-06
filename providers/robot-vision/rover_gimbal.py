@@ -20,6 +20,16 @@ def valid_angles(value):
         for axis, limit in LIMITS.items())
 
 
+def reported_raster(pose):
+    raw = pose.get("raster")
+    fields = ("rows","columns","unique_aims","cycle_stops","dwell_ms")
+    if (not isinstance(raw,dict) or not isinstance(raw.get("model"),str)
+            or not 1 <= len(raw["model"]) <= 100 or any(type(raw.get(k)) is not int or raw[k] <= 0 for k in fields)
+            or raw["unique_aims"] > min(raw["rows"]*raw["columns"],raw["cycle_stops"])):
+        return None
+    return {k:raw[k] for k in ("model",*fields)}
+
+
 def query(service, operation, inputs):
     inputs = dict(inputs)
     request_id = None
@@ -72,7 +82,7 @@ def query(service, operation, inputs):
         if graph and graph.stationary:
             with service._pipeline_lock, graph.lock:
                 if operation == "robot.gimbal.scan" and inputs["enabled"] and pose["scanning"]:
-                    graph.stationary.begin(started)
+                    graph.stationary.begin(started,reported_raster(pose))
                 elif not pose["scanning"]:
                     graph.stationary.stop("stopped")
                 result.update(map_id=graph.stationary.map_id, stationary_scan=graph.stationary.status())

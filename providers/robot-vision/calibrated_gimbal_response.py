@@ -48,12 +48,25 @@ def fit_head_response(poses):
     # Drop entire aim groups. Both edges of a retained image cannot appear in
     # training and evaluation of that aim's command response.
     heldout = []
-    for i in range(len(aims)):
-        mask = np.arange(len(aims)) != i
+    indices = np.arange(len(aims))
+    if len(aims) <= 32:
+        folds = [[i] for i in indices]
+        metric = "leave_one_aim_out"
+        scheme = "leave_one_command_out"
+    else:
+        # Geographically interleaved, repeatable folds. Entire commands are
+        # withheld, including every retained exposure for those commands.
+        fold_count = 10
+        order = np.lexsort((aims[:, 1], aims[:, 0]))
+        folds = [order[i::fold_count] for i in range(fold_count)]
+        metric = "heldout_aim"
+        scheme = "ten_disjoint_command_folds"
+    for withheld in folds:
+        mask = np.ones(len(aims), bool)
+        mask[withheld] = False
         fit = fit_parameters(aims[mask], measured[mask])
-        heldout.append(
-            np.degrees(np.linalg.norm(errors(fit, aims[i : i + 1], measured[i])))
-        )
+        difference = errors(fit, aims[withheld], measured[withheld])
+        heldout.extend(np.degrees(np.linalg.norm(difference, axis=1)))
     p50, p90 = np.quantile(heldout, [0.5, 0.9])
     if p50 > 1.5 or p90 > 2.5 or max(heldout) > 4.0:
         return None
@@ -64,10 +77,11 @@ def fit_head_response(poses):
         "provenance": "stationary_direct_camera_rotations",
         "parameters": params.tolist(),
         "domain": aims[hull.vertices].tolist(),
-        "leave_one_aim_out_median_deg": float(p50),
-        "leave_one_aim_out_p90_deg": float(p90),
-        "leave_one_aim_out_max_deg": float(max(heldout)),
+        f"{metric}_median_deg": float(p50),
+        f"{metric}_p90_deg": float(p90),
+        f"{metric}_max_deg": float(max(heldout)),
         "angle_count": len(aims),
+        "validation_scheme": scheme,
         "frame_ids": [p["capture_id"] for p in poses.values()],
         "neutral_capture_id": poses[(0, 0)]["capture_id"],
     }
