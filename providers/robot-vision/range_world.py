@@ -14,7 +14,7 @@ from navigation_frames import rigid_transform
 
 def transform_points(pose, points):
     pose = np.asarray(pose)
-    return np.asarray(points) @ pose[:3, :3].T + pose[:3, 3]
+    return np.asarray(points).reshape(-1,3) @ pose[:3, :3].T + pose[:3, 3]
 
 
 SURFACE_VOXEL_M = .04
@@ -24,7 +24,7 @@ def surface_voxels(frames, world_from_submap=None):
     """Keep one measured LiDAR endpoint per display voxel in the requested frame."""
     cells = {}
     for frame in frames:
-        if not len(frame["ends"]):
+        if not len(frame["ends"]) or frame.get("angular_status") == "awaiting_visual_orientation":
             continue
         pose = np.asarray(frame["pose"])
         if world_from_submap is not None:
@@ -154,14 +154,20 @@ class RangeWorld:
             if key not in self._local_surfaces:
                 frames = self.frames(revision, robot, map_id)
                 points = surface_voxels(frames.values())
-                visual = sum(bool(f.get("camera_rotation")) for f in frames.values())
+                visual = sum((f.get("camera_rotation") or {}).get("source") == "camera_pure_rotation" for f in frames.values())
+                response = sum(f.get("angular_status") == "calibrated_head_response" for f in frames.values())
+                withheld = sum(f.get("angular_status") == "awaiting_visual_orientation" for f in frames.values())
                 gimbal = sum(bool(f.get("parked_view")) for f in frames.values())
+                from collections import Counter
+                evidence = Counter(v["status"] for f in frames.values() for v in f.get("zone_selection",{}).values())
                 source = "range_pose"
                 if gimbal:
-                    source = ("camera_rotation" if visual == len(frames) else
-                              "mixed_camera_and_commanded" if visual else "commanded_gimbal")
+                    source = ("camera_and_calibrated_response" if visual and response else
+                              "camera_rotation" if visual else "calibrated_head_response" if response else
+                              "awaiting_visual_orientation" if withheld else "commanded_gimbal")
                 self._local_surfaces[key] = dict(points=[point.round(4).tolist() for point in points],
-                    visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source)
+                    visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source,
+                    zone_evidence_counts=dict(evidence), response_keyframe_count=response, withheld_keyframe_count=withheld)
                 if len(self._local_surfaces) > 16:
                     self._local_surfaces.popitem(last=False)
             self._local_surfaces.move_to_end(key)
@@ -198,6 +204,9 @@ class RangeWorld:
             sample = [points[i * len(points) // count] for i in range(count)]
             local.append(dict(robot_id=item["robot_id"], map_id=item["map_id"], keyframe_count=item["keyframe_count"],
                               visual_keyframe_count=cloud["visual_keyframe_count"],pose_source=cloud["pose_source"],
+                              zone_evidence_counts=cloud["zone_evidence_counts"],
+                              response_keyframe_count=cloud["response_keyframe_count"],
+                              withheld_keyframe_count=cloud["withheld_keyframe_count"],
                               point_count=len(points), voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
                               coordinate_frame="submap", coordinate_convention="x_forward_y_left_z_up", units="m",
                               updated_revision=item["updated_revision"]))
@@ -254,6 +263,8 @@ class RangeWorld:
             return
         target, source = [], []
         for (r, m, _), f in self.frames(revision).items():
+            if f.get("angular_status") == "awaiting_visual_orientation":
+                continue
             if (r, m) == (robot, map_id):
                 source.extend(transform_points(f["pose"], f["ends"]))
             elif (r, m) in links:
@@ -275,6 +286,8 @@ class RangeWorld:
         links = self.links(revision)
         counts = defaultdict(lambda: [0, 0, 0])
         for (r, m, _), frame in self.frames(revision, robot, map_id).items():
+            if frame.get("angular_status") == "awaiting_visual_orientation":
+                continue
             pose = np.asarray(frame["pose"])
             if robot is None:
                 if (r, m) not in links:

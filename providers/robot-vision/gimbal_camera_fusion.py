@@ -31,9 +31,9 @@ def rotate_frame(frame, estimate, model):
     new = (visual_mount(model, estimate["R_neutral_from_optical"]) if estimate
            else np.asarray(frame["commanded_mount"]))
     basis = old[:3,:3] @ new[:3,:3].T
-    ends = (np.asarray(frame["ends"])-np.asarray(frame["origins"])) @ basis + new[:3,3]
+    ends = (np.asarray(frame["ends"]).reshape(-1,3)-np.asarray(frame["origins"]).reshape(-1,3)) @ basis + new[:3,3]
     return dict(frame, ends=ends.tolist(), origins=[new[:3,3].tolist() for _ in ends],
-                normals=(np.asarray(frame["normals"]) @ basis).tolist(), head_mount=new.tolist(),
+                normals=(np.asarray(frame["normals"]).reshape(-1,3) @ basis).tolist(), head_mount=new.tolist(),
                 camera_rotation=estimate)
 
 
@@ -48,7 +48,7 @@ class CameraSweep:
     def begin(self, session, map_id, started):
         with self.changed:
             self.current = dict(session=session, map_id=map_id, started=started, closed=False, boot=None,
-                                accepted=set(), offered={}, transit={}, poses={}, estimator=None, solved=0,
+                                accepted=set(), range_aims=set(), offered={}, transit={}, poses={}, estimator=None, has_visual=False,
                                 processed=0, solved_frames=0, last_solve=0.,
                                 status="awaiting_camera_overlap", revision=0)
 
@@ -88,6 +88,11 @@ class CameraSweep:
             if run["boot"] and run["boot"] != boot:
                 return
             run["boot"] = boot
+            from gimbal_capture_calibration import capture_binding
+            binding = capture_binding(self.graph.service.robot_definition,packet)
+            if "binding" in run and binding != run["binding"]:
+                return
+            run["binding"] = binding
             key = (head["pan_deg"],head["tilt_deg"])
             settled = head["settled"]
             if len(self.pending) >= 90:
@@ -122,10 +127,11 @@ class CameraSweep:
                     key, settled, frame_id, jpeg, width, height = item
                     if run["estimator"] is None:
                         from visual_gimbal_rotation import VisualGimbalRotation
-                        calibration = self.graph.service.calibration
-                        measured = calibration if (calibration.get("validated") is True and
-                            (calibration.get("width"),calibration.get("height")) == (width,height)) else None
-                        run["estimator"] = VisualGimbalRotation(width,height,intrinsics=measured)
+                        from gimbal_capture_calibration import load_qualified
+                        profile = load_qualified(self.graph.service.state_dir,run["binding"])
+                        run["estimator"] = VisualGimbalRotation(width,height,intrinsics=profile.get("intrinsics"),
+                                                               response=profile.get("head_response"))
+                        run["prior_response"] = profile.get("head_response") is not None
                     result = run["estimator"].add_view(key, jpeg, frame_id, settled=settled)
                     with self.changed:
                         if result.get("accepted"):
@@ -137,13 +143,14 @@ class CameraSweep:
                                 run["offered"][key].pop(0)
                 with self.changed:
                     more = any(other is run for other,_ in self.pending.values())
-                    if more or (0,0) not in run["accepted"] or len(run["accepted"]) < 2:
+                    if more or (not run.get("prior_response") and (
+                            (0,0) not in run["accepted"] or len(run["accepted"]) < 2)):
                         continue
                     if not run["closed"] and run["processed"] < run["solved_frames"]+8:
                         delay = run["last_solve"] + 2 - time.monotonic()
                         if delay > 0 and self.changed.wait_for(lambda: self.pending or self.closed, delay):
                             continue
-                    keys = list(run["accepted"])
+                    keys = list(run["range_aims"] | run["accepted"])
                     if run["solved_frames"] == run["processed"] and not run["closed"]:
                         continue
                 summary = run["estimator"].solve()
@@ -154,9 +161,10 @@ class CameraSweep:
                         visual_mount(self.graph.service.robot_definition["gimbal"],estimate["R_neutral_from_optical"])
                         poses[key] = dict(estimate, boot_id=run["boot"], session_id=run["session"])
                 with self.graph.lock:
-                    self.graph.apply_visual_sweep(run["map_id"],run["session"],run["boot"],poses)
+                    qualified = run["has_visual"] or bool(poses)
+                    self.graph.apply_visual_sweep(run["map_id"],run["session"],run["boot"],poses,qualified)
                     with self.changed:
-                        run["solved"] = len(keys)
+                        run["has_visual"] = qualified
                         run["solved_frames"] = run["processed"]
                         run["last_solve"] = time.monotonic()
                         run["poses"] = poses
@@ -173,8 +181,10 @@ class CameraSweep:
     def lookup(self, session, boot, angles):
         with self.changed:
             run = self.current
-            if run and run["session"] == session and run["boot"] == boot:
-                return run["poses"].get(tuple(angles))
+            if run and run["session"] == session and run["boot"] in (None,boot):
+                run["range_aims"].add(tuple(angles))
+                return run["poses"].get(tuple(angles)), run["has_visual"]
+            return None, False
 
     def close(self):
         with self.changed:

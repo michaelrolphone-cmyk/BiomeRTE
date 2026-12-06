@@ -61,6 +61,7 @@ class StationaryScan:
         self.map_id = service.map_id
         self.pose = np.eye(4) if anchor is None else anchor
         self.drive, self.stream = drive, None
+        self.grid_side = None
         self.session_id = str(uuid4())
         self.started = max(command_start, sample[2]) if drive else command_start
         self.last_head = time.monotonic()

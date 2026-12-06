@@ -220,7 +220,9 @@ class PoseGraph:
                     if transform and proof and proof.get("source") == "stationary_gimbal_scan":
                         proof["commanded_mount"] = transform
                         from gimbal_camera_fusion import visual_mount
-                        estimate = self.stationary.camera.lookup(proof["view_epoch"][0],packet["boot_id"],proof["angles"])
+                        estimate, calibrated = self.stationary.camera.lookup(proof["view_epoch"][0],packet["boot_id"],proof["angles"])
+                        proof["angular_status"] = (estimate["source"] if estimate else
+                                                   "awaiting_visual_orientation" if calibrated else "commanded_gimbal")
                         if estimate:
                             transform = visual_mount(gimbal,estimate["R_neutral_from_optical"]).tolist()
                             proof["camera_rotation"] = estimate
@@ -235,6 +237,13 @@ class PoseGraph:
                     optics.update(flip_x=axis["flip_x"], flip_y=axis["flip_y"])
                     if proof and proof.get("source") == "stationary_gimbal_scan":
                         proof["projection"] = axis
+                        proof["depths"] = {}
+                        proof["rays"] = {}
+                        proof["side"] = math.isqrt(raw.get("resolution", 64))
+                        if self.stationary.grid_side not in (None, proof["side"]):
+                            self.stationary.stop("lidar_resolution_changed")
+                            return
+                        self.stationary.grid_side = proof["side"]
                 tick = raw.get("observed_monotonic_us")
                 stream = packet["receiver_id"], packet["boot_id"], raw["id"]
                 if type(tick) is not int or self.seen.get(stream, -1) >= tick:
@@ -246,6 +255,10 @@ class PoseGraph:
                     xyz = np.array(point["xyz_sensor_m"])
                     if np.linalg.norm(xyz) > 4.1:  # VL53L5CX operating range
                         continue
+                    if proof and "depths" in proof:
+                        zone = str(point["zone"])
+                        proof["depths"][zone] = point["depth_m"]
+                        proof["rays"][zone] = (xyz / point["depth_m"]).tolist()
                     points.append(matrix[:3, :3] @ xyz + matrix[:3, 3])
                     origins.append(matrix[:3, 3])
                     zones.append(point["zone"])
@@ -258,7 +271,8 @@ class PoseGraph:
             if not points:
                 return
             prior = self._prior(packet, stamp)
-            normals = plane_normals(points, zones, sides, heads)
+            normals = (np.zeros_like(points) if proof and "depths" in proof
+                       else plane_normals(points, zones, sides, heads))
             self.live_scan = (stamp, np.asarray(points))
             self.last_scan_time = stamp
             sonar = []
@@ -308,7 +322,9 @@ class PoseGraph:
                 existing = next((f for f in reversed(self.frames) if f.get("parked_view") == view), None)
                 if existing:
                     if "zones" in proof:
-                        self._fill_view(existing, proof, points, origins, normals)
+                        updated = self._range_evidence(existing,proof)
+                        self.world.put_frames(self.robot,self.map_id,[updated],allow_first_origin=False)
+                        self.frames[existing["key"]] = updated
                     return
             elif (np.linalg.norm(delta[:2]) < .10 and abs(delta[2]) < math.radians(8)
                     and 0 <= time.time()-last["observed_at"] < 3):
@@ -346,6 +362,7 @@ class PoseGraph:
         if held:
             frame["parked_view"] = view
             if "head_tick" in proof:
+                frame["angular_status"] = proof["angular_status"]
                 frame["commanded_mount"] = proof["commanded_mount"]
                 frame["head_mount"] = proof["head_mount"]
                 frame["camera_rotation"] = proof.get("camera_rotation")
@@ -353,6 +370,7 @@ class PoseGraph:
                 frame["zones"] = proof["zones"]
                 frame["capture_monotonic_us"] = proof["head_tick"]
                 frame["pose_source"] = "signed_neutral_drive" if proof["drive"] else "operator_stationary"
+                frame = self._range_evidence(frame,proof)
         changed = [frame]
         if key >= 5 and not held:
             candidates = [f for f in self.frames[:-4] if np.linalg.norm(np.asarray(f["pose"])[:2, 3]-pose[:2, 3]) <= .4]
@@ -383,7 +401,7 @@ class PoseGraph:
         if not self.stationary_map and (key in (0, 1) or key % 5 == 0):
             self.world.try_link(self.robot, self.map_id)
 
-    def apply_visual_sweep(self, map_id, session, boot, estimates):
+    def apply_visual_sweep(self, map_id, session, boot, estimates, qualified=True):
         from gimbal_camera_fusion import rotate_frame
         # A solved rotation can arrive after that view's last range return. Update
         # all affected rays, including a stopped or previously selected submap.
@@ -396,26 +414,31 @@ class PoseGraph:
                 if len(view) != 5 or view[0] != session or view[2] != boot or "head_mount" not in frame:
                     continue
                 estimate = estimates.get(tuple(view[-2:]))
-                if estimate != frame.get("camera_rotation"):
-                    updates.append(rotate_frame(frame,estimate,self.service.robot_definition["gimbal"]))
+                status = (estimate["source"] if estimate else
+                          "awaiting_visual_orientation" if qualified else "commanded_gimbal")
+                if estimate != frame.get("camera_rotation") or status != frame.get("angular_status"):
+                    updated = rotate_frame(frame,estimate,self.service.robot_definition["gimbal"])
+                    updates.append(dict(updated,angular_status=status))
             if updates:
                 self.world.put_frames(self.robot,map_id,updates,allow_first_origin=False)
                 if active:
                     for frame in updates:
                         self.frames[frame["key"]] = frame
 
-    def _fill_view(self, frame, proof, points, origins, normals):
-        # Later settled samples can see valid targets in zones that were empty on arrival.
-        known = set(frame["zones"])
-        keep = [i for i, zone in enumerate(proof["zones"]) if zone not in known]
-        if not keep:
-            return
-        updated = dict(frame, zones=frame["zones"] + [proof["zones"][i] for i in keep])
-        for field, values in (("ends", points), ("origins", origins), ("normals", normals)):
-            updated[field] = frame[field] + np.asarray(values)[keep].tolist()
-        updated["last_fill_monotonic_us"] = proof["head_tick"]
-        self.world.put_frames(self.robot, self.map_id, [updated], allow_first_origin=False)
-        self.frames[frame["key"]] = updated
+    def _range_evidence(self, frame, proof):
+        from stationary_zone_consensus import update_zone_evidence
+        state, selection = update_zone_evidence(frame.get("zone_evidence",{}), proof["head_tick"], proof["depths"])
+        rays = {**frame.get("zone_rays",{}), **proof["rays"]}
+        mount = np.asarray(proof["head_mount"])
+        zones = sorted(int(zone) for zone,selected in selection.items() if selected["axial_z_m"] is not None)
+        points = [mount[:3,:3] @ (np.asarray(rays[str(z)]) * selection[str(z)]["axial_z_m"]) + mount[:3,3]
+                  for z in zones]
+        normals = plane_normals(points,zones,[proof["side"]]*len(zones),["front"]*len(zones))
+        return dict(frame, zones=zones, ends=[p.tolist() for p in points], origins=[mount[:3,3].tolist() for _ in zones],
+                    normals=normals.tolist(), zone_evidence=state, zone_selection=selection, zone_rays=rays,
+                    head_mount=proof["head_mount"], camera_rotation=proof.get("camera_rotation"),
+                    angular_status=proof["angular_status"],
+                    last_fill_monotonic_us=proof["head_tick"])
 
     def reanchor_home(self, home):
         """Reset odometry/IMU increment baselines after a confirmed return to the stored world pose."""

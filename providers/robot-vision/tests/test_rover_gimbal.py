@@ -374,7 +374,7 @@ class ReplacementTests(unittest.TestCase):
         scan.camera.current["started"] -= 2
         R = Rotation.from_rotvec([0,.53,0]).as_matrix().tolist()
         class Estimator:
-            def __init__(self, width, height, intrinsics):
+            def __init__(self, width, height, intrinsics, response=None):
                 self.views = {}
             def add_view(self,key,jpeg,capture_id,settled=True):
                 if settled:
@@ -427,6 +427,49 @@ class ReplacementTests(unittest.TestCase):
             self.assertEqual(disk.local_surface("rover",map_id,disk.revision)["visual_keyframe_count"],1)
         finally:
             disk.close()
+
+    def test_competing_table_edge_returns_stay_in_evidence_and_out_of_cloud(self):
+        svc = self.service
+        self.scan(True)
+        svc.range_graph.stationary.started -= 4
+        now = time.monotonic()
+        for i,values in enumerate(((200,2000),(1950,2010),(205,1987),(1920,2003))):
+            capture = now-.7+.18*i
+            packet = self.head_packet(capture,0,0,[35,36])
+            packet["lidar"]["sensors"][0]["distance_mm"][35:37] = values
+            svc.lidar.enqueue(packet,[capture,capture])
+            svc.lidar.process(*svc.lidar.pending)
+            if not i:
+                first = svc.range_world.revision
+        graph=svc.range_graph
+        frame=graph.frames[0]
+        self.assertEqual(frame["zones"],[36])
+        self.assertEqual(frame["zone_selection"]["35"]["status"],"ambiguous")
+        self.assertEqual(frame["zone_selection"]["36"]["status"],"consistent")
+        self.assertEqual(len(frame["zone_evidence"]["zones"]["35"]),4)
+        current = svc.range_world.local_surface("rover",svc.map_id,svc.range_world.revision)
+        self.assertEqual(len(current["points"]),1)
+        self.assertEqual(current["zone_evidence_counts"],{"ambiguous":1,"consistent":1})
+        self.assertEqual(len(svc.range_world.local_surface_points("rover",svc.map_id,first)),2)
+        graph.apply_visual_sweep(svc.map_id,graph.stationary.session_id,"s3-1",{},True)
+        self.assertEqual(len(svc.range_world.local_surface_points("rover",svc.map_id,svc.range_world.revision)),0)
+        self.assertEqual(len(graph.frames[0]["ends"]),1)
+        self.assertEqual(svc.range_world.occupancy(robot="rover",map_id=svc.map_id)["cell_count"],0)
+
+    def test_saved_intrinsics_require_exact_enrolled_geometry_and_independent_qualification(self):
+        from gimbal_capture_calibration import capture_binding, load_qualified, save_qualified
+        svc = self.service
+        packet = dict(receiver_id=RECEIVER,camera_id="front",width=1280,height=720,boot_id="abc")
+        binding = capture_binding(svc.robot_definition,packet)
+        cal = dict(width=1280,height=720,fx=900.,fy=900.)
+        with self.assertRaises(ValueError):
+            save_qualified(self.state,binding,{"status":"provisional"},intrinsics=cal)
+        stored = save_qualified(self.state,binding,{"status":"qualified","evidence":["test-held-out"]},intrinsics=cal)
+        self.assertEqual(load_qualified(self.state,binding),stored)
+        for field,value in (("boot_id","replaced"),("receiver_id","old"),("width",640),("camera_id","rear"),
+                            ("camera_geometry",{"crop":"different"})):
+            other=capture_binding(svc.robot_definition,dict(packet,**{field:value}))
+            self.assertEqual(load_qualified(self.state,other),{})
 
     def test_stationary_session_expires_on_drive_reboot_or_capture_gap(self):
         from unittest.mock import patch
