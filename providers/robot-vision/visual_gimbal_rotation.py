@@ -14,6 +14,8 @@ from scipy.optimize import least_squares
 from scipy.sparse import lil_matrix
 from scipy.spatial.transform import Rotation
 
+from calibrated_gimbal_response import fit_head_response, response_rotation
+
 
 NEUTRAL = (0, 0)
 
@@ -96,10 +98,12 @@ def mutual_matches(a, b):
 
 class VisualGimbalRotation:
     """One in-memory graph per stationary acquisition/session and device boot."""
-    def __init__(self, width=1280, height=720, intrinsics=None):
+    def __init__(self, width=1280, height=720, intrinsics=None, response=None):
         self.size = (width, height)
         self.scale = width / 1280.
         self.fixed = None
+        self.saved_response = response
+        self.response = response
         if isinstance(intrinsics, dict) and intrinsics.get("validated") is True:
             if ((intrinsics.get("width"), intrinsics.get("height")) != self.size
                     or not intrinsics.get("provenance")):
@@ -110,7 +114,7 @@ class VisualGimbalRotation:
             if (not np.isfinite(K).all() or min(K[0, 0], K[1, 1]) <= 0
                     or len(D) not in (0, 4, 5, 8) or not np.isfinite(D).all()
                     or not 0 <= K[0, 2] < width or not 0 <= K[1, 2] < height
-                    or intrinsics.get("lens_model", "opencv_pinhole") != "opencv_pinhole"):
+                    or intrinsics.get("lens_model", "opencv_pinhole") not in ("opencv_pinhole", "centered_square_pixels_k1")):
                 raise ValueError("unsupported camera intrinsics")
             self.fixed = K, D, dict(intrinsics)
         self.detector = cv2.SIFT_create(nfeatures=1300, contrastThreshold=.012)
@@ -336,6 +340,7 @@ class VisualGimbalRotation:
         if not self.dirty:return self.summary
         self.dirty=False
         self.result={}
+        self.response = self.saved_response
         self.revision+=1
         self.summary={"status":"collecting","revision":self.revision,"solved_views":0,
                       "accepted_frames":len(self.views)}
@@ -368,9 +373,25 @@ class VisualGimbalRotation:
                 "revision":self.revision,"quality":{"incident_edges":len(support),"inliers":best.inliers,
                     "median_px":best.median,"p90_px":best.p90,"overlap_fraction":best.coverage,
                     "max_graph_residual_deg":max(d for e,d in support)}}
+        self.response = fit_head_response(self.result) if NEUTRAL in self.result else None
+        self.response = self.response or self.saved_response
         self.summary.update(status="solved" if self.result else "collecting",calibration=cal,
+                            head_response=self.response,
                             solved_views=len(self.result),matched_pairs=len(matches),qualified_edges=len(checked))
         return self.summary
 
     def rotation_for(self,pan,tilt):
-        return self.result.get((pan,tilt))
+        direct = self.result.get((pan, tilt))
+        if direct:
+            return direct
+        matrix = response_rotation(self.response, (pan, tilt))
+        if matrix is None:
+            return None
+        response = self.response
+        intrinsics = self.fixed[2] if self.fixed else self.summary.get("calibration")
+        return {"R_neutral_from_optical": matrix, "source": "calibrated_head_response",
+                "intrinsics": intrinsics, "capture_id": None,
+                "neutral_capture_id": response["neutral_capture_id"],
+                "frame_ids": response["frame_ids"], "revision": self.revision,
+                "quality": {k: response[k] for k in ("angle_count", "leave_one_aim_out_median_deg",
+                            "leave_one_aim_out_p90_deg", "leave_one_aim_out_max_deg")}}

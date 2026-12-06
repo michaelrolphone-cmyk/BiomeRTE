@@ -8,6 +8,7 @@ from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from visual_gimbal_rotation import VisualGimbalRotation
+from calibrated_gimbal_response import fit_head_response, response_rotation
 
 
 def rotation(pan, tilt):
@@ -91,6 +92,27 @@ class CameraFixture(unittest.TestCase):
         background=np.random.default_rng(77).integers(0,255,self.size[::-1],dtype=np.uint8)
         self.assertTrue(vis.add_view((14,12),jpeg(background),"changed_scene")["accepted"])
         self.assertEqual(vis.solve()["solved_views"],0)
+    def test_head_response_interpolates_only_inside_qualified_hull(self):
+        aims = [(p,t) for p in (-30,0,30) for t in (-15,0,15)]
+        poses = {a: dict(R_neutral_from_optical=rotation(.79*a[0], .75*a[1]),
+                         capture_id=str(a)) for a in aims}
+        model = fit_head_response(poses)
+        self.assertIsNotNone(model)
+        self.assertLess(model["leave_one_aim_out_max_deg"], 1e-4)
+        self.assertIsNone(response_rotation(model,(31,0)))
+        self.assertIsNone(response_rotation(model,(0,-16)))
+        vis = VisualGimbalRotation(*self.size, intrinsics=self.cal, response=model)
+        item = vis.rotation_for(12,6)
+        self.assertEqual(item["source"],"calibrated_head_response")
+        self.assertIsNone(item["capture_id"])
+        np.testing.assert_allclose(item["R_neutral_from_optical"], rotation(.79*12,.75*6), atol=1e-5)
+        poses[(-30,15)]["R_neutral_from_optical"] = rotation(30,15)
+        self.assertIsNone(fit_head_response(poses))
+    def test_validated_session_estimated_lens_can_be_reopened(self):
+        persisted = dict(self.cal, lens_model="centered_square_pixels_k1")
+        vis = self.collect(self.aims, persisted)
+        self.assertEqual(vis.solve()["calibration"]["lens_model"],"centered_square_pixels_k1")
+        self.assert_poses(vis,.4)
     def test_transit_is_never_a_range_pose(self):
         vis=self.collect([(0,0),(14,0)],self.cal)
         vis.add_view((0,12),self.photos[(0,12)],"moving",settled=False)
