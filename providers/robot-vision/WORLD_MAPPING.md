@@ -178,6 +178,13 @@ localized XY, surveyed viewpoints and remaining exploration targets.
 `stop [REQUEST_ID]` requests a stop. `preflight` reads the C3 and actuator state.
 Powering up alone leaves the launcher idle.
 
+For a carpet mark placed at the measured room's surveyed start and heading, run
+`configure-world --surveyed-start` once and reload the spider vision service.
+The World view uses the original room plan and fixed radio locations. It places
+the registered LiDAR returns in east, north and up using the surveyed start,
+including on reconnect with the robot powered down. A live zero at the marked
+start aligns the current robot attitude to that room.
+
 The floor beneath the initial optical center is zero. X points forward at zero,
 Y left and Z up. The C3's front 8×8 ranges and BNO085 attitudes are paired on
 the capture clock. At the mark, the spider turns and uses its fighting routine

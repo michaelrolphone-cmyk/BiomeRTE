@@ -39,10 +39,11 @@ class WorldSnapshotFeed:
     def version(self):
         graph = getattr(self.service, "range_graph", None)
         if graph and not self.service.camera_mapping:
-            return graph.world.world_id, graph.world.revision, None
-        atlas = self.service.atlas
-        with atlas.lock:
-            map_id, revision = atlas.db.execute("SELECT id,revision FROM world").fetchone()
+            map_id, revision = graph.world.world_id, graph.world.revision
+        else:
+            atlas = self.service.atlas
+            with atlas.lock:
+                map_id, revision = atlas.db.execute("SELECT id,revision FROM world").fetchone()
         try:
             shared = getattr(self.service, "shared_room", None)
             stat = (shared.path if shared else Path(self.service.state_dir) / "survey-world.json").stat()

@@ -36,6 +36,42 @@ class SharedRoomTest(unittest.TestCase):
         t = time.monotonic()-delay
         return p,(t,t)
 
+    def test_range_reader_keeps_the_room_and_places_only_the_designated_world(self):
+        import numpy as np
+        from unittest.mock import Mock
+        from vision_service import VisionService
+        from world_snapshot_stream import WorldSnapshotFeed
+        self.baseline["reference"]["T_enu_body"]=[[0,-1,0,2],[1,0,0,-3],[0,0,1,0],[0,0,0,1]]
+        self.baseline["survey"].update(room={"door":{"measured_opening_width":30}},
+                                       fixed_ranging_radios={"xyz_from_survey":{"test":[3,4,5]}})
+        self.path.write_text(json.dumps(self.baseline))
+        binding = dict(range_world_id="floor",room_world_id=self.world,origin="floor_at_surveyed_start")
+        service = SimpleNamespace(capabilities={"robot.world.read"},camera_mapping=False,
+            state_dir=self.state,shared_room=self.frame,config={"mapping":{"surveyed_start":binding}},
+            navigation=Mock(),range_graph=SimpleNamespace(world=SimpleNamespace(world_id="floor",revision=7)))
+        def read(op, args):
+            return {"map":{"map_id":"floor","revision":7,"metadata":{"kind":"metric_range_world"}}}
+        service.navigation.read_world.side_effect=read
+        def metadata():
+            return VisionService._query_core(service,"robot.world.read",{})["map"]["metadata"]
+        meta=metadata()
+        self.assertEqual(meta["room_survey"]["survey"]["fixed_ranging_radios"],
+                         self.baseline["survey"]["fixed_ranging_radios"])
+        transform=np.array(meta["range_registration"]["T_enu_range"])
+        np.testing.assert_allclose(transform @ [1,.2,.25,1],[1.8,-2,.25,1])
+        feed=WorldSnapshotFeed(service)
+        before=feed.version()
+        self.baseline["survey_revision"]=4
+        self.baseline["reference"]["heading_deg"]=90
+        self.path.write_text(json.dumps(self.baseline)+"\n")
+        self.assertNotEqual(before,feed.version())
+        turned=metadata()["range_registration"]
+        self.assertEqual(turned["survey_revision"],4)
+        np.testing.assert_allclose(np.array(turned["T_enu_range"]) @ [1,.2,.25,1],[3,-2.8,.25,1])
+        binding["room_world_id"]="different-room"
+        self.assertIn("room_survey",metadata())
+        self.assertNotIn("range_registration",metadata())
+
     def test_camera_free_depth_is_published_with_fresh_body_orientation(self):
         from dual_camera_feed import DualCameraFrames
         from robot_profiles import model_definition
