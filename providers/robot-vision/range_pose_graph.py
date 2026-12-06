@@ -188,6 +188,8 @@ class PoseGraph:
                     return
             if capture_mount(self.service.robot_definition["gimbal"], raw_head) is None:
                 return
+            if proof and not self.stationary.verify_drive(proof, bounds[1]):
+                return
             if not proof and parked:
                 head = raw_head["gimbal"]
                 proof = parked.bracket(map_id, (head["pan_deg"], head["tilt_deg"]), bounds)
@@ -199,7 +201,7 @@ class PoseGraph:
             if self.map_id != map_id:
                 self._activate(map_id)
             if proof and proof.get("source") == "stationary_gimbal_scan":
-                if not self.stationary.active or self.stationary.map_id != map_id:
+                if not self.stationary.active or self.stationary.session_id != proof["view_epoch"][0]:
                     return
             elif proof and proof["anchor"] is not parked.anchor:
                 proof = None

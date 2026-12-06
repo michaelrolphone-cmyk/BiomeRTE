@@ -62,14 +62,14 @@ class ControlOutbox:
 
 
 
-async def paired_vision_query(operation, inputs):
+async def paired_vision_query(operation, inputs, timeout=6):
     from local_robot_stream import private_endpoint
     directory = Path(os.environ.get('ROVER_NAVIGATION_STATE', Path.home() / '.local/share/biome-robot-vision'))
     endpoint = private_endpoint(directory, 'vision.sock')
     binding = json.loads((directory / 'provider-manifest.json').read_text())
     if binding.get('robot_id') != 'rover':
         raise ValueError('Incorrect paired rover vision provider')
-    async with ClientSession(connector=UnixConnector(path=str(endpoint)), timeout=ClientTimeout(total=6)) as client:
+    async with ClientSession(connector=UnixConnector(path=str(endpoint)), timeout=ClientTimeout(total=timeout)) as client:
         request = {'operation': operation, 'inputs': inputs}
         async with client.post('http://localhost/v1/query', json=request) as response:
             response.raise_for_status()
@@ -77,7 +77,7 @@ async def paired_vision_query(operation, inputs):
 
 
 async def native_gimbal(action, inputs):
-    return await paired_vision_query('robot.gimbal.' + action, inputs)
+    return await paired_vision_query('robot.gimbal.' + action, inputs, timeout=18 if action == 'scan' else 6)
 
 
 async def native_local_map(inputs):
@@ -117,6 +117,29 @@ async def local_map_page(query, body):
     return web.json_response(result)
 
 
+async def confirmed_scan(query, enabled):
+    request_id = uuid.uuid4().hex
+    unknown = {'availability': 'unavailable', 'outcome_known': False}
+    try:
+        result = await asyncio.wait_for(query('scan', {'enabled': enabled, 'request_id': request_id}), 22)
+        if isinstance(result, dict):
+            if result.get('availability') == 'available' and result.get('request_id') == request_id:
+                return result
+            if result.get('availability') == 'unavailable' and result.get('outcome_known') is True:
+                return result
+    except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
+        pass
+    # Query only the receipt for this command. A timed-out scan must never be issued twice.
+    try:
+        receipt = await asyncio.wait_for(query('status', {'scan_request_id': request_id}), 9)
+    except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
+        return unknown
+    if (isinstance(receipt, dict) and receipt.get('availability') == 'available'
+            and receipt.get('request_id') == request_id):
+        return receipt
+    return unknown
+
+
 async def gimbal_control(query, body):
     action = body.get('action')
     fields = {'set': {'pan_deg', 'tilt_deg'}, 'scan': {'enabled'}, 'status': set()}
@@ -129,7 +152,10 @@ async def gimbal_control(query, body):
     if action == 'scan' and type(inputs['enabled']) is not bool:
         raise web.HTTPBadRequest(text='Expected a Boolean scan state')
     try:
-        result = await asyncio.wait_for(query(action, inputs), 8)
+        if action == 'scan':
+            result = await confirmed_scan(query, inputs['enabled'])
+        else:
+            result = await asyncio.wait_for(query(action, inputs), 8)
     except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
         if action == 'status':
             return web.json_response({'error': {'code': 'GIMBAL_UNAVAILABLE',

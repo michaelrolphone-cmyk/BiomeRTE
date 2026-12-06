@@ -16,13 +16,17 @@ from site_bridge import gimbal_control, local_map_page, native_gimbal
 class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_route_validates_then_submits_one_native_operation(self):
         pose = {'pan_deg': -60, 'tilt_deg': 30, 'scanning': False}
-        query = AsyncMock()
-        query.return_value = {'availability': 'available', 'gimbal': pose}
+        query = AsyncMock(side_effect=lambda action, inputs: {'availability': 'available', 'gimbal': pose,
+                                                            'request_id': inputs.get('request_id')})
         for action, inputs in [('status', {}), ('set', {'pan_deg': -60, 'tilt_deg': 30}),
                               ('scan', {'enabled': False})]:
             with self.subTest(action=action):
                 reply = await gimbal_control(query, dict(type='gimbal', action=action, **inputs))
                 self.assertEqual(200, reply.status)
+                actual = query.await_args.args[1]
+                if action == 'scan':
+                    self.assertRegex(actual['request_id'], '^[0-9a-f]{32}$')
+                    inputs = {**inputs, 'request_id': actual['request_id']}
                 query.assert_awaited_once_with(action, inputs)
                 query.reset_mock()
         for command in [{'action': 'set', 'pan_deg': 61, 'tilt_deg': 0},
@@ -34,11 +38,29 @@ class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
         query.side_effect = asyncio.TimeoutError()
         reply = await gimbal_control(query, {'type': 'gimbal', 'action': 'scan', 'enabled': True})
         self.assertEqual(503, reply.status)
-        query.assert_awaited_once()
+        self.assertEqual([c.args[0] for c in query.await_args_list], ['scan', 'status'])
         self.assertEqual(json.loads(reply.body)['error']['code'], 'GIMBAL_UNCONFIRMED')
         first_read = await gimbal_control(query, {'type': 'gimbal', 'action': 'status'})
         self.assertEqual(json.loads(first_read.body)['error'],
                          {'code': 'GIMBAL_UNAVAILABLE', 'message': 'Could not read the gimbal position.'})
+
+    async def test_timed_out_scan_reconciles_only_its_own_receipt_without_reissuing(self):
+        start = {'type': 'gimbal', 'action': 'scan', 'enabled': True}
+        pose = {'pan_deg': 4, 'tilt_deg': 1, 'scanning': True}
+        for match in (True, False):
+            actions = []
+            async def query(action, inputs):
+                actions.append((action, inputs))
+                if action == 'scan':
+                    raise asyncio.TimeoutError()
+                self.assertEqual(inputs['scan_request_id'], actions[0][1]['request_id'])
+                return {'availability': 'available', 'gimbal': pose, 'map_id': 'new-scan',
+                        'request_id': inputs['scan_request_id'] if match else '0' * 32}
+            reply = await gimbal_control(query, start)
+            self.assertEqual(reply.status, 200 if match else 503)
+            if match:
+                self.assertEqual(json.loads(reply.body)['map_id'], 'new-scan')
+            self.assertEqual([action for action, _ in actions], ['scan', 'status'])
 
     async def test_archive_page_is_scoped_to_its_map_and_revision(self):
         page = {'world_id': 'bedroom', 'map_id': 'scan-4', 'revision': 8}
@@ -57,13 +79,13 @@ class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_scan_receipt_exposes_its_native_map(self):
         pose = {'pan_deg': 0, 'tilt_deg': 0, 'scanning': True}
         scan = {'map_id': 'local-scan-1', 'stationary_scan': {'active': True}}
-        query = AsyncMock(return_value={'availability': 'available', 'gimbal': pose,
-                                        **scan, 'private_detail': 'omit'})
+        result = {'availability': 'available', 'gimbal': pose, **scan, 'private_detail': 'omit'}
+        query = AsyncMock(side_effect=lambda action, inputs: {**result, 'request_id': inputs.get('request_id')})
         start = {'type': 'gimbal', 'action': 'scan', 'enabled': True}
         self.assertEqual(json.loads((await gimbal_control(query, start)).body), {'gimbal': pose, **scan})
         read = {'type': 'gimbal', 'action': 'status'}
         self.assertEqual(json.loads((await gimbal_control(query, read)).body), {'gimbal': pose})
-        query.return_value.update(map_id=' ', stationary_scan=[])
+        result.update(map_id=' ', stationary_scan=[])
         self.assertEqual(json.loads((await gimbal_control(query, start)).body), {'gimbal': pose})
 
     async def test_first_read_uses_paired_private_vision_query(self):

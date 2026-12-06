@@ -30,7 +30,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 import uuid
 
-from .host_io_client import PROTOCOL, MAX_JSON, MAX_FRAME, read_exact
+from .host_io_client import PROTOCOL, MAX_JSON, MAX_FRAME, gimbal_scan_timeout, read_exact
 
 MAC = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
 DEVICE_PATHS = frozenset(("/api/telemetry/ftm", "/api/ahrs/calibration"))
@@ -307,8 +307,9 @@ class HostIO:
         directory = Path(self.settings["vision_directory"])
         if json.loads((directory / "provider-manifest.json").read_text()).get("robot_id") != "rover":
             raise ValueError("driving rover vision binding mismatch")
+        wait = gimbal_scan_timeout(operation, inputs)
         with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
+            sock.settimeout(wait or 5)
             sock.connect(str(directory / "vision.sock"))
             connection = http.client.HTTPConnection("localhost")
             connection.sock = sock

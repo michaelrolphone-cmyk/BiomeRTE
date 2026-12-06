@@ -2,6 +2,8 @@
 import json
 import math
 import time
+import re
+import copy
 
 import numpy as np
 
@@ -19,6 +21,14 @@ def valid_angles(value):
 
 
 def query(service, operation, inputs):
+    inputs = dict(inputs)
+    request_id = None
+    if operation in ("robot.gimbal.status", "robot.gimbal.scan"):
+        field = "scan_request_id" if operation == "robot.gimbal.status" else "request_id"
+        if field in inputs:
+            request_id = inputs.pop(field)
+            if not isinstance(request_id, str) or not re.fullmatch("[0-9a-f]{32}", request_id):
+                raise ValueError("invalid_gimbal_request_id")
     if operation == "robot.gimbal.set":
         if set(inputs) != set(LIMITS) or not valid_angles(inputs) or any(type(v) is not int for v in inputs.values()):
             raise ValueError("invalid_gimbal_angles")
@@ -27,12 +37,33 @@ def query(service, operation, inputs):
             raise ValueError("gimbal_scan_requires_enabled")
     elif inputs or operation != "robot.gimbal.status":
         raise ValueError("invalid_gimbal_operation")
+    unknown = {"availability": "unavailable", "error": "scan_receipt_unknown", "outcome_known": False,
+               "request_id": request_id}
+    if operation == "robot.gimbal.status" and request_id:
+        with service.gimbal_receipts_lock:
+            entry = service.gimbal_receipts.get(request_id)
+            return copy.deepcopy(entry[1]) if entry else unknown
     with service.gimbal_command_lock:
+        if request_id:
+            with service.gimbal_receipts_lock:
+                if request_id in service.gimbal_receipts:
+                    enabled, result = service.gimbal_receipts[request_id]
+                    if enabled != inputs["enabled"]:
+                        raise ValueError("gimbal_request_id_reused")
+                    return copy.deepcopy(result)
+                if len(service.gimbal_receipts) >= 64:
+                    del service.gimbal_receipts[next(iter(service.gimbal_receipts))]
+                service.gimbal_receipts[request_id] = inputs["enabled"], unknown
         started = time.monotonic()
         try:
             receipt = service.camera_http._request("/api/gimbal", body=json.dumps(inputs).encode() if inputs else None)
         except CameraHTTPError as error:
-            return {"availability": "unavailable", **error.as_dict()}
+            result = {"availability": "unavailable", **error.as_dict()}
+            if request_id:
+                result["request_id"] = request_id
+                with service.gimbal_receipts_lock:
+                    service.gimbal_receipts[request_id] = inputs["enabled"], result
+            return result
         pose = receipt.get("gimbal")
         if not valid_angles(pose) or type(pose.get("scanning")) is not bool:
             raise ValueError("invalid_gimbal_receipt")
@@ -45,6 +76,10 @@ def query(service, operation, inputs):
                 elif not pose["scanning"]:
                     graph.stationary.stop("stopped")
                 result.update(map_id=graph.stationary.map_id, stationary_scan=graph.stationary.status())
+        if request_id:
+            result["request_id"] = request_id
+            with service.gimbal_receipts_lock:
+                service.gimbal_receipts[request_id] = inputs["enabled"], copy.deepcopy(result)
         return result
 
 

@@ -42,6 +42,26 @@ def _private(host):
     except ValueError:
         return False
 
+def gimbal_scan_timeout(operation, inputs):
+    """Native wait in seconds for a scan command or its read-only receipt."""
+    if operation == "robot.gimbal.scan":
+        if (not isinstance(inputs, dict) or set(inputs) - {"enabled", "request_id"} or
+                type(inputs.get("enabled")) is not bool):
+            raise ValueError("invalid gimbal scan request")
+        if "request_id" not in inputs:
+            return 18
+        request_id, timeout = inputs["request_id"], 18
+    elif operation == "robot.gimbal.status" and inputs:
+        if not isinstance(inputs, dict) or set(inputs) != {"scan_request_id"}:
+            raise ValueError("invalid gimbal receipt lookup")
+        request_id, timeout = inputs["scan_request_id"], 6
+    else:
+        return None
+    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise ValueError("invalid gimbal scan request ID")
+    return timeout
+
+
 def read_exact(stream, size):
     chunks = []
     while size:
@@ -202,9 +222,9 @@ class HostIOClient:
         kwargs = {"timeout": self.timeout if timeout is None else timeout}
         return self._opener(request, **kwargs)
 
-    def _call(self, operation, **arguments):
+    def _call(self, operation, *, timeout=None, **arguments):
         with self._request("/v1/host-io/call",
-                           dict(protocol=PROTOCOL, operation=operation, arguments=arguments)) as response:
+                           dict(protocol=PROTOCOL, operation=operation, arguments=arguments), timeout=timeout) as response:
             raw = response.read(MAX_JSON + 1)
         if len(raw) > MAX_JSON:
             raise ValueError("host I/O response exceeds limit")
@@ -271,7 +291,9 @@ class HostIOClient:
         return self._call("rover.local-map", inputs=inputs)["result"]
 
     def gimbal(self, action, inputs):
-        return self._call("rover.gimbal", action=action, inputs=inputs)["result"]
+        wait = gimbal_scan_timeout("robot.gimbal." + action, inputs)
+        return self._call("rover.gimbal", action=action, inputs=inputs,
+                          timeout=wait + 2 if wait is not None else None)["result"]
 
     def survey_zero(self, world_id, request_id, *, robot_id=None):
         args = {"robot_id": robot_id} if robot_id else {}

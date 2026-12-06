@@ -155,6 +155,8 @@ class VisionService:
         from camera_telemetry import CameraHTTPClient
         control_camera = config["camera"]
         self.gimbal_command_lock = threading.Lock()
+        self.gimbal_receipts_lock = threading.Lock()
+        self.gimbal_receipts = {}
         self.parked_head = None
         private = self.state_dir / "gimbal-control-private.json"
         if self.robot_definition.get("gimbal") and private.is_file():

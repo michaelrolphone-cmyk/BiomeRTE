@@ -45,14 +45,8 @@ class StationaryScan:
         if self.status()["active"]:
             return
         parked = service.parked_head
-        drive = None
-        anchor = None
-        if parked:
-            with parked.lock:
-                sample = parked.sample()
-                drive = sample[0] if sample else None
-                if drive and parked.anchor and parked.anchor[:2] == (service.map_id, drive):
-                    anchor = parked.anchor[2].copy()
+        sample, anchor = parked.baseline(service.map_id) if parked else (None, None)
+        drive = sample[0] if sample else None
         if self.control_mask or (drive and drive[2]):
             self.reason = "drive_moving"
             return
@@ -71,6 +65,22 @@ class StationaryScan:
         graph.state = dict(valid=False, status="awaiting_settled_scan", map_id=self.map_id)
         if anchor is None:
             graph.stationary_map = True
+
+    def verify_drive(self, proof, end):
+        """Read after exposure, outside both the graph lock and command path."""
+        if not proof["drive"]:
+            return True
+        if time.monotonic() < end:
+            return False
+        parked = self.graph.service.parked_head
+        with parked.lock:
+            sample = parked.sample()
+        if sample and sample[0] == proof["drive"]:
+            return True
+        with self.graph.lock:
+            if self.session_id == proof["view_epoch"][0]:
+                self.stop("drive_changed" if sample else "drive_disconnected")
+        return False
 
     def capture(self, packet, raw, bounds):
         """Called under the graph lock before integrating a live scan session's packet."""
@@ -94,15 +104,6 @@ class StationaryScan:
         from rover_gimbal import valid_angles
         if pose.get("settled") is not True or not valid_angles(pose):
             return
-        if self.drive:
-            parked = self.graph.service.parked_head
-            with parked.lock:
-                if time.monotonic() < bounds[1]:
-                    return
-                sample = parked.sample()
-            if not sample or sample[0] != self.drive:
-                self.stop("drive_changed" if sample else "drive_disconnected")
-                return
         return dict(pose=self.pose, angles=[pose["pan_deg"], pose["tilt_deg"]],
                     source="stationary_gimbal_scan", view_epoch=[self.session_id, *stream],
                     head_tick=tick, drive=self.drive)

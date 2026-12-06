@@ -237,7 +237,7 @@ class ReplacementTests(unittest.TestCase):
             frames = svc.range_graph.frames
             self.assertEqual(len(frames),25)
             self.assertTrue(all(len(f["ends"]) == 64 and f["pose_source"] == "operator_stationary" for f in frames))
-            self.assertEqual(svc.parked_head.read_drive.call_count,1)
+            svc.parked_head.read_drive.assert_not_called()
             self.assertFalse(self.scan(False)["stationary_scan"]["active"])
             self.assertEqual(self.scan(False)["map_id"],map_id)
             revision = svc.range_world.revision
@@ -268,6 +268,40 @@ class ReplacementTests(unittest.TestCase):
             self.assertNotEqual(self.scan(True)["map_id"],map_id)
             self.assertEqual(svc.range_world.revision, revision)
             self.assertEqual(svc.range_world.local_surface_points("rover",map_id,revision),preview["points"])
+
+    def test_start_and_receipt_recovery_do_not_wait_for_offline_drive_lookup(self):
+        import threading
+        svc = self.service
+        entered, release = threading.Event(), threading.Event()
+        def offline():
+            entered.set()
+            release.wait(5)
+            raise OSError("offline")
+        svc.parked_head.read_drive.side_effect = offline
+        try:
+            now = time.monotonic()
+            self.assertIsNone(svc.parked_head.bracket(svc.map_id, (0,0), (now-.3,now)))
+            self.assertTrue(entered.wait(1))
+            svc.camera_http._request = Mock(return_value={"gimbal": {"pan_deg":0,"tilt_deg":0,"scanning":True}})
+            request_id = uuid4().hex
+            write = {"enabled":True, "request_id":request_id}
+            start = time.monotonic()
+            first = svc.query("robot.gimbal.scan",write)
+            self.assertLess(time.monotonic()-start,1.)
+            self.assertTrue(first["stationary_scan"]["active"])
+            self.assertEqual(first["request_id"],request_id)
+            self.assertEqual(svc.query("robot.gimbal.scan",write),first)
+            with svc.gimbal_command_lock:
+                self.assertEqual(svc.query("robot.gimbal.status",{"scan_request_id":request_id}),first)
+                self.assertFalse(svc.query("robot.gimbal.status",{"scan_request_id":uuid4().hex})["outcome_known"])
+            with self.assertRaisesRegex(ValueError, "request_id_reused"):
+                svc.query("robot.gimbal.scan",dict(write,enabled=False))
+            self.assertEqual(svc.camera_http._request.call_count,1)
+            self.assertEqual(json.loads(svc.camera_http._request.call_args.kwargs["body"]), {"enabled":True})
+        finally:
+            release.set()
+            if svc.parked_head.probe:
+                svc.parked_head.probe.join(1)
 
     def test_stationary_session_expires_on_drive_reboot_or_capture_gap(self):
         from unittest.mock import patch
