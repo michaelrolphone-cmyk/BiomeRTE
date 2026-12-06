@@ -19,7 +19,7 @@ def valid_angles(value):
 
 def query(service, operation, inputs):
     if operation == "robot.gimbal.set":
-        if set(inputs) != set(LIMITS) or not valid_angles(inputs):
+        if set(inputs) != set(LIMITS) or not valid_angles(inputs) or any(type(v) is not int for v in inputs.values()):
             raise ValueError("invalid_gimbal_angles")
     elif operation == "robot.gimbal.scan":
         if set(inputs) != {"enabled"} or type(inputs["enabled"]) is not bool:
@@ -39,7 +39,7 @@ def query(service, operation, inputs):
 def capture_mount(model, row):
     pose = row.get("gimbal")
     tick = row.get("observed_monotonic_us")
-    if (not valid_angles(pose) or pose.get("settled") is not True or
+    if (not valid_angles(pose) or pose.get("valid") is False or pose.get("settled") is not True or
             type(tick) is not int or type(pose.get("observed_monotonic_us")) is not int or
             pose["observed_monotonic_us"] != tick):
         return None
@@ -116,8 +116,10 @@ def orientation(service):
         return result
     T = np.asarray(location["T_world_body"])
     east, north, up = T[:3, 3]
+    held = location.get("source") == "drive_idle_window"
     result.update(valid=True, T_enu_body=T.tolist(),
                   pose=dict(x=east, z=north, y=up, yaw=math.atan2(T[0,0], T[1,0]), speed=0, steering=0,
-                            source="LiDAR scan match", orientationSource="LiDAR relative to surveyed start",
-                            positionHeld=False))
+                            source="Parked scan" if held else "LiDAR scan match",
+                            orientationSource="Surveyed chassis with neutral drive" if held else "LiDAR relative to surveyed start",
+                            positionHeld=held))
     return result

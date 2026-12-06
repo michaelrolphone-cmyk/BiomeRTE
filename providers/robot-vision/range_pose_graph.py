@@ -152,7 +152,29 @@ class PoseGraph:
         rig = profile.get("sensors", ())
         sensors = {s["facing"]: s for s in rig if s.get("type") == "lidar"}
         points, origins, zones, sides, heads = [], [], [], [], []
+        parked = getattr(self.service, "parked_head", None)
+        proof = None
+        if parked:
+            from rover_gimbal import capture_mount
+            for raw in packet["lidar"].get("sensors", ()):
+                if raw.get("id") != "front" or capture_mount(self.service.robot_definition["gimbal"], raw) is None:
+                    continue
+                head = raw["gimbal"]
+                end = raw["observed_monotonic_us"]
+                start = raw.get("integration_start_monotonic_us", max(0, end-300000))
+                if type(start) is not int or not 0 <= start <= end <= packet["capture_monotonic_us"]:
+                    return
+                bounds = (interval[0] - (packet["capture_monotonic_us"]-start)/1e6,
+                          interval[1] - (packet["capture_monotonic_us"]-end)/1e6)
+                # Network sampling is independent of the pose/database lock. Capture
+                # can continue on the push and JPEG lanes while a board reconnects.
+                proof = parked.bracket(map_id, (head["pan_deg"], head["tilt_deg"]), bounds)
+                if proof and proof.get("defer"):
+                    return
+                break
         with self.lock:
+            if proof and proof["anchor"] is not parked.anchor:
+                proof = None
             if map_id != self.service.map_id:
                 return
             if self.map_id != map_id:
@@ -205,13 +227,6 @@ class PoseGraph:
                 origin = body[:3,3]
                 end = origin + sample["distance_m"] * body[:3,0]
                 sonar.append({"id": sample["id"], "origin": origin.tolist(), "end": end.tolist()})
-            parked = getattr(self.service, "parked_head", None)
-            proof = None
-            if parked:
-                head = raw["gimbal"]
-                age = (packet["capture_monotonic_us"] - raw["observed_monotonic_us"])/1e6
-                bounds = (interval[0]-age, interval[1]-age)
-                proof = parked.bracket(map_id, (head["pan_deg"], head["tilt_deg"]), bounds)
             self.register(points, origins, normals, prior, stamp, sorted(set(heads)), sonar, proof)
             if proof and self.state.get("source") == "lidar_scan_match" and self.state.get("observed_monotonic_s") == stamp:
                 parked.matched(map_id, proof, self.pose)

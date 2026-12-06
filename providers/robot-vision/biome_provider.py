@@ -39,7 +39,7 @@ def contract_definitions():
         ("robot.descriptor", {}, "Declared sensors and locomotion, observed readiness and localized world."),
         ("robot.odometry", {}, "Latest body-frame motion delta, covariance, source and continuity epoch."),
         ("robot.gimbal.status", {}, "Read the front pan/tilt target, settling state and scan status."),
-        ("robot.gimbal.set", {"pan_deg":field("num", True),"tilt_deg":field("num", True)},
+        ("robot.gimbal.set", {"pan_deg":field("int", True),"tilt_deg":field("int", True)},
          "Aim the front head in body degrees, positive left and up. Pan ±60, tilt ±30."),
         ("robot.gimbal.scan", {"enabled":field("bool", True)}, "Start or stop the front head raster scan."),
         ("robot.ahrs.align", {"stationary_up_imu":field("list",True),"left_turn_axis_imu":field("list",True),

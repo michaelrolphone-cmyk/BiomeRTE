@@ -2,9 +2,10 @@
 import hashlib
 import hmac
 import json
-import math
+from http.client import HTTPException
 import secrets
 import time
+from threading import Lock
 from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -19,6 +20,7 @@ class ParkedGimbal:
         self.http = build_opener(ProxyHandler({}), _NoRedirect())
         self.observation = self.anchor = self.last_target = None
         self.retry_after = 0.
+        self.lock = Lock()
 
     def read_drive(self):
         if self.key is None:
@@ -47,7 +49,7 @@ class ParkedGimbal:
         started = time.monotonic()
         try:
             value = self.read_drive()
-        except (OSError, URLError, ValueError, TypeError, KeyError):
+        except (OSError, URLError, HTTPException, ValueError, TypeError, KeyError):
             self.retry_after = started + 1.
             return None
         sample = (value, started, time.monotonic())
@@ -57,19 +59,27 @@ class ParkedGimbal:
         return sample
 
     def surveyed(self, map_id, pose):
-        sample = self.sample()
-        if sample and not sample[0][2]:
-            self.anchor = (map_id, sample[0], pose.copy())
-            self.observation = sample
+        with self.lock:
+            self.anchor = None
             self.last_target = None
+            sample = self.sample()
+            if sample and not sample[0][2]:
+                self.anchor = (map_id, sample[0], pose.copy())
+                self.observation = sample
 
     def bracket(self, map_id, angle, interval):
         """A preceding reply and a following request enclose the entire capture interval."""
+        with self.lock:
+            return self._bracket(map_id, angle, interval)
+
+    def _bracket(self, map_id, angle, interval):
         now = time.monotonic()
         if now < self.retry_after or interval[1] > now:
             return None
         # One read per new viewpoint and periodic checks at a held angle.
         if self.last_target and self.last_target[:2] == (map_id, angle) and now-self.last_target[2] < 1:
+            if self.anchor and self.anchor[0] == map_id:
+                return {"defer": True}
             return None
         self.last_target = map_id, angle, now
         before = self.observation
@@ -78,8 +88,9 @@ class ParkedGimbal:
                 before[2] > interval[0] or after[1] < interval[1]):
             return None
         pose = self.anchor[2] if self.anchor and self.anchor[:2] == (map_id, after[0]) else None
-        return {"drive": after[0], "angles": angle, "pose": pose}
+        return {"drive": after[0], "angles": angle, "pose": pose, "anchor": self.anchor}
 
     def matched(self, map_id, proof, pose):
-        if proof and self.observation and self.observation[0] == proof["drive"]:
-            self.anchor = map_id, proof["drive"], pose.copy()
+        with self.lock:
+            if proof and self.observation and self.observation[0] == proof["drive"]:
+                self.anchor = map_id, proof["drive"], pose.copy()

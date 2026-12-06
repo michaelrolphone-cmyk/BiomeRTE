@@ -97,3 +97,92 @@ class ReplacementTests(unittest.TestCase):
         np.testing.assert_allclose(pts.mean(axis=0), [1-.66446,2+.66446,.34202],atol=.002)
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,settled=False))))
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,observed_monotonic_us=tick+1))))
+
+    def test_full_stationary_raster_survives_reopen_and_motion_ends_hold(self):
+        from unittest.mock import patch
+        from range_world import RangeWorld
+        from lidar_fusion import zone_points, vl53l5cx_optics
+        svc = self.service
+        clock = [100.]
+        request = dict(robot_id="rover",world_id=self.world_id,request_id=str(uuid4()))
+        bounds = np.array([-1.8,-1.,-.18]), np.array([1.6,1.2,1.5])
+
+        def capture(pan, tilt):
+            clock[0] += 1.
+            tick = int(clock[0]*1000000)
+            raw = dict(id="front", address_7bit=43, ready=True, valid=True, resolution=64,
+                       observed_monotonic_us=tick, distance_mm=[1000]*64, target_status=[5]*64,
+                       gimbal=dict(settled=True, scanning=True, pan_deg=pan, tilt_deg=tilt,
+                                   observed_monotonic_us=tick))
+            optical = np.asarray(capture_mount(svc.robot_definition["gimbal"], raw))[:3,:3]
+            for point in zone_points(raw, vl53l5cx_optics(), tick):
+                ray = optical @ point["xyz_sensor_m"]
+                distance = np.min(np.where(ray>0,bounds[1],bounds[0])/ray)
+                raw["distance_mm"][point["zone"]] = round(distance*1000)
+            packet = dict(boot_id="head", receiver_id=RECEIVER, camera_id="front", frame_id=f"head:{tick}",
+                          capture_monotonic_us=tick, stream_sequence=tick, lidar={"sensors":[raw]})
+            svc.lidar.enqueue(packet, clock*2)
+            svc.lidar.process(*svc.lidar.pending)
+
+        with patch("time.monotonic", side_effect=lambda:clock[0]):
+            svc.query("robot.survey.zero",request)
+            pans = (-60,-30,0,30,60)
+            for index, tilt in enumerate((-30,-15,0,15,30)):
+                for pan in (pans if index%2==0 else reversed(pans)):
+                    capture(pan,tilt)
+            self.assertEqual(len(svc.range_graph.frames),25)
+            self.assertTrue(all(f.get("parked_view") for f in svc.range_graph.frames))
+            world = svc.query("robot.world.read",{})
+            points = world["lidar_surfaces"]["submaps"][0]["points"]
+            self.assertGreater(len(points),1000)
+            # A pulse can begin and end between camera observations. Both physical
+            # readbacks may say zero; the transition count still invalidates the hold.
+            svc.parked_head.read_drive.return_value = ("b"*32,4,0)
+            capture(31,20)
+            self.assertIsNone(svc.parked_head.anchor)
+            self.assertNotEqual(svc.range_graph.state.get("source"),"drive_idle_window")
+            svc.parked_head.read_drive.return_value = ("c"*32,0,0)
+            capture(32,20)
+            self.assertIsNone(svc.parked_head.anchor)
+            self.assertFalse(any(f.get("parked_view",[None, None])[1] == 4 for f in svc.range_graph.frames))
+        disk = RangeWorld(svc.config["mapping"]["world_db"],self.world_id)
+        try:
+            self.assertEqual(disk.display_surfaces(world["map"]["revision"],world["submaps"]),
+                             world["lidar_surfaces"])
+        finally:
+            disk.close()
+
+    def test_fresh_jpeg_and_independent_readback_authentication(self):
+        from camera_source import CapturedFrame
+        from parked_gimbal import ParkedGimbal
+        from datetime import datetime, timezone
+        from io import BytesIO
+        from urllib.parse import urlsplit, parse_qs
+        import hmac
+        now = time.monotonic()
+        packet = {"receiver_id":RECEIVER, "boot_id":"cam-boot", "capture_monotonic_us":5560}
+        metadata = dict(frame_id="cam-boot:5560", source_id=RECEIVER, sensor_packet=packet,
+                        width=32,height=24,sequence=1,receive_decode_time=datetime.now(timezone.utc).isoformat(),
+                        capture_host_monotonic_interval_s=[now-.01,now])
+        camera = self.service.camera
+        camera.next_frame = Mock(return_value=CapturedFrame(None,metadata,now,1,b"test-jpeg"))
+        result = self.service.query("robot.vision.snapshot", {"include_frame":True})
+        self.assertEqual(result["snapshot"]["frame"]["sensor_packet"]["receiver_id"],RECEIVER)
+        self.assertEqual(result["frame"]["data_base64"],"dGVzdC1qcGVn")
+        settings=json.loads((self.state/"gimbal-control-private.json").read_text())
+        monitor=ParkedGimbal(settings)
+        key=hmac.digest(b"drive-private",b"rover-drive-state-key-v1","sha256")
+        self.assertEqual(monitor.key,key)
+        def reply(req, timeout):
+            challenge=parse_qs(urlsplit(req.full_url).query)["challenge"][0]
+            self.assertEqual(req.get_header("Authorization"),"RoverState "+hmac.digest(
+                key,("read:"+challenge).encode(),"sha256").hex())
+            boot="a"*32
+            message=f"drive-state-v1\n{challenge}\n{DRIVE}\n{boot}\n2\n0"
+            return BytesIO(json.dumps(dict(resource=DRIVE,boot_id=boot,motion_epoch=2,physical_mask=0,
+                                 proof=hmac.digest(key,message.encode(),"sha256").hex())).encode())
+        monitor.http.open = reply
+        self.assertEqual(monitor.read_drive(),("a"*32,2,0))
+        monitor.http.open = lambda req,timeout: BytesIO(json.dumps(dict(resource=DRIVE,boot_id="a"*32,
+                                                motion_epoch=2,physical_mask=0,proof="0"*64)).encode())
+        self.assertIsNone(monitor.sample())
