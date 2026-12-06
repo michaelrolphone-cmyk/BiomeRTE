@@ -122,8 +122,8 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual(world["map"]["metadata"]["range_registration"]["T_enu_range"],np.eye(4).tolist())
         pts=np.asarray(world["lidar_surfaces"]["submaps"][0]["points"])
         self.assertEqual(len(pts),64)
-        # A centered row at positive yaw/pitch is west/north/up of the marked start.
-        np.testing.assert_allclose(pts.mean(axis=0), [1-.66446,2+.66446,.34202],atol=.002)
+        # A centered row at positive pan/tilt commands is west/north/down of the marked start.
+        np.testing.assert_allclose(pts.mean(axis=0), [1-.66446,2+.66446,-.34202],atol=.002)
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,settled=False))))
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,observed_monotonic_us=tick+1))))
 
@@ -302,6 +302,39 @@ class ReplacementTests(unittest.TestCase):
             release.set()
             if svc.parked_head.probe:
                 svc.parked_head.probe.join(1)
+
+    def test_projection_replay_preserves_source_revision_and_checks_session(self):
+        from reproject_stationary import repair
+        svc = self.service
+        world = svc.range_world
+        old_model = dict(svc.robot_definition["gimbal"], tilt_positive="up", pan_positive="left")
+        model = dict(old_model, tilt_positive="down", zone_flip_y=False)
+        session = uuid4().hex
+        view = [session, RECEIVER, "head", 30, 20]
+        capture = dict(observed_monotonic_us=10, gimbal=dict(settled=True, observed_monotonic_us=10,
+                                                             pan_deg=30, tilt_deg=20))
+        old = np.asarray(capture_mount(old_model, capture))
+        new = np.asarray(capture_mount(model, capture))
+        optical = np.array([[-.23,.17,1.8], [.25,.19,2.2]])
+        xyz = optical @ old[:3,:3].T + old[:3,3]
+        stored = dict(key=0, pose=np.eye(4).tolist(), origins=[old[:3,3].tolist()]*2, ends=xyz.tolist(),
+                      normals=[[0.,0.,0.]]*2, parked_view=view, zones=[21,22], heads=["front"],
+                      capture_monotonic_us=10)
+        original = world.put_frames("rover",svc.map_id,[stored],allow_first_origin=False)
+        with self.assertRaisesRegex(ValueError,"identity"):
+            repair(world,svc.map_id,"another",original,model,apply=True)
+        self.assertEqual(world.revision, original)
+        preview = repair(world,svc.map_id,session,original,model)
+        self.assertEqual(preview["keyframe_count"], 1)
+        self.assertEqual(world.revision, original)
+        repaired = repair(world,svc.map_id,session,original,model,apply=True)
+        frame = next(iter(world.frames(repaired["revision"],"rover",svc.map_id).values()))
+        expected = optical * [1,-1,1] @ new[:3,:3].T + new[:3,3]
+        np.testing.assert_allclose(frame["ends"],expected)
+        np.testing.assert_allclose(np.linalg.norm(expected-new[:3,3],axis=1),np.linalg.norm(optical,axis=1))
+        self.assertEqual(next(iter(world.frames(original,"rover",svc.map_id).values())),stored)
+        self.assertFalse(repair(world,svc.map_id,session,original,model,apply=True)["applied"])
+        self.assertEqual(world.revision, repaired["revision"])
 
     def test_stationary_session_expires_on_drive_reboot_or_capture_gap(self):
         from unittest.mock import patch

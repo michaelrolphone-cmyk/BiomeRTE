@@ -83,6 +83,11 @@ def query(service, operation, inputs):
         return result
 
 
+def projection(model):
+    return dict(pan_positive=model.get("pan_positive", "left"), tilt_positive=model.get("tilt_positive", "up"),
+                flip_x=model.get("zone_flip_x", True), flip_y=model.get("zone_flip_y", True))
+
+
 def capture_mount(model, row):
     pose = row.get("gimbal")
     tick = row.get("observed_monotonic_us")
@@ -91,6 +96,10 @@ def capture_mount(model, row):
             pose["observed_monotonic_us"] != tick):
         return None
     pan, tilt = (math.radians(pose[axis]) for axis in LIMITS)
+    if model.get("pan_positive") == "right":
+        pan = -pan
+    if model.get("tilt_positive") == "down":
+        tilt = -tilt
     c, s = math.cos(pan), math.sin(pan)
     yaw = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
     c, s = math.cos(tilt), math.sin(tilt)
