@@ -113,7 +113,8 @@ class VisualGimbalRotation:
                     or intrinsics.get("lens_model", "opencv_pinhole") != "opencv_pinhole"):
                 raise ValueError("unsupported camera intrinsics")
             self.fixed = K, D, dict(intrinsics)
-        self.detector = cv2.SIFT_create(nfeatures=1000, contrastThreshold=.02)
+        self.detector = cv2.SIFT_create(nfeatures=1300, contrastThreshold=.012)
+        self.contrast = cv2.createCLAHE(clipLimit=2, tileGridSize=(8, 8))
         self.views = []
         self.hashes = set()
         self.ids = set()
@@ -146,9 +147,12 @@ class VisualGimbalRotation:
         # Work at a bounded resolution; report and calibrate in sensor pixels.
         mag = min(1., 896. / self.size[0])
         im = cv2.resize(gray, None, fx=mag, fy=mag, interpolation=cv2.INTER_AREA) if mag < 1 else gray
-        kp, desc = self.detector.detectAndCompute(im, None)
+        # Local contrast normalization preserves the original image coordinates.
+        # RootSIFT is less sensitive to exposure variation during a real sweep.
+        kp, desc = self.detector.detectAndCompute(self.contrast.apply(im), None)
         if desc is None or len(kp) < 24:
             return {"accepted": False, "reason": "insufficient_image_texture"}
+        desc = np.sqrt(desc / np.maximum(desc.sum(axis=1, keepdims=True), 1e-6))
         pts = np.float64([k.pt for k in kp]) / mag
         if extent(pts, self.size) < .18:
             return {"accepted": False, "reason": "localized_image_texture"}
