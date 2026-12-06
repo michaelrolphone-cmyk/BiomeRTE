@@ -131,7 +131,14 @@ class Navigation:
             rev = pinned
         if operation == "robot.map.obstacles":
             page = self.world.occupancy(rev, robot, map_id, offset, inputs.get("limit", 500))
-            return dict(page, map_id=map_id, availability="available", obstacles=[
+            from range_world import SURFACE_VOXEL_M
+            limit = inputs.get("limit", 500)
+            points = self.world.local_surface_points(robot, map_id, page["revision"])
+            if offset + limit < len(points):
+                page["next_cursor"] = f"{page['revision']}/{offset+limit}"
+            return dict(page, map_id=map_id, availability="available",
+                        lidar_surface=dict(coordinate_frame="submap", units="m", resolution_m=SURFACE_VOXEL_M,
+                                           point_count=len(points), points=points[offset:offset+limit]), obstacles=[
                 row for row in page["cells"] if row["state"] == "occupied"], free_space_certified=False)
         revision = self.world.revision if rev is None else rev
         if type(revision) is not int or not 0 <= revision <= self.world.revision:

@@ -181,6 +181,122 @@ class ReplacementTests(unittest.TestCase):
         finally:
             disk.close()
 
+    def scan(self, enabled):
+        svc = self.service
+        svc.camera_http._request = Mock(return_value={"gimbal": {
+            "pan_deg": 0, "tilt_deg": 0, "valid": True, "scanning": enabled}})
+        return svc.query("robot.gimbal.scan", {"enabled": enabled})
+
+    def head_packet(self, now, pan, tilt, zones, *, boot="s3-1", settled=True, tick_offset=0):
+        from lidar_fusion import vl53l5cx_optics, zone_points
+        # Ray-cast against three walls, floor and ceiling of a room. The origin is arbitrary.
+        tick = round(now*1e6)
+        pose = dict(valid=True, scanning=True, settled=True, pan_deg=pan, tilt_deg=tilt,
+                    observed_monotonic_us=tick)
+        raw = dict(id="front", address_7bit=43, ready=True, valid=True, resolution=64,
+                   observed_monotonic_us=tick, distance_mm=[1000]*64, target_status=[5]*64, gimbal=pose)
+        optical = np.asarray(capture_mount(self.service.robot_definition["gimbal"], raw))
+        lower, upper = np.array([-2.,-1.4,-.25]), np.array([1.8,1.,1.4])
+        for point in zone_points(raw, vl53l5cx_optics(), tick):
+            ray = optical[:3,:3] @ point["xyz_sensor_m"]
+            distance = np.min((np.where(ray > 0, upper, lower) - optical[:3,3]) / ray)
+            raw["distance_mm"][point["zone"]] = round(distance*1000)
+            if point["zone"] not in zones:
+                raw["target_status"][point["zone"]] = 0
+        pose.update(settled=settled, observed_monotonic_us=tick+tick_offset)
+        return dict(boot_id=boot, receiver_id=RECEIVER, camera_id="front", frame_id=f"{boot}:{tick}",
+                    capture_monotonic_us=tick+10000, stream_sequence=tick, lidar={"sensors":[raw]})
+
+    def test_unsurveyed_sparse_raster_is_metric_paged_and_reopenable(self):
+        from unittest.mock import patch
+        from world_snapshot_stream import snapshot_message
+        svc = self.service
+        svc.parked_head.read_drive.side_effect = OSError("C3 offline")
+        now = [400.]
+        with patch("time.monotonic", side_effect=lambda:now[0]):
+            old_map = svc.map_id
+            started = self.scan(True)
+            map_id = started["map_id"]
+            self.assertNotEqual(old_map, map_id)
+            self.assertTrue(started["stationary_scan"]["active"])
+            self.assertEqual(self.scan(True)["stationary_scan"]["session_id"], started["stationary_scan"]["session_id"])
+
+            def capture(pan, tilt, zones, **changes):
+                now[0] += .6
+                packet = self.head_packet(now[0], pan, tilt, zones, **changes)
+                svc.lidar.enqueue(packet, [now[0]-.004, now[0]+.004])
+                svc.lidar.process(*svc.lidar.pending)
+
+            capture(0, 0, range(64), settled=False)
+            capture(0, 0, range(64), tick_offset=1)
+            self.assertFalse(svc.range_graph.frames)
+            for tilt in (-30,-15,0,15,30):
+                for pan in (-60,-30,0,30,60):
+                    capture(pan, tilt, range(0,64,2))
+                    capture(pan, tilt, range(1,64,2))
+            frames = svc.range_graph.frames
+            self.assertEqual(len(frames),25)
+            self.assertTrue(all(len(f["ends"]) == 64 and f["pose_source"] == "operator_stationary" for f in frames))
+            self.assertEqual(svc.parked_head.read_drive.call_count,1)
+            self.assertFalse(self.scan(False)["stationary_scan"]["active"])
+            self.assertEqual(self.scan(False)["map_id"],map_id)
+            revision = svc.range_world.revision
+            capture(22, 6, range(64))
+            self.assertEqual(svc.range_world.revision,revision)
+            world = snapshot_message(svc.query)["data"]
+            self.assertEqual(world["lidar_surfaces"]["submaps"],[])
+            self.assertEqual(world["localization"]["map_id"],map_id)
+            preview = world["lidar_surfaces"]["local_submaps"][0]
+            points = np.asarray(preview["points"])
+            self.assertGreater(len(points),1000)
+            self.assertTrue(np.allclose(points.max(axis=0)[0],1.8,atol=.01))
+            self.assertTrue(np.allclose(points.min(axis=0)[2],-.25,atol=.01))
+            page = {"world_id": self.world_id, "revision": revision, "map_id": map_id, "limit": 777}
+            read = svc.query("robot.map.obstacles",page)
+            self.assertEqual(read["lidar_surface"]["points"],preview["points"][:777])
+            rest = svc.query("robot.map.obstacles",dict(page,cursor=read["next_cursor"]))
+            self.assertEqual(rest["lidar_surface"]["points"],preview["points"][777:1554])
+
+            reopened = VisionService(load_config(self.state), self.state)
+            try:
+                again = snapshot_message(reopened.query)["data"]
+                self.assertEqual(again["localization"]["map_id"],map_id)
+                self.assertFalse(again["localization"]["stationary_scan"]["active"])
+                self.assertEqual(again["lidar_surfaces"],world["lidar_surfaces"])
+            finally:
+                reopened.close()
+            self.assertNotEqual(self.scan(True)["map_id"],map_id)
+            self.assertEqual(svc.range_world.revision, revision)
+            self.assertEqual(svc.range_world.local_surface_points("rover",map_id,revision),preview["points"])
+
+    def test_stationary_session_expires_on_drive_reboot_or_capture_gap(self):
+        from unittest.mock import patch
+        svc = self.service
+        svc.parked_head.read_drive.side_effect = OSError("drive offline")
+        now = [300.]
+        with patch("time.monotonic", side_effect=lambda:now[0]):
+            for interruption in ("head_rebooted", "head_disconnected", "drive_moved"):
+                map_id = self.scan(True)["map_id"]
+                now[0] += 1.
+                packet = self.head_packet(now[0], 30, 15, [8, 9, 10])
+                svc.lidar.enqueue(packet, now*2)
+                svc.lidar.process(*svc.lidar.pending)
+                self.assertEqual(len(svc.range_graph.frames[0]["ends"]),3)
+                revision = svc.range_world.revision
+                if interruption == "drive_moved":
+                    svc.applied_controls._deliver(dict(stage="applied", resource=DRIVE, commanded_mask=1))
+                    svc.applied_controls._deliver(dict(stage="applied", resource=DRIVE, commanded_mask=0))
+                now[0] += 12. if interruption == "head_disconnected" else 1.
+                packet = self.head_packet(now[0], 60, 30, range(64),
+                                          boot="s3-2" if interruption == "head_rebooted" else "s3-1")
+                svc.lidar.enqueue(packet, now*2)
+                svc.lidar.process(*svc.lidar.pending)
+                status = svc.range_graph.location()["stationary_scan"]
+                self.assertFalse(status["active"])
+                self.assertEqual(status["status"],interruption)
+                self.assertEqual(status["map_id"],map_id)
+                self.assertEqual(svc.range_world.revision,revision)
+
     def test_fresh_jpeg_and_independent_readback_authentication(self):
         from camera_source import CapturedFrame
         from parked_gimbal import ParkedGimbal

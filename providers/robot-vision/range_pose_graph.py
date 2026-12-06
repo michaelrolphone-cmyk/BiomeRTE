@@ -82,10 +82,20 @@ class PoseGraph:
         self.live_scan = None
         self.last_scan_time = -math.inf
         self.visual = None
+        self.stationary = None
+        self.stationary_map = False
+        if getattr(service, "robot_definition", {}).get("gimbal"):
+            from rover_stationary import StationaryScan
+            self.stationary = StationaryScan(self)
 
     def _activate(self, map_id):
         rows = self.world.frames(self.world.revision, self.robot, map_id)
         self.frames = [v for _, v in sorted(rows.items())]
+        if self.stationary:
+            if self.stationary.active and self.stationary.map_id != map_id:
+                self.stationary.stop("map_changed")
+            info = self.service.store.read_map(map_id, limit=1)["map"]
+            self.stationary_map = info["metadata"].get("acquisition") == "stationary_gimbal_scan"
         self.pose = np.array(self.frames[-1]["pose"]) if self.frames else np.eye(4)
         self.map_id, self.attitude, self.odom = map_id, None, None
         self.state = dict(valid=False, status="awaiting_relocalization")
@@ -154,31 +164,45 @@ class PoseGraph:
         points, origins, zones, sides, heads = [], [], [], [], []
         parked = getattr(self.service, "parked_head", None)
         proof = None
-        if parked:
+        if self.stationary:
             from rover_gimbal import capture_mount
-            for raw in packet["lidar"].get("sensors", ()):
-                if raw.get("id") != "front" or capture_mount(self.service.robot_definition["gimbal"], raw) is None:
-                    continue
-                head = raw["gimbal"]
-                end = raw["observed_monotonic_us"]
-                start = raw.get("integration_start_monotonic_us", max(0, end-300000))
-                if type(start) is not int or not 0 <= start <= end <= packet["capture_monotonic_us"]:
+            raw_head = next((raw for raw in packet["lidar"].get("sensors", ()) if raw.get("id") == "front"), {})
+            tick = raw_head.get("observed_monotonic_us")
+            end = packet["capture_monotonic_us"]
+            if type(tick) is not int or not 0 <= end-tick <= 250000:
+                return
+            start = raw_head.get("integration_start_monotonic_us", max(0, tick-300000))
+            if type(start) is not int or not 0 <= start <= tick:
+                return
+            bounds = (interval[0] - (end-start)/1e6, interval[1] - (end-tick)/1e6)
+            with self.lock:
+                if map_id != self.service.map_id:
                     return
-                bounds = (interval[0] - (packet["capture_monotonic_us"]-start)/1e6,
-                          interval[1] - (packet["capture_monotonic_us"]-end)/1e6)
-                # Network sampling is independent of the pose/database lock. Capture
-                # can continue on the push and JPEG lanes while a board reconnects.
+                if self.map_id != map_id:
+                    self._activate(map_id)
+                if self.stationary.active:
+                    proof = self.stationary.capture(packet, raw_head, bounds)
+                    if not proof:
+                        return
+                elif self.stationary_map:
+                    return
+            if capture_mount(self.service.robot_definition["gimbal"], raw_head) is None:
+                return
+            if not proof and parked:
+                head = raw_head["gimbal"]
                 proof = parked.bracket(map_id, (head["pan_deg"], head["tilt_deg"]), bounds)
                 if proof and proof.get("defer"):
                     return
-                break
         with self.lock:
-            if proof and proof["anchor"] is not parked.anchor:
-                proof = None
             if map_id != self.service.map_id:
                 return
             if self.map_id != map_id:
                 self._activate(map_id)
+            if proof and proof.get("source") == "stationary_gimbal_scan":
+                if not self.stationary.active or self.stationary.map_id != map_id:
+                    return
+            elif proof and proof["anchor"] is not parked.anchor:
+                proof = None
             if stamp < self.last_scan_time:
                 return
             for raw in packet["lidar"].get("sensors", ()):
@@ -211,7 +235,11 @@ class PoseGraph:
                     zones.append(point["zone"])
                     sides.append(math.isqrt(raw.get("resolution", 64)))
                     heads.append(raw["id"])
-            if len(points) < 8:
+            if proof and proof.get("source") == "stationary_gimbal_scan":
+                proof["zones"] = zones
+            elif len(points) < 8:
+                return
+            if not points:
                 return
             prior = self._prior(packet, stamp)
             normals = plane_normals(points, zones, sides, heads)
@@ -236,6 +264,10 @@ class PoseGraph:
         fit = None
         held = proof is not None and proof["pose"] is not None
         pose = proof["pose"] if held else prior
+        source = proof.get("source", "drive_idle_window") if held else "scan_to_submap"
+        if held:
+            epoch = proof["view_epoch"] if "view_epoch" in proof else proof["drive"][:2]
+            view = [*epoch, *proof["angles"]]
         if self.frames and not held:
             # Local keyframes also bound the work of one scan on long runs.
             nearest = sorted(self.frames, key=lambda f: np.linalg.norm(np.asarray(f["pose"])[:2, 3]-prior[:2, 3]))[:12]
@@ -249,7 +281,7 @@ class PoseGraph:
             pose, fit = match
         self.pose = pose
         self.state = dict(valid=held or fit is not None, status="tracking" if held or fit else "submap_origin",
-                          source="drive_idle_window" if held else ("lidar_scan_match" if fit else "first_lidar_scan"), T_submap_body=pose.tolist(),
+                          source=source if held else ("lidar_scan_match" if fit else "first_lidar_scan"), T_submap_body=pose.tolist(),
                           covariance=fit.get("covariance_xy_yaw") if fit else None, observed_monotonic_s=stamp,
                           robot_id=self.robot, map_id=self.map_id, units="m", fit=fit)
         last = self.frames[-1] if self.frames else None
@@ -257,13 +289,15 @@ class PoseGraph:
         if last:
             delta = coordinates(relative(last["pose"], pose))
             if held:
-                view = [*proof["drive"][:2], *proof["angles"]]
-                if any(f.get("parked_view") == view for f in self.frames[-64:]):
+                existing = next((f for f in reversed(self.frames) if f.get("parked_view") == view), None)
+                if existing:
+                    if "zones" in proof:
+                        self._fill_view(existing, proof, points, origins, normals)
                     return
             elif (np.linalg.norm(delta[:2]) < .10 and abs(delta[2]) < math.radians(8)
                     and 0 <= time.time()-last["observed_at"] < 3):
                 return
-            edges.append(dict(source="drive_idle_window" if held else "scan_to_submap", **{"from": last["key"]},
+            edges.append(dict(source=source, **{"from": last["key"]},
                               delta=delta.tolist(), sigma=[.04, .04, .035]))
         if last:
             old, new = last.get("odometry"), self.odom_factor
@@ -294,7 +328,11 @@ class PoseGraph:
                      observed_at=time.time(), heads=heads, edges=edges, sonar=list(sonar), camera=camera,
                      odometry=self.odom_factor, ahrs=self.attitude_factor)
         if held:
-            frame["parked_view"] = [*proof["drive"][:2], *proof["angles"]]
+            frame["parked_view"] = view
+            if "head_tick" in proof:
+                frame["zones"] = proof["zones"]
+                frame["capture_monotonic_us"] = proof["head_tick"]
+                frame["pose_source"] = "signed_neutral_drive" if proof["drive"] else "operator_stationary"
         changed = [frame]
         if key >= 5 and not held:
             candidates = [f for f in self.frames[:-4] if np.linalg.norm(np.asarray(f["pose"])[:2, 3]-pose[:2, 3]) <= .4]
@@ -325,6 +363,19 @@ class PoseGraph:
         if key in (0, 1) or key % 5 == 0:
             self.world.try_link(self.robot, self.map_id)
 
+    def _fill_view(self, frame, proof, points, origins, normals):
+        # Later settled samples can see valid targets in zones that were empty on arrival.
+        known = set(frame["zones"])
+        keep = [i for i, zone in enumerate(proof["zones"]) if zone not in known]
+        if not keep:
+            return
+        updated = dict(frame, zones=frame["zones"] + [proof["zones"][i] for i in keep])
+        for field, values in (("ends", points), ("origins", origins), ("normals", normals)):
+            updated[field] = frame[field] + np.asarray(values)[keep].tolist()
+        updated["last_fill_monotonic_us"] = proof["head_tick"]
+        self.world.put_frames(self.robot, self.map_id, [updated], allow_first_origin=False)
+        self.frames[frame["key"]] = updated
+
     def reanchor_home(self, home):
         """Reset odometry/IMU increment baselines after a confirmed return to the stored world pose."""
         with self.lock:
@@ -346,4 +397,10 @@ class PoseGraph:
             if result["valid"] and link:
                 result.update(world_id=self.world.world_id, T_world_body=(
                     np.asarray(link["T_world_submap"]) @ self.pose).tolist())
+            if self.stationary:
+                result.setdefault("map_id", self.service.map_id)
+                result["stationary_scan"] = self.stationary.status()
+                if not self.stationary.active and result.get("source") == "stationary_gimbal_scan":
+                    result.update(valid=False, status=self.stationary.reason)
+                    result.pop("T_world_body", None)
             return dict(result, range_revision=revision)
