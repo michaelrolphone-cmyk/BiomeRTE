@@ -122,8 +122,8 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual(world["map"]["metadata"]["range_registration"]["T_enu_range"],np.eye(4).tolist())
         pts=np.asarray(world["lidar_surfaces"]["submaps"][0]["points"])
         self.assertEqual(len(pts),64)
-        # A centered row at positive pan/tilt commands is west/north/down of the marked start.
-        np.testing.assert_allclose(pts.mean(axis=0), [1-.66446,2+.66446,-.34202],atol=.002)
+        # A centered row at positive pan/tilt commands is east/north/down of the marked start.
+        np.testing.assert_allclose(pts.mean(axis=0), [1+.66446,2+.66446,-.34202],atol=.002)
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,settled=False))))
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,observed_monotonic_us=tick+1))))
 
@@ -197,7 +197,7 @@ class ReplacementTests(unittest.TestCase):
                    observed_monotonic_us=tick, distance_mm=[1000]*64, target_status=[5]*64, gimbal=pose)
         optical = np.asarray(capture_mount(self.service.robot_definition["gimbal"], raw))
         lower, upper = np.array([-2.,-1.4,-.25]), np.array([1.8,1.,1.4])
-        for point in zone_points(raw, vl53l5cx_optics(), tick):
+        for point in zone_points(raw, dict(vl53l5cx_optics(), flip_x=False), tick):
             ray = optical[:3,:3] @ point["xyz_sensor_m"]
             distance = np.min((np.where(ray > 0, upper, lower) - optical[:3,3]) / ray)
             raw["distance_mm"][point["zone"]] = round(distance*1000)
@@ -303,12 +303,35 @@ class ReplacementTests(unittest.TestCase):
             if svc.parked_head.probe:
                 svc.parked_head.probe.join(1)
 
+    def test_two_real_surfaces_agree_across_adjacent_tilt_views(self):
+        from lidar_fusion import vl53l5cx_optics, zone_points
+        from rover_gimbal import projection
+        model = self.service.robot_definition["gimbal"]
+        axis = projection(model)
+        self.assertEqual((axis["pan_positive"],axis["tilt_positive"],axis["flip_x"],axis["flip_y"]),
+                         ("right","down",False,True))
+        def ray(tilt, zone):
+            raw = dict(gimbal=dict(pan_deg=0, tilt_deg=tilt, settled=True, observed_monotonic_us=100),
+                       observed_monotonic_us=100, resolution=64, valid=True, ready=True,
+                       distance_mm=[1000]*64,target_status=[5]*64)
+            point = zone_points(raw,dict(vl53l5cx_optics(),flip_x=axis["flip_x"],flip_y=axis["flip_y"]),100)[zone]
+            ray = np.asarray(capture_mount(model,raw))[:3,:3] @ point["xyz_sensor_m"]
+            return ray / np.linalg.norm(ray)
+        # Two same-pan wall features from the physical 25-position sweep. Distances
+        # are slant metres recovered from the archived native 8×8 cells.
+        for tilt, ra, rb, wrong in ((15,1.212,1.209,.162),(-30,2.478,2.514,1.222)):
+            angle = np.degrees(np.arccos(ray(tilt,35) @ ray(tilt+15,59)))
+            self.assertLess(angle,2.1)
+            self.assertLess(abs(ra-rb),.05)
+            self.assertGreater(abs(ra-wrong),1.)
+            self.assertGreater(np.degrees(np.arccos(ray(tilt,35) @ ray(tilt+15,11))),25)
+
     def test_projection_replay_preserves_source_revision_and_checks_session(self):
         from reproject_stationary import repair
         svc = self.service
         world = svc.range_world
         old_model = dict(svc.robot_definition["gimbal"], tilt_positive="up", pan_positive="left")
-        model = dict(old_model, tilt_positive="down", zone_flip_y=False)
+        model = dict(old_model, tilt_positive="down", zone_flip_x=True, zone_flip_y=False)
         session = uuid4().hex
         view = [session, RECEIVER, "head", 30, 20]
         capture = dict(observed_monotonic_us=10, gimbal=dict(settled=True, observed_monotonic_us=10,
