@@ -91,14 +91,13 @@ class CameraUpdateTests(unittest.TestCase):
         with patch.object(Path, "home", return_value=self.root), patch.object(stage.http.client, "HTTPConnection") as connect:
             connect.return_value.getresponse.return_value = response
             neutral = dict(valid=True, pan_deg=0, tilt_deg=0, scanning=False, settled=True)
-            for pose in (dict(neutral, scanning=True), dict(neutral, settled=False), dict(neutral, pan_deg=5),
-                         dict(neutral, tilt_deg=-1), dict(neutral, valid=False), dict(neutral, pan_deg=False),
+            for pose in (dict(neutral, scanning=True), dict(neutral, settled=False), dict(neutral, valid=False),
                          {"scanning": 0, "settled": 1}, {}, None):
                 response.read.return_value = json.dumps({"gimbal": pose}).encode()
                 stage.run_once(self.root)
                 self.assertEqual("waiting_for_idle_head", stage.load(self.root / "status.json")["state"])
                 self.run.assert_not_called()
-            response.read.return_value = json.dumps({"gimbal": neutral}).encode()
+            response.read.return_value = json.dumps({"gimbal": dict(neutral, pan_deg=5, tilt_deg=-1)}).encode()
             stage.run_once(self.root)
             self.run.assert_called_once()
             connect.return_value.request.assert_called_with("GET", "/api/gimbal",

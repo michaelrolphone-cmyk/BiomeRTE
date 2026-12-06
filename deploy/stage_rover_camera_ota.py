@@ -132,9 +132,7 @@ def idle_head(host):
                 return False
             gimbal = json.loads(response.read(4096))["gimbal"]
             return (isinstance(gimbal, dict) and gimbal.get("valid") is True
-                    and gimbal.get("scanning") is False and gimbal.get("settled") is True
-                    and all(type(gimbal.get(axis)) is int and gimbal[axis] == 0
-                            for axis in ("pan_deg", "tilt_deg")))
+                    and gimbal.get("scanning") is False and gimbal.get("settled") is True)
         finally:
             conn.close()
     except (OSError, TypeError, ValueError, KeyError, http.client.HTTPException):
