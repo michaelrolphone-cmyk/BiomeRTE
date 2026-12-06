@@ -568,7 +568,7 @@ class VisualGimbalRotation:
 
     def validate_saved_optics(self, intrinsics, response=None):
         """Requalify a prior lens on this boot before using it or its head response."""
-        from calibrate_stationary_camera import holdout_stats
+        from calibrate_stationary_camera import holdout_stats, qualify_lens
 
         if len(self.indices) < 4 or NEUTRAL not in self.indices:
             return {
@@ -674,11 +674,52 @@ class VisualGimbalRotation:
                 **evidence,
             }
         if min(scores[1:]) < scores[0] + margin:
-            return {
-                "status": "collecting",
-                "reason": "current_view_geometry_weak",
-                **evidence,
+            # A pure pair score can be equivocal despite strongly observable
+            # loop closure. Compare to a genuinely new, cross-validated lens
+            # estimate before admitting the stored prior in this case.
+            independent = None
+            if len(self.views) >= 12:
+                try:
+                    independent = qualify_lens(self)
+                except ValueError:
+                    pass
+            if independent is None:
+                return {
+                    "status": "collecting",
+                    "reason": "current_view_geometry_weak",
+                    **evidence,
+                }
+            observed = independent["intrinsics"]
+            K2 = np.float64(
+                [
+                    [observed["fx"], 0, observed["cx"]],
+                    [0, observed["fy"], observed["cy"]],
+                    [0, 0, 1],
+                ]
+            )
+            D2 = np.asarray(observed["distortion"])
+            w, h = self.size
+            field = np.float64(
+                [[x * w, y * h] for x in (0.04, 0.5, 0.96) for y in (0.04, 0.5, 0.96)]
+            )
+            bearing = np.degrees(
+                np.arccos(
+                    np.clip(
+                        np.sum(rays(field, K, D) * rays(field, K2, D2), axis=1), -1, 1
+                    )
+                )
+            )
+            evidence["independent_bundle"] = {
+                "intrinsics": observed,
+                "max_bearing_delta_deg": float(bearing.max()),
+                "heldout_edges": independent["validation"]["heldout_edges"],
             }
+            if abs(observed["fx"] / K[0, 0] - 1) > 0.08 or bearing.max() > 1.5:
+                return {
+                    "status": "rejected",
+                    "reason": "qualified_new_lens_disagrees",
+                    **evidence,
+                }
         # Do not transfer head response just because its lens is consistent.
         # This also catches reversed output geometry after camera replacement.
         accepted_response = None
