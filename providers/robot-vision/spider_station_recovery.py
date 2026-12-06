@@ -190,6 +190,23 @@ class NativeObservation:
                     accel_ms2=[accel[k] for k in "xyz"],age_ms=attitude["effective_age_ms"])
 
 
+def station_checkpoint_matches(motion, saved, current):
+    """Allow a new idle socket session on the same boot with no additional gait."""
+    if motion.get("state") != 0 or motion.get("routine") or motion.get("control_source") == "infrared":
+        return False
+    if current == saved:
+        return True
+    return (
+        bool(saved["session"]) and bool(current["session"]) and current["session"] != saved["session"]
+        and current["actuator_boot"] is not None and current["actuator_boot"] == saved["actuator_boot"]
+        and type(current["completed_walk_cycles"]) is int
+        and current["completed_walk_cycles"] == saved["completed_walk_cycles"]
+        and current["last_acknowledged_sequence"] == 0
+        and motion.get("last_accepted_sequence") == 0
+        and motion.get("action") == "stand"
+    )
+
+
 async def continue_walk(state, path, mission):
     import asyncio
     import time
@@ -210,6 +227,9 @@ async def continue_walk(state, path, mission):
     publish("restoring_registered_stations")
     mapper=cap=None
     try:
+        source_scope = json.loads((source/"status.json").read_text()).get("scope")
+        scope = "connected" if source_scope == "connected" else "room"
+        result["scope"] = scope
         mount=load_mount(root)
         if not mount:
             raise ValueError("surveyed LiDAR mounting transform is unavailable")
@@ -225,6 +245,7 @@ async def continue_walk(state, path, mission):
                 raise ValueError("the spider's surveyed world is unavailable")
             hw.attitude=NativeObservation(base)
             mapper=StationMap(path,base,path.name,mount,world_file=hw.mapping["world_db"],resolution=hw.mapping.get("resolution_m",.1))
+            mapper.explorer.scope=scope
             atomic_json(path/"zero.json",dict(base,frame="original marked carpet position",reference_run=source.name))
             mapper.admit(anchor)
             mapper.admit(post,fit)
@@ -236,7 +257,8 @@ async def continue_walk(state, path, mission):
             export()
             elapsed=time.monotonic()
             motion=idle_motion(await hw.status())
-            if (motion_receipt(motion)!=expected or motion.get("state")!=0 or motion.get("routine")):
+            current_receipt=motion_receipt(motion)
+            if not station_checkpoint_matches(motion,expected,current_receipt):
                 raise ValueError("the post-step actuator checkpoint no longer matches")
             interval=[]
             class StationCapture(Capture):
@@ -246,9 +268,12 @@ async def continue_walk(state, path, mission):
                         interval.append((tag,value))
             with (path/"raw.jsonl").open("x",buffering=1) as raw:
                 cap=StationCapture(hw,path,raw)
-                cap.session,cap.previous_sequence=expected["session"],expected["last_acknowledged_sequence"]
+                cap.session=current_receipt["session"]
+                cap.previous_sequence=current_receipt["last_acknowledged_sequence"]
                 cap.record("mobile_reference",dict(source=source.name,support=support.name,original=mission["origin_witness"],
                                                    registered_xy_m=fit[0].tolist(),evidence=fit[1]))
+                if current_receipt != expected:
+                    cap.record("actuator_reconnect",dict(previous=expected,current=current_receipt))
                 origin=Rotation.from_quat(base["q_xyzw"])
                 def views(rows):
                     return [v for pair in stationary_native(rows,base["epoch"]) if (v:=mapper.project(pair))]
@@ -280,6 +305,8 @@ async def continue_walk(state, path, mission):
                     # A confirmed low obstacle in the most recent frame vetoes travel.
                     return mapper.explorer.clearance(recent[-1],heading) and sum(mapper.explorer.clearance(v,heading) for v in recent)>=2
                 def footprint_in_room(heading):
+                    if scope == "connected":
+                        return True
                     thresholds=doorway_cells(mapper.patches)
                     direction=np.array([np.cos(np.deg2rad(heading)),np.sin(np.deg2rad(heading))])
                     return not any(cell(mapper.station_xy+direction*d) in thresholds for d in np.arange(0,MAX_STEP+.14,CELL/3))
@@ -307,7 +334,9 @@ async def continue_walk(state, path, mission):
                 for r,_,_ in old[-5:]:
                     good=np.isin(r["status"],[5,9])&np.isin(current["status"],[5,9])
                     if sum(good)>=12:
-                        errors.append(np.median(abs(np.asarray(r["d"])[good]-np.asarray(current["d"])[good])))
+                        difference=abs(np.asarray(r["d"])[good]-np.asarray(current["d"])[good])
+                        if current_receipt == expected or np.quantile(difference,.75)<=100:
+                            errors.append(np.median(difference))
                 if not errors or min(errors)>45:
                     raise ValueError("post-step range geometry has changed since the capture")
                 result["localized"]=True
@@ -478,12 +507,14 @@ async def capture_support(state, source, support, base, mission_directory):
     async with Hardware(state) as hw:
         hw.attitude=NativeObservation(base)
         motion=idle_motion(await hw.status())
-        if motion_receipt(motion)!=receipt or motion.get("state")!=0 or motion.get("routine"):
+        current_receipt=motion_receipt(motion)
+        if not station_checkpoint_matches(motion,receipt,current_receipt):
             raise ValueError("source actuator receipt has changed before the supplementary scan")
         support.mkdir(mode=0o700)
         with (support/"raw.jsonl").open("x",buffering=1) as raw:
             cap=Capture(hw,mission_directory,raw)
-            cap.session,cap.previous_sequence=motion["session"],motion["last_acknowledged_sequence"]
+            cap.session=current_receipt["session"]
+            cap.previous_sequence=current_receipt["last_acknowledged_sequence"]
             origin=Rotation.from_quat(base["q_xyzw"])
             async def settled():
                 deadline=time.monotonic()+4.
@@ -510,10 +541,14 @@ async def capture_support(state, source, support, base, mission_directory):
                 for r in prior:
                     good=np.isin(r["status"],[5,9])&np.isin(current["status"],[5,9])
                     if sum(good)>=12:
-                        errors.append(np.median(abs(np.asarray(r["d"])[good]-np.asarray(current["d"])[good])))
+                        difference=abs(np.asarray(r["d"])[good]-np.asarray(current["d"])[good])
+                        if current_receipt == receipt or np.quantile(difference,.75)<=100:
+                            errors.append(np.median(difference))
                 if not errors or min(errors)>48:
                     raise ValueError("the last stationary range fingerprint has changed")
-                cap.record("native_witness",dict(boot=base["boot"],q0_xyzw=base["q_xyzw"],xy="unlocalized",receipt=receipt))
+                cap.record("native_witness",dict(boot=base["boot"],q0_xyzw=base["q_xyzw"],xy="unlocalized",receipt=current_receipt))
+                if current_receipt != receipt:
+                    cap.record("actuator_reconnect",dict(previous=receipt,current=current_receipt))
                 previous_turn=next((v["action"] for k,v in reversed(old_rows) if k=="action_complete" and
                                     v["action"] in ("turn_left","turn_right")),"turn_right")
                 direction="turn_left" if previous_turn=="turn_right" else "turn_right"

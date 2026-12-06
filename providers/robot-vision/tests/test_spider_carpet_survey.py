@@ -18,7 +18,7 @@ from range_world import RangeWorld
 from spider_room_exploration import CELL, RoomExplorer, doorway_cells
 from spider_survey_navigation import locate_in_saved_room
 from spider_survey_map import View
-from spider_station_recovery import stationary_native, first_forward
+from spider_station_recovery import continue_walk, first_forward, station_checkpoint_matches, stationary_native
 
 BASE = np.array([[0.,0.,1.], [-1.,0.,0.], [0.,-1.,0.]])
 
@@ -147,6 +147,31 @@ class SurveyTest(unittest.TestCase):
         for rows in ([move],[end],[move,move]):
             with self.assertRaises(ValueError):
                 first_forward(rows)
+
+    def test_station_checkpoint_accepts_only_an_idle_same_boot_reconnect(self):
+        saved = dict(session="previous", actuator_boot=12, completed_walk_cycles=5, last_acknowledged_sequence=41)
+        current = dict(saved, session="reconnected", last_acknowledged_sequence=0)
+        idle = dict(state=0, routine=None, action="stand", last_accepted_sequence=0, control_source="socket")
+        self.assertTrue(station_checkpoint_matches(idle, saved, current))
+        self.assertTrue(station_checkpoint_matches(idle, saved, saved))
+        for change in (dict(actuator_boot=13), dict(completed_walk_cycles=6), dict(last_acknowledged_sequence=1)):
+            self.assertFalse(station_checkpoint_matches(idle, saved, dict(current, **change)))
+        for change in (dict(last_accepted_sequence=1), dict(state=1), dict(routine="fighting"), dict(control_source="infrared")):
+            self.assertFalse(station_checkpoint_matches(dict(idle, **change), saved, current))
+
+    def test_station_recovery_inherits_connected_or_legacy_room_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            source = state / survey.SURVEYS / "prior"
+            source.mkdir(parents=True)
+            target = source.with_name("recovery")
+            target.mkdir()
+            mission = dict(source_survey=source.name, origin_witness=source.name, support_scan="support")
+            for metadata, expected in (({"scope": "connected"}, "connected"), ({}, "room")):
+                (source / "status.json").write_text(json.dumps(metadata))
+                result = asyncio.run(continue_walk(state, target, mission))
+                self.assertEqual(result["scope"], expected)
+                self.assertEqual(result["state"], "unavailable")
 
     def run_room(self, state, **conditions):
         hw=Room(state,**conditions)
