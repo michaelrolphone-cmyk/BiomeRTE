@@ -512,6 +512,7 @@ def advance(tx, ctx, r, t, n, version):
         del t['seconds']
         del t['deadline']
     elif kind == 'service':
+        ctx.assistant_wait = t.get('assistant_wait') or {}
         inputs = ev(n.get('args', {}))
         if 'operation' in n:
             result = invoke(tx, ctx, n['operation'], inputs)

@@ -242,6 +242,36 @@ class BoundedLifecycle(unittest.TestCase):
                 self.call(op, **args)
             self.assertEqual(409, e.exception.status)
 
+    def test_assistant_wait_keeps_abandoned_submission_until_workflow_finishes(self):
+        from biomerte.api import Context
+        from biomerte.lifecycle import RETENTION, sweep
+        from biomerte.providers import recover_reservations
+
+        self.offer(watch_ttl_seconds=20)
+        request = dict(contract='sample:1', inputs={}, resource='slot', operation='assistant-push')
+        action = self.call('cap.submit', **request)
+        binding = dict(provider='test', lease=action['lease'], generation=action['generation'])
+        self.call('cap.fenced', **binding)
+        self.call('provider.claim', provider='test', operation=action['id'], generation=action['generation'])
+        run = {'id': 'workflow', 'state': 'running', 'tokens': [{'assistant_wait': {'operation': action['id']}}]}
+        store = self.app.stores['site']
+        store.execute(lambda tx: tx.put('runs', run['id'], run))
+        self.now += 21
+        store.execute(lambda tx: recover_reservations(tx, Context(self.app)))
+        abandoned = self.call('cap.status', operation=action['id'])
+        self.assertEqual(abandoned['state'], 'abandoned')
+        self.now += RETENTION + 1
+        self.app = Application(self.tmp.name)
+        store = self.app.stores['site']
+        store.execute(lambda tx: sweep(tx, Context(self.app), self.now))
+        retained = self.call('cap.submit', **request)
+        self.assertEqual(retained, abandoned)
+        self.assertEqual(self.call('cap.lease', lease=action['lease'])['state'], 'released')
+        store.execute(lambda tx: tx.put('runs', run['id'], dict(run, state='completed')))
+        store.execute(lambda tx: sweep(tx, Context(self.app), self.now))
+        self.assertIsNone(store.execute(lambda tx: tx.get('actions', action['id'])))
+        self.assertIsNone(store.execute(lambda tx: tx.get('_submissions', action['id'])))
+
     def test_persistent_has_no_watch_or_heartbeat_requirement(self):
         lease, action = self.action('persistent')
         self.now += 100000

@@ -90,6 +90,24 @@ class Delivery(unittest.TestCase):
   self.execute(run)
  def test_unknown_receipt_is_unresolved_and_never_reissued(self):
   result=self.execute(lambda tx:a.action_status(tx,self.ctx,'missing'));self.assertEqual(result[0],'unresolved');self.assertFalse(self.execute(lambda tx:tx.rows('_submissions')))
+ def test_missing_history_does_not_redispatch_a_recorded_effect(self):
+  from unittest.mock import patch
+  action = {'contract': 'agent.lmstudio.delegate:1', 'resource': 'test', 'inputs': {}}
+  def dispatch(frame):
+   return self.execute(lambda tx: a.capability(tx, self.ctx, frame, 'test', action, protocol=True))
+  with patch.object(providers, 'submit') as submit:
+   pending = dispatch(self.frame())
+   self.assertTrue(pending['frame']['_operations']['test']['submitted'])
+   resumed = dispatch(copy.deepcopy(pending['frame']))
+   self.assertEqual(resumed['disposition'], 'unresolved')
+   self.assertEqual(resumed['continuation']['operation'], pending['continuation']['operation'])
+   legacy = copy.deepcopy(pending['frame'])
+   del legacy['_operations']['test']['submitted']
+   self.ctx.assistant_wait = pending['continuation']
+   recovered = dispatch(legacy)
+   self.assertEqual(recovered['disposition'], 'unresolved')
+   self.assertTrue(recovered['frame']['_operations']['test']['submitted'])
+   submit.assert_called_once()
  def test_harm_survives_child_outcome_mapping(self):
   f=self.frame();c=a.outcome(dict(f,harm_status='detected'),'deferred','recovery_deferred');r=self.execute(lambda tx:a.child(tx,self.ctx,'verification','recover',c,f));self.assertEqual(r['harm_status'],'detected');self.assertEqual(r['frame']['harm_status'],'detected');self.assertEqual(r['disposition'],'deferred')
  def test_reject_preserved_separately_from_defer(self):
