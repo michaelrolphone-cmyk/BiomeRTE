@@ -1693,7 +1693,13 @@ class VisionService:
             if "world_id" in inputs and inputs["world_id"] != graph.world.world_id:
                 raise ValueError("unknown_range_world")
             if not self.camera_mapping or "world_id" in inputs:
-                return self.navigation.read_world(operation, inputs)
+                result = self.navigation.read_world(operation, inputs)
+                shared = getattr(self, "shared_room", None)
+                if (shared and shared.path.is_file() and operation != "robot.map.obstacles"
+                        and not inputs.get("cursor")):
+                    binding = self.config.get("mapping", {}).get("surveyed_start")
+                    result["map"]["metadata"].update(shared.range_metadata(graph.world.world_id, binding))
+                return result
         if operation == "robot.map.obstacles":
             return self._read_obstacles(inputs.get("map_id", self.map_id), inputs.get("revision"))
         if operation == "robot.world.read":

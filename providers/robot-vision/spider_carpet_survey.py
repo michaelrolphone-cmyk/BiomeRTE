@@ -904,7 +904,7 @@ async def live(state, path, mission=None):
     return result
 
 
-def configure_world(state):
+def configure_world(state, surveyed_start=False):
     """Select this spider's private, repeatable carpet world in the native map reader."""
     cfg_path = state / "config.json"
     config = json.loads(cfg_path.read_text())
@@ -917,11 +917,20 @@ def configure_world(state):
     resolution = mapping.get("resolution_m", .1)
     world = RangeWorld(target, WORLD, resolution)
     world.close()
+    changes = dict(world_id=WORLD, world_db=target)
+    if surveyed_start:
+        from shared_room import SharedRoom
+        if not config.get("shared_room_survey"):
+            raise ValueError("a measured room survey is required for the surveyed start")
+        room = SharedRoom(config["shared_room_survey"], state, "spider").geometry(WORLD)
+        changes["surveyed_start"] = dict(range_world_id=WORLD, room_world_id=room["world_id"],
+                                         origin="floor_at_surveyed_start")
     if (mapping.get("world_id"),mapping.get("world_db")) != (WORLD,target):
         previous = root/"previous-world.json"
         if not previous.exists():
             atomic_json(previous, {k:mapping.get(k) for k in ("world_id","world_db")})
-        mapping.update(world_id=WORLD,world_db=target)
+    if any(mapping.get(k) != v for k, v in changes.items()):
+        mapping.update(changes)
         atomic_json(cfg_path,config)
     return dict(world_id=WORLD,world_db=target,resolution_m=resolution)
 
@@ -1143,7 +1152,9 @@ def main():
     cli.add_argument("--state",type=Path,default=DEFAULT_STATE)
     subs=cli.add_subparsers(dest="command",required=True)
     subs.add_parser("preflight")
-    subs.add_parser("configure-world")
+    configure = subs.add_parser("configure-world")
+    configure.add_argument("--surveyed-start", action="store_true",
+                           help="The carpet origin and initial heading correspond to the measured room's surveyed start")
     origin=subs.add_parser("import-origin")
     origin.add_argument("recording",type=Path)
     origin.add_argument("reference",type=Path)
@@ -1180,7 +1191,7 @@ def main():
     if args.command in ("calibrate","start","navigate","configure-world"):
         root.mkdir(mode=0o700,parents=True,exist_ok=True)
     if args.command=="configure-world":
-        return configure_world(state)
+        return configure_world(state, surveyed_start=args.surveyed_start)
     if args.command=="import-origin":
         return import_origin(state,args.recording,args.reference)
     if args.command=="_worker":

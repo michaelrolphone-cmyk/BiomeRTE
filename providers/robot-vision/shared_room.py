@@ -9,6 +9,7 @@ from uuid import UUID
 import numpy as np
 from bno_capture import observation
 from lidar_fusion import zone_points
+from navigation_frames import rigid_transform
 from stream_derivations import rotation
 from vision_config import atomic_json
 
@@ -39,10 +40,40 @@ class SharedRoom:
                     features=[f for f in survey["features"] if f["kind"] in
                               {"wall", "door", "furniture", "radio", "route", "grid"}],
                     reference={k: survey["reference"][k] for k in ("T_enu_body", "heading_deg")},
-                    survey={"calibration_grid": survey["survey"]["calibration_grid"]},
+                    survey={k: survey["survey"][k] for k in ("coordinate_frame", "room", "furniture",
+                            "fixed_ranging_radios", "calibration_grid") if k in survey["survey"]},
                     checkpoint={"received_at": survey["checkpoint"]["received_at"]})
+        grid = survey.get("visual_grid_reference", {})
+        if survey.get("visual_grid_survey_revision") == room["survey_revision"] and grid.get("landmarks_enu_m"):
+            room["visual_grid_reference"] = {"landmarks_enu_m": grid["landmarks_enu_m"]}
         self.room = room
         return room
+
+    def range_metadata(self, range_world_id, binding):
+        """The room survives missing localization. Only the designated range origin is placed in it."""
+        room = self.geometry(range_world_id)
+        metadata = {"room_survey": room}
+        if not isinstance(binding, dict) or (binding.get("range_world_id"), binding.get("room_world_id"),
+                binding.get("origin")) != (range_world_id, room["world_id"], "floor_at_surveyed_start"):
+            return metadata
+        if room["units"] != "m" or room["axes"] != ["east", "north", "up"]:
+            return metadata
+        ref = room["reference"]
+        pose = rigid_transform(ref["T_enu_body"])
+        # Range-world X is forward, Y left and Z up. The floor at the marked
+        # start is zero; sensor mounting height is already present in the scans.
+        frame = room["survey"].get("coordinate_frame", {})
+        floor = frame.get("floor_z", 0)
+        unit = frame.get("default_unit", "m")
+        if not isinstance(floor, (float, int)) or not math.isfinite(floor) or unit not in ("inches", "m"):
+            return metadata
+        yaw = math.radians(ref["heading_deg"])
+        c, s = math.cos(yaw), math.sin(yaw)
+        transform = [[s,-c,0,pose[0][3]], [c,s,0,pose[1][3]],
+                     [0,0,1,floor * (.0254 if unit == "inches" else 1.)], [0,0,0,1]]
+        metadata["range_registration"] = dict(range_world_id=range_world_id, room_world_id=room["world_id"],
+            survey_revision=room["survey_revision"], method="surveyed_start", T_enu_range=transform)
+        return metadata
 
     @staticmethod
     def attitude(snapshot, now):
@@ -67,8 +98,8 @@ class SharedRoom:
         if set(inputs) != {"robot_id", "world_id", "request_id"} or inputs["robot_id"] != self.robot_id:
             raise ValueError("Wrong robot for surveyed start")
         request_id = str(UUID(inputs["request_id"]))
-        room = self.room
-        if room is None or room["world_id"] != inputs["world_id"]:
+        room = self.room or self.geometry(inputs["world_id"])
+        if room["world_id"] != inputs["world_id"]:
             raise ValueError("Surveyed room has changed")
         with self.lock:
             ref = self.reference
