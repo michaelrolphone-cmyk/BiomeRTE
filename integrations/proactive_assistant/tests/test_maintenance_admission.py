@@ -123,7 +123,7 @@ class MaintenanceAdmission(unittest.TestCase):
             self.execute(lambda tx: tx.drop('runs', 'one'))
             self.assertEqual(slot('two'), {'requested': True})
 
-    def test_short_observation_and_running_work_are_ineligible(self):
+    def test_short_observation_does_not_trigger_a_scan(self):
         with patch('time.time', return_value=time.time()) as clock, patch(
                 'biomerte.assistant_maintenance_queue.quality_projects', return_value={'repo': {}}):
             self.start(hold=True)
@@ -143,6 +143,30 @@ class MaintenanceAdmission(unittest.TestCase):
             self.catch(exclude=first)
             self.assertEqual(self.execute(lambda tx: tx.rows('assistant_idle_wakes'))[0]['elapsed'], 120)
             self.assertFalse(self.execute(lambda tx: tx.rows('assistant_maintenance_receipts')))
-            self.execute(lambda tx: tx.put('work', 'busy', {
-                'id': 'busy', 'kind': 'task', 'state': 'running', 'assigned': 'r'}))
+
+    def test_hourly_scan_runs_while_prior_repair_is_waiting(self):
+        with patch('time.time', return_value=time.time()) as clock, patch(
+                'biomerte.assistant_maintenance_queue.quality_projects', return_value={'repo': {}}):
+            self.start(hold=True)
+            first, signal = self.catch()
+
+            graph = {'start': 'start', 'nodes': {'start': {'type': 'start', 'next': 'hold'},
+                     'hold': {'type': 'message', 'next': 'done'}, 'done': {'type': 'end'}}}
+            self.app.call('process.publish', {'name': 'test.repair_wait', 'graph': graph}, 'publish-repair-wait')
+            run = self.app.call('process.start', {'name': 'test.repair_wait', 'inputs': {}}, 'start-repair-wait')
+
+            def arrange(tx):
+                tx.put('work', 'repair', {'id': 'repair', 'kind': 'task', 'state': 'running', 'assigned': 'r'})
+                tx.put('assistant_episodes', 'repair', {'id': 'repair', 'run_id': run['id'], 'state': 'running',
+                                                        'responsibility_id': 'r'})
+                tx.put('work', 'queued', {'id': 'queued', 'kind': 'task', 'state': 'open', 'assigned': 'r'})
+
+            self.execute(arrange)
             self.assertFalse(self.execute(lambda tx: assistant_maintenance.available(tx, 'r')))
+            self.execute(lambda tx: tx.drop('work', 'queued'))
+            clock.return_value = signal['deadline']
+            self.catch(exclude=first)
+            receipt = self.wait_for(lambda tx: tx.rows('assistant_maintenance_receipts'))[0]
+            self.assertEqual(self.execute(lambda tx: tx.need('runs', receipt['run_id'])['state']), 'running')
+            self.assertEqual(self.execute(lambda tx: tx.need('work', 'repair')['state']), 'running')
+            self.assertEqual(self.execute(lambda tx: tx.need('assistant_episodes', 'repair')['state']), 'running')
