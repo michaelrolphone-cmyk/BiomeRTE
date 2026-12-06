@@ -396,6 +396,8 @@ class PoseGraph:
             self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor, allow_first_origin=False)
         else:
             self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor)
+        if proof and proof.get("source") == "stationary_gimbal_scan":
+            self.stationary.range_aims.add(tuple(proof["angles"]))
         self.frames = changed if len(changed) > 1 else self.frames + [frame]
         self.pose = np.array(frame["pose"])
         self.state["T_submap_body"] = self.pose.tolist()

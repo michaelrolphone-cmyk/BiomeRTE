@@ -48,9 +48,10 @@ def read_capture(path, frames, session, model):
             raise ValueError("unexpected_capture_filename")
         if tick in photos:
             raise ValueError("duplicate_rgb_tick")
-        jpeg = (path.parent/name).read_bytes()
-        digest.update(sha256(jpeg).digest())
-        photos[tick] = row, jpeg
+        jpeg_path = path.parent/name
+        checksum = sha256(jpeg_path.read_bytes()).digest()
+        digest.update(checksum)
+        photos[tick] = row, (jpeg_path,checksum)
         raw = row["raw"]
         end = raw.get("observed_monotonic_us")
         pose = raw.get("gimbal") or {}
@@ -74,11 +75,11 @@ def read_capture(path, frames, session, model):
     return photos,ranges,heads,sha256(manifest).hexdigest(),digest.hexdigest()
 
 
-def fit_camera(photos, heads, model, state, sidecar=None):
+def fit_camera(photos, heads, model, state, sidecar=None, *, dense=False):
     head_ticks = sorted(heads)
     source = next(iter(photos.values()))[0]
     binding = capture_binding(model,source)
-    estimator = CaptureEstimator(state,binding)
+    estimator = CaptureEstimator(state,binding,dense=dense)
     exact = {}
     if sidecar and sidecar.is_file():
         for line in sidecar.read_text().splitlines():
@@ -97,7 +98,7 @@ def fit_camera(photos, heads, model, state, sidecar=None):
                 exact[tick] = pose
     used, transit, provenance = Counter(),Counter(),{}
     last = {}
-    for tick,(row,jpeg) in sorted(photos.items()):
+    for tick,(row,asset) in sorted(photos.items()):
         i = bisect_left(head_ticks,tick)
         bracket = None
         if i < len(head_ticks) and head_ticks[i] == tick:
@@ -129,6 +130,10 @@ def fit_camera(photos, heads, model, state, sidecar=None):
                 continue
         elif transit[key] >= 2 or sum(transit.values()) >= 40:
             continue
+        path, checksum = asset
+        jpeg = path.read_bytes()
+        if sha256(jpeg).digest() != checksum:
+            raise ValueError("archived_jpeg_changed_during_replay")
         accepted = estimator.add_view(key,jpeg,row["frame_id"],settled=stable)
         if accepted.get("accepted"):
             provenance[row["frame_id"]] = evidence
@@ -169,22 +174,45 @@ def range_observations(world, map_id, session, revision, model, ranges, heads):
     # Original frames extended their zone list only on the native exposure that
     # filled a previously empty cell. Each range_frames revision retains that
     # tick and the previous geometry, including cells never sampled with a JPEG.
+    identity = (world.world_id,"rover",map_id)
     with world.lock:
-        versions = list(world.db.execute("SELECT key,data FROM range_frames WHERE world=? AND robot=? AND map=? "
-                 "AND rev<=? ORDER BY key,rev",(world.world_id,"rover",map_id,revision)))
+        versions = list(world.db.execute("SELECT key,rev FROM range_frames WHERE world=? AND robot=? AND map=? "
+                 "AND rev<=? ORDER BY key,rev",(*identity,revision)))
     recorded = {}
-    for key,data in versions:
+    last_evidence_tick = {}
+    for key,rev in versions:
+        with world.lock:
+            data, = world.db.execute("SELECT data FROM range_frames WHERE world=? AND robot=? AND map=? AND key=? AND rev=?",
+                                     (*identity,key,rev)).fetchone()
         f = json.loads(data)
         view = f.get("parked_view",[])
         if len(view) != 5 or view[0] != session or view[1] != "rover-gimbal-s3":
             raise ValueError("mixed_historical_range_identity")
+        if f.get("archive_replay"):
+            continue  # A computed revision carries previous observations, never a new sensor exposure.
         known = recorded.setdefault(key,set())
-        tick = f["last_fill_monotonic_us"] if known else f["capture_monotonic_us"]
+        state = f.get("zone_evidence")
+        tick = (state["last_tick_us"] if state else
+                f.get("last_fill_monotonic_us",f["capture_monotonic_us"]))
         aim = tuple(view[-2:])
         if tick in heads and heads[tick] != (*aim,True):
             raise ValueError("conflicting_native_range_pose")
         heads[tick] = (*aim,True)
         original_axis = f.get("projection",dict(pan_positive="left",tilt_positive="up",flip_x=True,flip_y=True))
+        if state:
+            if last_evidence_tick.get(key) == tick:
+                continue  # Later camera fits can reproject this same keyframe version.
+            last_evidence_tick[key] = tick
+            for zone,history in state["zones"].items():
+                if history[-1][0] != tick:
+                    continue
+                ray = list(f["zone_rays"][zone])
+                for i,flag in enumerate(("flip_x","flip_y")):
+                    if axis[flag] != original_axis[flag]:
+                        ray[i] = -ray[i]
+                # Preserve original competing returns even if consensus withheld the point.
+                add(tick,aim,zone,ray,history[-1][1],"native_keyframe_zones")
+            continue
         old = f.get("head_mount")
         if old is None:
             old_model = dict(model,pan_positive=original_axis["pan_positive"],tilt_positive=original_axis["tilt_positive"])
@@ -223,7 +251,7 @@ def reconstruct(world, map_id, session, source_revision, expected_map_revision, 
         estimator,summary,settled,transit,origins = None,{"status":"not_used","solved_views":0},0,0,{}
         analysis = "depth_consensus_commanded_angles"
     else:
-        estimator,summary,settled,transit,origins = fit_camera(photos,heads,model,state,exposure_file)
+        estimator,summary,settled,transit,origins = fit_camera(photos,heads,model,state,exposure_file,dense=len(source)>25)
         analysis = "visual_rotation_and_depth_consensus"
     frames = {tuple(f["parked_view"][-2:]):{k:v for k,v in f.items() if k not in (
             "zone_evidence","zone_rays","zone_selection","archive_replay")} for f in source}

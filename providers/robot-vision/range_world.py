@@ -112,6 +112,8 @@ class RangeWorld:
         self._cached_grid = None
         self._cached_surfaces = None
         self._local_surfaces = OrderedDict()
+        self._display_frames = OrderedDict()
+        self._surface_lock = threading.RLock()
 
     @property
     def revision(self):
@@ -147,29 +149,60 @@ class RangeWorld:
             return list(self.db.execute("SELECT robot,map,COUNT(DISTINCT key),MAX(rev) FROM range_frames "
                        "WHERE world=? AND rev<=? GROUP BY robot,map ORDER BY robot,map",(self.world_id,revision)))
 
+    def _geometry_frames(self, robot, map_id, revision):
+        """Read only changed frame versions, releasing the writer lock before decoding sensor history."""
+        with self._surface_lock:
+            with self.lock:
+                versions = list(self.db.execute(
+                    "SELECT key,MAX(rev) FROM range_frames WHERE world=? AND robot=? AND map=? AND rev<=? "
+                    "GROUP BY key ORDER BY key", (self.world_id,robot,map_id,revision)))
+            result = []
+            for frame_key,frame_revision in versions:
+                key = robot,map_id,frame_key,frame_revision
+                if key not in self._display_frames:
+                    with self.lock:
+                        data, = self.db.execute(
+                            "SELECT data FROM range_frames WHERE world=? AND robot=? AND map=? AND key=? AND rev=?",
+                            (self.world_id,*key)).fetchone()
+                    full = json.loads(data)
+                    frame = {name:full[name] for name in ("pose","ends","origins","sonar","angular_status","observed_at",
+                             "parked_view","archive_replay") if name in full}
+                    frame["zone_counts"] = Counter(v["status"] for v in full.get("zone_selection",{}).values())
+                    frame["camera_source"] = (full.get("camera_rotation") or {}).get("source")
+                    self._display_frames[key] = frame
+                    if len(self._display_frames) > 1024:
+                        self._display_frames.popitem(last=False)
+                self._display_frames.move_to_end(key)
+                result.append(self._display_frames[key])
+            return result
+
     def local_surface(self, robot, map_id, revision):
         """Return measured voxel endpoints in the chassis frame of this submap's origin."""
-        with self.lock:
+        with self._surface_lock:
             key = robot, map_id, revision
             if key not in self._local_surfaces:
-                frames = self.frames(revision, robot, map_id)
-                points = surface_voxels(frames.values())
-                visual = sum((f.get("camera_rotation") or {}).get("source") == "camera_pure_rotation" for f in frames.values())
-                response = sum(f.get("angular_status") == "calibrated_head_response" for f in frames.values())
-                withheld = sum(f.get("angular_status") == "awaiting_visual_orientation" for f in frames.values())
-                gimbal = sum(bool(f.get("parked_view")) for f in frames.values())
-                evidence = Counter(v["status"] for f in frames.values() for v in f.get("zone_selection",{}).values())
+                frames = self._geometry_frames(robot, map_id, revision)
+                points = surface_voxels(frames)
+                visual = sum(f["camera_source"] == "camera_pure_rotation" for f in frames)
+                response = sum(f.get("angular_status") == "calibrated_head_response" for f in frames)
+                withheld = sum(f.get("angular_status") == "awaiting_visual_orientation" for f in frames)
+                gimbal = sum(bool(f.get("parked_view")) for f in frames)
+                evidence = Counter()
+                for frame in frames:
+                    evidence.update(frame["zone_counts"])
                 source = "range_pose"
                 if gimbal:
                     source = ("camera_and_calibrated_response" if visual and response else
                               "camera_rotation" if visual else "calibrated_head_response" if response else
                               "awaiting_visual_orientation" if withheld else "commanded_gimbal")
-                earlier = {f.get("archive_replay",{}).get("provisional_revision") for f in frames.values()}
+                earlier = {f.get("archive_replay",{}).get("provisional_revision") for f in frames}
                 provisional = earlier.pop() if len(earlier) == 1 else None
-                captured_at = max((f.get("observed_at",0.) for f in frames.values()),default=0.)
+                captured_at = max((f.get("observed_at",0.) for f in frames),default=0.)
                 supported = sum(bool(f.get("ends")) and f.get("angular_status") != "awaiting_visual_orientation" and
-                    (bool(f.get("camera_rotation")) or any(selection["status"] == "consistent" for selection in
-                        f.get("zone_selection",{}).values())) for f in frames.values())
+                    (bool(f["camera_source"]) or bool(f["zone_counts"]["consistent"])) for f in frames)
+                for old in list(self._local_surfaces):
+                    if old[:2] == key[:2]:
+                        del self._local_surfaces[old]
                 self._local_surfaces[key] = dict(provisional_revision=provisional,captured_at=captured_at,
                     supported_keyframe_count=supported,points=[point.round(4).tolist() for point in points],
                     visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source,
@@ -192,9 +225,9 @@ class RangeWorld:
         remaining = 32000  # Bound the additional geometry in the live map packet.
         surfaces = []
         for index, submap in enumerate(placed):
-            frames = self.frames(revision, submap["robot_id"], submap["map_id"])
+            frames = self._geometry_frames(submap["robot_id"], submap["map_id"], revision)
             transform = np.asarray(submap["T_world_submap"])
-            cells = list(surface_voxels(frames.values(), transform))
+            cells = list(surface_voxels(frames, transform))
             count = min(len(cells), remaining // (len(placed) - index))
             sample = [cells[i * len(cells) // count].round(4).tolist() for i in range(count)]
             remaining -= count
@@ -202,18 +235,23 @@ class RangeWorld:
                                  voxel_count=len(cells), points=sample))
         recent = sorted(submaps, key=lambda s: -s["updated_revision"])[:8]
         local = []
-        for item in recent:
+        remaining = 25000
+        for index,item in enumerate(recent):
             cloud = self.local_surface(item["robot_id"], item["map_id"], item["updated_revision"])
             points = cloud["points"]
-            # A complete 25-pose 8x8 raster fits in one preview. Long maps are paged.
-            count = min(len(points), 2000)
+            # Reserve short previews for older submaps, with room for all 169×64
+            # returns of the newest stationary raster. Full archives remain paged.
+            reserved = 2000 * (len(recent)-index-1)
+            count = min(len(points),remaining-reserved)
+            remaining -= count
             sample = [points[i * len(points) // count] for i in range(count)]
             local.append(dict(robot_id=item["robot_id"], map_id=item["map_id"], keyframe_count=item["keyframe_count"],
                               visual_keyframe_count=cloud["visual_keyframe_count"],pose_source=cloud["pose_source"],
                               zone_evidence_counts=cloud["zone_evidence_counts"],provisional_revision=cloud["provisional_revision"],
                               response_keyframe_count=cloud["response_keyframe_count"],
                               withheld_keyframe_count=cloud["withheld_keyframe_count"],
-                              point_count=len(points), voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
+                              point_count=len(points), preview_point_count=count, preview_complete=count==len(points),
+                              voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
                               coordinate_frame="submap", coordinate_convention="x_forward_y_left_z_up", units="m",
                               captured_at=cloud["captured_at"],supported_keyframe_count=cloud["supported_keyframe_count"],
                               updated_revision=item["updated_revision"]))
@@ -277,7 +315,8 @@ class RangeWorld:
         if not links or (robot, map_id) in links:
             return
         target, source = [], []
-        for (r, m, _), f in self.frames(revision).items():
+        maps = [(robot,map_id),*links]
+        for r,m,f in ((r,m,f) for r,m in maps for f in self._geometry_frames(r,m,revision)):
             if f.get("angular_status") == "awaiting_visual_orientation":
                 continue
             if (r, m) == (robot, map_id):
@@ -300,13 +339,13 @@ class RangeWorld:
             return self._cached_grid[1]
         links = self.links(revision)
         counts = defaultdict(lambda: [0, 0, 0])
-        for (r, m, _), frame in self.frames(revision, robot, map_id).items():
+        maps = links if robot is None else [(robot,map_id)]
+        frames = ((r,m,f) for r,m in maps for f in self._geometry_frames(r,m,revision))
+        for r,m,frame in frames:
             if frame.get("angular_status") == "awaiting_visual_orientation":
                 continue
             pose = np.asarray(frame["pose"])
             if robot is None:
-                if (r, m) not in links:
-                    continue
                 pose = np.asarray(links[r, m]["T_world_submap"]) @ pose
             # A keyframe contributes one hit/miss per cell regardless of beam density.
             hit, miss = set(), set()

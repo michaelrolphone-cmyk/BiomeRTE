@@ -269,6 +269,137 @@ class ReplacementTests(unittest.TestCase):
             self.assertEqual(svc.range_world.revision, revision)
             self.assertEqual(svc.range_world.local_surface_points("rover",map_id,revision),preview["points"])
 
+    def test_dense_raster_169_durable_views_and_pinned_native_pagination(self):
+        from unittest.mock import patch
+        from leased_publish import packet as wire_packet
+        from world_snapshot_stream import snapshot_message
+        from rover_gimbal import reported_raster
+        svc = self.service
+        svc.parked_head.read_drive.side_effect = OSError("C3 offline")
+        raster = dict(model="serpentine-10x5-v1",rows=13,columns=13,unique_aims=169,cycle_stops=170,dwell_ms=1200)
+        self.assertIsNone(reported_raster(dict(raster=dict(raster,unique_aims=170))))
+        now = [400.]
+        with patch("time.monotonic", side_effect=lambda:now[0]):
+            legacy = self.scan(True)
+            self.assertNotIn("raster",legacy["stationary_scan"])
+            self.scan(False)
+            svc.camera_http._request.return_value = {"gimbal":dict(pan_deg=0,tilt_deg=0,valid=True,scanning=True,raster=raster)}
+            start = svc.query("robot.gimbal.scan",{"enabled":True})
+            self.assertEqual(start["stationary_scan"]["raster"],raster)
+            self.assertEqual(start["stationary_scan"]["observed_view_count"],0)
+            map_id = start["map_id"]
+            angles = [(p,t) for t in range(-30,31,5) for p in range(-60,61,10)]
+            for n,(pan,tilt) in enumerate(angles+[angles[-1]]):
+                now[0] += 1.6
+                raw = self.head_packet(now[0],pan,tilt,range(64))
+                svc.lidar.enqueue(raw,[now[0]-.004,now[0]+.004])
+                svc.lidar.process(*svc.lidar.pending)
+                if n==91:
+                    earlier_revision = svc.range_world.revision
+                    earlier = svc.range_world.local_surface("rover",map_id,earlier_revision)
+            end = self.scan(False)
+            self.assertEqual(end["stationary_scan"]["observed_view_count"],169)
+            revision = svc.range_world.revision
+            view = snapshot_message(svc.query)
+            self.assertLess(len(wire_packet(view)),4194304)
+            preview = view["data"]["lidar_surfaces"]["local_submaps"][0]
+            self.assertTrue(preview["preview_complete"])
+            self.assertEqual(preview["keyframe_count"],169)
+            self.assertEqual(preview["preview_point_count"],len(preview["points"]))
+            self.assertGreater(len(preview["points"]),2000)
+            reopened = VisionService(load_config(self.state),self.state)
+            try:
+                page = dict(world_id=self.world_id,revision=revision,map_id=map_id,limit=997)
+                all_points = []
+                cursor = None
+                while True:
+                    response = reopened.query("robot.map.obstacles",{**page,**({"cursor":cursor} if cursor else {})})
+                    self.assertEqual(response["lidar_surface"]["point_count"],len(preview["points"]))
+                    all_points.extend(response["lidar_surface"]["points"])
+                    cursor = response["next_cursor"]
+                    if not cursor:
+                        break
+                self.assertEqual(all_points,preview["points"])
+                self.assertEqual(reopened.range_world.local_surface("rover",map_id,earlier_revision),earlier)
+                self.assertEqual(earlier["keyframe_count"],92)
+            finally:
+                reopened.close()
+
+    def test_dense_camera_backpressure_admits_last_aim_before_stop(self):
+        from threading import Event
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from gimbal_camera_fusion import CameraSweep
+        import gimbal_camera_fusion
+        svc = self.service
+        entered, release, applied = Event(),Event(),Event()
+        files = []
+        actual_temp = gimbal_camera_fusion.TemporaryFile
+        def staging(*a,**kw):
+            f = actual_temp(*a,**kw)
+            files.append(f)
+            return f
+        class Estimator:
+            prior_response = False
+            def __init__(self,*args,dense=False):
+                if not dense:
+                    raise AssertionError("expected the board's dense pattern")
+                self.views = {}
+            def add_view(self,key,jpeg,frame_id,settled):
+                assert jpeg == bytes(150)
+                entered.set()
+                assert release.wait(10)
+                self.views[key] = frame_id
+                return {"accepted":True}
+            def solve(self):
+                return {"revision":1}
+            def rotation_for(self,pan,tilt):
+                return {"R_neutral_from_optical":np.eye(3).tolist(),"source":"camera_pure_rotation"}
+        graph = svc.range_graph
+        sweep = CameraSweep(graph)
+        run_start = time.monotonic()-1
+        sweep.begin("s1",svc.map_id,run_start,{"unique_aims":169})
+        def offer(i,key):
+            tick = 1000000+i*200000
+            pkt = dict(receiver_id=RECEIVER,camera_id="front",width=1280,height=720,boot_id="b",
+                       frame_id=f"b:{tick}",capture_monotonic_us=tick,gimbal=dict(observed_monotonic_us=tick,
+                       valid=True,scanning=True,settled=True,pan_deg=key[0],tilt_deg=key[1]))
+            sweep.offer(SimpleNamespace(metadata=dict(sensor_packet=pkt,frame_id=pkt["frame_id"],
+                        capture_host_monotonic_interval_s=[run_start+1,run_start+1]),jpeg_bytes=bytes(150)))
+        angles = [(0,0)]+[(p,t) for t in range(-30,31,5) for p in range(-60,61,10) if p or t]
+        def apply(map_id,session,boot,poses,qualified):
+            if session=="s1" and len(poses)==169:
+                applied.set()
+        with patch("gimbal_capture_calibration.CaptureEstimator",Estimator), patch.object(graph,"apply_visual_sweep",side_effect=apply), \
+                patch("gimbal_camera_fusion.JPEG_MEMORY_BUDGET",160), patch("gimbal_camera_fusion.TemporaryFile",side_effect=staging):
+            try:
+                offer(0,angles[0])
+                self.assertTrue(entered.wait(5))
+                offer(1,angles[1])
+                with patch("gimbal_camera_fusion.TemporaryFile",side_effect=OSError("disk full")):
+                    offer(2,angles[2])
+                    with sweep.changed:
+                        self.assertTrue(sweep.changed.wait_for(lambda:sweep.status()["deferred_primary"]==1,2))
+                self.assertEqual(sweep.status()["deferred_primary"],1)
+                for i,key in enumerate(angles[2:],3):
+                    offer(i,key)
+                self.assertEqual(sweep.status()["queued_images"],168)
+                self.assertLessEqual(sweep.pending_bytes,160)
+                sweep.stop()
+                sweep.stop()
+                # A replacement session can start before the previous fit drains.
+                sweep.begin("s2",svc.map_id,run_start+2,{"unique_aims":169})
+                release.set()
+                self.assertTrue(applied.wait(8))
+                self.assertTrue(all(f.closed for f in files))
+                self.assertEqual(len(files),167)
+                self.assertEqual(sweep.status()["solved_views"],0)
+                self.assertEqual(sweep.pending_bytes,0)
+            finally:
+                release.set()
+                sweep.close()
+                self.assertEqual(sweep.spill_write_bytes,0)
+
     def test_start_and_receipt_recovery_do_not_wait_for_offline_drive_lookup(self):
         import threading
         svc = self.service
@@ -447,6 +578,11 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual(frame["zone_selection"]["35"]["status"],"ambiguous")
         self.assertEqual(frame["zone_selection"]["36"]["status"],"consistent")
         self.assertEqual(len(frame["zone_evidence"]["zones"]["35"]),4)
+        from replay_stationary_capture import range_observations
+        native,counts = range_observations(svc.range_world,svc.map_id,graph.stationary.session_id,
+                      svc.range_world.revision,svc.robot_definition["gimbal"],{}, {})
+        self.assertEqual(counts["native_tick_zones_recovered_beyond_jpegs"],8)
+        self.assertEqual([round(sample["35"][1]*1000) for sample in native.values()],[200,1950,205,1920])
         current = svc.range_world.local_surface("rover",svc.map_id,svc.range_world.revision)
         self.assertEqual(len(current["points"]),1)
         self.assertEqual(current["zone_evidence_counts"],{"ambiguous":1,"consistent":1})

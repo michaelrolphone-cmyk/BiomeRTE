@@ -14,6 +14,8 @@ class StationaryScan:
         from gimbal_camera_fusion import CameraSweep
         self.camera = CameraSweep(graph)
         self.map_id = self.session_id = None
+        self.range_aims = set()
+        self.raster = None
         self.active = False
         self.reason = "idle"
         self.control_mask = 0
@@ -39,11 +41,16 @@ class StationaryScan:
             self.stop("head_disconnected")
         if self.active and self.graph.service.map_id != self.map_id:
             self.stop("map_changed")
-        return dict(active=self.active, status=self.reason, visual=self.camera.status(), map_id=self.map_id, session_id=self.session_id,
+        report = dict(active=self.active, status=self.reason, visual=self.camera.status(),
+                    observed_view_count=len(self.range_aims), map_id=self.map_id, session_id=self.session_id,
                     pose_source="signed_neutral_drive" if self.drive else "operator_stationary",
                     keyframe_count=len(self.graph.frames) if self.map_id == self.graph.map_id else 0)
 
-    def begin(self, command_start):
+        if self.raster:
+            report["raster"] = self.raster
+        return report
+
+    def begin(self, command_start, raster=None):
         graph, service = self.graph, self.graph.service
         if self.status()["active"]:
             return
@@ -62,11 +69,13 @@ class StationaryScan:
         self.pose = np.eye(4) if anchor is None else anchor
         self.drive, self.stream = drive, None
         self.grid_side = None
+        self.range_aims = set()
         self.session_id = str(uuid4())
         self.started = max(command_start, sample[2]) if drive else command_start
         self.last_head = time.monotonic()
         self.active, self.reason = True, "scanning"
-        self.camera.begin(self.session_id,self.map_id,self.started)
+        self.raster = raster
+        self.camera.begin(self.session_id,self.map_id,self.started,raster)
         graph.state = dict(valid=False, status="awaiting_settled_scan", map_id=self.map_id)
         if anchor is None:
             graph.stationary_map = True
