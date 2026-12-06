@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -68,6 +70,33 @@ class ReplacementTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             svc.query("robot.gimbal.scan", {"enabled":1})
         self.assertEqual(client._request.call_count,1)
+
+    def test_gimbal_requests_follow_only_the_enrolled_head_address(self):
+        from device_routes import DeviceRoutes
+        service = self.service
+        routes = DeviceRoutes(self.state / "device-routes.sqlite3")
+        routes.observe("retired-head", "192.0.2.1")
+        requests = []
+
+        def capture(request, timeout):
+            requests.append(request)
+            response = io.BytesIO(b'{"gimbal":{"pan_deg":20,"tilt_deg":5,"scanning":false}}')
+            response.getcode = lambda: 200
+            return response
+
+        service.camera_http._open = capture
+        self.assertEqual(service.query("robot.gimbal.status", {})["error"], "camera_route_unavailable")
+        self.assertFalse(requests)
+        for host in ("192.0.2.2", "192.0.2.3"):
+            routes.observe(RECEIVER, host)
+            result = service.query("robot.gimbal.set", {"pan_deg":20,"tilt_deg":5})
+            self.assertEqual(result["availability"], "available")
+            request = requests[-1]
+            self.assertEqual(request.full_url, "http://" + host + "/api/gimbal")
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(json.loads(request.data), {"pan_deg":20,"tilt_deg":5})
+            self.assertEqual(request.get_header("Authorization"),
+                             "Basic " + base64.b64encode(b"admin:private-fixture").decode())
 
     def test_native_ingress_to_room_map_uses_settled_acquisition_pose(self):
         svc = self.service
