@@ -68,9 +68,9 @@
       "source": "repository:biomerte/stream_lifecycle.py"
     },
     {
-      "adaptations": "Use authenticated lifecycle changes and local expiry for negotiated leases. Preserve legacy watcher negotiation and independent sensor delivery.",
+      "adaptations": "Use authenticated lifecycle changes and local expiry for negotiated leases. Preserve legacy watcher negotiation and independent sensor delivery. Forward stationary scan state changes that retain the same world revision.",
       "bytes": 32112,
-      "packaged_sha256": "99f90cb7f45b71386f9e90f3d00de854a1f418a1ae3e2b97dcd6bab677b3fd68",
+      "packaged_sha256": "3ec2813dfead1617fdca57b74736e34569b67038bbae1bf242157400000d1e5e",
       "path": "biomerte/stream_router.py",
       "sha256": "f57c3ba0a57e7c7d33557bfbb4a9eb40d49e2d7d48679a31c1fd3abffc488f43",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/stream_router.py"
