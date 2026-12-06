@@ -598,7 +598,7 @@ class VisionService:
             self.radio.start()
         self.ahrs.start()
         self.ultrasonic.start()
-        if self.stream_profile["camera_roles"]:
+        if self.camera_mapping or self.robot_definition.get("gimbal"):
             self.camera.start()
             from live_camera import LiveCamera
             self._live_camera = LiveCamera(self.camera, self.live_frames, self._raw_live_metadata).start()
