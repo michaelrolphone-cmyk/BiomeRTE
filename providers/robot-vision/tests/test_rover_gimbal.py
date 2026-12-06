@@ -359,6 +359,225 @@ class ReplacementTests(unittest.TestCase):
         self.assertFalse(repair(world,svc.map_id,session,original,model,apply=True)["applied"])
         self.assertEqual(world.revision, repaired["revision"])
 
+    def test_rgb_rotation_updates_earlier_tof_rays_after_neutral_and_survives_reopen(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scipy.spatial.transform import Rotation
+        from range_world import RangeWorld
+        svc = self.service
+        start = self.scan(True)
+        map_id = start["map_id"]
+        scan = svc.range_graph.stationary
+        # Simulate elapsed capture time while keeping the JPEG and ToF ticks independent.
+        scan.started -= 2
+        scan.camera.current["started"] -= 2
+        R = Rotation.from_rotvec([0,.53,0]).as_matrix().tolist()
+        class Estimator:
+            def __init__(self, width, height, intrinsics, response=None):
+                self.views = {}
+            def add_view(self,key,jpeg,capture_id,settled=True):
+                if settled:
+                    self.views[key] = capture_id
+                return {"accepted": True}
+            def solve(self):
+                return {"revision":1}
+            def rotation_for(self,pan,tilt):
+                if (0,0) not in self.views:
+                    return None
+                return dict(source="camera_pure_rotation", R_neutral_from_optical=R if pan else np.eye(3).tolist(),
+                            frame_ids=[self.views[pan,tilt],self.views[0,0]], quality={"inliers":32})
+        def camera(pan,valid_tick=True,boot="s3-1"):
+            now = time.monotonic()
+            tick = round(now*1e6)
+            packet = dict(width=1280,height=720,receiver_id=RECEIVER,boot_id=boot,capture_monotonic_us=tick,
+                          frame_id=f"{boot}:{tick}", gimbal=dict(scanning=True,settled=True,valid=True,
+                          pan_deg=pan,tilt_deg=0,observed_monotonic_us=tick if valid_tick else tick-1))
+            capture = SimpleNamespace(metadata=dict(sensor_packet=packet,frame_id=packet["frame_id"],
+                                      capture_host_monotonic_interval_s=[now-.004,now]),jpeg_bytes=b"mock jpeg")
+            scan.camera.offer(capture)
+        with patch.dict(sys.modules,visual_gimbal_rotation=SimpleNamespace(VisualGimbalRotation=Estimator)):
+            camera(30,False)
+            camera(30)
+            camera(0,boot="another-boot")
+            now=time.monotonic()
+            packet=self.head_packet(now,30,0,range(32))
+            svc.lidar.enqueue(packet,[now,now])
+            svc.lidar.process(*svc.lidar.pending)
+            original=svc.range_world.revision
+            before=svc.range_graph.frames[0]
+            self.assertIsNone(before["camera_rotation"])
+            camera(0)
+            deadline=time.monotonic()+2
+            while not scan.camera.status()["solved_views"] and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertEqual(scan.camera.status()["solved_views"],2)
+            after=svc.range_graph.frames[0]
+            self.assertEqual(after["camera_rotation"]["source"],"camera_pure_rotation")
+            self.assertEqual(after["pose"],before["pose"])
+            self.assertGreater(np.linalg.norm(np.asarray(after["ends"])-before["ends"]),.01)
+            np.testing.assert_allclose(np.linalg.norm(np.asarray(after["ends"])-after["origins"],axis=1),
+                                       np.linalg.norm(np.asarray(before["ends"])-before["origins"],axis=1))
+            self.assertEqual(svc.range_world.frames(original,"rover",map_id)["rover",map_id,0],before)
+            self.scan(False)
+        disk=RangeWorld(svc.config["mapping"]["world_db"],self.world_id)
+        try:
+            stored=disk.frames(disk.revision,"rover",map_id)["rover",map_id,0]
+            self.assertEqual(stored["camera_rotation"],after["camera_rotation"])
+            self.assertEqual(disk.local_surface("rover",map_id,disk.revision)["visual_keyframe_count"],1)
+        finally:
+            disk.close()
+
+    def test_competing_table_edge_returns_stay_in_evidence_and_out_of_cloud(self):
+        svc = self.service
+        self.scan(True)
+        svc.range_graph.stationary.started -= 4
+        now = time.monotonic()
+        for i,values in enumerate(((200,2000),(1950,2010),(205,1987),(1920,2003))):
+            capture = now-.7+.18*i
+            packet = self.head_packet(capture,0,0,[35,36])
+            packet["lidar"]["sensors"][0]["distance_mm"][35:37] = values
+            svc.lidar.enqueue(packet,[capture,capture])
+            svc.lidar.process(*svc.lidar.pending)
+            if not i:
+                first = svc.range_world.revision
+        graph=svc.range_graph
+        frame=graph.frames[0]
+        self.assertEqual(frame["zones"],[36])
+        self.assertEqual(frame["zone_selection"]["35"]["status"],"ambiguous")
+        self.assertEqual(frame["zone_selection"]["36"]["status"],"consistent")
+        self.assertEqual(len(frame["zone_evidence"]["zones"]["35"]),4)
+        current = svc.range_world.local_surface("rover",svc.map_id,svc.range_world.revision)
+        self.assertEqual(len(current["points"]),1)
+        self.assertEqual(current["zone_evidence_counts"],{"ambiguous":1,"consistent":1})
+        self.assertEqual(len(svc.range_world.local_surface_points("rover",svc.map_id,first)),2)
+        graph.apply_visual_sweep(svc.map_id,graph.stationary.session_id,"s3-1",{},True)
+        self.assertEqual(len(svc.range_world.local_surface_points("rover",svc.map_id,svc.range_world.revision)),0)
+        self.assertEqual(len(graph.frames[0]["ends"]),1)
+        self.assertEqual(svc.range_world.occupancy(robot="rover",map_id=svc.map_id)["cell_count"],0)
+
+    def test_saved_intrinsics_require_exact_enrolled_geometry_and_independent_qualification(self):
+        from gimbal_capture_calibration import capture_binding, load_qualified, save_qualified
+        svc = self.service
+        packet = dict(receiver_id=RECEIVER,camera_id="front",width=1280,height=720,boot_id="abc")
+        binding = capture_binding(svc.robot_definition,packet)
+        cal = dict(width=1280,height=720,fx=900.,fy=900.)
+        with self.assertRaises(ValueError):
+            save_qualified(self.state,binding,{"status":"provisional"},intrinsics=cal)
+        stored = save_qualified(self.state,binding,{"status":"qualified","evidence":["test-held-out"]},intrinsics=cal)
+        self.assertEqual(load_qualified(self.state,binding),stored)
+        reboot=capture_binding(svc.robot_definition,dict(packet,boot_id="another-boot"))
+        self.assertTrue(load_qualified(self.state,reboot)["requires_current_validation"])
+        for field,value in (("receiver_id","old"),("width",640),("camera_id","rear"),
+                            ("camera_geometry",{"crop":"different"})):
+            other=capture_binding(svc.robot_definition,dict(packet,**{field:value}))
+            self.assertEqual(load_qualified(self.state,other),{})
+
+    def test_reboot_prior_requires_fresh_optical_check_before_exposing_camera_pose(self):
+        from gimbal_capture_calibration import CaptureEstimator,capture_binding,save_qualified
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        svc = self.service
+        binding=capture_binding(svc.robot_definition,dict(receiver_id=RECEIVER,camera_id="front",width=1280,height=720,boot_id="first"))
+        save_qualified(self.state,binding,{"status":"qualified","evidence":["disjoint captures"]},
+                       intrinsics=dict(width=1280,height=720,fx=900,fy=900),head_response={"schema":"previous"})
+        checks=iter(["collecting","qualified"])
+        class Solver:
+            def __init__(self,w,h,intrinsics=None,response=None):
+                self.initial = intrinsics,response
+            def validate_saved_optics(self,intrinsics,response=None):
+                self.candidate=intrinsics,response
+                return {"status":next(checks)}
+            def solve(self):
+                return {"solved_views":2}
+            def rotation_for(self,*aim):
+                return dict(source="camera_pure_rotation")
+        with patch.dict(sys.modules,visual_gimbal_rotation=SimpleNamespace(VisualGimbalRotation=Solver)):
+            fresh=CaptureEstimator(self.state,dict(binding,boot_id="reboot"))
+            self.assertEqual(fresh.solver.initial,(None,None))
+            self.assertEqual(fresh.solve()["status"],"awaiting_current_optics_check")
+            self.assertIsNone(fresh.rotation_for(0,0))
+            self.assertEqual(fresh.solve()["solved_views"],2)
+            self.assertEqual(fresh.solver.candidate[1],{"schema":"previous"})
+            self.assertEqual(fresh.rotation_for(0,0)["current_optics_validation"]["status"],"qualified")
+            changed=CaptureEstimator(self.state,dict(binding,head_mount={"revision":200}))
+            self.assertEqual(changed.solver.initial[0]["fx"],900)
+            self.assertIsNone(changed.solver.initial[1])
+
+    def test_offline_rgb_range_replay_appends_one_revision_and_validates_capture_identity(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from replay_stationary_capture import reconstruct
+        import sys
+        svc=self.service
+        session=uuid4().hex
+        from lidar_fusion import zone_points, vl53l5cx_optics
+        rows=[]
+        extended=[]
+        inputs=[]
+        for idx,angle in enumerate((0,30)):
+            t=1005000 + idx*800000
+            native=self.head_packet(t/1e6,angle,0,[35,37,38])["lidar"]["sensors"][0]
+            old_model=dict(svc.robot_definition["gimbal"],pan_positive="left",tilt_positive="up")
+            old=np.asarray(capture_mount(old_model,native))
+            xyz=[(old[:3,:3] @ point["xyz_sensor_m"]+old[:3,3]).tolist()
+                 for point in zone_points(native,vl53l5cx_optics(),t)]
+            rows.append(dict(key=idx,parked_view=[session,RECEIVER,"s3-1",angle,0],heads=["front"],
+                             pose_source="operator_stationary",capture_monotonic_us=t,
+                             pose=np.eye(4).tolist(),ends=xyz[:2],origins=[[0,0,0]]*2,normals=[[0,0,0]]*2,zones=[35,37]))
+            extended.append(dict(rows[-1],ends=xyz,origins=[[0,0,0]]*3,normals=[[0,0,0]]*3,zones=[35,37,38],
+                                 last_fill_monotonic_us=t+300000))
+            for j in range(3):
+                tick=t+j*100000
+                raw=self.head_packet(tick/1e6,angle,0,[35,36])["lidar"]["sensors"][0]
+                path=self.state/f"s3-1_{tick}.jpg"
+                path.write_bytes(b"test pixels")
+                inputs.append(dict(file=path.name,frame_id=f"s3-1:{tick}",receiver_id=RECEIVER,boot_id="s3-1",
+                    capture_monotonic_us=tick,camera_id="front",width=1280,height=720,
+                    pan_deg=angle,tilt_deg=0,scanning=True,raw=raw))
+        svc.range_world.put_frames("rover",svc.map_id,rows,allow_first_origin=False)
+        source=svc.range_world.put_frames("rover",svc.map_id,extended,allow_first_origin=False)
+        archive=self.state/"manifest.jsonl"
+        archive.write_text("".join(json.dumps(row)+"\n" for row in inputs))
+        class Estimator:
+            def __init__(self,*args,**kwargs):
+                self.poses={}
+            def add_view(self,aim,jpeg,cid,settled=True):
+                if settled:
+                    self.poses[aim]=cid
+                return {"accepted":True}
+            def solve(self):
+                return {"solved_views":len(self.poses)}
+            def rotation_for(self,*aim):
+                return dict(source="camera_pure_rotation", R_neutral_from_optical=np.eye(3).tolist(),
+                            frame_ids=[self.poses[aim]])
+        def replay(apply=False):
+            return reconstruct(svc.range_world,svc.map_id,session,source,source,archive,
+                               svc.robot_definition,self.state,apply=apply)
+        with patch.dict(sys.modules,visual_gimbal_rotation=SimpleNamespace(VisualGimbalRotation=Estimator)):
+            before=archive.read_bytes()
+            preview=replay(False)
+            self.assertEqual(svc.range_world.revision,source)
+            self.assertEqual(preview["zone_evidence"],{"consistent":4,"single":4})
+            self.assertEqual(preview["range_counts"]["native_tick_zones_recovered_beyond_jpegs"],4)
+            depth = reconstruct(svc.range_world,svc.map_id,session,source,source,archive,svc.robot_definition,
+                                self.state,depth_only=True)
+            self.assertEqual(depth["orientations"],{"commanded_gimbal":2})
+            self.assertEqual(depth["camera"]["status"],"not_used")
+            committed=replay(True)
+            self.assertEqual(committed["revision"], source+1)
+            self.assertEqual(committed["orientations"],{"camera_pure_rotation":2})
+            self.assertEqual(archive.read_bytes(),before)
+            self.assertEqual(list(svc.range_world.frames(source,"rover",svc.map_id).values()),extended)
+            with self.assertRaisesRegex(ValueError,"changed_before"):
+                replay(True)
+            inputs[2]["boot_id"]="wrong"
+            archive.write_text("".join(json.dumps(row)+"\n" for row in inputs))
+            with self.assertRaisesRegex(ValueError,"capture_identity"):
+                replay(True)
+            self.assertEqual(svc.range_world.revision,source+1)
+
     def test_stationary_session_expires_on_drive_reboot_or_capture_gap(self):
         from unittest.mock import patch
         svc = self.service
