@@ -188,6 +188,8 @@ class PoseGraph:
                     return
             if capture_mount(self.service.robot_definition["gimbal"], raw_head) is None:
                 return
+            if proof and not self.stationary.verify_drive(proof, bounds[1]):
+                return
             if not proof and parked:
                 head = raw_head["gimbal"]
                 proof = parked.bracket(map_id, (head["pan_deg"], head["tilt_deg"]), bounds)
@@ -199,7 +201,7 @@ class PoseGraph:
             if self.map_id != map_id:
                 self._activate(map_id)
             if proof and proof.get("source") == "stationary_gimbal_scan":
-                if not self.stationary.active or self.stationary.map_id != map_id:
+                if not self.stationary.active or self.stationary.session_id != proof["view_epoch"][0]:
                     return
             elif proof and proof["anchor"] is not parked.anchor:
                 proof = None
@@ -219,6 +221,12 @@ class PoseGraph:
                     continue
                 matrix = np.asarray(rigid_transform(transform))
                 optics = dict(vl53l5cx_optics(), **(mount or sensor.get("depth", {})))
+                if gimbal and raw.get("id") == "front":
+                    from rover_gimbal import projection
+                    axis = projection(gimbal)
+                    optics.update(flip_x=axis["flip_x"], flip_y=axis["flip_y"])
+                    if proof and proof.get("source") == "stationary_gimbal_scan":
+                        proof["projection"] = axis
                 tick = raw.get("observed_monotonic_us")
                 stream = packet["receiver_id"], packet["boot_id"], raw["id"]
                 if type(tick) is not int or self.seen.get(stream, -1) >= tick:
@@ -330,6 +338,7 @@ class PoseGraph:
         if held:
             frame["parked_view"] = view
             if "head_tick" in proof:
+                frame["projection"] = proof["projection"]
                 frame["zones"] = proof["zones"]
                 frame["capture_monotonic_us"] = proof["head_tick"]
                 frame["pose_source"] = "signed_neutral_drive" if proof["drive"] else "operator_stationary"

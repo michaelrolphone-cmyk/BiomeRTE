@@ -9,6 +9,7 @@ import hmac
 import json
 import math
 import os
+import re
 from pathlib import Path
 import time
 import uuid
@@ -61,18 +62,82 @@ class ControlOutbox:
 
 
 
-async def native_gimbal(action, inputs):
+async def paired_vision_query(operation, inputs, timeout=6):
     from local_robot_stream import private_endpoint
     directory = Path(os.environ.get('ROVER_NAVIGATION_STATE', Path.home() / '.local/share/biome-robot-vision'))
     endpoint = private_endpoint(directory, 'vision.sock')
     binding = json.loads((directory / 'provider-manifest.json').read_text())
     if binding.get('robot_id') != 'rover':
-        raise ValueError('Incorrect gimbal provider')
-    async with ClientSession(connector=UnixConnector(path=str(endpoint)), timeout=ClientTimeout(total=6)) as client:
-        request = {'operation': 'robot.gimbal.' + action, 'inputs': inputs}
+        raise ValueError('Incorrect paired rover vision provider')
+    async with ClientSession(connector=UnixConnector(path=str(endpoint)), timeout=ClientTimeout(total=timeout)) as client:
+        request = {'operation': operation, 'inputs': inputs}
         async with client.post('http://localhost/v1/query', json=request) as response:
             response.raise_for_status()
             return await response.json()
+
+
+async def native_gimbal(action, inputs):
+    return await paired_vision_query('robot.gimbal.' + action, inputs, timeout=18 if action == 'scan' else 6)
+
+
+async def native_local_map(inputs):
+    return await paired_vision_query('robot.map.obstacles', {**inputs, 'limit': 1000})
+
+
+async def local_map_page(query, body):
+    required = {'world_id', 'map_id'}
+    if not isinstance(body, dict) or not required <= set(body) <= required | {'revision', 'cursor'}:
+        raise web.HTTPBadRequest(text='Expected a world and local map ID')
+    if any(not isinstance(body[key], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', body[key])
+           for key in required):
+        raise web.HTTPBadRequest(text='Invalid world or local map ID')
+    maximum = (1 << 63) - 1
+    pinned = body.get('revision')
+    if 'revision' in body and (type(pinned) is not int or not 0 <= pinned <= maximum):
+        raise web.HTTPBadRequest(text='Invalid map revision')
+    if 'cursor' in body:
+        cursor = body['cursor']
+        if not isinstance(cursor, str) or not re.fullmatch(r'[0-9]{1,19}/[0-9]{1,19}', cursor):
+            raise web.HTTPBadRequest(text='Invalid map cursor')
+        revision, offset = map(int, cursor.split('/'))
+        if max(revision, offset) > maximum or (pinned is not None and pinned != revision):
+            raise web.HTTPBadRequest(text='Invalid map cursor revision or offset')
+        pinned = revision
+    try:
+        result = await asyncio.wait_for(query(body), 8)
+    except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
+        return web.json_response({'error': {'code': 'LOCAL_MAP_UNAVAILABLE',
+            'message': 'Could not read the selected local map.'}}, status=503)
+    if (not isinstance(result, dict) or result.get('world_id') != body['world_id']
+            or result.get('map_id') != body['map_id'] or not isinstance(result.get('lidar_surface'), dict)
+            or type(result.get('revision')) is not int
+            or (pinned is not None and result['revision'] != pinned)):
+        return web.json_response({'error': {'code': 'LOCAL_MAP_UNAVAILABLE',
+            'message': 'The rover has no matching local map page.'}}, status=503)
+    return web.json_response(result)
+
+
+async def confirmed_scan(query, enabled):
+    request_id = uuid.uuid4().hex
+    unknown = {'availability': 'unavailable', 'outcome_known': False}
+    try:
+        result = await asyncio.wait_for(query('scan', {'enabled': enabled, 'request_id': request_id}), 22)
+        if isinstance(result, dict):
+            if result.get('availability') == 'available' and result.get('request_id') == request_id:
+                return result
+            if result.get('availability') == 'unavailable' and result.get('outcome_known') is True:
+                return result
+    except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
+        pass
+    # Query only the receipt for this command. A timed-out scan must never be issued twice.
+    try:
+        receipt = await asyncio.wait_for(query('status', {'scan_request_id': request_id}), 9)
+    except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
+        return unknown
+    if (isinstance(receipt, dict) and receipt.get('availability') == 'available'
+            and receipt.get('request_id') == request_id):
+        return receipt
+    return unknown
 
 
 async def gimbal_control(query, body):
@@ -87,7 +152,10 @@ async def gimbal_control(query, body):
     if action == 'scan' and type(inputs['enabled']) is not bool:
         raise web.HTTPBadRequest(text='Expected a Boolean scan state')
     try:
-        result = await asyncio.wait_for(query(action, inputs), 8)
+        if action == 'scan':
+            result = await confirmed_scan(query, inputs['enabled'])
+        else:
+            result = await asyncio.wait_for(query(action, inputs), 8)
     except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
         if action == 'status':
             return web.json_response({'error': {'code': 'GIMBAL_UNAVAILABLE',
@@ -114,7 +182,7 @@ async def gimbal_control(query, body):
 
 
 class SiteBridge:
-    def __init__(self, rover, token, channels, snapshot=None, intent_ttl_ms=500, camera_light=None, survey_zero=None, *, spider=None, gimbal_query=native_gimbal):
+    def __init__(self, rover, token, channels, snapshot=None, intent_ttl_ms=500, camera_light=None, survey_zero=None, *, spider=None, gimbal_query=native_gimbal, local_map_query=native_local_map):
         if not isinstance(token, str) or len(token) < 32:
             raise ValueError('A private bridge token of at least 32 characters is required')
         if (set(channels) != {'forward', 'reverse', 'left', 'right'} or
@@ -127,6 +195,7 @@ class SiteBridge:
         self.rover, self.token, self.channels = rover, token, dict(channels)
         self.spider = spider
         self.gimbal_query = gimbal_query
+        self.local_map_query = local_map_query
         self.snapshot = snapshot
         self.camera_light = camera_light or CameraLight()
         self.survey_zero = survey_zero
@@ -269,6 +338,9 @@ class SiteBridge:
             if body != {'stop': True}:
                 raise web.HTTPBadRequest(text='Directions require the live socket')
             return web.json_response(self.stop())
+
+        async def local_map(request):
+            return await local_map_page(self.local_map_query, await request.json())
 
         async def snapshot(request):
             body = await request.json()
@@ -514,6 +586,7 @@ class SiteBridge:
         app.router.add_get('/api/state', state)
         app.router.add_post('/api/controls', controls)
         app.router.add_post('/api/map/snapshot', snapshot)
+        app.router.add_post('/api/local-map', local_map)
         app.router.add_get('/api/live/spider-control', spider_control)
         app.router.add_get('/api/live/{lane}', live)
         async def start(app):

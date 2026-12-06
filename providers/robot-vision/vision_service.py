@@ -155,6 +155,8 @@ class VisionService:
         from camera_telemetry import CameraHTTPClient
         control_camera = config["camera"]
         self.gimbal_command_lock = threading.Lock()
+        self.gimbal_receipts_lock = threading.Lock()
+        self.gimbal_receipts = {}
         self.parked_head = None
         private = self.state_dir / "gimbal-control-private.json"
         if self.robot_definition.get("gimbal") and private.is_file():
@@ -359,7 +361,8 @@ class VisionService:
             if getattr(self, "robot_definition", {}).get("gimbal"):
                 return {**(extra or {}), **self.robot_identity, "kind": "metric_lidar_submap", "units": "m",
                         "origin": "first_body_scan", "mapping_sources": ["lidar", "commanded_gimbal_angles"],
-                        "mount_qualification": self.robot_definition["gimbal"]["offset_qualification"]}
+                        "mount_qualification": self.robot_definition["gimbal"]["offset_qualification"],
+                        "lidar_projection": rover_gimbal.projection(self.robot_definition["gimbal"])}
             return {**(extra or {}), **self.robot_identity, "kind": "metric_lidar_submap",
                     "units": "m", "origin": "first_body_scan", "mapping_sources": ["lidar", "ahrs", "odometry"]}
         return {

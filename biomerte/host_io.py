@@ -30,7 +30,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 import uuid
 
-from .host_io_client import PROTOCOL, MAX_JSON, MAX_FRAME, read_exact
+from .host_io_client import PROTOCOL, MAX_JSON, MAX_FRAME, gimbal_scan_timeout, read_exact
 
 MAC = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
 DEVICE_PATHS = frozenset(("/api/telemetry/ftm", "/api/ahrs/calibration"))
@@ -307,8 +307,9 @@ class HostIO:
         directory = Path(self.settings["vision_directory"])
         if json.loads((directory / "provider-manifest.json").read_text()).get("robot_id") != "rover":
             raise ValueError("driving rover vision binding mismatch")
+        wait = gimbal_scan_timeout(operation, inputs)
         with socket.socket(socket.AF_UNIX) as sock:
-            sock.settimeout(5)
+            sock.settimeout(wait or 5)
             sock.connect(str(directory / "vision.sock"))
             connection = http.client.HTTPConnection("localhost")
             connection.sock = sock
@@ -319,6 +320,28 @@ class HostIO:
                 if response.status != 200 or len(raw) > MAX_JSON:
                     raise OSError("rover vision request failed")
         return json.loads(raw)
+
+    def local_map(self, inputs):
+        """Read one bounded obstacle page from the enrolled driving rover."""
+        if not isinstance(inputs, dict) or set(inputs) - {"world_id", "map_id", "revision", "cursor"}:
+            raise ValueError("invalid local map request")
+        for key in ("world_id", "map_id"):
+            value = inputs.get(key)
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
+                raise ValueError("invalid local map identity")
+        max_revision = (1 << 63) - 1
+        if "revision" in inputs:
+            revision = inputs["revision"]
+            if type(revision) is not int or not 0 <= revision <= max_revision:
+                raise ValueError("invalid local map revision")
+        if "cursor" in inputs:
+            cursor = inputs["cursor"]
+            page = re.fullmatch(r"([0-9]{1,19})/([0-9]{1,19})", cursor) if isinstance(cursor, str) else None
+            if not page or any(int(part) > max_revision for part in page.groups()):
+                raise ValueError("invalid local map cursor")
+            if "revision" in inputs and inputs["revision"] != int(page[1]):
+                raise ValueError("local map cursor revision mismatch")
+        return self._rover_vision_query("robot.map.obstacles", {**inputs, "limit": 1000})
 
     def gimbal(self, action, inputs):
         if action not in ("status", "set", "scan") or not isinstance(inputs, dict):
@@ -376,6 +399,7 @@ class HostIO:
                    "routes.list": self.routes.list, "routes.get": self.routes.get,
                    "routes.candidates": self.candidates, "routes.observe_anchor": self.observe_anchor,
                    "routes.refresh": self.refresh, "survey.zero": self.survey_zero, "rover.gimbal": self.gimbal,
+                   "rover.local-map": self.local_map,
                    "device.request": self.device_request, "anchors.send": self.anchors.send}
         if operation not in methods:
             raise ValueError("unsupported host operation")

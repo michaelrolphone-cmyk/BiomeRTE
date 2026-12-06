@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -107,6 +108,30 @@ class ServerTests(unittest.TestCase):
         self.client = HostIOClient(dict(url=self.url, token_file=str(self.token),
                                        allow_local_http=True, host_id="registered-host"))
 
+    def test_local_map_page_is_read_only_scoped_and_bounded(self):
+        page = {"world_id": "bedroom.default", "map_id": "local-001", "revision": 24,
+                "cursor": "24/1000"}
+        with patch.object(self.backend, "_rover_vision_query", return_value={"complete": True}) as query:
+            self.assertEqual(self.client.local_map(page), {"complete": True})
+            query.assert_called_once_with("robot.map.obstacles", {**page, "limit": 1000})
+            for changes in (
+                {"limit": 25000}, {"operation": "robot.motion.command"}, {"robot_id": "spider"},
+                {"socket": "/tmp/other.sock"}, {"map_id": "../x"}, {"world_id": ""},
+                {"revision": True}, {"revision": -1}, {"revision": 1 << 63},
+                {"cursor": "25/0"}, {"cursor": "24/-1"}, {"cursor": "24/0/1"},
+                {"cursor": "24/٢"}, {"cursor": "24/9223372036854775808"},
+            ):
+                with self.subTest(changes=changes), self.assertRaises(HTTPError):
+                    self.client.local_map({**page, **changes})
+            for missing in ("world_id", "map_id"):
+                with self.assertRaises(HTTPError):
+                    self.client.local_map({key: value for key, value in page.items() if key != missing})
+            query.assert_called_once()
+        # The host's configured state must also belong to the driving rover.
+        (self.path / "provider-manifest.json").write_text(json.dumps({"robot_id": "spider"}))
+        with self.assertRaises(HTTPError):
+            self.client.local_map(page)
+
     def test_gimbal_client_is_bound_to_named_rover_operations_and_host_effects(self):
         calls = []
         def query(operation, inputs):
@@ -121,6 +146,50 @@ class ServerTests(unittest.TestCase):
         self.backend.settings["enable_effects"] = True
         self.client.gimbal("set", {"pan_deg": 0, "tilt_deg": 0})
         self.assertEqual(calls, [("robot.gimbal.status", {}), ("robot.gimbal.set", {"pan_deg": 0, "tilt_deg": 0})])
+
+    def test_scan_deadlines_and_receipt_correlation_across_transports(self):
+        request_id = "0123456789abcdef" * 2
+        cases = (
+            ("scan", {"enabled": True, "request_id": request_id}, 18, 20),
+            ("scan", {"enabled": False}, 18, 20),
+            ("status", {"scan_request_id": request_id}, 6, 8),
+            ("status", {}, 5, 1.25),
+            ("set", {"pan_deg": 0, "tilt_deg": 0}, 5, 1.25),
+        )
+        self.client.timeout = 1.25
+        self.backend.settings["enable_effects"] = True
+        (self.path / "provider-manifest.json").write_text(json.dumps({"robot_id": "rover"}))
+        for action, inputs, native_timeout, http_timeout in cases:
+            operation = "robot.gimbal." + action
+            with self.subTest(action=action, inputs=inputs):
+                with patch.object(self.client, "_opener", wraps=self.client._opener) as opener, \
+                     patch.object(self.backend, "_rover_vision_query", return_value={"ok": True}) as query:
+                    self.assertEqual(self.client.gimbal(action, inputs), {"ok": True})
+                    self.assertEqual(opener.call_args.kwargs["timeout"], http_timeout)
+                    query.assert_called_once_with(operation, inputs)
+                with patch("biomerte.host_io.socket.socket") as socket_factory, \
+                     patch("biomerte.host_io.http.client.HTTPConnection") as connection:
+                    response = connection.return_value.getresponse.return_value.__enter__.return_value
+                    response.status, response.read.return_value = 200, b'{"ok":true}'
+                    self.assertEqual(self.backend.gimbal(action, inputs), {"ok": True})
+                    socket_factory.return_value.__enter__.return_value.settimeout.assert_called_once_with(native_timeout)
+                    body = json.loads(connection.return_value.request.call_args.args[2])
+                    self.assertEqual(body, {"operation": operation, "inputs": inputs})
+        self.backend.settings["enable_effects"] = False
+        with patch.object(self.backend, "_rover_vision_query", return_value={"ok": True}) as query:
+            self.client.gimbal("status", {"scan_request_id": request_id})
+            with self.assertRaises(HTTPError) as error:
+                self.client.gimbal("scan", {"enabled": True, "request_id": request_id})
+            self.assertEqual(error.exception.code, 403)
+            query.assert_called_once_with("robot.gimbal.status", {"scan_request_id": request_id})
+        self.backend.settings["enable_effects"] = True
+        for action, inputs in (("status", {"scan_request_id": request_id.upper()}),
+                               ("status", {"request_id": request_id}),
+                               ("scan", {"enabled": 1, "request_id": request_id}),
+                               ("scan", {"enabled": True, "request_id": None})):
+            with self.subTest(action=action, invalid=inputs), self.assertRaises(HTTPError) as error:
+                self.client._call("rover.gimbal", action=action, inputs=inputs)
+            self.assertEqual(error.exception.code, 400)
 
     def tearDown(self):
         self.backend.close()

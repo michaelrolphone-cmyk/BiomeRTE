@@ -5,7 +5,7 @@ import json
 from http.client import HTTPException
 import secrets
 import time
-from threading import Lock
+from threading import Lock, Thread
 from urllib.error import URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -20,6 +20,7 @@ class ParkedGimbal:
         self.http = build_opener(ProxyHandler({}), _NoRedirect())
         self.observation = self.anchor = self.last_target = None
         self.retry_after = 0.
+        self.latest = self.probe = None
         self.lock = Lock()
 
     def read_drive(self):
@@ -50,13 +51,32 @@ class ParkedGimbal:
         try:
             value = self.read_drive()
         except (OSError, URLError, HTTPException, ValueError, TypeError, KeyError):
-            self.retry_after = started + 1.
+            self.latest = None
+            self.retry_after = time.monotonic() + 1.
             return None
-        sample = (value, started, time.monotonic())
+        sample = self.latest = (value, started, time.monotonic())
         if self.observation is None or self.observation[0] != value or value[2]:
             self.anchor = None
             self.observation = sample
         return sample
+
+    def baseline(self, map_id):
+        # The C3 is optional. Resolving an offline .local host can outlast the
+        # socket timeout. Neither a network read nor its lock belongs on Start.
+        if not self.lock.acquire(blocking=False):
+            return None, None
+        try:
+            sample = self.latest
+            if not sample or time.monotonic() - sample[2] > 2.:
+                return None, None
+            anchor = self.anchor[2].copy() if self.anchor and self.anchor[:2] == (map_id, sample[0]) else None
+            return sample, anchor
+        finally:
+            self.lock.release()
+
+    def _prime(self):
+        with self.lock:
+            self.sample()
 
     def surveyed(self, map_id, pose):
         with self.lock:
@@ -69,8 +89,18 @@ class ParkedGimbal:
 
     def bracket(self, map_id, angle, interval):
         """A preceding reply and a following request enclose the entire capture interval."""
-        with self.lock:
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            now = time.monotonic()
+            if not self.anchor and (not self.latest or now-self.latest[2] > 2.):
+                if self.key and now >= self.retry_after and not (self.probe and self.probe.is_alive()):
+                    self.probe = Thread(target=self._prime, name="rover-drive-observation", daemon=True)
+                    self.probe.start()
+                return None
             return self._bracket(map_id, angle, interval)
+        finally:
+            self.lock.release()
 
     def _bracket(self, map_id, angle, interval):
         now = time.monotonic()
