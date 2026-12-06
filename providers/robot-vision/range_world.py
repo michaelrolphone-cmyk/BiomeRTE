@@ -3,7 +3,7 @@ import json
 import math
 import sqlite3
 import threading
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -111,6 +111,7 @@ class RangeWorld:
             raise ValueError("shared_world_resolution_mismatch")
         self._cached_grid = None
         self._cached_surfaces = None
+        self._local_surfaces = OrderedDict()
 
     @property
     def revision(self):
@@ -146,6 +147,19 @@ class RangeWorld:
             return list(self.db.execute("SELECT robot,map,COUNT(DISTINCT key),MAX(rev) FROM range_frames "
                        "WHERE world=? AND rev<=? GROUP BY robot,map ORDER BY robot,map",(self.world_id,revision)))
 
+    def local_surface_points(self, robot, map_id, revision):
+        """Return measured voxel endpoints in the chassis frame of this submap's origin."""
+        with self.lock:
+            key = robot, map_id, revision
+            if key not in self._local_surfaces:
+                frames = self.frames(revision, robot, map_id)
+                points = surface_voxels(frames.values())
+                self._local_surfaces[key] = [point.round(4).tolist() for point in points]
+                if len(self._local_surfaces) > 16:
+                    self._local_surfaces.popitem(last=False)
+            self._local_surfaces.move_to_end(key)
+            return self._local_surfaces[key]
+
     def display_surfaces(self, revision, submaps):
         """Publish registered returns separately from navigation's hit/miss occupancy."""
         cached = self._cached_surfaces
@@ -164,7 +178,18 @@ class RangeWorld:
             remaining -= count
             surfaces.append(dict(robot_id=submap["robot_id"], map_id=submap["map_id"],
                                  voxel_count=len(cells), points=sample))
-        result = dict(coordinate_frame="world", voxel_m=SURFACE_VOXEL_M, submaps=surfaces)
+        recent = sorted(submaps, key=lambda s: -s["updated_revision"])[:8]
+        local = []
+        for item in recent:
+            points = self.local_surface_points(item["robot_id"], item["map_id"], item["updated_revision"])
+            # A complete 25-pose 8x8 raster fits in one preview. Long maps are paged.
+            count = min(len(points), 2000)
+            sample = [points[i * len(points) // count] for i in range(count)]
+            local.append(dict(robot_id=item["robot_id"], map_id=item["map_id"], keyframe_count=item["keyframe_count"],
+                              point_count=len(points), voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
+                              coordinate_frame="submap", coordinate_convention="x_forward_y_left_z_up", units="m",
+                              updated_revision=item["updated_revision"]))
+        result = dict(coordinate_frame="world", voxel_m=SURFACE_VOXEL_M, submaps=surfaces, local_submaps=local)
         self._cached_surfaces = (revision, result)
         return result
 
@@ -213,7 +238,7 @@ class RangeWorld:
     def try_link(self, robot, map_id):
         revision = self.revision
         links = self.links(revision)
-        if (robot, map_id) in links:
+        if not links or (robot, map_id) in links:
             return
         target, source = [], []
         for (r, m, _), f in self.frames(revision).items():

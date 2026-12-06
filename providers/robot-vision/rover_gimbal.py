@@ -1,6 +1,7 @@
 """Open-loop pan/tilt commands and acquisition-time optical-to-body projection."""
 import json
 import math
+import time
 
 import numpy as np
 
@@ -26,14 +27,25 @@ def query(service, operation, inputs):
             raise ValueError("gimbal_scan_requires_enabled")
     elif inputs or operation != "robot.gimbal.status":
         raise ValueError("invalid_gimbal_operation")
-    try:
-        receipt = service.camera_http._request("/api/gimbal", body=json.dumps(inputs).encode() if inputs else None)
-    except CameraHTTPError as error:
-        return {"availability": "unavailable", **error.as_dict()}
-    pose = receipt.get("gimbal")
-    if not valid_angles(pose) or type(pose.get("scanning")) is not bool:
-        raise ValueError("invalid_gimbal_receipt")
-    return {"availability": "available", "gimbal": pose}
+    with service.gimbal_command_lock:
+        started = time.monotonic()
+        try:
+            receipt = service.camera_http._request("/api/gimbal", body=json.dumps(inputs).encode() if inputs else None)
+        except CameraHTTPError as error:
+            return {"availability": "unavailable", **error.as_dict()}
+        pose = receipt.get("gimbal")
+        if not valid_angles(pose) or type(pose.get("scanning")) is not bool:
+            raise ValueError("invalid_gimbal_receipt")
+        result = {"availability": "available", "gimbal": pose}
+        graph = service.range_graph
+        if graph and graph.stationary:
+            with service._pipeline_lock, graph.lock:
+                if operation == "robot.gimbal.scan" and inputs["enabled"] and pose["scanning"]:
+                    graph.stationary.begin(started)
+                elif not pose["scanning"]:
+                    graph.stationary.stop("stopped")
+                result.update(map_id=graph.stationary.map_id, stationary_scan=graph.stationary.status())
+        return result
 
 
 def capture_mount(model, row):
