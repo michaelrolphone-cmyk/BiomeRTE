@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -106,6 +107,30 @@ class ServerTests(unittest.TestCase):
         self.url = "http://127.0.0.1:" + str(self.server.server_port)
         self.client = HostIOClient(dict(url=self.url, token_file=str(self.token),
                                        allow_local_http=True, host_id="registered-host"))
+
+    def test_local_map_page_is_read_only_scoped_and_bounded(self):
+        page = {"world_id": "bedroom.default", "map_id": "local-001", "revision": 24,
+                "cursor": "24/1000"}
+        with patch.object(self.backend, "_rover_vision_query", return_value={"complete": True}) as query:
+            self.assertEqual(self.client.local_map(page), {"complete": True})
+            query.assert_called_once_with("robot.map.obstacles", {**page, "limit": 1000})
+            for changes in (
+                {"limit": 25000}, {"operation": "robot.motion.command"}, {"robot_id": "spider"},
+                {"socket": "/tmp/other.sock"}, {"map_id": "../x"}, {"world_id": ""},
+                {"revision": True}, {"revision": -1}, {"revision": 1 << 63},
+                {"cursor": "25/0"}, {"cursor": "24/-1"}, {"cursor": "24/0/1"},
+                {"cursor": "24/٢"}, {"cursor": "24/9223372036854775808"},
+            ):
+                with self.subTest(changes=changes), self.assertRaises(HTTPError):
+                    self.client.local_map({**page, **changes})
+            for missing in ("world_id", "map_id"):
+                with self.assertRaises(HTTPError):
+                    self.client.local_map({key: value for key, value in page.items() if key != missing})
+            query.assert_called_once()
+        # The host's configured state must also belong to the driving rover.
+        (self.path / "provider-manifest.json").write_text(json.dumps({"robot_id": "spider"}))
+        with self.assertRaises(HTTPError):
+            self.client.local_map(page)
 
     def test_gimbal_client_is_bound_to_named_rover_operations_and_host_effects(self):
         calls = []

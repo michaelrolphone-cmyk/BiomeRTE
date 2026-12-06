@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 from aiohttp import web
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy/portable-services/source'))
-from site_bridge import gimbal_control, native_gimbal
+from site_bridge import gimbal_control, local_map_page, native_gimbal
 
 
 class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
@@ -39,6 +39,20 @@ class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
         first_read = await gimbal_control(query, {'type': 'gimbal', 'action': 'status'})
         self.assertEqual(json.loads(first_read.body)['error'],
                          {'code': 'GIMBAL_UNAVAILABLE', 'message': 'Could not read the gimbal position.'})
+
+    async def test_archive_page_is_scoped_to_its_map_and_revision(self):
+        page = {'world_id': 'bedroom', 'map_id': 'scan-4', 'revision': 8}
+        response = {**page, 'next_cursor': None, 'lidar_surface': {'points': []}}
+        query = AsyncMock(return_value=response)
+        request = {**page, 'cursor': '8/1000'}
+        self.assertEqual(json.loads((await local_map_page(query, request)).body), response)
+        query.assert_awaited_once_with(request)
+        for bad in [dict(request, cursor='7/1000'), dict(page, limit=9000),
+                    dict(page, map_id='../other'), dict(page, revision=True)]:
+            with self.assertRaises(web.HTTPBadRequest):
+                await local_map_page(query, bad)
+        query.return_value = {**response, 'map_id': 'other-map'}
+        self.assertEqual((await local_map_page(query, request)).status, 503)
 
     async def test_scan_receipt_exposes_its_native_map(self):
         pose = {'pan_deg': 0, 'tilt_deg': 0, 'scanning': True}

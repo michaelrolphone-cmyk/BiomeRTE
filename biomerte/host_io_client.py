@@ -267,6 +267,9 @@ class HostIOClient:
     def refresh_routes(self):
         return self._call("routes.refresh")["result"]
 
+    def local_map(self, inputs):
+        return self._call("rover.local-map", inputs=inputs)["result"]
+
     def gimbal(self, action, inputs):
         return self._call("rover.gimbal", action=action, inputs=inputs)["result"]
 
