@@ -66,6 +66,12 @@ class AgentWorldStreamTest(unittest.TestCase):
         self.assertEqual(session.world_snapshot, b"reconnect")
         world["revision"] += 1
         self.assertTrue(session.cache_world_snapshot(meta, b"new"))
+        scan = dict(session_id="s",active=True,status="scanning")
+        meta["data"]["localization"] = {"stationary_scan":scan}
+        self.assertTrue(session.cache_world_snapshot(meta,b"start"))
+        scan.update(active=False,status="stopped")
+        self.assertTrue(session.cache_world_snapshot(meta,b"stop"))
+        self.assertFalse(session.cache_world_snapshot(meta,b"duplicate"))
 
     def test_stable_survey_feature_identity_and_actual_sensor(self):
         from stream_telemetry import complete_survey_features

@@ -269,6 +269,24 @@ class ReplacementTests(unittest.TestCase):
             self.assertEqual(svc.range_world.revision, revision)
             self.assertEqual(svc.range_world.local_surface_points("rover",map_id,revision),preview["points"])
 
+    def test_live_world_reports_stop_without_a_geometry_write(self):
+        from world_snapshot_stream import WorldSnapshotFeed
+        svc = self.service
+        self.scan(True)
+        feed = WorldSnapshotFeed(svc)
+        feed.local_key = (svc.map_id,svc.revision)
+        with unittest.mock.patch.object(svc.live_maps,"publish_world") as publish:
+            feed.refresh()
+            self.assertTrue(json.loads(publish.call_args.args[0][8:])["data"]["localization"]["stationary_scan"]["active"])
+            revision = svc.range_world.revision
+            self.scan(False)
+            self.assertEqual(svc.range_world.revision,revision)
+            feed.refresh()
+            self.assertEqual(publish.call_count,2)
+            self.assertFalse(json.loads(publish.call_args.args[0][8:])["data"]["localization"]["stationary_scan"]["active"])
+            feed.refresh()
+            self.assertEqual(publish.call_count,2)
+
     def test_dense_raster_169_durable_views_and_pinned_native_pagination(self):
         from unittest.mock import patch
         from leased_publish import packet as wire_packet
