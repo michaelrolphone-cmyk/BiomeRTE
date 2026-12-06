@@ -303,12 +303,34 @@ class HostIO:
             raise ValueError("native device response exceeds limit")
         return json.loads(body)
 
-    def survey_zero(self, world_id, request_id):
+    def survey_zero(self, world_id, request_id, robot_id=None):
         if self.settings.get("enable_effects") is not True:
             raise PermissionError("host effects are not active")
         uuid.UUID(request_id)
         if not isinstance(world_id, str) or not 0 < len(world_id) <= 256:
             raise ValueError("invalid survey world")
+        if robot_id is not None:
+            if robot_id != "rover":
+                raise ValueError("unknown driving rover")
+            directory = Path(self.settings["vision_directory"])
+            if json.loads((directory / "provider-manifest.json").read_text()).get("robot_id") != robot_id:
+                raise ValueError("survey vision binding identity mismatch")
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(5)
+                sock.connect(str(directory / "vision.sock"))
+                connection = http.client.HTTPConnection("localhost")
+                connection.sock = sock
+                inputs = {"robot_id": robot_id, "world_id": world_id, "request_id": request_id}
+                connection.request("POST", "/v1/query", json.dumps({"operation": "robot.survey.zero", "inputs": inputs}),
+                                   {"Content-Type": "application/json"})
+                with connection.getresponse() as response:
+                    raw = response.read(MAX_JSON + 1)
+                    if response.status != 200 or len(raw) > MAX_JSON:
+                        raise OSError("survey vision request failed")
+            result = json.loads(raw)
+            if not isinstance(result, dict) or result.get("ok") and (result.get("robot_id"), result.get("world_id"), result.get("reset_id")) != (robot_id, world_id, request_id):
+                raise ValueError("invalid survey-start acknowledgment")
+            return result
         body = dict(type="request", world_id=world_id, request_id=request_id)
         target = self.settings.get("survey_control", {})
         if target.get("url"):

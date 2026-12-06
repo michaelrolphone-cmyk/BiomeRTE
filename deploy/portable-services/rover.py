@@ -135,7 +135,7 @@ class PortableRover(FreshRover):
         # monotonic comparison is intentionally replaced by the bounded bridge.
         Rover.broadcast(self, lane, message)
 
-def survey_adapter(host_io):
+def survey_adapter(host_io, robot_id=None):
     async def zero(body):
         try:
             if set(body) != {"type", "request_id", "world_id"} or body["type"] != "survey_zero":
@@ -145,7 +145,8 @@ def survey_adapter(host_io):
         except (ValueError, KeyError, TypeError, AttributeError):
             return web.json_response({"error": {"message": "Invalid survey zero request"}}, status=400)
         try:
-            result = await asyncio.to_thread(host_io.survey_zero, body["world_id"], body["request_id"])
+            args = {"robot_id": robot_id} if robot_id else {}
+            result = await asyncio.to_thread(host_io.survey_zero, body["world_id"], body["request_id"], **args)
         except (OSError, ValueError, TimeoutError):
             return web.json_response({"error": {"message":
                 "Survey estimator did not acknowledge the reset"}}, status=503)
@@ -180,7 +181,7 @@ async def run(config):
     light = CameraLight(config["camera_light"]["url"], resolve_url=resolve_light)
     bridge = SiteBridge(rover, derived(secret, "rover-site"), config["channels"],
         snapshot=map_snapshot(rover), intent_ttl_ms=config.get("intent_ttl_ms", 500),
-        camera_light=light, survey_zero=survey_adapter(host_io))
+        camera_light=light, survey_zero=survey_adapter(host_io, robot_id="rover"))
     application = bridge.app()
     @web.middleware
     async def health(request, handler):

@@ -37,11 +37,11 @@ CONTRACTS = {
     description="Inverse motion estimate: target {distance_m,yaw_deg} to pulse timings using the learned history-dependent model. Distance is signed travelled distance; yaw is unwrapped heading change in degrees, positive left. Optional initial_state, model_revision and constraints bound the scenario/search. Returns pulse plan, forward prediction, residual, uncertainty and support; untrained models return insufficient_calibration without invented timings. Read-only; never drives or guarantees stopping/obstacle clearance."),
  "robot.motion.model:1": dict(name="robot.motion.model",version=1,inputs={"include_parameters":"bool?"},
     outputs={"result":"obj"},synchronous=False,
-    description="Read the adaptive rover motion model, retained steering/motion state, observation support and freshness. Steering persists across neutral/straight pulses. include_parameters exports the portable estimator snapshot; no movement is commanded."),
+    description="Read the adaptive rover motion model, retained steering/motion state, observation support and freshness. Read steering_representation for the installed chassis. include_parameters exports the portable estimator snapshot; no movement is commanded."),
  "robot.motion.predict:1": dict(name="robot.motion.predict",version=1,
     inputs={"pulses":"list","initial_state":"obj?","step_s":"num?","model_revision":"int?"},
     outputs={"result":"obj"},synchronous=False,
-    description="Estimate a planned pulse sequence using retained steering, prior drive/speed/yaw and adaptive response. Each pulse is {mask,duration_s}; mask bits1 forward,2 reverse,4 left,8 right. Neutral/straight never assumes centered wheels. Optional initial_state and model_revision pin scenario assumptions. Read-only: never drives. Unsupported/untrained outputs are null; uncertainty is observational, not a certified bound.")
+    description="Estimate a planned pulse sequence using retained steering, prior drive/speed/yaw and adaptive response. Each pulse is {mask,duration_s}; mask bits1 forward,2 reverse,4 left,8 right. The selected chassis determines the steering response. Optional initial_state and model_revision pin scenario assumptions. Read-only: never drives. Unsupported/untrained outputs are null; uncertainty is observational, not a certified bound.")
 }
 
 class QueryError(ValueError):
@@ -241,6 +241,8 @@ def main():
                    adapter_path=str(Path(__file__).resolve()), state=str(Path(args.state).resolve()),
                    execution_args=["--packaged-runtime", str(root)])
     sys.path.insert(0,cfg["runtime"])
+    from biomerte.motion_model import active_observation_store
+    cfg["database"], _ = active_observation_store(cfg["database"])
     if args.mode=="serve":
         serve(cfg);return
     try:

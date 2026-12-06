@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "profile": "rover",
+  "model_id": "rover-c3-gimbal-v1",
+  "revision": 1,
+  "class": "rover",
+  "coordinate_frame": {"name":"robot_body","axes":["forward","left","up"],"origin":"neutral_scan_head_until_chassis_offsets_measured","units":"m"},
+  "features": ["gimbal", "camera_light", "camera_exposure"],
+  "geometry": {},
+  "qualification_status": "wheel_wiring_owner_verified_mount_offsets_unmeasured",
+  "locomotion": {"kind":"wheeled_diff","output_pulses":{}},
+  "control": {
+    "actuation":"differential_pwm","resource":"stepper.c3.146393940f28","contract":"device.outputs.stream:1",
+    "pwm_available":true,"frequency_hz":250,"duty_percent":95,
+    "logical_masks":{"stop":0,"forward":1,"reverse":2,"left":4,"right":8},
+    "coupled_wheels":{"left":["left_front","left_rear"],"right":["right_front","right_rear"]},
+    "direction_pins":{"left_forward":0,"right_forward":1,"left_reverse":3,"right_reverse":10}
+  },
+  "camera":{"role":"front","source_id":"rover-gimbal-s3","mounting_qualification":"movable_head"},
+  "gimbal": {
+    "pose_source":"settled_servo_commands","pan_positive":"left","tilt_positive":"up",
+    "pivot_body_m":[0,0,0],"tilt_axis_from_pan_m":[0,0,0],"lidar_from_tilt_m":[0,0,0],
+    "offset_qualification":"nominal_coincident_axes_mount_offsets_unmeasured","lidar_relative_to_camera":"below"
+  },
+  "mapping":{"backends":["lidar"]},
+  "rig":{"schema":"robot.sensor-rig/2","sensors":[
+    {"id":"camera.front","type":"camera","facing":"front","hardware":{"board":"front","bus":"DVP","wire_ids":["front"]},"T_robot_sensor":null,"qualification":"movable_head"},
+    {"id":"lidar.front","type":"lidar","facing":"front","hardware":{"board":"front","bus":"i2c","model":"VL53L5CX","address_7bit":43,"wire_ids":["front"]},"T_robot_sensor":null,"qualification":"per_observation_pan_tilt"}
+  ]}
+}

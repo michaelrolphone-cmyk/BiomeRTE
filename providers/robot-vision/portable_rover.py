@@ -220,7 +220,8 @@ def dispatch(service, operation, inputs, fallback):
                     raise ValueError("exposure_value_out_of_range")
         elif inputs:raise ValueError("exposure_status_takes_no_inputs")
         try:
-            value=CameraHTTPClient(service.config["camera"])._request("/api/camera/exposure",
+            client = getattr(service, "camera_http", None) or CameraHTTPClient(service.config["camera"])
+            value=client._request("/api/camera/exposure",
                 body=json.dumps(inputs).encode() if operation.endswith(".set") else None)
             return {"availability":"available","exposure":value,"timestamp_qualification":copy.deepcopy(EXPOSURE_TIME)}
         except CameraHTTPError as exc:

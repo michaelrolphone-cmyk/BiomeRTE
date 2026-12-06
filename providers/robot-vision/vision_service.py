@@ -43,6 +43,7 @@ from ahrs_tracking import AHRSTracking
 from camera_telemetry import CameraHTTPError
 from ultrasonic_source import UltrasonicSource
 from navigation_frames import read_robot_pose
+import rover_gimbal
 from portable_rover import PORTABLE_OPERATIONS, dispatch
 from auto_gyro_calibration import AutoGyroCalibration
 from metric_sensor_worker import MetricSensorWorker
@@ -64,7 +65,7 @@ CAPABILITIES = [
     "robot.camera.light.status", "robot.camera.light.set",
     "robot.ahrs.status", "robot.ahrs.snapshot", "robot.ahrs.calibrate",
     robot_motion.STATUS, robot_motion.COMMAND, "robot.descriptor", "robot.odometry", "robot.ahrs.align",
-] + ["robot.video.import.read", "robot.video.import.write", "robot.map.snapshot", "robot.vision.schemas", "robot.vision.rig.status","robot.vision.rig.configure"] + METRIC_CAPABILITIES + PORTABLE_OPERATIONS + RADIO_CAPABILITIES + RANGE_OPERATIONS + ["robot.session.control"]
+] + ["robot.video.import.read", "robot.video.import.write", "robot.map.snapshot", "robot.vision.schemas", "robot.vision.rig.status","robot.vision.rig.configure"] + METRIC_CAPABILITIES + PORTABLE_OPERATIONS + rover_gimbal.OPERATIONS + RADIO_CAPABILITIES + RANGE_OPERATIONS + ["robot.session.control"]
 LOG = logging.getLogger("robot-vision")
 
 
@@ -150,7 +151,17 @@ class VisionService:
             self.capabilities.append("robot.session.control")
         self.camera = camera or CameraSource({**config["camera"], "include_radio": self.radio is not None})
         from camera_telemetry import CameraHTTPClient
-        self.camera_http = CameraHTTPClient(config["camera"])
+        control_camera = config["camera"]
+        self.parked_head = None
+        private = self.state_dir / "gimbal-control-private.json"
+        if self.robot_definition.get("gimbal") and private.is_file():
+            if private.stat().st_mode & 0o077:
+                raise ValueError("private_gimbal_credentials_required")
+            credentials = json.loads(private.read_text())
+            from parked_gimbal import ParkedGimbal
+            self.parked_head = ParkedGimbal(credentials)
+            control_camera = dict(control_camera, username=credentials["username"], password=credentials["password"])
+        self.camera_http = CameraHTTPClient(control_camera)
         self.tof_path = Path(config.get("tof", {}).get("state_path",
             Path.home() / ".local/share/biome-tof/latest.json"))
         self.ahrs = AHRSTracking(config["camera"], config.get("ahrs", {}), source=ahrs_source)
@@ -158,7 +169,8 @@ class VisionService:
         mapping = config.get("multisensor_mapping") or {}
         mounting = self.robot_definition.get("ahrs_mounting", {})
         from robot_alignment import load_body_rotation
-        self.body_rotation = load_body_rotation(self.state_dir, mounting)
+        self.body_rotation = (load_body_rotation(self.state_dir, mounting)
+                              if "imu" in self.profile_features else None)
         attitude_defaults = {"R_camera_imu": mounting.get("R_camera_imu"),
                              "level_camera_mount": mounting.get("level_camera_mount", False)}
         camera_mount = next(iter(sensors(self.sensor_profile, "camera")), {}).get("T_robot_sensor")
@@ -341,6 +353,10 @@ class VisionService:
 
     def _map_metadata(self, extra=None):
         if not getattr(self, "camera_mapping", True):
+            if getattr(self, "robot_definition", {}).get("gimbal"):
+                return {**(extra or {}), **self.robot_identity, "kind": "metric_lidar_submap", "units": "m",
+                        "origin": "first_body_scan", "mapping_sources": ["lidar", "commanded_gimbal_angles"],
+                        "mount_qualification": self.robot_definition["gimbal"]["offset_qualification"]}
             return {**(extra or {}), **self.robot_identity, "kind": "metric_lidar_submap",
                     "units": "m", "origin": "first_body_scan", "mapping_sources": ["lidar", "ahrs", "odometry"]}
         return {
@@ -567,7 +583,8 @@ class VisionService:
         return result
 
     def start(self):
-        self.stream_derivations.start()
+        if not self.robot_definition.get("gimbal"):
+            self.stream_derivations.start()
         self.applied_controls.start()
         self.metric.start_worker()
         self.atlas.start(self)
@@ -581,8 +598,10 @@ class VisionService:
             self.radio.start()
         self.ahrs.start()
         self.ultrasonic.start()
-        if self.camera_mapping:
+        if self.stream_profile["camera_roles"]:
             self.camera.start()
+            from live_camera import LiveCamera
+            self._live_camera = LiveCamera(self.camera, self.live_frames, self._raw_live_metadata).start()
         self.lidar.start()
         self.metric_worker.start()
         if not self.camera_mapping:
@@ -591,8 +610,6 @@ class VisionService:
                 self._backend_start_pending = False
             return self
         self.camera_rig.start()
-        from live_camera import LiveCamera
-        self._live_camera = LiveCamera(self.camera, self.live_frames, self._raw_live_metadata).start()
         self._thread = threading.Thread(target=self._run, name="vision-processing", daemon=True)
         self._thread.start()
         return self
@@ -964,10 +981,19 @@ class VisionService:
             if not isinstance(metadata.get("lidar"),dict) or metadata["lidar"].get("latest") is None:
                 with publication_trace.span("prepare.lidar"):
                     metadata["lidar"] = self.lidar.status()
-            with publication_trace.span("prepare.enrich"):
-                self.stream_derivations.enrich(metadata, image)
-            room = getattr(self, "shared_room", None)
             model = getattr(self, "robot_definition", {})
+            if model.get("gimbal"):
+                # The old FTM/IMU estimator belongs to the disassembled chassis.
+                # Sensor blocks in the public stream describe only installed hardware.
+                for field in ("tof", "ultrasonic", "ahrs", "auto_gyro_calibration", "drive_response", "world_orientation"):
+                    metadata.pop(field, None)
+                packet = metadata.get("sensor_packet") or {}
+                if isinstance(packet.get("gimbal"), dict):
+                    metadata["gimbal"] = packet["gimbal"]
+            else:
+                with publication_trace.span("prepare.enrich"):
+                    self.stream_derivations.enrich(metadata, image)
+            room = getattr(self, "shared_room", None)
             camera = model.get("camera", {})
             if getattr(self, "sensor_profile", None) and not self.legacy_rover:
                 camera_faces = self.stream_profile["camera_roles"]
@@ -997,7 +1023,8 @@ class VisionService:
                 camera_sample = bool(interval and (packet.get("bno085") or packet.get("bno")))
                 if camera_sample:
                     snapshot = (packet, interval)
-                orientation = room.orientation(snapshot, at_capture=camera_sample)
+                orientation = (rover_gimbal.orientation(self) if model.get("gimbal")
+                               else room.orientation(snapshot, at_capture=camera_sample))
                 mount = model.get("lidar_mounts", {}).get("front", {})
                 if mount.get("wire_id"):
                     if interval and packet.get("lidar"):
@@ -1009,7 +1036,12 @@ class VisionService:
                 if orientation is not None:
                     metadata["world_orientation"] = orientation
             with publication_trace.span("prepare.inventory"):
-                self.inventory.observe(metadata, image)
+                if not model.get("gimbal") or not image:
+                    self.inventory.observe(metadata, image)
+                elif metadata.get("receiver_id") == self.config["camera"]["source_id"]:
+                    bounds = metadata.get("capture_host_monotonic_interval_s")
+                    if bounds:
+                        self.inventory.observe(dict(metadata, processed_monotonic=bounds[0]), image)
 
     def _align_bno_capture(self, frame):
         ticks = getattr(self, "sensor_ticks", None)
@@ -1208,6 +1240,18 @@ class VisionService:
         }
 
     def _snapshot(self, inputs):
+        if (getattr(self, "robot_definition", {}).get("gimbal") and not self.camera_mapping
+                and not inputs.get("snapshot_id")):
+            # Retain the requested native image on demand. The moving camera has no
+            # visual body pose; LiDAR SLAM owns the separately qualified chassis pose.
+            with self._pipeline_lock:
+                captured = self.camera.next_frame(-1, timeout=0)
+                previous = self.store.latest_snapshot(session_id=self.session_id)
+                if (captured and captured.jpeg_bytes and previous.get("frame_id") != captured.metadata["frame_id"]
+                        and captured.metadata.get("sensor_packet", {}).get("receiver_id") == self.config["camera"]["source_id"]):
+                    self.store.publish_observation(self.session_id, captured.metadata, [],
+                        unknown_localization("gimbal_head_range_mapping"), image_bytes=captured.jpeg_bytes,
+                        image_media_type="image/jpeg")
         snapshot = (self.store.get_snapshot(inputs["snapshot_id"]) if inputs.get("snapshot_id")
                     else self.store.latest_snapshot(session_id=self.session_id))
         if snapshot.get("availability") == "unavailable":
@@ -1437,6 +1481,10 @@ class VisionService:
                      not self.navigation.drive_session_ready(inputs["fence"]["controller_fence"]))):
                 raise ValueError("bounded_drive_session_unavailable")
             return self.robot_sessions.query(self, inputs["request"], inputs["fence"])
+        if operation in rover_gimbal.OPERATIONS:
+            if operation not in self.capabilities:
+                raise KeyError("unsupported_operation")
+            return rover_gimbal.query(self, operation, inputs)
         if operation == "robot.descriptor":
             from robot_descriptor import descriptor
             return descriptor(self)
@@ -1452,6 +1500,8 @@ class VisionService:
         if operation == "robot.survey.zero":
             if not getattr(self, "shared_room", None):
                 raise ValueError("No shared room is configured for this robot")
+            if getattr(self, "robot_definition", {}).get("gimbal"):
+                return rover_gimbal.zero(self, inputs)
             return self.shared_room.zero(inputs, self.sensor_ticks._push_snapshot)
         navigation = getattr(self, "navigation", None)
         if navigation is not None and operation in navigation.operations:
@@ -1698,7 +1748,10 @@ class VisionService:
                 if (shared and shared.path.is_file() and operation != "robot.map.obstacles"
                         and not inputs.get("cursor")):
                     binding = self.config.get("mapping", {}).get("surveyed_start")
-                    result["map"]["metadata"].update(shared.range_metadata(graph.world.world_id, binding))
+                    metadata = shared.range_metadata(graph.world.world_id, binding)
+                    if getattr(self, "robot_definition", {}).get("gimbal"):
+                        metadata.update(rover_gimbal.world_metadata(self, metadata["room_survey"], result["map"]["revision"]))
+                    result["map"]["metadata"].update(metadata)
                 return result
         if operation == "robot.map.obstacles":
             return self._read_obstacles(inputs.get("map_id", self.map_id), inputs.get("revision"))

@@ -58,6 +58,31 @@ class ControlOutbox:
             self.wake.clear()
 
 
+
+async def gimbal_control(rover, body):
+    action = body.get('action')
+    fields = {'set': {'pan_deg', 'tilt_deg'}, 'scan': {'enabled'}, 'status': set()}
+    if not isinstance(action, str) or action not in fields or set(body) != fields[action] | {'type', 'action'}:
+        raise web.HTTPBadRequest(text='Invalid gimbal command')
+    inputs = {key: body[key] for key in fields[action]}
+    if action == 'set' and not all(type(inputs[k]) in (int, float) and -limit <= inputs[k] <= limit
+                                   for k, limit in (('pan_deg', 60), ('tilt_deg', 30))):
+        raise web.HTTPBadRequest(text='Pan must be within ±60° and tilt within ±30°')
+    if action == 'scan' and type(inputs['enabled']) is not bool:
+        raise web.HTTPBadRequest(text='Expected a Boolean scan state')
+    try:
+        result = await asyncio.wait_for(rover.read_capability('robot.gimbal.' + action + ':1', inputs), 45)
+    except (asyncio.TimeoutError, OSError, RuntimeError):
+        return web.json_response({'error': {'code': 'GIMBAL_UNCONFIRMED',
+            'message': 'Gimbal command unconfirmed. Read its state before sending another command.'}}, status=503)
+    gimbal = result.get('gimbal') if isinstance(result, dict) else None
+    if (not isinstance(gimbal, dict) or type(gimbal.get('scanning')) is not bool or
+            any(type(gimbal.get(key)) not in (int, float) for key in ('pan_deg', 'tilt_deg'))):
+        return web.json_response({'error': {'code': 'GIMBAL_UNAVAILABLE',
+            'message': 'Camera has not reported a gimbal position.'}}, status=503)
+    return web.json_response({'gimbal': gimbal})
+
+
 class SiteBridge:
     def __init__(self, rover, token, channels, snapshot=None, intent_ttl_ms=500, camera_light=None, survey_zero=None, *, spider=None):
         if not isinstance(token, str) or len(token) < 32:
@@ -91,7 +116,8 @@ class SiteBridge:
             'robot_id': 'rover', 'resource': None, 'percent': None, 'observed_at': None, 'valid_until': None}
 
     def state(self):
-        return dict(type='state', vision_state=getattr(self.rover, "vision_state", "connecting"), battery=self.battery(), epoch=self.epoch, stop_generation=self.stop_generation,
+        return dict(type='state', resource=getattr(self.rover, 'resources', {}).get('device.outputs.stream:1'),
+                    vision_state=getattr(self.rover, "vision_state", "connecting"), battery=self.battery(), epoch=self.epoch, stop_generation=self.stop_generation,
                     ready=bool(self.rover.control_ready), channels=self.channels,
                     server_time=time.time(), lease_owner='server', intent_ttl_ms=self.intent_ttl_ms,
                     control_transport=dict(self.control_metrics),
@@ -194,6 +220,8 @@ class SiteBridge:
 
         async def controls(request):
             body = await request.json()
+            if isinstance(body, dict) and body.get('type') == 'gimbal':
+                return await gimbal_control(self.rover, body)
             if isinstance(body, dict) and body.get('type') == 'survey_zero':
                 if "robot_id" in body and body["robot_id"] != "rover":
                     if (self.spider is None or body["robot_id"] != self.spider.robot_id or

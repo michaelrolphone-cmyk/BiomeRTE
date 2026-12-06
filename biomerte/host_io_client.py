@@ -267,8 +267,9 @@ class HostIOClient:
     def refresh_routes(self):
         return self._call("routes.refresh")["result"]
 
-    def survey_zero(self, world_id, request_id):
-        return self._call("survey.zero", world_id=world_id, request_id=request_id)["result"]
+    def survey_zero(self, world_id, request_id, *, robot_id=None):
+        args = {"robot_id": robot_id} if robot_id else {}
+        return self._call("survey.zero", world_id=world_id, request_id=request_id, **args)["result"]
 
     def survey_estimator_zero(self, world_id, request_id):
         """Call a configured estimator endpoint and preserve its domain rejection."""

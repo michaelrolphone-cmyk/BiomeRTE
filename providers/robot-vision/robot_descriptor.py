@@ -47,7 +47,7 @@ def descriptor(service):
             motion = {"ready": True}
     battery = None
     battery_observed_at = None
-    if profile.get("control", {}).get("actuation") == "binary_on_off_relays":
+    if profile.get("control", {}).get("actuation") in ("binary_on_off_relays", "differential_pwm"):
         source = service.motion_events
         with source.lock:
             reading = getattr(source, 'battery', None) or {}
@@ -71,7 +71,11 @@ def descriptor(service):
                 if (type(percent) in (int, float) and 0 <= percent <= 100 and
                         type(until) in (int, float) and observed <= wall_now < until <= observed + 5):
                     battery = percent
-        if ready and navigation is not None and navigation.drive is not None and not navigation.drive_session_ready():
+        if profile["control"]["actuation"] == "differential_pwm":
+            route_ready = bool(navigation and navigation.drive and navigation.drive_session_ready())
+            motion = {"ready": route_ready, "resource": fitted, "applied_ack_fresh": ready,
+                      "reason": None if route_ready else "bounded_drive_session_unavailable"}
+        elif ready and navigation is not None and navigation.drive is not None and not navigation.drive_session_ready():
             motion = {"ready": False, "reason": "bounded_drive_session_unavailable"}
     graph = getattr(service, "range_graph", None)
     location = graph.location() if graph is not None else {}

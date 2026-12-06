@@ -153,7 +153,9 @@ class LidarFusion:
             from survey_lidar_landmarks import SurveyLidarLandmarks
             self.survey_landmarks=SurveyLidarLandmarks(service.state_dir,service.atlas, state_path=getattr(service, "tof_path", None))
             service.atlas.survey_lidar=self.survey_landmarks
-        self.service=service;self.path=service.state_dir/"sensor-rig.json"
+        self.service=service
+        name = "gimbal-sensor-rig.json" if getattr(service, "robot_definition", {}).get("gimbal") else "sensor-rig.json"
+        self.path=service.state_dir/name
         self.robot_id = (getattr(service, "robot_identity", {}).get("robot_id")
                          if not getattr(service, "legacy_rover", True) else None)
         self.profile = getattr(service, "sensor_profile", None)
