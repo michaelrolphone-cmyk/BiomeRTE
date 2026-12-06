@@ -23,13 +23,13 @@
 namespace {
 
 constexpr uint8_t servoPins[] = {14, 12, 13, 15, 16, 5, 4, 2};
-#if defined(SPIDER_HIP_PULSE_MIN_US) && defined(SPIDER_HIP_PULSE_MAX_US)
-constexpr spider::ServoPulseLimits hipPulseLimits{SPIDER_HIP_PULSE_MIN_US, SPIDER_HIP_PULSE_MAX_US};
-static_assert(hipPulseLimits.valid(), "Hip pulse limits must admit a factory-map position within 400-2400 us");
-#elif defined(SPIDER_HIP_PULSE_MIN_US) || defined(SPIDER_HIP_PULSE_MAX_US)
-#error Define both SPIDER_HIP_PULSE_MIN_US and SPIDER_HIP_PULSE_MAX_US
+#if defined(SPIDER_HIP_PULSE_AT_1_US) && defined(SPIDER_HIP_PULSE_AT_180_US)
+constexpr spider::ServoPulseMapping hipPulses{SPIDER_HIP_PULSE_AT_1_US, SPIDER_HIP_PULSE_AT_180_US};
+static_assert(hipPulses.valid(), "Hip pulse endpoints must be compatible with ESP8266 Servo::attach");
+#elif defined(SPIDER_HIP_PULSE_AT_1_US) || defined(SPIDER_HIP_PULSE_AT_180_US)
+#error Define both SPIDER_HIP_PULSE_AT_1_US and SPIDER_HIP_PULSE_AT_180_US
 #else
-constexpr auto hipPulseLimits = spider::factoryServoLimits;
+constexpr auto hipPulses = spider::factoryServoPulses;
 #endif
 constexpr uint32_t servoStartSpacingMs = 10;
 constexpr uint32_t updateMs = 10;
@@ -46,22 +46,22 @@ uint8_t targets[spider::jointCount];
 
 void attachServos() {
     for (size_t i = 0; i < spider::jointCount; ++i) {
-        const auto limits = spider::servoLimitsForChannel(i, hipPulseLimits);
-        const int angle = spider::servoTargetAngle(motion.angles()[i], trims[i], limits);
+        const auto pulses = spider::servoPulsesForChannel(i, hipPulses);
+        const int angle = spider::servoTargetAngle(motion.angles()[i], trims[i]);
         // Select the calibrated first pulse on attach, then pace channels as the kit does.
-        servos[i].attach(servoPins[i], limits.lowUs, limits.highUs, spider::servoPulseUs(angle));
+        servos[i].attach(servoPins[i], pulses.at1Us, pulses.at180Us, pulses.pulseUs(angle));
         targets[i] = angle;
         delay(servoStartSpacingMs);
     }
 }
 
 void writeServo(size_t channel) {
-    const auto limits = spider::servoLimitsForChannel(channel, hipPulseLimits);
-    const int angle = spider::servoTargetAngle(motion.angles()[channel], trims[channel], limits);
+    const int angle = spider::servoTargetAngle(motion.angles()[channel], trims[channel]);
     // The hardware timer already repeats this pulse every servo frame.
     if (targets[channel] == angle) return;
     targets[channel] = angle;
-    servos[channel].writeMicroseconds(spider::servoPulseUs(angle));
+    const auto pulses = spider::servoPulsesForChannel(channel, hipPulses);
+    servos[channel].writeMicroseconds(pulses.pulseUs(angle));
 }
 
 #ifdef SPIDER_MOTION_UART

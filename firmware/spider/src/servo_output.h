@@ -4,46 +4,33 @@
 
 namespace spider {
 
-constexpr int factoryServoMinUs = 400;
-constexpr int factoryServoMaxUs = 2400;
-constexpr int factoryServoSpanUs = factoryServoMaxUs - factoryServoMinUs;
-constexpr int servoAngleSpan = 179;
+struct ServoPulseMapping {
+    int at1Us;
+    int at180Us;
 
-constexpr int servoPulseUs(int angle) {
-    return factoryServoMinUs + (angle - 1) * factoryServoSpanUs / servoAngleSpan;
-}
+    constexpr int pulseUs(int angle) const {
+        return at1Us + (angle - 1) * (at180Us - at1Us) / 179;
+    }
 
-constexpr int firstAngleAtOrAbove(int pulseUs) {
-    return 1 + ((pulseUs - factoryServoMinUs) * servoAngleSpan + factoryServoSpanUs - 1) /
-                   factoryServoSpanUs;
-}
-
-struct ServoPulseLimits {
-    int lowUs;
-    int highUs;
-
-    constexpr int lowAngle() const { return firstAngleAtOrAbove(lowUs); }
-    constexpr int highAngle() const { return firstAngleAtOrAbove(highUs + 1) - 1; }
     constexpr bool valid() const {
-        return lowUs >= factoryServoMinUs && highUs <= factoryServoMaxUs &&
-               lowUs <= highUs && lowAngle() <= highAngle();
+        // Bounds accepted by ESP8266 Servo::attach with a first pulse in microseconds.
+        return at1Us >= 200 && at180Us >= 250 && at180Us <= 3000 && at1Us < at180Us;
     }
 };
 
-constexpr ServoPulseLimits factoryServoLimits{factoryServoMinUs, factoryServoMaxUs};
+constexpr ServoPulseMapping factoryServoPulses{400, 2400};
 
-inline ServoPulseLimits servoLimitsForChannel(size_t channel, ServoPulseLimits hipLimits) {
+inline ServoPulseMapping servoPulsesForChannel(size_t channel, ServoPulseMapping hipPulses) {
     for (const size_t hip : hipChannel) {
-        if (channel == hip) return hipLimits;
+        if (channel == hip) return hipPulses;
     }
-    return factoryServoLimits;
+    return factoryServoPulses;
 }
 
-inline int servoTargetAngle(int angle, int trim, ServoPulseLimits limits) {
-    // Clip in angle space so telemetry and leg tracking reflect the emitted pulse.
+inline int servoTargetAngle(int angle, int trim) {
     const int trimmed = angle + trim;
-    if (trimmed < limits.lowAngle()) return limits.lowAngle();
-    if (trimmed > limits.highAngle()) return limits.highAngle();
+    if (trimmed < 1) return 1;
+    if (trimmed > 180) return 180;
     return trimmed;
 }
 

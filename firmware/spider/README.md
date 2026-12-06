@@ -47,15 +47,17 @@ from −45 to +45. The signature appends the eight signed integers as a
 comma-separated line. Confirmation is the matching device acknowledgement and
 the reported offsets. The ESP8266 applies the trims once to each joint target.
 
-For replacement hip servos with a specified pulse range, define
-`SPIDER_HIP_PULSE_MIN_US` and `SPIDER_HIP_PULSE_MAX_US` in the private wireless
-`actuator_config.h` or as build flags. The limits apply to physical Servo1,
-Servo3, Servo5 and Servo7. The default factory pulse range is 400–2,400 µs
-and the ESP8266 servo library repeats the pulse every 20 ms (50 Hz). The
-output limits clip the trimmed target and the reported joint angle before
-the first startup pulse and during operation. Choose limits for the actual
-servo variant. Verify horn alignment and joint clearance on a supported
-chassis before running a gait with the replacements.
+Use `pio run -e lafvin-motion-mg90d-270` when physical Servo1, Servo3, Servo5 and
+Servo7 are HOOYIJ MG90D-270 units. The servo travels 270° across 500–2,500 µs
+and centers at 1,500 µs. The build maps the spider's logical hip angles 1–180°
+to 841–2,167 µs and applies it at startup, during movement and after OTA
+recovery. The knee outputs use the factory 400–2,400 µs mapping. The ESP8266
+repeats all pulses at 50 Hz. [HOOYIJ specifications](https://www.amazon.com/dp/B0D5YBL2JX)
+
+For a different hip model, a custom build can specify `SPIDER_HIP_PULSE_AT_1_US`
+and `SPIDER_HIP_PULSE_AT_180_US`. The controller applies the existing trims in
+logical angle units before translating to pulses. Check connector polarity,
+horn indexing and unloaded joint clearance before running a gait.
 
 The manual **Carpet** profile uses all six directions when the actuator advertises
 `carpet_gait_v2`. Older `carpet_gait_v1` boards support forward and reverse.
