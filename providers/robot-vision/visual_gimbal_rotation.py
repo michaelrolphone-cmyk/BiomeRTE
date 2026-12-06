@@ -107,7 +107,9 @@ def mutual_matches(a, b):
 class VisualGimbalRotation:
     """One in-memory graph per stationary acquisition/session and device boot."""
 
-    def __init__(self, width=1280, height=720, intrinsics=None, response=None):
+    def __init__(
+        self, width=1280, height=720, intrinsics=None, response=None, dense=False
+    ):
         self.size = (width, height)
         self.scale = width / 1280.0
         self.fixed = None
@@ -147,6 +149,10 @@ class VisualGimbalRotation:
         self.ids = set()
         self.indices = {}
         self.matches = {}
+        self.dense = dense
+        self.matched_views = 0
+        self.cached_lens = None
+        self.fitted_edges = {}
         self.result = {}
         self.revision = 0
         self.dirty = False
@@ -162,9 +168,30 @@ class VisualGimbalRotation:
             or not isinstance(jpeg, (bytes, bytearray, memoryview))
         ):
             return {"accepted": False, "reason": "invalid_frame_metadata"}
-        if capture_id in self.ids or len(self.views) >= 96:
+        if capture_id in self.ids:
             return {"accepted": False, "reason": "duplicate_or_view_limit"}
         members = self.indices.get(key, [])
+        first = settled and not members
+        if (
+            first
+            and not self.dense
+            and any(
+                0 < np.linalg.norm(np.subtract(key, aim)) <= 10.1
+                for aim in self.indices
+            )
+        ):
+            self.dense = True
+        # Preserve room for every unique stop, independent of early transit,
+        # repeat exposures or the point at which the graph first solves.
+        if self.dense:
+            extras = len(self.views) - len(self.indices)
+            if (first and len(self.indices) >= 192) or (not first and extras >= 64):
+                return {
+                    "accepted": False,
+                    "reason": "primary_or_supplemental_view_limit",
+                }
+        elif len(self.views) >= 96:
+            return {"accepted": False, "reason": "duplicate_or_view_limit"}
         # Two independent settled exposures per direction can expose hysteresis.
         if settled and len(members) >= 2:
             return {"accepted": False, "reason": "aim_sample_limit"}
@@ -243,7 +270,39 @@ class VisualGimbalRotation:
             return None
         return Matches(ia, ib, pa[keep], pb[keep], len(pairs))
 
+    def _dense_candidates(self, index):
+        # Nearby different azimuth/elevation sectors add cross-row and loop
+        # constraints. Capture-adjacent transit frames can bridge image motion.
+        current = self.views[index]
+        choice = {}
+        for i, previous in enumerate(self.views[:index]):
+            dx = previous.aim[0] - current.aim[0]
+            dy = previous.aim[1] - current.aim[1]
+            if abs(dx) > 36 or abs(dy) > 34:
+                continue
+            sector = (
+                8
+                if dx == 0 and dy == 0
+                else int(np.floor(np.arctan2(dy, dx) / (np.pi / 4) + 0.5)) % 8
+            )
+            rank = (dx * dx + dy * dy, not previous.settled, index - i)
+            if sector not in choice or rank < choice[sector][0]:
+                choice[sector] = (rank, i)
+        adjacent = [
+            i
+            for i in range(max(0, index - 2), index)
+            if (not current.settled or not self.views[i].settled)
+        ]
+        return sorted({row[1] for row in choice.values()} | set(adjacent))
+
     def _collect_matches(self):
+        if self.dense:
+            for ib in range(self.matched_views, len(self.views)):
+                for ia in self._dense_candidates(ib):
+                    if (ia, ib) not in self.matches:
+                        self.matches[ia, ib] = self._match(ia, ib)
+            self.matched_views = len(self.views)
+            return [m for m in self.matches.values() if m is not None]
         for ia, ib in combinations(range(len(self.views)), 2):
             if (ia, ib) in self.matches:
                 continue
@@ -449,21 +508,19 @@ class VisualGimbalRotation:
         ids = {i: k for k, i in enumerate(indices)}
         edges = [e for e in ordered if e.match.a in poses and e.match.b in poses]
 
+        # The anchor occupies a constant final matrix slot. Batch the Lie
+        # residuals so each finite-difference probe evaluates every edge in C.
+        node_a = np.asarray([ids.get(e.match.a, len(indices)) for e in edges])
+        node_b = np.asarray([ids.get(e.match.b, len(indices)) for e in edges])
+        relative = np.asarray([e.rotation for e in edges])
+        identity = np.eye(3)[None]
+
         def residual(x):
-            matrices = {
-                anchor: np.eye(3),
-                **dict(
-                    zip(indices, Rotation.from_rotvec(x.reshape(-1, 3)).as_matrix())
-                ),
-            }
-            return np.concatenate(
-                [
-                    Rotation.from_matrix(
-                        matrices[e.match.b].T @ matrices[e.match.a] @ e.rotation
-                    ).as_rotvec()
-                    for e in edges
-                ]
+            matrices = np.concatenate(
+                (Rotation.from_rotvec(x.reshape(-1, 3)).as_matrix(), identity)
             )
+            closure = matrices[node_b].transpose(0, 2, 1) @ matrices[node_a] @ relative
+            return Rotation.from_matrix(closure).as_rotvec().ravel()
 
         sparse = lil_matrix((3 * len(edges), 3 * len(indices)), dtype=int)
         for k, e in enumerate(edges):
@@ -506,12 +563,24 @@ class VisualGimbalRotation:
             self.summary["reason"] = "intrinsics_not_observable"
             return self.summary
         K, D, cal = calibration
-        edges = [e for m in matches if (e := self._fit_edge(m, K, D)) is not None]
+        lens_key = (K.tobytes(), D.tobytes())
+        if self.cached_lens != lens_key:
+            self.fitted_edges.clear()
+            self.cached_lens = lens_key
+        for m in matches:
+            pair = (m.a, m.b)
+            if pair not in self.fitted_edges:
+                self.fitted_edges[pair] = self._fit_edge(m, K, D)
+        edges = [e for e in self.fitted_edges.values() if e is not None]
         anchor = self.indices[NEUTRAL][0]
         poses, checked = self._graph(anchor, edges)
         consistent = [e for e, d in checked if d <= 2.0]
         if len(consistent) < len(checked):
             poses, checked = self._graph(anchor, consistent)
+        incident = {}
+        for e, d in checked:
+            incident.setdefault(e.match.a, []).append((e, d))
+            incident.setdefault(e.match.b, []).append((e, d))
         for aim, members in self.indices.items():
             candidates = [i for i in members if i in poses]
             if not candidates:
@@ -527,7 +596,7 @@ class VisualGimbalRotation:
             ):
                 continue  # Retained observations cannot share this aim's orientation.
             i = candidates[0]
-            support = [(e, d) for e, d in checked if i in (e.match.a, e.match.b)]
+            support = incident.get(i, [])
             if not support or any(d > 2 for e, d in support):
                 continue
             best = min((e for e, d in support), key=lambda e: e.p90)
@@ -774,11 +843,9 @@ class VisualGimbalRotation:
             "revision": self.revision,
             "quality": {
                 k: response[k]
-                for k in (
-                    "angle_count",
-                    "leave_one_aim_out_median_deg",
-                    "leave_one_aim_out_p90_deg",
-                    "leave_one_aim_out_max_deg",
-                )
+                for k in response
+                if k == "angle_count"
+                or k == "validation_scheme"
+                or k.startswith(("leave_one_aim_out_", "heldout_aim_"))
             },
         }
