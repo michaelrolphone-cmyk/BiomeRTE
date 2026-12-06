@@ -359,6 +359,75 @@ class ReplacementTests(unittest.TestCase):
         self.assertFalse(repair(world,svc.map_id,session,original,model,apply=True)["applied"])
         self.assertEqual(world.revision, repaired["revision"])
 
+    def test_rgb_rotation_updates_earlier_tof_rays_after_neutral_and_survives_reopen(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scipy.spatial.transform import Rotation
+        from range_world import RangeWorld
+        svc = self.service
+        start = self.scan(True)
+        map_id = start["map_id"]
+        scan = svc.range_graph.stationary
+        # Simulate elapsed capture time while keeping the JPEG and ToF ticks independent.
+        scan.started -= 2
+        scan.camera.current["started"] -= 2
+        R = Rotation.from_rotvec([0,.53,0]).as_matrix().tolist()
+        class Estimator:
+            def __init__(self, width, height, intrinsics):
+                self.views = {}
+            def add_view(self,key,jpeg,capture_id,settled=True):
+                if settled:
+                    self.views[key] = capture_id
+                return {"accepted": True}
+            def solve(self):
+                return {"revision":1}
+            def rotation_for(self,pan,tilt):
+                if (0,0) not in self.views:
+                    return None
+                return dict(source="camera_pure_rotation", R_neutral_from_optical=R if pan else np.eye(3).tolist(),
+                            frame_ids=[self.views[pan,tilt],self.views[0,0]], quality={"inliers":32})
+        def camera(pan,valid_tick=True,boot="s3-1"):
+            now = time.monotonic()
+            tick = round(now*1e6)
+            packet = dict(width=1280,height=720,receiver_id=RECEIVER,boot_id=boot,capture_monotonic_us=tick,
+                          frame_id=f"{boot}:{tick}", gimbal=dict(scanning=True,settled=True,valid=True,
+                          pan_deg=pan,tilt_deg=0,observed_monotonic_us=tick if valid_tick else tick-1))
+            capture = SimpleNamespace(metadata=dict(sensor_packet=packet,frame_id=packet["frame_id"],
+                                      capture_host_monotonic_interval_s=[now-.004,now]),jpeg_bytes=b"mock jpeg")
+            scan.camera.offer(capture)
+        with patch.dict(sys.modules,visual_gimbal_rotation=SimpleNamespace(VisualGimbalRotation=Estimator)):
+            camera(30,False)
+            camera(30)
+            camera(0,boot="another-boot")
+            now=time.monotonic()
+            packet=self.head_packet(now,30,0,range(32))
+            svc.lidar.enqueue(packet,[now,now])
+            svc.lidar.process(*svc.lidar.pending)
+            original=svc.range_world.revision
+            before=svc.range_graph.frames[0]
+            self.assertIsNone(before["camera_rotation"])
+            camera(0)
+            deadline=time.monotonic()+2
+            while not scan.camera.status()["solved_views"] and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertEqual(scan.camera.status()["solved_views"],2)
+            after=svc.range_graph.frames[0]
+            self.assertEqual(after["camera_rotation"]["source"],"camera_pure_rotation")
+            self.assertEqual(after["pose"],before["pose"])
+            self.assertGreater(np.linalg.norm(np.asarray(after["ends"])-before["ends"]),.01)
+            np.testing.assert_allclose(np.linalg.norm(np.asarray(after["ends"])-after["origins"],axis=1),
+                                       np.linalg.norm(np.asarray(before["ends"])-before["origins"],axis=1))
+            self.assertEqual(svc.range_world.frames(original,"rover",map_id)["rover",map_id,0],before)
+            self.scan(False)
+        disk=RangeWorld(svc.config["mapping"]["world_db"],self.world_id)
+        try:
+            stored=disk.frames(disk.revision,"rover",map_id)["rover",map_id,0]
+            self.assertEqual(stored["camera_rotation"],after["camera_rotation"])
+            self.assertEqual(disk.local_surface("rover",map_id,disk.revision)["visual_keyframe_count"],1)
+        finally:
+            disk.close()
+
     def test_stationary_session_expires_on_drive_reboot_or_capture_gap(self):
         from unittest.mock import patch
         svc = self.service

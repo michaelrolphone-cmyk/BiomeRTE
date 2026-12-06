@@ -1059,6 +1059,9 @@ class VisionService:
 
     def _raw_live_metadata(self, captured, previous):
         """Live pixels and sensors; older analysis keeps its own frame identity."""
+        graph = getattr(self, "range_graph", None)
+        if graph and graph.stationary:
+            graph.stationary.camera.offer(captured)
         with publication_trace.span("front.raw_metadata", captured.metadata):
             frame = dict(captured.metadata, receive_decode_monotonic_s=captured.decoded_monotonic)
             self._align_bno_capture(frame)
@@ -1906,6 +1909,9 @@ class VisionService:
             self.rig_samples.close()
         if getattr(self, "world_snapshots", None) is not None:
             self.world_snapshots.close()
+        graph = getattr(self, "range_graph", None)
+        if graph and graph.stationary:
+            graph.stationary.camera.close()
         if getattr(self, "range_world", None) is not None:
             self.range_world.close()
         if getattr(self, "atlas", None) is not None:

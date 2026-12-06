@@ -19,6 +19,8 @@ Run the rover vision service, provider and paired native bridge from the replace
 
 Park the rover anywhere and press **Start scan**. Keep the chassis still through the sweep. Starting creates a durable local submap in metres with its origin on the chassis, X forward, Y left and Z up. When a surveyed or localized pose still has a verified neutral C3 motion epoch, the mapper can reuse that anchor. Without a reachable C3, the scan records the operator's stationary assumption. Applied drive motion, a head reboot or a loss of head observations ends the hold. **Stop scan** preserves the points. Starting again at another location creates a separate local map.
 
+The native mapper aligns overlapping JPEGs in a rotation-only camera pose graph, anchored to the neutral (0°, 0°) view. It pairs accepted optical orientations with the independently settled range captures in the same head boot and scan session. A later visual fix also updates the earlier rays from that direction in a new range revision. `visual_keyframe_count` reports how many range viewpoints have camera support; any remaining views use their recorded servo angles. The LiDAR provides all metric ranges.
+
 Each of the 25 viewpoints contributes only qualified, settled range returns. Later sweeps can fill missing zones. The Local view receives up to 2,000 measured endpoints per submap for the most recent eight submaps. The complete, revision-pinned local cloud is also available through `robot.map.obstacles:2` in `lidar_surface.points`. Follow `next_cursor` through the pages. A survey anchor or independently verified geometric match can place a scan in the shared world.
 
 ## Survey and mounting

@@ -147,18 +147,28 @@ class RangeWorld:
             return list(self.db.execute("SELECT robot,map,COUNT(DISTINCT key),MAX(rev) FROM range_frames "
                        "WHERE world=? AND rev<=? GROUP BY robot,map ORDER BY robot,map",(self.world_id,revision)))
 
-    def local_surface_points(self, robot, map_id, revision):
+    def local_surface(self, robot, map_id, revision):
         """Return measured voxel endpoints in the chassis frame of this submap's origin."""
         with self.lock:
             key = robot, map_id, revision
             if key not in self._local_surfaces:
                 frames = self.frames(revision, robot, map_id)
                 points = surface_voxels(frames.values())
-                self._local_surfaces[key] = [point.round(4).tolist() for point in points]
+                visual = sum(bool(f.get("camera_rotation")) for f in frames.values())
+                gimbal = sum(bool(f.get("parked_view")) for f in frames.values())
+                source = "range_pose"
+                if gimbal:
+                    source = ("camera_rotation" if visual == len(frames) else
+                              "mixed_camera_and_commanded" if visual else "commanded_gimbal")
+                self._local_surfaces[key] = dict(points=[point.round(4).tolist() for point in points],
+                    visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source)
                 if len(self._local_surfaces) > 16:
                     self._local_surfaces.popitem(last=False)
             self._local_surfaces.move_to_end(key)
             return self._local_surfaces[key]
+
+    def local_surface_points(self, robot, map_id, revision):
+        return self.local_surface(robot,map_id,revision)["points"]
 
     def display_surfaces(self, revision, submaps):
         """Publish registered returns separately from navigation's hit/miss occupancy."""
@@ -181,11 +191,13 @@ class RangeWorld:
         recent = sorted(submaps, key=lambda s: -s["updated_revision"])[:8]
         local = []
         for item in recent:
-            points = self.local_surface_points(item["robot_id"], item["map_id"], item["updated_revision"])
+            cloud = self.local_surface(item["robot_id"], item["map_id"], item["updated_revision"])
+            points = cloud["points"]
             # A complete 25-pose 8x8 raster fits in one preview. Long maps are paged.
             count = min(len(points), 2000)
             sample = [points[i * len(points) // count] for i in range(count)]
             local.append(dict(robot_id=item["robot_id"], map_id=item["map_id"], keyframe_count=item["keyframe_count"],
+                              visual_keyframe_count=cloud["visual_keyframe_count"],pose_source=cloud["pose_source"],
                               point_count=len(points), voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
                               coordinate_frame="submap", coordinate_convention="x_forward_y_left_z_up", units="m",
                               updated_revision=item["updated_revision"]))

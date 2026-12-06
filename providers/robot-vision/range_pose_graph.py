@@ -217,6 +217,14 @@ class PoseGraph:
                 if gimbal is not None and sensor and sensor["facing"] == "front":
                     from rover_gimbal import capture_mount
                     transform = capture_mount(gimbal, raw)
+                    if transform and proof and proof.get("source") == "stationary_gimbal_scan":
+                        proof["commanded_mount"] = transform
+                        from gimbal_camera_fusion import visual_mount
+                        estimate = self.stationary.camera.lookup(proof["view_epoch"][0],packet["boot_id"],proof["angles"])
+                        if estimate:
+                            transform = visual_mount(gimbal,estimate["R_neutral_from_optical"]).tolist()
+                            proof["camera_rotation"] = estimate
+                        proof["head_mount"] = transform
                 if transform is None:
                     continue
                 matrix = np.asarray(rigid_transform(transform))
@@ -338,6 +346,9 @@ class PoseGraph:
         if held:
             frame["parked_view"] = view
             if "head_tick" in proof:
+                frame["commanded_mount"] = proof["commanded_mount"]
+                frame["head_mount"] = proof["head_mount"]
+                frame["camera_rotation"] = proof.get("camera_rotation")
                 frame["projection"] = proof["projection"]
                 frame["zones"] = proof["zones"]
                 frame["capture_monotonic_us"] = proof["head_tick"]
@@ -369,8 +380,29 @@ class PoseGraph:
         self.frames = changed if len(changed) > 1 else self.frames + [frame]
         self.pose = np.array(frame["pose"])
         self.state["T_submap_body"] = self.pose.tolist()
-        if key in (0, 1) or key % 5 == 0:
+        if not self.stationary_map and (key in (0, 1) or key % 5 == 0):
             self.world.try_link(self.robot, self.map_id)
+
+    def apply_visual_sweep(self, map_id, session, boot, estimates):
+        from gimbal_camera_fusion import rotate_frame
+        # A solved rotation can arrive after that view's last range return. Update
+        # all affected rays, including a stopped or previously selected submap.
+        with self.lock:
+            active = self.map_id == map_id
+            frames = self.frames if active else self.world.frames(self.world.revision,self.robot,map_id).values()
+            updates = []
+            for frame in frames:
+                view = frame.get("parked_view",[])
+                if len(view) != 5 or view[0] != session or view[2] != boot or "head_mount" not in frame:
+                    continue
+                estimate = estimates.get(tuple(view[-2:]))
+                if estimate != frame.get("camera_rotation"):
+                    updates.append(rotate_frame(frame,estimate,self.service.robot_definition["gimbal"]))
+            if updates:
+                self.world.put_frames(self.robot,map_id,updates,allow_first_origin=False)
+                if active:
+                    for frame in updates:
+                        self.frames[frame["key"]] = frame
 
     def _fill_view(self, frame, proof, points, origins, normals):
         # Later settled samples can see valid targets in zones that were empty on arrival.
