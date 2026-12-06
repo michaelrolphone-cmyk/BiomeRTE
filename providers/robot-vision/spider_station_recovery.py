@@ -230,6 +230,14 @@ async def continue_walk(state, path, mission):
         source_scope = json.loads((source/"status.json").read_text()).get("scope")
         scope = "connected" if source_scope == "connected" else "room"
         result["scope"] = scope
+        previous_support = None
+        supplemental = []
+        if mission.get("continue_support"):
+            previous_support = source/mission["continue_support"]
+            checkpoint = json.loads((previous_support/"status.json").read_text())
+            if checkpoint.get("state") != "recorded" or checkpoint.get("forward_commands") != 0:
+                raise ValueError("the supplementary scan has no completed stationary checkpoint")
+            supplemental.append(previous_support/"raw.jsonl")
         mount=load_mount(root)
         if not mount:
             raise ValueError("surveyed LiDAR mounting transform is unavailable")
@@ -237,8 +245,9 @@ async def continue_walk(state, path, mission):
             zero=json.loads((source/"zero.json").read_text())
             reference=witness_reference(root/mission["origin_witness"]/"witnessed-start.jsonl",mount,zero["height_m"])
             publish("collecting_post_step_overlap")
-            await capture_support(state,source,support,reference,path)
-        base,anchor,post,fit=recover_station(root,source.name,mission["origin_witness"],[support/"raw.jsonl"],mount)
+            await capture_support(state,source,support,reference,path,previous_support=previous_support)
+        supplemental.append(support/"raw.jsonl")
+        base,anchor,post,fit=recover_station(root,source.name,mission["origin_witness"],supplemental,mount)
         expected=json.loads((support/"status.json").read_text())["receipt"]
         async with Hardware(state) as hw:
             if hw.mapping.get("world_id")!=WORLD or not hw.mapping.get("world_db"):
@@ -488,7 +497,7 @@ async def continue_walk(state, path, mission):
     return result
 
 
-async def capture_support(state, source, support, base, mission_directory):
+async def capture_support(state, source, support, base, mission_directory, *, previous_support=None):
     """Collect a bounded supplementary scan at an unlocated station, preserving the mark."""
     import asyncio
     import time
@@ -496,8 +505,11 @@ async def capture_support(state, source, support, base, mission_directory):
     from spider_carpet_survey import Capture,Hardware,angle_error,idle_motion,motion_receipt
     from vision_config import atomic_json
 
-    receipt=json.loads((source/"settled-actuator.json").read_text())
-    old_rows=read_rows(source/"raw.jsonl")
+    if previous_support is None:
+        receipt=json.loads((source/"settled-actuator.json").read_text())
+    else:
+        receipt=json.loads((previous_support/"status.json").read_text())["receipt"]
+    old_rows=read_rows((previous_support or source)/"raw.jsonl")
     previous=list(stationary_native(old_rows,base["epoch"]))
     if not previous:
         raise ValueError("missing settled native observations after the first gait")

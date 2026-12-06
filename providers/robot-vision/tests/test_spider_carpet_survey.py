@@ -173,6 +173,31 @@ class SurveyTest(unittest.TestCase):
                 self.assertEqual(result["scope"], expected)
                 self.assertEqual(result["state"], "unavailable")
 
+    def test_station_recovery_extends_a_recorded_supplementary_scan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            root = state / survey.SURVEYS
+            source = root / "prior"
+            previous = source / "first-look"
+            previous.mkdir(parents=True)
+            (previous / "status.json").write_text(json.dumps(dict(state="recorded", forward_commands=0)))
+            (source / "status.json").write_text(json.dumps(dict(scope="connected")))
+            (source / "zero.json").write_text(json.dumps(dict(height_m=.15)))
+            target = root / "recovery"
+            target.mkdir()
+            mission = dict(source_survey=source.name, origin_witness=source.name, support_scan="second-look",
+                           continue_support=previous.name)
+            mount = {"R_imu_optical": BASE.tolist()}
+            with patch.object(survey, "load_mount", return_value=mount), \
+                 patch("spider_station_recovery.witness_reference", return_value={}), \
+                 patch("spider_station_recovery.capture_support") as capture, \
+                 patch("spider_station_recovery.recover_station", side_effect=ValueError("stop fixture")) as recover:
+                result = asyncio.run(continue_walk(state, target, mission))
+            self.assertEqual(result["reason"], "stop fixture")
+            capture.assert_awaited_once_with(state, source, source/"second-look", {}, target, previous_support=previous)
+            recover.assert_called_once_with(root, source.name, source.name,
+                                           [previous/"raw.jsonl", source/"second-look"/"raw.jsonl"], mount)
+
     def run_room(self, state, **conditions):
         hw=Room(state,**conditions)
         root=state/survey.SURVEYS
