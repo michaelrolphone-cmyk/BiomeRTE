@@ -1,5 +1,6 @@
 """Fit rotation from capture-clock RGB keyframes without blocking camera or LiDAR delivery."""
 import logging
+import time
 from collections import OrderedDict
 from threading import Condition, Thread
 
@@ -48,7 +49,7 @@ class CameraSweep:
         with self.changed:
             self.current = dict(session=session, map_id=map_id, started=started, closed=False, boot=None,
                                 accepted=set(), offered={}, transit={}, poses={}, estimator=None, solved=0,
-                                processed=0, solved_frames=0,
+                                processed=0, solved_frames=0, last_solve=0.,
                                 status="awaiting_camera_overlap", revision=0)
 
     def stop(self):
@@ -136,9 +137,12 @@ class CameraSweep:
                                 run["offered"][key].pop(0)
                 with self.changed:
                     more = any(other is run for other,_ in self.pending.values())
-                    if (more or (0,0) not in run["accepted"] or not run["estimator"] or
-                            (run["solved_frames"] and not run["closed"] and run["processed"] < run["solved_frames"]+8)):
+                    if more or (0,0) not in run["accepted"] or len(run["accepted"]) < 2:
                         continue
+                    if not run["closed"] and run["processed"] < run["solved_frames"]+8:
+                        delay = run["last_solve"] + 2 - time.monotonic()
+                        if delay > 0 and self.changed.wait_for(lambda: self.pending or self.closed, delay):
+                            continue
                     keys = list(run["accepted"])
                     if run["solved_frames"] == run["processed"] and not run["closed"]:
                         continue
@@ -154,6 +158,7 @@ class CameraSweep:
                     with self.changed:
                         run["solved"] = len(keys)
                         run["solved_frames"] = run["processed"]
+                        run["last_solve"] = time.monotonic()
                         run["poses"] = poses
                         run["revision"] = summary.get("revision", run["revision"]+1)
                         run["status"] = "camera_rotation" if poses else "awaiting_camera_overlap"
