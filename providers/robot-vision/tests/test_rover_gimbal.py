@@ -122,8 +122,8 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual(world["map"]["metadata"]["range_registration"]["T_enu_range"],np.eye(4).tolist())
         pts=np.asarray(world["lidar_surfaces"]["submaps"][0]["points"])
         self.assertEqual(len(pts),64)
-        # A centered row at positive pan/tilt commands is east/north/down of the marked start.
-        np.testing.assert_allclose(pts.mean(axis=0), [1+.66446,2+.66446,-.34202],atol=.002)
+        # With the surveyed forward axis pointing north, positive pan faces west.
+        np.testing.assert_allclose(pts.mean(axis=0), [1-.66446,2+.66446,-.34202],atol=.002)
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,settled=False))))
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,observed_monotonic_us=tick+1))))
 
@@ -197,7 +197,7 @@ class ReplacementTests(unittest.TestCase):
                    observed_monotonic_us=tick, distance_mm=[1000]*64, target_status=[5]*64, gimbal=pose)
         optical = np.asarray(capture_mount(self.service.robot_definition["gimbal"], raw))
         lower, upper = np.array([-2.,-1.4,-.25]), np.array([1.8,1.,1.4])
-        for point in zone_points(raw, dict(vl53l5cx_optics(), flip_x=False), tick):
+        for point in zone_points(raw, dict(vl53l5cx_optics(), flip_x=True), tick):
             ray = optical[:3,:3] @ point["xyz_sensor_m"]
             distance = np.min((np.where(ray > 0, upper, lower) - optical[:3,3]) / ray)
             raw["distance_mm"][point["zone"]] = round(distance*1000)
@@ -452,13 +452,59 @@ class ReplacementTests(unittest.TestCase):
             if svc.parked_head.probe:
                 svc.parked_head.probe.join(1)
 
+    def test_installed_horizontal_parity_raw_camera_bearings_and_physical_offsets(self):
+        from scipy.spatial.transform import Rotation
+        from lidar_fusion import zone_points,vl53l5cx_optics
+        from gimbal_camera_fusion import visual_mount
+        from rover_gimbal import OPTICAL_TO_BODY,projection
+        from robot_profiles import model_definition,robot_identity
+        svc=self.service
+        model=svc.robot_definition["gimbal"]
+        axis=projection(model)
+        # Real axial millimetres from the archived neutral exposure. Zone 25
+        # and the measured right-hand doorway are on the negative FLU-Y side.
+        raw=dict(id="front",valid=True,ready=True,resolution=64,observed_monotonic_us=100,
+                 distance_mm=[0]*64,target_status=[0]*64,
+                 gimbal=dict(observed_monotonic_us=100,valid=True,settled=True,pan_deg=0,tilt_deg=0))
+        for zone,mm in ((31,2514),(25,2129)):
+            raw["distance_mm"][zone]=mm
+            raw["target_status"][zone]=5
+        points=zone_points(raw,dict(vl53l5cx_optics(),flip_x=axis["flip_x"],flip_y=axis["flip_y"]),100)
+        rotation=np.asarray(capture_mount(model,raw))[:3,:3]
+        ends={p["zone"]:rotation@p["xyz_sensor_m"] for p in points}
+        np.testing.assert_allclose(ends[31],[2.514,.911,-.130],atol=.001)
+        np.testing.assert_allclose(ends[25],[2.129,-.551,-.110],atol=.001)
+        # Yaw/pitch/roll plus measured offsets. The raw-image parity and the
+        # actual mount pose are separate changes of coordinates.
+        raw_rotation=Rotation.from_euler("yxz",[21,-9,4],degrees=True).as_matrix()
+        model=dict(model,pivot_body_m=[.11,.21,.34],tilt_axis_from_pan_m=[.05,-.07,.09],
+                   lidar_from_tilt_m=[-.04,.06,-.08])
+        mount=visual_mount(model,raw_rotation)
+        H=np.diag([-1.,1.,1.])
+        head=OPTICAL_TO_BODY@(H@raw_rotation@H)@OPTICAL_TO_BODY.T
+        yaw=Rotation.from_euler("z",np.arctan2(head[1,0],head[0,0])).as_matrix()
+        np.testing.assert_allclose(mount[:3,:3],head@OPTICAL_TO_BODY)
+        np.testing.assert_allclose(mount[:3,3], model["pivot_body_m"]+yaw@model["tilt_axis_from_pan_m"]+
+                                   head@model["lidar_from_tilt_m"])
+        self.assertAlmostEqual(np.linalg.det(mount[:3,:3]),1.)
+        self.assertGreater(mount[1,2],0)
+        # Old users may have a measured local override of the installed rover.
+        for version in (1,2):
+            old=dict(svc.robot_definition,revision=version,gimbal=dict(model,pan_positive="right",zone_flip_x=False))
+            old["gimbal"].pop("camera_optical_mirror_x")
+            atomic_json(self.state/"robot-model.json",old)
+            loaded=model_definition(self.state,robot_identity(svc.config),config=svc.config)
+            self.assertEqual(loaded["revision"],3)
+            self.assertEqual(loaded["gimbal"],model)
+            self.assertEqual(json.loads((self.state/"robot-model.json").read_text()),old)
+
     def test_two_real_surfaces_agree_across_adjacent_tilt_views(self):
         from lidar_fusion import vl53l5cx_optics, zone_points
         from rover_gimbal import projection
         model = self.service.robot_definition["gimbal"]
         axis = projection(model)
         self.assertEqual((axis["pan_positive"],axis["tilt_positive"],axis["flip_x"],axis["flip_y"]),
-                         ("right","down",False,True))
+                         ("left","down",True,True))
         def ray(tilt, zone):
             raw = dict(gimbal=dict(pan_deg=0, tilt_deg=tilt, settled=True, observed_monotonic_us=100),
                        observed_monotonic_us=100, resolution=64, valid=True, ready=True,
@@ -627,6 +673,24 @@ class ReplacementTests(unittest.TestCase):
             other=capture_binding(svc.robot_definition,dict(packet,**{field:value}))
             self.assertEqual(load_qualified(self.state,other),{})
 
+    def test_qualified_raw_image_response_survives_only_the_parity_only_model_change(self):
+        from gimbal_capture_calibration import capture_binding,save_qualified,load_qualified
+        model=self.service.robot_definition
+        packet=dict(receiver_id=RECEIVER,camera_id="front",width=1280,height=720,boot_id="same")
+        new=capture_binding(model,packet)
+        v2=dict(new,head_mount=dict(new["head_mount"],model_revision=2,pan_positive="right",flip_x=False))
+        v2["head_mount"].pop("camera_optical_mirror_x")
+        response={"schema":"gimbal_optically_fitted_axes.v1","domain":[[0,0]],"frame_ids":["retained-fit"]}
+        saved=save_qualified(self.state,v2,{"status":"qualified","evidence":["held-out raw JPEGs"]},
+                             intrinsics=dict(width=1280,height=720),head_response=response)
+        loaded=load_qualified(self.state,new)
+        self.assertEqual(loaded["intrinsics"],saved["intrinsics"])
+        self.assertEqual(loaded["head_response"],response)
+        self.assertTrue(load_qualified(self.state,dict(new,boot_id="new"))["requires_current_validation"])
+        changed=dict(new,head_mount=dict(new["head_mount"],lidar_from_tilt_m=[0,.1,0]))
+        self.assertIsNone(load_qualified(self.state,changed)["head_response"])
+        self.assertEqual(load_qualified(self.state,dict(new,camera_geometry={"crop":"other"})),{})
+
     def test_reboot_prior_requires_fresh_optical_check_before_exposing_camera_pose(self):
         from gimbal_capture_calibration import CaptureEstimator,capture_binding,save_qualified
         import sys
@@ -692,6 +756,8 @@ class ReplacementTests(unittest.TestCase):
                     pan_deg=angle,tilt_deg=0,scanning=True,raw=raw))
         svc.range_world.put_frames("rover",svc.map_id,rows,allow_first_origin=False)
         source=svc.range_world.put_frames("rover",svc.map_id,extended,allow_first_origin=False)
+        v2_model=dict(svc.robot_definition,revision=2,gimbal=dict(svc.robot_definition["gimbal"],
+                    pan_positive="right",zone_flip_x=False,camera_optical_mirror_x=False))
         archive=self.state/"manifest.jsonl"
         archive.write_text("".join(json.dumps(row)+"\n" for row in inputs))
         class Estimator:
@@ -708,7 +774,7 @@ class ReplacementTests(unittest.TestCase):
                             frame_ids=[self.poses[aim]])
         def replay(apply=False):
             return reconstruct(svc.range_world,svc.map_id,session,source,source,archive,
-                               svc.robot_definition,self.state,apply=apply)
+                               v2_model,self.state,apply=apply)
         with patch.dict(sys.modules,visual_gimbal_rotation=SimpleNamespace(VisualGimbalRotation=Estimator)):
             before=archive.read_bytes()
             preview=replay(False)
@@ -731,6 +797,25 @@ class ReplacementTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"capture_identity"):
                 replay(True)
             self.assertEqual(svc.range_world.revision,source+1)
+            archive.write_bytes(before)
+            old_visual=svc.range_world.frames(source+1,"rover",svc.map_id)
+            provisional=reconstruct(svc.range_world,svc.map_id,session,source,source+1,archive,
+                                    svc.robot_definition,self.state,apply=True,depth_only=True)
+            revised=reconstruct(svc.range_world,svc.map_id,session,source,provisional["revision"],archive,
+                                svc.robot_definition,self.state,apply=True,orientation_revision=source+1)
+            self.assertEqual(revised["camera"]["source_rotation_revision"],source+1)
+            after=svc.range_world.frames(revised["revision"],"rover",svc.map_id)
+            for key,old in old_visual.items():
+                self.assertEqual(after[key]["camera_rotation"]["frame_ids"],old["camera_rotation"]["frame_ids"])
+                self.assertEqual(after[key]["zone_evidence"],old["zone_evidence"])
+                self.assertEqual(after[key]["archive_replay"]["provisional_revision"],provisional["revision"])
+                np.testing.assert_allclose(after[key]["ends"],np.array(old["ends"])*[1,-1,1],atol=1e-9)
+            self.assertEqual(svc.range_world.frames(source+1,"rover",svc.map_id),old_visual)
+            (self.state/inputs[1]["file"]).write_bytes(b"different photo, same ID")
+            with self.assertRaisesRegex(ValueError,"digest"):
+                reconstruct(svc.range_world,svc.map_id,session,source,revised["revision"],archive,
+                            svc.robot_definition,self.state,apply=True,orientation_revision=source+1)
+
 
     def test_stationary_session_expires_on_drive_reboot_or_capture_gap(self):
         from unittest.mock import patch

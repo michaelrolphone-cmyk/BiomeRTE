@@ -98,11 +98,11 @@ def model_definition(state, identity, *, use_builtin=True, config=None):
             not isinstance(model.get("model_id"), str) or not model["model_id"] or
             type(model.get("revision")) is not int or model["revision"] < 1):
         raise ValueError("invalid_robot_model_identity")
-    if base.get("model_id") == "rover-c3-gimbal-v1" and model["revision"] == 1 and base["revision"] == 2:
-        # The v1 copy stored nominal servo directions alongside user-measured offsets.
-        for key in ("pan_positive", "tilt_positive", "zone_flip_x", "zone_flip_y"):
+    if base.get("model_id") == "rover-c3-gimbal-v1" and model["revision"] in (1,2) and base["revision"] == 3:
+        # Change the sensor conventions, retaining the physical offset measurements.
+        for key in ("pan_positive", "tilt_positive", "zone_flip_x", "zone_flip_y", "camera_optical_mirror_x"):
             model["gimbal"][key] = base["gimbal"][key]
-        model["revision"] = 2
+        model["revision"] = base["revision"]
     # Legacy rover-model overrides predate the explicit profile field.
     if identity["model"] != "rover" and model.get("profile") != identity["model"]:
         raise ValueError("robot_model_profile_mismatch")

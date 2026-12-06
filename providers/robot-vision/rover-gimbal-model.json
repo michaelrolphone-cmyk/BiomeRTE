@@ -2,7 +2,7 @@
   "schema_version": 1,
   "profile": "rover",
   "model_id": "rover-c3-gimbal-v1",
-  "revision": 2,
+  "revision": 3,
   "class": "rover",
   "coordinate_frame": {"name":"robot_body","axes":["forward","left","up"],"origin":"neutral_scan_head_until_chassis_offsets_measured","units":"m"},
   "features": ["gimbal", "camera_light", "camera_exposure"],
@@ -18,8 +18,8 @@
   },
   "camera":{"role":"front","source_id":"rover-gimbal-s3","mounting_qualification":"movable_head"},
   "gimbal": {
-    "pose_source":"settled_servo_commands","pan_positive":"right","tilt_positive":"down",
-    "zone_flip_x":false,"zone_flip_y":true,
+    "pose_source":"settled_servo_commands","pan_positive":"left","tilt_positive":"down",
+    "zone_flip_x":true,"zone_flip_y":true,"camera_optical_mirror_x":true,
     "pivot_body_m":[0,0,0],"tilt_axis_from_pan_m":[0,0,0],"lidar_from_tilt_m":[0,0,0],
     "offset_qualification":"nominal_coincident_axes_mount_offsets_unmeasured","lidar_relative_to_camera":"below"
   },

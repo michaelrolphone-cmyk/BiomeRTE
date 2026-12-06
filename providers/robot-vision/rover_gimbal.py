@@ -95,7 +95,8 @@ def query(service, operation, inputs):
 
 def projection(model):
     return dict(pan_positive=model.get("pan_positive", "left"), tilt_positive=model.get("tilt_positive", "up"),
-                flip_x=model.get("zone_flip_x", True), flip_y=model.get("zone_flip_y", True))
+                flip_x=model.get("zone_flip_x", True), flip_y=model.get("zone_flip_y", True),
+                camera_optical_mirror_x=model.get("camera_optical_mirror_x", False))
 
 
 def capture_mount(model, row):

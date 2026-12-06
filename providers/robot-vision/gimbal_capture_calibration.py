@@ -36,7 +36,20 @@ def load_qualified(state, binding):
         return {}
     # Translating the mounted head cannot change focal length. Mechanical angle
     # interpolation is separately scoped to its calibrated axes and mount revision.
-    reusable = profile if saved.get("head_mount") == binding.get("head_mount") else dict(profile,head_response=None)
+    old_mount, new_mount = saved.get("head_mount"), binding.get("head_mount")
+    same_mount = old_mount == new_mount
+    if (not same_mount and binding.get("model_id")=="rover-c3-gimbal-v1" and isinstance(new_mount,dict)
+            and new_mount.get("model_revision")==3 and new_mount.get("camera_optical_mirror_x") is True
+            and new_mount.get("pan_positive")=="left" and new_mount.get("tilt_positive")=="down"
+            and new_mount.get("flip_x") is True and new_mount.get("flip_y") is True
+            and (profile.get("head_response") or {}).get("schema")=="gimbal_optically_fitted_axes.v1"):
+        # This response was fit and is evaluated entirely in unmodified JPEG axes.
+        # The v3 change is downstream of that fit. Require the exact v2 mount,
+        # including its lever arms and all other binding fields.
+        previous = dict(new_mount,model_revision=2,pan_positive="right",flip_x=False)
+        previous.pop("camera_optical_mirror_x")
+        same_mount = old_mount in (previous,dict(previous,camera_optical_mirror_x=False))
+    reusable = profile if same_mount else dict(profile,head_response=None)
     if saved["boot_id"] == binding["boot_id"]:
         return reusable
     return dict(reusable,requires_current_validation=True) if reusable.get("intrinsics") else {}
