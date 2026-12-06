@@ -46,6 +46,28 @@ class RangeTests(unittest.TestCase):
         self.graph = PoseGraph(self.service,self.world)
         self.graph._activate("a")
 
+    def test_world_feed_replays_only_registered_surfaces_at_the_pinned_revision(self):
+        from world_snapshot_stream import snapshot_message
+        nav = Navigation(self.service, self.graph, {})
+        self.addCleanup(nav.close)
+        row = dict(key=1, pose=np.eye(4).tolist(), origins=[[0,0,0]]*2,
+                   ends=[[.501,0,.2],[.504,0,.2]])
+        anchor = dict(robot_id="spider",map_id="a",world_id="house",survey_revision="test",
+                      zero_id="mark",T_world_submap=planar(1,.5).tolist())
+        rev = self.world.put_frames("spider","a",[row],anchor)
+        self.world.put_frames("spider","unplaced",[row])
+        replacement = dict(row,ends=[[.701,0,.2],[.704,0,.2]])
+        self.world.put_frames("spider","a",[replacement])
+        old = nav.read_world("robot.world.read",{"revision":rev,"limit":1})
+        self.assertEqual(old["lidar_surfaces"]["submaps"][0]["points"],[[1.504,.5,.2]])
+        self.assertNotIn("lidar_surfaces",nav.read_world("robot.world.read",{"cursor":old["next_cursor"]}))
+        message = snapshot_message(nav.read_world,limit=3)
+        self.assertTrue(message["complete"])
+        self.assertIsNone(message["data"]["next_cursor"])
+        self.assertEqual(message["data"]["lidar_surfaces"]["submaps"],[
+            dict(robot_id="spider",map_id="a",voxel_count=1,points=[[1.704,.5,.2]])])
+        self.assertEqual(message["data"]["unlocalized_submaps"][0]["map_id"],"unplaced")
+
     def test_camera_free_loop_uses_range_constraints_and_pins_geometry(self):
         points, normals = walls()
         offsets = [(0,0),(.15,0),(.30,0),(.30,.15),(.15,.15),(0,.15),(0,0)]
@@ -235,7 +257,7 @@ class RangeTests(unittest.TestCase):
         rays = np.array([p["xyz_sensor_m"] for p in zone_points(raw,optics,0)]) @ body[:3,:3].T
         distances = np.rint(1000/np.maximum(rays[:,0],rays[:,1])).astype(int).tolist()
         for robot, model, filename, wire in (("rover","rover","rover-body-model.json","front"),
-                                              ("spider","lafvin-spider","spider-body-model.json","rear")):
+                                              ("spider","lafvin-spider","spider-body-model.json","spider-tof-1")):
             with self.subTest(robot=robot), tempfile.TemporaryDirectory() as td:
                 state = Path(td)
                 profile = json.loads((folder/filename).read_text())

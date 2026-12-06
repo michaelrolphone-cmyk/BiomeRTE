@@ -17,6 +17,24 @@ def transform_points(pose, points):
     return np.asarray(points) @ pose[:3, :3].T + pose[:3, 3]
 
 
+SURFACE_VOXEL_M = .04
+
+
+def surface_voxels(frames, world_from_submap=None):
+    """Keep one measured LiDAR endpoint per display voxel in the requested frame."""
+    cells = {}
+    for frame in frames:
+        if not len(frame["ends"]):
+            continue
+        pose = np.asarray(frame["pose"])
+        if world_from_submap is not None:
+            pose = world_from_submap @ pose
+        points = transform_points(pose, frame["ends"])
+        for key, xyz in zip(np.floor(points / SURFACE_VOXEL_M).astype(int), points):
+            cells[tuple(key)] = xyz
+    return cells.values()
+
+
 def encoded(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
@@ -92,6 +110,7 @@ class RangeWorld:
         if self.db.execute("SELECT resolution FROM range_meta WHERE world=?", (world_id,)).fetchone()[0] != resolution:
             raise ValueError("shared_world_resolution_mismatch")
         self._cached_grid = None
+        self._cached_surfaces = None
 
     @property
     def revision(self):
@@ -124,8 +143,30 @@ class RangeWorld:
 
     def submaps(self, revision):
         with self.lock:
-            return list(self.db.execute("SELECT robot,map,COUNT(DISTINCT key) FROM range_frames "
+            return list(self.db.execute("SELECT robot,map,COUNT(DISTINCT key),MAX(rev) FROM range_frames "
                        "WHERE world=? AND rev<=? GROUP BY robot,map ORDER BY robot,map",(self.world_id,revision)))
+
+    def display_surfaces(self, revision, submaps):
+        """Publish registered returns separately from navigation's hit/miss occupancy."""
+        cached = self._cached_surfaces
+        if cached and cached[0] == revision:
+            return cached[1]
+        placed = sorted((s for s in submaps if s["T_world_submap"] is not None),
+                        key=lambda s: (-s["updated_revision"], s["robot_id"], s["map_id"]))
+        remaining = 32000  # Bound the additional geometry in the live map packet.
+        surfaces = []
+        for index, submap in enumerate(placed):
+            frames = self.frames(revision, submap["robot_id"], submap["map_id"])
+            transform = np.asarray(submap["T_world_submap"])
+            cells = list(surface_voxels(frames.values(), transform))
+            count = min(len(cells), remaining // (len(placed) - index))
+            sample = [cells[i * len(cells) // count].round(4).tolist() for i in range(count)]
+            remaining -= count
+            surfaces.append(dict(robot_id=submap["robot_id"], map_id=submap["map_id"],
+                                 voxel_count=len(cells), points=sample))
+        result = dict(coordinate_frame="world", voxel_m=SURFACE_VOXEL_M, submaps=surfaces)
+        self._cached_surfaces = (revision, result)
+        return result
 
 
     def links(self, revision):

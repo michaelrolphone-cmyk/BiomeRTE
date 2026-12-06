@@ -137,15 +137,18 @@ class Navigation:
         if type(revision) is not int or not 0 <= revision <= self.world.revision:
             raise ValueError("invalid_range_revision")
         links = self.world.links(revision)
-        metadata = dict(kind="metric_range_world", units="m", resolution_m=self.world.resolution)
-        submaps = [dict(robot_id=r, map_id=m, keyframe_count=count, **links.get((r,m),
+        metadata = dict(kind="metric_range_world", units="m", resolution_m=self.world.resolution,
+                        coordinate_convention="x_forward_y_left_z_up")
+        submaps = [dict(robot_id=r, map_id=m, keyframe_count=count, updated_revision=updated, **links.get((r,m),
                         {"T_world_submap":None,"method":"awaiting_geometric_link"}))
-                   for r,m,count in self.world.submaps(revision)]
+                   for r,m,count,updated in self.world.submaps(revision)]
         result = dict(map=dict(map_id=self.world.world_id, revision=revision, metadata=metadata),
                       submaps=submaps, unlocalized_submaps=[s for s in submaps if s["T_world_submap"] is None],
                       localization=self.graph.location())
         if operation == "robot.world.read":
             page = self.world.occupancy(revision, offset=offset, limit=inputs.get("limit", 500))
+            if offset == 0:
+                result["lidar_surfaces"] = self.world.display_surfaces(revision, submaps)
             result.update(entities=[dict(kind="occupancy_cell", entity_id=",".join(map(str,r["index"])),data=r)
                                     for r in page["cells"]], next_cursor=page["next_cursor"], cell_count=page["cell_count"])
         return result
@@ -213,10 +216,10 @@ class Navigation:
         elif operation in ("robot.navigate.to", "robot.navigate.return_home"):
             place_id = "home."+self.graph.robot if operation.endswith("return_home") else inputs.get("place_id")
             place = next((p for p in self.world.places() if p["id"] == place_id), None)
-            if not place or ("pose" in inputs) or (place["robot_classes"] and self.service.robot_identity["model"] not in place["robot_classes"]):
+            if not place or ("pose" in inputs) or (place.get("robot_classes") and self.service.robot_identity["model"] not in place["robot_classes"]):
                 raise ValueError("eligible_named_place_required")
             target = place["T_world_pose"]
-            tol = tolerance(inputs.get("tolerance", place["tolerance"]))
+            tol = tolerance(inputs.get("tolerance", place.get("tolerance",{})))
         stop_on = inputs.get("stop_on", ["lost_localization", "low_battery"])
         if not isinstance(stop_on, list) or any(s not in ("lost_localization","low_battery") for s in stop_on):
             raise ValueError("invalid_stop_conditions")

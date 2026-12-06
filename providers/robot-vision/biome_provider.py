@@ -717,7 +717,8 @@ def stream_profile(cfg, status):
 
 def stream_offers(cfg, status):
     profile = stream_profile(cfg, status)
-    result = []
+    # The primary vision/map lease also carries sensor ticks on robots with no camera.
+    result = [] if profile["camera_roles"] else [stream_offer(cfg, status)]
     for index, role in enumerate(profile["camera_roles"]):
         value = stream_offer(cfg, status)
         if index:
@@ -923,6 +924,16 @@ def serve(cfg):
         registry = worker_state / "registered-contracts.json"
         advertised, registered = {}, set()
         registrations = read_registrations(registry, cfg)
+        # Old camera offers have been withdrawn during the C3 handoff. Forget
+        # their local revisions so an offline advertisement cannot recreate them.
+        from sensor_profile import requirement
+        retired_optics = set()
+        if cfg.get("model") == "lafvin-spider" and not stream_profile(cfg, {})["camera_roles"]:
+            retired_optics = {name for name in CONTRACTS
+                              if requirement(name) in ("camera", "camera_light", "camera_exposure")}
+            if retired_optics.intersection(registrations):
+                registrations = {name: rev for name, rev in registrations.items() if name not in retired_optics}
+                write_registered(registry, cfg, registrations, registrations)
         defined = set(registrations)
         pending_withdrawals = worker_state / "query-withdrawals"
         from query_publication import QueryPublications
@@ -931,6 +942,8 @@ def serve(cfg):
             withdraw_registered_queries(remote, cfg, revisions, pending_withdrawals)
 
         def remember_query(name, state, revision):
+            if name in retired_optics:
+                return
             if name not in defined or (revision is not None and registrations.get(name) != revision):
                 updated = registrations.copy()
                 if revision is not None:

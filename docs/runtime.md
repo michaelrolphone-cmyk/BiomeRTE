@@ -21,6 +21,26 @@ With the server running, use Attention to answer the user task. The import suppo
 
 A message or human wait has its own ID and output schema. Submit `process.answer` with that ID and an answer object. A duplicate identical answer returns the earlier outcome. Different answers conflict. Due-after timers use elapsed monotonic time. A controller that first observes a pending timer after restart starts a conservative local delay. Ordering otherwise uses revisions, writer sequences and committed journal positions.
 
+### Reading configuration in a process
+
+Declare a public configuration entry on the process with `b:config`. Give the entry a local name, its configuration-service namespace and its key. The same declaration belongs under `config` in the JSON graph accepted by `process.publish`. The engine reads the entry through `config.get:1` and makes the value available to ordinary expressions, including gateway conditions, task inputs and timers.
+
+```xml
+<process id="example.configured_timer" isExecutable="true"
+         b:config='{"delay":{"namespace":"generic.bpmn.examples","key":"wait_seconds","type":"int","min":1}}'>
+  <!-- A timer duration can use the resolved setting. -->
+  <intermediateCatchEvent id="wait">
+    <timerEventDefinition>
+      <timeDuration b:seconds='{"$":"config.delay"}'/>
+    </timerEventDefinition>
+  </intermediateCatchEvent>
+</process>
+```
+
+The [complete timer model](../examples/configured-timer.bpmn) has the start, end and sequence flows. Create the public `generic.bpmn.examples/wait_seconds` integer before starting it. On each new process instance, including a called child, the engine resolves the declared entries before the model performs work. Once loaded, the values are part of that instance's durable state. A resumed instance retains its values and timer deadlines. A subsequent start of the **same published revision** reads current values.
+
+Use one object entry for settings that must change together. For example, `{"$":"config.policy.review_rounds"}` reads a field of the object bound to `policy`. Declare required field types and bounds with the alias's `fields` property. Each separately declared entry is read independently. A missing, protected or invalid value prevents execution from proceeding with an unintended setting. Public configuration enters the durable process record. Provider credentials belong on the protected configuration path at the consuming service.
+
 ### Routines
 
 `routine.publish` accepts input and output type maps, a list of steps and a result expression. Types include str, int, num, bool, obj, list and any. A trailing question mark makes a field optional. `{"$":"input.value"}` reads a scoped variable. An expression such as `{"op":"ge","args":[{"$":"peak"},{"$":"input.threshold"}]}` compares values. Steps can call a provider, set variables, invoke another routine, branch with if/then/else, or iterate with each/as/do. Child calls isolate their variables. A fork merges independent outputs at its join and reports conflicting values. No host-language eval is used.

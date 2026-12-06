@@ -10,8 +10,10 @@ def receiver_status(service):
     started = time.monotonic()
     map_id = getattr(service, "map_id", None)
     camera = getattr(service, "camera", None)
-    front = camera.status() if camera is not None else None
-    rig = getattr(service, "camera_rig", None)
+    has_camera = bool(getattr(service, "stream_profile", {}).get("camera_roles", ["front"]))
+    front = camera.status() if has_camera and camera is not None else None
+    rig = getattr(service, "camera_rig", None) if has_camera else None
+    push = getattr(getattr(service, "sensor_ticks", None), "push", None)
     rear = None
     if rig is not None:
         camera = rig.camera
@@ -34,6 +36,7 @@ def receiver_status(service):
         "map_id": map_id,
         "camera": front,
         "camera_rig": rear,
+        "sensor_push": dict(push.metrics) if push is not None else None,
         "observation_started_monotonic_s": started,
         "observation_finished_monotonic_s": time.monotonic(),
         "tracking_health_claimed": False,

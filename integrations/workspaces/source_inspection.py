@@ -26,17 +26,24 @@ SCAN_FILES = 2
 SCAN_LINES = 44
 LINE_CHARS = 450
 MAX_VISITS = 16
+DOCS_PER_CHECK = 128
+SCRIPT_COMMAND = re.compile(r'^\s*(?:python3?|bash|sh)\s+(?:\./)?((?:scripts|tools|tests?)/[\w./-]+\.(?:py|sh))(?=\s|$)', re.ASCII)
+PROBE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'properties': {
+    'commit': {'type': 'string'}, 'path': {'type': 'string'}, 'line': {'type': 'integer'},
+    'ordinary_next': {'type': 'boolean'}, 'complete': {'type': 'boolean'}}}
 SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     'required': ['mode', 'project', 'base_branch'],
     'properties': {
-        'mode': {'type': 'string', 'enum': ['scan', 'context']},
+        'mode': {'type': 'string', 'enum': ['scan', 'context', 'proof']},
         'project': {'type': 'string'}, 'base_branch': {'type': 'string'},
         'cursor': {'type': 'object', 'additionalProperties': False, 'properties': {
             'path': {'type': 'string'}, 'line': {'type': 'integer', 'minimum': 1}}},
         'commit': {'type': 'string', 'pattern': '^[0-9a-f]{40}$'},
         'path': {'type': 'string'}, 'line': {'type': 'integer', 'minimum': 1},
         'symbol': {'type': 'string'}, 'related_paths': {'type': 'array', 'items': {'type': 'string'}},
+        'query': {'type': 'string'}, 'inspect_path': {'type': 'string'},
+        'probe': PROBE_SCHEMA,
     },
 }
 
@@ -61,12 +68,22 @@ def validate(args):
         raise ValueError('Invalid source branch')
     if args['mode'] == 'scan':
         cursor = args.get('cursor', {})
-        if (args.keys() - {'mode', 'project', 'base_branch', 'cursor'} or not isinstance(cursor, dict)
+        if (args.keys() - {'mode', 'project', 'base_branch', 'cursor', 'probe'} or not isinstance(cursor, dict)
                 or (cursor and (cursor.keys() != {'path', 'line'} or not valid_path(cursor['path'])
                     or type(cursor['line']) is not int or cursor['line'] < 1))):
             raise ValueError('Invalid source cursor')
-    elif args['mode'] == 'context':
-        if (args.keys() - (SCHEMA['properties'].keys() - {'cursor'})
+        if 'probe' in args:
+            probe = args['probe']
+            if (not isinstance(probe, dict) or probe.keys() - PROBE_SCHEMA['properties'].keys()
+                    or probe and not re.fullmatch(r'[0-9a-f]{40}', str(probe.get('commit', '')))
+                    or 'path' in probe and not valid_path(probe['path'])
+                    or 'line' in probe and (type(probe['line']) is not int or probe['line'] < 0)
+                    or any(type(probe[k]) is not bool for k in ('ordinary_next', 'complete') if k in probe)):
+                raise ValueError('Invalid document inspection cursor')
+    elif args['mode'] in ('context', 'proof'):
+        fields = {'mode', 'project', 'base_branch', 'commit', 'path', 'line'}
+        fields.update(('query', 'inspect_path') if args['mode'] == 'proof' else ('related_paths', 'symbol'))
+        if (args.keys() - fields
                 or not isinstance(args.get('commit'), str) or not re.fullmatch(r'[0-9a-f]{40}', args['commit'])
                 or not valid_path(args.get('path')) or type(args.get('line')) is not int or args['line'] < 1):
             raise ValueError('Context requires an exact commit and source location')
@@ -75,6 +92,11 @@ def validate(args):
             raise ValueError('Invalid related source paths')
         if 'symbol' in args and (not isinstance(args['symbol'], str) or len(args['symbol']) > 160):
             raise ValueError('Invalid source symbol')
+        if args['mode'] == 'proof':
+            query = args.get('query')
+            if (not isinstance(query, str) or not 2 <= len(query) <= 128 or not query.isprintable()
+                    or not query.strip() or 'inspect_path' in args and not valid_path(args['inspect_path'])):
+                raise ValueError('Proof requires a bounded literal and an eligible optional path')
     else:
         raise ValueError('Unknown source inspection mode')
 
@@ -120,7 +142,7 @@ def snapshot(cache, args):
         yield repo, commit
 
 
-def inventory(repo, commit):
+def inventory(repo, commit, tracked=None):
     result = {}
     for entry in git(repo, 'ls-tree', '-rlz', commit).split(b'\0'):
         if not entry:
@@ -128,6 +150,10 @@ def inventory(repo, commit):
         header, raw = entry.split(b'\t', 1)
         mode, kind, blob, size = header.split()
         path = raw.decode('utf-8', 'replace')
+        if tracked is not None:
+            # Include symlinks, submodules, excluded and oversized files when
+            # determining presence. Only eligible blobs may supply source text.
+            tracked.add(path)
         if (kind == b'blob' and mode in (b'100644', b'100755') and valid_path(path)
                 and PurePosixPath(path).suffix.casefold() in SOURCE_TYPES and 0 < int(size) <= MAX_BLOB):
             result[path] = blob.decode('ascii')
@@ -229,6 +255,60 @@ def around(path, blob, lines, line, radius, budget):
     return excerpt(path, blob, lines, before, line + radius - before + 1, budget)
 
 
+def script_check(path, line, text, tracked):
+    match = SCRIPT_COMMAND.match(text)
+    if not match or not valid_path(match[1]):
+        return None
+    target = match[1]
+    locations = list(dict.fromkeys([target, str(PurePosixPath(path).parent / target)]))
+    # A tracked parent can be a symlink or a submodule. Its descendants need
+    # separate interpretation. The read-only scan never follows it.
+    if any(str(p) in tracked for location in locations
+           for p in (PurePosixPath(location), *PurePosixPath(location).parents)):
+        return None
+    return {'kind': 'missing_documented_script', 'path': path, 'line': line,
+            'script': target, 'absent_at': locations}
+
+
+def inspect_documents(repo, commit, index, tracked, cursor, probe):
+    """Look for a reproducible checkout failure, retaining independent ordinary coverage."""
+    if probe.get('ordinary_next'):
+        return dict(scan(repo, index, cursor), next_probe=dict(probe, ordinary_next=False))
+    if probe.get('commit') != commit:
+        probe = {'commit': commit}
+    if probe.get('complete'):
+        return dict(scan(repo, index, cursor), next_probe=probe)
+    docs = sorted(p for p in index if PurePosixPath(p).suffix.lower() in ('.md', '.rst'))
+    start = bisect.bisect_left(docs, probe.get('path', ''))
+    page = docs[start:start + DOCS_PER_CHECK]
+    if page:
+        output = git(repo, '--literal-pathspecs', 'grep', '-n', '-z', '-I', '-E', '-e',
+                     r'^[[:space:]]*(python3?|bash|sh)[[:space:]]+(\./)?(scripts|tools|tests?)/',
+                     commit, '--', *page, allow_no_match=True)
+        for row in output.splitlines():
+            fields = row.split(b'\0', 2)
+            if len(fields) != 3:
+                continue
+            path = fields[0][len(commit)+1:].decode('utf-8', 'replace')
+            number = int(fields[1])
+            if path == probe.get('path') and number <= probe.get('line', 0):
+                continue
+            check = script_check(path, number, fields[2].decode('utf-8', 'replace'), tracked)
+            if check:
+                lines = read_lines(repo, index[path])
+                if not 1 <= number <= len(lines) or script_check(path, number, lines[number-1], tracked) != check:
+                    continue
+                source = around(path, index[path], lines, number, 5, 2600)
+                if source and number not in source.get('partial_lines', []):
+                    return {'excerpts': [source], 'nearby_paths': [], 'checkout_check': check,
+                            'next_cursor': cursor, 'next_probe': {'commit': commit, 'path': path,
+                            'line': number, 'ordinary_next': True}}
+    next_page = start + len(page)
+    next_probe = ({'commit': commit, 'path': docs[next_page], 'line': 0} if next_page < len(docs)
+                  else {'commit': commit, 'complete': True})
+    return dict(scan(repo, index, cursor), next_probe=next_probe)
+
+
 IDENTIFIER = r'[A-Za-z_][A-Za-z0-9_]{2,95}'
 SYMBOL_REF = re.compile(r'`(?:[A-Za-z_0-9]+(?:::|\.))*(' + IDENTIFIER + r')(?:\(\))?`|\b(' + IDENTIFIER + r')\s*\(')
 COMMON_SYNTAX = {'for', 'while', 'switch', 'return', 'sizeof', 'static_cast', 'if', 'else',
@@ -273,6 +353,21 @@ def context_role(path):
     if terms & {'test', 'tests', 'spec', 'specs'}:
         return 'test'
     return 'source'
+
+
+def local_definition(lines, symbols, focal, primary):
+    """Find an unambiguous same-file definition beyond the primary excerpt."""
+    for symbol in symbols:
+        if symbol not in focal:
+            continue
+        name = re.escape(symbol)
+        definition = re.compile(r'^\s*(?:(?:(?:async\s+)?def|fn|func|function)\s+' + name
+                                + r'\s*\(|(?!(?:if|return|while|for|else|switch)\b)'
+                                + r'[\w:*&,<> ]+\s+[*&]*' + name + r'\s*\([^;{}]*\)\s*(?:const\s*)?\{)')
+        locations = [n for n, text in enumerate(lines, 1) if definition.match(text[:LINE_CHARS])]
+        if len(locations) == 1 and not primary['start_line'] <= locations[0] <= primary['end_line']:
+            return locations[0]
+    return None
 
 
 def symbol_anchors(repo, commit, index, path, symbols, focal, hints, read_peer):
@@ -342,7 +437,7 @@ def symbol_anchors(repo, commit, index, path, symbols, focal, hints, read_peer):
     return dict(peers + by_role['support'])
 
 
-def context(repo, commit, index, args):
+def context(repo, commit, index, args, tracked=None):
     path, line = args['path'], args['line']
     if path not in index:
         raise ValueError('Location is not an eligible source blob')
@@ -350,6 +445,15 @@ def context(repo, commit, index, args):
     if line > len(lines):
         raise ValueError('Location outside pinned source')
     primary = around(path, index[path], lines, line, 45, 5200)
+    check = None
+    companions = {}
+    if tracked is not None and PurePosixPath(path).suffix.lower() in ('.md', '.rst'):
+        check = script_check(path, line, lines[line-1], tracked)
+        if check:
+            for neighbor in lines[max(0, line-10):line+9]:
+                match = SCRIPT_COMMAND.match(neighbor)
+                if match and match[1] in index:
+                    companions[match[1]] = 1
     hints = [p for p in args.get('related_paths', []) if p in index and p != path]
     cached = {}
 
@@ -359,28 +463,96 @@ def context(repo, commit, index, args):
         return cached.get(candidate, ())
 
     symbols, focal = source_symbols(lines, line, args.get('symbol', ''))
-    anchors = symbol_anchors(repo, commit, index, path, symbols, focal, hints, read_peer)
+    anchors = {} if check else symbol_anchors(repo, commit, index, path, symbols, focal, hints, read_peer)
     peers = nearby(index, path)
-    candidates = list(dict.fromkeys([*anchors, *hints, *peers]))
+    candidates = list(dict.fromkeys([*companions, *anchors, *hints, *peers]))
     excerpts = [primary]
+    definition = local_definition(lines, symbols, focal, primary) if context_role(path) == 'source' else None
+    if definition:
+        part = around(path, index[path], lines, definition, 12, 1450)
+        part['relationship'] = 'same-file definition of focal symbol'
+        excerpts.append(part)
     for candidate in candidates[:8]:
         other = read_peer(candidate)
         if not other:
             continue
         anchor = anchors.get(candidate, 1)
         part = around(candidate, index[candidate], other, anchor, 14, 1450)
-        part['relationship'] = ('symbol reference' if candidate in anchors else
+        part['relationship'] = ('neighboring documented command' if candidate in companions else
+                                'symbol reference' if candidate in anchors else
                                 'requested context' if candidate in hints else 'related name or directory')
         excerpts.append(part)
         if len(excerpts) >= 4:
             break
-    return {'excerpts': excerpts, 'nearby_paths': peers}
+    result = {'excerpts': excerpts, 'nearby_paths': peers}
+    if check:
+        result['checkout_check'] = check
+    return result
+
+
+def proof(repo, commit, index, args, tracked):
+    """Look for evidence for or against the estimate without executing repository code."""
+    page = context(repo, commit, index, args, tracked)
+    query, requested = args['query'], args.get('inspect_path', '')
+    paths = sorted(index)
+    prefix = (commit + ':').encode()
+
+    def matching_files(literal):
+        matches = []
+        for start in range(0, len(paths), 128):
+            raw = git(repo, '--literal-pathspecs', 'grep', '-I', '-F', '-l', '-z', '-e', literal, commit,
+                      '--', *paths[start:start + 128], allow_no_match=True)
+            matches.extend(p[len(prefix):].decode() for p in raw.split(b'\0') if p.startswith(prefix))
+        return matches
+
+    hits = matching_files(query)
+    # A model can request a literal that does not occur in source. Check the
+    # documented filename independently when the tracked-tree witness found it missing.
+    script = page.get('checkout_check', {}).get('script', '').rsplit('/', 1)[-1]
+    script_hits = (hits if query == script else matching_files(script)) if script else []
+    windows = []
+    for path in dict.fromkeys([requested, *script_hits[:4], *hits[:5]]):
+        if path not in index:
+            continue
+        lines = read_lines(repo, index[path])
+        if lines:
+            literal = script if path in script_hits else query
+            anchor = next((n for n, line in enumerate(lines, 1) if literal in line), 1)
+            window = around(path, index[path], lines, anchor, 10, 1800)
+            windows.append(window)
+    # Keep the anchor and the original behavioral evidence even if the requested
+    # literal also occurs in a lengthy list of unrelated call sites.
+    excerpts = page['excerpts'][:1]
+    for part in windows + page['excerpts'][1:]:
+        if (script and part['path'] != requested and part['path'] != args['path']
+                and part['path'] not in script_hits and part['path'] not in hits):
+            continue
+        if any(prior['path'] == part['path'] and prior['start_line'] <= part['start_line']
+               and prior['end_line'] >= part['end_line'] for prior in excerpts):
+            continue
+        excerpts.append(part)
+    page['excerpts'] = excerpts
+    page['proof_search'] = {'query': query, 'requested_path': requested,
+                            'path_tracked': requested in tracked if requested else None,
+                            'eligible_files': len(paths), 'matching_files': len(hits),
+                            'example_paths': hits[:8], 'scope': 'eligible tracked text at this commit'}
+    if script:
+        page['proof_search']['documented_script'] = {
+            'literal': script, 'matching_files': len(script_hits), 'example_paths': script_hits[:8]}
+    return page
 
 
 def inspect_source(args, cache):
     validate(args)
     with snapshot(cache, args) as (repo, commit):
-        index = inventory(repo, commit)
-        result = (scan(repo, index, args.get('cursor', {})) if args['mode'] == 'scan'
-                  else context(repo, commit, index, args))
+        tracked = set()
+        index = inventory(repo, commit, tracked)
+        if args['mode'] == 'proof':
+            result = proof(repo, commit, index, args, tracked)
+        elif args['mode'] == 'context':
+            result = context(repo, commit, index, args, tracked)
+        elif 'probe' in args:
+            result = inspect_documents(repo, commit, index, tracked, args.get('cursor', {}), args['probe'])
+        else:
+            result = scan(repo, index, args.get('cursor', {}))
         return dict(result, project=args['project'], base_branch=args['base_branch'], commit=commit)

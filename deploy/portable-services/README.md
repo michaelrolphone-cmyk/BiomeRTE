@@ -179,3 +179,50 @@ clock epochs and reboot rejection, control expiry/epoch fences, dynamic device
 route changes, survey acknowledgement semantics and source provenance. Native
 tests and a container smoke test do not claim a physical Pi/Mac failover or
 relay board acknowledgement.
+
+## Central configuration
+
+The portable stream router and Rover frontend each load their configuration once
+at startup. The native `python -m biomerte.stream_router` entry point supports
+the same format. An existing application JSON file continues to work. To move
+a service, import its current file from its host over verified HTTPS. For
+example, run the following from the release checkout.
+
+```sh
+python -m biomerte.configuration_profiles import stream-router /config/router.json \
+  --url https://config.example:8788 --ca-file /private/config-ca.pem \
+  --key-file /private/config-writer.key
+```
+
+The import creates two entries in a single transaction. `settings` holds the
+recognized ordinary fields, including listener and timing settings.
+`credentials` holds controller secrets, controller credential records, unknown
+extensions and URLs that carry credentials or unrecognized paths. Anonymous
+readers can fetch `settings`. An existing entry makes the entire import fail
+without overwriting configuration. Use `rover` for the Rover frontend. To
+distinguish multiple installations use `--namespace <service-name>` and the same
+namespace in the bootstrap file.
+
+Mount the service's namespace-scoped reader key and the configuration server's
+CA certificate in its existing private configuration directory. Use the
+following bootstrap document at the same `--config` path on the next startup.
+
+```json
+{
+  "configuration_service": {
+    "url": "https://config.example:8788",
+    "namespace": "stream-router",
+    "key_file": "/config/configuration-reader.key",
+    "ca_file": "/config/configuration-ca.pem"
+  }
+}
+```
+
+Run the image's existing `--check-config` command with those mounts to validate
+the connection and application settings before switching the running service.
+The service reads both entries in one snapshot and applies the same local
+validation as a file-based installation. A configured service fails startup
+when either entry or its reader is unavailable. The next restart picks up
+central changes. Ordinary stream processing makes no configuration calls.
+Host I/O tokens, TLS private-key files, node identities, and recovery state
+referenced by path retain their existing mounts and permissions.

@@ -97,25 +97,61 @@ At the revision-5 archive recovery, the revision-4 provenance hashes matched and
 
 The planner reserves an open BiomeRTE `work` task after its technical and sequence prerequisites are accepted. The native work record carries the episode attempt and current owner. A pinned `assistant.task.<id>` document carries the source, criteria, test commands and requested GitHub delivery.
 
-The development BPMN process counts each local coding turn, including invalid answers and failed file operations. It reviews the current source after every fifth turn and sends passing edits for early review. A rejected early candidate keeps its remaining turns. A definite inference failure or missing model offer takes the process through its one-minute recovery timer. After 15 unsuccessful local turns the workflow grants ChatGPT the same workspace and sends a durable `workflow.delegation.requested` event. The receiver edits through the supplied writer generation and returns the native edit operation. The workflow reclaims the writer, runs the pinned tests independently and requests sign-off on that exact source. Corrections stay with ChatGPT. A PR-only task can finish after the reviewed commit is verified on GitHub and the native verification criteria pass. An explicit integration action retains the separate change-management path.
+The development BPMN process counts each local coding turn, including invalid answers and failed file operations. On entry it reads the public `assistant.development/worker_policy` setting. Each local-attempt window has one ChatGPT check-in. Set `early_candidate_review` to true to let a passing edit use a nonfinal check-in early. A rejection leaves the remaining local turns available. The final window reserves its check-in for the last turn. With five turns per window and three windows, scheduled reviews occur at turns 5, 10 and 15 with the default cadence policy. Definite inference failures and missing model offers use the configured retry delay. When the local budget is exhausted the workflow grants ChatGPT the same workspace and sends a durable `workflow.delegation.requested` event. The receiver edits through the supplied writer generation and returns the native edit operation. The workflow reclaims the writer, runs the pinned tests independently and requests sign-off on that exact source. Corrections stay with ChatGPT. A PR-only task can finish after the reviewed commit is verified on GitHub and the native verification criteria pass. An explicit integration action retains the separate change-management path.
 
 Use `assistant.adopt` with the current responsibility revision and both the lifecycle and reasoning revision to update future episodes at a cycle boundary. Running episodes retain their pinned graph.
 
 
 ### Hourly backlog checks
 
-The lifecycle reads eligible native work before asking the planner to rank it. On an empty backlog, cycle finalization records the event cursor and the owning process instance. Its pinned `assistant.idle_wait` BPMN subprocess waits for a work change, an earlier configured observation, or one hour from that commit. A wake admits one successor if the same responsibility still owns the wait and is running. Each empty successor arms its own wait. Controller restarts retain the original deadline.
+The lifecycle reads eligible native work before asking the planner to rank it. On an empty backlog, cycle finalization records the event cursor and the owning process instance. Its pinned `assistant.idle_wait` BPMN subprocess waits for a work change, an earlier configured observation, or the interval in `assistant.idle_wait/backlog_check_seconds` from the committed anchor (3600 seconds by default). A wake admits one successor if the same responsibility still owns the wait and is running. Each empty successor arms its own wait. Controller restarts retain the original deadline.
 
-Other BPMN processes can bind their own bus topics through `b:topics` on a `signalEventDefinition`. A multiple intermediate catch can add an ISO duration (`PT1H` in this worker) and an optional absolute `timeDate` expression in Unix seconds. `b:after` accepts a snapshot cursor for signals arriving between the read and the wait. `b:from` on a duration anchors the deadline to a persisted business timestamp. The catch returns the wake reason, including `history_expired` when the consumer must reread current state.
+Other BPMN processes can bind their own bus topics through `b:topics` on a `signalEventDefinition`. A multiple intermediate catch can use either a literal ISO duration or a `b:seconds` expression (as in this worker), and an optional absolute `timeDate` expression in Unix seconds. `b:after` accepts a snapshot cursor for signals arriving between the read and the wait. `b:from` on a duration anchors the deadline to a persisted business timestamp. The catch returns the wake reason, including `history_expired` when the consumer must reread current state.
 
 ### Source discovery after an empty hourly check
 
 After an idle hour, the worker checks its native board first. An empty check can start the `assistant.quality_scan` process for an enrolled repository. A board event that yields no eligible work preserves the hourly deadline. The regular work-event wait stays armed while source inspection or review is in progress. Pending ChatGPT reviews are durable, so subsequent hours can inspect other source while a reviewer is busy.
 
-The source provider reads a bounded portion of the repository at a pinned Git commit. The first local pass returns a quoted line and a short question, or an empty result. BPMN selects LM Studio’s direct response mode for this preliminary check. The controller validates its typed output and matches the quotation against the source. A second inspection reads surrounding code and related usage, tests or documentation at the same commit. Only then does the local model classify a correctness, performance or documentation issue. It must explain the impact and intended behavior, cite the evidence and consider what could invalidate the finding. The process records local dismissal and insufficient context separately.
+The source provider reads a bounded portion of the repository at a pinned Git commit. It also checks literal Python and shell commands in documentation against the checkout. It tracks that search separately and returns to ordinary source coverage after each lead. During context review it checks the paths again at the same revision and includes neighboring documented scripts. For implementation questions it can retrieve a distant same-file definition of the function being called.
 
-ChatGPT receives the confirmed finding and its source references. Its native delegation decision can dismiss the finding or request a repair task with explicit acceptance criteria and a relevant host check. A queue decision creates an assigned native work item with its source pin, build/test recipe and GitHub draft-PR destination. The existing coding workflow picks up that task and uses its usual review and takeover policy.
+The worker uses the configured local model and provider for the entire scan. The model nominates a numbered source row, then examines the surrounding behavior and gives its initial estimate, explanation and strongest counterargument. It chooses a literal to search for and can request a file to inspect. The Git provider performs that search at the original commit and reports its scope, matching files and source excerpts.
+
+The same model receives its original explanation and the fresh evidence. It can confirm, dismiss or reverse its estimate. A decisive answer must cite two distinct source locations and explain the expected behavior, observed behavior, demonstration and check of the strongest alternative. A proven issue creates an assigned native repair task with its source revision, acceptance criteria and enrolled test recipe. A supported dismissal closes the finding locally. Previously reviewed findings reuse the recorded outcome.
+
+An undetermined answer goes to ChatGPT with the estimate, evidence and unresolved question. When the proof fails validation, the model gets one local retry with the specific reason. Exhausted retries or unavailable evidence for an anchored finding also open a durable ChatGPT review. A ChatGPT queue decision enters the same coding backlog. Repair work continues through its established development and sign-off process.
 
 Use `assistant.enroll_quality` with the repository settings in [quality-enrollment.json](quality-enrollment.json). Each project must already be enrolled for the coding backlog. The `parent` identifies the native planning workflow for repairs. In the example, the reviewer selects a repository-relative Python check inside `test_dir` for the `{regression}` argument. The owner configures the command and destination branch.
 
 Enrollment through the ChatGPT gateway pins its authenticated principal for review. When enrolling through another operator route, supply the ChatGPT gateway principal in `reviewer_principal`. The native delegation also accepts a peer explicitly enrolled for the ChatGPT target. Each verdict binds to the claimed wait, finding and source commit. Replaying an accepted verdict returns the existing native task.
+
+## Worker configuration
+
+The coding and idle processes read their operating policy from the site configuration service. To provision a site, run this from a checkout with its TLS CA and operator writer key. Re-running it preserves values the operator has already set.
+
+```sh
+python3 integrations/proactive_assistant/seed_configuration.py \
+  --url "$CONFIG_ORIGIN" --ca-file "$CONFIG_HOME/runtime/ca.pem" \
+  --key-file "$CONFIG_HOME/runtime/write.key"
+```
+
+| Namespace and key | Default | Effect |
+| --- | --- | --- |
+| `assistant.development/worker_policy.local_attempts_per_review` | `5` | Local model turns in each review window. |
+| `assistant.development/worker_policy.review_rounds` | `3` | Maximum ChatGPT check-ins during the local coding phase. These two counts give the default allowance of 15 local turns. |
+| `assistant.development/worker_policy.early_candidate_review` | `false` | With the default, continuing tasks reach check-ins on turns 5, 10 and 15. Set to true to allow one early passing candidate to use the check-in of a nonfinal window. |
+| `assistant.development/worker_policy.retry_seconds` | `60` | Delay before retrying the development model, reviewer or takeover operation after a recoverable failure. |
+| `assistant.idle_wait/backlog_check_seconds` | `3600` | Time from the existing idle anchor to another backlog check. Work events and earlier explicit deadlines can still wake the worker. |
+
+The four `worker_policy` fields form **one JSON value** under the key `worker_policy`. Update the object as a unit. For example, read its current value, edit the JSON and send it back with the writer key.
+
+```sh
+python3 -m biomerte.configuration_cli --url "$CONFIG_ORIGIN" \
+  --ca-file "$CONFIG_HOME/runtime/ca.pem" \
+  get assistant.development worker_policy --output worker-policy.json
+# Edit worker-policy.json, preserving the fields in the table.
+python3 -m biomerte.configuration_cli --url "$CONFIG_ORIGIN" \
+  --ca-file "$CONFIG_HOME/runtime/ca.pem" --key-file "$CONFIG_HOME/runtime/write.key" \
+  put assistant.development worker_policy --file worker-policy.json --visibility public
+```
+
+A new development episode or idle wait takes a fresh snapshot. In-flight episodes keep their budgets across feedback, retries and controller restarts. Sign-off ends a successful episode early. At exhaustion, ChatGPT can take over implementation and the normal independent sign-off still applies. See [reading configuration in a process](../../docs/runtime.md#reading-configuration-in-a-process) to give another model its own configuration.

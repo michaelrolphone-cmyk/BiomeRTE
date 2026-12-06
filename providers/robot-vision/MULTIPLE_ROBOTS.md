@@ -30,67 +30,68 @@ and the firmware's leg calibration have separate consumers. Use the
 [firmware calibration procedure](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/262)
 to qualify servo-based foot positions and displacement.
 
-## Bind a spider instance
+## Spider sensor board
 
-1. Create a new state directory and put this `config.json` in it. Use the
-   receiver ID configured in the ESP32-S3 firmware.
+The spider uses an ESP32-C3 for the forward 8×8 VL53L5CX and BNO085.
+The ESP8266 owns the legs and front sonar on its independent actuator socket.
+The [C3 firmware guide](../../firmware/spider/C3.md) gives wiring and enrollment
+details. The base vision stream carries telemetry and maps. The C3 uses
+`/sensors`, and the ESP8266 uses `/actuator` on the same receiver.
 
-   ```json
-   {
-     "robot": {"id": "spider", "model": "lafvin-spider"},
-     "camera": {"source_id": "rear-c40f3104291c", "capture_transport": "websocket_push"}
-   }
+For a new installation, use the physical C3 receiver ID in the following
+`STATE/config.json` and in the private `STATE/sensor-push.json`.
+
+```json
+{
+  "robot": {"id": "spider", "model": "lafvin-spider"},
+  "mapping": {
+    "backends": ["lidar"],
+    "sensor_source": {"module": "esp32-c3", "source_id": "spider-c3-14639391a430", "capture_transport": "websocket_push"}
+  }
+}
+```
+
+Existing S3 firmware stamps both the image and the sensor lane with one
+identity. To replace it on an installed spider:
+
+1. Confirm advancing LiDAR grids and BNO085 reports from the MAC and boot
+   ID of the USB-identified C3. Prepare a private C3 profile with its new
+   receiver ID and a fresh sensor token. The separate actuator identity,
+   actuator token, motion signing secret and USB recovery method remain in use.
+2. In the checked-out release, set `STATE` to the spider state directory,
+   `PROFILE` to the new private C3 profile and `C3_ID` to its receiver ID.
+   Use the spider service's Python environment. Preview the migration:
+
+   ```sh
+   cd providers/robot-vision
+   "$STATE/env/bin/python" migrate_spider_c3.py --state "$STATE" --profile "$PROFILE" --verified-receiver "$C3_ID"
    ```
 
-2. In the same directory, set up the private `sensor-push.json` with that
-   `receiver_id`, a LAN-facing `listen` address, an unused `port` and a
-   dedicated `token` matching the firmware. Point the firmware at this
-   listener's `/camera` and `/sensors` paths. For the installed Spider camera transport set
-   `camera_role` to `rear`. The separate ESP8266 connects to `/actuator` on
-   the same listener. Set `motion_enabled` to true, `actuator_receiver_id`
-   to `spider-actuator`, and provision its dedicated `actuator_token` and
-   signing `motion_secret` in the custom firmware and private receiver
-   configuration. Use distinct credentials of at least 32 bytes.
-3. Set up `STATE/env` and the native SLAM dependencies as in the
-   [vision setup](README.md). Shared pySLAM source can be specified as the
-   absolute `slam.pyslam_root` path. On the Mac, give this instance's provider
-   identity to the existing gateway configuration and start it with
-   `python providers/robot-vision/install_provider.py --state STATE --install --start`.
-   The installer prints the resource, which ends in `.spider` for this example.
-   Additional robots on the same Mac inherit its Rover provider’s local router
-   route. To set it explicitly, pass `--stream-router ws://127.0.0.1:8751`.
-   On a separate host, `--stream-router descriptor` selects the public endpoint.
-   Reinstalling preserves the instance’s selection.
-   For later robots, use a different instance ID, state directory, receiver ID,
-   port and token. Each new model can be supplied in its own `robot-model.json`
-   with the corresponding profile.
-4. The Spider has one forward-facing camera and one forward-facing VL53L5CX.
-   Their inherited firmware uses the wire role `rear`. The body profile publishes
-   both as `front` and ignores the unpopulated LiDAR input. Each valid zone can
-   appear in the live room overlay using the stored zero, current BNO085 attitude
-   and a nominal forward optical mount. When translation cannot be observed,
-   the overlay uses the last known body position. The measured room is unchanged.
-   For metric mapping, measure the camera and LiDAR extrinsics and save the
-   rigid transforms in the robot model and sensor rig.
+3. Stop both spider LaunchAgents, apply the same command with `--apply`,
+   provision the physical C3 with the new profile over USB, and start the spider
+   service and provider from this release. The changes update active model,
+   rig, private listener credentials and route registry. The migration resumes
+   after an interrupted write. Historical observations, maps and calibrations
+   stay accessible.
+4. Confirm the new boot ID at the C3 and both instruments on the receiver.
+   Use the scoped registry preview below. A valid current boot, ready LiDAR,
+   fresh attitude and a camera-free live profile are required.
 
-   When the owner confirms identical optics and the capture mode matches a
-   measured camera, the Spider can use a receiver-bound intrinsic prior for
-   relative monocular tracking. The active camera calibration records the
-   source calibration ID, both receiver IDs, source image size, and evidence
-   for the match under `intrinsic_transfer`. Its `validated` flag stays
-   false until the Spider camera has its own calibration. Metric depth,
-   ground projection, and camera-to-body pose retain their measurement
-   requirements.
+   ```sh
+   PYTHONPATH=../.. "$STATE/env/bin/python" spider_c3_registry.py --state "$STATE" --verified-boot "$BOOT_ID"
+   ```
 
-   Each body profile declares a `robot.sensor-rig/2` list of mounted instruments with
-   physical identities, facing, qualified body transforms and a stable sensor ID.
-   The forward spider LiDAR uses I²C address 43 on the rear board. Camera
-   intrinsics and receiver IDs remain tied to the hardware. Body orientation
-   comes from the target profile. Existing explicitly calibrated version 1
-   projection files remain readable.
-   Use `STATE/sensor-rig.json` or `robot.vision.rig.configure:1` for a measured
-   mapping mount. The ESP8266 independently publishes front HC-SR04 readings
-   on its actuator socket, including timeouts and the original sample age.
+   Submit `cap.delete` in the site realm for the exact `offer` IDs returned
+   by the preview. Alternatively add `--apply --operator-url "$BIOME_URL"
+   --token-file "$PRIVATE_OPERATOR_TOKEN_FILE"` when connecting to an enrolled
+   node's native operator endpoint. Rerun the preview and check that it returns
+   an empty list. The spider's primary sensor/map stream, motion and shared
+   capability definitions stay active. Check another robot's camera offers
+   independently when validating the cutover.
+5. Connect to the spider's live GUI; verify the forward ranges and IMU and
+   the ESP8266's boot/acknowledgment fields. Existing alignment is only
+   applicable if sensor orientation on the chassis was preserved. Store any
+   newly measured mounts using the physical instrument IDs in the rig.
 
 ## Measuring motion and orientation
 

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:b="urn:biomerte:v1" targetNamespace="urn:biomerte:examples">
+  <process id="example.configured_timer" isExecutable="true"
+           b:config='{"delay":{"namespace":"generic.bpmn.examples","key":"wait_seconds","type":"int","min":1}}'
+           b:outputs='{"seconds":"int"}'>
+    <startEvent id="start"/>
+    <sequenceFlow id="start_wait" sourceRef="start" targetRef="wait"/>
+    <intermediateCatchEvent id="wait">
+      <timerEventDefinition>
+        <timeDuration b:seconds='{"$":"config.delay"}'/>
+      </timerEventDefinition>
+    </intermediateCatchEvent>
+    <sequenceFlow id="finish" sourceRef="wait" targetRef="end"/>
+    <endEvent id="end" b:result='{"seconds":{"$":"config.delay"}}'/>
+  </process>
+</definitions>

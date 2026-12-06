@@ -675,12 +675,13 @@ def configure(tx,ctx,definition):
 
 def install_hooks():
     """Called only by the explicitly prepared app import; never edits a live service."""
-    from . import assistant_maintenance, assistant_quality, assistant_maintenance_queue
+    from . import assistant_maintenance, assistant_quality, assistant_maintenance_queue, assistant_quality_proof
     process.INTERNAL.update({'assistant.maintenance_facts', 'assistant.maintenance_admit',
                              'assistant.maintenance_review_slot', 'assistant.quality_prepare',
                              'assistant.quality_screen', 'assistant.quality_candidate',
                              'assistant.quality_examine', 'assistant.quality_conclude',
-                             'assistant.maintenance_queue'})
+                             'assistant.maintenance_queue', 'assistant.quality_estimate', 'assistant.quality_prepare_proof',
+                             'assistant.quality_apply_proof', 'assistant.quality_retry_proof', 'assistant.quality_unresolved'})
     process.INTERNAL.update({'assistant.backlog_mode','assistant.backlog_start','assistant.coding','assistant.enter','assistant.stage','assistant.before','assistant.child','assistant.route','assistant.finish','assistant.fault','assistant.wait','assistant.resume_idle','assistant.takeover_receipt'})
 
 def pump(tx,ctx):

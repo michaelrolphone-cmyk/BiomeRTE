@@ -13,7 +13,7 @@ RUN apk add --no-cache openssl && \
 WORKDIR /app
 COPY deploy/portable-services/source/ /app/
 COPY providers/robot-vision/rover_wire.py providers/robot-vision/rover-stream-schemas.json /app/
-COPY biomerte/host_io_client.py /app/biomerte/host_io_client.py
+COPY biomerte/host_io_client.py biomerte/configuration_client.py biomerte/configuration_profiles.py /app/biomerte/
 COPY deploy/portable-services/portable_common.py deploy/portable-services/router.py \
      deploy/portable-services/rover.py deploy/portable-services/probe.py /app/
 COPY deploy/portable-services/source-provenance.json /app/source-provenance.json

@@ -42,15 +42,49 @@ def bind_robot_state(state, identity):
             atomic_json(marker, identity)
 
 
-def model_definition(state, identity, *, use_builtin=True):
+def c3_sensor_model(model):
+    """Apply the fitted C3 instruments while preserving chassis and body-frame measurements."""
+    selected = json.loads(Path(__file__).with_name(MODELS["lafvin-spider"]).read_text())
+    old_rows = {row["id"]: row for row in model.get("rig", {}).get("sensors", [])}
+    for row in selected["rig"]["sensors"]:
+        old = old_rows.get(row["id"], {})
+        if old.get("type") == row["type"] and old.get("T_robot_sensor") is not None:
+            row.update(T_robot_sensor=old["T_robot_sensor"], qualification=old["qualification"])
+        if row["type"] == "lidar" and old.get("depth"):
+            row["depth"] = old["depth"]
+    model.pop("camera", None)
+    model.pop("cameras", None)
+    model["revision"] = max(model["revision"], selected["revision"])
+    model["features"] = [key for key in model.get("features", []) if key not in ("camera_light", "camera_exposure")]
+    model["mapping"] = {**model.get("mapping", {}), **selected["mapping"]}
+    model.setdefault("sensor_ids", {}).update(selected["sensor_ids"])
+    model.update(lidar_mounts=selected["lidar_mounts"], rig=selected["rig"])
+    return model
+
+
+def model_definition(state, identity, *, use_builtin=True, config=None):
     override = Path(state) / "robot-model.json"
+    profile = identity["model"]
+    builtin = MODELS.get(profile, profile + "-body-model.json") if use_builtin else None
+    builtin_path = Path(__file__).with_name(builtin) if builtin else None
+    base = json.loads(builtin_path.read_text()) if builtin_path and builtin_path.is_file() else {}
+    legacy_spider = False
+    if profile == "lafvin-spider" and base:
+        if config is None:
+            deployed = Path(state) / "config.json"
+            config = json.loads(deployed.read_text()) if deployed.is_file() else {}
+        # An explicitly installed camera configuration remains readable during
+        # migration. New instances and sensor-only transport use the C3 rig.
+        legacy_spider = bool(config.get("camera")) and not (config.get("mapping") or {}).get("sensor_source")
+        if legacy_spider:
+            base.update(json.loads(Path(__file__).with_name("legacy-spider-s3-rig.json").read_text()))
+            base.pop("mapping", None)
     if override.exists():
         model = json.loads(override.read_text())
+    elif base:
+        model = copy.deepcopy(base)
     else:
-        name = MODELS.get(identity["model"], identity["model"] + "-body-model.json") if use_builtin else None
-        if not name or not Path(__file__).with_name(name).is_file():
-            raise FileNotFoundError("custom_robot_model_required")
-        model = json.loads(Path(__file__).with_name(name).read_text())
+        raise FileNotFoundError("custom_robot_model_required")
     legacy_rig = isinstance(model, dict) and "rig" not in model
     if (not isinstance(model, dict) or model.get("schema_version") != 1 or
             not isinstance(model.get("model_id"), str) or not model["model_id"] or
@@ -72,30 +106,32 @@ def model_definition(state, identity, *, use_builtin=True):
     # list the leased walk API. Derive the equivalent finite gait permissions.
     if identity["model"] == "lafvin-spider":
         # Earlier installations inherited two logical heads from the camera image.
-        if override.exists() and "wire_role" not in model.get("camera", {}):
-            current = json.loads(Path(__file__).with_name(MODELS[identity["model"]]).read_text())
+        if legacy_spider and override.exists() and model.get("camera") and "wire_role" not in model["camera"]:
             model["camera"].update(role="front", wire_role="rear")
             model.setdefault("sensor_ids", {}).update(camera_roles=["front"], lidar=["front"])
-            model["lidar_mounts"] = current["lidar_mounts"]
-            model.setdefault("sonar_poses", current["sonar_poses"])
+            model["lidar_mounts"] = base["lidar_mounts"]
+            model.setdefault("sonar_poses", base["sonar_poses"])
         modes = model.get("control", {}).get("modes", {})
         if isinstance(modes.get("walk"), list) and modes["walk"]:
             modes.setdefault("gait", [*modes["walk"], "finish"])
         if isinstance(modes.get("gait"), list):
             directions = ("forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right")
-            # Upgrade the published v3 default. A custom subset remains an operator restriction.
-            legacy_default = (model["model_id"] == "lafvin-b0h699465l-quadruped" and
-                              model["revision"] <= 3 and modes.get("carpet_gait") == ["forward", "backward"])
+            # Upgrade the published v3 default while retaining custom permissions.
+            legacy_default = (
+                model["model_id"] == "lafvin-b0h699465l-quadruped"
+                and model["revision"] <= 3
+                and modes.get("carpet_gait") == ["forward", "backward"]
+            )
             permitted = directions if legacy_default else modes.get("carpet_gait", directions)
             if isinstance(permitted, (list, tuple)):
-                modes["carpet_gait"] = [a for a in modes["gait"] if a in directions and a in permitted]
+                modes["carpet_gait"] = [action for action in modes["gait"] if action in directions and action in permitted]
     # Merge missing profile fields only. Installed geometry, calibration and identities win.
-    builtin = MODELS.get(identity["model"])
-    if override.exists() and builtin:
-        base = json.loads(Path(__file__).with_name(builtin).read_text())
+    if override.exists() and base:
         for key in ("rig", "class", "features", "locomotion", "ahrs_mounting"):
             if key in base:
                 model.setdefault(key, base[key])
+    if profile == "lafvin-spider" and override.exists() and not legacy_spider:
+        model = c3_sensor_model(model)
     if "rig" not in model:
         # A legacy custom model declares one primary camera. Never import rover peripherals.
         camera = model.get("camera") or {}
@@ -107,7 +143,7 @@ def model_definition(state, identity, *, use_builtin=True):
             "qualification": camera.get("mounting_qualification", "unmeasured")
         }] if camera else []}
     from sensor_profile import sensors, validate_rig
-    if override.exists() and builtin and legacy_rig:
+    if override.exists() and base and legacy_rig:
         cameras = sensors(model["rig"], "camera")
         if cameras and "T_robot_camera" in model.get("camera", {}):
             cameras[0]["T_robot_sensor"] = model["camera"]["T_robot_camera"]
@@ -169,7 +205,7 @@ def model_definition(state, identity, *, use_builtin=True):
 
 def prepare_robot(config, state, identity):
     """Apply robot-specific defaults before any tracker or state store is opened."""
-    definition = model_definition(state, identity)
+    definition = model_definition(state, identity, config=config)
     from sensor_profile import sensors
     config.setdefault("ahrs", {}).setdefault("enabled", bool(sensors(definition["rig"], "imu")))
     config.setdefault("ultrasonic", {}).setdefault("enabled", bool(sensors(definition["rig"], "sonar")))
@@ -205,10 +241,12 @@ def prepare_robot(config, state, identity):
         from lidar_fusion import validate_config
         validate_config(json.loads(rig_path.read_text()), identity["robot_id"])
     if identity["model"] == "lafvin-spider":
-        # Limited contrast on the fitted camera can leave ORB2 with no
-        # keypoints. This applies to SLAM input only, retaining raw imagery
-        # and the existing geometric tests for accepting matches and poses.
-        config.setdefault("slam", {}).setdefault("preprocessing", {"mode": "percentile_gray"})
+        if sensors(definition["rig"], "camera"):
+            config.setdefault("slam", {}).setdefault("preprocessing", {"mode": "percentile_gray"})
+        else:
+            config.setdefault("mapping", {})["backends"] = ["lidar"]
+            config["calibration"] = {"calibration_id": identity["robot_id"] + "-sensor-only",
+                                     "validated": False, "provenance": "no_camera_installed"}
     config.setdefault("calibration", {
         "calibration_id": identity["robot_id"] + "-camera-unmeasured",
         "width": camera.get("expected_width", 1280),

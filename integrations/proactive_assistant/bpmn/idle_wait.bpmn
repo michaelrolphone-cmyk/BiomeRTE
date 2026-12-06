@@ -1,13 +1,14 @@
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
                   xmlns:b="urn:biomerte:v1" targetNamespace="urn:biome:assistant:delivery:1">
   <bpmn:process id="assistant.idle_wait" name="Wait for backlog work" isExecutable="true"
+                b:config='{"backlog_check_seconds":{"namespace":"assistant.idle_wait","key":"backlog_check_seconds","type":"int","min":1,"max":2147483647}}'
                 b:inputs='{"responsibility_id":"str","cycle_id":"str","coverage":"obj"}'>
     <bpmn:startEvent id="start"/>
     <bpmn:intermediateCatchEvent id="await_work" name="Work changed or backlog check due"
                                  b:dueTimerFirst="true" b:after='{"$":"input.coverage.cursor"}' b:save="wake">
       <bpmn:signalEventDefinition b:topics='["work.created","work.updated","work.accepted","assistant.operation.settled"]'/>
       <bpmn:timerEventDefinition>
-        <bpmn:timeDuration b:from='{"$":"input.coverage.hourly_anchor"}'>PT1H</bpmn:timeDuration>
+        <bpmn:timeDuration b:from='{"$":"input.coverage.hourly_anchor"}' b:seconds='{"$":"config.backlog_check_seconds"}'/>
       </bpmn:timerEventDefinition>
       <bpmn:timerEventDefinition>
         <bpmn:timeDate>{"$":"input.coverage.due_at"}</bpmn:timeDate>

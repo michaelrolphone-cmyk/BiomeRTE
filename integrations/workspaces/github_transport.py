@@ -24,9 +24,33 @@ def source_url(project):
 
 
 def host_token():
-    """Use a provider-owned secret file or the existing Biome GitHub registry login."""
+    """Resolve the provider credential at use time so rotations reach running workers."""
     dedicated = os.environ.get('BIOME_GITHUB_TOKEN_FILE')
-    if dedicated:
+    origin = os.environ.get('BIOME_GIT_CONFIG_URL')
+    binding = Path(__file__).with_name('github-config-source.json')
+    if origin is not None or binding.exists():
+        # The standalone installer places the client next to this module.
+        if Path(__file__).with_name('configuration_client.py').is_file():
+            from configuration_client import ConfigurationClient
+        else:
+            from biomerte.configuration_client import ConfigurationClient
+        if origin is not None:
+            key_file = os.environ.get('BIOME_GIT_CONFIG_KEY_FILE')
+            ca_file = os.environ.get('BIOME_GIT_CONFIG_CA_FILE')
+        else:
+            try:
+                config = json.loads(binding.read_bytes())
+                origin, key_file, ca_file = config['url'], config['key_file'], config.get('ca_file')
+            except (AttributeError, KeyError, TypeError, ValueError, OSError):
+                raise RuntimeError('Invalid configuration bootstrap for the Git provider') from None
+        if not key_file:
+            raise RuntimeError('Configure a namespace read key for the Git provider')
+        client = ConfigurationClient(origin, key_file=key_file, ca_file=ca_file)
+        record = client.get('git.mcp.call:1', 'github_token')
+        if record.get('visibility') != 'protected' or not isinstance(record.get('value'), str):
+            raise RuntimeError('Expected a protected GitHub credential')
+        token = record['value'].strip()
+    elif dedicated:
         token = Path(dedicated).read_text().strip()
     else:
         config = Path.home() / '.local/share/biomerte-registry/config.json'

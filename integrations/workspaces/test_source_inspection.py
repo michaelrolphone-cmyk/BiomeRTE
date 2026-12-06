@@ -94,6 +94,73 @@ class SourceInspection(unittest.TestCase):
                 self.inspect('context', commit=self.pin, path=path, line=1)
         self.assertEqual(github_provider.TOOLS[-1]['inputSchema'], source.SCHEMA)
 
+    def test_proof_search_is_literal_and_pinned_and_reports_its_scope(self):
+        focal = dict(commit=self.pin, path='src/report.py', line=2)
+        changed = self.repo / 'src/report.py'
+        changed.write_text('def replaced(): return None\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'replace implementation')
+        result = self.inspect('proof', **focal, query='make_report(', inspect_path='tests/test_report.py')
+        search = result['proof_search']
+        self.assertEqual(result['commit'], self.pin)
+        self.assertEqual(search['matching_files'], 3)
+        self.assertEqual(set(search['example_paths']), {'docs/REPORT.md', 'src/report.py', 'tests/test_report.py'})
+        self.assertTrue(search['path_tracked'])
+        self.assertGreaterEqual(search['eligible_files'], search['matching_files'])
+        self.assertIn('return list(items)', result['excerpts'][0]['text'])
+        absent = self.inspect('proof', **focal, query='make_report.*', inspect_path='tests/missing.py')
+        self.assertEqual(absent['proof_search']['matching_files'], 0)
+        self.assertFalse(absent['proof_search']['path_tracked'])
+        for change in ({'query': 'a\nb'}, {'query': 'x'}, {'query': 'ok', 'inspect_path': '../elsewhere'},
+                       {'query': 'ok', 'inspect_path': 'src/credentials/helpers.py'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.inspect('proof', **focal, **change)
+
+    def test_document_checks_are_pinned_and_alternate_with_ordinary_source(self):
+        doc = 'docs/REPORT.md'
+        (self.repo / doc).write_text('Run from the checkout:\npython tools/first.py\n'
+                                    'python scripts/missing.py\npython scripts/second.py\n')
+        (self.repo / 'tools').symlink_to('src')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Document the commands')
+        page = self.inspect('scan', probe={})
+        check = page['checkout_check']
+        self.assertEqual((check['line'], check['absent_at']),
+                         (3, ['scripts/missing.py', 'docs/scripts/missing.py']))
+        self.assertEqual(page['next_cursor'], {})
+        ordinary = self.inspect('scan', probe=page['next_probe'], cursor=page['next_cursor'])
+        self.assertNotIn('checkout_check', ordinary)
+        second = self.inspect('scan', probe=ordinary['next_probe'], cursor=ordinary['next_cursor'])
+        self.assertEqual(second['checkout_check']['script'], 'scripts/second.py')
+        (self.repo / 'scripts').mkdir()
+        (self.repo / 'scripts/missing.py').write_text('print(1)\n')
+        (self.repo / 'docs/scripts').mkdir()
+        (self.repo / 'docs/scripts/second.py').write_text('print(2)\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Supply both scripts')
+        new = self.inspect('scan', probe=ordinary['next_probe'])
+        self.assertTrue(new['next_probe']['complete'])
+        self.assertNotIn('checkout_check', new)
+        old = self.inspect('context', commit=page['commit'], path=doc, line=3)
+        self.assertEqual(old['checkout_check'], check)
+        proof = self.inspect('proof', commit=page['commit'], path=doc, line=3, query='git ls-files')
+        self.assertEqual(proof['checkout_check'], check)
+        self.assertEqual(proof['proof_search']['matching_files'], 0)
+        self.assertEqual(proof['proof_search']['documented_script'],
+                         {'literal': 'missing.py', 'matching_files': 1, 'example_paths': [doc]})
+
+    def test_distant_same_file_definition_precedes_unrelated_identically_named_function(self):
+        path = 'src/dashboard.c'
+        (self.repo / path).write_text('static bool publish(App *a){ return render(a); }\n' +
+                                     '// intervening code\n' * 100 + 'if(!publish(a)) return false;\n')
+        (self.repo / 'src/radio.c').write_text('bool publish(Radio *r){ return broadcast(r); }\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Two unrelated functions named publish')
+        page = self.inspect('context', commit=self.git('rev-parse', 'HEAD'), path=path, line=102)
+        definition = page['excerpts'][1]
+        self.assertEqual((definition['path'], definition['start_line']), (path, 1))
+        self.assertIn('return render(a)', definition['text'])
+
     def test_behavior_and_callers_outrank_hints_and_benchmark_fixtures(self):
         focus = 'docs/report_totals.md'
         implementation = 'src/CountRows.inc'

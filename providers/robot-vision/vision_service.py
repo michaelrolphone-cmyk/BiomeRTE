@@ -85,7 +85,7 @@ class VisionService:
         config = prepare_robot(config, self.state_dir, self.robot_identity)
         self.primary_camera_role = config["camera"].get("role", "front")
         bind_robot_state(self.state_dir, self.robot_identity)
-        self.robot_definition = model_definition(self.state_dir, self.robot_identity)
+        self.robot_definition = model_definition(self.state_dir, self.robot_identity, config=config)
         ingress_path = self.state_dir / "sensor-push.json"
         ingress = json.loads(ingress_path.read_text()) if ingress_path.is_file() else {}
         camera_config = config["camera"]
@@ -224,7 +224,9 @@ class VisionService:
 
         runtime_path = self.state_dir / "runtime.json"
         runtime = json.loads(runtime_path.read_text()) if runtime_path.exists() else {}
-        saved = self.store.get_calibration(runtime.get("calibration_id"))
+        calibration_id = (runtime.get("calibration_id") if "camera" in self.profile_features
+                          else config.get("calibration", {}).get("calibration_id"))
+        saved = self.store.get_calibration(calibration_id)
         if saved.get("availability") != "available":
             supplied = copy.deepcopy(config.get("calibration", {}))
             saved = self.store.save_calibration(supplied, supplied.get("calibration_id"))
@@ -235,7 +237,7 @@ class VisionService:
             info = self.store.read_map(map_id, limit=1)["map"]
             self._check_map_robot(info)
             associated = info.get("metadata", {}).get("calibration_id")
-            if associated:
+            if associated and "camera" in self.profile_features:
                 record = self.store.get_calibration(associated)
                 if record.get("availability") != "available":
                     raise ValueError("active_map_calibration_missing")
@@ -968,13 +970,17 @@ class VisionService:
             model = getattr(self, "robot_definition", {})
             camera = model.get("camera", {})
             if getattr(self, "sensor_profile", None) and not self.legacy_rover:
+                camera_faces = self.stream_profile["camera_roles"]
                 if isinstance(metadata.get("sensor_packet"), dict):
                     source = metadata["sensor_packet"]
                     metadata["sensor_packet"] = profile_packet(self.sensor_profile, source)
-                    if "camera_id" in source:
-                        metadata["sensor_packet"]["camera_id"] = (source["camera_id"] if source["camera_id"] in self.stream_profile["camera_roles"] else self.primary_camera_role)
-                if not metadata.get("sensor_tick") or "camera_id" in metadata:
-                    camera_faces = self.stream_profile["camera_roles"]
+                    if not camera_faces:
+                        metadata["sensor_packet"].pop("camera_id", None)
+                    elif "camera_id" in source:
+                        metadata["sensor_packet"]["camera_id"] = (source["camera_id"] if source["camera_id"] in camera_faces else self.primary_camera_role)
+                if not camera_faces:
+                    metadata.pop("camera_id", None)
+                elif not metadata.get("sensor_tick") or "camera_id" in metadata:
                     if len(camera_faces) == 1 or metadata.get("camera_id") not in camera_faces:
                         metadata["camera_id"] = self.primary_camera_role
             elif camera.get("wire_role"):
@@ -993,8 +999,8 @@ class VisionService:
                     snapshot = (packet, interval)
                 orientation = room.orientation(snapshot, at_capture=camera_sample)
                 mount = model.get("lidar_mounts", {}).get("front", {})
-                if model.get("camera", {}).get("wire_role"):
-                    if interval and mount.get("wire_id") and packet.get("lidar"):
+                if mount.get("wire_id"):
+                    if interval and packet.get("lidar"):
                         scan = room.display_scan(packet, interval, {**mount, "wire_id": "front"} if getattr(self, "sensor_profile", None) else mount, orientation)
                         if scan is not None:
                             metadata["lidar"] = scan
@@ -1385,7 +1391,7 @@ class VisionService:
     def _robot_model(self, *, summary=False):
         identity = getattr(self, "robot_identity", robot_identity({}))
         try:
-            definition = model_definition(self.state_dir, identity)
+            definition = model_definition(self.state_dir, identity, config=getattr(self, "config", None))
         except FileNotFoundError:
             return {"availability": "unavailable", "reason": "robot_model_not_configured"}
         except (OSError, ValueError, TypeError):
@@ -1467,7 +1473,7 @@ class VisionService:
             from rover_wire import catalog
             return catalog(inputs.get("schema"))
         rig = getattr(self,"camera_rig",None)
-        if rig is not None:
+        if rig is not None and self.stream_profile["camera_roles"]:
             if operation=="robot.vision.rig.status":return rig.status()
             if operation=="robot.vision.rig.configure":return rig.configure(inputs.get("configuration",inputs))
             if inputs.get("camera_id")=="rear" and "rear" in self.stream_profile["camera_roles"][1:] and operation in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):
@@ -1568,17 +1574,19 @@ class VisionService:
                                      calibration_id=self.calibration["calibration_id"])
         if operation == "robot.vision.status":
             primary = self.primary_camera_role
-            camera_status = self.camera.status()
+            has_camera = bool(self.stream_profile["camera_roles"])
+            camera_status = self.camera.status() if has_camera else None
             extra = {}
             if not self.legacy_rover:
                 from portable_rover import sonar_snapshot
-                camera_status = {**camera_status, "facing": primary, "camera_id": primary}
+                if has_camera:
+                    camera_status = {**camera_status, "facing": primary, "camera_id": primary}
                 extra = {"sensor_rig": self.sensor_profile, "sonar": sonar_snapshot(self)}
             return {
                 **extra, "availability": "available", "state": self._lifecycle_state if not self._stop.is_set() else "stopping",
                 "capabilities": self.capabilities,
                 "lidar": self.lidar.status() if getattr(self,"lidar",None) else None,
-                "camera_rig": self.camera_rig.status() if getattr(self,"camera_rig",None) is not None else None,
+                "camera_rig": self.camera_rig.status() if has_camera and getattr(self,"camera_rig",None) is not None else None,
                 "streaming": {"available": not self._stop.is_set(), "lanes": ["vision", "map"],
                               "transport": "native_leased_stream", "per_message_actions": False,
                               "camera_delivery": self._live_camera.status() if self._live_camera else None},
@@ -1685,7 +1693,13 @@ class VisionService:
             if "world_id" in inputs and inputs["world_id"] != graph.world.world_id:
                 raise ValueError("unknown_range_world")
             if not self.camera_mapping or "world_id" in inputs:
-                return self.navigation.read_world(operation, inputs)
+                result = self.navigation.read_world(operation, inputs)
+                shared = getattr(self, "shared_room", None)
+                if (shared and shared.path.is_file() and operation != "robot.map.obstacles"
+                        and not inputs.get("cursor")):
+                    binding = self.config.get("mapping", {}).get("surveyed_start")
+                    result["map"]["metadata"].update(shared.range_metadata(graph.world.world_id, binding))
+                return result
         if operation == "robot.map.obstacles":
             return self._read_obstacles(inputs.get("map_id", self.map_id), inputs.get("revision"))
         if operation == "robot.world.read":

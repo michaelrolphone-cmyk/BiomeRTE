@@ -2,7 +2,7 @@
   "schema_version": 1,
   "profile": "lafvin-spider",
   "model_id": "lafvin-b0h699465l-quadruped",
-  "revision": 4,
+  "revision": 5,
   "qualification_status": "documented_topology_nominal_geometry_mounts_unmeasured",
   "coordinate_frame": {
     "name": "robot_body",
@@ -49,15 +49,14 @@
     "calibrated_kinematics": null
   },
   "floor_contact": {"always_on_floor": false, "caller_confirmation_required": true},
-  "camera": {"role": "front", "wire_role": "rear", "T_robot_camera": null, "mounting_qualification": "add_on_mount_unmeasured"},
-  "sensor_ids": {"camera_roles": ["front"], "lidar": ["front"], "imu": ["bno085"]},
+  "mapping": {"backends": ["lidar"]},
+  "sensor_ids": {"camera_roles": [], "lidar": ["front"], "imu": ["bno085"]},
   "lidar_mounts": {
     "front": {
       "direction": "forward",
-      "wire_id": "rear",
+      "wire_id": "spider-tof-1",
       "nominal_axis_body": [1, 0, 0],
-      "ingress_camera_id": "front",
-      "projection_camera_id": "front",
+      "projection_camera_id": null,
       "T_robot_sensor": null
     }
   },
@@ -95,7 +94,7 @@
     "firmware_contract": "https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/262"
   },
   "class": "quadruped",
-  "features": ["camera_light", "camera_exposure"],
+  "features": [],
   "ahrs_mounting": {
     "R_body_imu": null,
     "R_camera_imu": null,
@@ -246,34 +245,18 @@
     "schema": "robot.sensor-rig/2",
     "sensors": [
       {
-        "id": "camera.front",
-        "type": "camera",
-        "facing": "front",
-        "hardware": {
-          "board": "rear",
-          "bus": "DVP",
-          "wire_ids": [
-            "rear"
-          ]
-        },
-        "T_robot_sensor": null,
-        "qualification": "owner_reported_forward_unmeasured"
-      },
-      {
         "id": "lidar.front",
         "type": "lidar",
         "facing": "front",
         "hardware": {
-          "board": "rear",
+          "board": "sensor",
+          "module": "ESP32-C3",
           "bus": "i2c",
           "model": "VL53L5CX",
           "wire_ids": [
-            "rear",
             "spider-tof-1"
           ],
-          "address_7bit": 43,
-          "mux_channel": 1,
-          "mux_address_7bit": 41
+          "address_7bit": 43
         },
         "T_robot_sensor": null,
         "qualification": "owner_reported_forward_unmeasured"
@@ -298,8 +281,10 @@
         "type": "imu",
         "facing": "front",
         "hardware": {
-          "board": "rear",
+          "board": "sensor",
+          "module": "ESP32-C3",
           "bus": "spi",
+          "model": "BNO085",
           "wire_ids": [
             "bno085",
             "bno"
