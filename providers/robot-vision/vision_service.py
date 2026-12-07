@@ -198,6 +198,7 @@ class VisionService:
         self.range_world = None
         self.range_graph = None
         self.room_atlas = self.room_relocalizer = None
+        self.additional_rooms = {}
         self.navigation = None
         if "lidar" in backends:
             from range_pose_graph import PoseGraph
@@ -213,6 +214,12 @@ class VisionService:
                 self.room_atlas = RoomAtlas(mapping_config["shared_space"], self.robot_identity["robot_id"],
                                             world_db, self.range_world.world_id, survey_reader=self.shared_room)
                 self.room_relocalizer = RoomRelocalizer(self, self.room_atlas)
+                for manifest in mapping_config.get("additional_shared_spaces", []):
+                    atlas = RoomAtlas(manifest, self.robot_identity["robot_id"], world_db, self.range_world.world_id)
+                    if atlas.local_frame is None or atlas.world_id == self.room_atlas.world_id or atlas.world_id in self.additional_rooms:
+                        atlas.close()
+                        raise ValueError("invalid_additional_local_room")
+                    self.additional_rooms[atlas.world_id] = (atlas, RoomRelocalizer(self, atlas))
             self.navigation = Navigation(self, self.range_graph, mapping_config.get("navigation", {}))
             self.capabilities.extend(RANGE_OPERATIONS)
             if self.navigation.drive is not None and "robot.session.control" not in self.capabilities:
@@ -608,6 +615,8 @@ class VisionService:
         self.world_snapshots.start()
         if self.room_relocalizer is not None:
             self.room_relocalizer.start()
+        for _, matcher in self.additional_rooms.values():
+            matcher.start()
         self.sensor_ticks.start()
         if self.radio is not None:
             self.radio.start()
@@ -1762,6 +1771,10 @@ class VisionService:
             if room_atlas:
                 if operation == "robot.map.obstacles":
                     return room_atlas.local_archive(inputs, self.map_id)
+                rooms = getattr(self, "additional_rooms", {})
+                selected = rooms.get(inputs.get("world_id"))
+                if selected is not None:
+                    room_atlas = selected[0]
                 if inputs.get("world_id",room_atlas.world_id) == room_atlas.world_id:
                     # Original explicit revisions can share a world UUID with the new
                     # ENU room. A historical source revision still reads its native atlas.
@@ -1770,7 +1783,10 @@ class VisionService:
                     if inputs.get("cursor"):
                         rev = room_atlas._page(inputs)[0]
                     if rev is None or type(rev) is not int or rev >= FIRST_REVISION:
-                        return room_atlas.read(operation, inputs, graph)
+                        result = room_atlas.read(operation, inputs, graph)
+                        if rooms:
+                            result["available_world_ids"] = [self.room_atlas.world_id, *rooms]
+                        return result
             if "world_id" in inputs and inputs["world_id"] != graph.world.world_id:
                 raise ValueError("unknown_range_world")
             if not self.camera_mapping or "world_id" in inputs:
@@ -1923,6 +1939,9 @@ class VisionService:
         if getattr(self,"camera_rig",None) is not None:self.camera_rig.close()
         if getattr(self, "room_relocalizer", None) is not None:
             self.room_relocalizer.close()
+        for atlas, matcher in getattr(self, "additional_rooms", {}).values():
+            matcher.close()
+            atlas.close()
         if getattr(self, "navigation", None) is not None:
             self.navigation.close()
         self.sensor_ticks.close()

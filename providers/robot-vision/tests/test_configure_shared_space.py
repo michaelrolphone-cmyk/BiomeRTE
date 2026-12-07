@@ -68,6 +68,17 @@ class SharedSpaceConfigurationTest(unittest.TestCase):
         self.assertFalse(self.manifest.exists())
         self.assertNotIn("shared_space",json.loads((self.states[1]/"config.json").read_bytes())["mapping"])
 
+    def test_enroll_additional_local_room_preserves_primary_for_all_owners(self):
+        configure(self.states, self.survey, self.manifest, apply=True)
+        local = self.root / "dining" / "room.json"
+        reference = dict(robot_id="spider", world_id="carpet", map_id="original", revision=1)
+        for _ in range(2):
+            configure(self.states, None, local, apply=True, additional=True, space_id="dining", local_reference=reference)
+        for state in self.states:
+            mapping = json.loads((state / "config.json").read_bytes())["mapping"]
+            self.assertEqual(mapping["shared_space"], str(self.manifest))
+            self.assertEqual(mapping["additional_shared_spaces"], [str(local)])
+
     def test_select_explicit_local_origin_and_keep_first_room_available(self):
         configure(self.states, self.survey, self.manifest, apply=True)
         first = self.manifest.read_bytes()
