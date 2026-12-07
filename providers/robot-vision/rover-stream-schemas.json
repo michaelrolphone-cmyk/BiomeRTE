@@ -6423,6 +6423,10 @@
       },
       "data": {
         "properties": {
+          "available_world_ids": {
+            "items": {"type": "string"},
+            "type": "array"
+          },
           "entities": {
             "items": {
               "properties": {

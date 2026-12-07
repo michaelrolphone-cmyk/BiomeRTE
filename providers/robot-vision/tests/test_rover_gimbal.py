@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from threading import Event, Thread
 from unittest.mock import Mock
 from uuid import uuid4
 
@@ -127,6 +128,55 @@ class ReplacementTests(unittest.TestCase):
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,settled=False))))
         self.assertIsNone(capture_mount(svc.robot_definition["gimbal"],dict(raw,gimbal=dict(pose,observed_monotonic_us=tick+1))))
 
+    def test_survey_zero_replies_and_replays_while_drive_sampler_is_stalled(self):
+        svc, entered, release, finished = self.service, Event(), Event(), Event()
+        parked = svc.parked_head
+        old_anchor = parked.anchor = (svc.map_id, ("b"*32, 2, 0), np.eye(4))
+        def stalled_drive():
+            entered.set()
+            if not release.wait(3):
+                raise RuntimeError("Test did not release drive sampler")
+            return "b"*32, 2, 0
+        parked.read_drive = Mock(side_effect=stalled_drive)
+        probe = Thread(target=parked._prime)
+        request = dict(robot_id="rover", world_id=self.world_id, request_id=str(uuid4()))
+        replies, errors = [], []
+        def zero():
+            try:
+                replies.append(svc.query("robot.survey.zero", request))
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                finished.set()
+        worker = Thread(target=zero)
+        probe.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            worker.start()
+            self.assertTrue(finished.wait(.5), "Survey acknowledgement waited for the drive sampler")
+            self.assertFalse(errors)
+            self.assertEqual(replies, [{"ok": True, "robot_id": "rover",
+                                      "world_id": self.world_id, "reset_id": request["request_id"]}])
+            self.assertIsNone(parked.anchor)
+            self.assertIsNot(parked.anchor, old_anchor)
+            for lock in (svc._pipeline_lock, svc.range_graph.lock):
+                self.assertTrue(lock.acquire(blocking=False), "Zero retained a mapping lock")
+                lock.release()
+            revision = svc.range_world.revision
+            link = svc.range_world.links(revision)["rover", svc.map_id]
+            np.testing.assert_array_equal(link["T_world_submap"],
+                                          svc.shared_room.room["reference"]["T_enu_body"])
+            self.assertEqual(link["zero_id"], request["request_id"])
+            self.assertEqual(svc.query("robot.survey.zero", request), replies[0])
+            self.assertEqual(svc.range_world.revision, revision)
+            self.assertEqual(parked.read_drive.call_count, 1, "Zero started another drive read")
+        finally:
+            release.set()
+            probe.join(2)
+            if worker.ident is not None:
+                worker.join(2)
+        self.assertFalse(probe.is_alive() or worker.is_alive())
+
     def test_full_stationary_raster_survives_reopen_and_motion_ends_hold(self):
         from unittest.mock import patch
         from range_world import RangeWorld
@@ -154,6 +204,9 @@ class ReplacementTests(unittest.TestCase):
             svc.lidar.process(*svc.lidar.pending)
 
         with patch("time.monotonic", side_effect=lambda:clock[0]):
+            # The background observer supplies drive evidence before zero;
+            # zero itself must never perform a network read.
+            svc.parked_head._prime()
             svc.query("robot.survey.zero",request)
             pans = (-60,-30,0,30,60)
             for index, tilt in enumerate((-30,-15,0,15,30)):

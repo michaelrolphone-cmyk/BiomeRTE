@@ -153,8 +153,12 @@ class RoomAtlas:
         return revision, room, version
 
     def reference_version(self, exclude):
-        return (self.survey_revision, tuple(sorted((robot, source.world_id,source.revision)
-                for robot, source in self.sources.items() if robot != exclude[0])))
+        _, room, version = self._snapshot(None)
+        anchors = self._reference_maps(room, version, exclude)
+        # A later pass of the same robot may add data without changing its reference.
+        return (self.survey_revision, tuple(sorted(
+            (m["robot_id"], m["map_id"], m["updated_revision"], packed(m["T_world_submap"]),
+             version["sources"][m["robot_id"]]["archive"]) for m in anchors)))
 
     def _source(self, robot, settings):
         source = self.sources.get(robot)
@@ -243,14 +247,18 @@ class RoomAtlas:
             return (ancestry[pinned] @ rigid_transform(link["T_world_submap"])).tolist()
         return None
 
+    def _reference_maps(self, room, version, exclude):
+        return [m for m in self._submaps(room, version)
+                if (m["robot_id"], m["map_id"]) != exclude and m["T_world_submap"] is not None
+                and m["method"] in ("gimbal_surveyed_start_enu", "survey_pose_zero", "local_reference")]
+
     def reference_witnesses(self, revision, exclude):
         _, room, version = self._snapshot(revision)
-        maps = self._submaps(room,version)
+        maps = self._reference_maps(room, version, exclude)
         return [dict(robot_id=m["robot_id"],world_id=m["source_world_id"],map_id=m["map_id"],
                      source_revision=m["source_revision"],T_room_submap=m["T_world_submap"],
                      archive_sha256=hashlib.sha256(version["sources"][m["robot_id"]]["archive"].encode()).hexdigest())
-                for m in maps if m["robot_id"]!=exclude[0] and m["T_world_submap"] is not None
-                and m["method"] in ("gimbal_surveyed_start_enu","survey_pose_zero","local_reference")]
+                for m in maps]
 
     def reference_still_valid(self, proof, room, version):
         from local_room_reference import same_observation_basis
@@ -348,8 +356,7 @@ class RoomAtlas:
 
     def reference_surface(self, exclude):
         rev, room, version = self._snapshot(None)
-        maps = [m for m in self._submaps(room,version) if m["robot_id"]!=exclude[0] and
-                m["method"] in ("gimbal_surveyed_start_enu","survey_pose_zero","local_reference")]
+        maps = self._reference_maps(room, version, exclude)
         cells = {}
         for _,pose,frame in distinct_observations(self._observations(maps),Counter()):
             points = transform_points(pose,frame["ends"])

@@ -60,6 +60,26 @@ class RoomAtlasTest(unittest.TestCase):
     def read(self,robot,inputs=None,operation="robot.world.read"):
         return VisionService._query_core(self.services[robot],operation,inputs or {})
 
+    def test_additional_local_room_selected_explicitly_without_replacing_survey(self):
+        point = [.51, .21, .12]
+        rev = self.add("rover", 0, point)
+        local = self.root / "dining" / "room.json"
+        local.parent.mkdir()
+        sources = json.loads(self.manifest.read_bytes())["sources"]
+        sources = [dict(row, registration="local_reference") for row in sources]
+        local.write_text(json.dumps(dict(world_id="dining", sources=sources, local_reference=dict(
+            robot_id="rover", map_id="rover-map", world_id=self.worlds["rover"].world_id, revision=rev))))
+        atlas = RoomAtlas(local, "rover", self.root / "rover.db", self.worlds["rover"].world_id)
+        self.addCleanup(atlas.close)
+        self.services["rover"].additional_rooms = {"dining": (atlas, None)}
+        primary = self.read("rover")
+        self.assertEqual(primary["map"]["map_id"], self.room_id)
+        self.assertEqual(primary["available_world_ids"], [self.room_id, "dining"])
+        other = self.read("rover", {"world_id": "dining"})
+        self.assertEqual(other["map"]["map_id"], "dining")
+        self.assertEqual(other["lidar_surfaces"]["room_surface"]["points"], [point])
+        self.assertNotIn("room_survey", other["map"]["metadata"])
+
     def test_both_robots_share_one_product_and_registration_pinned_to_original_observations(self):
         p = [.51,.21,.12]
         self.add("spider",0,p,anchor=True)

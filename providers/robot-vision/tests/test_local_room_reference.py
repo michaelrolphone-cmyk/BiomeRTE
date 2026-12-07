@@ -77,6 +77,27 @@ class LocalRoomTests(unittest.TestCase):
         self.assertEqual(old["submaps"],b.read("robot.world.read",{"revision":v},gb)["submaps"])
         self.assertIsNone(a.source_transform("spider","private-spider"))
 
+    def test_relocated_rover_matches_its_independent_original_reference(self):
+        atlas, graph = self.open("rover")
+        current = ("rover", "revisit")
+        original = ("rover", "reference")
+        token = atlas.reference_version(current)
+        self.capture(*current, transform_points(np.linalg.inv(self.pose), self.points))
+        self.assertEqual(atlas.reference_version(current), token)
+        self.assertEqual(atlas.reference_surface(original)[1], [])
+        self.assertEqual(atlas.reference_witnesses(atlas.revision, original), [])
+        rel = RoomRelocalizer(SimpleNamespace(range_graph=graph, robot_definition={}), atlas)
+        rel.check()
+        np.testing.assert_allclose(atlas.submap_transform(*current), self.pose, atol=.015)
+        placed = atlas.read("robot.world.read", {}, graph)
+        row = next(m for m in placed["submaps"] if m["map_id"] == "revisit")
+        witnesses = row["registration_evidence"]["reference_sources"]
+        self.assertEqual([(w["robot_id"], w["map_id"]) for w in witnesses], [original])
+        self.assertEqual(atlas.reference_version(current), token)
+        self.archives["rover"].put_frames(*original, [dict(key=2, pose=np.eye(4).tolist(),
+            ends=[[2.4, 1.2, 1.7]], origins=[[0., 0., 0.]])])
+        self.assertNotEqual(atlas.reference_version(current), token)
+
     def test_new_observations_grow_both_layers_and_reference_replay_invalidates_only_new_reads(self):
         atlas,graph = self.open("spider")
         rel = RoomRelocalizer(SimpleNamespace(range_graph=graph,robot_definition={}),atlas)

@@ -79,13 +79,22 @@ class ParkedGimbal:
             self.sample()
 
     def surveyed(self, map_id, pose):
-        with self.lock:
-            self.anchor = None
-            self.last_target = None
-            sample = self.sample()
-            if sample and not sample[0][2]:
+        # The caller holds the graph lock after saving the survey anchor. A
+        # drive probe can be stuck in DNS while holding its own lock; neither
+        # that lock nor a new network read belongs on the zero acknowledgement.
+        # Existing bracket proofs retain their anchor identity, so clearing it
+        # also invalidates a capture that was being sampled during the reset.
+        self.anchor = None
+        self.last_target = None
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            sample = self.latest
+            if sample and 0 <= time.monotonic() - sample[2] <= 2. and not sample[0][2]:
                 self.anchor = (map_id, sample[0], pose.copy())
                 self.observation = sample
+        finally:
+            self.lock.release()
 
     def bracket(self, map_id, angle, interval):
         """A preceding reply and a following request enclose the entire capture interval."""
@@ -117,8 +126,9 @@ class ParkedGimbal:
         if (not before or not after or before[0] != after[0] or before[0][2] or
                 before[2] > interval[0] or after[1] < interval[1]):
             return None
-        pose = self.anchor[2] if self.anchor and self.anchor[:2] == (map_id, after[0]) else None
-        return {"drive": after[0], "angles": angle, "pose": pose, "anchor": self.anchor}
+        anchor = self.anchor
+        pose = anchor[2] if anchor and anchor[:2] == (map_id, after[0]) else None
+        return {"drive": after[0], "angles": angle, "pose": pose, "anchor": anchor}
 
     def matched(self, map_id, proof, pose):
         with self.lock:

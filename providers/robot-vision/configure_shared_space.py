@@ -40,7 +40,7 @@ def source(state, room, anchor_revisions):
     return config, item
 
 
-def configure(states, survey, manifest, *, apply=False, anchor_revisions=None, space_id=None, local_reference=None):
+def configure(states, survey, manifest, *, apply=False, anchor_revisions=None, space_id=None, local_reference=None, additional=False):
     manifest = Path(manifest).expanduser().resolve()
     states = sorted({Path(s).expanduser().resolve(strict=True) for s in states})
     if not states:
@@ -79,7 +79,18 @@ def configure(states, survey, manifest, *, apply=False, anchor_revisions=None, s
                 raise ValueError(f"Conflicting range owner {member}")
             enrolled.add(member)
             sources[member] = item
-            config["mapping"]["shared_space"] = str(manifest)
+            mapping = config["mapping"]
+            if additional:
+                primary = mapping.get("shared_space")
+                if not primary or survey is not None or Path(primary).resolve() == manifest:
+                    raise ValueError("An additional local room needs a separate manifest and a primary room")
+                rooms = mapping.setdefault("additional_shared_spaces", [])
+                if str(manifest) not in rooms:
+                    rooms.append(str(manifest))
+            else:
+                mapping["shared_space"] = str(manifest)
+                if str(manifest) in mapping.get("additional_shared_spaces", []):
+                    mapping["additional_shared_spaces"].remove(str(manifest))
             if survey is not None:
                 config["shared_room_survey"] = str(survey)
             configs[state] = config
@@ -115,6 +126,7 @@ if __name__ == "__main__":
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--source-survey-revision", nargs=2, action="append", default=[], metavar=("OWNER","REVISION"),
                         help="Witnessed native surveyed-start revision for an existing source frame")
+    parser.add_argument("--additional", action="store_true", help="Keep the primary world selected and expose this local-reference world by its ID")
     parser.add_argument("--apply", action="store_true")
     options = parser.parse_args()
     reference = None
@@ -126,4 +138,4 @@ if __name__ == "__main__":
             parser.error("Local reference revision must be an integer")
     print(json.dumps(configure(options.state, options.survey, options.manifest, apply=options.apply,
                                anchor_revisions=dict(options.source_survey_revision), space_id=options.space_id,
-                               local_reference=reference)))
+                               local_reference=reference, additional=options.additional)))
