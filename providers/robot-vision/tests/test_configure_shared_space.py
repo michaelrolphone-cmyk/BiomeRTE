@@ -11,7 +11,7 @@ class SharedSpaceConfigurationTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.survey = self.root / "survey.json"
         self.manifest = self.root / "canonical" / "room.json"
         self.survey.write_text(json.dumps(dict(schema="rover.survey.world/1", world_id="room", units="m", survey_revision="survey3",
