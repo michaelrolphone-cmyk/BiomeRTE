@@ -1,10 +1,10 @@
 import json
 from pathlib import Path
-import sqlite3
 import tempfile
 import unittest
 
 from configure_shared_space import configure
+from range_world import RangeWorld
 
 
 class SharedSpaceConfigurationTest(unittest.TestCase):
@@ -21,9 +21,13 @@ class SharedSpaceConfigurationTest(unittest.TestCase):
             state = self.root / robot
             state.mkdir()
             db = state / "source.sqlite3"
-            with sqlite3.connect(db) as connection:
-                connection.execute("CREATE TABLE range_meta(world,revision)")
-                connection.execute("INSERT INTO range_meta VALUES(?,?)",(world,7))
+            archive = RangeWorld(db, world)
+            frame = dict(key=0,pose=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],ends=[[.4,0,0]],
+                         origins=[[0,0,0]],observed_at=1)
+            try:
+                archive.put_frames(robot, "original", [frame], allow_first_origin=False)
+            finally:
+                archive.close()
             config = dict(shared_room_survey=str(self.survey), unrelated={"keep":True},
                           mapping=dict(world_id=world, world_db=str(db)))
             if robot == "spider":
@@ -63,3 +67,23 @@ class SharedSpaceConfigurationTest(unittest.TestCase):
             configure(self.states,self.survey,self.manifest,apply=True)
         self.assertFalse(self.manifest.exists())
         self.assertNotIn("shared_space",json.loads((self.states[1]/"config.json").read_bytes())["mapping"])
+
+    def test_select_explicit_local_origin_and_keep_first_room_available(self):
+        configure(self.states, self.survey, self.manifest, apply=True)
+        first = self.manifest.read_bytes()
+        local = self.root / "new-room" / "roster.json"
+        reference = dict(robot_id="spider", world_id="carpet", map_id="original", revision=1)
+        for invalid in (dict(reference, revision=2), dict(reference,map_id="unknown")):
+            with self.assertRaises(ValueError):
+                configure(self.states,None,local,apply=True,space_id="new-room",local_reference=invalid)
+        self.assertFalse(local.exists())
+        result = configure(self.states,None,local,apply=True,space_id="new-room",local_reference=reference)
+        self.assertEqual(result["world_id"],"new-room")
+        data = json.loads(local.read_bytes())
+        self.assertEqual(data["local_reference"],reference)
+        self.assertNotIn("survey",data)
+        self.assertTrue(all(s["registration"] == "local_reference" for s in data["sources"]))
+        self.assertEqual(self.manifest.read_bytes(),first)
+        configure(self.states,self.survey,self.manifest,apply=True)
+        self.assertEqual(json.loads((self.states[0]/"config.json").read_bytes())["mapping"]["shared_space"],
+                         str(self.manifest))

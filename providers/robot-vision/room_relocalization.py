@@ -138,7 +138,11 @@ class RoomRelocalizer:
     def check(self):
         world = self.graph.world
         revision = world.revision
-        linked = world.links(revision)
+        frame = getattr(self.atlas,"local_frame",None)
+        if frame:
+            linked = {(frame.ref["robot_id"],frame.ref["map_id"])}
+        else:
+            linked = world.links(revision)
         maps = [(map_id,count,rev) for owner,map_id,count,rev in world.submaps(revision)
                 if owner == self.robot and (owner,map_id) not in linked and count >= 2]
         if not maps:
@@ -151,8 +155,8 @@ class RoomRelocalizer:
             active = stationary.map_id if stationary and stationary.active else None
         foreign_version = self.atlas.reference_version(exclude=(self.robot, None))
         survey_revision = foreign_version[0]
-        basis = self._enu_from_source(survey_revision)
-        if basis is None:
+        basis = None if frame else self._enu_from_source(survey_revision)
+        if basis is None and not frame:
             return
         for map_id,_,source_rev in sorted(maps, key=lambda m: -m[2]):
             token = (source_rev,foreign_version)
@@ -169,7 +173,10 @@ class RoomRelocalizer:
             if self.atlas.reference_version(exclude=(self.robot,map_id)) != foreign_version:
                 return
             if evidence:
-                self._link(map_id, source_rev, ref_revision, survey_revision, basis, evidence)
+                if frame:
+                    frame.save(self.robot,map_id,source_rev,ref_revision,evidence)
+                else:
+                    self._link(map_id, source_rev, ref_revision, survey_revision, basis, evidence)
             self.tried[map_id] = token
             return  # At most one global fit per worker cycle.
 

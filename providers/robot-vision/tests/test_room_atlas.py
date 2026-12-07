@@ -151,3 +151,29 @@ class RoomAtlasTest(unittest.TestCase):
         self.assertEqual(reopened.revision,results[0]["map"]["revision"])
         with patch.object(reopened,"_geometry",side_effect=AssertionError("duplicate build")):
             self.assertTrue(reopened.occupancy_rows())
+
+    def test_shared_room_counts_replayed_acquisitions_once_and_withholds_competing_poses(self):
+        world = self.worlds["spider"]
+        def insert(mid,key,points,shift=0,boot="boot-a",tick=10,head="lidar.front"):
+            pose = np.eye(4)
+            pose[1,3] = shift
+            frame = dict(key=key,pose=pose.tolist(),origins=[[0,0,0] for _ in points],ends=points,
+                         sensor=head,boot=boot,capture_us=tick,sequence=1)
+            world.put_frames("spider",mid,[frame],anchor=dict(robot_id="spider",map_id=mid,
+                world_id=world.world_id,T_world_submap=I,survey_revision="floor-marker-v1",zero_id=mid))
+        p = [.51,.21,.11]
+        insert("a",0,[p])
+        insert("a-replay",0,[p,[.52,.31,.11]])
+        insert("a",1,[p],tick=33)
+        insert("a-replay",1,[p],tick=33,shift=.4)
+        insert("a",2,[p],boot="independent-reboot")
+        insert("a",3,[p],head="another-physical-head")
+        result = self.read("rover")
+        surface=result["lidar_surfaces"]["room_surface"]
+        self.assertEqual(surface["observation_evidence"],dict(placed_frames=6,identified_exposures=4,
+            repeated_exposures=2,duplicate_frames=2,withheld_conflicting_beams=0,withheld_pose_conflicts=1))
+        self.assertEqual(surface["voxel_count"],2)
+        hits=max(v["data"]["hits"] for v in result["entities"])
+        self.assertEqual(hits,3)  # One recording + distinct head + distinct boot.
+        provenance = {m["map_id"]:m["point_indices"] for m in result["lidar_surfaces"]["submaps"]}
+        self.assertEqual(provenance,{"a":[0],"a-replay":[0,1]})

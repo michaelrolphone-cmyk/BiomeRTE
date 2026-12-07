@@ -1,4 +1,5 @@
 """One physically registered room, with immutable revision pointers to its sensor archives."""
+from collections import Counter
 import hashlib
 import json
 import sqlite3
@@ -12,11 +13,12 @@ import numpy as np
 
 from navigation_frames import rigid_transform
 from range_world import RangeWorld, SURFACE_VOXEL_M, occupancy_from_frames, transform_points
+from room_observations import distinct_observations
 from shared_room import SharedRoom, range_metadata_for_room
 
 # Separate the public room revision namespace from historical source revisions.
 FIRST_REVISION = 1 << 40
-GEOMETRY_VERSION = 1
+GEOMETRY_VERSION = 2
 WORLD_PREVIEW = 32000
 LOCAL_PREVIEW = 25000
 
@@ -35,10 +37,15 @@ class RoomAtlas:
             raise ValueError("invalid_shared_space")
         self.index_path = path.parent / "shared-room-index.sqlite3"
         self.cache_lock_path = path.parent / "shared-room-build.lock"
-        survey_path = Path(config["survey"]).expanduser().resolve(strict=True)
-        if survey_reader is not None and survey_reader.path.resolve() != survey_path:
-            raise ValueError("configured_room_survey_does_not_match_shared_atlas")
-        self.shared = survey_reader or SharedRoom(survey_path, path.parent, robot)
+        self.local_frame = None
+        self.shared = None
+        if ("survey" in config) == ("local_reference" in config):
+            raise ValueError("select_one_room_reference")
+        if "survey" in config:
+            survey_path = Path(config["survey"]).expanduser().resolve(strict=True)
+            if survey_reader is not None and survey_reader.path.resolve() != survey_path:
+                raise ValueError("configured_room_survey_does_not_match_shared_atlas")
+            self.shared = survey_reader or SharedRoom(survey_path, path.parent, robot)
         self.robot = robot
         self.sources = {}
         self.settings = {}
@@ -48,7 +55,8 @@ class RoomAtlas:
         for item in config["sources"]:
             rid, wid = item["robot_id"], item["world_id"]
             db = Path(item["world_db"]).expanduser().resolve(strict=True)
-            if rid in self.sources or item["registration"] not in ("surveyed_start","gimbal_surveyed_start_enu"):
+            modes = ("local_reference",) if "local_reference" in config else ("surveyed_start","gimbal_surveyed_start_enu")
+            if rid in self.sources or item["registration"] not in modes:
                 raise ValueError("invalid_shared_space_source")
             if rid == robot and (wid != native_world or db != Path(native_path).expanduser().resolve()):
                 raise ValueError("shared_space_does_not_include_local_writer")
@@ -65,6 +73,14 @@ class RoomAtlas:
                     room TEXT NOT NULL, version TEXT NOT NULL, UNIQUE(room, version));
                 CREATE TABLE IF NOT EXISTS room_cache(room TEXT PRIMARY KEY, revision INTEGER NOT NULL, data BLOB NOT NULL);
             """)
+        if "local_reference" in config:
+            from local_room_reference import LocalRoomReference
+            ref = config["local_reference"]
+            root = next((item for item in config["sources"] if isinstance(ref,dict)
+                         and item["robot_id"]==ref.get("robot_id")),None)
+            if root is None:
+                raise ValueError("local_reference_source_not_enrolled")
+            self.local_frame = LocalRoomReference(self,ref,root)
         self._survey()
 
     def connect(self):
@@ -75,6 +91,8 @@ class RoomAtlas:
             source.close()
 
     def _survey(self):
+        if self.local_frame:
+            return self.local_frame.room, self.local_frame.digest
         with self.lock:
             stat = self.shared.path.stat()
             stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
@@ -88,12 +106,15 @@ class RoomAtlas:
 
     @property
     def survey_revision(self):
-        return self._survey()[0]["survey_revision"]
+        return self.local_frame.digest if self.local_frame else self._survey()[0]["survey_revision"]
 
     def _version(self):
         room, digest = self._survey()
         sources = {r:dict(self.settings[r], world_id=s.world_id, revision=s.revision) for r,s in self.sources.items()}
-        return room, packed(dict(survey=digest, sources=sources, resolution_m=self.resolution, geometry_version=GEOMETRY_VERSION)), digest
+        version = dict(survey=digest, sources=sources, resolution_m=self.resolution, geometry_version=GEOMETRY_VERSION)
+        if self.local_frame:
+            version["local_matches_revision"] = self.local_frame.revision()
+        return room, packed(version), digest
 
     @property
     def revision(self):
@@ -126,7 +147,7 @@ class RoomAtlas:
             if row is None:
                 raise ValueError("unknown_shared_room_revision")
             version = json.loads(row[0])
-            if version.get("geometry_version",1) != GEOMETRY_VERSION:
+            if version.get("geometry_version",1) not in (1,GEOMETRY_VERSION):
                 raise ValueError("unsupported_historical_room_geometry_revision")
             room = json.loads(cx.execute("SELECT data FROM room_surveys WHERE digest=?",(version["survey"],)).fetchone()[0])
         return revision, room, version
@@ -143,6 +164,8 @@ class RoomAtlas:
         return source
 
     def _source_transform(self, settings, room, links):
+        if "local_reference" in room:
+            return None
         if settings["registration"] == "surveyed_start":
             reg = range_metadata_for_room(room, settings["world_id"], settings.get("surveyed_start")).get("range_registration")
             return reg["T_enu_range"] if reg else None
@@ -213,6 +236,10 @@ class RoomAtlas:
         return None
 
     def _submaps(self, room, version):
+        if "local_reference" in room:
+            if self.local_frame is None:
+                raise ValueError("local_reference_archive_unavailable")
+            return self.local_frame.maps(room,version)
         maps = []
         for robot, settings in sorted(version["sources"].items()):
             source = self._source(robot,settings)
@@ -268,25 +295,29 @@ class RoomAtlas:
     def reference_surface(self, exclude):
         rev, room, version = self._snapshot(None)
         maps = [m for m in self._submaps(room,version) if m["robot_id"]!=exclude[0] and
-                m["method"] in ("gimbal_surveyed_start_enu","survey_pose_zero")]
+                m["method"] in ("gimbal_surveyed_start_enu","survey_pose_zero","local_reference")]
         cells = {}
-        for _,pose,frame in self._observations(maps):
+        for _,pose,frame in distinct_observations(self._observations(maps),Counter()):
             points = transform_points(pose,frame["ends"])
             for key,p in zip(np.floor(points/SURFACE_VOXEL_M).astype(int),points):
                 cells[tuple(key)] = p.tolist()
         return rev, list(cells.values())
 
-    def _geometry(self, maps, resolution):
-        cells, owners = {}, {}
+    def _geometry(self, maps, resolution, geometry_version=GEOMETRY_VERSION):
+        cells, owners, evidence = {}, {}, Counter()
         def observations():
-            for m,pose,frame in self._observations(maps):
+            frames = self._observations(maps)
+            if geometry_version >= 2:
+                frames = distinct_observations(frames,evidence)
+            for m,pose,frame in frames:
                 owner = (m["robot_id"],m["map_id"])
-                own = owners.setdefault(owner,set())
                 points = transform_points(pose,frame["ends"])
-                for key, point in zip(np.floor(points/SURFACE_VOXEL_M).astype(int),points):
-                    key = tuple(key)
+                provenance = frame.get("room_owners")
+                for i,(voxel,point) in enumerate(zip(np.floor(points/SURFACE_VOXEL_M).astype(int),points)):
+                    key = tuple(voxel)
                     cells[key] = point
-                    own.add(key)
+                    for origin in (provenance[i] if provenance is not None else [owner]):
+                        owners.setdefault(origin,set()).add(key)
                 yield pose,frame
         occupancy = occupancy_from_frames(observations(),resolution)
         keys = sorted(cells)
@@ -298,7 +329,7 @@ class RoomAtlas:
                               point_indices=sorted(by_key[k] for k in occupied if k in by_key))
                          for owner,occupied in sorted(owners.items())]
         surface = dict(points=points,voxel_count=len(cells),voxel_m=SURFACE_VOXEL_M,coordinate_frame="world",
-                       preview_complete=count==len(keys))
+                       preview_complete=count==len(keys),observation_evidence=dict(evidence))
         return dict(occupancy=occupancy,room_surface=surface,submaps=contributions)
 
     def _product(self, revision, room, version):
@@ -314,7 +345,7 @@ class RoomAtlas:
                     data = json.loads(zlib.decompress(row[0]))
                 else:
                     maps = self._submaps(room,version)
-                    data = self._geometry(maps,version["resolution_m"])
+                    data = self._geometry(maps,version["resolution_m"],version.get("geometry_version",1))
                     data["sources"] = maps
                     data["local"],data["preferred"] = self._local_previews(maps)
                     cx.execute("INSERT INTO room_cache VALUES(?,?,?) ON CONFLICT(room) DO UPDATE SET "
@@ -394,11 +425,14 @@ class RoomAtlas:
         rev,room,version = self._snapshot(rev)
         data = self._product(rev,room,version)
         maps = data["sources"]
-        metadata = dict(kind="metric_range_world",units="m",resolution_m=version["resolution_m"],
-                        coordinate_convention="east_north_up",room_survey=room,range_registration=dict(
-                            method="surveyed_start",range_world_id=self.world_id,room_world_id=self.world_id,
-                            survey_revision=room["survey_revision"],T_enu_range=np.eye(4).tolist(),scope="canonical_room_frame"),
+        metadata = dict(kind="metric_range_world",shared_room=True,units="m",resolution_m=version["resolution_m"],
                         source_revisions={r:s["revision"] for r,s in version["sources"].items()})
+        if "local_reference" in room:
+            metadata.update(coordinate_convention="x_forward_y_left_z_up",local_reference=room["local_reference"])
+        else:
+            metadata.update(coordinate_convention="east_north_up",room_survey=room,range_registration=dict(
+                method="surveyed_start",range_world_id=self.world_id,room_world_id=self.world_id,
+                survey_revision=room["survey_revision"],T_enu_range=np.eye(4).tolist(),scope="canonical_room_frame"))
         location = dict(graph.location())
         T = next((m["T_world_submap"] for m in maps if m["robot_id"]==self.robot and
                   m["map_id"]==location.get("map_id")),None)

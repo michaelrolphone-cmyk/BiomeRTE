@@ -221,7 +221,8 @@ class RangeWorld:
                             (self.world_id,*key)).fetchone()
                     full = json.loads(data)
                     frame = {name:full[name] for name in ("pose","ends","origins","sonar","angular_status","observed_at",
-                             "parked_view","archive_replay","projection") if name in full}
+                             "parked_view","archive_replay","projection","sensor","boot","capture_us",
+                             "receiver_id","sequence","zones") if name in full}
                     frame["zone_counts"] = Counter(v["status"] for v in full.get("zone_selection",{}).values())
                     frame["camera_source"] = (full.get("camera_rotation") or {}).get("source")
                     self._display_frames[key] = frame

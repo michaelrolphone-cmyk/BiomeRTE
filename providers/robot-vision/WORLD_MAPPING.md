@@ -32,6 +32,30 @@ Startup imports existing map/checkpoint identities into the world index. This re
 disconnected mapping attempts without pretending they share a coordinate frame. Historical
 map association does not establish geometric alignment; that still requires verified matches.
 
+## Shared rooms for the driving rover and spider
+
+In the Rover GUI, **World** opens the same room for either robot. The surveyed bedroom uses
+the measured room axes (east, north and up). Each robot keeps its original captures. A
+surveyed-start anchor or an independently verified geometric match places a local scan
+in World. Until placement succeeds, **Local** still opens the scan in its recorded frame.
+
+For a new space without a survey, select a captured submap and its recorded native revision
+as the room origin. Run the enrollment command from this directory on the mapping host,
+using the two existing provider state directories and a separate manifest for the new room.
+
+```sh
+python configure_shared_space.py --state "$rover_state" --state "$spider_state" \
+  --manifest "$new_room_manifest" --space-id "$new_room_id" \
+  --local-reference "$reference_robot" "$reference_source_world" "$reference_map" "$reference_revision"
+```
+
+The command previews enrollment. Add `--apply` during the providers' normal stopped-service
+configuration window, then start both providers. The reference frame has its forward, left
+and up axes at the chosen scan origin. Other captures enter this room after their measured
+surfaces align with independent room observations and held-out points confirm the fit.
+A scan with too little overlap stays available in Local. Use the original room manifest to
+return the providers to an already enrolled room.
+
 ## Offline video producer handoff
 
 Producer imports `WorldImportQueue` from `world_import.py`. The single running
@@ -259,3 +283,34 @@ Configure each participating LiDAR provider's `mapping.shared_space` with the sa
 Both providers serve the same ENU room ID, pinned revision, aggregate obstacle probabilities and surface coordinates through `robot.world.read`. Each room voxel occurs once. Per-submap point indices record which robots observed it. Qualified placements come from survey evidence or a validated geometric registration with a grounded reference. Unplaced captures remain available through `robot.map.obstacles` using their source world ID, submap ID and native revision. The current robot's localization and scan controls retain their robot identity.
 
 The metadata index beside the manifest records source revisions and survey versions. It caches one shared, rebuildable room product. Both readers can access either source through its SQLite archive while that robot is offline. Historical map revisions retain their original paths and frames.
+
+## Shared metric rooms
+
+Both robot-vision providers can read the same room through `robot.world.read`.
+A small SQLite index beside the room manifest pins each room revision to the
+source database revisions and alignment evidence that produced it. Range frames
+and original per-robot maps stay in their source databases. The room combines
+registered measurements in common metres. The Local view preserves each scan,
+including scans whose placement is still unknown. A historical local read uses
+the owner's `robot_id`, source `world_id`, `map_id` and original revision.
+
+Run `configure_shared_space.py` from the robot-vision installation to preview
+membership. For the commissioned bedroom and its two enrolled providers use
+
+```sh
+python configure_shared_space.py \
+  --state ~/.local/share/biome-robot-vision --state ~/.local/share/biome-spider-vision \
+  --survey ~/.local/share/biome-robot-vision/survey-world.json \
+  --source-survey-revision spider carpet-station-v1 \
+  --manifest ~/.local/share/biomerte-worlds/8f2a45a8-2761-4980-a1f8-d5492537f929/shared-room.json
+```
+
+Apply the same command with `--apply` while the two native vision services
+are stopped, then start them. Repeating enrollment preserves recorded geometry
+and existing ownership. Each survey keeps its own manifest.
+
+For an unsurveyed room, pass `--space-id ROOM_ID --local-reference OWNER
+SOURCE_WORLD MAP_ID SOURCE_REVISION` in place of the survey options and choose
+a manifest for that room. The selected archived scan must contain measured
+geometry. Its local forward/left/up axes define the new room origin. Other
+submaps appear in the room once geometric registration qualifies their pose.
