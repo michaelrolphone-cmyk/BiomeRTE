@@ -177,9 +177,12 @@ class Navigation:
         """Express the robot, targets and obstacles in the same pinned frame."""
         if not loc.get("valid"):
             raise ValueError("lost_localization")
-        if world is not self.world and loc.get("map_id") and loc.get("T_submap_body") is not None:
-            transform = world.submap_transform(self.graph.robot, loc["map_id"], revision)
-            if transform is not None:
+        if world is not self.world:
+            map_id = loc.get("map_id") or self.graph.map_id
+            transform = world.submap_transform(self.graph.robot, map_id, revision) if map_id else None
+            if transform is None:
+                raise ValueError("room_registration_required")
+            if loc.get("T_submap_body") is not None:
                 return np.asarray(transform) @ loc["T_submap_body"]
         if loc.get("world_id") != self.world.world_id or loc.get("T_world_body") is None:
             raise ValueError("lost_localization")

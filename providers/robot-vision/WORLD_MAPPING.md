@@ -251,3 +251,11 @@ estimated arrival position and tolerance. `stop REQUEST_ID` also works on a
 navigation trip. Trip observations and trajectory stay in the trip directory.
 Replaying a trip uses the original survey revision to verify its initial pose
 and subsequent positions.
+
+## Shared metric rooms
+
+Configure each participating LiDAR provider's `mapping.shared_space` with the same manifest path. The manifest identifies the physical survey and the native observation stores that contribute to that room. Each source records its robot ID, native world ID and database path. A source surveyed against a floor marker supplies its `surveyed_start` binding and the `source_survey_revision` recorded in its native zero links. A gimbal source with ENU surveyed starts uses `registration: "gimbal_surveyed_start_enu"`. Enrollment preserves the source's own origin and existing archives.
+
+Both providers serve the same ENU room ID, pinned revision, aggregate obstacle probabilities and surface coordinates through `robot.world.read`. Each room voxel occurs once. Per-submap point indices record which robots observed it. Qualified placements come from survey evidence or a validated geometric registration with a grounded reference. Unplaced captures remain available through `robot.map.obstacles` using their source world ID, submap ID and native revision. The current robot's localization and scan controls retain their robot identity.
+
+The metadata index beside the manifest records source revisions and survey versions. It caches one shared, rebuildable room product. Both readers can access either source through its SQLite archive while that robot is offline. Historical map revisions retain their original paths and frames.

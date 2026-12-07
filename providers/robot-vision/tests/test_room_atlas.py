@@ -27,7 +27,7 @@ class RoomAtlasTest(unittest.TestCase):
                              units="m",axes=["east","north","up"],features=[dict(kind="wall")],
                              reference=dict(T_enu_body=I,heading_deg=90),survey={},checkpoint=dict(received_at="t"))
         self.survey.write_text(json.dumps(self.baseline))
-        src = [dict(robot_id="spider",world_id="floor",registration="surveyed_start",
+        src = [dict(robot_id="spider",world_id="floor",registration="surveyed_start",source_survey_revision="floor-marker-v1",
                     surveyed_start=dict(range_world_id="floor",room_world_id=self.room_id,origin="floor_at_surveyed_start")),
                dict(robot_id="rover",world_id=self.room_id,registration="gimbal_surveyed_start_enu")]
         self.worlds = {}
@@ -114,3 +114,40 @@ class RoomAtlasTest(unittest.TestCase):
         current = self.read("rover")
         self.assertEqual(current["lidar_surfaces"]["room_surface"]["points"],[])
         self.assertEqual(self.read("rover",{"revision":orig["map"]["revision"]})["map"],orig["map"])
+
+    def test_unqualified_native_ancestors_do_not_place_unrelated_submaps(self):
+        self.add("rover",0,[0,0,1],mid="stray",first=True)
+        self.add("rover",0,[2,0,1],mid="surveyed")
+        world = self.worlds["rover"]
+        world.anchor_submap("rover","surveyed",I,3,"good-zero")
+        self.add("rover",0,[4,0,1],mid="derived")
+        ref = world.revision
+        world._write(lambda rev:world.db.execute("INSERT INTO range_links VALUES(?,?,?,?,?)",
+            (self.room_id,"rover","derived",rev,json.dumps(dict(T_world_submap=I,
+             method="lidar_neighbourhood_rigid_fit",reference_revision=ref)))))
+        payload = self.read("spider")
+        self.assertEqual(payload["lidar_surfaces"]["room_surface"]["points"],[[2,0,1]])
+        self.assertEqual({m["map_id"] for m in payload["unlocalized_submaps"]},{"stray","derived"})
+        self.assertIsNone(self.services["spider"].room_atlas.source_transform("rover",self.room_id))
+
+    def test_concurrent_subscribers_share_first_build_and_reopen_existing_revision(self):
+        self.add("spider",0,[.2,.1,.3],anchor=True)
+        from threading import Barrier, Lock
+        gate,lock,count = Barrier(2),Lock(),[]
+        compute = RoomAtlas._geometry
+        def build(atlas,*args):
+            with lock:
+                count.append(atlas.robot)
+            return compute(atlas,*args)
+        def read(robot):
+            gate.wait()
+            return self.read(robot)
+        with patch.object(RoomAtlas,"_geometry",build),ThreadPoolExecutor(2) as ex:
+            results = list(ex.map(read,self.services))
+        self.assertEqual(len(count),1)
+        self.assertEqual(results[0]["map"],results[1]["map"])
+        reopened = RoomAtlas(self.manifest,"rover",self.root/"rover.db",self.room_id)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.revision,results[0]["map"]["revision"])
+        with patch.object(reopened,"_geometry",side_effect=AssertionError("duplicate build")):
+            self.assertTrue(reopened.occupancy_rows())

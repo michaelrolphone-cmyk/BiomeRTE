@@ -52,6 +52,7 @@ class RoomNavigationTests(unittest.TestCase):
 
         atlas = rover.service.room_atlas
         atlas.submap_transform.return_value = None
+        atlas.source_transform.return_value = np.eye(4).tolist()
         rover.graph.location = Mock(return_value=dict(valid=True,map_id="local",world_id="survey",
                                                        T_world_body=np.eye(4).tolist()))
         with self.assertRaisesRegex(ValueError,"localized_home_pose_required"):

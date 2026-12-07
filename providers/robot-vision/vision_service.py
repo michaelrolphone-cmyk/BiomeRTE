@@ -1769,7 +1769,7 @@ class VisionService:
                     rev = inputs.get("revision")
                     if inputs.get("cursor"):
                         rev = room_atlas._page(inputs)[0]
-                    if rev is None or type(rev) is not int or rev >= FIRST_REVISION or "world_id" not in inputs:
+                    if rev is None or type(rev) is not int or rev >= FIRST_REVISION:
                         return room_atlas.read(operation, inputs, graph)
             if "world_id" in inputs and inputs["world_id"] != graph.world.world_id:
                 raise ValueError("unknown_range_world")

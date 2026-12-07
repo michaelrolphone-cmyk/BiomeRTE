@@ -16,6 +16,7 @@ from shared_room import SharedRoom, range_metadata_for_room
 
 # Separate the public room revision namespace from historical source revisions.
 FIRST_REVISION = 1 << 40
+GEOMETRY_VERSION = 1
 WORLD_PREVIEW = 32000
 LOCAL_PREVIEW = 25000
 
@@ -52,7 +53,8 @@ class RoomAtlas:
             if rid == robot and (wid != native_world or db != Path(native_path).expanduser().resolve()):
                 raise ValueError("shared_space_does_not_include_local_writer")
             self.sources[rid] = RangeWorld(db, wid, read_only=True)
-            self.settings[rid] = {k:item[k] for k in ("registration","surveyed_start") if k in item}
+            self.settings[rid] = dict(archive=str(db), **{k:item[k] for k in
+                ("registration","surveyed_start","source_survey_revision") if k in item})
         if robot not in self.sources:
             raise ValueError("shared_space_missing_local_writer")
         with self.connect() as cx:
@@ -91,7 +93,7 @@ class RoomAtlas:
     def _version(self):
         room, digest = self._survey()
         sources = {r:dict(self.settings[r], world_id=s.world_id, revision=s.revision) for r,s in self.sources.items()}
-        return room, packed(dict(survey=digest, sources=sources, resolution_m=self.resolution)), digest
+        return room, packed(dict(survey=digest, sources=sources, resolution_m=self.resolution, geometry_version=GEOMETRY_VERSION)), digest
 
     @property
     def revision(self):
@@ -124,6 +126,8 @@ class RoomAtlas:
             if row is None:
                 raise ValueError("unknown_shared_room_revision")
             version = json.loads(row[0])
+            if version.get("geometry_version",1) != GEOMETRY_VERSION:
+                raise ValueError("unsupported_historical_room_geometry_revision")
             room = json.loads(cx.execute("SELECT data FROM room_surveys WHERE digest=?",(version["survey"],)).fetchone()[0])
         return revision, room, version
 
@@ -133,7 +137,8 @@ class RoomAtlas:
 
     def _source(self, robot, settings):
         source = self.sources.get(robot)
-        if source is None or source.world_id != settings["world_id"]:
+        if (source is None or source.world_id != settings["world_id"] or
+                self.settings[robot]["archive"] != settings.get("archive")):
             raise ValueError("historical_shared_room_source_unavailable")
         return source
 
@@ -141,8 +146,9 @@ class RoomAtlas:
         if settings["registration"] == "surveyed_start":
             reg = range_metadata_for_room(room, settings["world_id"], settings.get("surveyed_start")).get("range_registration")
             return reg["T_enu_range"] if reg else None
-        if any(link.get("method") == "gimbal_surveyed_start_enu" and link.get("survey_revision")==room["survey_revision"]
-               for link in links.values()):
+        # Older unqualified origins or a previous survey revision cannot prove
+        # that this source world's frame is ENU everywhere.
+        if links and all(self._direct_enu(link,room) for link in links.values()):
             return np.eye(4).tolist()
         return None
 
@@ -155,25 +161,70 @@ class RoomAtlas:
         own = {k:v for k,v in links.items() if k[0] == robot}
         return self._source_transform(settings,room,own)
 
+    @staticmethod
+    def _direct_enu(link,room):
+        if link.get("survey_revision") != room["survey_revision"]:
+            return False
+        if link.get("method") == "gimbal_surveyed_start_enu":
+            return bool(link.get("zero_id"))
+        if link.get("method") == "shared_room_lidar_match" and link.get("room_world_id") == room["world_id"]:
+            return (link.get("T_enu_submap") is not None and
+                    np.allclose(rigid_transform(link["T_world_submap"]),rigid_transform(link["T_enu_submap"])))
+        return False
+
+    def _qualified_pose(self,source,settings,room,key,link,ancestry):
+        """A native fit used every linked target at its reference revision; each must share the basis."""
+        method = link.get("method")
+        tilt = link.get("survey_revision")
+        if method == "shared_room_lidar_match":
+            if link.get("room_world_id")==room["world_id"] and tilt==room["survey_revision"]:
+                return rigid_transform(link["T_enu_submap"])
+            return None
+        if method == "gimbal_surveyed_start_enu" and settings["registration"]=="gimbal_surveyed_start_enu":
+            return rigid_transform(link["T_world_submap"]) if self._direct_enu(link,room) else None
+        if method == "survey_pose_zero" and settings["registration"]=="surveyed_start":
+            if not link.get("zero_id") or tilt!=settings.get("source_survey_revision",room["survey_revision"]):
+                return None
+            registration = self._source_transform(settings,room,{})
+            if registration is not None:
+                return (np.asarray(registration) @ rigid_transform(link["T_world_submap"])).tolist()
+        if method != "lidar_neighbourhood_rigid_fit":
+            return None
+        pinned = link.get("reference_revision")
+        if type(pinned) is not int or pinned<0 or pinned>=settings["revision"]:
+            return None
+        if pinned not in ancestry:
+            ancestry[pinned] = None
+            prior = source.links(pinned)
+            if not prior:
+                return None
+            transforms = []
+            for other, target in prior.items():
+                if other[0] != key[0]:
+                    return None
+                physical = self._qualified_pose(source,dict(settings,revision=pinned),room,other,target,ancestry)
+                if physical is None:
+                    return None
+                transforms.append(np.asarray(physical) @ np.linalg.inv(rigid_transform(target["T_world_submap"])))
+            if all(np.allclose(t,transforms[0],atol=1e-5) for t in transforms[1:]):
+                ancestry[pinned] = transforms[0]
+        if ancestry[pinned] is not None:
+            return (ancestry[pinned] @ rigid_transform(link["T_world_submap"])).tolist()
+        return None
+
     def _submaps(self, room, version):
         maps = []
         for robot, settings in sorted(version["sources"].items()):
             source = self._source(robot,settings)
             rev = settings["revision"]
             links = {k:v for k,v in source.links(rev).items() if k[0] == robot}
-            align = self._source_transform(settings,room,links)
+            ancestry = {}
             for rid,mid,count,updated in source.submaps(rev):
                 if rid != robot:
                     continue
                 link = links.get((rid,mid),{})
                 method = link.get("method","awaiting_geometric_link")
-                transform = None
-                if method == "shared_room_lidar_match":
-                    if link.get("room_world_id")==self.world_id and link.get("survey_revision")==room["survey_revision"]:
-                        transform = rigid_transform(link["T_enu_submap"])
-                elif method in ("survey_pose_zero","gimbal_surveyed_start_enu","lidar_neighbourhood_rigid_fit") and align is not None and not (method=="gimbal_surveyed_start_enu" and
-                        link.get("survey_revision")!=room["survey_revision"]):
-                    transform = (np.asarray(align) @ rigid_transform(link["T_world_submap"])).tolist()
+                transform = self._qualified_pose(source,settings,room,(rid,mid),link,ancestry)
                 maps.append(dict(robot_id=rid,map_id=mid,keyframe_count=count,updated_revision=updated,
                                  source_world_id=source.world_id,source_revision=rev,
                                  method=method,T_world_submap=transform))
@@ -324,6 +375,8 @@ class RoomAtlas:
         wid = inputs.get("world_id")
         candidates = [(r,s) for r,s in self.sources.items() if wid in (None,s.world_id) and
                       inputs.get("robot_id",r) == r and any(r==robot and mid==m for robot,m,*_ in s.submaps(s.revision))]
+        if not candidates and mid==current_map and wid in (None,self.sources[self.robot].world_id):
+            candidates = [(self.robot,self.sources[self.robot])]
         if len(candidates)!=1:
             raise ValueError("unknown_or_ambiguous_source_submap")
         robot,source = candidates[0]
@@ -344,7 +397,7 @@ class RoomAtlas:
         metadata = dict(kind="metric_range_world",units="m",resolution_m=version["resolution_m"],
                         coordinate_convention="east_north_up",room_survey=room,range_registration=dict(
                             method="surveyed_start",range_world_id=self.world_id,room_world_id=self.world_id,
-                            survey_revision=room["survey_revision"],T_enu_range=np.eye(4).tolist()),
+                            survey_revision=room["survey_revision"],T_enu_range=np.eye(4).tolist(),scope="canonical_room_frame"),
                         source_revisions={r:s["revision"] for r,s in version["sources"].items()})
         location = dict(graph.location())
         T = next((m["T_world_submap"] for m in maps if m["robot_id"]==self.robot and
