@@ -91,6 +91,20 @@ class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await local_map_page(query,body)).status,200)
         query.assert_awaited_once_with(body)
 
+    async def test_explicit_room_world_passes_cursor_and_rejects_wrong_map(self):
+        from site_bridge import selected_world_page
+        from aiohttp import web
+        page = {'map': {'map_id': 'dining-room', 'revision': 8}, 'entities': [], 'next_cursor': None}
+        body = {'world': True, 'world_id': 'dining-room', 'cursor': '8/500'}
+        query = AsyncMock(return_value=page)
+        result = await selected_world_page(query, body)
+        self.assertEqual(json.loads(result.body)['data'], page)
+        query.assert_awaited_once_with('robot.world.read', {'world_id': 'dining-room', 'limit': 500, 'cursor': '8/500'})
+        with self.assertRaises(web.HTTPServiceUnavailable):
+            await selected_world_page(query, dict(body, world_id='other'))
+        with self.assertRaises(web.HTTPBadRequest):
+            await selected_world_page(query, dict(body, world_id='../other'))
+
     async def test_scan_receipt_exposes_its_native_map(self):
         pose = {'pan_deg': 0, 'tilt_deg': 0, 'scanning': True}
         scan = {'map_id': 'local-scan-1', 'stationary_scan': {'active': True}}

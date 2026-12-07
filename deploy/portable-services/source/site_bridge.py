@@ -100,6 +100,26 @@ async def native_local_map(inputs):
         return await paired_vision_query('robot.map.obstacles', page, robot_id=alternate)
 
 
+async def selected_world_page(query, body):
+    world = body.get('world_id')
+    if (set(body) - {'world', 'world_id', 'cursor'} or body.get('world') is not True or
+            not isinstance(world, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', world)):
+        raise web.HTTPBadRequest(text='Invalid world map request')
+    inputs = {'world_id': world, 'limit': 500}
+    if 'cursor' in body:
+        cursor = body['cursor']
+        if not isinstance(cursor, str) or not 0 < len(cursor) <= 30000:
+            raise web.HTTPBadRequest(text='Invalid world map cursor')
+        inputs['cursor'] = cursor
+    try:
+        data = await query('robot.world.read', inputs)
+    except (asyncio.TimeoutError, OSError, ClientError, RuntimeError, ValueError):
+        raise web.HTTPServiceUnavailable(text='Selected world map unavailable')
+    if not isinstance(data, dict) or (data.get('map') or {}).get('map_id') != world:
+        raise web.HTTPServiceUnavailable(text='Selected world was not returned')
+    return web.json_response({'type': 'world_snapshot', 'data': data})
+
+
 async def local_map_page(query, body):
     required = {'world_id', 'map_id'}
     if not isinstance(body, dict) or not required <= set(body) <= required | {'revision', 'cursor', 'robot_id'}:
@@ -363,6 +383,8 @@ class SiteBridge:
         async def snapshot(request):
             body = await request.json()
             if body.get('world') is True:
+                if 'world_id' in body:
+                    return await selected_world_page(paired_vision_query, body)
                 from biomerte.stream_router import decode
                 cached = self.rover.bootstrap.get('world_snapshot')
                 if cached is None:
