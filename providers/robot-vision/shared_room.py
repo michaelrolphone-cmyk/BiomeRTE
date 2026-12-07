@@ -18,6 +18,30 @@ DEPTH_GRID = dict(fov_horizontal_deg=45, fov_vertical_deg=45, valid_statuses=[5,
                   flip_x=True, flip_y=True, distance_semantics="axial_z")
 
 
+def range_metadata_for_room(room, range_world_id, binding):
+    metadata = {"room_survey": room}
+    if not isinstance(binding, dict) or (binding.get("range_world_id"), binding.get("room_world_id"),
+            binding.get("origin")) != (range_world_id, room["world_id"], "floor_at_surveyed_start"):
+        return metadata
+    if room["units"] != "m" or room["axes"] != ["east", "north", "up"]:
+        return metadata
+    ref = room["reference"]
+    pose = rigid_transform(ref["T_enu_body"])
+    # Range-world X is forward, Y left and Z up. The floor at the marked
+    # start is zero; sensor mounting height is already present in the scans.
+    frame = room["survey"].get("coordinate_frame", {})
+    floor = frame.get("floor_z", 0)
+    unit = frame.get("default_unit", "m")
+    if not isinstance(floor, (float, int)) or not math.isfinite(floor) or unit not in ("inches", "m"):
+        return metadata
+    yaw = math.radians(ref["heading_deg"])
+    c, s = math.cos(yaw), math.sin(yaw)
+    transform = [[s,-c,0,pose[0][3]], [c,s,0,pose[1][3]],
+                 [0,0,1,floor * (.0254 if unit == "inches" else 1.)], [0,0,0,1]]
+    metadata["range_registration"] = dict(range_world_id=range_world_id, room_world_id=room["world_id"],
+        survey_revision=room["survey_revision"], method="surveyed_start", T_enu_range=transform)
+    return metadata
+
 class SharedRoom:
     def __init__(self, path, state, robot_id):
         self.path = Path(path).expanduser()
@@ -52,28 +76,7 @@ class SharedRoom:
     def range_metadata(self, range_world_id, binding):
         """The room survives missing localization. Only the designated range origin is placed in it."""
         room = self.geometry(range_world_id)
-        metadata = {"room_survey": room}
-        if not isinstance(binding, dict) or (binding.get("range_world_id"), binding.get("room_world_id"),
-                binding.get("origin")) != (range_world_id, room["world_id"], "floor_at_surveyed_start"):
-            return metadata
-        if room["units"] != "m" or room["axes"] != ["east", "north", "up"]:
-            return metadata
-        ref = room["reference"]
-        pose = rigid_transform(ref["T_enu_body"])
-        # Range-world X is forward, Y left and Z up. The floor at the marked
-        # start is zero; sensor mounting height is already present in the scans.
-        frame = room["survey"].get("coordinate_frame", {})
-        floor = frame.get("floor_z", 0)
-        unit = frame.get("default_unit", "m")
-        if not isinstance(floor, (float, int)) or not math.isfinite(floor) or unit not in ("inches", "m"):
-            return metadata
-        yaw = math.radians(ref["heading_deg"])
-        c, s = math.cos(yaw), math.sin(yaw)
-        transform = [[s,-c,0,pose[0][3]], [c,s,0,pose[1][3]],
-                     [0,0,1,floor * (.0254 if unit == "inches" else 1.)], [0,0,0,1]]
-        metadata["range_registration"] = dict(range_world_id=range_world_id, room_world_id=room["world_id"],
-            survey_revision=room["survey_revision"], method="surveyed_start", T_enu_range=transform)
-        return metadata
+        return range_metadata_for_room(room, range_world_id, binding)
 
     @staticmethod
     def attitude(snapshot, now):

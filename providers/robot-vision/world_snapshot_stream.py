@@ -39,8 +39,10 @@ class WorldSnapshotFeed:
     def version(self):
         graph = getattr(self.service, "range_graph", None)
         stationary = None
-        if graph and not self.service.camera_mapping:
-            map_id, revision = graph.world.world_id, graph.world.revision
+        room = getattr(self.service, "room_atlas", None)
+        if graph and (room or not self.service.camera_mapping):
+            world = room or graph.world
+            map_id, revision = world.world_id, world.revision
             if getattr(graph,"stationary",None):
                 with graph.lock:
                     scan = graph.stationary.status()

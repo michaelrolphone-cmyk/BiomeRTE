@@ -1,0 +1,116 @@
+import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from range_world import RangeWorld
+from room_atlas import RoomAtlas
+from vision_service import VisionService
+from world_snapshot_stream import WorldSnapshotFeed, snapshot_message
+
+I = np.eye(4).tolist()
+
+
+class RoomAtlasTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.room_id = "room-A"
+        self.survey = self.root/"survey.json"
+        self.baseline = dict(world_id=self.room_id,schema="rover.survey.world/1",survey_revision=3,
+                             units="m",axes=["east","north","up"],features=[dict(kind="wall")],
+                             reference=dict(T_enu_body=I,heading_deg=90),survey={},checkpoint=dict(received_at="t"))
+        self.survey.write_text(json.dumps(self.baseline))
+        src = [dict(robot_id="spider",world_id="floor",registration="surveyed_start",
+                    surveyed_start=dict(range_world_id="floor",room_world_id=self.room_id,origin="floor_at_surveyed_start")),
+               dict(robot_id="rover",world_id=self.room_id,registration="gimbal_surveyed_start_enu")]
+        self.worlds = {}
+        self.services = {}
+        self.manifest = self.root/"rooms.json"
+        for row in src:
+            robot = row["robot_id"]
+            db = self.root/(robot+".db")
+            row["world_db"] = str(db)
+            world = self.worlds[robot] = RangeWorld(db,row["world_id"])
+            self.addCleanup(world.close)
+        self.manifest.write_text(json.dumps(dict(world_id=self.room_id,survey=str(self.survey),sources=src)))
+        for robot,world in self.worlds.items():
+            atlas = RoomAtlas(self.manifest,robot,self.root/(robot+".db"),world.world_id)
+            self.addCleanup(atlas.close)
+            graph = SimpleNamespace(world=world,location=lambda:dict(valid=False))
+            self.services[robot] = SimpleNamespace(room_atlas=atlas,range_graph=graph,
+                robot_identity={"robot_id":robot},primary_camera_role="front",camera_mapping=False,capabilities={"robot.world.read","robot.map.obstacles"},
+                map_id=robot+"-map",state_dir=self.root)
+
+    def add(self, robot, key, *points, mid=None, anchor=False, first=False):
+        world = self.worlds[robot]
+        mid = mid or robot+"-map"
+        frame = dict(key=key,pose=I,ends=list(points),origins=[[0,0,0] for p in points],observed_at=key+1)
+        zero = dict(robot_id=robot,map_id=mid,world_id=world.world_id,T_world_submap=I,
+                    survey_revision="floor-marker-v1",zero_id="start") if anchor else None
+        world.put_frames(robot,mid,[frame],anchor=zero,allow_first_origin=first)
+        return world.revision
+
+    def read(self,robot,inputs=None,operation="robot.world.read"):
+        return VisionService._query_core(self.services[robot],operation,inputs or {})
+
+    def test_both_robots_share_one_product_and_registration_pinned_to_original_observations(self):
+        p = [.51,.21,.12]
+        self.add("spider",0,p,anchor=True)
+        self.add("rover",0,p,[.61,.11,.27])
+        raw = self.read("rover")
+        self.assertEqual((raw["map"]["map_id"],raw["map"]["metadata"]["coordinate_convention"]),("room-A","east_north_up"))
+        self.assertEqual(raw["lidar_surfaces"]["room_surface"]["points"],[p])
+        self.assertEqual([m["map_id"] for m in raw["unlocalized_submaps"]],["rover-map"])
+        rev = raw["map"]["revision"]
+        self.worlds["rover"].anchor_submap("rover","rover-map",I,3,"physical-zero")
+        rover = self.read("rover")
+        with patch.object(self.services["spider"].room_atlas,"_geometry",side_effect=AssertionError("recomputed")):
+            spider = self.read("spider")
+        self.assertEqual(rover["map"],spider["map"])
+        self.assertEqual(rover["entities"],spider["entities"])
+        surf = rover["lidar_surfaces"]
+        self.assertEqual(surf["room_surface"]["voxel_count"],2)
+        self.assertEqual([s["point_indices"] for s in surf["submaps"]],[[0,1],[0]])
+        self.assertEqual(surf["preferred_local_map_ids"],{"rover":"rover-map","spider":"spider-map"})
+        with ThreadPoolExecutor(2) as ex:
+            results = list(ex.map(lambda s:self.read(s,{"revision":rev}),self.services))
+        self.assertTrue(all(r["lidar_surfaces"]["room_surface"]["points"]==[p] for r in results))
+        self.assertEqual(self.worlds["rover"].revision,2)
+        self.assertEqual(self.worlds["spider"].revision,1)
+        # The metadata index contains no copy of the source sensor archive.
+        with self.services["rover"].room_atlas.connect() as cx:
+            self.assertIsNone(cx.execute("SELECT name FROM sqlite_master WHERE name='range_frames'").fetchone())
+
+    def test_old_source_archives_and_new_peer_updates_through_normal_entry_points(self):
+        old = self.add("rover",0,[1.2,.3,.5])
+        before = WorldSnapshotFeed(self.services["rover"]).version()
+        self.add("spider",0,[.2,.3,.5],anchor=True)
+        after = WorldSnapshotFeed(self.services["rover"]).version()
+        self.assertGreater(after[1],before[1])
+        world = snapshot_message(lambda op,args:self.read("rover",args,op),limit=1)
+        self.assertEqual(world["data"]["cell_count"],len(world["data"]["entities"]))
+        self.add("rover",1,[1.1,.6,.2])
+        for robot in self.services:
+            pin = self.read(robot,dict(map_id="rover-map",revision=old,world_id=self.room_id),"robot.map.obstacles")
+            self.assertEqual(pin["lidar_surface"]["points"],[[1.2,.3,.5]])
+        with self.assertRaises(ValueError):
+            self.read("rover",dict(map_id="rover-map",world_id="wrong"),"robot.map.obstacles")
+
+    def test_survey_changes_revoke_mismatched_gimbal_alignment_and_preserve_pinned_survey(self):
+        self.add("rover",0,[1,2,3])
+        self.worlds["rover"].anchor_submap("rover","rover-map",I,3,"zero")
+        self.add("spider",0,[11,22,33],mid="unqualified",first=True)
+        orig = self.read("spider")
+        self.assertEqual(orig["lidar_surfaces"]["room_surface"]["points"],[[1,2,3]])
+        self.baseline["survey_revision"] = 4
+        self.survey.write_text(json.dumps(self.baseline))
+        current = self.read("rover")
+        self.assertEqual(current["lidar_surfaces"]["room_surface"]["points"],[])
+        self.assertEqual(self.read("rover",{"revision":orig["map"]["revision"]})["map"],orig["map"])
