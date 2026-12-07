@@ -5,12 +5,12 @@ import tempfile
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import call, AsyncMock, patch
 
 from aiohttp import web
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy/portable-services/source'))
-from site_bridge import gimbal_control, local_map_page, native_gimbal
+from site_bridge import gimbal_control, local_map_page, native_gimbal, native_local_map
 
 
 class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
@@ -75,6 +75,21 @@ class GimbalBridgeTests(unittest.IsolatedAsyncioTestCase):
                 await local_map_page(query, bad)
         query.return_value = {**response, 'map_id': 'other-map'}
         self.assertEqual((await local_map_page(query, request)).status, 503)
+
+    async def test_source_owner_archive_survives_offline_original_provider(self):
+        body = {'world_id':'carpet', 'map_id':'session', 'revision':3, 'robot_id':'spider'}
+        page = {**body, 'limit':1000}
+        with patch('site_bridge.paired_vision_query', new=AsyncMock(side_effect=[OSError(),{'ok':True}])) as query:
+            self.assertEqual(await native_local_map(body), {'ok':True})
+        self.assertEqual(query.await_args_list,[
+            call('robot.map.obstacles',page,robot_id='spider'),call('robot.map.obstacles',page,robot_id='rover')])
+        with self.assertRaises(web.HTTPBadRequest):
+            await local_map_page(query, dict(body,robot_id='../unpaired'))
+        query.reset_mock()
+        query.return_value = {'world_id':'carpet', 'map_id':'session','revision':3,'lidar_surface':{}}
+        query.side_effect = None
+        self.assertEqual((await local_map_page(query,body)).status,200)
+        query.assert_awaited_once_with(body)
 
     async def test_scan_receipt_exposes_its_native_map(self):
         pose = {'pan_deg': 0, 'tilt_deg': 0, 'scanning': True}
