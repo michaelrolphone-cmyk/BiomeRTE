@@ -9,11 +9,20 @@ from range_world import transform_points
 def acquisition_key(item):
     owner, _, frame = item
     boot, head, tick = frame.get("boot"), frame.get("sensor"), frame.get("capture_us")
-    if (not isinstance(boot,str) or not boot or not isinstance(head,str) or not head or
-            type(tick) is not int or tick<0 or frame.get("sonar")):
+    if frame.get("sonar"):
         return None
-    # The same tick is independent on another robot, receiver, physical head or boot.
-    return owner["robot_id"],owner["source_world_id"],frame.get("receiver_id"),head,boot,tick
+    source = owner["robot_id"],owner["source_world_id"]
+    if isinstance(boot,str) and boot and isinstance(head,str) and head and type(tick) is int and tick>=0:
+        # A tick is independent on another receiver, physical head or boot.
+        return ("exposure",*source,frame.get("receiver_id"),head,boot,tick)
+    view,first = frame.get("parked_view"),frame.get("capture_monotonic_us")
+    if (isinstance(view,list) and len(view)==5 and all(isinstance(v,str) and v for v in view[:3])
+            and all(type(v) in (int,float) for v in view[3:]) and type(first) is int and first>=0):
+        # A settled native view is a consensus over repeated range ticks. Bind
+        # its session, receiver, boot, angles and first acquisition; two sweeps
+        # visiting the same angle are independent.
+        return ("settled_view",*source,*view,first)
+    return None
 
 
 def projected_rays(pose, frame):
@@ -32,11 +41,19 @@ def same_placed_exposure(a,b):
             and np.allclose(ab,bb,atol=1e-5,rtol=0))
 
 
-def one_exposure(items, stats):
+def one_observation(items, kind, stats):
     if len(items)==1:
         return items[0]
-    stats["repeated_exposures"] += 1
+    stats["repeated_exposures" if kind=="exposure" else "repeated_settled_views"] += 1
     stats["duplicate_frames"] += len(items)-1
+    if kind=="settled_view":
+        qualified = [item for item in items if item[2].get("camera_source")=="camera_pure_rotation"]
+        provisional = [item for item in items if item[2].get("angular_status")=="commanded_gimbal"]
+        if qualified and provisional and len(qualified)+len(provisional)==len(items):
+            stats["superseded_commanded_frames"] += len(provisional)
+            items = qualified
+            if len(items)==1:
+                return items[0]
     if not all(same_placed_exposure(items[0],other) for other in items[1:]):
         # In the absence of a witnessed replacement, chronology of a replay is
         # not evidence that one of two competing reconstructions is correct.
@@ -80,8 +97,8 @@ def distinct_observations(items, stats):
             yield item
         else:
             groups[key].append(item)
-    stats["identified_exposures"] = len(groups)
-    for items in groups.values():
-        resolved = one_exposure(items,stats)
+    for key,items in groups.items():
+        stats["identified_exposures" if key[0]=="exposure" else "identified_settled_views"] += 1
+        resolved = one_observation(items,key[0],stats)
         if resolved is not None:
             yield resolved

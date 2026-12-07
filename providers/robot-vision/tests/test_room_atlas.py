@@ -177,3 +177,22 @@ class RoomAtlasTest(unittest.TestCase):
         self.assertEqual(hits,3)  # One recording + distinct head + distinct boot.
         provenance = {m["map_id"]:m["point_indices"] for m in result["lidar_surfaces"]["submaps"]}
         self.assertEqual(provenance,{"a":[0],"a-replay":[0,1]})
+
+    def test_copied_gimbal_view_uses_measured_angles_and_keeps_independent_sweep(self):
+        world = self.worlds["rover"]
+        for mid,session,source,point in [("original","s1","commanded_gimbal",[.6,.6,.3]),
+                ("qualified","s1","camera_pure_rotation",[.8,.1,.3]),
+                ("new","s2","camera_pure_rotation",[.8,.1,.3])]:
+            frame = dict(key=0,pose=I,origins=[[0,0,0]],ends=[point],zones=[43],
+                parked_view=[session,"front-receiver","physical-boot",10,5],
+                capture_monotonic_us=1000,angular_status=source)
+            if source=="camera_pure_rotation":
+                frame["camera_rotation"] = {"source":source}
+            world.put_frames("rover",mid,[frame],allow_first_origin=False)
+            world.anchor_submap("rover",mid,I,3,"qualified-"+mid)
+        result=self.read("spider")
+        surface=result["lidar_surfaces"]["room_surface"]
+        self.assertEqual(surface["points"],[[.8,.1,.3]])
+        self.assertEqual(max(o["data"]["hits"] for o in result["entities"]),2)
+        self.assertEqual(surface["observation_evidence"],dict(placed_frames=3,identified_settled_views=2,
+            repeated_settled_views=1,duplicate_frames=1,superseded_commanded_frames=1))
