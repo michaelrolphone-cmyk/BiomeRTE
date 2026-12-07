@@ -139,10 +139,12 @@ class RoomRelocalizer:
         world = self.graph.world
         revision = world.revision
         frame = getattr(self.atlas,"local_frame",None)
+        saved = world.links(revision)
         if frame:
             linked = {(frame.ref["robot_id"],frame.ref["map_id"])}
         else:
-            linked = world.links(revision)
+            linked = {k for k,link in saved.items() if link.get("method")!="shared_room_lidar_match" or
+                      not hasattr(self.atlas,"native_fit_valid") or self.atlas.native_fit_valid(*k,link)}
         maps = [(map_id,count,rev) for owner,map_id,count,rev in world.submaps(revision)
                 if owner == self.robot and (owner,map_id) not in linked and count >= 2]
         if not maps:
@@ -173,21 +175,25 @@ class RoomRelocalizer:
             if self.atlas.reference_version(exclude=(self.robot,map_id)) != foreign_version:
                 return
             if evidence:
+                if hasattr(self.atlas,"reference_witnesses"):
+                    evidence["reference_sources"] = self.atlas.reference_witnesses(ref_revision,(self.robot,map_id))
+                    if not evidence["reference_sources"]:
+                        continue
                 if frame:
                     frame.save(self.robot,map_id,source_rev,ref_revision,evidence)
                 else:
-                    self._link(map_id, source_rev, ref_revision, survey_revision, basis, evidence)
+                    self._link(map_id, source_rev, ref_revision, survey_revision, basis, evidence, saved.get((self.robot,map_id)))
             self.tried[map_id] = token
             return  # At most one global fit per worker cycle.
 
-    def _link(self, map_id, source_rev, ref_revision, survey_revision, basis, evidence):
+    def _link(self, map_id, source_rev, ref_revision, survey_revision, basis, evidence, previous):
         world = self.graph.world
         enu = np.asarray(rigid_transform(evidence["T_world_submap"]))
         def insert(revision):
             # Both checks execute inside BEGIN IMMEDIATE. Replays and surveyed resets take precedence.
             row = world.db.execute("SELECT MAX(rev) FROM range_frames WHERE world=? AND robot=? AND map=?",
                                    (world.world_id,self.robot,map_id)).fetchone()
-            if row[0] != source_rev or (self.robot,map_id) in world.links(revision):
+            if row[0] != source_rev or world.links(revision).get((self.robot,map_id)) != previous:
                 raise _ChangedCapture
             link = dict(evidence, method="shared_room_lidar_match", room_world_id=self.atlas.world_id,
                         survey_revision=survey_revision, reference_revision=ref_revision,

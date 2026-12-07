@@ -1,6 +1,7 @@
 """An explicitly selected, immutable range submap defines a metric room without a survey."""
 import hashlib
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -23,11 +24,41 @@ def validate_reference(root, reference):
             (root["robot_id"],root["world_id"]) != (reference["robot_id"],reference["world_id"]) or
             not isinstance(reference["map_id"],str) or not reference["map_id"]):
         raise ValueError("invalid_local_reference")
-    world = RangeWorld(root["world_db"],root["world_id"],read_only=True)
+    world = RangeWorld(Path(root["world_db"]).expanduser().resolve(strict=True),root["world_id"],read_only=True)
     try:
         pinned_source(world,reference)
     finally:
         world.close()
+
+
+def same_observation_basis(archive, robot, mid, pinned, current):
+    """Adding observations preserves the gauge. Check any rewritten pre-existing frame separately."""
+    if current < pinned:
+        return False
+    if current == pinned:
+        return True
+    base = (archive.world_id,robot,mid)
+    with archive.lock:
+        changed = list(archive.db.execute(
+            "SELECT DISTINCT n.key FROM range_frames n WHERE n.world=? AND n.robot=? AND n.map=? "
+            "AND n.rev>? AND n.rev<=? AND EXISTS (SELECT 1 FROM range_frames o WHERE o.world=n.world "
+            "AND o.robot=n.robot AND o.map=n.map AND o.key=n.key AND o.rev<=?)", (*base,pinned,current,pinned)))
+        for key, in changed:
+            sql = ("SELECT data FROM range_frames WHERE world=? AND robot=? AND map=? AND key=? AND rev<=? "
+                   "ORDER BY rev DESC LIMIT 1")
+            a,b = (json.loads(archive.db.execute(sql,(*base,key,rev)).fetchone()[0]) for rev in (pinned,current))
+            for field in ("pose", "projection", "head_mount", "commanded_mount", "angular_status",
+                          "parked_view", "boot_id", "rig_revision", "acquisition_id"):
+                if a.get(field) != b.get(field):
+                    return False
+            old, new = a.get("zone_rays",{}), b.get("zone_rays",{})
+            if any(new.get(k)!=ray for k,ray in old.items()):
+                return False
+            # Stationary range consensus may refine an existing zone and add others.
+            # A replaced body-frame scan outside that schema has no proof of continuity.
+            if not old and (a.get("ends")!=b.get("ends") or a.get("origins")!=b.get("origins")):
+                return False
+    return True
 
 
 class LocalRoomReference:
@@ -43,7 +74,7 @@ class LocalRoomReference:
             db.execute("""CREATE TABLE IF NOT EXISTS room_local_matches(
                 id INTEGER PRIMARY KEY, frame TEXT NOT NULL, robot TEXT NOT NULL, archive TEXT NOT NULL,
                 map TEXT NOT NULL, source_revision INTEGER NOT NULL, reference_revision INTEGER NOT NULL,
-                evidence TEXT NOT NULL, UNIQUE(frame,robot,archive,map,source_revision))""")
+                evidence TEXT NOT NULL, UNIQUE(frame,robot,archive,map,source_revision,reference_revision))""")
 
     def revision(self):
         with self.atlas.connect() as db:
@@ -92,15 +123,19 @@ class LocalRoomReference:
                 row = dict(robot_id=robot,map_id=mid,source_world_id=source.world_id,
                            method="awaiting_geometric_link",T_world_submap=None)
                 if (robot,source.world_id,mid)==(ref["robot_id"],ref["world_id"],ref["map_id"]):
-                    native_rev = ref["revision"]
-                    _,_,count,updated = pinned_source(source,ref)
-                    row.update(method="local_reference",T_world_submap=np.eye(4).tolist())
+                    if same_observation_basis(source,robot,mid,ref["revision"],native_rev):
+                        row.update(method="local_reference",T_world_submap=np.eye(4).tolist())
+                    else:
+                        row.update(method="reference_basis_changed")
                 elif (robot,settings["archive"],mid) in matches:
-                    native_rev,rrev,proof = matches[(robot,settings["archive"],mid)]
-                    count,updated = next((c,u) for r,m,c,u in source.submaps(native_rev) if (r,m)==(robot,mid))
-                    row.update(method="room_lidar_match",T_world_submap=proof["T_room_submap"],
-                               registration_evidence={k:v for k,v in proof.items() if k!="T_room_submap"},
-                               reference_revision=rrev)
+                    accepted,rrev,proof = matches[(robot,settings["archive"],mid)]
+                    if (same_observation_basis(source,robot,mid,accepted,native_rev) and
+                            self.atlas.reference_still_valid(proof,room,version)):
+                        row.update(method="room_lidar_match",T_world_submap=proof["T_room_submap"],
+                                   registration_evidence={k:v for k,v in proof.items() if k!="T_room_submap"},
+                                   reference_revision=rrev)
+                    else:
+                        row.update(method="awaiting_geometric_requalification")
                 row.update(source_revision=native_rev, keyframe_count=count, updated_revision=updated)
                 maps.append(row)
         return maps

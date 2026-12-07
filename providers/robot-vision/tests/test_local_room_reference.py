@@ -77,6 +77,46 @@ class LocalRoomTests(unittest.TestCase):
         self.assertEqual(old["submaps"],b.read("robot.world.read",{"revision":v},gb)["submaps"])
         self.assertIsNone(a.source_transform("spider","private-spider"))
 
+    def test_new_observations_grow_both_layers_and_reference_replay_invalidates_only_new_reads(self):
+        atlas,graph = self.open("spider")
+        rel = RoomRelocalizer(SimpleNamespace(range_graph=graph,robot_definition={}),atlas)
+        rel.check()
+        rel.check()
+        def read(**args):
+            return atlas.read("robot.world.read",args,graph)
+        accepted = read()
+        rev = accepted["map"]["revision"]
+        count = accepted["lidar_surfaces"]["room_surface"]["voxel_count"]
+        for robot,mid,point in [("rover","reference",[4.,1.,2.]),("spider","peer",[4.,3.,3.])]:
+            self.archives[robot].put_frames(robot,mid,[dict(key=2,pose=np.eye(4).tolist(),
+                ends=[point],origins=[[0.,0.,0.]])])
+        grown = read()
+        self.assertEqual(grown["lidar_surfaces"]["room_surface"]["voxel_count"],count+2)
+        self.assertEqual(read(revision=rev)["lidar_surfaces"]["room_surface"],accepted["lidar_surfaces"]["room_surface"])
+        old = self.archives["rover"].frames(self.archives["rover"].revision,"rover","reference")
+        f = next(iter(old.values()))
+        self.archives["rover"].put_frames("rover","reference",[dict(f,pose=planar(0.,.3,.2).tolist())])
+        current = read()
+        self.assertEqual(current["lidar_surfaces"]["room_surface"]["voxel_count"],0)
+        self.assertEqual({m["map_id"] for m in current["unlocalized_submaps"]},{"peer","reference","unrelated"})
+        self.assertEqual(read(revision=grown["map"]["revision"])["lidar_surfaces"],grown["lidar_surfaces"])
+
+    def test_peer_replay_requires_replacement_fit_without_changing_room_origin(self):
+        atlas,graph = self.open("spider")
+        rel = RoomRelocalizer(SimpleNamespace(range_graph=graph,robot_definition={}),atlas)
+        rel.check()
+        rel.check()
+        original = atlas.submap_transform("spider","peer")
+        self.assertIsNotNone(original)
+        v = atlas.revision
+        new_pose = planar(-.8,.6,-.2)
+        self.capture("spider","peer",transform_points(np.linalg.inv(new_pose),self.points))
+        self.assertIsNone(atlas.submap_transform("spider","peer"))
+        rel.check()
+        np.testing.assert_allclose(atlas.submap_transform("spider","peer"),new_pose,atol=.015)
+        np.testing.assert_allclose(atlas.submap_transform("spider","peer",v),original)
+        np.testing.assert_array_equal(atlas.submap_transform("rover","reference"),np.eye(4))
+
     def test_explicit_reference_is_required_and_enrollment_and_measured_geometry_are_validated(self):
         for bad in [dict(self.ref,map_id="missing"),dict(self.ref,revision=200),dict(self.ref,world_id="workshop")]:
             self.manifest.write_text(json.dumps(dict(self.spec,local_reference=bad)))

@@ -182,6 +182,10 @@ class RoomAtlas:
             return None
         links = self._source(robot,settings).links(settings["revision"])
         own = {k:v for k,v in links.items() if k[0] == robot}
+        if any(link.get("method")=="shared_room_lidar_match" and
+               self._qualified_pose(self._source(robot,settings),settings,room,key,link,{},version) is None
+               for key,link in own.items()):
+            return None
         return self._source_transform(settings,room,own)
 
     @staticmethod
@@ -195,13 +199,17 @@ class RoomAtlas:
                     np.allclose(rigid_transform(link["T_world_submap"]),rigid_transform(link["T_enu_submap"])))
         return False
 
-    def _qualified_pose(self,source,settings,room,key,link,ancestry):
+    def _qualified_pose(self,source,settings,room,key,link,ancestry,version=None):
         """A native fit used every linked target at its reference revision; each must share the basis."""
         method = link.get("method")
         tilt = link.get("survey_revision")
         if method == "shared_room_lidar_match":
-            if link.get("room_world_id")==room["world_id"] and tilt==room["survey_revision"]:
-                return rigid_transform(link["T_enu_submap"])
+            if link.get("room_world_id")==room["world_id"] and tilt==room["survey_revision"] and version:
+                from local_room_reference import same_observation_basis
+                if (self.reference_still_valid(link,room,version) and
+                        same_observation_basis(source,key[0],key[1],link["source_revision"],
+                                               version["sources"][key[0]]["revision"])):
+                    return rigid_transform(link["T_enu_submap"])
             return None
         if method == "gimbal_surveyed_start_enu" and settings["registration"]=="gimbal_surveyed_start_enu":
             return rigid_transform(link["T_world_submap"]) if self._direct_enu(link,room) else None
@@ -225,7 +233,7 @@ class RoomAtlas:
             for other, target in prior.items():
                 if other[0] != key[0]:
                     return None
-                physical = self._qualified_pose(source,dict(settings,revision=pinned),room,other,target,ancestry)
+                physical = self._qualified_pose(source,dict(settings,revision=pinned),room,other,target,ancestry,version)
                 if physical is None:
                     return None
                 transforms.append(np.asarray(physical) @ np.linalg.inv(rigid_transform(target["T_world_submap"])))
@@ -234,6 +242,51 @@ class RoomAtlas:
         if ancestry[pinned] is not None:
             return (ancestry[pinned] @ rigid_transform(link["T_world_submap"])).tolist()
         return None
+
+    def reference_witnesses(self, revision, exclude):
+        _, room, version = self._snapshot(revision)
+        maps = self._submaps(room,version)
+        return [dict(robot_id=m["robot_id"],world_id=m["source_world_id"],map_id=m["map_id"],
+                     source_revision=m["source_revision"],T_room_submap=m["T_world_submap"],
+                     archive_sha256=hashlib.sha256(version["sources"][m["robot_id"]]["archive"].encode()).hexdigest())
+                for m in maps if m["robot_id"]!=exclude[0] and m["T_world_submap"] is not None
+                and m["method"] in ("gimbal_surveyed_start_enu","survey_pose_zero","local_reference")]
+
+    def reference_still_valid(self, proof, room, version):
+        from local_room_reference import same_observation_basis
+        anchors = proof.get("reference_sources",[])
+        if not anchors:
+            return False
+        for anchor in anchors:
+            robot, mid = anchor["robot_id"], anchor["map_id"]
+            settings = version["sources"].get(robot,{})
+            if (settings.get("world_id") != anchor["world_id"] or
+                    hashlib.sha256(settings["archive"].encode()).hexdigest()!=anchor["archive_sha256"]):
+                return False
+            source = self._source(robot,settings)
+            if "local_reference" in room:
+                root = room["local_reference"]
+                if ((root["robot_id"],root["world_id"],root["map_id"]) != (robot,source.world_id,mid)
+                        or not same_observation_basis(source,robot,mid,root["revision"],settings["revision"])):
+                    return False
+                transform = np.eye(4)
+            else:
+                link = source.links(settings["revision"]).get((robot,mid),{})
+                if link.get("method") not in ("gimbal_surveyed_start_enu","survey_pose_zero"):
+                    return False
+                transform = self._qualified_pose(source,settings,room,(robot,mid),link,{})
+            if (transform is None or not np.allclose(transform,anchor["T_room_submap"],atol=1e-8,rtol=0)
+                    or not same_observation_basis(source,robot,mid,anchor["source_revision"],settings["revision"])):
+                return False
+        return True
+
+    def native_fit_valid(self, robot, mid, link, revision=None):
+        from local_room_reference import same_observation_basis
+        _, room, version = self._snapshot(revision)
+        settings = version["sources"].get(robot)
+        return bool(settings and self.reference_still_valid(link,room,version) and
+                    same_observation_basis(self._source(robot,settings),robot,mid,
+                                           link["source_revision"],settings["revision"]))
 
     def _submaps(self, room, version):
         if "local_reference" in room:
@@ -251,7 +304,9 @@ class RoomAtlas:
                     continue
                 link = links.get((rid,mid),{})
                 method = link.get("method","awaiting_geometric_link")
-                transform = self._qualified_pose(source,settings,room,(rid,mid),link,ancestry)
+                transform = self._qualified_pose(source,settings,room,(rid,mid),link,ancestry,version)
+                if method=="shared_room_lidar_match" and transform is None:
+                    method = "awaiting_geometric_requalification"
                 maps.append(dict(robot_id=rid,map_id=mid,keyframe_count=count,updated_revision=updated,
                                  source_world_id=source.world_id,source_revision=rev,
                                  method=method,T_world_submap=transform))
@@ -263,12 +318,11 @@ class RoomAtlas:
                      if m["robot_id"]==robot and m["map_id"]==map_id),None)
 
     def source_places(self, revision=None):
-        _, room, version = self._snapshot(revision)
+        revision, room, version = self._snapshot(revision)
         result = []
         for robot, settings in version["sources"].items():
             source = self._source(robot,settings)
-            align = self._source_transform(settings,room,{k:v for k,v in source.links(settings["revision"]).items()
-                                                          if k[0] == robot})
+            align = self.source_transform(robot,source.world_id,revision)
             if align is None:
                 continue
             with source.lock:

@@ -115,6 +115,40 @@ class RoomAtlasTest(unittest.TestCase):
         self.assertEqual(current["lidar_surfaces"]["room_surface"]["points"],[])
         self.assertEqual(self.read("rover",{"revision":orig["map"]["revision"]})["map"],orig["map"])
 
+    def test_peer_alignment_is_requalified_after_the_reference_geometry_is_reprojected(self):
+        import threading
+        from range_pose_graph import planar
+        from range_world import transform_points
+        from room_relocalization import RoomRelocalizer
+        from test_room_relocalization import three_surfaces
+        points = three_surfaces()
+        pose = planar(.7, -.42, .45)
+        dst = transform_points(pose,points)
+        for key, part in enumerate(np.array_split(dst,2)):
+            self.add("spider",key,*part.tolist(),anchor=True)
+        for key, part in enumerate(np.array_split(points,2)):
+            self.add("rover",key,*part.tolist())
+        service = self.services["rover"]
+        atlas = service.room_atlas
+        service.shared_room, service.config = atlas.shared, {}
+        service.robot_definition = dict(model_id="rover-c3-gimbal-v1")
+        graph = service.range_graph
+        graph.robot, graph.stationary, graph.lock = "rover",None,threading.RLock()
+        worker = RoomRelocalizer(service,atlas)
+        worker.check()
+        v = atlas.revision
+        np.testing.assert_allclose(atlas.submap_transform("rover","rover-map"),pose,atol=.02)
+        self.add("spider",2,[4.,4.,4.])
+        np.testing.assert_allclose(atlas.submap_transform("rover","rover-map"),pose,atol=.02)
+        rotation = planar(-.7,.1,-.13)
+        target = self.worlds["spider"]
+        saved = target.frames(target.revision,"spider","spider-map")
+        target.put_frames("spider","spider-map",[dict(f,pose=rotation.tolist()) for f in saved.values()])
+        self.assertIsNone(atlas.submap_transform("rover","rover-map"))
+        worker.check()
+        np.testing.assert_allclose(atlas.submap_transform("rover","rover-map"),rotation@pose,atol=.02)
+        np.testing.assert_allclose(atlas.submap_transform("rover","rover-map",v),pose,atol=.02)
+
     def test_unqualified_native_ancestors_do_not_place_unrelated_submaps(self):
         self.add("rover",0,[0,0,1],mid="stray",first=True)
         self.add("rover",0,[2,0,1],mid="surveyed")
