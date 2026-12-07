@@ -14,7 +14,7 @@ class SharedSpaceConfigurationTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.survey = self.root / "survey.json"
         self.manifest = self.root / "canonical" / "room.json"
-        self.survey.write_text(json.dumps(dict(schema="rover.survey.world/1", world_id="room", units="m",
+        self.survey.write_text(json.dumps(dict(schema="rover.survey.world/1", world_id="room", units="m", survey_revision="survey3",
                                                 axes=["east","north","up"], reference={"heading_deg":0})))
         self.states = []
         for robot, world in (("spider","carpet"),("rover","room")):
@@ -48,6 +48,7 @@ class SharedSpaceConfigurationTest(unittest.TestCase):
         self.assertEqual(db.read_bytes(),original)
         self.assertEqual({s["robot_id"]:s["registration"] for s in json.loads(self.manifest.read_bytes())["sources"]},
                          {"spider":"surveyed_start","rover":"gimbal_surveyed_start_enu"})
+        self.assertEqual(json.loads(self.manifest.read_bytes())["sources"][1]["source_survey_revision"], "survey3")
         for state in self.states:
             c=json.loads((state/"config.json").read_bytes())
             self.assertEqual(c["mapping"]["shared_space"],str(self.manifest))

@@ -14,7 +14,7 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def source(state, room):
+def source(state, room, anchor_revisions):
     config = read(state / "config.json")
     robot = robot_identity(config)["robot_id"]
     mapping = config["mapping"]
@@ -33,11 +33,12 @@ def source(state, room):
         if not isinstance(binding, dict) or (binding.get("range_world_id"), binding.get("room_world_id"),
                 binding.get("origin")) != (item["world_id"], room["world_id"], "floor_at_surveyed_start"):
             raise ValueError(f"{robot} lacks a surveyed-start binding for this room")
-        item.update(registration="surveyed_start", surveyed_start=binding)
+        item.update(registration="surveyed_start", surveyed_start=binding,
+                    source_survey_revision=anchor_revisions.get(robot, binding.get("source_survey_revision", room["survey_revision"])))
     return config, item
 
 
-def configure(states, survey, manifest, *, apply=False):
+def configure(states, survey, manifest, *, apply=False, anchor_revisions=None):
     survey = Path(survey).expanduser().resolve(strict=True)
     manifest = Path(manifest).expanduser().resolve()
     states = sorted({Path(s).expanduser().resolve(strict=True) for s in states})
@@ -59,7 +60,7 @@ def configure(states, survey, manifest, *, apply=False):
         configs = {}
         enrolled = set()
         for state in states:
-            config, item = source(state, room)
+            config, item = source(state, room, anchor_revisions or {})
             member = item["robot_id"]
             if member in enrolled or (member in sources and sources[member] != item):
                 raise ValueError(f"Conflicting range owner {member}")
@@ -71,6 +72,8 @@ def configure(states, survey, manifest, *, apply=False):
             config["mapping"]["shared_space"] = str(manifest)
             config["shared_room_survey"] = str(survey)
             configs[state] = config
+        if set(anchor_revisions or {}) - enrolled:
+            raise ValueError("Unknown owner in explicit source survey revisions")
         data = dict(world_id=room["world_id"], survey=str(survey), sources=[sources[k] for k in sorted(sources)])
         if apply:
             # Publish the completed roster first. After an interruption a repeated
@@ -90,6 +93,9 @@ if __name__ == "__main__":
     parser.add_argument("--state", action="append", type=Path, required=True)
     parser.add_argument("--survey", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--source-survey-revision", nargs=2, action="append", default=[], metavar=("OWNER","REVISION"),
+                        help="Witnessed native surveyed-start revision for an existing source frame")
     parser.add_argument("--apply", action="store_true")
     options = parser.parse_args()
-    print(json.dumps(configure(options.state, options.survey, options.manifest, apply=options.apply)))
+    print(json.dumps(configure(options.state, options.survey, options.manifest, apply=options.apply,
+                               anchor_revisions=dict(options.source_survey_revision))))
