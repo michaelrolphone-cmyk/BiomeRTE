@@ -39,7 +39,7 @@ def encoded(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
 
-def fit_lidar_submap(source, target):
+def fit_lidar_submap(source, target, *, holdout=False):
     """Match metric point neighbourhoods, then verify distinct planar rigid hypotheses."""
     a, b = np.asarray(source), np.asarray(target)
     if min(len(a), len(b)) < 24:
@@ -56,6 +56,11 @@ def fit_lidar_submap(source, target):
     inverse = cKDTree(da).query(db)[1]
     selected = np.flatnonzero((diff[:, 0] < .10) & (diff[:, 0] < .85 * diff[:, 1]) &
                               (inverse[idx[:, 0]] == np.arange(len(a))))
+    if holdout:
+        # Use the full local neighborhood to describe the shape around each beam.
+        # These reserved beam centers never vote for the transform.
+        withheld = np.random.default_rng(59371).permutation(len(a))[:len(a)//4]
+        selected = selected[~np.isin(selected, withheld)]
     if len(selected) < 16:
         return None
     src, dst = a[selected], b[idx[selected, 0]]
@@ -82,33 +87,83 @@ def fit_lidar_submap(source, target):
         return None
     if any(n >= .9 * count and np.max(np.abs(t - pose)) > .12 for n, _, t, _ in best):
         return None
-    return dict(T_world_submap=pose.tolist(), inliers=count, rms_m=math.sqrt(mse),
-                method="lidar_neighbourhood_rigid_fit", matches=len(src))
+    result = dict(T_world_submap=pose.tolist(), inliers=count, rms_m=math.sqrt(mse),
+                  method="lidar_neighbourhood_rigid_fit", matches=len(src))
+    if holdout:
+        result["withheld_points"] = a[withheld]
+    return result
+
+
+def occupancy_from_frames(frames, resolution):
+    """Integrate each original range observation in the requested metric frame."""
+    counts = defaultdict(lambda: [0, 0, 0])
+    for pose, frame in frames:
+        # A keyframe contributes one hit/miss per cell regardless of beam density.
+        hit, miss = set(), set()
+        ends = transform_points(pose, frame["ends"])
+        origins = transform_points(pose, frame["origins"])
+        for start, end in zip(origins, ends):
+            cell = tuple(np.floor(end / resolution).astype(int))
+            hit.add(cell)
+            steps = max(1, math.ceil(np.linalg.norm(end - start) / (.5 * resolution)))
+            for point in start + np.arange(steps)[:, None] / steps * (end-start):
+                miss.add(tuple(np.floor(point / resolution).astype(int)))
+        # Sonar contributes endpoint evidence; a broad echo cone alone cannot certify clearance.
+        sonar_clear = set()
+        for ray in frame.get("sonar", ()):
+            start, end = transform_points(pose, [ray["origin"], ray["end"]])
+            steps = max(1, math.ceil(np.linalg.norm(end-start) / (.5*resolution)))
+            hit.add(tuple(np.floor(end/resolution).astype(int)))
+            for point in start + np.arange(steps)[:,None]/steps * (end-start):
+                sonar_clear.add(tuple(np.floor(point/resolution).astype(int)))
+        for cell in sonar_clear - hit - miss:
+            counts[cell][1] += .25
+        for cell in hit:
+            counts[cell][0] += 1
+        for cell in miss - hit:
+            counts[cell][1] += 1
+            counts[cell][2] += 1
+    rows = []
+    for index, (hits, misses, lidar_free) in sorted(counts.items()):
+        log_odds = float(np.clip(hits * .95 - misses * .70, -8, 8))
+        probability = 1 / (1 + math.exp(-log_odds))
+        rows.append(dict(index=[int(v) for v in index], occupied_probability=round(probability, 4),
+                         state="occupied" if probability >= .65 else "free" if probability <= .35 else "uncertain",
+                         free_space_certified=probability < .15 and lidar_free >= 3,
+                         hits=hits, misses=misses))
+    return rows
 
 
 class RangeWorld:
-    def __init__(self, path, world_id, resolution=.10):
+    def __init__(self, path, world_id, resolution=.10, *, read_only=False):
         if not isinstance(world_id, str) or not world_id or not .03 <= resolution <= .30:
             raise ValueError("invalid_range_world_configuration")
         self.world_id, self.resolution = world_id, resolution
         self.lock = threading.RLock()
         path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, timeout=5, check_same_thread=False, isolation_level=None)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS range_meta(world TEXT PRIMARY KEY,resolution REAL,revision INTEGER);
-            CREATE TABLE IF NOT EXISTS range_frames(world TEXT,robot TEXT,map TEXT,key INTEGER,rev INTEGER,data TEXT,
-                PRIMARY KEY(world,robot,map,key,rev));
-            CREATE TABLE IF NOT EXISTS range_links(world TEXT,robot TEXT,map TEXT,rev INTEGER,data TEXT,
-                PRIMARY KEY(world,robot,map,rev));
-            CREATE TABLE IF NOT EXISTS places(world TEXT,id TEXT,rev INTEGER,data TEXT,PRIMARY KEY(world,id));
-            CREATE TABLE IF NOT EXISTS range_runs(world TEXT,robot TEXT,id TEXT,run TEXT,pending INTEGER DEFAULT 0,
-                PRIMARY KEY(world,robot,id));
-        """)
-        self.db.execute("INSERT OR IGNORE INTO range_meta VALUES(?,?,0)", (world_id, resolution))
-        if self.db.execute("SELECT resolution FROM range_meta WHERE world=?", (world_id,)).fetchone()[0] != resolution:
+        if read_only:
+            self.db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5,
+                                      check_same_thread=False,isolation_level=None)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(path, timeout=5, check_same_thread=False, isolation_level=None)
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS range_meta(world TEXT PRIMARY KEY,resolution REAL,revision INTEGER);
+                CREATE TABLE IF NOT EXISTS range_frames(world TEXT,robot TEXT,map TEXT,key INTEGER,rev INTEGER,data TEXT,
+                    PRIMARY KEY(world,robot,map,key,rev));
+                CREATE TABLE IF NOT EXISTS range_links(world TEXT,robot TEXT,map TEXT,rev INTEGER,data TEXT,
+                    PRIMARY KEY(world,robot,map,rev));
+                CREATE TABLE IF NOT EXISTS places(world TEXT,id TEXT,rev INTEGER,data TEXT,PRIMARY KEY(world,id));
+                CREATE TABLE IF NOT EXISTS range_runs(world TEXT,robot TEXT,id TEXT,run TEXT,pending INTEGER DEFAULT 0,
+                    PRIMARY KEY(world,robot,id));
+            """)
+            self.db.execute("INSERT OR IGNORE INTO range_meta VALUES(?,?,0)", (world_id, resolution))
+        row = self.db.execute("SELECT resolution FROM range_meta WHERE world=?", (world_id,)).fetchone()
+        if row is None or (not read_only and row[0] != resolution):
+            self.db.close()
             raise ValueError("shared_world_resolution_mismatch")
+        self.resolution = row[0]
         self._cached_grid = None
         self._cached_surfaces = None
         self._local_surfaces = OrderedDict()
@@ -166,7 +221,8 @@ class RangeWorld:
                             (self.world_id,*key)).fetchone()
                     full = json.loads(data)
                     frame = {name:full[name] for name in ("pose","ends","origins","sonar","angular_status","observed_at",
-                             "parked_view","archive_replay","projection") if name in full}
+                             "parked_view","archive_replay","projection","sensor","boot","capture_us",
+                             "receiver_id","sequence","zones","capture_monotonic_us") if name in full}
                     frame["zone_counts"] = Counter(v["status"] for v in full.get("zone_selection",{}).values())
                     frame["camera_source"] = (full.get("camera_rotation") or {}).get("source")
                     self._display_frames[key] = frame
@@ -342,48 +398,17 @@ class RangeWorld:
         if self._cached_grid and self._cached_grid[0] == cache_key:
             return self._cached_grid[1]
         links = self.links(revision)
-        counts = defaultdict(lambda: [0, 0, 0])
         maps = links if robot is None else [(robot,map_id)]
-        frames = ((r,m,f) for r,m in maps for f in self._geometry_frames(r,m,revision))
-        for r,m,frame in frames:
-            if frame.get("angular_status") == "awaiting_visual_orientation":
-                continue
-            pose = np.asarray(frame["pose"])
-            if robot is None:
-                pose = np.asarray(links[r, m]["T_world_submap"]) @ pose
-            # A keyframe contributes one hit/miss per cell regardless of beam density.
-            hit, miss = set(), set()
-            ends = transform_points(pose, frame["ends"])
-            origins = transform_points(pose, frame["origins"])
-            for start, end in zip(origins, ends):
-                cell = tuple(np.floor(end / self.resolution).astype(int))
-                hit.add(cell)
-                steps = max(1, math.ceil(np.linalg.norm(end - start) / (.5 * self.resolution)))
-                for point in start + np.arange(steps)[:, None] / steps * (end-start):
-                    miss.add(tuple(np.floor(point / self.resolution).astype(int)))
-            # Sonar contributes endpoint evidence; a broad echo cone alone cannot certify clearance.
-            sonar_clear = set()
-            for ray in frame.get("sonar", ()):
-                start, end = transform_points(pose, [ray["origin"], ray["end"]])
-                steps = max(1, math.ceil(np.linalg.norm(end-start) / (.5*self.resolution)))
-                hit.add(tuple(np.floor(end/self.resolution).astype(int)))
-                for point in start + np.arange(steps)[:,None]/steps * (end-start):
-                    sonar_clear.add(tuple(np.floor(point/self.resolution).astype(int)))
-            for cell in sonar_clear - hit - miss:
-                counts[cell][1] += .25
-            for cell in hit:
-                counts[cell][0] += 1
-            for cell in miss - hit:
-                counts[cell][1] += 1
-                counts[cell][2] += 1
-        rows = []
-        for index, (hits, misses, lidar_free) in sorted(counts.items()):
-            log_odds = float(np.clip(hits * .95 - misses * .70, -8, 8))
-            probability = 1 / (1 + math.exp(-log_odds))
-            rows.append(dict(index=[int(v) for v in index], occupied_probability=round(probability, 4),
-                             state="occupied" if probability >= .65 else "free" if probability <= .35 else "uncertain",
-                             free_space_certified=probability < .15 and lidar_free >= 3,
-                             hits=hits, misses=misses))
+        def observations():
+            for r,m in maps:
+                for frame in self._geometry_frames(r,m,revision):
+                    if frame.get("angular_status") == "awaiting_visual_orientation":
+                        continue
+                    pose = np.asarray(frame["pose"])
+                    if robot is None:
+                        pose = np.asarray(links[r,m]["T_world_submap"]) @ pose
+                    yield pose, frame
+        rows = occupancy_from_frames(observations(), self.resolution)
         self._cached_grid = cache_key, rows
         return rows
 

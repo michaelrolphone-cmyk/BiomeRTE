@@ -62,13 +62,17 @@ class ControlOutbox:
 
 
 
-async def paired_vision_query(operation, inputs, timeout=6):
+async def paired_vision_query(operation, inputs, timeout=6, *, robot_id='rover'):
     from local_robot_stream import private_endpoint
     directory = Path(os.environ.get('ROVER_NAVIGATION_STATE', Path.home() / '.local/share/biome-robot-vision'))
+    if robot_id == 'spider':
+        directory = directory.with_name('biome-spider-vision')
+    elif robot_id != 'rover':
+        raise ValueError('Unknown paired robot')
     endpoint = private_endpoint(directory, 'vision.sock')
     binding = json.loads((directory / 'provider-manifest.json').read_text())
-    if binding.get('robot_id') != 'rover':
-        raise ValueError('Incorrect paired rover vision provider')
+    if binding.get('robot_id') != robot_id:
+        raise ValueError('Incorrect paired vision provider')
     async with ClientSession(connector=UnixConnector(path=str(endpoint)), timeout=ClientTimeout(total=timeout)) as client:
         request = {'operation': operation, 'inputs': inputs}
         async with client.post('http://localhost/v1/query', json=request) as response:
@@ -81,16 +85,30 @@ async def native_gimbal(action, inputs):
 
 
 async def native_local_map(inputs):
-    return await paired_vision_query('robot.map.obstacles', {**inputs, 'limit': 1000})
+    page = {**inputs, 'limit': 1000}
+    if 'robot_id' not in inputs:
+        return await paired_vision_query('robot.map.obstacles', page)
+    owner = inputs['robot_id']
+    if owner not in ('rover', 'spider'):
+        raise ValueError('Unknown map owner')
+    try:
+        return await paired_vision_query('robot.map.obstacles', page, robot_id=owner)
+    except (OSError, ClientError, asyncio.TimeoutError):
+        # Either enrolled service can read the same canonical source roster
+        # even when the original owner's process is restarting.
+        alternate = 'spider' if owner == 'rover' else 'rover'
+        return await paired_vision_query('robot.map.obstacles', page, robot_id=alternate)
 
 
 async def local_map_page(query, body):
     required = {'world_id', 'map_id'}
-    if not isinstance(body, dict) or not required <= set(body) <= required | {'revision', 'cursor'}:
+    if not isinstance(body, dict) or not required <= set(body) <= required | {'revision', 'cursor', 'robot_id'}:
         raise web.HTTPBadRequest(text='Expected a world and local map ID')
     if any(not isinstance(body[key], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', body[key])
            for key in required):
         raise web.HTTPBadRequest(text='Invalid world or local map ID')
+    if 'robot_id' in body and body['robot_id'] not in ('rover', 'spider'):
+        raise web.HTTPBadRequest(text='Unknown map owner')
     maximum = (1 << 63) - 1
     pinned = body.get('revision')
     if 'revision' in body and (type(pinned) is not int or not 0 <= pinned <= maximum):
@@ -113,7 +131,7 @@ async def local_map_page(query, body):
             or type(result.get('revision')) is not int
             or (pinned is not None and result['revision'] != pinned)):
         return web.json_response({'error': {'code': 'LOCAL_MAP_UNAVAILABLE',
-            'message': 'The rover has no matching local map page.'}}, status=503)
+            'message': 'No matching local map page was found.'}}, status=503)
     return web.json_response(result)
 
 

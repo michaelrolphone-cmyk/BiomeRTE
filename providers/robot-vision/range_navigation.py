@@ -10,6 +10,7 @@ from collections import deque
 import numpy as np
 
 from navigation_frames import rigid_transform
+from room_places import room_places, save_room_place
 from range_pose_graph import angle, coordinates
 import robot_motion
 
@@ -34,7 +35,7 @@ def tolerance(data):
                 yaw_rad=number(data.get("yaw_rad", math.radians(10)), 0, math.pi))
 
 
-def cells_for_route(grid, position, settings, bounds):
+def cells_for_route(grid, position, settings, bounds, *, room_revision=None):
     """Project occupied columns. Require positive ray evidence over the full swept envelope."""
     res = grid.resolution
     z, height = position[2], settings["height_m"]
@@ -42,7 +43,8 @@ def cells_for_route(grid, position, settings, bounds):
     free = {}
     blocked = set()
     observed = set()
-    for row in grid._grid(grid.revision):
+    rows = grid._grid(grid.revision) if room_revision is None else grid.occupancy_rows(room_revision)
+    for row in rows:
         x, y, k = row["index"]
         if not (bounds[0] <= (x+.5)*res <= bounds[2] and bounds[1] <= (y+.5)*res <= bounds[3]):
             continue
@@ -171,7 +173,28 @@ class Navigation:
             raise ValueError("active_robot_session_required")
         return sessions
 
-    def _place(self, data):
+    def _route_pose(self, loc, world, revision):
+        """Express the robot, targets and obstacles in the same pinned frame."""
+        if not loc.get("valid"):
+            raise ValueError("lost_localization")
+        if world is not self.world:
+            map_id = loc.get("map_id") or self.graph.map_id
+            transform = world.submap_transform(self.graph.robot, map_id, revision) if map_id else None
+            if transform is None:
+                raise ValueError("room_registration_required")
+            if loc.get("T_submap_body") is not None:
+                return np.asarray(transform) @ loc["T_submap_body"]
+        if loc.get("world_id") != self.world.world_id or loc.get("T_world_body") is None:
+            raise ValueError("lost_localization")
+        pose = np.asarray(loc["T_world_body"])
+        if world is self.world:
+            return pose
+        transform = world.source_transform(self.graph.robot, self.world.world_id, revision)
+        if transform is None:
+            raise ValueError("room_registration_required")
+        return np.asarray(transform) @ pose
+
+    def _place(self, data, world):
         if not isinstance(data.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,96}", data["id"]):
             raise ValueError("invalid_place_id")
         if data["id"].startswith("home.") and data["id"] != "home."+self.graph.robot:
@@ -181,27 +204,36 @@ class Navigation:
         classes = data.get("robot_classes", [])
         if not isinstance(classes, list) or any(not isinstance(c, str) or not c for c in classes):
             raise ValueError("invalid_robot_classes")
-        return self.world.save_place(dict(id=data["id"], label=data["label"], kind=data["kind"],
-            world_id=self.world.world_id, T_world_pose=rigid_transform(data["T_world_pose"]),
-            tolerance=tolerance(data.get("tolerance", {})), robot_classes=classes))
+        place = dict(id=data["id"], label=data["label"], kind=data["kind"],
+                     world_id=world.world_id, T_world_pose=rigid_transform(data["T_world_pose"]),
+                     tolerance=tolerance(data.get("tolerance", {})), robot_classes=classes)
+        return world.save_place(place) if world is self.world else save_room_place(world, place)
 
     def query(self, operation, inputs, *, operation_id=None, expires_at=None):
-        if inputs.get("world_id", self.world.world_id) != self.world.world_id:
+        room = getattr(self.service, "room_atlas", None)
+        world = self.world
+        room_operation = operation.startswith(("robot.world.places.", "robot.navigate.", "robot.explore."))
+        if room is not None and (inputs.get("world_id") == room.world_id or (
+                "world_id" not in inputs and room_operation)):
+            world = room
+        elif inputs.get("world_id", self.world.world_id) != self.world.world_id:
             raise ValueError("unknown_range_world")
         if operation == "robot.world.places.list":
-            return dict(world_id=self.world.world_id, places=self.world.places())
+            return dict(world_id=world.world_id, places=world.places() if world is self.world else room_places(world))
         sessions = self._session(inputs)
         owner = tuple(inputs[k] for k in OWNER_FIELDS if k in inputs)
         with sessions.guard(*owner):
             if operation == "robot.world.places.set":
-                return self._place(inputs["place"])
+                return self._place(inputs["place"], world)
             if operation == "robot.world.places.set_home":
                 loc = self.graph.location()
-                if not loc.get("valid") or loc.get("world_id") != self.world.world_id:
-                    raise ValueError("localized_home_pose_required")
+                try:
+                    home = self._route_pose(loc, world, world.revision)
+                except ValueError as exc:
+                    raise ValueError("localized_home_pose_required") from exc
                 return self._place(dict(id="home."+self.graph.robot,label="Home", kind="home",
-                                   T_world_pose=loc["T_world_body"], tolerance=inputs.get("tolerance", {}),
-                                   robot_classes=[self.service.robot_identity["model"]]))
+                                   T_world_pose=home.tolist(), tolerance=inputs.get("tolerance", {}),
+                                   robot_classes=[self.service.robot_identity["model"]]), world)
         if operation.startswith("robot.run."):
             with self.lock:
                 run = self.runs.get(inputs.get("run_id")) or self.world.get_run(self.graph.robot, inputs.get("run_id"))
@@ -224,7 +256,11 @@ class Navigation:
             target = rigid_transform(inputs["pose"])
         elif operation in ("robot.navigate.to", "robot.navigate.return_home"):
             place_id = "home."+self.graph.robot if operation.endswith("return_home") else inputs.get("place_id")
-            place = next((p for p in self.world.places() if p["id"] == place_id), None)
+            places = world.places() if world is self.world else room_places(world)
+            matches = [p for p in places if p["id"] == place_id]
+            if len(matches) > 1:
+                raise ValueError("ambiguous_named_place")
+            place = matches[0] if matches else None
             if not place or ("pose" in inputs) or (place.get("robot_classes") and self.service.robot_identity["model"] not in place["robot_classes"]):
                 raise ValueError("eligible_named_place_required")
             target = place["T_world_pose"]
@@ -233,7 +269,7 @@ class Navigation:
         if not isinstance(stop_on, list) or any(s not in ("lost_localization","low_battery") for s in stop_on):
             raise ValueError("invalid_stop_conditions")
         run = dict(run_id=uuid.uuid4().hex, operation=operation, state="running", last_fault=None,
-                   world_id=self.world.world_id, map_revision=self.world.revision, pose=None,
+                   world_id=world.world_id, map_revision=world.revision, pose=None, _room=world is not self.world,
                    distance_m=0., coverage_percent=None, coverage_basis="observed_columns_within_bounds",
                    max_duration_s=number(inputs.get("max_duration_s",600), 0, 3600),
                    max_distance_m=number(inputs.get("max_distance_m",10), 0, 100), _owner=owner)
@@ -347,12 +383,12 @@ class Navigation:
             while not self.cancel.is_set():
                 self._session(dict(zip(OWNER_FIELDS,run["_owner"])))
                 loc = self.graph.location()
-                if not loc.get("valid") or loc.get("world_id") != self.world.world_id:
-                    raise ValueError("lost_localization")
-                pose = np.asarray(loc["T_world_body"])
+                world = self.service.room_atlas if run.get("_room") else self.world
+                revision = world.revision if run.get("_room") else loc.get("range_revision")
+                pose = self._route_pose(loc, world, revision)
                 position = pose[:3, 3]
                 with self.lock:
-                    run.update(pose=pose.tolist(), map_revision=loc["range_revision"])
+                    run.update(pose=pose.tolist(), map_revision=revision)
                     if previous is not None:
                         run["distance_m"] += float(np.linalg.norm(position[:2]-previous))
                 previous = position[:2].copy()
@@ -380,9 +416,12 @@ class Navigation:
                     if battery <= cfg.get("low_battery_percent", 15):
                         raise ValueError("low_battery")
                 yaw = coordinates(pose)[2]
-                resolution = self.world.resolution
+                resolution = world.resolution
                 cell = tuple(np.floor(position[:2]/resolution).astype(int))
-                safe, observed = cells_for_route(self.world, position, cfg, bounds)
+                if world is self.world:
+                    safe, observed = cells_for_route(world, position, cfg, bounds)
+                else:
+                    safe, observed = cells_for_route(world, position, cfg, bounds, room_revision=revision)
                 if cell not in safe:
                     raise ValueError("insufficient_obstacle_clearance")
                 with self.lock:
@@ -447,9 +486,17 @@ class Navigation:
                                 return
                             self._stop(run)
                             if run["operation"].endswith("return_home"):
+                                home = target_pose
+                                submap_id = None
+                                if world is not self.world:
+                                    submap_id = loc.get("map_id") or self.graph.map_id
+                                    transform = world.submap_transform(self.graph.robot, submap_id, revision)
+                                    if transform is None:
+                                        raise ValueError("room_registration_required")
+                                    home = np.linalg.solve(transform, target_pose)
                                 self._issue_home_reset(run)
                         if run["operation"].endswith("return_home"):
-                            self._confirm_home_reset(run, target_pose)
+                            self._confirm_home_reset(run, home, submap_id)
                         with self.lock:
                             self._finish(run, "finished")
                         return
@@ -527,14 +574,15 @@ class Navigation:
         if reply.get("availability") != "available":
             raise ValueError("odometry_reset_unavailable")
 
-    def _confirm_home_reset(self, run, home):
+    def _confirm_home_reset(self, run, home, submap_id=None):
         deadline = time.monotonic() + 1
+        frame = {} if submap_id is None else {"submap_id": submap_id}
         while not self.cancel.wait(.04) and time.monotonic() < deadline:
             self._session(dict(zip(OWNER_FIELDS,run["_owner"])))
             if self.drive:
                 with self.service.robot_sessions.guard(*run["_owner"]):
                     if self.service.odometry.reset_wheeled_origin(run["_reset_requested"]):
-                        self.graph.reanchor_home(home)
+                        self.graph.reanchor_home(home, **frame)
                         run["odometry_reset"] = "observed_applied_neutral_and_model_zero"
                         return
                 continue
@@ -544,7 +592,7 @@ class Navigation:
             if (odom.get("availability") == "available" and isinstance(epoch, list) and
                     len(old) == len(epoch) == 5 and old[:3] == epoch[:3] and old[4] == epoch[4]
                     and old[3] != epoch[3] and max(abs(v) for v in odom["body_pose"]) < .02):
-                self.graph.reanchor_home(home)
+                self.graph.reanchor_home(home, **frame)
                 run["odometry_reset"] = "observed_new_origin"
                 return
         raise ValueError("odometry_reset_unconfirmed")

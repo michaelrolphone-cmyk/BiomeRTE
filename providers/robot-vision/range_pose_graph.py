@@ -428,14 +428,21 @@ class PoseGraph:
                     for frame in updates:
                         self.frames[frame["key"]] = frame
 
-    def reanchor_home(self, home):
+    def reanchor_home(self, home, *, submap_id=None):
         """Reset odometry/IMU increment baselines after a confirmed return to the stored world pose."""
         with self.lock:
             loc = self.location()
-            if not loc.get("valid") or "T_world_body" not in loc:
+            if not loc.get("valid"):
                 raise ValueError("lost_localization")
-            link = self.world.links(self.world.revision)[self.robot, self.map_id]
-            self.pose = np.linalg.solve(link["T_world_submap"], home)
+            if submap_id is None:
+                if "T_world_body" not in loc:
+                    raise ValueError("lost_localization")
+                link = self.world.links(self.world.revision)[self.robot, self.map_id]
+                self.pose = np.linalg.solve(link["T_world_submap"], home)
+            elif submap_id == self.map_id:
+                self.pose = np.asarray(home)
+            else:
+                raise ValueError("home_submap_changed")
             self.attitude = self.odom = None
             self.state.update(valid=False, status="awaiting_home_scan_match", T_submap_body=self.pose.tolist())
 
