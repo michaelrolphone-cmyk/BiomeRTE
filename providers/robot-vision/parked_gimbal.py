@@ -128,7 +128,8 @@ class ParkedGimbal:
             return None
         anchor = self.anchor
         pose = anchor[2] if anchor and anchor[:2] == (map_id, after[0]) else None
-        return {"drive": after[0], "angles": angle, "pose": pose, "anchor": anchor}
+        return {"drive": after[0], "angles": angle, "pose": pose, "anchor": anchor,
+                "drive_bracket_s": (before[2], after[1])}
 
     def matched(self, map_id, proof, pose):
         with self.lock:

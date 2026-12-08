@@ -85,11 +85,14 @@ class PoseGraph:
         self.visual = None
         self.stationary = None
         self.stationary_map = False
+        from surface_placement import CapturePlacements
+        self.surface_placements = CapturePlacements(self)
         if getattr(service, "robot_definition", {}).get("gimbal"):
             from rover_stationary import StationaryScan
             self.stationary = StationaryScan(self)
 
     def _activate(self, map_id):
+        self.surface_placements.clear()
         rows = self.world.frames(self.world.revision, self.robot, map_id)
         self.frames = [v for _, v in sorted(rows.items())]
         if self.stationary:
@@ -163,6 +166,7 @@ class PoseGraph:
         rig = profile.get("sensors", ())
         sensors = {s["facing"]: s for s in rig if s.get("type") == "lidar"}
         points, origins, zones, sides, heads = [], [], [], [], []
+        placement_mount = None
         parked = getattr(self.service, "parked_head", None)
         proof = None
         if self.stationary:
@@ -228,6 +232,7 @@ class PoseGraph:
                             transform = visual_mount(gimbal,estimate["R_neutral_from_optical"]).tolist()
                             proof["camera_rotation"] = estimate
                         proof["head_mount"] = transform
+                    placement_mount = transform
                 if transform is None:
                     continue
                 matrix = np.asarray(rigid_transform(transform))
@@ -286,7 +291,9 @@ class PoseGraph:
                 origin = body[:3,3]
                 end = origin + sample["distance_m"] * body[:3,0]
                 sonar.append({"id": sample["id"], "origin": origin.tolist(), "end": end.tolist()})
-            self.register(points, origins, normals, prior, stamp, sorted(set(heads)), sonar, proof)
+            accepted = self.register(points, origins, normals, prior, stamp, sorted(set(heads)), sonar, proof)
+            if placement_mount is not None and accepted is not None:
+                self.surface_placements.accepted(packet, proof, accepted, placement_mount)
             if proof and self.state.get("source") == "lidar_scan_match" and self.state.get("observed_monotonic_s") == stamp:
                 parked.matched(map_id, proof, self.pose)
 
@@ -326,7 +333,10 @@ class PoseGraph:
                         updated = range_evidence(existing,proof)
                         self.world.put_frames(self.robot,self.map_id,[updated],allow_first_origin=False)
                         self.frames[existing["key"]] = updated
-                    return
+                        if updated.get("head_mount") != existing.get("head_mount"):
+                            self.surface_placements.clear()
+                        existing = updated
+                    return existing
             elif (np.linalg.norm(delta[:2]) < .10 and abs(delta[2]) < math.radians(8)
                     and 0 <= time.time()-last["observed_at"] < 3):
                 return
@@ -396,6 +406,8 @@ class PoseGraph:
             self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor, allow_first_origin=False)
         else:
             self.world.put_frames(self.robot, self.map_id, writes, anchor=anchor)
+        if any(f["key"] < key for f in writes):
+            self.surface_placements.clear()
         if proof and proof.get("source") == "stationary_gimbal_scan":
             self.stationary.range_aims.add(tuple(proof["angles"]))
         self.frames = changed if len(changed) > 1 else self.frames + [frame]
@@ -403,6 +415,7 @@ class PoseGraph:
         self.state["T_submap_body"] = self.pose.tolist()
         if not self.stationary_map and (key in (0, 1) or key % 5 == 0):
             self.world.try_link(self.robot, self.map_id)
+        return frame
 
     def apply_visual_sweep(self, map_id, session, boot, estimates, qualified=True):
         from gimbal_camera_fusion import rotate_frame
@@ -427,6 +440,7 @@ class PoseGraph:
                 if active:
                     for frame in updates:
                         self.frames[frame["key"]] = frame
+                    self.surface_placements.clear()
 
     def reanchor_home(self, home, *, submap_id=None):
         """Reset odometry/IMU increment baselines after a confirmed return to the stored world pose."""
@@ -445,6 +459,7 @@ class PoseGraph:
                 raise ValueError("home_submap_changed")
             self.attitude = self.odom = None
             self.state.update(valid=False, status="awaiting_home_scan_match", T_submap_body=self.pose.tolist())
+            self.surface_placements.clear()
 
     def location(self):
         with self.lock:
