@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:b="urn:biomerte:v1" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" targetNamespace="urn:biome:spider-mission:1">
+  <process id="spider.mission.turn" name="One spider observation and decision" isExecutable="true" b:inputs='{"turn":"obj","objective":"obj","grant":"str","world":"str","bounds":"obj"}' b:outputs='{"state":"str","evidence":"obj"}'>
+    <documentation>One model response proposes a short horizon of candidate IDs. Re-observation and a new queue check occur before every physical action. Image bytes and full map history stay out of the process trace.</documentation>
+    <startEvent id="start"/>
+    <serviceTask id="authority" name="Read the current activation revision" b:operation="knowledge.get" b:args='{"key":"spider.mission.activation"}' b:save="authority" b:onError="preempted"/>
+    <exclusiveGateway id="authorized" name="Still explicitly enabled?" default="turn_off" b:onError="preempted"/>
+    <serviceTask id="entry" name="Verify this turn before reading sensors or using the model" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"current","data":{"turn":{"$":"input.turn"},"grant":{"$":"input.grant"}}}' b:save="entry" b:onError="hold"/>
+    <exclusiveGateway id="owns" name="Current mission or idle turn?" default="lost" b:onError="preempted"/>
+    <task id="init" name="Start stationary" b:set='{"gait":{"state":"observed","receipt":{}}}'/>
+    <serviceTask id="world" name="Read the current metric world and map revision" b:contract="robot.world.read:2" b:resource="robotvision.mac.ae3c74c06d1909a1ccdc.spider" b:leaseScope="activity" b:args='{"world_id":{"$":"input.world"},"limit":32}' b:save="world" b:onError="hold"/>
+    <serviceTask id="frame" name="Read the spider stream and rank reachable frontiers or uncertain revisits" b:contract="robot.mission.observation:1" b:resource="spider.mission.observations" b:leaseScope="activity" b:args='{"action":"frame","data":{"turn":{"$":"input.turn"},"objective":{"$":"input.objective"},"world":{"$":"world.result"},"bounds":{"$":"input.bounds"}}}' b:save="frame" b:onError="hold"/>
+    <exclusiveGateway id="usable" name="Can the observations support a decision?" default="f_usable_record_observation" b:onError="hold"/>
+    <serviceTask id="plan" name="Ask Mac Qwen3.5-9B for the next observed actions" b:contract="agent.lmstudio.delegate:1" b:resource="routine.674afca81f726163d94d8090" b:leaseScope="activity" b:args='{"request":"Choose up to three candidate IDs in order from the supplied current observations to advance this objective. Only the first can be executed. Use observe or hold when an action cannot be justified. Consider the last turns and change vantage point when observations stop improving. Direction and clearance come from candidate data. Return intent, candidate_ids and reason.","context":{"purpose":"workflow_reasoning","coding":false,"model":"qwen3.5-9b","objective":{"$":"input.objective"},"observation":{"$":"frame.result.planner_context"},"response_schema":{"type":"object","properties":{"intent":{"type":"string","enum":["observe","walk","hold"]},"candidate_ids":{"type":"array","items":{"type":"string"},"maxItems":3},"reason":{"type":"string","maxLength":256}},"required":["intent","candidate_ids","reason"],"additionalProperties":false}}}' b:save="plan" b:onError="hold"/>
+    <serviceTask id="review" name="Validate the model's first candidate against sensor and map evidence" b:contract="robot.mission.observation:1" b:resource="spider.mission.observations" b:leaseScope="activity" b:args='{"action":"review","data":{"turn":{"$":"input.turn"},"frame":{"$":"frame.result"},"reply":{"$":"plan.result"}}}' b:save="review" b:onError="hold"/>
+    <exclusiveGateway id="intent" name="A grounded walking candidate?" default="f_intent_hold" b:onError="hold"/>
+    <serviceTask id="current" name="Recheck the mission and any manual pause" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"current","data":{"turn":{"$":"input.turn"},"grant":{"$":"input.grant"}}}' b:save="current" b:onError="hold"/>
+    <exclusiveGateway id="priority" name="Does this turn still own the objective?" default="f_priority_preempted" b:onError="hold"/>
+    <callActivity id="gait_step" name="Run one feedback-limited gait" calledElement="spider.mission.gait" b:args='{"turn":{"$":"input.turn"},"grant":{"$":"input.grant"},"world":{"$":"input.world"},"bounds":{"$":"input.bounds"},"proposal":{"$":"review.result.proposal"}}' b:save="gait" b:onError="unknown"/>
+    <exclusiveGateway id="applied" name="Did the gait reach a known outcome?" default="f_applied_unknown" b:onError="unknown"/>
+    <serviceTask id="record_observation" name="Compare the new observations with the baseline" b:contract="robot.mission.observation:1" b:resource="spider.mission.observations" b:leaseScope="activity" b:args='{"action":"measure","data":{"turn":{"$":"input.turn"},"objective":{"$":"input.objective"},"before":{"$":"frame.result"},"gait":{"$":"gait"},"world_id":{"$":"input.world"}}}' b:save="record_observation" b:onError="hold"/>
+    <exclusiveGateway id="checkpoint_due" name="Does verified map evidence warrant a checkpoint?" default="f_checkpoint_due_observed" b:onError="hold"/>
+    <serviceTask id="checkpoint" name="Flush the active persistent local map" b:contract="robot.map.checkpoint:1" b:resource="robotvision.mac.ae3c74c06d1909a1ccdc.spider" b:leaseScope="activity" b:args='{"map_id":{"$":"record_observation.result.local_map_id"}}' b:save="checkpoint" b:onError="hold"/>
+    <serviceTask id="checkpoint_ref" name="Bind the checkpoint to the observed map and mission" b:contract="robot.mission.observation:1" b:resource="spider.mission.observations" b:leaseScope="activity" b:args='{"action":"checkpoint","data":{"measurement":{"$":"record_observation.result"},"receipt":{"$":"checkpoint.result"}}}' b:save="checkpoint_ref" b:onError="hold"/>
+    <endEvent id="saved" name="Durable map evidence" b:result='{"state":"observed","evidence":{"measurement":{"$":"checkpoint_ref.result"},"gait":{"$":"gait"}}}'/>
+    <endEvent id="observed" name="Report the measured outcome" b:result='{"state":{"$":"record_observation.result.state"},"evidence":{"measurement":{"$":"record_observation.result"},"gait":{"$":"gait"}}}'/>
+    <endEvent id="preempted" name="Reselect the objective" b:result='{"state":"preempted","evidence":{"reason":"mission_changed"}}'/>
+    <endEvent id="hold" name="Wait for trustworthy input" b:result='{"state":"hold","evidence":{"reason":"observation_or_plan_unavailable","gait":{"$":"gait"}}}'/>
+    <endEvent id="unknown" name="Reconcile the original action" b:result='{"state":"uncertain","evidence":{"reason":"gait_receipt_unresolved","gait":{"$":"gait"}}}'/>
+
+    <sequenceFlow id="f_usable_plan" sourceRef="usable" targetRef="plan"><conditionExpression>{"op":"eq","args":[{"$":"frame.result.plan_ready"},true]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="f_usable_record_observation" sourceRef="usable" targetRef="record_observation"/>
+    <sequenceFlow id="f_intent_current" sourceRef="intent" targetRef="current"><conditionExpression>{"op":"eq","args":[{"$":"review.result.disposition"},"walk"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="f_intent_record_observation" sourceRef="intent" targetRef="record_observation"><conditionExpression>{"op":"eq","args":[{"$":"review.result.disposition"},"observe"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="f_intent_hold" sourceRef="intent" targetRef="hold"/>
+    <sequenceFlow id="f_priority_gait_step" sourceRef="priority" targetRef="gait_step"><conditionExpression>{"op":"eq","args":[{"$":"current.result.current"},true]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="f_priority_preempted" sourceRef="priority" targetRef="preempted"/>
+    <sequenceFlow id="f_applied_record_observation" sourceRef="applied" targetRef="record_observation"><conditionExpression>{"op":"eq","args":[{"$":"gait.state"},"verified"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="f_applied_hold" sourceRef="applied" targetRef="hold"><conditionExpression>{"op":"eq","args":[{"$":"gait.state"},"withheld"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="f_applied_unknown" sourceRef="applied" targetRef="unknown"/>
+    <sequenceFlow id="f_checkpoint_due_checkpoint" sourceRef="checkpoint_due" targetRef="checkpoint"><conditionExpression>{"op":"eq","args":[{"$":"record_observation.result.checkpoint_due"},true]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="f_checkpoint_due_observed" sourceRef="checkpoint_due" targetRef="observed"/>
+    <sequenceFlow id="f_start_authority" sourceRef="start" targetRef="init"/>
+    <sequenceFlow id="f_authority_authorized" sourceRef="authority" targetRef="authorized"/>
+    <sequenceFlow id="turn_on" sourceRef="authorized" targetRef="entry"><conditionExpression>{"op":"and","args":[{"op":"eq","args":[{"op":"len","args":[{"$":"authority.heads"}]},1]},{"op":"and","args":[{"op":"eq","args":[{"$":"authority.revisions.0.body.enabled"},true]},{"op":"eq","args":[{"$":"authority.revisions.0.rev"},{"$":"input.grant"}]}]}]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="turn_off" sourceRef="authorized" targetRef="preempted"/>
+    <sequenceFlow id="entry_owns" sourceRef="entry" targetRef="owns"/>
+    <sequenceFlow id="valid_turn" sourceRef="owns" targetRef="world"><conditionExpression>{"op":"eq","args":[{"$":"entry.result.current"},true]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="lost" sourceRef="owns" targetRef="preempted"/>
+    <sequenceFlow id="f_init_world" sourceRef="init" targetRef="authority"/>
+    <sequenceFlow id="f_world_frame" sourceRef="world" targetRef="frame"/>
+    <sequenceFlow id="f_frame_usable" sourceRef="frame" targetRef="usable"/>
+    <sequenceFlow id="f_plan_review" sourceRef="plan" targetRef="review"/>
+    <sequenceFlow id="f_review_intent" sourceRef="review" targetRef="intent"/>
+    <sequenceFlow id="f_current_priority" sourceRef="current" targetRef="priority"/>
+    <sequenceFlow id="f_gait_step_applied" sourceRef="gait_step" targetRef="applied"/>
+    <sequenceFlow id="f_record_observation_checkpoint_due" sourceRef="record_observation" targetRef="checkpoint_due"/>
+    <sequenceFlow id="f_checkpoint_checkpoint_ref" sourceRef="checkpoint" targetRef="checkpoint_ref"/>
+    <sequenceFlow id="f_checkpoint_ref_saved" sourceRef="checkpoint_ref" targetRef="saved"/>
+  </process>
+  <bpmndi:BPMNDiagram id="diagram"><bpmndi:BPMNPlane id="plane" bpmnElement="spider.mission.turn">
+    <bpmndi:BPMNShape id="di_start" bpmnElement="start"><dc:Bounds x="674.8" y="30.0" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_authority" bpmnElement="authority"><dc:Bounds x="595.5" y="274.4" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_authorized" bpmnElement="authorized"><dc:Bounds x="615.8" y="403.1" width="170.0" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_entry" bpmnElement="entry"><dc:Bounds x="507.1" y="555.2" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_owns" bpmnElement="owns"><dc:Bounds x="500.2" y="683.9" width="219.2" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_init" bpmnElement="init"><dc:Bounds x="595.5" y="145.7" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_world" bpmnElement="world"><dc:Bounds x="412.2" y="836.0" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_frame" bpmnElement="frame"><dc:Bounds x="358.9" y="964.7" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_usable" bpmnElement="usable"><dc:Bounds x="290.6" y="1093.4" width="245.8" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_plan" bpmnElement="plan"><dc:Bounds x="308.2" y="1245.5" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_review" bpmnElement="review"><dc:Bounds x="308.2" y="1374.2" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_intent" bpmnElement="intent"><dc:Bounds x="297.8" y="1502.9" width="231.5" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_current" bpmnElement="current"><dc:Bounds x="308.2" y="1655.0" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_priority" bpmnElement="priority"><dc:Bounds x="301.8" y="1783.7" width="223.3" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_gait_step" bpmnElement="gait_step"><dc:Bounds x="305.6" y="1935.8" width="213.2" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_applied" bpmnElement="applied"><dc:Bounds x="295.2" y="2064.5" width="231.5" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_record_observation" bpmnElement="record_observation"><dc:Bounds x="113.9" y="2216.6" width="219.7" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_checkpoint_due" bpmnElement="checkpoint_due"><dc:Bounds x="97.0" y="2345.3" width="253.5" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_checkpoint" bpmnElement="checkpoint"><dc:Bounds x="30.0" y="2497.4" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_checkpoint_ref" bpmnElement="checkpoint_ref"><dc:Bounds x="30.0" y="2626.1" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_saved" bpmnElement="saved"><dc:Bounds x="109.3" y="2754.8" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_observed" bpmnElement="observed"><dc:Bounds x="287.4" y="2503.9" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_preempted" bpmnElement="preempted"><dc:Bounds x="669.6" y="1942.3" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_hold" bpmnElement="hold"><dc:Bounds x="527.9" y="2223.1" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_unknown" bpmnElement="unknown"><dc:Bounds x="384.9" y="2223.1" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="di_f_start_authority" bpmnElement="f_start_authority"><di:waypoint x="700.8" y="82.1"/><di:waypoint x="700.8" y="96.6"/><di:waypoint x="700.8" y="115.3"/><di:waypoint x="700.8" y="132.2"/><di:waypoint x="700.8" y="145.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_authority_authorized" bpmnElement="f_authority_authorized"><di:waypoint x="700.8" y="339.5"/><di:waypoint x="700.8" y="354.2"/><di:waypoint x="700.8" y="372.4"/><di:waypoint x="700.8" y="389.4"/><di:waypoint x="700.8" y="402.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_turn_on" bpmnElement="turn_on"><di:waypoint x="680.1" y="481.0"/><di:waypoint x="668.1" y="499.6"/><di:waypoint x="653.0" y="523.2"/><di:waypoint x="640.0" y="543.4"/><di:waypoint x="632.7" y="554.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_turn_off" bpmnElement="turn_off"><di:waypoint x="714.5" y="484.7"/><di:waypoint x="726.1" y="515.7"/><di:waypoint x="741.1" y="555.2"/><di:waypoint x="790.5" y="726.8"/><di:waypoint x="790.5" y="1688.8"/><di:waypoint x="730.7" y="1872.1"/><di:waypoint x="718.8" y="1904.4"/><di:waypoint x="708.8" y="1931.3"/><di:waypoint x="704.3" y="1943.5"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_entry_owns" bpmnElement="entry_owns"><di:waypoint x="611.8" y="620.3"/><di:waypoint x="611.5" y="635.1"/><di:waypoint x="611.2" y="653.5"/><di:waypoint x="610.9" y="670.6"/><di:waypoint x="610.6" y="684.2"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_valid_turn" bpmnElement="valid_turn"><di:waypoint x="587.0" y="763.5"/><di:waypoint x="574.6" y="781.9"/><di:waypoint x="559.1" y="805.1"/><di:waypoint x="545.9" y="824.7"/><di:waypoint x="538.5" y="835.9"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_lost" bpmnElement="lost"><di:waypoint x="622.7" y="767.2"/><di:waypoint x="633.2" y="797.9"/><di:waypoint x="646.2" y="836.0"/><di:waypoint x="694.3" y="995.9"/><di:waypoint x="694.3" y="1688.8"/><di:waypoint x="695.1" y="1852.4"/><di:waypoint x="695.4" y="1928.7"/><di:waypoint x="695.5" y="1941.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_init_world" bpmnElement="f_init_world"><di:waypoint x="700.8" y="211.3"/><di:waypoint x="700.8" y="226.4"/><di:waypoint x="700.8" y="244.6"/><di:waypoint x="700.8" y="261.0"/><di:waypoint x="700.8" y="274.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_world_frame" bpmnElement="f_world_frame"><di:waypoint x="504.0" y="901.6"/><di:waypoint x="497.6" y="917.0"/><di:waypoint x="489.7" y="935.6"/><di:waypoint x="482.6" y="952.2"/><di:waypoint x="477.5" y="964.6"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_frame_usable" bpmnElement="f_frame_usable"><di:waypoint x="452.7" y="1029.8"/><di:waypoint x="446.6" y="1046.3"/><di:waypoint x="439.0" y="1067.0"/><di:waypoint x="432.1" y="1085.7"/><di:waypoint x="427.5" y="1098.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_usable_plan" bpmnElement="f_usable_plan"><di:waypoint x="413.5" y="1182.1"/><di:waypoint x="413.5" y="1198.0"/><di:waypoint x="413.5" y="1216.0"/><di:waypoint x="413.5" y="1232.0"/><di:waypoint x="413.5" y="1245.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_usable_record_observation" bpmnElement="f_usable_record_observation"><di:waypoint x="377.3" y="1168.9"/><di:waypoint x="339.2" y="1200.4"/><di:waypoint x="284.8" y="1245.5"/><di:waypoint x="127.5" y="1405.4"/><di:waypoint x="127.5" y="1969.6"/><di:waypoint x="181.5" y="2125.8"/><di:waypoint x="208.6" y="2204.1"/><di:waypoint x="212.9" y="2216.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_plan_review" bpmnElement="f_plan_review"><di:waypoint x="413.5" y="1311.2"/><di:waypoint x="413.5" y="1326.2"/><di:waypoint x="413.5" y="1344.4"/><di:waypoint x="413.5" y="1360.8"/><di:waypoint x="413.5" y="1374.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_review_intent" bpmnElement="f_review_intent"><di:waypoint x="413.5" y="1439.3"/><di:waypoint x="413.5" y="1454.0"/><di:waypoint x="413.5" y="1472.2"/><di:waypoint x="413.5" y="1489.2"/><di:waypoint x="413.5" y="1502.6"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_intent_current" bpmnElement="f_intent_current"><di:waypoint x="413.5" y="1591.6"/><di:waypoint x="413.5" y="1607.5"/><di:waypoint x="413.5" y="1625.5"/><di:waypoint x="413.5" y="1641.5"/><di:waypoint x="413.5" y="1654.9"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_intent_record_observation" bpmnElement="f_intent_record_observation"><di:waypoint x="378.0" y="1577.8"/><di:waypoint x="339.9" y="1609.4"/><di:waypoint x="284.8" y="1655.0"/><di:waypoint x="223.7" y="1826.6"/><di:waypoint x="223.7" y="1969.6"/><di:waypoint x="223.7" y="2124.5"/><di:waypoint x="223.7" y="2203.1"/><di:waypoint x="223.7" y="2216.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_intent_hold" bpmnElement="f_intent_hold"><di:waypoint x="449.0" y="1577.8"/><di:waypoint x="487.1" y="1609.4"/><di:waypoint x="542.2" y="1655.0"/><di:waypoint x="598.1" y="1826.6"/><di:waypoint x="598.1" y="1969.6"/><di:waypoint x="572.0" y="2133.9"/><di:waypoint x="559.9" y="2210.0"/><di:waypoint x="557.8" y="2223.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_current_priority" bpmnElement="f_current_priority"><di:waypoint x="413.5" y="1720.1"/><di:waypoint x="413.5" y="1734.9"/><di:waypoint x="413.5" y="1753.0"/><di:waypoint x="413.5" y="1770.0"/><di:waypoint x="413.5" y="1783.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_priority_gait_step" bpmnElement="f_priority_gait_step"><di:waypoint x="413.1" y="1872.0"/><di:waypoint x="412.9" y="1888.1"/><di:waypoint x="412.8" y="1906.4"/><di:waypoint x="412.6" y="1922.5"/><di:waypoint x="412.5" y="1935.6"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_priority_preempted" bpmnElement="f_priority_preempted"><di:waypoint x="462.0" y="1852.9"/><di:waypoint x="518.6" y="1880.5"/><di:waypoint x="610.9" y="1925.6"/><di:waypoint x="660.9" y="1950.0"/><di:waypoint x="672.6" y="1955.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_gait_step_applied" bpmnElement="f_gait_step_applied"><di:waypoint x="411.9" y="2000.9"/><di:waypoint x="411.8" y="2015.7"/><di:waypoint x="411.6" y="2033.8"/><di:waypoint x="411.4" y="2050.9"/><di:waypoint x="411.3" y="2064.2"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_applied_record_observation" bpmnElement="f_applied_record_observation"><di:waypoint x="372.1" y="2138.5"/><di:waypoint x="344.6" y="2158.8"/><di:waypoint x="307.4" y="2186.2"/><di:waypoint x="277.2" y="2208.4"/><di:waypoint x="266.4" y="2216.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_applied_hold" bpmnElement="f_applied_hold"><di:waypoint x="443.0" y="2140.9"/><di:waypoint x="467.9" y="2165.0"/><di:waypoint x="502.1" y="2197.9"/><di:waypoint x="526.0" y="2220.9"/><di:waypoint x="535.5" y="2230.0"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_applied_unknown" bpmnElement="f_applied_unknown"><di:waypoint x="410.9" y="2153.2"/><di:waypoint x="410.9" y="2171.3"/><di:waypoint x="410.9" y="2192.1"/><di:waypoint x="410.9" y="2209.6"/><di:waypoint x="410.9" y="2222.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_record_observation_checkpoint_due" bpmnElement="f_record_observation_checkpoint_due"><di:waypoint x="223.7" y="2281.7"/><di:waypoint x="223.7" y="2296.5"/><di:waypoint x="223.7" y="2314.6"/><di:waypoint x="223.7" y="2331.7"/><di:waypoint x="223.7" y="2345.0"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_checkpoint_due_checkpoint" bpmnElement="f_checkpoint_due_checkpoint"><di:waypoint x="201.2" y="2425.9"/><di:waypoint x="189.4" y="2444.3"/><di:waypoint x="174.8" y="2467.0"/><di:waypoint x="162.4" y="2486.3"/><di:waypoint x="155.4" y="2497.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_checkpoint_due_observed" bpmnElement="f_checkpoint_due_observed"><di:waypoint x="246.6" y="2425.9"/><di:waypoint x="260.8" y="2447.7"/><di:waypoint x="278.8" y="2475.5"/><di:waypoint x="292.6" y="2496.7"/><di:waypoint x="299.8" y="2507.7"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_checkpoint_checkpoint_ref" bpmnElement="f_checkpoint_checkpoint_ref"><di:waypoint x="135.3" y="2563.0"/><di:waypoint x="135.3" y="2578.1"/><di:waypoint x="135.3" y="2596.3"/><di:waypoint x="135.3" y="2612.7"/><di:waypoint x="135.3" y="2625.9"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_f_checkpoint_ref_saved" bpmnElement="f_checkpoint_ref_saved"><di:waypoint x="135.3" y="2691.3"/><di:waypoint x="135.3" y="2706.6"/><di:waypoint x="135.3" y="2725.2"/><di:waypoint x="135.3" y="2741.3"/><di:waypoint x="135.3" y="2754.7"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</definitions>
