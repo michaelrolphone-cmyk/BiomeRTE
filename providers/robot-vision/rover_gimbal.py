@@ -153,6 +153,7 @@ def zero(service, inputs):
             graph._activate(map_id)
         pose = np.asarray(room["reference"]["T_enu_body"]) @ np.linalg.inv(graph.pose)
         graph.world.anchor_submap(graph.robot, graph.map_id, pose.tolist(), room["survey_revision"], request_id)
+        graph.surface_placements.clear()
         if service.parked_head:
             service.parked_head.surveyed(graph.map_id, graph.pose)
         return response

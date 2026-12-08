@@ -978,6 +978,7 @@ class VisionService:
         live_metadata = {
             **capture_timing_fields(frame, published),
             **publication_fields(frame.get("sensor_packet")),
+            **self._capture_surface_placement(frame),
             "frame_id": frame_id, "source_timestamp": frame.get("source_timestamp", frame.get("capture_time")),
             "source_timestamp_status": frame.get("capture_time_status", "unknown"),
             "receive_decode_timestamp": frame.get("receive_decode_time"),
@@ -1075,6 +1076,13 @@ class VisionService:
             if observed is not None:
                 frame["bno085_observation"] = observed
 
+    def _capture_surface_placement(self, frame):
+        graph = getattr(self, "range_graph", None)
+        placements = getattr(graph, "surface_placements", None)
+        if placements is None or not getattr(self, "robot_definition", {}).get("gimbal"):
+            return {}
+        return {"surface_placement": placements.for_capture(frame)}
+
     def _raw_live_metadata(self, captured, previous):
         """Live pixels and sensors; older analysis keeps its own frame identity."""
         graph = getattr(self, "range_graph", None)
@@ -1117,6 +1125,7 @@ class VisionService:
                         camera_delivery='independent_capture',
                         **capture_timing_fields(frame, captured.decoded_monotonic),
                         **publication_fields(frame.get('sensor_packet')),
+                         **self._capture_surface_placement(frame),
                         **({'bno085_observation': frame['bno085_observation']} if 'bno085_observation' in frame else {}),
                         last_processed_frame_id=previous.get('frame_id'),
                         analysis={key: previous.get(key) for key in (

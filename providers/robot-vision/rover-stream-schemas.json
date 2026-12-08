@@ -6241,6 +6241,261 @@
             ]
           }
         }
+      },
+      "surface_placement": {
+        "description": "Image-bound display placement from an accepted stationary or parked range observation. Inferred camera surfaces remain distinct from measured LiDAR and navigation evidence. T_submap_lidar consumes physical, unmirrored optical metres; camera-to-LiDAR translation is applied by the consumer. geometry_revision invalidates retained derived geometry on corrections, calibration, reset and map changes, including after scan stop.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "schema": {
+            "const": "rover.surface.placement/1"
+          },
+          "valid": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "frame_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "boot_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "receiver_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "robot_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "map_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "geometry_revision": {
+            "type": "string",
+            "minLength": 1
+          },
+          "calibration_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reset_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "scan_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "range_revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "range_frame_key": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "camera_capture_monotonic_us": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "range_observed_monotonic_us": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pan_deg": {
+            "type": "number",
+            "minimum": -60,
+            "maximum": 60
+          },
+          "tilt_deg": {
+            "type": "number",
+            "minimum": -30,
+            "maximum": 30
+          },
+          "capture_host_monotonic_interval_s": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "T_submap_lidar": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "world_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "T_world_submap": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "world_registration_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "enum": [
+              "accepted_stationary_range_frame",
+              "accepted_parked_range_frame"
+            ]
+          },
+          "stationary_qualification": {
+            "enum": [
+              "signed_neutral_drive",
+              "operator_stationary"
+            ]
+          },
+          "angular_source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mount_qualification": {
+            "type": "string",
+            "minLength": 1
+          },
+          "units": {
+            "const": "m"
+          },
+          "coordinate_frame": {
+            "const": "submap"
+          },
+          "axes": {
+            "const": "x_forward_y_left_z_up"
+          },
+          "input_frame": {
+            "const": "lidar_optical"
+          },
+          "input_axes": {
+            "const": "x_right_y_down_z_forward"
+          },
+          "camera_lidar_translation_applied": {
+            "const": false
+          },
+          "navigation_usable": {
+            "const": false
+          }
+        },
+        "required": [
+          "schema",
+          "valid",
+          "frame_id",
+          "boot_id",
+          "robot_id",
+          "map_id",
+          "geometry_revision",
+          "calibration_id"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "valid": {
+                  "const": true
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "receiver_id",
+                "reset_id",
+                "scan_id",
+                "range_revision",
+                "range_frame_key",
+                "camera_capture_monotonic_us",
+                "range_observed_monotonic_us",
+                "pan_deg",
+                "tilt_deg",
+                "capture_host_monotonic_interval_s",
+                "T_submap_lidar",
+                "source",
+                "stationary_qualification",
+                "angular_source",
+                "mount_qualification",
+                "units",
+                "coordinate_frame",
+                "axes",
+                "input_frame",
+                "input_axes",
+                "camera_lidar_translation_applied",
+                "navigation_usable"
+              ],
+              "properties": {
+                "frame_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "boot_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "map_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "else": {
+              "required": [
+                "reason"
+              ],
+              "not": {
+                "required": [
+                  "T_submap_lidar"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "T_world_submap"
+              ]
+            },
+            "then": {
+              "required": [
+                "world_id",
+                "world_registration_source"
+              ]
+            }
+          }
+        ]
       }
     },
     "required": [
@@ -6260,7 +6515,7 @@
     "type": "object",
     "version": {
       "major": 1,
-      "minor": 1
+      "minor": 2
     }
   },
   "rover.world.snapshot/1": {
@@ -6424,7 +6679,9 @@
       "data": {
         "properties": {
           "available_world_ids": {
-            "items": {"type": "string"},
+            "items": {
+              "type": "string"
+            },
             "type": "array"
           },
           "entities": {
