@@ -14,7 +14,7 @@ from navigation_frames import compose, rigid_transform
 
 SCHEMA = "rover.surface.placement/1"
 MAX_OBSERVATIONS = 96
-MAX_PAIR_US = 250000
+MAX_PAIR_US = 180000
 
 
 def _front(packet):
@@ -28,6 +28,25 @@ def _interval(value, maximum_width=.25):
             and all(type(x) in (int, float) and math.isfinite(x) for x in value)
             and 0 <= value[0] <= value[1]
             and (maximum_width is None or value[1] - value[0] <= maximum_width))
+
+
+def _range_observation(raw):
+    """Only a complete, settled raw row can be replayed as the selected sample."""
+    from rover_gimbal import valid_angles
+    head = raw.get("gimbal")
+    tick = raw.get("observed_monotonic_us")
+    return (raw.get("id") == "front" and raw.get("valid") is True
+            and raw.get("ready") is not False and raw.get("resolution") == 64
+            and type(tick) is int and tick >= 0 and valid_angles(head)
+            and head.get("valid") is not False and head.get("settled") is True
+            and head.get("observed_monotonic_us") == tick
+            and all(isinstance(raw.get(field), (list, tuple)) and len(raw[field]) == 64
+                    and all(type(x) in (int, float) and math.isfinite(x) for x in raw[field])
+                    for field in ("distance_mm", "target_status")))
+
+
+def _same_aim(head, value):
+    return all(abs(head[axis] - value[axis]) <= .01 for axis in ("pan_deg", "tilt_deg"))
 
 
 class CapturePlacements:
@@ -52,7 +71,7 @@ class CapturePlacements:
             self.clear()
         raw = _front(packet)
         tick = raw.get("observed_monotonic_us")
-        if type(tick) is not int:
+        if not _range_observation(raw):
             return
         stationary = proof.get("source") == "stationary_gimbal_scan"
         if stationary and frame.get("angular_status") == "awaiting_visual_orientation":
@@ -69,6 +88,7 @@ class CapturePlacements:
             range_revision=revision, scan_id=scan_id, range_frame_key=frame["key"],
             receiver_id=packet["receiver_id"], boot_id=packet["boot_id"],
             range_observed_monotonic_us=tick,
+            range_observation=copy.deepcopy(raw),
             pan_deg=proof["angles"][0], tilt_deg=proof["angles"][1],
             calibration_id=graph.service.calibration["calibration_id"],
             reset_id=link.get("zero_id", scan_id),
@@ -121,15 +141,10 @@ class CapturePlacements:
         result["camera_capture_monotonic_us"] = tick
         head = packet.get("gimbal")
         head = head if isinstance(head, dict) else {}
-        raw = _front(packet)
-        observed = raw.get("observed_monotonic_us")
         from rover_gimbal import valid_angles
         if (head.get("valid") is not True or head.get("settled") is not True
                 or head.get("observed_monotonic_us") != tick or not valid_angles(head)):
             return unavailable("camera_head_pose_unsettled")
-        if type(observed) is not int or not 0 <= tick - observed <= MAX_PAIR_US:
-            return unavailable("paired_range_unavailable")
-        result["range_observed_monotonic_us"] = observed
         interval = frame.get("capture_host_monotonic_interval_s")
         if not _interval(interval):
             return unavailable("capture_interval_unavailable")
@@ -147,22 +162,25 @@ class CapturePlacements:
                 return unavailable("map_changed")
             if graph.stationary_map and not stationary.active:
                 return unavailable("awaiting_registered_scan")
-            record = self.observations.get((packet["receiver_id"], boot, observed))
-            if record is None:
-                return unavailable("range_observation_not_accepted")
+            # The independent JPEG lane can omit LiDAR or snapshot a newer
+            # range after the image exposure. Select only an already accepted
+            # prior observation, never the latest pose or a post-capture row.
+            candidates = [record for (receiver, epoch, observed), record in self.observations.items()
+                          if receiver == packet["receiver_id"] and epoch == boot
+                          and 0 <= tick - observed <= MAX_PAIR_US]
+            if not candidates:
+                return unavailable("paired_range_unavailable")
+            candidates = [record for record in candidates if _same_aim(head, record["value"])
+                          and _same_aim(record["value"]["range_observation"]["gimbal"], record["value"])]
+            if not candidates:
+                return unavailable("capture_aim_changed")
+            record = max(candidates, key=lambda entry: entry["value"]["range_observed_monotonic_us"])
             value = record["value"]
+            result["range_observed_monotonic_us"] = value["range_observed_monotonic_us"]
             if value["map_id"] != graph.map_id:
                 return unavailable("map_changed")
             if value["calibration_id"] != graph.service.calibration["calibration_id"]:
                 return unavailable("calibration_changed")
-            range_head = raw.get("gimbal")
-            range_head = range_head if isinstance(range_head, dict) else {}
-            if (range_head.get("valid") is False or range_head.get("settled") is not True
-                    or range_head.get("observed_monotonic_us") != observed
-                    or any(type(pose.get(axis)) not in (int, float)
-                           or not math.isfinite(pose[axis]) or abs(pose[axis] - value[axis]) > .01
-                           for pose in (head, range_head) for axis in ("pan_deg", "tilt_deg"))):
-                return unavailable("capture_aim_changed")
             key = value["range_frame_key"]
             accepted = graph.frames[key] if 0 <= key < len(graph.frames) else None
             if (accepted is None or accepted.get("parked_view") != record["parked_view"]
