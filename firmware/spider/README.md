@@ -47,6 +47,29 @@ from −45 to +45. The signature appends the eight signed integers as a
 comma-separated line. Confirmation is the matching device acknowledgement and
 the reported offsets. The ESP8266 applies the trims once to each joint target.
 
+Use `pio run -e lafvin-motion-mg90d-270` when physical Servo1, Servo3, Servo5 and
+Servo7 are HOOYIJ MG90D-270 units. The servo travels 270° across 500–2,500 µs
+and centers at 1,500 µs. The build maps the spider's logical hip angles 1–180°
+to 841–2,167 µs and applies it at startup, during movement and after OTA
+recovery. The knee outputs use the factory 400–2,400 µs mapping. The ESP8266
+repeats all pulses at 50 Hz. [HOOYIJ specifications](https://www.amazon.com/dp/B0D5YBL2JX)
+
+For a different hip model, a custom build can specify `SPIDER_HIP_PULSE_AT_1_US`
+and `SPIDER_HIP_PULSE_AT_180_US`. The controller applies the existing trims in
+logical angle units before translating to pulses. Check connector polarity,
+horn indexing and unloaded joint clearance before running a gait.
+
+The manual **Carpet** profile uses all six directions when the actuator advertises
+`carpet_gait_v2`. Older `carpet_gait_v1` boards support forward and reverse.
+A tap sends `mode=carpet_gait` and one direction. As each stepping foot starts
+its 35° lift, its hip sweeps 3° opposite its upcoming swing in the first 60 ms.
+It then advances toward its landing position while raised. Supporting feet keep
+their factory push strokes. Forward, reverse and lateral cycles take eleven
+200 ms phases (2.2 s). Turns take eight (1.6 s). A tap returns to stand after
+one cycle. Hold, release and Stop follow the timed-gait controls. The contact
+mask and servo angles are targets. Actual foot clearance depends on the
+linkage, load and carpet.
+
 The wireless target also listens to the factory D3 (GPIO0) infrared receiver.
 The directional keys walk or sidestep, 1 and 2 turn, OK selects zero, * selects
 sleep, 3 selects lie and # stops/stands. A held walk lasts up to 220 ms after its
@@ -143,6 +166,12 @@ The first OTA-capable build is installed by USB. Subsequent uploads use
 verify a new boot ID, the requested `spider_motion.ota_release`, the stored
 trims, and a ready actuator socket. Firmware accepts password-authenticated,
 signed updates.
+
+If the controller has lost the actuator's address, run
+`python3 tools/actuator_ota.py locate --mac ENROLLED_MAC --last-address LAST_IPV4`
+on the Mac or Pi. This probes the last address, checks the neighbor's hardware
+address and follows address changes advertised on the LAN. Use the reported
+address with `upload --host` and verify the new boot as above.
 
 Session-counted walks require the `lafvin-motion` actuator image that
 advertises `spider_motion.bounded_walk_cycles_v1` and publishes
