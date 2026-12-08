@@ -1,4 +1,5 @@
 """Process-local counters for the managed authority and checkpoint helper."""
+from asyncio import CancelledError
 from bisect import bisect_left
 from collections import Counter
 from contextlib import contextmanager
@@ -10,6 +11,16 @@ from time import monotonic
 # Noncumulative histogram buckets. Memory depends on the fixed admission bands,
 # never on the number of requests, resources, peers or message identifiers.
 WAIT_MS = (1, 5, 10, 25, 50, 100, 200, 300, 600, 1000, 2000, 5000, 10000, 20000, 30000)
+# Keep publication deadlines visible without retaining individual observations.
+# Buckets are noncumulative, with inclusive upper bounds and one overflow bin.
+CHECKPOINT_MS = (1, 5, 10, 25, 50, 100, 250, 500, 1000, 1500, 2000, 4000,
+                 5000, 10000, 15000, 16000, 17000, 20000, 30000, 60000)
+CHECKPOINT_OUTCOMES = ('success', 'error', 'timeout', 'cancelled')
+CHECKPOINT_STAGES = frozenset((
+    'local_checkpoint', 'publish_controller', 'ensure_remote_custody',
+    'replicate_chunks', 'replicate_request', 'publication_membership',
+    'membership_refresh', 'archive_seal', 'replicate_attempt',
+    'witness_validation', 'other'))
 _dispatch = ContextVar('managed_dispatch', default=('background', False))
 
 
@@ -62,14 +73,38 @@ class RuntimeMetrics:
 
     @contextmanager
     def checkpoint_stage(self, name):
+        # Never retain peer IDs, digests, URLs or exception text as dimensions.
+        name = name if name in CHECKPOINT_STAGES else 'other'
         started = monotonic()
+        outcome = 'success'
         try:
             yield
+        except CancelledError:
+            outcome = 'cancelled'
+            raise
+        except TimeoutError:
+            outcome = 'timeout'
+            raise
+        except BaseException:
+            outcome = 'error'
+            raise
         finally:
-            elapsed = round(1000 * (monotonic() - started), 2)
+            elapsed_ms = max(0, 1000 * (monotonic() - started))
+            elapsed = round(elapsed_ms, 2)
             with self.lock:
-                row = self.checkpoint_stages.setdefault(name, dict(count=0, max_ms=0))
+                row = self.checkpoint_stages.get(name)
+                if row is None:
+                    row = self.checkpoint_stages[name] = dict(
+                        count=0, max_ms=0,
+                        outcomes={key: dict(count=0, last_ms=0, max_ms=0,
+                                            latency_ms=[0] * (len(CHECKPOINT_MS) + 1))
+                                  for key in CHECKPOINT_OUTCOMES})
+                # The legacy fields continue to describe every finished attempt.
                 row.update(count=row['count'] + 1, last_ms=elapsed, max_ms=max(row['max_ms'], elapsed))
+                result = row['outcomes'][outcome]
+                result.update(count=result['count'] + 1, last_ms=elapsed,
+                              max_ms=max(result['max_ms'], elapsed))
+                result['latency_ms'][bisect_left(CHECKPOINT_MS, elapsed_ms)] += 1
 
     def archive_request(self, operation, outcome, started_at):
         # Operation and outcome are protocol labels; never accept an object digest,
@@ -132,7 +167,12 @@ class RuntimeMetrics:
                         publishes_total=self.publications,
                         publishes_on_read_total=self.read_publications,
                         heroku_requests_total=dict(self.http),
-                        checkpoint_stages={stage: dict(row) for stage, row in self.checkpoint_stages.items()},
+                        checkpoint_stages={stage: dict(row, outcomes={
+                            outcome: dict(result, latency_ms=dict(
+                                upper_bounds=[*CHECKPOINT_MS, None],
+                                counts=list(result['latency_ms'])))
+                            for outcome, result in row['outcomes'].items()})
+                            for stage, row in self.checkpoint_stages.items()},
                         durability_operations={band: dict(row) for band, row in self.durability_operations.items()},
                         checkpoint_archive_requests={op: dict(row, errors=dict(row['errors']))
                                                      for op, row in self.archive.items()},
