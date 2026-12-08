@@ -3697,6 +3697,103 @@
           }
         },
         "type": "object"
+      },
+      "surfaceRangeObservation": {
+        "properties": {
+          "address_7bit": {
+            "type": "number"
+          },
+          "age_ms": {
+            "type": "number"
+          },
+          "distance_mm": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "minItems": 64,
+            "maxItems": 64
+          },
+          "error": {},
+          "errors": {
+            "type": "number"
+          },
+          "id": {
+            "const": "front"
+          },
+          "initialization_attempts": {
+            "type": "number"
+          },
+          "observed_monotonic_us": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "resolution": {
+            "const": 64
+          },
+          "sequence": {
+            "type": "number"
+          },
+          "target_status": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "minItems": 64,
+            "maxItems": 64
+          },
+          "valid": {
+            "const": true
+          },
+          "gimbal": {
+            "type": "object",
+            "properties": {
+              "valid": {
+                "type": "boolean"
+              },
+              "settled": {
+                "const": true
+              },
+              "scanning": {
+                "type": "boolean"
+              },
+              "pan_deg": {
+                "type": "number",
+                "minimum": -60,
+                "maximum": 60
+              },
+              "tilt_deg": {
+                "type": "number",
+                "minimum": -30,
+                "maximum": 30
+              },
+              "observed_monotonic_us": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "settled",
+              "pan_deg",
+              "tilt_deg",
+              "observed_monotonic_us"
+            ]
+          }
+        },
+        "type": "object",
+        "description": "Exact accepted front range observation selected for this image; its device tick equals range_observed_monotonic_us and precedes camera capture by at most 180 ms. This copy does not alter the original camera packet.",
+        "required": [
+          "id",
+          "valid",
+          "resolution",
+          "observed_monotonic_us",
+          "distance_mm",
+          "target_status",
+          "gimbal"
+        ]
       }
     },
     "$id": "urn:rover.vision.frame/1",
@@ -6410,6 +6507,9 @@
           },
           "navigation_usable": {
             "const": false
+          },
+          "range_observation": {
+            "$ref": "#/$defs/surfaceRangeObservation"
           }
         },
         "required": [
@@ -6454,7 +6554,8 @@
                 "input_frame",
                 "input_axes",
                 "camera_lidar_translation_applied",
-                "navigation_usable"
+                "navigation_usable",
+                "range_observation"
               ],
               "properties": {
                 "frame_id": {
@@ -6515,7 +6616,7 @@
     "type": "object",
     "version": {
       "major": 1,
-      "minor": 2
+      "minor": 3
     }
   },
   "rover.world.snapshot/1": {

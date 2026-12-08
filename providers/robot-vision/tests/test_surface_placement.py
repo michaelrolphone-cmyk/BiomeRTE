@@ -22,10 +22,12 @@ class SurfacePlacementTests(unittest.TestCase):
     def start_scan(self):
         return gimbal_tests.ReplacementTests.scan(self, True)
 
-    def accept(self, pan=0, tilt=0, *, scanning=True):
-        self.now[0] += .6
+    def accept(self, pan=0, tilt=0, *, scanning=True, elapsed=.6):
+        self.now[0] += elapsed
         packet = gimbal_tests.ReplacementTests.head_packet(self, self.now[0], pan, tilt, range(64))
-        packet.update(schema="biome.capture.v1", capture_clock="esp_timer", width=1280, height=720)
+        packet.update(schema="biome.capture.v1", capture_clock="esp_timer", width=1280, height=720,
+                      served_monotonic_us=packet["capture_monotonic_us"] + 100000,
+                      capture_timestamp_semantics="camera_driver_first_dma_buffer")
         packet["frame_id"] = packet["boot_id"] + ":" + str(packet["capture_monotonic_us"])
         raw = packet["lidar"]["sensors"][0]
         raw["gimbal"]["scanning"] = scanning
@@ -38,6 +40,17 @@ class SurfacePlacementTests(unittest.TestCase):
 
     def placement(self, frame):
         return self.service._capture_surface_placement(frame)["surface_placement"]
+
+    def image_at(self, frame, tick):
+        image = copy.deepcopy(frame)
+        packet = image["sensor_packet"]
+        delta = (tick - packet["capture_monotonic_us"]) / 1e6
+        packet["capture_monotonic_us"] = tick
+        packet["served_monotonic_us"] = tick + 100000
+        image["frame_id"] = packet["frame_id"] = packet["boot_id"] + ":" + str(tick)
+        packet["gimbal"]["observed_monotonic_us"] = tick
+        image["capture_host_monotonic_interval_s"] = [value + delta for value in image["capture_host_monotonic_interval_s"]]
+        return image
 
     def test_stationary_capture_uses_accepted_head_transform_and_optical_metres(self):
         started = self.start_scan()
@@ -76,7 +89,9 @@ class SurfacePlacementTests(unittest.TestCase):
         self.assertEqual((old["pan_deg"], old["tilt_deg"]), (-20, 10))
         changed = copy.deepcopy(frame)
         changed["sensor_packet"]["lidar"]["sensors"][0]["observed_monotonic_us"] += 1
-        self.assertEqual(self.placement(changed)["reason"], "range_observation_not_accepted")
+        # The optional JPEG snapshot is not the range source. The descriptor
+        # returns the exact cached accepted row instead of relabeling this row.
+        self.assertEqual(self.placement(changed)["range_observation"], original["range_observation"])
 
     def test_capture_identity_boot_aim_and_calibration_must_match(self):
         self.start_scan()
@@ -87,7 +102,7 @@ class SurfacePlacementTests(unittest.TestCase):
         wrong = copy.deepcopy(frame)
         wrong["sensor_packet"]["boot_id"] = "new-boot"
         wrong["frame_id"] = wrong["sensor_packet"]["frame_id"] = "new-boot:" + str(wrong["sensor_packet"]["capture_monotonic_us"])
-        self.assertEqual(self.placement(wrong)["reason"], "range_observation_not_accepted")
+        self.assertEqual(self.placement(wrong)["reason"], "paired_range_unavailable")
         wrong = copy.deepcopy(frame)
         wrong["sensor_packet"]["gimbal"]["pan_deg"] = 1
         self.assertEqual(self.placement(wrong)["reason"], "capture_aim_changed")
@@ -112,16 +127,104 @@ class SurfacePlacementTests(unittest.TestCase):
         frame = self.accept()
         for changed in (None, [], {"sensor_packet": []}, {"sensor_packet": {"lidar": []}}):
             self.assertFalse(self.service.range_graph.surface_placements.for_capture(changed)["valid"])
-        for field, value in (("lidar", []), ("lidar", {"sensors": [None, "invalid"]}), ("gimbal", [])):
+        for field, value in (("lidar", []), ("lidar", {"sensors": [None, "invalid"]})):
             changed = copy.deepcopy(frame)
             changed["sensor_packet"][field] = value
-            self.assertFalse(self.placement(changed)["valid"])
+            self.assertTrue(self.placement(changed)["valid"])
+        changed = copy.deepcopy(frame)
+        changed["sensor_packet"]["gimbal"] = []
+        self.assertFalse(self.placement(changed)["valid"])
+
+    def test_independent_jpeg_with_missing_invalid_or_future_row_uses_accepted_range(self):
+        import json
+        import struct
+        from camera_push import unpack_capture
+        self.start_scan()
+        accepted = self.accept()
+        raw = copy.deepcopy(accepted["sensor_packet"]["lidar"]["sensors"][0])
+        for mode in ("missing", "invalid", "future"):
+            with self.subTest(mode=mode):
+                image = self.image_at(accepted, raw["observed_monotonic_us"] + 110000)
+                packet = image["sensor_packet"]
+                if mode == "missing":
+                    packet.pop("lidar")
+                else:
+                    row = packet["lidar"]["sensors"][0]
+                    row["valid"] = False
+                    row.pop("distance_mm")
+                    row.pop("target_status")
+                    if mode == "future":
+                        row["observed_monotonic_us"] = packet["capture_monotonic_us"] + 20000
+                        row["gimbal"]["observed_monotonic_us"] = row["observed_monotonic_us"]
+                encoded = json.dumps(packet).encode()
+                image["sensor_packet"], _ = unpack_capture(
+                    struct.pack("!I", len(encoded)) + encoded + bytes.fromhex("ffd8ffd9"),
+                    packet["receiver_id"], "front")
+                original = copy.deepcopy(image)
+                result = self.placement(image)
+                self.assertTrue(result["valid"], result)
+                self.assertEqual(result["range_observation"], raw)
+                self.assertEqual(result["range_observed_monotonic_us"], raw["observed_monotonic_us"])
+                self.assertEqual(result["frame_id"], image["frame_id"])
+                self.assertEqual(image, original, "Pairing rewrote the original camera packet")
+
+    def test_nearest_eligible_prior_skips_newer_future_and_different_aim(self):
+        self.start_scan()
+        self.accept(-20, 10)
+        nearest = self.accept(-20, 10, elapsed=.06)
+        image = self.image_at(nearest, nearest["sensor_packet"]["capture_monotonic_us"] + 40000)
+        image["sensor_packet"].pop("lidar")
+        self.accept(30, -10, elapsed=.03)
+        self.accept(-20, 10, elapsed=.06)  # Accepted later, but after this image.
+        result = self.placement(image)
+        self.assertTrue(result["valid"], result)
+        self.assertEqual(result["range_observation"], nearest["sensor_packet"]["lidar"]["sensors"][0])
+        self.assertEqual((result["pan_deg"], result["tilt_deg"]), (-20, 10))
+
+    def test_cache_pairing_rejects_future_old_boot_receiver_and_aim(self):
+        self.start_scan()
+        accepted = self.accept()
+        observed = accepted["sensor_packet"]["lidar"]["sensors"][0]["observed_monotonic_us"]
+        boundary = self.image_at(accepted, observed + 180000)
+        boundary["sensor_packet"].pop("lidar")
+        self.assertTrue(self.placement(boundary)["valid"])
+        for mode in ("future", "old", "boot", "receiver", "aim"):
+            with self.subTest(mode=mode):
+                image = self.image_at(accepted, observed - 1 if mode == "future" else
+                                      observed + 180001 if mode == "old" else observed + 100000)
+                packet = image["sensor_packet"]
+                packet.pop("lidar")
+                if mode == "boot":
+                    packet["boot_id"] = "different-boot"
+                    image["frame_id"] = packet["frame_id"] = packet["boot_id"] + ":" + str(packet["capture_monotonic_us"])
+                if mode == "receiver":
+                    packet["receiver_id"] = "different-receiver"
+                if mode == "aim":
+                    packet["gimbal"]["pan_deg"] = 20
+                result = self.placement(image)
+                self.assertFalse(result["valid"], result)
+                self.assertNotIn("T_submap_lidar", result)
+                self.assertNotIn("range_observation", result)
+
+    def test_selected_raw_observation_is_detached_at_acceptance_and_publication(self):
+        self.start_scan()
+        frame = self.accept()
+        raw = copy.deepcopy(frame["sensor_packet"]["lidar"]["sensors"][0])
+        frame["sensor_packet"]["lidar"]["sensors"][0]["distance_mm"][0] = 9999
+        frame["sensor_packet"]["lidar"]["sensors"][0]["gimbal"]["pan_deg"] = 50
+        selected = self.placement(frame)
+        self.assertTrue(selected["valid"], selected)
+        self.assertEqual(selected["range_observation"], raw)
+        selected["range_observation"]["distance_mm"][0] = 8888
+        selected["range_observation"]["gimbal"]["pan_deg"] = -50
+        self.assertEqual(self.placement(frame)["range_observation"], raw)
 
     def test_stopped_or_moved_scan_does_not_reuse_a_historical_alignment(self):
         self.start_scan()
         frame = self.accept()
         graph = self.service.range_graph
         graph.stationary.stop("head_disconnected")
+        frame["sensor_packet"].pop("lidar")
         result = self.placement(frame)
         self.assertFalse(result["valid"])
         self.assertEqual(result["reason"], "awaiting_registered_scan")
@@ -134,6 +237,7 @@ class SurfacePlacementTests(unittest.TestCase):
     def test_capture_publication_never_waits_for_graph_or_reads_drive_or_database(self):
         self.start_scan()
         frame = self.accept()
+        frame["sensor_packet"].pop("lidar")
         graph = self.service.range_graph
         entered, release = threading.Event(), threading.Event()
         def hold():
@@ -197,7 +301,7 @@ class SurfacePlacementTests(unittest.TestCase):
         self.assertFalse(set(invalid) - set(placement["properties"]))
         self.assertLessEqual(set(placement["required"]), set(invalid))
         message = envelope(dict(type="frame", surface_placement=valid), "fixture-resource")
-        self.assertEqual(message["schema_version"], {"major": 1, "minor": 2})
+        self.assertEqual(message["schema_version"], {"major": 1, "minor": 3})
         self.assertEqual(message["surface_placement"], valid)
 
     def test_pose_refinement_requires_new_accepted_evidence_and_cache_is_bounded(self):
@@ -216,6 +320,7 @@ class SurfacePlacementTests(unittest.TestCase):
                      view_epoch=[graph.stationary.session_id, packet["receiver_id"], packet["boot_id"]], drive=None)
         for i in range(MAX_OBSERVATIONS + 4):
             packet["lidar"]["sensors"][0]["observed_monotonic_us"] += 1
+            packet["lidar"]["sensors"][0]["gimbal"]["observed_monotonic_us"] = packet["lidar"]["sensors"][0]["observed_monotonic_us"]
             cache.accepted(packet, proof, graph.frames[0], graph.frames[0]["head_mount"])
         self.assertEqual(len(cache.observations), MAX_OBSERVATIONS)
         graph._activate(graph.map_id)
