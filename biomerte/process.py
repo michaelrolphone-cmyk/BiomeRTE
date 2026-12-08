@@ -11,6 +11,7 @@ from .work import ready
 
 TYPES = set('start end fail set choose fork join service call human message delegate signal timer each select'.split())
 DELEGATION_CONTACT_SECONDS = 900
+WORKER_OPERATIONS = frozenset('delegation.worker.' + verb for verb in ('feed', 'get', 'claim', 'complete'))
 INTERNAL = set(
     'knowledge.put knowledge.get knowledge.search bus.send bus.publish artifact.put artifact.get work.list continuation.prepare authorization.prepare authorization.resolve'.split())
 
@@ -96,6 +97,11 @@ def validate_graph(g):
             if not isinstance(n.get('to'), str) or 'request' not in n:
                 raise Fault('A delegate node needs a supported receiver and a request')
             ident(n['to'])
+            if 'claim_route' in n or 'worker_actor' in n:
+                if n.get('claim_route') not in ('operator', 'worker'):
+                    raise Fault('Select an operator or worker delegation route')
+                if (n['claim_route'] == 'worker') != ('worker_actor' in n):
+                    raise Fault('Only a worker delegation requires a worker_actor')
             schema(n.get('outputs', {}))
         if n['type'] == 'call':
             ident(n['process'])
@@ -409,11 +415,16 @@ def advance(tx, ctx, r, t, n, version):
                     raise Fault('Delegation context must be an object of at most 32 kB')
                 w.update(to=n['to'], question=request, context=context, workflow=r['name'],
                          activity=t['at'], task=r['task'])
+                if 'claim_route' in n:
+                    w['claim_route'] = n['claim_route']
+                    if n['claim_route'] == 'worker':
+                        w['worker_actor'] = enrolled_worker(tx, ctx, n['to'], ev(n['worker_actor']))
                 if r['parent'].startswith('action:'):
                     w['contact_deadline'] = time.time() + DELEGATION_CONTACT_SECONDS
                 seq = tx.get('_meta', 'delegation_sequence', 0) + 1
                 data = {'delegation_id': wait_id, 'run_id': r['id'], 'workflow': r['name'],
                         'activity': t['at'], 'realm': ctx.scope}
+                data.update(claim_instructions(w.get('worker_actor')))
                 tx.put('delegation_events', '%020d' % seq, {'seq': seq, 'target': n['to'], 'data': data,
                        'timestamp': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')})
                 tx.put('_meta', 'delegation_sequence', seq)
@@ -758,6 +769,43 @@ def delegation(tx, key):
     return w
 
 
+def claim_instructions(actor=None):
+    prefix = 'delegation.worker.' if actor else 'delegation.'
+    return {'claim_route': 'worker' if actor else 'operator', 'worker_actor': actor,
+            'claim_operations': {verb: prefix + verb for verb in ('get', 'claim', 'complete')}}
+
+
+def has_worker_grant(tx, ctx, peer, target):
+    scopes = peer.get('scopes', [])
+    targets = [scope for scope in scopes if scope.startswith('delegation.target:')]
+    return (peer.get('enabled') and targets == ['delegation.target:' + target]
+            and WORKER_OPERATIONS.issubset(scopes)
+            and (ctx.scope != 'site' or peer['id'] not in ctx.app.controller_operator_actors)
+            and tx.get('_provider_machine_keys', peer['id']) is None)
+
+
+@op('delegation.target', 'target:str', False)
+def delegation_target(tx, ctx, target):
+    """List enabled, independently signed worker actors enrolled for this exact target."""
+    ident(target)
+    return {'target': target, 'worker_actors': [p['id'] for p in tx.rows('peers')
+                                                if has_worker_grant(tx, ctx, p, target)]}
+
+
+def enrolled_worker(tx, ctx, target, actor):
+    if not isinstance(actor, str) or len(actor) != 64 or any(c not in '0123456789abcdef' for c in actor):
+        raise Fault('worker_actor must be an enrolled peer fingerprint')
+    if not has_worker_grant(tx, ctx, tx.get('peers', actor, {}), target):
+        raise Fault('No enabled worker enrollment for this actor and target', 403)
+    return actor
+
+
+def worker_can_access(wait, target, ctx):
+    return (wait.get('to', 'chatgpt') == target and wait.get('claim_route') != 'operator'
+            and (not wait.get('worker_actor') or wait['worker_actor'] == ctx.actor)
+            and (wait.get('claim_route') != 'worker' or WORKER_OPERATIONS.issubset(ctx.permissions)))
+
+
 def worker_target(ctx):
     targets = [s[len('delegation.target:'):] for s in (ctx.permissions or ())
                if s.startswith('delegation.target:')]
@@ -767,8 +815,9 @@ def worker_target(ctx):
 
 
 def worker_wait(tx, ctx, id):
+    target = worker_target(ctx)
     w = delegation(tx, id)
-    if w['to'] != worker_target(ctx):
+    if not worker_can_access(w, target, ctx):
         raise Fault('Delegation outside worker grant', 403)
     return w
 
@@ -784,8 +833,9 @@ def worker_feed(tx, ctx, after=0, limit=16):
         # The original event format implied ChatGPT before named recipients existed.
         if row.get('target', 'chatgpt') == target:
             wait = tx.get('waits', row['data']['delegation_id'])
-            if wait and wait['state'] == 'open' and tx.get('runs', wait['run'], {}).get('state') == 'running':
-                pending.append(row)
+            if (wait and wait['state'] == 'open' and worker_can_access(wait, target, ctx)
+                    and tx.get('runs', wait['run'], {}).get('state') == 'running'):
+                pending.append(dict(row, data=dict(row['data'], **claim_instructions(ctx.actor))))
     return {'events': pending,
             'after': rows[-1]['seq'] if rows else after, 'high': page['high']}
 
@@ -793,7 +843,7 @@ def worker_feed(tx, ctx, after=0, limit=16):
 @op('delegation.worker.get', 'id:str', False)
 def worker_get(tx, ctx, id):
     w = worker_wait(tx, ctx, id)
-    return dict(w, run_state=tx.need('runs', w['run'])['state'])
+    return dict(w, run_state=tx.need('runs', w['run'])['state'], **claim_instructions(ctx.actor))
 
 
 @op('delegation.worker.claim', 'id:str claimant:str claim_proof?:str')
@@ -801,9 +851,8 @@ def worker_claim(tx, ctx, id, claimant, claim_proof=''):
     w = worker_wait(tx, ctx, id)
     if w.get('claimant') and w.get('worker_actor') != ctx.actor:
         raise Fault('Delegation claimed by another worker', 409)
-    w = delegation_claim(tx, ctx, id, claimant, claim_proof)
     w['worker_actor'] = ctx.actor
-    return tx.put('waits', id, w)
+    return claim_wait(tx, ctx, w, claimant, claim_proof)
 
 
 @op('delegation.worker.complete', 'id:str claimant:str result?:obj error?:str claim_proof?:str claim_request_id?:str')
@@ -811,21 +860,31 @@ def worker_complete(tx, ctx, id, claimant, result=None, error=None, claim_proof=
     w = worker_wait(tx, ctx, id)
     if w.get('worker_actor') != ctx.actor:
         raise Fault('Worker does not hold this claim', 403)
-    return delegation_complete(tx, ctx, id, claimant, result, error, claim_proof, claim_request_id)
+    return complete_wait(tx, ctx, w, claimant, result, error, claim_proof, claim_request_id)
 
 
 @op('delegation.get', 'id:str', False)
 def delegation_get(tx, ctx, id):
     """Read the authoritative request, context, expected output and current state."""
     w = delegation(tx, id)
-    return dict(w, run_state=tx.need('runs', w['run'])['state'])
+    return dict(w, run_state=tx.need('runs', w['run'])['state'], **claim_instructions(w.get('worker_actor')))
+
+
+def operator_wait(tx, id):
+    w = delegation(tx, id)
+    if w.get('claim_route') == 'worker':
+        raise Fault('This delegation requires its assigned worker credential', 403)
+    return w
 
 
 @op('delegation.claim', 'id:str claimant:str claim_proof?:str')
 def delegation_claim(tx, ctx, id, claimant, claim_proof=''):
     """Acquire the right to work this request. Reuse the claimant after an interrupted call."""
+    return claim_wait(tx, ctx, operator_wait(tx, id), claimant, claim_proof)
+
+
+def claim_wait(tx, ctx, w, claimant, claim_proof):
     ident(claimant)
-    w = delegation(tx, id)
     if w['state'] != 'open' or tx.need('runs', w['run'])['state'] != 'running':
         raise Fault('Delegation is no longer open', 409)
     delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
@@ -838,27 +897,34 @@ def delegation_claim(tx, ctx, id, claimant, claim_proof=''):
     if not w.get('claimant'):
         delegation_evidence.bind_claim(tx, ctx, w, claim_proof)
     w['claimant'] = claimant
-    return tx.put('waits', id, w)
+    return tx.put('waits', w['id'], w)
 
 
 @op('delegation.release', 'id:str claimant:str claim_proof?:str')
 def delegation_release(tx, ctx, id, claimant, claim_proof=''):
     """Release a claim after reconciling any external effects."""
     w = delegation(tx, id)
+    if w.get('claim_route') == 'worker' and not worker_can_access(w, worker_target(ctx), ctx):
+        raise Fault('This delegation requires its assigned worker credential', 403)
     if w['state'] != 'open' or w.get('claimant') != claimant:
         raise Fault('Not the active delegation claim', 409)
     delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
     w.pop('claim_actor', None)
     tx.drop('_delegation_claim_proofs', id)
     del w['claimant']
-    w.pop('worker_actor', None)
+    if w.get('claim_route') != 'worker':
+        w.pop('worker_actor', None)
     return tx.put('waits', id, w)
 
 
 @op('delegation.complete', 'id:str claimant:str result?:obj error?:str claim_proof?:str claim_request_id?:str')
 def delegation_complete(tx, ctx, id, claimant, result=None, error=None, claim_proof='', claim_request_id=''):
     """Return the claimed result or failure; a matched retry has no further effect."""
-    w = delegation(tx, id)
+    return complete_wait(tx, ctx, operator_wait(tx, id), claimant, result, error, claim_proof, claim_request_id)
+
+
+def complete_wait(tx, ctx, w, claimant, result, error, claim_proof, claim_request_id):
+    id = w['id']
     delegation_evidence.check_live_claim(tx, ctx, w, claim_proof)
     if result is not None and tx.get('_delegated_stream_windows', id):
         raise Fault('The authorized stream observation is still active', 409)
@@ -881,7 +947,7 @@ def delegation_complete(tx, ctx, id, claimant, result=None, error=None, claim_pr
         else:
             w.update(state='failed', error=text(error, 'error', 4000))
         tx.put('waits', id, w)
-    return dict(w, run_state=run_state)
+    return dict(w, run_state=run_state, **claim_instructions(w.get('worker_actor')))
 
 
 @op('process.waits', 'run?:str', False)
