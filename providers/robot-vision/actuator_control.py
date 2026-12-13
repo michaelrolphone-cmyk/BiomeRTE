@@ -103,7 +103,8 @@ class ActuatorControl:
         motion = None
         if packet and 0 <= age <= ACTUATOR_IDLE_S:
             motion = packet["spider_motion"]
-            if self.transfer:
+            if self.transfer and (self.transfer["state"] != "active" or
+                                  self.transfer["id"] == motion.get("motion_bank_v1")):
                 motion = {**motion, "bank_transfer": self.transfer.copy()}
             if self.routines:
                 motion = {**motion, "available_routines": self.available_routines(motion),

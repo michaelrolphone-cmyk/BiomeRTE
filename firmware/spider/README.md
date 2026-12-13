@@ -224,3 +224,85 @@ branch. [Production source at the archived revision](https://github.com/michaelr
 The earlier UART-host example, build profile, bench peer, and pinout are
 preserved on the `archive/spider-s3-uart-camera-20261204` branch.
 [UART source at the archived revision](https://github.com/michaelrolphone-cmyk/BiomeRTE/tree/613faa13cac14b49f157923ec42ea81b990584c5/firmware/spider)
+
+## Swappable motion banks (MB01, wireless ESP8266)
+
+Use the matching robot-vision provider and the signed MG90D actuator build.
+A normal firmware OTA preserves the existing LittleFS partition, placement fence
+and EEPROM trims. Never use a filesystem image upload for a motion update.
+First boot without a selector uses the original controller. The sensor C3 and
+the legacy UART build do not manage banks.
+
+A bank is a **complete manifest of overrides**. Keep the JSON in version control
+and merge edits into it before packing. Omitted names use their original routines.
+Example from the repository root, with the simulation environment active:
+
+```sh
+runs="$HOME/.local/share/biome-spider-sim/runs"
+python tools/spider_sim/export_bank.py "$runs/lafvin-v1" floor.mb --skills "$runs/skills-v2"
+python firmware/spider/tools/motion_bank.py floor.json revised.mb
+```
+
+The exporter converts the saved forward winner and optional left/right turns and
+strafes to 50 Hz integer GPIO targets. It rounds the forward period to a whole
+tick and skips the entry ramp on repeated cycles. Add `--include-jump` for
+the experimental hop. Playback verification checks targets and timings only.
+The original hop passed 5 of 12 held-out simulation cases per seed. Neither
+navigation nor learned recovery logic runs in the actuator.
+
+For new actions, add an entry such as the following to the JSON and repack.
+Rows contain eight logical degrees in GPIO order 14,12,13,15,16,5,4,2 followed
+by milliseconds. Trims and pulse mapping are applied on the actuator.
+
+```json
+{"look_up":{"frames":[[65,90,90,120,115,90,90,60,400],[60,90,90,120,120,90,90,60,400]]}}
+```
+
+- 1–16 names, each 1–15 lowercase letters, digits or underscores starting with
+  a letter. Control words are reserved. Each action contains 1–255 frames,
+  with at most 512 frames total. Each frame lasts 20–5000 ms. Direction
+  programs are limited to 5 seconds and other programs to 30 seconds.
+  The optional zero-based `loop` index applies only to walking directions.
+- Use `forward`, `backward`, `turn_left`, `turn_right`, `shift_left`, `shift_right`
+  for walk, counted walk and gait. Explicit carpet gait remains independent.
+  Pose keys are `stand`, `lie`, `sleep`, `zero`. Stop, disconnect and lease
+  expiry always return moving actions to the compiled stand. The factory wave
+  key is `hello` (routine alias `wave`). Other factory routine keys are
+  `dance1`, `dance2`, `dance3`, `fighting`, `pushup`.
+
+### Biome transfer and readback
+
+1. Obtain managed Spider control as usual. Inspect `robot.motion.status:1`
+   and require current idle motion, `state=0`, and `motion_bank_v1`. Let the
+   controller provide placement and session credentials.
+2. Supply the generated `.request.json` as inputs to `robot.motion.command:1`.
+   This stages data and selects it without moving. The provider splits it into
+   signed 320-byte chunks. Each step waits for the exact device sequence ACK.
+   A queued reply only means the transfer started. Check fresh status until
+   `motion.bank_transfer.state` is `active`. Compare `motion.motion_bank_v1`
+   to the printed CRC32 interpreted as an unsigned integer and verify
+   `motion.motion_names`. After timeout or interruption read the actual bank
+   before retrying. The alternative JSONL messages must be delivered sequentially
+   with an unchanged placement and an ACK between each, as in the install helper.
+3. Invoke a new action with inputs
+   `{"robot_id":"spider","mode":"named","action":"look_up"}` or use its
+   existing walk, gait, pose or routine command. New names play once.
+   Observe `motion_name` during playback. A high-level caller must still
+   enforce its own spatial constraints and account for changed cycle times.
+4. To restore the previous selection, send
+   `{"robot_id":"spider","mode":"motion_bank","action":"rollback"}`.
+   To disable every override use action `factory` and verify bank ID 0 with
+   no active names. Check the matching device acknowledgement in both cases.
+
+Binary layout is MB01 followed by 16 directory entries of little-endian
+`<16sBB` (NUL-padded name, frame count, loop index) then contiguous `<8BH`
+frames. Sequence, expiry, actuator session and placement are HMAC-bound.
+CRC32 detects corruption. An upload stays in RAM until complete. The actuator
+validates and reads back a spare file before atomically replacing the selector.
+The previous file survives even a failed selector write. Corrupt data on boot
+falls back to the previous bank, then to compiled motions. A corrupt selector
+uses factory motions. Selection never starts a motion.
+
+Run `python firmware/spider/tests/test_motion_bank.py` from the repository
+root and `PYTHONPATH=.:tests python -m unittest test_motion_banks test_factory_routines test_wireless_actuator`
+from providers/robot-vision in the streaming environment.
