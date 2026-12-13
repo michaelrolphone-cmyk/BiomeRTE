@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spider gait lab • Trial report</title>
+<style>
+*{box-sizing:border-box} body{font:16px/1.48 system-ui,sans-serif;color:#183030;background:#f5f5ef;margin:0}main{margin:auto;max-width:980px;padding:30px 5% 64px}h1,h2,p{margin:0 0 12px}h1{font-size:clamp(32px,5vw,52px);line-height:1.08;letter-spacing:-.045em}h2{font-size:23px;letter-spacing:-.03em;margin-top:29px}small,.eyebrow{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.05em}small{color:#47605e} .eyebrow{color:#147767;margin-bottom:18px}#headline{display:flex;gap:18px;flex-wrap:wrap;margin:24px 0}#headline div{flex:1;min-width:115px;border-top:2px solid #1c5852;padding-top:9px}b{font-size:clamp(24px,4vw,35px);display:block;letter-spacing:-.04em}section{background:#123433;color:#f2f7ed;padding:20px;border-radius:14px}section h2{margin-top:0}canvas{width:100%;display:block}button,select{border:0;border-radius:6px;font:inherit;padding:.38em .7em;background:#c4f2ae;color:#112f2b}input{min-width:42px;flex:1;accent-color:#a8e796}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}#time{font-variant-numeric:tabular-nums}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}td,th{padding:8px 5px;border-bottom:1px solid #cdd9d4;text-align:right}td:first-child,th:first-child{text-align:left}td:nth-child(4){background:#dfebdb;font-weight:650}.scroll{overflow:auto}details{margin-top:16px}summary{cursor:pointer;font-weight:600}pre{overflow:auto;font-size:13px}#curve{height:90px}.muted{color:#44615c;font-size:14px} @media(max-width:540px){main{padding:20px 14px}section{padding:14px}td,th{font-size:12px;padding:7px 3px}#headline{gap:10px}#headline div{min-width:88px}small{font-size:10px}button,select{font-size:14px}}
+</style>
+<main>
+<div class="eyebrow">BIOMERTE &nbsp; / &nbsp; SPIDER GAIT LAB &nbsp; / &nbsp; SIMULATION</div>
+<h1>How far did the spider walk?</h1>
+<p id="intro"></p><div id="headline"></div>
+<section><h2 id="scenario"></h2>
+<p style="font-size:14px">Each lane shows the same clock. Track the feet from above or inspect their lift from the side.</p>
+<canvas id="walk" aria-label="Side by side gait trajectories"></canvas>
+<div class="row"><button id="play">Play</button><input type="range" id="seek" aria-label="Elapsed frames" min="0" value="0"><span id="time"></span><select aria-label="Camera" id="view"><option>Top</option><option>Side</option><option>Foot lift</option></select></div>
+</section>
+<h2>Unseen conditions</h2><p id="note"></p>
+<div class="scroll"><table><thead><tr><th>Scenario</th><th>Factory<br>mm/s</th><th>Carpet<br>mm/s</th><th>Trained<br>mm/s</th><th>Side<br>mm</th><th>Yaw<br>deg</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="muted">Side and yaw refer to the trained gait at the end of each trial. Scores reward sustained progress and penalize lateral excursion, yaw and tilt. A stopped trial is marked with an asterisk.</p>
+<h2>Search history</h2><p id="history"></p><canvas id="curve" aria-label="Best training score by generation"></canvas>
+<h2>Where the gait breaks down</h2>
+<p>The stress sweep reduces torque and target speed together on a compliant surface with 7 mm seams and an extra 45 g. It probes sensitivity to motor limits. It does not measure actual battery levels.</p>
+<table><thead><tr><th>Motor scale</th><th>Carpet mm/s</th><th>Trained mm/s</th><th>Trained outcome</th></tr></thead><tbody id="stress"></tbody></table>
+<h2>Limits of this model</h2>
+<p>The simulator moves the existing carpet gait even though the real spider has been observed vibrating in place. Carpet is approximated by friction, compliant contact and raised seams. Fiber snagging, electrical faults, joint play and servo twitching are uncalibrated. The stored gait is a candidate for further testing.</p>
+<details><summary>Parameters and provenance</summary><pre id="details"></pre></details>
+</main>
+<script>
+const d=__DATA__;
+const el=id=>document.getElementById(id), b=d.bench, s=b.summary, rows=b.cases, n=rows.trained.length, fix=x=>x.toFixed(1);
+el('intro').textContent='The simulator compared the two firmware gaits with a trained controller over '+n+' held-out cases of '+b.seconds+' seconds each.';
+const metric=(v,k)=>'<div><b>'+v+'</b><small>'+k+'</small></div>';
+el('headline').innerHTML=metric(fix(s.carpet.median_mm_s),'CARPET · MM/S')+metric(fix(s.trained.median_mm_s),'TRAINED · MM/S')+metric((s.trained.median_mm_s/s.carpet.median_mm_s).toFixed(2)+'×','MEDIAN SPEED');
+el('note').textContent='The candidate beat both firmware scores in '+b.wins+' of '+n+' cases. Halving the integration step changed trained speed by at most '+fix(b.max_timestep_delta_mm_s)+' mm/s.';
+el('scenario').textContent='Replay  /  '+d.case;
+el('history').textContent=b.generation+' generations × '+d.population+' candidates × '+d.training_cases+' training cases. The line shows the best score in each generation.';
+el('details').textContent=JSON.stringify({firmware:d.firmware,mujoco:d.engine,seed:d.seed,simulation_pass:b.simulation_pass,parameters:b.controllers.trained},null,2);
+function row(id,cells){let t=el(id).insertRow();cells.forEach(v=>t.insertCell().textContent=v)}
+const rate=t=>fix(t.mm_s)+(t.failed?'*':'');
+rows.trained.forEach((t,i)=>row('rows',[t.case,rate(rows.factory[i]),rate(rows.carpet[i]),rate(t),fix(t.side_mm),fix(t.yaw_deg)]));
+d.stress.forEach(z=>row('stress',[Math.round(z.power*100)+'%',rate(z.carpet),rate(z.trained),z.trained.failed?'Stopped':z.trained.mm_s<5?'Stalled':'Moving']));
+const seek=el('seek'),frames=d.frames;
+seek.max=Math.max(frames.carpet.length,frames.trained.length)-1;
+function prepare(id,h){
+ const cv=el(id),w=cv.clientWidth,r=window.devicePixelRatio||1;
+ cv.style.height=h+'px';cv.width=w*r;cv.height=h*r;
+ const c=cv.getContext('2d');c.scale(r,r);return [c,w]
+}
+function line(c,pts,color,width){
+ c.lineWidth=width;c.strokeStyle=color;c.lineCap='round';c.beginPath();pts.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.stroke()
+}
+function graph(){
+ const [c,w]=prepare('curve',90),lo=Math.min(...d.curve),hi=Math.max(...d.curve);
+ const pts=d.curve.map((x,i)=>[8+i*(w-16)/Math.max(1,d.curve.length-1),69-48*(x-lo)/Math.max(.01,hi-lo)]);
+ line(c,pts,'#197b69',3);c.fillStyle='#183030';c.font='12px monospace';c.fillText(fix(lo),6,87);c.fillText(fix(hi),w-44,13)
+}
+function draw(){
+ const [c,w]=prepare('walk',306),i=+seek.value,top=el('view').value==='Top',zoom=el('view').value==='Foot lift';
+ const dist=Math.max(200,...Object.values(frames).flat().map(a=>a[0][0])),unit=zoom?Math.min(1.05,(w-16)/240):Math.min(.38,(w-20)/(dist+240));
+ el('time').textContent=(.02+i*.04).toFixed(2)+' s';
+ for(const [j,name] of ['carpet','trained'].entries()){
+  const f=frames[name],a=f[Math.min(i,f.length-1)],color=j?'#bbf296':'#f6c28b';
+  const y0=j*148+86, x0=zoom?w/2-a[0][0]*unit:(w-dist*unit)/2;
+  const xy=([x,y,z])=>[x0+x*unit,y0-(top?y:z-45)*unit];
+  c.font='bold 13px system-ui';c.fillStyle=color;c.fillText((j?'Trained':'Carpet')+'   '+Math.round(a[0][0]-f[0][0][0])+' mm',4,y0-62);
+  for(let x=0;x<=dist;x+=zoom?100:w<480?250:200){
+   const u=x0+x*unit;line(c,[[u,y0-49],[u,y0+43]],'#315453',1);
+   c.fillStyle='#c9d9ce';c.font='10px monospace';c.fillText(x,u-6,y0+55)
+  }
+  line(c,[[10,y0],[w-10,y0]],'#426361',1);
+  line(c,f.slice(0,i+1).map(a=>xy(a[0])),color,1.8);
+  const p=a.map(xy);
+  for(let k=0;k<4;k++){
+   const h=1+2*k;line(c,[p[h],p[h+1],p[9+k]],color,Math.max(1.6,unit*7));
+   c.fillStyle='white';c.beginPath();c.arc(...p[9+k],Math.max(2,unit*4),0,Math.PI*2);c.fill()
+  }
+  if(top){c.beginPath();[1,3,7,5].forEach(k=>c.lineTo(...p[k]));c.closePath();c.fillStyle='#577574';c.fill();c.strokeStyle=color;c.lineWidth=1.6;c.stroke()}
+  else line(c,[p[1],p[3]],color,Math.max(5,unit*15))
+  c.fillStyle='#fff';c.beginPath();c.arc(...p[0],2.4,0,Math.PI*2);c.fill()
+ }
+}
+let playing=false,start=0;
+function pause(){playing=false;el('play').textContent='Play'}
+function tick(t){if(!playing)return;seek.value=Math.min(+seek.max,Math.floor((t-start)/40));draw();if(+seek.value>=+seek.max)pause();else requestAnimationFrame(tick)}
+el('play').onclick=()=>{if(playing)return pause();if(+seek.value>=+seek.max)seek.value=0;playing=true;start=performance.now()-seek.value*40;el('play').textContent='Pause';requestAnimationFrame(tick)};
+seek.oninput=()=>{pause();draw()};el('view').onchange=draw;window.onresize=()=>{draw();graph()};draw();graph();
+</script></html>
