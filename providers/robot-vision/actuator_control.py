@@ -273,7 +273,11 @@ class ActuatorControl:
     def available_routines(self, motion):
         if not motion.get("joint_pose_available"):
             return []
-        return list(self.routines) if motion.get("factory_frame_v1") else self.legacy_routines
+        if not motion.get("factory_frame_v1"):
+            return self.legacy_routines
+        overrides = motion.get("motion_names") or []
+        return [name for name in self.routines if not name.startswith("factory_gait_")
+                or name.removeprefix("factory_gait_") in overrides]
 
     async def play_routine(self, frames, sequence, binding, socket):
         changed = asyncio.Event()

@@ -87,3 +87,29 @@ class MotionBanks(unittest.IsolatedAsyncioTestCase):
         await self.control.bank_task
         self.assertEqual(self.control.transfer["state"], "unconfirmed")
         self.assertEqual(len(self.sent),1)
+
+    async def test_explicit_factory_preserves_bank_and_returns_to_stand(self):
+        import re
+        from spider_factory_routines import STOCK_GAITS
+        source = (ROOT.parents[1]/"firmware/spider/src/factory_keyframes.h").read_text()
+
+        def rows(name):
+            body = source.split("constexpr Keyframe "+name+"[] = {")[1].split("};")[0]
+            return [tuple(map(int, re.findall("[0-9]+", line))) for line in body.splitlines() if "{{" in line]
+
+        self.assertEqual(len(STOCK_GAITS), 6)
+        for name, targets in STOCK_GAITS.items():
+            action = name.removeprefix("factory_gait_")
+            key = re.sub("_[a-z]", lambda m: m[0][1].upper(), action)
+            self.assertEqual(list(targets), rows(key) + rows("stand"))
+            self.assertNotIn(name, self.control.available_routines(self.motion))
+            self.motion.update(motion_names=[action, "jump"], motion_bank_v1=123)
+            self.assertIn(name, self.control.available_routines(self.motion))
+            self.sent.clear()
+            self.motion.update(control_source="socket", action="custom")
+            await self.command("routine", name)
+            await asyncio.wait_for(self.control.routine_task, 2)
+            self.assertEqual([tuple(m["angles_deg"]+[m["duration_ms"]]) for m in self.sent],list(targets))
+            self.assertTrue(all(m["mode"] in ("factory_frame","joint_pose") for m in self.sent))
+            self.assertEqual(self.motion["motion_bank_v1"],123)
+            self.motion["motion_names"] = []
