@@ -45,7 +45,7 @@ public:
     bool learned() const { return active_.length && learned_; }
     const char* namedAction() const { return learned() ? name_ : ""; }
     void setBank(const MotionBank* bank) {
-        if (state_ == State::Idle) { bank_ = bank; refreshPose_ = true; }
+        if (state_ == State::Idle && bank_ != bank) { bank_ = bank; refreshPose_ = true; }
     }
     bool play(const char* name, uint32_t now) {
         if (!bank_ || state_ != State::Idle || !motionName(name)) return false;
@@ -98,7 +98,7 @@ public:
                 if (completeCycle_) walkLease_ = 0;
                 break;
             case Kind::Pose:
-                if (refreshPose_ || action_ != message.action || (state_ != State::Idle && state_ != State::Posing)) {
+                if ((bank_ && state_ == State::Idle) || refreshPose_ || action_ != message.action || (state_ != State::Idle && state_ != State::Posing)) {
                     start(message.action, State::Posing, now);
                 }
                 break;

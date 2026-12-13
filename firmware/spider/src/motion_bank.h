@@ -1,6 +1,7 @@
 #pragma once
 #include "factory_keyframes.h"
 #include "spider_uart.h"
+#include <initializer_list>
 #include <memory>
 #include <new>
 

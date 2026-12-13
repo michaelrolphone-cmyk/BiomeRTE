@@ -6,6 +6,8 @@ import os
 import socket
 import stat
 import time
+import zlib
+import re
 from contextlib import asynccontextmanager
 
 from websockets.exceptions import ConnectionClosed
@@ -75,6 +77,7 @@ class ActuatorControl:
         self.routines = routine_modes(identity, control)
         self.legacy_routines = [name for name, frames in self.routines.items()
                                 if all(frame["mode"] == "joint_pose" for frame in frames)]
+        self.bank_task = self.transfer = None
         self.routine_task = self.routine_progress = None
 
     def observe(self, packet, interval):
@@ -100,6 +103,8 @@ class ActuatorControl:
         motion = None
         if packet and 0 <= age <= ACTUATOR_IDLE_S:
             motion = packet["spider_motion"]
+            if self.transfer:
+                motion = {**motion, "bank_transfer": self.transfer.copy()}
             if self.routines:
                 motion = {**motion, "available_routines": self.available_routines(motion),
                           "routine": self.routine_progress}
@@ -155,6 +160,26 @@ class ActuatorControl:
             if self.sessions is not None:
                 inputs = self.sessions.allow_motion(source_inputs)
             frames = None
+            if inputs.get("mode") == "motion_bank" and self.routine_task is not None:
+                raise ValueError("routine_in_progress")
+            transfer = None
+            if (inputs.get("mode") == "motion_bank" and isinstance(inputs.get("action"), str)
+                    and inputs["action"].startswith("install.")):
+                payload = inputs["action"][8:]
+                if not re.fullmatch(r"(?:[0-9a-f]{2}){302,5412}", payload):
+                    raise ValueError("invalid_bank_size_or_encoding")
+                data = bytes.fromhex(payload)
+                if not data.startswith(b"MB01") or (len(data)-292) % 10:
+                    raise ValueError("invalid_bank_format")
+                transfer = data
+                inputs = dict(inputs, action=f"b.{zlib.crc32(data):08x}")
+            if inputs.get("mode") == "routine" and current:
+                name = inputs.get("action")
+                if name == "wave":
+                    name = "hello"
+                    inputs = dict(inputs, action=name)
+                if name in packet["spider_motion"].get("motion_names", []):
+                    inputs = dict(inputs, mode="named")
             if inputs.get("mode") == "routine":
                 name = inputs.get("action")
                 if (set(inputs) - {"controller_fence"} != {"robot_id", "mode", "action"} or
@@ -173,6 +198,10 @@ class ActuatorControl:
                 desired = validate_intent(inputs, self.identity, self.control)
             if not current or not command_ready(packet, desired["mode"], desired.get("controller_fence"), desired["action"]):
                 return {**self.identity, "availability": "unavailable", "reason": "actuator_connection_required"}
+            if self.bank_task is not None:
+                self.bank_task.cancel()
+                self.bank_task = None
+                self.transfer["state"] = "interrupted"
             if self.routine_task is not None:
                 self.routine_task.cancel()
                 self.routine_task = self.routine_progress = None
@@ -183,11 +212,62 @@ class ActuatorControl:
                     reply = await self.send_frame(desired, time.monotonic(), deadline)
             else:
                 reply = await self.send_frame(desired, now, deadline)
+            if transfer is not None and reply.get("delivery") == "queued":
+                self.transfer = {"id": zlib.crc32(transfer), "state": "staging", "bytes": 0}
+                self.bank_task = asyncio.create_task(self.send_bank(
+                    transfer, desired, source_inputs, reply["sequence"], self.binding, self.receiver.actuator_socket))
             if frames and reply.get("delivery") == "queued":
                 self.routine_progress = {"name": name, "step": 1, "total": len(frames)}
                 self.routine_task = asyncio.create_task(self.play_routine(frames, reply["sequence"], self.binding,
                                                                          self.receiver.actuator_socket))
             return reply
+
+    async def send_bank(self, data, desired, source, sequence, binding, socket):
+        """One Biome request, one controller placement, per-chunk device ACKs."""
+        progress = self.transfer
+        crc = progress["id"]
+        changed = asyncio.Event()
+        self.subscribers.add(changed)
+        try:
+            for offset in [*range(0, len(data), 320), len(data), None]:
+                async with asyncio.timeout(ACTUATOR_IDLE_S):
+                    while True:
+                        changed.clear()
+                        if self.binding != binding or self.receiver.actuator_socket is not socket:
+                            raise ValueError("session changed")
+                        motion = self.packet["spider_motion"]
+                        ack = motion["last_acknowledged_sequence"]
+                        if ack > sequence or motion["state"] != 0:
+                            raise ValueError("transfer superseded")
+                        if ack == sequence:
+                            break
+                        await changed.wait()
+                if offset is None:
+                    progress["state"] = "active" if motion["motion_bank_v1"] == crc else "unconfirmed"
+                    return
+                progress["bytes"] = offset
+                action = (f"c.{crc:08x}" if offset == len(data) else
+                          f"d.{crc:08x}.{offset:08x}." + data[offset:offset+320].hex())
+                frame = dict(desired, action=action)
+                async with self.lock:
+                    if (self.bank_task is not asyncio.current_task() or self.binding != binding
+                            or self.receiver.actuator_socket is not socket or not self.current(time.monotonic())):
+                        raise ValueError("transfer interrupted")
+                    if self.sessions is not None:
+                        with self.sessions.motion_guard(source) as (_, limit):
+                            reply = await self.send_frame(frame, time.monotonic(), limit)
+                    else:
+                        reply = await self.send_frame(frame, time.monotonic(), None)
+                    if reply.get("delivery") != "queued":
+                        raise ValueError("delivery failed")
+                    sequence = reply["sequence"]
+        except (TimeoutError, OSError, ConnectionClosed, ValueError, KeyError):
+            progress["state"] = "unconfirmed"
+        finally:
+            self.subscribers.discard(changed)
+            if self.bank_task is asyncio.current_task():
+                self.bank_task = None
+                self.notify()
 
     def available_routines(self, motion):
         if not motion.get("joint_pose_available"):

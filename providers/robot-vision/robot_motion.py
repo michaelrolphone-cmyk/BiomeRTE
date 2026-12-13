@@ -4,6 +4,7 @@ import hmac
 import json
 import math
 import queue
+import re
 import time
 
 COMMAND = "robot.motion.command"
@@ -31,6 +32,13 @@ def _validate_intent(inputs, identity, control):
     if set(inputs) - allowed or inputs.get("robot_id") != identity["robot_id"]:
         raise ValueError("motion_robot_identity_required")
     mode, action = inputs.get("mode"), inputs.get("action")
+    if mode in ("named", "motion_bank") and identity["robot_id"] == "spider":
+        pattern = (r"[a-z][a-z0-9_]{0,14}" if mode == "named" else
+                   r"factory|rollback|[bc]\.[0-9a-f]{8}|d\.[0-9a-f]{8}\.[0-9a-f]{8}\.(?:[0-9a-f]{2}){1,320}")
+        if (set(inputs) != {"robot_id", "mode", "action"} or not isinstance(action, str)
+                or not re.fullmatch(pattern, action)):
+            raise ValueError("invalid_motion_bank_request")
+        return {"mode": mode, "action": action}
     if (not isinstance(mode, str) or not isinstance(action, str) or
             action not in control["modes"].get(mode, ())):
         raise ValueError("unknown_motion_mode_or_action")
@@ -82,6 +90,12 @@ def command_ready(packet, mode, placement=None, action=None):
                                   motion.get("controller_placement_v1") is not True):
         return False
     ready = motion.get("actuator_ready") if packet.get("type") == "spider_actuator.v1" else motion.get("uart_ready")
+    if mode in ("motion_bank", "named"):
+        if (placement is None or type(motion.get("motion_bank_v1")) is not int
+                or motion.get("state") != 0):
+            return False
+        if mode == "named" and action not in motion.get("motion_names", []):
+            return False
     if mode in ("walk_counted_start","walk_counted_renew") and motion.get("bounded_walk_cycles_v1") is not True:
         return False
     if mode == "gait" and motion.get("timed_gaits") is not True:

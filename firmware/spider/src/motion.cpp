@@ -212,6 +212,7 @@ void pollInfrared() {
         if (!remote.falling(edge, intent) || micros() - edge > 100000) continue;
         const uint32_t now = millis();
         if (motion.command(intent, now)) {
+            motions.cancel();
             owner = ControlSource::Infrared;
             lastInfraredMs = now;
             irPriority = true;
@@ -317,7 +318,7 @@ void applyCommand(const JsonDocument& request, int64_t now) {
     ActuatorCommand command;
     if (!readActuatorCommand(request, sessionId, acceptedSequence, now, command)) return;
     const bool stop = command.message.kind == Kind::Stop && !command.saveCalibration;
-    if (placement.advances(command.placement)) motions.cancel();
+    if (!command.bankOp || placement.advances(command.placement)) motions.cancel();
     if (placement.advances(command.placement) && owner == ControlSource::Socket &&
         (motion.state() == State::Walking || motion.state() == State::Posing)) {
         motion.command({Kind::Stop, Action::None}, millis(), false);
