@@ -8,6 +8,7 @@
 #ifndef SPIDER_MOTION_UART
 #include "actuator_socket.h"
 #include "placement_store.h"
+#include "motion_storage.h"
 #include "actuator_ota.h"
 #include "wireless_motion.h"
 #include "actuator_tx.h"
@@ -76,6 +77,7 @@ void send(const spider::Message& message) {
 using namespace spider;
 ActuatorSocket socketClient;
 PlacementStore placement;
+MotionStore<BankFiles> motions;
 ActuatorDatagrams datagrams;
 LegTracker tracker(legCalibration);
 char bootId[17], sessionId[17];
@@ -281,6 +283,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         return;
     }
     if (event == WStype_DISCONNECTED) {
+        motions.cancel();
         datagrams.reset();
         connected = false;
         if (owner == ControlSource::Socket && (motion.state() == State::Walking || motion.state() == State::Posing)) {
@@ -314,6 +317,7 @@ void applyCommand(const JsonDocument& request, int64_t now) {
     ActuatorCommand command;
     if (!readActuatorCommand(request, sessionId, acceptedSequence, now, command)) return;
     const bool stop = command.message.kind == Kind::Stop && !command.saveCalibration;
+    if (placement.advances(command.placement)) motions.cancel();
     if (placement.advances(command.placement) && owner == ControlSource::Socket &&
         (motion.state() == State::Walking || motion.state() == State::Posing)) {
         motion.command({Kind::Stop, Action::None}, millis(), false);
@@ -327,7 +331,13 @@ void applyCommand(const JsonDocument& request, int64_t now) {
         if (leftUs < 1000) return;
         command.message.value = static_cast<uint16_t>(leftUs / 1000);
     }
-    if (command.saveCalibration) {
+    if (command.bankOp) {
+        if (irPriority || !motions.update(command.bankOp, motion.state() == State::Idle)) return;
+        motion.setBank(motions.bank());
+    } else if (command.named) {
+        if (irPriority || !motion.play(command.named,millis())) return;
+        owner = ControlSource::Socket;
+    } else if (command.saveCalibration) {
         if (!saveCalibration(command.offsets)) return;
     } else if (command.message.kind == Kind::Origin) {
         tracker.zero();
@@ -343,7 +353,7 @@ void applyCommand(const JsonDocument& request, int64_t now) {
 }
 
 void observeJoints(uint32_t now) {
-    Message sample{Kind::JointSample, motion.action(), now,
+    Message sample{Kind::JointSample, motion.learned() ? Action::Custom : motion.action(), now,
                    uint16_t(uint16_t(motion.keyframe()) << 8 | uint16_t(motion.state()))};
     memcpy(sample.angles, targets, sizeof(targets));
     sample.stance = motion.stance();
@@ -381,7 +391,16 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["timed_gaits"] = true;
     status["carpet_gait_v1"] = true;
     status["carpet_gait_v2"] = true;  // All six directions, with a reverse hip stroke at lift-off.
-    if (motion.state() == State::Walking) status["gait_profile"] = motion.carpetWalking() ? "carpet" : "factory";
+    if (placement.ready()) {
+        status["motion_bank_v1"] = motions.id();
+        if (auto bank = motions.bank()) {
+            auto names = status["motion_names"].to<JsonArray>();
+            for (const auto& e : bank->entries) if (e.count) names.add(e.name);
+        }
+    }
+    if (motion.learned()) status["motion_name"] = motion.namedAction();
+    if (motion.state() == State::Walking)
+        status["gait_profile"] = motion.learned() ? "learned" : motion.carpetWalking() ? "carpet" : "factory";
     status["completed_walk_cycles"] = motion.completedWalkCycles();
     status["bounded_walk_cycles_v1"] = true;
     if (motion.reachedWalkTarget()) status["reached_walk_target"] = motion.completedWalkCycles();
@@ -461,6 +480,10 @@ void setup() {
     pinMode(sonarEcho, INPUT);
     attachInterrupt(digitalPinToInterrupt(sonarEcho), sonarEdge, CHANGE);
     placement.begin();
+    if (placement.ready()) {
+        motions.begin();
+        motion.setBank(motions.bank());
+    }
     randomId(bootId);
     pinMode(irPin, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(irPin), captureIrEdge, FALLING);

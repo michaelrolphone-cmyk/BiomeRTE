@@ -52,7 +52,7 @@ public:
     }
 
 private:
-    static constexpr size_t headerBytes = 8, payloadBytes = 2100, clockReserve = 256;
+    static constexpr size_t headerBytes = 8, payloadBytes = 2600, clockReserve = 256;
     static_assert(TCP_SND_BUF >= headerBytes + payloadBytes + clockReserve,
                   "The actuator needs room for a calibrated frame and a clock reply");
     uint8_t frame_[headerBytes + payloadBytes];
