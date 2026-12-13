@@ -5,11 +5,16 @@ py="${SPIDER_PYTHON:-$root/.venv/bin/python}"
 export VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 if [ ! -x "$py" ]; then echo "Set SPIDER_PYTHON or create .venv as documented." >&2; exit 2; fi
 case "${1:-help}" in
+    skills|qualify|inspect-skills)
+        action="$1"
+        shift
+        if [ "$action" = inspect-skills ]; then action="skill_report"; fi
+        exec "$py" "$root/$action.py" "$@" ;;
     train)
         shift
         "$py" "$root/train.py" "$@"
         exec "$py" "$root/lab.py" report "$1" ;;
-    test) cd "$root"; exec "$py" -m unittest -v test_sim ;;
+    test) cd "$root"; exec "$py" -m unittest -v test_sim test_skills ;;
     status|resume|report|replay) exec "$py" "$root/lab.py" "$@" ;;
-    *) echo "Usage: spider-lab train RUN [options] | test | {status,resume,report,replay} RUN [options]" ;;
+    *) echo "Usage: spider-lab {skills,qualify,inspect-skills} RUN | train RUN [options] | test | {status,resume,report,replay} RUN [options]" ;;
 esac
