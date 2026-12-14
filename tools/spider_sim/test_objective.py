@@ -2,7 +2,10 @@
 
 import unittest
 
+import numpy as np
+
 from experiment import load_inputs, robust
+from gaits import targets
 from physics import Arena, forward_objective
 from playback import forward_program, sample_program
 
@@ -94,6 +97,59 @@ class ForwardObjectiveTests(unittest.TestCase):
         self.assertTrue(valid["locomotion_pass"])
         self.assertFalse(too_slow["locomotion_pass"])
         self.assertGreater(valid["score"], too_slow["score"])
+
+
+class HeadingBiasTests(unittest.TestCase):
+    # Frozen v3 generation-four scan candidate with a longer raised phase.
+    # Keep this independent of future optimizer starting points.
+    PARAMS = dict(stride_deg=44.0, lift_deg=52.968566, period_s=4.0,
+                  duty=.854601, rear_phase=.220631, sweep_deg=3.142629,
+                  front_ratio=1.012027, stance_deg=-3.939088,
+                  lift_share=.38, lower_share=.202776, weight_shift_deg=25.231021)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.robot, _ = load_inputs()
+
+    def test_zero_heading_bias_preserves_eleven_parameter_waveform(self):
+        zero_bias = {**self.PARAMS, "side_bias": 0.0}
+        # Includes startup and multiple cycles, not just a single static pose.
+        np.testing.assert_array_equal(targets(self.robot, self.PARAMS, 1000),
+                                      targets(self.robot, zero_bias, 1000))
+        for frame_ms in (20, 40):
+            with self.subTest(frame_ms=frame_ms):
+                self.assertEqual(forward_program(self.robot, self.PARAMS, frame_ms),
+                                 forward_program(self.robot, zero_bias, frame_ms))
+
+    def test_positive_heading_bias_corrects_achieved_yaw_without_losing_clearance(self):
+        scene = dict(id="heading-bias-training-fixture", friction=1.1, contact_ms=13,
+                     pile_mm=6, fiber_force_n=.8, fiber_stiffness_n_m=150, power=.85)
+        arena = Arena(self.robot, scene)
+        model = arena.model
+        # All three trials share the same physical model; only GPIO targets
+        # differ. No mass, friction, torque, or imposed body motion is adjusted.
+        mass = model.body_mass.copy()
+        friction = model.geom_friction.copy()
+        torque = model.actuator_forcerange.copy()
+        rows = {bias: arena.run({**self.PARAMS, "side_bias": bias}, 8.0)
+                for bias in (0.0, .08, .16)}
+        self.assertIs(arena.model, model)
+        np.testing.assert_array_equal(model.body_mass, mass)
+        np.testing.assert_array_equal(model.geom_friction, friction)
+        np.testing.assert_array_equal(model.actuator_forcerange, torque)
+        for row in rows.values():
+            self.assertFalse(row["failed"])
+            self.assertTrue(row["foot_clearance"]["passed"])
+            self.assertGreaterEqual(row["mm_s"], 8.0)
+        original, partial, corrected = rows[0.0], rows[.08], rows[.16]
+        self.assertLess(original["yaw_deg"], -18.0)
+        self.assertLess(abs(partial["yaw_deg"]), abs(original["yaw_deg"]))
+        self.assertLess(abs(corrected["yaw_deg"]), abs(partial["yaw_deg"]))
+        self.assertLess(abs(corrected["yaw_deg"]), 10.0)
+        self.assertLess(corrected["cross_mm"], original["cross_mm"])
+        self.assertLess(abs(corrected["mm_s"] - original["mm_s"]), .5)
+        self.assertFalse(original["locomotion_pass"])
+        self.assertTrue(corrected["locomotion_pass"])
 
 
 if __name__ == "__main__":

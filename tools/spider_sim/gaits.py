@@ -21,7 +21,7 @@ LEGACY_BOUNDS = dict(
 
 # Version-two search keeps a raised plateau while the foot advances. Old
 # eight-parameter trajectories remain evaluable as explicit negative controls.
-BOUNDS = dict(
+CLEARANCE_BOUNDS = dict(
     stride_deg=(18, 44, 32), lift_deg=(36, 60, 56),
     period_s=(2.4, 4.8, 4.0), duty=(0.76, 0.88, 0.82),
     rear_phase=(0.21, 0.29, 0.25), sweep_deg=(0, 6, 3),
@@ -29,6 +29,16 @@ BOUNDS = dict(
     lift_share=(0.22, 0.38, 0.30), lower_share=(0.18, 0.30, 0.24),
     weight_shift_deg=(4, 28, 22),
 )
+
+# Keep the eleven-parameter experiments replayable. Differential stroke adds
+# heading correction without changing joint geometry or imposing body motion.
+BOUNDS = {**CLEARANCE_BOUNDS, "side_bias": (-0.30, 0.30, 0.16)}
+_INITIAL = dict(stride_deg=44.0, lift_deg=52.968566, period_s=4.0,
+                duty=.854601, rear_phase=.220631, sweep_deg=3.142629,
+                front_ratio=1.012027, stance_deg=-3.939088,
+                lift_share=.38, lower_share=.202776, weight_shift_deg=25.231021)
+for _key, _value in _INITIAL.items():
+    BOUNDS[_key] = (*BOUNDS[_key][:2], _value)
 
 
 def smoothstep(x):
@@ -81,8 +91,9 @@ def targets(profile, controller, count):
         i = np.arange(count)
         return rows[np.where(i < 110, i, 110 + i % 110)]
 
-    bounds = BOUNDS if set(controller) == set(BOUNDS) else LEGACY_BOUNDS
-    if set(controller) != set(bounds) or any(
+    bounds = next((b for b in (BOUNDS, CLEARANCE_BOUNDS, LEGACY_BOUNDS)
+                   if set(controller) == set(b)), {})
+    if not bounds or set(controller) != set(bounds) or any(
         not lo <= controller[k] <= hi for k, (lo, hi, _) in bounds.items()
     ):
         raise ValueError("Gait parameters outside search space")
@@ -103,6 +114,7 @@ def targets(profile, controller, count):
         phi = all_phi[:, i] if "lift_share" in p else (phase + 0.5 * (front != right) + (0 if front else p["rear_phase"])) % 1
         swing = np.maximum(0, (phi - duty) / (1 - duty))
         step = p["stride_deg"] * (p["front_ratio"] if front else 1)
+        step *= 1 + (1 if right else -1) * p.get("side_bias", 0)
         # Planted feet sweep back. Free feet rise and then overtake the body.
         if "lift_share" in p:
             free_stroke, lift, rock = swing_curve(swing, p["lift_share"], p["lower_share"])

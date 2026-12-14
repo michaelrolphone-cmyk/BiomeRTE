@@ -1,0 +1,352 @@
+{
+  "schema": 1,
+  "kind": "rejected_carpet_v4_search_and_exact_export",
+  "source_commit": "65932cbb6bce845e8b2d34fefad2bf41c8580d04",
+  "hardware_status": "failed_user_observation",
+  "search": {
+    "operation": "spider-model-mac-train-v4-20261214",
+    "generations": 16,
+    "population": 24,
+    "median_mm_s": 7.6110739,
+    "worst_mm_s": 6.5788475,
+    "simulation_pass": false,
+    "tests": {
+      "count": 44,
+      "seconds": 18.521
+    }
+  },
+  "exact_export": {
+    "operation": "spider-model-mac-v4-export",
+    "passed": false,
+    "frame_ms": 20,
+    "hardware_installed": false,
+    "cases": [
+      {
+        "group": "cases",
+        "case": "v3-loaded-pile9",
+        "pass": false,
+        "x": 156.7,
+        "y": -17.1,
+        "yaw": -22.9,
+        "badfeet": []
+      },
+      {
+        "group": "cases",
+        "case": "v3-deep-pile13",
+        "pass": false,
+        "x": 166.5,
+        "y": -10.1,
+        "yaw": -16.8,
+        "badfeet": []
+      },
+      {
+        "group": "cases",
+        "case": "v3-short",
+        "pass": false,
+        "x": 156.3,
+        "y": -17.6,
+        "yaw": -19,
+        "badfeet": []
+      },
+      {
+        "group": "cases",
+        "case": "v3-long-loaded",
+        "pass": false,
+        "x": 163.3,
+        "y": -20.3,
+        "yaw": -22.2,
+        "badfeet": []
+      },
+      {
+        "group": "cases",
+        "case": "v3-asymmetry",
+        "pass": false,
+        "x": 150.5,
+        "y": -13.7,
+        "yaw": -21.2,
+        "badfeet": []
+      },
+      {
+        "group": "cases",
+        "case": "v3-seam",
+        "pass": false,
+        "x": 156.6,
+        "y": -17.7,
+        "yaw": -22.7,
+        "badfeet": []
+      },
+      {
+        "group": "cases",
+        "case": "v3-hard-slick",
+        "pass": true,
+        "x": 132.8,
+        "y": -20.9,
+        "yaw": -14.8,
+        "badfeet": []
+      },
+      {
+        "group": "cases",
+        "case": "v3-low-output",
+        "pass": false,
+        "x": 167.7,
+        "y": -14.1,
+        "yaw": -17.7,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-loaded-pile9",
+        "pass": false,
+        "x": 156.8,
+        "y": -14.9,
+        "yaw": -23,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-deep-pile13",
+        "pass": false,
+        "x": 165.3,
+        "y": -7.8,
+        "yaw": -16.5,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-short",
+        "pass": false,
+        "x": 156.5,
+        "y": -16.3,
+        "yaw": -19.5,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-long-loaded",
+        "pass": false,
+        "x": 162.8,
+        "y": -19.3,
+        "yaw": -22.5,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-asymmetry",
+        "pass": false,
+        "x": 150.5,
+        "y": -9.2,
+        "yaw": -21.2,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-seam",
+        "pass": false,
+        "x": 156.4,
+        "y": -17.2,
+        "yaw": -22.8,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-hard-slick",
+        "pass": false,
+        "x": 132.8,
+        "y": -21.6,
+        "yaw": -15.4,
+        "badfeet": []
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-low-output",
+        "pass": false,
+        "x": 168.1,
+        "y": -10.4,
+        "yaw": -17,
+        "badfeet": []
+      }
+    ]
+  },
+  "training_scan": {
+    "operation": "spider-model-mac-v4-seed-scan-serial",
+    "method": "12 predeclared training parameter combinations from v3 generation4 incumbent; 3 best shown",
+    "periods_s": [
+      4,
+      4.2,
+      4.4
+    ],
+    "duty": [
+      0.8,
+      0.82,
+      0.84,
+      0.854601
+    ],
+    "lift_share": 0.38,
+    "top": [
+      {
+        "params": {
+          "stride_deg": 44,
+          "lift_deg": 52.968566,
+          "period_s": 4,
+          "duty": 0.854601,
+          "rear_phase": 0.220631,
+          "sweep_deg": 3.142629,
+          "front_ratio": 1.012027,
+          "stance_deg": -3.939088,
+          "lift_share": 0.38,
+          "lower_share": 0.202776,
+          "weight_shift_deg": 25.231021
+        },
+        "score": -75.64424080165342,
+        "cases": [
+          {
+            "case": "train-rug-release",
+            "pass": false,
+            "feet": true,
+            "mm_s": 9.446,
+            "yaw": -22.567
+          },
+          {
+            "case": "train-deep-loaded",
+            "pass": false,
+            "feet": true,
+            "mm_s": 9.655,
+            "yaw": -23.151
+          },
+          {
+            "case": "train-hard",
+            "pass": false,
+            "feet": true,
+            "mm_s": 8.866,
+            "yaw": -18.376
+          },
+          {
+            "case": "known-v2-pile14",
+            "pass": false,
+            "feet": true,
+            "mm_s": 10.284,
+            "yaw": -20.606
+          },
+          {
+            "case": "known-v2-low-output",
+            "pass": false,
+            "feet": true,
+            "mm_s": 10.332,
+            "yaw": -19.815
+          }
+        ]
+      },
+      {
+        "params": {
+          "stride_deg": 44,
+          "lift_deg": 52.968566,
+          "period_s": 4.2,
+          "duty": 0.854601,
+          "rear_phase": 0.220631,
+          "sweep_deg": 3.142629,
+          "front_ratio": 1.012027,
+          "stance_deg": -3.939088,
+          "lift_share": 0.38,
+          "lower_share": 0.202776,
+          "weight_shift_deg": 25.231021
+        },
+        "score": -133.47849704870643,
+        "cases": [
+          {
+            "case": "train-rug-release",
+            "pass": false,
+            "feet": true,
+            "mm_s": 8.963,
+            "yaw": -20.668
+          },
+          {
+            "case": "train-deep-loaded",
+            "pass": false,
+            "feet": true,
+            "mm_s": 9.057,
+            "yaw": -20.608
+          },
+          {
+            "case": "train-hard",
+            "pass": false,
+            "feet": true,
+            "mm_s": 8.533,
+            "yaw": -18.661
+          },
+          {
+            "case": "known-v2-pile14",
+            "pass": false,
+            "feet": true,
+            "mm_s": 9.706,
+            "yaw": -18.719
+          },
+          {
+            "case": "known-v2-low-output",
+            "pass": false,
+            "feet": false,
+            "mm_s": 11.137,
+            "yaw": -26.464
+          }
+        ]
+      },
+      {
+        "params": {
+          "stride_deg": 44,
+          "lift_deg": 52.968566,
+          "period_s": 4.4,
+          "duty": 0.854601,
+          "rear_phase": 0.220631,
+          "sweep_deg": 3.142629,
+          "front_ratio": 1.012027,
+          "stance_deg": -3.939088,
+          "lift_share": 0.38,
+          "lower_share": 0.202776,
+          "weight_shift_deg": 25.231021
+        },
+        "score": -138.5133607967937,
+        "cases": [
+          {
+            "case": "train-rug-release",
+            "pass": false,
+            "feet": true,
+            "mm_s": 8.47,
+            "yaw": -20.872
+          },
+          {
+            "case": "train-deep-loaded",
+            "pass": false,
+            "feet": true,
+            "mm_s": 8.663,
+            "yaw": -20.655
+          },
+          {
+            "case": "train-hard",
+            "pass": false,
+            "feet": true,
+            "mm_s": 8.046,
+            "yaw": -18.555
+          },
+          {
+            "case": "known-v2-pile14",
+            "pass": false,
+            "feet": true,
+            "mm_s": 9.212,
+            "yaw": -18.465
+          },
+          {
+            "case": "known-v2-low-output",
+            "pass": false,
+            "feet": false,
+            "mm_s": 11.634,
+            "yaw": -33.185
+          }
+        ]
+      }
+    ]
+  },
+  "notes": [
+    "Exact normal/fine replay clears all feet, including return and settling. Heading drift fails acceptance.",
+    "The 12-candidate scan uses training cases only; it finds faster foot-clearing motion with the same systematic heading error.",
+    "A subsequent source revision adds a controllable left/right stride balance. No measured body motion is imposed."
+  ]
+}

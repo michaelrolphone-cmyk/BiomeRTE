@@ -1,0 +1,255 @@
+{
+  "schema": 1,
+  "kind": "rejected_carpet_v3_search",
+  "source_commit": "3482a996d2ec780c668a1602d7f23d399b635abf",
+  "simulation_pass": false,
+  "generation": 16,
+  "population": 24,
+  "seed": 1413,
+  "params": {
+    "duty": 0.88,
+    "front_ratio": 1.014963,
+    "lift_deg": 60,
+    "lift_share": 0.38,
+    "lower_share": 0.236351,
+    "period_s": 4.8,
+    "rear_phase": 0.211837,
+    "stance_deg": -3.513826,
+    "stride_deg": 37.57534,
+    "sweep_deg": 3.386863,
+    "weight_shift_deg": 19.29832
+  },
+  "summary": {
+    "carpet": {
+      "failures": 0,
+      "median_mm_s": 30.541395018448966,
+      "robust": -256.93251579970115,
+      "worst_mm_s": 22.35012114294426
+    },
+    "factory": {
+      "failures": 0,
+      "median_mm_s": 27.32541086029292,
+      "robust": -262.0187645114354,
+      "worst_mm_s": 13.29230576953952
+    },
+    "stand": {
+      "failures": 0,
+      "median_mm_s": 1.1931529238969614e-15,
+      "robust": -250.00000008367113,
+      "worst_mm_s": -9.520726887873493e-10
+    },
+    "trained": {
+      "failures": 0,
+      "median_mm_s": 6.754965904829566,
+      "robust": -3.2699067330041585,
+      "worst_mm_s": 5.7647281964119435
+    }
+  },
+  "train": [
+    {
+      "case": "train-rug-release",
+      "mm_s": 6.5551208400580006,
+      "yaw_deg": -13.397785725270095,
+      "tilt_deg": 1.4124244044876413,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "train-deep-loaded",
+      "mm_s": 6.634519738692109,
+      "yaw_deg": -12.881306154654299,
+      "tilt_deg": 2.073828942269307,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "train-hard",
+      "mm_s": 6.1911175592484655,
+      "yaw_deg": -12.397277337989658,
+      "tilt_deg": 0.6303572321992407,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "known-v2-pile14",
+      "mm_s": 7.0852192443122695,
+      "yaw_deg": -9.101470126260939,
+      "tilt_deg": 2.351856627472143,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "known-v2-low-output",
+      "mm_s": 7.105437200153762,
+      "yaw_deg": -10.723261662534792,
+      "tilt_deg": 8.735505442976985,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    }
+  ],
+  "holdout": [
+    {
+      "case": "v3-loaded-pile9",
+      "mm_s": 6.746096285372578,
+      "yaw_deg": -14.803857181148704,
+      "tilt_deg": 1.3708030648306535,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-deep-pile13",
+      "mm_s": 6.982762374949941,
+      "yaw_deg": -10.550283414097029,
+      "tilt_deg": 2.3242297784933457,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-short",
+      "mm_s": 6.63599975481095,
+      "yaw_deg": -12.524635175786019,
+      "tilt_deg": 1.4322963111736728,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-long-loaded",
+      "mm_s": 6.9240356415159,
+      "yaw_deg": -14.748124272352197,
+      "tilt_deg": 1.4195691039753515,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-asymmetry",
+      "mm_s": 6.414437600021638,
+      "yaw_deg": -13.125426433415278,
+      "tilt_deg": 2.0455468936454646,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-seam",
+      "mm_s": 6.763835524286555,
+      "yaw_deg": -14.138366476784427,
+      "tilt_deg": 1.3765999462204814,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-hard-slick",
+      "mm_s": 5.7647281964119435,
+      "yaw_deg": -10.027093182637914,
+      "tilt_deg": 0.5900090199755484,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-low-output",
+      "mm_s": 7.130555242536948,
+      "yaw_deg": -11.967968537815025,
+      "tilt_deg": 2.6962010453172542,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    }
+  ],
+  "fine_holdout": [
+    {
+      "case": "v3-loaded-pile9",
+      "mm_s": 6.670017199987517,
+      "yaw_deg": -14.639382339895118,
+      "tilt_deg": 1.2337935753158773,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-deep-pile13",
+      "mm_s": 6.941095106216638,
+      "yaw_deg": -10.275116524995616,
+      "tilt_deg": 2.132572571396286,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-short",
+      "mm_s": 6.606443403789838,
+      "yaw_deg": -12.607521285643903,
+      "tilt_deg": 1.2329654343939729,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-long-loaded",
+      "mm_s": 6.868941389344146,
+      "yaw_deg": -14.653198751236234,
+      "tilt_deg": 1.251686455993037,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-asymmetry",
+      "mm_s": 6.332409727025272,
+      "yaw_deg": -13.203952697942528,
+      "tilt_deg": 1.8293861782785117,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-seam",
+      "mm_s": 6.702550715411577,
+      "yaw_deg": -14.145777765059908,
+      "tilt_deg": 1.2025419176177314,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-hard-slick",
+      "mm_s": 5.75075104732868,
+      "yaw_deg": -10.48196088102944,
+      "tilt_deg": 0.5580494057754152,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "v3-low-output",
+      "mm_s": 7.078241014257446,
+      "yaw_deg": -11.583633315346306,
+      "tilt_deg": 3.0698422661710962,
+      "locomotion_pass": false,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    }
+  ],
+  "files": {
+    "config.json": "83296ee42e69c14d45f2d242a94d41e59d27d64ddb6e9af1f56187720d75309e",
+    "state.json": "397318cf14022f469481d152e503b7d186d9897e6dc7dfb628fd66de209f6292",
+    "benchmark.json": "e864bb436f0d87767a847c2ee6fb3ff9583cd6649441b603f0f1c12218259860"
+  },
+  "hardware_status": "failed_user_observation",
+  "notes": [
+    "The Mac computation completed successfully; the candidate was rejected by its own minimum-progress requirement.",
+    "Training inspection exposed a scoring mismatch: smooth low-speed motion could outrank faster feasible walking. Commit 65932cbb6bce845e8b2d34fefad2bf41c8580d04 fixes hard motion feasibility and all-cases priority.",
+    "The v3 verification cases have been inspected and are not a newly blind experiment when reused.",
+    "No candidate bank was installed and no physical robot command was issued."
+  ]
+}
