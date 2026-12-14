@@ -50,12 +50,20 @@ PRE_SETTLE_LOCOMOTION_BOUNDS = {
     "front_ratio": (.70, 1.30, 1.044275),
     "side_bias": (-.35, .35, .195434),
 }
-LOCOMOTION_BOUNDS = {**PRE_SETTLE_LOCOMOTION_BOUNDS, "support_dwell": (.01, .04, .03)}
+SETTLED_LOCOMOTION_BOUNDS = {**PRE_SETTLE_LOCOMOTION_BOUNDS, "support_dwell": (.01, .04, .03)}
 _SETTLED_INITIAL = dict(stride_deg=44, lift_deg=56, period_s=4.4, duty=.86,
                         rear_phase=.25, sweep_deg=3, front_ratio=1, stance_deg=0,
                         lift_share=.38, lower_share=.30, weight_shift_deg=27,
                         side_bias=0)
 for _key, _value in _SETTLED_INITIAL.items():
+    SETTLED_LOCOMOTION_BOUNDS[_key] = (*SETTLED_LOCOMOTION_BOUNDS[_key][:2], _value)
+# Support-knee extension reduces the vertical load's knee moment arm. Its
+# effect on carpet forces is still evaluated, not assumed beneficial. Keep
+# both historical support schedules replayable by their exact parameter sets.
+LOCOMOTION_BOUNDS = {**SETTLED_LOCOMOTION_BOUNDS, "plant_knee_deg": (-12., 0., -5.)}
+_PLANTED_INITIAL = dict(stride_deg=48., period_s=4., duty=.82, front_ratio=.95,
+                        weight_shift_deg=25., support_dwell=.01)
+for _key, _value in _PLANTED_INITIAL.items():
     LOCOMOTION_BOUNDS[_key] = (*LOCOMOTION_BOUNDS[_key][:2], _value)
 LOCOMOTION_SIGNS = {
     "forward": (1, 1, -1, -1), "back": (-1, -1, 1, 1),
@@ -194,9 +202,9 @@ def locomotion_targets(profile, direction, params, count):
     """
     if direction not in LOCOMOTION_SIGNS:
         raise ValueError("Unknown locomotion direction")
-    bounds = (PRE_SETTLE_LOCOMOTION_BOUNDS if set(params) == set(PRE_SETTLE_LOCOMOTION_BOUNDS)
-              else LOCOMOTION_BOUNDS)
-    if (set(params) != set(bounds) or any(
+    bounds = next((b for b in (LOCOMOTION_BOUNDS, SETTLED_LOCOMOTION_BOUNDS,
+                               PRE_SETTLE_LOCOMOTION_BOUNDS) if set(params) == set(b)), {})
+    if (not bounds or any(
             not low <= params[key] <= high
             for key, (low, high, _) in bounds.items())):
         raise ValueError("Locomotion parameters outside search space")
@@ -224,7 +232,8 @@ def locomotion_targets(profile, direction, params, count):
         out[:, hip] += (LOCOMOTION_SIGNS[canonical][i] *
                           (size * stroke[:, i] - p["sweep_deg"] * rock[:, i])
                           + rest + shift[:, i])
-        out[:, knee] += leg["lift_sign"] * p["lift_deg"] * lift[:, i]
+        planted = p.get("plant_knee_deg", 0.)
+        out[:, knee] += leg["lift_sign"] * (planted + (p["lift_deg"] - planted) * lift[:, i])
     out = np.rint(STAND + np.minimum(1, t[:, None] / .24) * (out - STAND))
     permutation = {"back": (3, 2, 1, 0), "left": (1, 3, 0, 2),
                    "right": (2, 0, 3, 1), "ccw": (2, 3, 0, 1)}.get(direction)

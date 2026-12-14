@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 
 from experiment import HERE, load_inputs
-from gaits import locomotion_targets, settled_support_shift
+from gaits import LOCOMOTION_BOUNDS, PLANT, STAND, locomotion_targets, settled_support_shift
 from maneuvers import Body, trial
 from playback import compress_program, maneuver_program
 
@@ -125,6 +125,25 @@ class SupportDwellTests(unittest.TestCase):
                     self.assertTrue(all(swing["passed"] for swing in leg["swings"]))
                 # Full speed and directional acceptance remains the export
                 # gate's responsibility; foot release alone is insufficient.
+
+    def test_planted_knee_is_applied_before_intro_without_changing_peak_or_hips(self):
+        params = {key: value[2] for key, value in LOCOMOTION_BOUNDS.items()}
+        historical = {key: value for key, value in params.items() if key != "plant_knee_deg"}
+        for direction in ("forward", "back", "left", "right", "cw", "ccw"):
+            with self.subTest(direction=direction):
+                old = locomotion_targets(self.robot, direction, historical, 700)
+                neutral = locomotion_targets(self.robot, direction, {**params, "plant_knee_deg": 0}, 700)
+                new = locomotion_targets(self.robot, direction, params, 700)
+                np.testing.assert_array_equal(neutral, old)
+                np.testing.assert_array_equal(new[0], STAND)
+                for leg in self.robot["legs"]:
+                    hip, knee = leg["channels"]
+                    np.testing.assert_array_equal(new[:, hip], old[:, hip])
+                    physical = (new[12:, knee] - PLANT[knee]) * leg["lift_sign"]
+                    self.assertEqual(float(np.min(physical)), -5.)
+                    self.assertEqual(float(np.max(physical)), 56.)
+        with self.assertRaisesRegex(ValueError, "outside search space"):
+            locomotion_targets(self.robot, "forward", {**params, "plant_knee_deg": -13}, 700)
 
 
 if __name__ == "__main__":
