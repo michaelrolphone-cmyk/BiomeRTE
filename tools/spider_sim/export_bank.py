@@ -133,8 +133,21 @@ def _covered(result, suite):
     return True
 
 
-def qualify_programs(robot, suite, programs, *, evaluator=None, action_suites=None):
+def _physics_action(job):
+    robot, suite, name, program, bank = job
+    from exported_qualification import evaluate_exported_program
+    try:
+        return evaluate_exported_program(robot, suite, name, program, bank=bank)
+    except Exception as exc:
+        return {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def qualify_programs(robot, suite, programs, *, evaluator=None, action_suites=None, workers=1):
     """Evaluate these exact frames, including interpolation and repeated loops."""
+    if type(workers) is not int or workers < 1:
+        raise ValueError("qualification workers must be a positive integer")
+    if evaluator is not None and workers != 1:
+        raise ValueError("parallel qualification requires the built-in physical evaluator")
     report = {"schema": 1, "kind": "exact_motion_bank_simulation",
               "passed": False, "exported": False, "hardware_status": "unverified",
               "qualification_source": source_fingerprint(),
@@ -151,14 +164,22 @@ def qualify_programs(robot, suite, programs, *, evaluator=None, action_suites=No
         return report
     report.update(artifact_sha256=hashlib.sha256(data).hexdigest(), artifact_bytes=len(data),
                   total_frames=sum(len(p["frames"]) for p in programs.values()))
-    if evaluator is None:
+    evaluated = None
+    if workers > 1:
+        from concurrent.futures import ProcessPoolExecutor
+        jobs = [(robot, (action_suites or {}).get(name, suite), name, program, programs)
+                for name, program in programs.items()]
+        with ProcessPoolExecutor(workers) as pool:
+            evaluated = dict(zip(programs, pool.map(_physics_action, jobs)))
+    elif evaluator is None:
         from functools import partial
         from exported_qualification import evaluate_exported_program
         evaluator = partial(evaluate_exported_program, bank=programs)
     for name, program in programs.items():
         selected = (action_suites or {}).get(name, suite)
         try:
-            result = evaluator(robot, selected, name, program)
+            result = (evaluated[name] if evaluated is not None
+                      else evaluator(robot, selected, name, program))
             if not isinstance(result, dict):
                 raise ValueError("qualification did not return evidence")
             result = dict(result)
@@ -201,6 +222,8 @@ def main():
     p.add_argument("--include-jump", action="store_true")
     p.add_argument("--max-error-deg", type=float,
                    help="Explicit keyframe compression tolerance; compressed bytes are requalified")
+    p.add_argument("--workers", type=int, default=4,
+                   help="Independent action qualification processes; physics and acceptance are unchanged")
     p.add_argument("--frame-ms", choices=(20, 40), type=int, default=20,
                    help="Explicit target resolution; every selected resolution is qualified again")
     p.add_argument("--actions", nargs="+", help="Explicit subset of generated action names")
@@ -231,7 +254,8 @@ def main():
         skill_best, sources = skill_sources(args.skills, spec["robot"], selections)
         action_suites = {name: row["spec"]["suite"] for name, row in sources.items()
                          if name in motions}
-    report = qualify_programs(spec["robot"], spec["suite"], motions, action_suites=action_suites)
+    report = qualify_programs(spec["robot"], spec["suite"], motions,
+                              action_suites=action_suites, workers=args.workers)
     report["coverage"] = {
         "required_motion_names": list(ALL_ACTIONS), "included": list(motions),
         "complete_motion_set": set(motions) == set(ALL_ACTIONS),

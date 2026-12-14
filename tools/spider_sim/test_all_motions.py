@@ -10,7 +10,7 @@ from experiment import HERE, load_inputs
 from gaits import BOUNDS, LOCOMOTION_BOUNDS, PLANT, locomotion_targets, targets
 from maneuvers import Body, JUMP_CLEARANCE
 from playback import maneuver_program, sample_program
-from export_bank import ALL_ACTIONS, generate, skill_sources
+from export_bank import ALL_ACTIONS, generate, skill_sources, qualify_programs
 from skills import FAMILIES, configuration
 import named_actions
 
@@ -116,6 +116,15 @@ class AllMotionTests(unittest.TestCase):
         self.assertLess(controls[1], -20.)
         # This asserts the actuator command reaches push-off. Flight remains a
         # separate physical criterion; it is not inferred from this target.
+
+    def test_parallel_qualification_retains_identical_failed_jump_evidence(self):
+        suite = {**self.suite, "holdout": [self.suite["holdout"][0]]}
+        params = {k: v[2] for k, v in JUMP_CLEARANCE.items()}
+        programs = {"jump": maneuver_program(self.robot, "jump", params)}
+        serial = qualify_programs(self.robot, suite, programs)
+        parallel = qualify_programs(self.robot, suite, programs, workers=2)
+        self.assertEqual(serial, parallel)
+        self.assertEqual(len(parallel["actions"]["jump"]["fine_cases"]), 1)
 
 
 if __name__ == "__main__":

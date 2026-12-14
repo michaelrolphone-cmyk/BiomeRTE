@@ -1,5 +1,6 @@
 """Offline exercise of the installed survey entry point and its two device boundaries."""
 import asyncio
+from io import StringIO
 import json
 from pathlib import Path
 import sys
@@ -69,6 +70,7 @@ class Room:
         return dict(robot_id="spider",command_route_ready=not self.offline, capture_age_upper_s=.02,
                     motion=dict(session="test",state=int(self.action is not None),actuator_ready=True,
                                 timed_gaits=True,carpet_gait_v2=self.carpet,available_routines=["fighting"],control_source="socket",
+                                action="custom" if self.action=="routine" or getattr(self,"name",None)=="fighting" else "stand",
                                 completed_walk_cycles=self.cycles, last_acknowledged_sequence=self.ack))
 
     async def read(self):
@@ -125,6 +127,187 @@ class Room:
             mm=np.round(depth*1000).astype(int)
         r=dict(us=tick,seq=tick,src=SOURCE,boot=self.boot,age=.02,d=mm.tolist(),status=[5]*64,t=self.t)
         return imu,r,status
+
+
+class FiniteActionFeedback:
+    """Provider feedback with virtual time; no actuator or model simulation."""
+    def __init__(self, *, bank_names=(), duration=25., carpet=True, fault=None):
+        self.t, self.started = 100., None
+        self.bank_names = list(bank_names)
+        self.duration, self.carpet, self.fault = duration, carpet, fault
+        self.commands = []
+        self.mode = self.name = None
+
+    def monotonic(self):
+        return self.t
+
+    async def sleep(self, duration):
+        self.t += duration
+
+    async def command(self, mode, name):
+        self.commands.append((mode, name))
+        self.mode, self.name, self.started = mode, name, self.t
+        return dict(delivery="queued", session="test", sequence=1)
+
+    async def read(self):
+        self.t += .1
+        elapsed = self.t-self.started if self.started is not None else None
+        active = elapsed is not None and elapsed < self.duration
+        m = dict(session="test", state=0, action="stand", control_source="socket",
+                 actuator_ready=True, timed_gaits=True, carpet_gait_v2=self.carpet,
+                 motion_bank_v1=123, motion_names=self.bank_names.copy(),
+                 completed_walk_cycles=0, last_acknowledged_sequence=0)
+        if elapsed is not None:
+            m["last_acknowledged_sequence"] = 1
+            if self.mode == "named":
+                m.update(state=2 if active else 0, action="custom")
+                if active:
+                    m["motion_name"] = self.name
+            elif self.mode == "routine":
+                frames = {**survey.ROUTINES, **survey.STOCK_GAITS}[self.name]
+                # Intermediate factory frames also report Idle; their ACK and
+                # provider routine state must prevent premature completion.
+                ack = min(len(frames), 1+int(elapsed/self.duration*len(frames)))
+                m.update(action="custom", last_acknowledged_sequence=ack)
+                if active:
+                    m["routine"] = dict(name=self.name, step=ack, total=len(frames))
+            else:
+                m.update(state=1 if active else 0, action=self.name if active else "stand",
+                         completed_walk_cycles=int(not active))
+                if active:
+                    m["gait_profile"] = ("carpet" if self.mode == "carpet_gait" else
+                                         "learned" if self.name in self.bank_names else "factory")
+                    if m["gait_profile"] == "learned":
+                        m["motion_name"] = self.name
+            if self.fault and elapsed >= .4:
+                m.update(self.fault)
+        state = dict(robot_id="spider", command_route_ready=True,
+                     capture_age_upper_s=.02, motion=m)
+        sample = dict(boot="boot", us=int(self.t*1e6))
+        return sample.copy(), sample.copy(), state
+
+
+class FiniteActionTest(unittest.TestCase):
+    def run_action(self, hw, mode="routine", action="fighting", error=None):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(survey, "time", hw), \
+                patch.object(survey, "asyncio", SimpleNamespace(sleep=hw.sleep)):
+            raw = StringIO()
+            cap = survey.Capture(hw, Path(directory), raw)
+            cap.session, cap.previous_sequence = "test", 0
+            if error:
+                with self.assertRaisesRegex(ValueError, error):
+                    asyncio.run(cap.action(mode, action))
+            else:
+                asyncio.run(cap.action(mode, action))
+        return cap, [json.loads(line) for line in raw.getvalue().splitlines()]
+
+    def test_long_learned_routine_finishes_on_its_single_ack(self):
+        for duration in (25., 30.):
+            with self.subTest(duration=duration):
+                hw = FiniteActionFeedback(bank_names=["fighting"], duration=duration)
+                cap, rows = self.run_action(hw)
+                self.assertEqual(hw.commands, [("named", "fighting")])
+                self.assertIsNone(cap.sequence)
+                self.assertEqual(cap.previous_sequence, 1)
+                completion = [value for kind, value in rows if kind == "action_complete"]
+                self.assertEqual(len(completion), 1)
+                self.assertEqual(completion[0]["mode"], "named")
+                self.assertGreaterEqual(completion[0]["elapsed_s"], duration)
+                self.assertLess(completion[0]["elapsed_s"], duration+.3)
+
+    def test_factory_routine_still_requires_every_frame_ack(self):
+        for name in ("fighting", "pushup"):
+            with self.subTest(name=name):
+                hw = FiniteActionFeedback(duration=14.)
+                cap, rows = self.run_action(hw, action=name)
+                self.assertEqual(hw.commands, [("routine", name)])
+                self.assertEqual(cap.previous_sequence, len(survey.ROUTINES[name]))
+                self.assertIsNone(cap.sequence)
+                completion = [value for kind, value in rows if kind == "action_complete"]
+                self.assertGreaterEqual(completion[0]["elapsed_s"], 14.)
+
+    def test_wave_resolves_to_the_learned_hello_program(self):
+        hw = FiniteActionFeedback(bank_names=["hello"], duration=1.)
+        cap, rows = self.run_action(hw, action="wave")
+        self.assertEqual(hw.commands, [("named", "hello")])
+        self.assertEqual(cap.previous_sequence, 1)
+
+    def test_learned_busy_state_is_not_completion_and_timeout_stays_unfinished(self):
+        hw = FiniteActionFeedback(bank_names=["fighting"], duration=100.)
+        cap, rows = self.run_action(hw, error="did not acknowledge the complete finite action")
+        self.assertGreaterEqual(hw.t-hw.started, survey.NAMED_PROGRAM_LIMIT_S+survey.ACTUATOR_IDLE_S)
+        self.assertLess(hw.t-hw.started, survey.NAMED_PROGRAM_LIMIT_S+survey.ACTUATOR_IDLE_S+.3)
+        self.assertEqual(cap.sequence, 1)
+        self.assertEqual(cap.previous_sequence, 0)
+        self.assertFalse(any(kind == "action_complete" for kind, _ in rows))
+        self.assertEqual(hw.commands, [("named", "fighting")])
+
+    def test_named_failure_preserves_unfinished_ownership_for_caller_cleanup(self):
+        cases = ((dict(state=0, action="stand"), "interrupted or replaced"),
+                 (dict(state=3, action="stand"), "interrupted or replaced"),
+                 (dict(motion_name="hello"), "interrupted or replaced"),
+                 (dict(motion_bank_v1=124), "bank changed"),
+                 (dict(motion_names=[]), "bank changed"),
+                 (dict(session="replacement"), "ownership changed"),
+                 (dict(control_source="infrared"), "ownership changed"),
+                 (dict(actuator_ready=False), "fresh ESP8266 actuator feedback"),
+                 (dict(last_acknowledged_sequence=2), "ownership changed"))
+        for fault, message in cases:
+            with self.subTest(fault=fault):
+                hw = FiniteActionFeedback(bank_names=["fighting"], fault=fault)
+                cap, rows = self.run_action(hw, error=message)
+                self.assertEqual(cap.sequence, 1)
+                self.assertEqual(cap.previous_sequence, 0)
+                self.assertFalse(any(kind == "action_complete" for kind, _ in rows))
+                self.assertLess(hw.t-hw.started, 1.)
+
+    def test_factory_same_ack_return_to_stand_does_not_count_as_completion(self):
+        hw = FiniteActionFeedback(fault=dict(state=0, action="stand", routine=None,
+                                  last_acknowledged_sequence=len(survey.ROUTINES["fighting"])))
+        cap, rows = self.run_action(hw, error="factory routine was interrupted or replaced")
+        self.assertEqual(cap.sequence, 1)
+        self.assertFalse(any(kind == "action_complete" for kind, _ in rows))
+
+    def test_gait_priority_is_installed_then_carpet_then_factory(self):
+        for names, carpet, expected in ((["forward"], True, "gait"),
+                                        (["turn_left"], True, "carpet_gait"),
+                                        ([], True, "carpet_gait"), ([], False, "gait")):
+            with self.subTest(names=names, carpet=carpet):
+                hw = FiniteActionFeedback(bank_names=names, duration=4.8, carpet=carpet)
+                cap, rows = self.run_action(hw, mode="gait", action="forward")
+                self.assertEqual(hw.commands, [(expected, "forward")])
+                self.assertIsNone(cap.sequence)
+                completion = [value for kind, value in rows if kind == "action_complete"]
+                self.assertEqual(completion[0]["completed_walk_cycles"], 1)
+
+    def test_learned_gait_requires_unchanged_bank_profile_and_completed_cycle(self):
+        for fault, message in ((dict(gait_profile="factory"), "learned gait was replaced"),
+                               (dict(motion_bank_v1=124), "bank changed"),
+                               (dict(state=0, action="stand", completed_walk_cycles=0),
+                                "without a completed gait cycle")):
+            with self.subTest(fault=fault):
+                hw = FiniteActionFeedback(bank_names=["forward"], fault=fault)
+                cap, rows = self.run_action(hw, mode="gait", action="forward", error=message)
+                self.assertEqual(hw.commands, [("gait", "forward")])
+                self.assertEqual(cap.sequence, 1)
+                self.assertFalse(any(kind == "action_complete" for kind, _ in rows))
+
+    def test_learned_gait_allows_bounded_return_and_observation_after_six_seconds(self):
+        hw = FiniteActionFeedback(bank_names=["forward"], duration=6.8)
+        cap, rows = self.run_action(hw, mode="gait", action="forward")
+        completion = [value for kind, value in rows if kind == "action_complete"]
+        self.assertGreaterEqual(completion[0]["elapsed_s"], 6.8)
+        self.assertEqual(completion[0]["completed_walk_cycles"], 1)
+        self.assertIsNone(cap.sequence)
+        hw = FiniteActionFeedback(bank_names=["forward"], duration=100.)
+        cap, rows = self.run_action(hw, mode="gait", action="forward",
+                                   error="did not acknowledge the complete finite action")
+        bound = survey.LEARNED_GAIT_LIMIT_S+survey.COMPILED_STAND_DURATION_S+survey.ACTUATOR_IDLE_S
+        self.assertGreaterEqual(hw.t-hw.started, bound)
+        self.assertLess(hw.t-hw.started, bound+.3)
+        self.assertEqual(cap.sequence, 1)
+        self.assertFalse(any(kind == "action_complete" for kind, _ in rows))
 
 
 class SurveyTest(unittest.TestCase):
