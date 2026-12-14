@@ -13,11 +13,11 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 ./verify-reference.sh
 ./spider-lab test
-./spider-lab train runs/carpet-clearance-v3 --suite profiles/carpet_v3.json --seed 73 --population 24 --generations 16 --seconds 11 --benchmark-seconds 11 --workers 4
-./spider-lab status runs/carpet-clearance-v3
-./spider-lab replay runs/carpet-clearance-v3 --case v3-loaded-pile9 --mode trained
-./spider-lab report runs/carpet-clearance-v3 --case v3-loaded-pile9
-open runs/carpet-clearance-v3/report.html
+./spider-lab train runs/carpet-clearance-v4 --suite profiles/carpet_v3.json --seed 73 --population 24 --generations 16 --seconds 11 --benchmark-seconds 11 --workers 4
+./spider-lab status runs/carpet-clearance-v4
+./spider-lab replay runs/carpet-clearance-v4 --case v3-loaded-pile9 --mode trained
+./spider-lab report runs/carpet-clearance-v4 --case v3-loaded-pile9
+open runs/carpet-clearance-v4/report.html
 ```
 
 The installed Mac launcher is `~/.local/share/biome-spider-sim/spider-lab`. It resolves relative run paths from that installation directory; when selecting a profile explicitly with that launcher, use `--suite current/profiles/carpet_v3.json` or an absolute path. The commands above run directly from the source directory. Set `SPIDER_PYTHON` to use another pinned interpreter with the repository launcher. Supply the run directory immediately after `train` and keep each experiment in a separate directory. The current default suite is `carpet_v3.json`. A different profile or source revision needs another directory.
@@ -26,7 +26,7 @@ The current forward search evaluates at least three full gait cycles, so the act
 
 ### Versioned carpet suites
 
-`profiles/carpet_v2.json` retains the initial pile-release uncertainty suite. Its inspected holdout exposed failures at 14 mm pile and at the low-output corner. `profiles/carpet_v3.json` explicitly moves those known failure conditions into training and declares eight new holdout combinations. The old cases are no longer blind validation for v3. Keep suite versions and run directories distinct; preserve the earlier failures when interpreting new results. A suite file or a runnable command is not evidence that a candidate has passed it.
+`profiles/carpet_v2.json` retains the initial pile-release uncertainty suite. Its inspected holdout exposed failures at 14 mm pile and at the low-output corner. `profiles/carpet_v3.json` explicitly moves those known failure conditions into training and declares eight new holdout combinations. The old cases are no longer blind validation for v3. The first Mac v3 search also selected clear but sub-minimum-speed walking; the subsequent v4 run uses the corrected feasibility objective. Its reused v3 verification suite is retained evidence, not a newly blind experiment. Keep suite versions and run directories distinct; preserve the earlier failures when interpreting new results. A suite file or a runnable command is not evidence that a candidate has passed it.
 
 ## What counts as useful walking
 
@@ -44,7 +44,7 @@ Every considered swing on every leg must pass. A brief clearance spike, a statio
 
 The forward search observes feet at its 10 ms servo sample intervals. It cannot prove that contact never occurred between those observations. Maneuver and exact-export evaluation observe foot gap, contact and achieved hip position at each 1 ms or 2 ms physics integration step, including return and settling. Use that finer evidence for export qualification; do not describe the search score alone as proof of continuous physical clearance.
 
-Forward acceptance also requires stable positive progress, with a default minimum of 8 mm/s per case. Failed foot-release criteria place a candidate in a separate low scoring range so fast sliding cannot earn a walking pass. The benchmark checks the trained candidate at both 2 ms and 1 ms physics integration steps, compares aggregate scores and paired wins with the factory and carpet controls, and checks that stand drifts less than 5 mm. Holdout cases do not update the search distribution. Inspect per-leg swing evidence, lateral drift, heading, saturation and timestep sensitivity alongside the aggregate result.
+Forward acceptance also requires stable progress of at least 8 mm/s, less than 15° final yaw and peak lateral deviation below 35% of positive forward displacement per case. Separate fitness ranges rank fallen, dragging, clear-but-insufficient, and qualified motion in that order. An additional all-cases feasibility tier prevents a large gain in one condition from compensating for a failure elsewhere. Only within a feasible tier does the optimizer compare speed, drift, heading and tilt. The benchmark checks the trained candidate at both 2 ms and 1 ms physics integration steps, compares aggregate scores and paired wins with the factory and carpet controls, and checks that stand drifts less than 5 mm. Holdout cases do not update the search distribution. Inspect per-leg swing evidence, lateral drift, heading, saturation and timestep sensitivity alongside the aggregate result.
 
 ### Staggered swing and weight transfer
 
@@ -102,19 +102,19 @@ Motion-bank frame durations are explicitly selectable at 20 ms or 40 ms; playbac
 `export_bank.py` is a Python CLI, separate from the `spider-lab` launcher. To inspect a historical or new candidate without creating an installable bank:
 
 ```bash
-.venv/bin/python export_bank.py runs/carpet-clearance-v3 runs/carpet-clearance-v3/forward.mb01 --frame-ms 20 --inspect-only
+.venv/bin/python export_bank.py runs/carpet-clearance-v4 runs/carpet-clearance-v4/forward.mb01 --frame-ms 20 --inspect-only
 ```
 
 This writes `forward.candidate.json` with `qualified: false`. To evaluate and conditionally export the exact forward bank:
 
 ```bash
-.venv/bin/python export_bank.py runs/carpet-clearance-v3 runs/carpet-clearance-v3/forward.mb01 --frame-ms 20
+.venv/bin/python export_bank.py runs/carpet-clearance-v4 runs/carpet-clearance-v4/forward.mb01 --frame-ms 20
 ```
 
 To include trained turn and strafe actions, provide the compatible skills run:
 
 ```bash
-.venv/bin/python export_bank.py runs/carpet-clearance-v3 runs/carpet-clearance-v3/mobility.mb01 --skills runs/skills-carpet-v3 --frame-ms 20
+.venv/bin/python export_bank.py runs/carpet-clearance-v4 runs/carpet-clearance-v4/mobility.mb01 --skills runs/skills-carpet-v3 --frame-ms 20
 ```
 
 `--include-jump` explicitly adds jump and requires `--skills`. `--actions forward turn_left` selects an explicit subset of available generated names. The generated names are `forward`, `turn_left`, `turn_right`, `shift_left`, `shift_right`, and, when requested, `jump`. The CLI does not generate a trained reverse action.
@@ -136,7 +136,7 @@ To test another layout, copy `profiles/rooms.json` and pass `--rooms PATH` to `q
 ## Resume and retain reproducible evidence
 
 ```bash
-./spider-lab resume runs/carpet-clearance-v3 --more 8 --workers 3
+./spider-lab resume runs/carpet-clearance-v4 --more 8 --workers 3
 ```
 
 Each completed generation saves candidate parameters and scalar case evidence. An atomic state file retains the next generation, sampling distribution and incumbent; a file lock prevents simultaneous writers. Random samples derive from seed and generation, and interrupted work resumes from the last complete generation. Repeating `train` targets a total generation count; `resume --more` adds generations. `--more 0` rebuilds a missing benchmark without adding training.

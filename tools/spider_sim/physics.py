@@ -14,6 +14,33 @@ def vec(values):
     return " ".join(map(str, values))
 
 
+def forward_objective(*, raw_score, speed, yaw, cross_ratio, foot_result,
+                      failed, minimum_speed=8.0, max_yaw=15.0,
+                      max_cross_ratio=0.35):
+    """Keep mandatory locomotion ahead of optional efficiency in the search.
+
+    Clearance alone can describe a slow, tidy shuffle. Conversely, body travel
+    alone can come from dragging. Distinct score ranges prevent either from
+    outranking a candidate that meets all declared walking requirements.
+    """
+    if min(minimum_speed, max_yaw, max_cross_ratio) <= 0:
+        raise ValueError("Walking requirements must be positive")
+    quality = float(np.clip(min(speed / minimum_speed,
+                                max_yaw / max(max_yaw, abs(yaw)),
+                                max_cross_ratio / max(max_cross_ratio, cross_ratio)), 0, 1))
+    motion_pass = speed >= minimum_speed and abs(yaw) < max_yaw and cross_ratio < max_cross_ratio
+    passed = bool(not failed and foot_result["passed"] and motion_pass)
+    if failed:
+        score = -500.0
+    elif not foot_result["passed"]:
+        score = -250 + 100 * foot_result["quality"] + float(np.clip(raw_score, -20, 20))
+    elif not motion_pass:
+        score = -100 + 40 * quality + 10 * math.tanh(raw_score / 20)
+    else:
+        score = float(np.clip(raw_score, -40, 200))
+    return dict(score=float(score), passed=passed, motion_quality=quality)
+
+
 def build(robot, scene, substeps=10):
     root = ET.Element("mujoco")
     ET.SubElement(root, "compiler", angle="degree")
@@ -274,10 +301,12 @@ class Arena:
         )
         foot_result = feet.result()
         foot_result["measurement_interval_ms"] = sample_ms
-        if not foot_result["passed"]:
-            # Infeasible clearance can never win by sliding quickly. Retain a
-            # continuous signal to search for sustained lift before more speed.
-            score = -250 + 100 * foot_result["quality"] + float(np.clip(score, -20, 20))
+        requirements = dict(minimum_speed=self.scene.get("minimum_progress_mm_s", 8.0),
+                            max_yaw=self.scene.get("maximum_yaw_deg", 15.0),
+                            max_cross_ratio=self.scene.get("maximum_cross_ratio", 0.35))
+        objective = forward_objective(raw_score=score, speed=speed, yaw=yaw,
+                                      cross_ratio=cross / max(float(x), 1e-9),
+                                      foot_result=foot_result, failed=failed, **requirements)
         return dict(
             case=self.scene["id"],
             mm=float(x),
@@ -293,7 +322,9 @@ class Arena:
             foot_clearance=foot_result,
             carpet_engagements=carpet.engagements,
             carpet_releases=carpet.releases,
-            locomotion_pass=bool(not failed and foot_result["passed"] and speed >= self.scene.get("minimum_progress_mm_s", 8.0)),
+            locomotion_pass=objective["passed"],
+            motion_quality=objective["motion_quality"],
+            motion_requirements=requirements,
             failed=failed,
-            score=-500.0 if failed else float(score),
+            score=objective["score"],
         )

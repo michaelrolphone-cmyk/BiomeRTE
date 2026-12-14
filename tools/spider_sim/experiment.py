@@ -46,5 +46,10 @@ def decode(unit):
 
 
 def robust(rows):
-    values = [r["score"] for r in rows]
-    return float(0.55 * np.mean(values) + 0.45 * min(values))
+    values = [float(np.clip(r["score"], -500, 200)) for r in rows]
+    score = float(0.55 * np.mean(values) + 0.45 * min(values))
+    # A large gain in one condition cannot compensate for failing another.
+    # Legacy score-only fixtures retain their original interpretation.
+    qualified = bool(rows) and all(r.get("locomotion_pass", r.get("passed")) is True
+                                   for r in rows)
+    return score + (1000 if qualified else 0)
