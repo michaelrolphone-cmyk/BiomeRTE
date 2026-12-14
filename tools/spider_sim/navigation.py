@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 import mujoco as mj
 import numpy as np
 
-from maneuvers import Body, WALK, gait, initial, unload
+from maneuvers import Body, LEGACY_WALK, gait, initial, unload
 from physics import vec
 from recovery import motion_alarm, Snag
 
@@ -193,7 +193,9 @@ def navigate(robot, env, room, champions, seed=51, avoid=True, terrain=None):
     # Predict action displacement from an independent calibration simulation.
     nominal = Body(robot, dict(id="reference", friction=1.1, contact_ms=13))
     motions = {k: gait(k, champions["turn"]["params"], 1) for k in ("ccw", "cw")}
-    motions["forward"] = gait("forward", initial(WALK), 2)
+    # Freeze the motion plant for this planner regression. New search bounds
+    # must not silently replace its original calibrated forward control.
+    motions["forward"] = gait("forward", initial(LEGACY_WALK), 2)
     prior = {}
     for k, cmd in motions.items():
         nominal.reset().execute(cmd)
@@ -257,6 +259,7 @@ def navigate(robot, env, room, champions, seed=51, avoid=True, terrain=None):
     # Truth coordinates are used only for evaluation and diagnostics.
     error = float(np.linalg.norm(body.d.qpos[:2] - goal))
     return dict(
+        controller_reference="legacy-six-parameter-held-samples; navigation fixture only",
         room=room["id"],
         terrain=surface["id"],
         interventions=interventions,

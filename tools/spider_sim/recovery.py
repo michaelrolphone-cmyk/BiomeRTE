@@ -4,7 +4,7 @@ import math
 import numpy as np
 import mujoco as mj
 
-from maneuvers import Body, gait, unload, initial, WALK
+from maneuvers import Body, gait, unload, initial, LEGACY_WALK
 
 
 class Snag:
@@ -63,7 +63,9 @@ def recovery_trial(body, leg, adaptive, release_mm=31, record=False, seed=15):
     snag = None if leg is None else Snag(body, leg, release_mm)
     body.snag = snag
     start = plane_reading(body, rng)
-    commands = gait("forward", initial(WALK), 2)
+    # Retain the original entrapment/release control for this isolated fixture.
+    # A changing training search space must not rewrite the negative baseline.
+    commands = gait("forward", initial(LEGACY_WALK), 2)
     body.execute(commands)
     first = plane_reading(body, rng)
     alarm = motion_alarm(start, first, 60)
@@ -79,6 +81,7 @@ def recovery_trial(body, leg, adaptive, release_mm=31, record=False, seed=15):
     status = motion_alarm(before, plane_reading(body, rng), 60)
     row = body.result()
     row.update(
+        controller_reference="legacy-six-parameter-held-samples; recovery fixture only",
         leg=None if leg is None else body.robot["legs"][leg]["id"],
         alarm=alarm,
         attempted=recover,

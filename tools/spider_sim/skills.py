@@ -18,7 +18,8 @@ FAMILIES = {"strafe": ("left", "right"), "turn": ("ccw", "cw"), "jump": ("jump",
 def scenarios(spec, group, family, substeps=10):
     suite = spec["suite"]
     for row in suite[group]:
-        scene = {**suite["terrains"][row["terrain"]], **row}
+        scene = {"qualification": suite.get("qualification", {}),
+                 **suite["terrains"][row["terrain"]], **row}
         # Flight clearance is measured from the floor plane. No raised seams here.
         if family == "jump":
             scene.pop("ridge_mm", None)
@@ -33,7 +34,10 @@ def initialize(spec):
 
 def assess(job):
     family, params = job
-    rows = [trial(a, k, params) for a in training[family] for k in FAMILIES[family]]
+    try:
+        rows = [trial(a, k, params) for a in training[family] for k in FAMILIES[family]]
+    except ValueError as exc:
+        return dict(params=params, score=-1000.0, passes=0, invalid_program=str(exc))
     return dict(
         params=params, score=robust(rows), passes=sum(r["passed"] for r in rows)
     )
@@ -53,9 +57,8 @@ def validate(folder, spec, champions):
         for name in names:
             params = champions[family]["params"]
             runs = [trial(a, name, params) for a in scenarios(spec, "holdout", family)]
-            if family == "jump":
-                for r, a in zip(runs, scenarios(spec, "holdout", family, 20)):
-                    r["fine"] = trial(a, name, params)
+            for r, a in zip(runs, scenarios(spec, "holdout", family, 20)):
+                r["fine"] = trial(a, name, params)
             result[name] = runs
     save(folder / "maneuvers.json", result)
     print(json.dumps(summary(result), indent=1))
@@ -165,7 +168,7 @@ def main():
     parser.add_argument("--population", type=int, default=12)
     parser.add_argument("--generations", type=int, default=6)
     parser.add_argument("--robot", type=Path, default=HERE / "profiles/lafvin.json")
-    parser.add_argument("--suite", type=Path, default=HERE / "profiles/maneuvers.json")
+    parser.add_argument("--suite", type=Path, default=HERE / "profiles/carpet_v3.json")
     args = parser.parse_args()
     spec = configuration(
         *load_inputs(args.robot, args.suite), args.seed, args.population

@@ -25,7 +25,8 @@ def save(path, data):
 
 
 def fingerprint():
-    files = ("train.py", "physics.py", "experiment.py", "gaits.py", "reference.csv")
+    files = ("train.py", "physics.py", "experiment.py", "gaits.py", "reference.csv",
+             "clearance.py", "playback.py")
     return {
         name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in files
     }
@@ -61,7 +62,10 @@ def init_worker(spec):
 
 def evaluate(u):
     params = decode(u)
-    rows = [a.run(params, duration) for a in arenas]
+    try:
+        rows = [a.run(params, duration) for a in arenas]
+    except ValueError as exc:
+        return {"params": params, "score": -1000.0, "cases": [], "invalid_program": str(exc)}
     return {"params": params, "score": robust(rows), "cases": rows}
 
 
@@ -155,10 +159,11 @@ def benchmark(folder, spec, state, seconds):
     pairs = list(zip(results["trained"], results["carpet"], results["factory"]))
     wins = sum(t["score"] > max(c["score"], f["score"]) for t, c, f in pairs)
     accepted = (
-        not any(row["failed"] or row["mm_s"] <= 0 for row in fine)
+        not any(not row["locomotion_pass"] for row in fine)
         and wins > len(pairs) / 2
         and stats["trained"]["failures"] == 0
         and stats["trained"]["worst_mm_s"] > 0
+        and all(row["locomotion_pass"] for row in results["trained"])
         and stats["trained"]["robust"]
         > max(stats[k]["robust"] for k in ("factory", "carpet"))
         and max(abs(r["mm"]) for r in results["stand"]) < 5
@@ -182,7 +187,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("run", type=Path)
     p.add_argument("--robot", type=Path, default=HERE / "profiles/lafvin.json")
-    p.add_argument("--suite", type=Path, default=HERE / "profiles/suite.json")
+    p.add_argument("--suite", type=Path, default=HERE / "profiles/carpet_v3.json")
     p.add_argument("--seed", type=int, default=73)
     p.add_argument("--population", type=int, default=16)
     p.add_argument("--generations", type=int, default=10)

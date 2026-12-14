@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "name": "Carpet clearance v3: train known failure corners, verify new combinations",
+  "assumptions": "Unmeasured carpet and actuator priors. The v2 holdout was inspected: pile14 and low-output failed, so both are explicitly training cases here. The v3 holdout was declared before the v3 search. Passing models does not establish performance on the physical spider, which the user reported stalls on carpet.",
+  "qualification": {
+    "margin_mm": 3.0,
+    "max_low_clearance_motion_fraction": 0.25,
+    "min_advance_deg": 8.0,
+    "min_clear_ms": 100.0,
+    "min_swings": 2
+  },
+  "terrains": {
+    "deep": {"contact_ms": 20, "fiber_force_n": 1.2, "fiber_stiffness_n_m": 180, "friction": 1.4, "pile_mm": 10},
+    "hard": {"contact_ms": 6, "friction": 0.68},
+    "rug": {"contact_ms": 13, "fiber_force_n": 0.8, "fiber_stiffness_n_m": 150, "friction": 1.1, "pile_mm": 6}
+  },
+  "train": [
+    {"id": "train-rug-release", "power": 0.85, "terrain": "rug"},
+    {"id": "train-deep-loaded", "link_scale": 0.96, "payload_g": 40, "power": 0.72, "terrain": "deep"},
+    {"id": "train-hard", "link_scale": 1.04, "power": 0.9, "terrain": "hard"},
+    {"id": "known-v2-pile14", "fiber_force_n": 1.6, "pile_mm": 14, "power": 0.65, "terrain": "deep"},
+    {"id": "known-v2-low-output", "fiber_force_n": 1.4, "payload_g": 45, "power": 0.5, "terrain": "deep"}
+  ],
+  "holdout": [
+    {"id": "v3-loaded-pile9", "bias_deg": 1.5, "payload_g": 55, "pile_mm": 9, "power": 0.77, "terrain": "rug"},
+    {"id": "v3-deep-pile13", "fiber_force_n": 1.5, "pile_mm": 13, "power": 0.67, "payload_g": 10, "terrain": "deep"},
+    {"id": "v3-short", "link_scale": 0.92, "power": 0.81, "splay_deg": -5, "terrain": "rug"},
+    {"id": "v3-long-loaded", "link_scale": 1.07, "payload_g": 30, "power": 0.79, "terrain": "rug"},
+    {"id": "v3-asymmetry", "bias_deg": 3.5, "payload_g": 35, "power": 0.69, "terrain": "deep"},
+    {"id": "v3-seam", "pile_mm": 8, "power": 0.75, "ridge_mm": 4, "terrain": "rug"},
+    {"id": "v3-hard-slick", "bias_deg": -1.5, "friction": 0.48, "power": 0.86, "terrain": "hard"},
+    {"id": "v3-low-output", "fiber_force_n": 1.3, "payload_g": 40, "power": 0.53, "terrain": "deep"}
+  ]
+}

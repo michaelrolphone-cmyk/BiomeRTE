@@ -14,7 +14,7 @@ case "${1:-help}" in
         shift
         "$py" "$root/train.py" "$@"
         exec "$py" "$root/lab.py" report "$1" ;;
-    test) cd "$root"; exec "$py" -m unittest -v test_sim test_skills ;;
+    test) cd "$root"; exec "$py" -m unittest discover -v -p 'test_*.py' ;;
     status|resume|report|replay) exec "$py" "$root/lab.py" "$@" ;;
     *) echo "Usage: spider-lab {skills,qualify,inspect-skills} RUN | train RUN [options] | test | {status,resume,report,replay} RUN [options]" ;;
 esac

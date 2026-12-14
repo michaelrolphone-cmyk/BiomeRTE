@@ -5,8 +5,9 @@ import math
 import mujoco as mj
 import numpy as np
 
-from gaits import STAND, PLANT, HZ
+from gaits import STAND, PLANT, HZ, swing_curve, support_shift
 from physics import Arena
+from clearance import CarpetContact, FootClearance, ground_height_mm
 
 # Hip rotation about +Z moves an outward foot tangent to its radius.
 # Ordered FR, RR, FL, RL in local joint space, independent of GPIO order.
@@ -18,13 +19,23 @@ SIGNS = {
     "ccw": (1, 1, 1, 1),
     "cw": (-1, -1, -1, -1),
 }
+# Frozen original six-parameter controller for navigation/recovery regression
+# fixtures. Its old displacement score never established carpet foot clearance.
+LEGACY_WALK = dict(
+    stride=(18, 48, 36), lift=(13, 40, 25), period=(0.62, 1.24, 0.8),
+    duty=(0.51, 0.76, 0.62), offset=(-0.12, 0.12, 0), sweep=(0, 6, 2),
+)
+
 WALK = dict(
     stride=(18, 48, 36),
-    lift=(13, 40, 25),
-    period=(0.62, 1.24, 0.8),
-    duty=(0.51, 0.76, 0.62),
-    offset=(-0.12, 0.12, 0),
+    lift=(36, 58, 48),
+    period=(2.4, 3.6, 3.2),
+    duty=(0.76, 0.84, 0.82),
+    offset=(0.21, 0.29, 0.25),
     sweep=(0, 6, 2),
+    lift_share=(0.22, 0.38, 0.30),
+    lower_share=(0.18, 0.30, 0.24),
+    weight_shift_deg=(4, 18, 18),
 )
 JUMP = dict(
     crouch=(13, 36, 27),
@@ -57,18 +68,28 @@ def gait(name, p, cycles=4):
     ticks = round(p["period"] * HZ)
     t = np.arange(ticks * cycles) / ticks
     offset = p["offset"]
-    phases = np.array([0, 0.5 + offset, 0.5, offset])
-    phi = (t[:, None] + phases) % 1
+    if "lift_share" in p:
+        phases = np.array([0, .5 + offset, .25, .25 + offset])
+        phi = (np.maximum(0, t[:, None] - .26) + phases) % 1
+    else:
+        phases = np.array([0, 0.5 + offset, 0.5, offset])
+        phi = (t[:, None] + phases) % 1
     swing = np.maximum(0, (phi - p["duty"]) / (1 - p["duty"]))
-    hip = (
-        np.where(phi < p["duty"], 0.5 - phi / p["duty"], -0.5 * np.cos(math.pi * swing))
-        * stride
-    )
-    hip -= p["sweep"] * np.maximum(0, np.sin(2 * math.pi * swing)) ** 2
-    knee = p["lift"] * np.sin(math.pi * swing) ** 2
+    if "lift_share" in p:
+        free_stroke, lift, rock = swing_curve(swing, p["lift_share"], p["lower_share"])
+    else:
+        free_stroke = -0.5 * np.cos(math.pi * swing)
+        lift = np.sin(math.pi * swing) ** 2
+        rock = np.maximum(0, np.sin(2 * math.pi * swing)) ** 2
+    hip = np.where(phi < p["duty"], 0.5 - phi / p["duty"], free_stroke) * stride
+    hip -= p["sweep"] * rock
+    knee = p["lift"] * lift
     ramp = np.minimum(1, t[:, None] / 0.26)
+    hip = hip * SIGNS[name]
+    if "lift_share" in p:
+        hip += support_shift(phi, p["duty"], p["weight_shift_deg"])
     return np.stack(
-        (ramp * hip * SIGNS[name], ramp * (knee + 10) - 10), axis=2
+        (ramp * hip, ramp * (knee + 10) - 10), axis=2
     ).reshape(-1, 8)
 
 
@@ -101,6 +122,8 @@ class Body(Arena):
         self.max_tilt = 0.0
         self.trace = [] if record else None
         self.snag = None
+        self.carpet = CarpetContact(self)
+        self.feet = FootClearance([leg["id"] for leg in self.robot["legs"]], self.scene)
         self.obstacle_hit = False
         self.time = 0.0
         return self
@@ -108,21 +131,37 @@ class Body(Arena):
     def yaw(self):
         return math.atan2(self.d.xmat[1, 3], self.d.xmat[1, 0])
 
-    def tick(self, q, fine=None):
+    def tick(self, q, fine=None, dt=1 / HZ, measure_feet=True):
         m, d = self.model, self.d
         goal = np.deg2rad(q + self.bias)
-        d.ctrl[:] += np.clip(goal - d.ctrl, -self.slew, self.slew)
-        if self.snag or fine is not None:
-            for _ in range(self.substeps):
+        slew = self.slew * HZ * dt
+        d.ctrl[:] += np.clip(goal - d.ctrl, -slew, slew)
+        steps = round(dt / m.opt.timestep)
+        if steps < 1 or abs(steps * m.opt.timestep - dt) > 1e-9:
+            raise ValueError("Servo sample time must be a multiple of integration timestep")
+        if self.snag or fine is not None or measure_feet or self.scene.get("pile_mm", 0):
+            for _ in range(steps):
+                mj.mj_forward(m, d)
+                d.qfrc_applied[:] = 0
                 if self.snag:
                     self.snag.apply(self)
+                self.carpet.apply(m, d)
                 mj.mj_step(m, d)
+                if fine is not None or measure_feet:
+                    mj.mj_forward(m, d)
                 if fine is not None:
                     fine.observe(self)
+                if measure_feet:
+                    toe = d.geom_xpos[self.toes]
+                    gap = 1000 * (toe[:, 2] - m.geom_size[self.toes, 0])
+                    gap -= ground_height_mm(toe[:, :2], self.scene)
+                    contact = [bool(np.any(d.contact.geom == geom)) for geom in self.toes]
+                    self.feet.observe(q[1::2], np.rad2deg(d.qpos[7:])[::2],
+                                      gap, contact, m.opt.timestep)
         else:
-            mj.mj_step(m, d, nstep=self.substeps)
+            mj.mj_step(m, d, nstep=steps)
         mj.mj_forward(m, d)
-        self.time += 1 / HZ
+        self.time += dt
         self.max_tilt = max(
             self.max_tilt, math.degrees(math.acos(np.clip(d.xmat[1, 8], -1, 1)))
         )
@@ -154,6 +193,8 @@ class Body(Arena):
 
     def result(self):
         x, y, z = (self.d.qpos[:3] - self.origin) * 1000
+        foot_clearance = self.feet.result()
+        foot_clearance["measurement_interval_ms"] = self.model.opt.timestep * 1000
         return dict(
             case=self.scene["id"],
             x_mm=float(x),
@@ -162,6 +203,9 @@ class Body(Arena):
             tilt_deg=self.max_tilt,
             seconds=self.time,
             failed=self.failed,
+            foot_clearance=foot_clearance,
+            carpet_engagements=self.carpet.engagements,
+            carpet_releases=self.carpet.releases,
         )
 
 
@@ -176,9 +220,10 @@ class Flight:
 
     def observe(self, body):
         d = body.d
-        gap = float(
-            np.min(d.geom_xpos[body.toes, 2] - body.model.geom_size[body.toes, 0])
-        )
+        toe = d.geom_xpos[body.toes]
+        local_ground = ground_height_mm(toe[:, :2], body.scene) / 1000
+        pile = body.scene.get("pile_mm", 0) / 1000
+        gap = float(np.min(toe[:, 2] - body.model.geom_size[body.toes, 0] - local_ground - pile))
         if d.ncon == 0 and gap > 0:
             self.run += self.dt
             self.landed = 0.0
@@ -220,9 +265,30 @@ class Flight:
 
 
 def trial(body, name, p, record=False, cycles=4):
+    from playback import maneuver_program, sample_program
     body.reset(record)
     flight = Flight(body) if name == "jump" else None
-    body.execute(gait(name, p, cycles), flight)
+    sampled = sample_program(maneuver_program(body.robot, name, p), cycles=None if flight else cycles,
+                             repeat=name != "jump", tick_ms=10)
+    for i, row in enumerate(np.asarray(sampled["targets_deg"])[:-1]):
+        if body.failed:
+            break
+        q = (row - PLANT)[body.channels] * body.sign
+        # Finish measuring the last swing through the firmware's return; its
+        # achieved lowering motion must not disappear at the walking boundary.
+        body.tick(q, flight, dt=0.01)
+    # Finite actions hold their last pose; bounded walks have already returned
+    # to stand. Never add a landing command that the firmware does not execute.
+    final_target = (np.asarray(sampled["targets_deg"][-1]) - PLANT)[body.channels] * body.sign
+    for _ in range(25):
+        if body.failed:
+            break
+        body.tick(final_target, flight)
+    return score_trial(body, name, flight)
+
+
+def score_trial(body, name, flight=None):
+    """Acceptance shared by trainer and the exact exported program evaluator."""
     r = body.result()
     x, y, yaw = r["x_mm"], r["y_mm"], r["yaw_deg"]
     if flight:
@@ -244,14 +310,23 @@ def trial(body, name, p, record=False, cycles=4):
             drift_mm=drift,
         )
     else:
-        progress = y * (1 if name == "left" else -1)
-        score = (progress - 1.5 * abs(x) - 1.5 * abs(yaw)) / body.time
+        if name in ("forward", "back"):
+            progress = x * (1 if name == "forward" else -1)
+            cross = abs(y)
+        else:
+            progress = y * (1 if name == "left" else -1)
+            cross = abs(x)
+        score = (progress - 1.5 * cross - 1.5 * abs(yaw)) / body.time
         r.update(
             passed=progress > 65
-            and abs(x) < 0.35 * progress
+            and cross < 0.35 * progress
             and abs(yaw) < 15
             and not body.failed,
             lateral_mm=progress,
         )
+    if not flight:
+        r["passed"] = bool(r["passed"] and r["foot_clearance"]["passed"])
+        if not r["foot_clearance"]["passed"]:
+            score = -250 + 100 * r["foot_clearance"]["quality"] + float(np.clip(score, -20, 20))
     r["score"] = -500.0 if body.failed else float(score - 0.35 * r["tilt_deg"])
     return r

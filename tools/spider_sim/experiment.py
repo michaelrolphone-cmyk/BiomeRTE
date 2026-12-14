@@ -32,7 +32,8 @@ def load_inputs(
 
 def cases(robot, suite, group, substeps=10):
     return [
-        Arena(robot, {**suite["terrains"][s["terrain"]], **s}, substeps)
+        Arena(robot, {"qualification": suite.get("qualification", {}),
+                      **suite["terrains"][s["terrain"]], **s}, substeps)
         for s in suite[group]
     ]
 

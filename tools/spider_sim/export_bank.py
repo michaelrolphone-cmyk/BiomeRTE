@@ -1,65 +1,182 @@
-"""Export learned open-loop references only. No network or device interaction."""
+"""Generate and qualify exact MB01 trajectories. No device interaction."""
 import argparse
+import hashlib
+import importlib.metadata
 import json
 from pathlib import Path
+import platform
 import sys
 
-import numpy as np
-
-from gaits import PLANT, targets, HZ
+from playback import forward_program, maneuver_program
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "firmware/spider/tools"))
-from motion_bank import save
+from motion_bank import pack, save
 
 
-def program(q, loop=0):
-    return {"frames": [row + [1000 // HZ] for row in np.rint(q).astype(int).tolist()], "loop": loop}
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode()).hexdigest()
 
 
-def generate(forward, skills=None, include_jump=False):
+def source_fingerprint():
+    names = ("physics.py", "gaits.py", "maneuvers.py", "playback.py", "clearance.py",
+             "export_bank.py", "exported_qualification.py", "experiment.py", "requirements.txt")
+    paths = {name: HERE / name for name in names}
+    for name in ("motion_engine.h", "motion_bank.h", "factory_keyframes.h", "spider_uart.h",
+                 "motion.cpp", "servo_output.h", "leg_channels.h"):
+        relative = "firmware/spider/src/" + name
+        paths[relative] = HERE.parents[1] / relative
+    relative = "firmware/spider/tools/motion_bank.py"
+    paths[relative] = HERE.parents[1] / relative
+    return {name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for name, path in paths.items()}
+
+
+def runtime_versions():
+    versions = {"python": platform.python_version()}
+    for package in ("numpy", "mujoco"):
+        try:
+            versions[package] = importlib.metadata.version(package)
+        except importlib.metadata.PackageNotFoundError:
+            versions[package] = "unavailable"
+    return versions
+
+
+def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None):
+    """Inspect historical winners without claiming qualification or writing a bank."""
     config = json.loads((forward / "config.json").read_text())
     robot = config["robot"]
     reference = json.loads((HERE / "profiles/lafvin.json").read_text())
     if robot["legs"] != reference["legs"]:
         raise ValueError("unexpected actuator mapping")
     params = json.loads((forward / "state.json").read_text())["best"]["params"]
-    ticks = round(params["period_s"] * HZ)
-    # Quantize one period to the actuator sample grid to avoid a phase seam.
-    params["period_s"] = ticks / HZ
-    out = {"forward": program(targets(robot, params, ticks + 12), 12)}
+    out = {"forward": forward_program(robot, params, frame_ms)}
     if skills:
-        from maneuvers import gait
-        if json.loads((skills / "skills-config.json").read_text())["robot"]["legs"] != robot["legs"]:
-            raise ValueError("inconsistent actuator mappings")
+        if json.loads((skills / "skills-config.json").read_text())["robot"] != robot:
+            raise ValueError("forward and skill robot profiles differ")
         best = json.loads((skills / "skills-state.json").read_text())["best"]
-        plan = [("turn", "ccw", "turn_left"), ("turn", "cw", "turn_right"),
-                ("strafe", "left", "shift_left"), ("strafe", "right", "shift_right")]
+        plan = [("turn", "turn_left"), ("turn", "turn_right"),
+                ("strafe", "shift_left"), ("strafe", "shift_right")]
         if include_jump:
-            plan.append(("jump", "jump", "jump"))
-        for family, direction, name in plan:
-            q = gait(direction, best[family]["params"], cycles=2)
-            intro = 0 if family == "jump" else int(np.ceil(len(q) * .13))
-            if family != "jump":
-                q = q[:len(q)//2 + intro]
-            gpio = np.tile(PLANT, (len(q), 1))
-            for i, leg in enumerate(robot["legs"]):
-                hip, knee = leg["channels"]
-                gpio[:, hip] += q[:, 2*i]
-                gpio[:, knee] += leg["lift_sign"] * q[:, 2*i+1]
-            out[name] = program(gpio, intro)
+            plan.append(("jump", "jump"))
+        for family, name in plan:
+            out[name] = maneuver_program(robot, name, best[family]["params"], frame_ms)
+    elif include_jump:
+        raise ValueError("jump requires a skills run")
+    if actions is not None:
+        if not actions or len(set(actions)) != len(actions) or set(actions) - set(out):
+            raise ValueError("requested actions must be unique available trained actions")
+        out = {name: out[name] for name in actions}
     return out
 
 
-if __name__ == "__main__":
+def _covered(result, suite):
+    expected = {r["id"] for r in suite["holdout"]}
+    if not expected or result.get("passed") is not True:
+        return False
+    for key in ("cases", "fine_cases"):
+        rows = result.get(key)
+        if (not isinstance(rows, list) or len(rows) != len(expected)
+                or {r.get("case") for r in rows} != expected
+                or any(r.get("passed") is not True for r in rows)):
+            return False
+    return True
+
+
+def qualify_programs(robot, suite, programs, *, evaluator=None, action_suites=None):
+    """Evaluate these exact frames, including interpolation and repeated loops."""
+    report = {"schema": 1, "kind": "exact_motion_bank_simulation",
+              "passed": False, "exported": False, "hardware_status": "unverified",
+              "qualification_source": source_fingerprint(),
+              "runtime_versions": runtime_versions(),
+              "robot_sha256": digest(robot), "requested_actions": sorted(programs),
+              "actions": {}}
+    try:
+        data = pack(programs)
+    except ValueError as exc:
+        report["packing_error"] = str(exc)
+        return report
+    report.update(artifact_sha256=hashlib.sha256(data).hexdigest(), artifact_bytes=len(data),
+                  total_frames=sum(len(p["frames"]) for p in programs.values()))
+    if evaluator is None:
+        from exported_qualification import evaluate_exported_program
+        evaluator = evaluate_exported_program
+    for name, program in programs.items():
+        selected = (action_suites or {}).get(name, suite)
+        try:
+            result = evaluator(robot, selected, name, program)
+            if not isinstance(result, dict):
+                raise ValueError("qualification did not return evidence")
+            result = dict(result)
+            result["passed"] = _covered(result, selected)
+        except Exception as exc:
+            result = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
+        result.update(program_sha256=hashlib.sha256(pack({name: program})).hexdigest(),
+                      suite_sha256=digest(selected), frame_ms=program.get("frame_ms", 20))
+        report["actions"][name] = result
+    report["passed"] = bool(report["actions"]) and all(r["passed"] for r in report["actions"].values())
+    return report
+
+
+def write_qualified(programs, path, report):
+    """A report for different bytes or missing action evidence cannot authorize export."""
+    data = pack(programs)
+    if (report.get("passed") is not True
+            or report.get("artifact_sha256") != hashlib.sha256(data).hexdigest()
+            or set(report.get("actions", {})) != set(programs)
+            or any(r.get("passed") is not True for r in report["actions"].values())
+            or report.get("qualification_source") != source_fingerprint()
+            or report.get("runtime_versions") != runtime_versions()):
+        raise ValueError("the exact current-source motion bank has not passed qualification")
+    save(programs, path)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != report["artifact_sha256"]:
+        raise IOError("written bank digest mismatch")
+    report["exported"] = True
+    path.with_suffix(".json").write_text(json.dumps(programs, indent=2) + "\n")
+    path.with_suffix(".qualification.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+
+
+def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("forward", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--skills", type=Path)
     p.add_argument("--include-jump", action="store_true")
+    p.add_argument("--frame-ms", choices=(20, 40), type=int, default=20,
+                   help="Explicit target resolution; every selected resolution is qualified again")
+    p.add_argument("--actions", nargs="+", help="Explicit subset of generated action names")
+    p.add_argument("--inspect-only", action="store_true",
+                   help="Write candidate JSON only; do not qualify or create device-install files")
     args = p.parse_args()
     if args.include_jump and not args.skills:
         p.error("jump requires --skills")
-    motions = generate(args.forward, args.skills, args.include_jump)
-    save(motions, args.output)
-    args.output.with_suffix(".json").write_text(json.dumps(motions, indent=2) + "\n")
+    motions = generate(args.forward, args.skills, args.include_jump, args.frame_ms, args.actions)
+    if args.inspect_only:
+        target = args.output.with_suffix(".candidate.json")
+        target.write_text(json.dumps({"qualified": False, "frame_ms": args.frame_ms,
+                                      "programs": motions}, indent=2) + "\n")
+        print(f"Unqualified candidate: {target}; no motion bank or install request written")
+        return 0
+    spec = json.loads((args.forward / "config.json").read_text())
+    action_suites = {}
+    if args.skills:
+        skill_spec = json.loads((args.skills / "skills-config.json").read_text())
+        action_suites = {name: skill_spec["suite"] for name in motions if name != "forward"}
+    report = qualify_programs(spec["robot"], spec["suite"], motions, action_suites=action_suites)
+    report["training_source"] = {"forward": spec.get("source", {})}
+    if args.skills:
+        report["training_source"]["skills"] = skill_spec.get("source", {})
+    report_path = args.output.with_suffix(".qualification.json")
+    if not report["passed"]:
+        report["output_existing_untouched"] = args.output.exists()
+        report_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+        print(f"Export rejected; exact playback did not qualify. Evidence: {report_path}", file=sys.stderr)
+        return 1
+    write_qualified(motions, args.output, report)
+    print(f"Exact exported simulation qualified: {report_path}; hardware remains unverified")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

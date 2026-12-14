@@ -7,6 +7,7 @@ import mujoco as mj
 import numpy as np
 
 from gaits import HZ, PLANT, STAND, targets
+from clearance import CarpetContact, FootClearance, ground_height_mm
 
 
 def vec(values):
@@ -166,50 +167,93 @@ class Arena:
         self.shell = m.geom("shell").id
 
     def run(self, controller, seconds, trace=None):
+        if isinstance(controller, dict):
+            # Optimize the same integer/interpolated waveform the ESP8266 runs.
+            # A fresh experiment is required after this source change.
+            from playback import forward_program, sample_program
+            program = forward_program(self.robot, controller)
+            period = sum(row[8] for row in program["frames"][program["loop"]:]) / 1000
+            cycles = max(3, math.ceil(max(0, seconds - .24) / period))
+            sampled = sample_program(program, cycles=cycles, include_return=False, tick_ms=10)
+            return self.run_commands(sampled["targets_deg"], sample_ms=10, trace=trace)
+        commands = targets(self.robot, controller, round(HZ * seconds))
+        return self.run_commands(np.vstack((STAND, commands)), sample_ms=20, trace=trace)
+
+    def run_commands(self, commands, sample_ms=10, trace=None):
+        """Execute GPIO targets sampled at runtime ticks; row zero is time zero.
+
+        Each target is held until the following sample. No chassis trajectory is
+        imposed. The physics integration step remains independent of servo ticks.
+        """
         m = self.model
         d = mj.MjData(m)
-        count = round(HZ * seconds)
-        commands = targets(self.robot, controller, count)
+        commands = np.asarray(commands, dtype=float)
         if not (
-            np.isfinite(commands).all()
+            commands.ndim == 2 and commands.shape[1] == 8 and len(commands) >= 2
+            and sample_ms > 0
+            and np.isfinite(commands).all()
             and commands.min() >= 1
             and commands.max() <= 180
         ):
             raise ValueError("Invalid command")
+        dt = sample_ms / 1000
+        steps = round(dt / m.opt.timestep)
+        if steps < 1 or abs(steps * m.opt.timestep - dt) > 1e-9:
+            raise ValueError("Servo sample time must be a multiple of the integration timestep")
+        seconds = (len(commands) - 1) * dt
         # Every trial starts from the same gravity-settled stand.
         q0 = np.deg2rad((STAND - PLANT)[self.channels] * self.sign + self.bias)
         d.qpos[7:] = d.ctrl[:] = q0
         mj.mj_step(m, d, nstep=HZ * self.substeps // 2)
+        mj.mj_forward(m, d)
         start = d.qpos[:2].copy()
         goals = np.deg2rad((commands - PLANT)[:, self.channels] * self.sign + self.bias)
+        carpet = CarpetContact(self)
+        feet = FootClearance([leg["id"] for leg in self.robot["legs"]], self.scene)
         work = peak = cross = 0.0
         failed = False
         path = []
         saturated = 0
-        for i, goal in enumerate(goals):
-            d.ctrl[:] += np.clip(goal - d.ctrl, -self.slew, self.slew)
-            mj.mj_step(m, d, nstep=self.substeps)
+        for i, goal in enumerate(goals[:-1]):
+            slew = self.slew * HZ * dt
+            d.ctrl[:] += np.clip(goal - d.ctrl, -slew, slew)
+            if self.scene.get("pile_mm", 0):
+                for _ in range(steps):
+                    mj.mj_forward(m, d)
+                    d.qfrc_applied[:] = 0
+                    carpet.apply(m, d)
+                    mj.mj_step(m, d)
+            else:
+                mj.mj_step(m, d, nstep=steps)
             # Position-dependent arrays otherwise lag the integrated state one step.
-            mj.mj_kinematics(m, d)
+            mj.mj_forward(m, d)
             rot = d.xmat[1]
             tilt = math.degrees(math.acos(max(-1, min(1, rot[8]))))
             peak = max(tilt, peak)
             x, y = (d.qpos[:2] - start) * 1000
             cross = max(cross, abs(y))
-            work += abs(d.actuator_force * d.qvel[6:]).sum() / HZ
+            work += abs(d.actuator_force * d.qvel[6:]).sum() * dt
             saturated += np.count_nonzero(
                 abs(d.actuator_force) >= 0.99 * m.actuator_forcerange[:, 1]
             )
             path.append(float(x))
+            toe = d.geom_xpos[self.toes]
+            gap = 1000 * (toe[:, 2] - m.geom_size[self.toes, 0])
+            gap -= ground_height_mm(toe[:, :2], self.scene)
+            q = (commands[i] - PLANT)[self.channels] * self.sign
+            contact = [bool(np.any(d.contact.geom == geom)) for geom in self.toes]
+            feet.observe(q[1::2], np.rad2deg(d.qpos[7:])[::2], gap, contact, dt)
             if trace is not None:
                 mj.mj_forward(m, d)
                 points = np.vstack((d.xpos[1:], d.geom_xpos[self.toes]))
                 trace.append(
                     dict(
-                        t=(i + 1) / HZ,
+                        t=(i + 1) * dt,
                         mm=np.round(1000 * points, 2).tolist(),
                         targets=commands[i].tolist(),
                         joints=np.rad2deg(d.qpos[7:]).round(2).tolist(),
+                        toe_clearance_mm=np.round(gap, 3).tolist(),
+                        toe_contact=contact,
                     )
                 )
             if tilt > 48 or d.qpos[2] < 0.021 or self.shell in d.contact.geom:
@@ -220,14 +264,20 @@ class Arena:
         yaw = math.degrees(math.atan2(rot[3], rot[0]))
         # Penalize bursts, drift, large yaw and stalls. No reward for commanded steps.
         half = len(path) // 2
-        tail = (x - path[half]) * HZ / max(1, len(path) - half - 1)
-        speed = x * HZ / len(path)
+        tail = (x - path[half]) / (dt * max(1, len(path) - half - 1))
+        speed = x / (dt * len(path))
         score = (
             min(speed, (speed + tail) / 2)
             - 0.8 * cross / seconds
             - abs(yaw) * 0.65
             - 0.32 * peak
         )
+        foot_result = feet.result()
+        foot_result["measurement_interval_ms"] = sample_ms
+        if not foot_result["passed"]:
+            # Infeasible clearance can never win by sliding quickly. Retain a
+            # continuous signal to search for sustained lift before more speed.
+            score = -250 + 100 * foot_result["quality"] + float(np.clip(score, -20, 20))
         return dict(
             case=self.scene["id"],
             mm=float(x),
@@ -239,6 +289,11 @@ class Arena:
             tilt_deg=peak,
             saturation=float(saturated / (8 * len(path))),
             abs_work_j=float(work),
+            seconds=len(path) * dt,
+            foot_clearance=foot_result,
+            carpet_engagements=carpet.engagements,
+            carpet_releases=carpet.releases,
+            locomotion_pass=bool(not failed and foot_result["passed"] and speed >= self.scene.get("minimum_progress_mm_s", 8.0)),
             failed=failed,
             score=-500.0 if failed else float(score),
         )

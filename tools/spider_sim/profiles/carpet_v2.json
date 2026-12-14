@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "name": "Carpet clearance and passive fiber-hold uncertainty v2",
+  "assumptions": "Pile heights, bounded horizontal fiber forces, actuator power and geometry variations are experimental priors, not measurements of the owner's carpet or servos. The user's real no-lift stall is a failed field observation. Passing this suite qualifies a modeled candidate only.",
+  "qualification": {
+    "margin_mm": 3.0,
+    "min_clear_ms": 100.0,
+    "min_swings": 2,
+    "min_advance_deg": 8.0,
+    "max_low_clearance_motion_fraction": 0.25
+  },
+  "terrains": {
+    "hard": {"friction": 0.68, "contact_ms": 6},
+    "rug": {"friction": 1.1, "contact_ms": 13, "pile_mm": 6, "fiber_force_n": 0.8, "fiber_stiffness_n_m": 150},
+    "deep": {"friction": 1.4, "contact_ms": 20, "pile_mm": 10, "fiber_force_n": 1.2, "fiber_stiffness_n_m": 180}
+  },
+  "train": [
+    {"id": "train-rug-release", "terrain": "rug", "power": 0.85},
+    {"id": "train-deep-loaded", "terrain": "deep", "payload_g": 40, "power": 0.72, "link_scale": 0.96},
+    {"id": "train-hard", "terrain": "hard", "power": 0.90, "link_scale": 1.04}
+  ],
+  "holdout": [
+    {"id": "blind-pile8-loaded", "terrain": "rug", "pile_mm": 8, "payload_g": 60, "power": 0.78, "bias_deg": 2},
+    {"id": "blind-pile14", "terrain": "deep", "pile_mm": 14, "power": 0.65, "fiber_force_n": 1.6},
+    {"id": "blind-short", "terrain": "rug", "link_scale": 0.9, "splay_deg": -6, "power": 0.83},
+    {"id": "blind-long", "terrain": "rug", "link_scale": 1.08, "power": 0.8, "payload_g": 25},
+    {"id": "blind-asymmetry", "terrain": "deep", "bias_deg": 4, "power": 0.70, "payload_g": 30},
+    {"id": "blind-seam", "terrain": "rug", "ridge_mm": 5, "pile_mm": 7, "power": 0.76},
+    {"id": "blind-hard-slick", "terrain": "hard", "friction": 0.45, "power": 0.88, "bias_deg": -2},
+    {"id": "blind-low-output", "terrain": "deep", "power": 0.5, "payload_g": 45, "fiber_force_n": 1.4}
+  ]
+}

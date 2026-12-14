@@ -1,0 +1,223 @@
+{
+  "schema": 1,
+  "kind": "rejected_carpet_v2_search",
+  "date": "2026-12-13",
+  "hardware_status": "failed_user_observation",
+  "simulation_pass": false,
+  "source_archive": "carpet-v2-search-source.tar.gz",
+  "source_archive_sha256": "a56c4d6c49b9700bccea64a57b4546de1bb599a5e325d1c6b73138517009857c",
+  "generations": 12,
+  "population": 16,
+  "seed": 1313,
+  "params": {
+    "duty": 0.8243,
+    "front_ratio": 0.979351,
+    "lift_deg": 55.751255,
+    "lift_share": 0.359391,
+    "lower_share": 0.212775,
+    "period_s": 2.4,
+    "rear_phase": 0.218914,
+    "stance_deg": -3.454361,
+    "stride_deg": 44.0,
+    "sweep_deg": 6.0,
+    "weight_shift_deg": 10.841747
+  },
+  "train": [
+    {
+      "case": "train-rug-release",
+      "mm_s": 17.29898115406425,
+      "yaw_deg": -12.058721426540213,
+      "tilt_deg": 3.345947452487983,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "train-deep-loaded",
+      "mm_s": 17.78393918175667,
+      "yaw_deg": -9.309485317173513,
+      "tilt_deg": 8.446131042058363,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "train-hard",
+      "mm_s": 16.257178585469084,
+      "yaw_deg": -4.4475913815609935,
+      "tilt_deg": 1.281549080939061,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    }
+  ],
+  "holdout": [
+    {
+      "case": "blind-pile8-loaded",
+      "mm_s": 17.539238270060338,
+      "yaw_deg": -14.578889868006272,
+      "tilt_deg": 2.624206116432203,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-pile14",
+      "mm_s": 17.680035005850442,
+      "yaw_deg": -34.942779286603916,
+      "tilt_deg": 17.80357265354152,
+      "locomotion_pass": false,
+      "foot_clearance_passed": false,
+      "failed_legs": [
+        "RR"
+      ]
+    },
+    {
+      "case": "blind-short",
+      "mm_s": 17.496206467763823,
+      "yaw_deg": -14.24870463613045,
+      "tilt_deg": 3.2233020558952528,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-long",
+      "mm_s": 18.897478975509394,
+      "yaw_deg": -15.63920197913032,
+      "tilt_deg": 2.82210952913236,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-asymmetry",
+      "mm_s": 17.87159073296181,
+      "yaw_deg": -10.048935704846356,
+      "tilt_deg": 9.238550816909301,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-seam",
+      "mm_s": 17.70476130183177,
+      "yaw_deg": -14.711176667127408,
+      "tilt_deg": 4.725966162719735,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-hard-slick",
+      "mm_s": 15.937243661356712,
+      "yaw_deg": -3.6929572387292535,
+      "tilt_deg": 1.2496407710532451,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-low-output",
+      "mm_s": 6.109360132295828,
+      "yaw_deg": -8.097158090323486,
+      "tilt_deg": 15.96241585657943,
+      "locomotion_pass": false,
+      "foot_clearance_passed": false,
+      "failed_legs": [
+        "FR",
+        "RR",
+        "FL",
+        "RL"
+      ]
+    }
+  ],
+  "fine_holdout": [
+    {
+      "case": "blind-pile8-loaded",
+      "mm_s": 17.46152401440608,
+      "yaw_deg": -14.346545164724274,
+      "tilt_deg": 2.0403470488129702,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-pile14",
+      "mm_s": 17.659285731452695,
+      "yaw_deg": -31.75773668269338,
+      "tilt_deg": 17.434411747096988,
+      "locomotion_pass": false,
+      "foot_clearance_passed": false,
+      "failed_legs": [
+        "RR"
+      ]
+    },
+    {
+      "case": "blind-short",
+      "mm_s": 17.31884811659623,
+      "yaw_deg": -13.818951571400795,
+      "tilt_deg": 2.313502519005056,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-long",
+      "mm_s": 18.78874304928676,
+      "yaw_deg": -15.402259634611163,
+      "tilt_deg": 2.112308786599909,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-asymmetry",
+      "mm_s": 17.382834455654425,
+      "yaw_deg": -14.048054074738321,
+      "tilt_deg": 6.3220329851246095,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-seam",
+      "mm_s": 17.649793433148098,
+      "yaw_deg": -14.554017415367548,
+      "tilt_deg": 3.5367564493575316,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-hard-slick",
+      "mm_s": 15.783461446110527,
+      "yaw_deg": -3.4936423279689737,
+      "tilt_deg": 1.154542341740807,
+      "locomotion_pass": true,
+      "foot_clearance_passed": true,
+      "failed_legs": []
+    },
+    {
+      "case": "blind-low-output",
+      "mm_s": 8.228230609384596,
+      "yaw_deg": 10.783152533072444,
+      "tilt_deg": 15.333454055323573,
+      "locomotion_pass": false,
+      "foot_clearance_passed": false,
+      "failed_legs": [
+        "FR",
+        "RR",
+        "FL",
+        "RL"
+      ]
+    }
+  ],
+  "measurement_interval_ms": 10,
+  "notes": [
+    "All source files inside the archive match the recorded training config fingerprints.",
+    "The model is not fitted to the physical carpet. Physical failure remains authoritative.",
+    "v2 pile14 and low-output failures become explicit v3 training cases; v2 test results are not reused as blind evidence.",
+    "This search used walking-only observation; the final exact exporter also observes return/settle at every physics step. No bank was installed."
+  ]
+}
