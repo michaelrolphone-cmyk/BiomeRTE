@@ -8,6 +8,9 @@ from playback import sample_program
 
 
 def evaluate_exported_program(robot, suite, name, program):
+    import named_actions
+    if name in named_actions.NAMES:
+        return named_actions.evaluate_program(robot, suite, name, program)
     direction = {"turn_left": "ccw", "turn_right": "cw",
                  "shift_left": "left", "shift_right": "right",
                  "backward": "back"}.get(name, name)

@@ -1,0 +1,71 @@
+"""Coverage regressions for the complete dynamically replaceable motion set."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+from experiment import HERE, load_inputs
+from gaits import BOUNDS, LOCOMOTION_BOUNDS, locomotion_targets, targets
+from playback import maneuver_program, sample_program
+from export_bank import ALL_ACTIONS, generate
+from skills import FAMILIES, configuration
+import named_actions
+
+
+class AllMotionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.robot, cls.suite = load_inputs()
+
+    def test_corrected_forward_waveform_is_shared_without_drift(self):
+        params = {k: v[2] for k, v in BOUNDS.items()}
+        expected = targets(self.robot, params, 410)
+        actual = locomotion_targets(self.robot, "forward", params, 410)
+        np.testing.assert_array_equal(expected, actual)
+
+    def test_every_direction_has_raised_plateau_and_distinct_stroke(self):
+        params = {k: v[2] for k, v in LOCOMOTION_BOUNDS.items()}
+        waves = []
+        for name in ("forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right"):
+            with self.subTest(name=name):
+                program = maneuver_program(self.robot, name, params)
+                replay = sample_program(program, cycles=2)
+                self.assertEqual(replay["completed_cycles"], 2)
+                self.assertEqual(replay["final_state"], "idle")
+                rows = np.asarray(program["frames"])
+                for leg in self.robot["legs"]:
+                    knee = leg["channels"][1]
+                    self.assertGreater(np.ptp(rows[:, knee]), 40)
+                waves.append(rows[:, :8].tobytes())
+        self.assertEqual(len(set(waves)), 6)
+
+    def test_training_and_export_cover_same_sixteen_names(self):
+        self.assertEqual(len(ALL_ACTIONS), 16)
+        self.assertEqual(set(ALL_ACTIONS), set(FAMILIES))
+        self.assertIn("backward", ALL_ACTIONS)
+        self.assertIn("jump", ALL_ACTIONS)
+        self.assertNotIn("zero", ALL_ACTIONS)
+        spec = configuration(self.robot, self.suite, 101, 4)
+        self.assertEqual(set(spec["actions"]), set(ALL_ACTIONS))
+
+    def test_incomplete_training_cannot_masquerade_as_complete_bank(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            forward, skills = root / "forward", root / "skills"
+            forward.mkdir(); skills.mkdir()
+            spec = {"robot": self.robot, "suite": self.suite}
+            (forward / "config.json").write_text(json.dumps(spec))
+            (forward / "state.json").write_text(json.dumps({"best": {"params": {
+                k: v[2] for k, v in BOUNDS.items()}}}))
+            (skills / "skills-config.json").write_text(json.dumps(spec))
+            (skills / "skills-state.json").write_text(json.dumps({"best": {}}))
+            with self.assertRaisesRegex(ValueError, "missing requested action: backward"):
+                generate(forward, skills)
+            subset = generate(forward, skills, actions=["forward"])
+            self.assertEqual(set(subset), {"forward"})
+
+
+if __name__ == "__main__":
+    unittest.main()

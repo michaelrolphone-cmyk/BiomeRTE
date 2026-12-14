@@ -8,7 +8,7 @@ import unittest
 
 from export_bank import qualify_programs, write_qualified
 from motion_bank import pack
-from playback import STAND, STATES, duration_ms, forward_program, sample_program
+from playback import STAND, STATES, compress_program, duration_ms, forward_program, sample_program
 
 
 HERE = Path(__file__).resolve().parent
@@ -94,6 +94,22 @@ class PlaybackParityTests(unittest.TestCase):
                 self.assertEqual(p["loop"] * frame_ms, 240)
                 self.assertEqual(duration_ms(p, 2) - duration_ms(p), 560)
                 self.assert_native(p, cycles=3)
+
+    def test_compressed_walking_and_finite_action_match_native_firmware(self):
+        robot = json.loads((HERE / "profiles/lafvin.json").read_text())
+        params = dict(duty=.592702, front_ratio=1.109426, lift_deg=21.097267,
+                      period_s=.56, rear_phase=-.118556, stance_deg=-6,
+                      stride_deg=48, sweep_deg=.573381)
+        walking = compress_program(forward_program(robot, params), max_error_deg=1)
+        self.assert_native(walking, cycles=4)
+        # Late ticks exercise the compressed frame count and actual catch-up
+        # semantics, which must not be mistaken for the uncompressed schedule.
+        self.assert_native(walking, cycles=4,
+                           times=[0, 7, 19, 39, 88, 177, 251, 403, 701, 999,
+                                  1001, 1451, 2109, 2500, 3000, 3500, 4000])
+        finite = compress_program(fixture(loop=0), max_error_deg=1, repeat=False)
+        self.assert_native(finite, repeat=False,
+                           times=[0, 7, 10, 19, 20, 33, 40, 61, 99, 120, 500])
 
 
 class ExportQualificationTests(unittest.TestCase):

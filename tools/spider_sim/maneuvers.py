@@ -6,7 +6,7 @@ import mujoco as mj
 import numpy as np
 
 from gaits import STAND, PLANT, HZ, swing_curve, support_shift
-from physics import Arena
+from physics import Arena, forward_objective
 from clearance import CarpetContact, FootClearance, ground_height_mm
 
 # Hip rotation about +Z moves an outward foot tangent to its radius.
@@ -45,6 +45,16 @@ JUMP = dict(
     soften=(0.08, 0.28, 0.16),
 )
 
+# Keep the original five-parameter jump available as a negative control. The
+# new search can hold the tucked feet during flight and time the landing
+# independently; no body force or kinematic launch is added.
+JUMP_CLEARANCE = {
+    "crouch": (15, 40, 28), "extension": (15, 35, 28),
+    "thrust": (.04, .20, .08), "tuck": (25, 60, 48),
+    "soften": (.12, .40, .24), "tuck_time": (.04, .18, .08),
+    "flight_hold": (.02, .22, .08),
+}
+
 
 def initial(bounds):
     return {k: v[2] for k, v in bounds.items()}
@@ -54,13 +64,21 @@ def gait(name, p, cycles=4):
     if name == "jump":
         # All four lift joints share the same physical angle. There is no
         # force, velocity reset, keyframed base motion or simulated launch.
-        t = np.arange(80) / HZ
+        t = np.arange(130 if "flight_hold" in p else 80) / HZ
         end = 0.5 + p["thrust"]
-        pitch = np.interp(
-            t,
-            [0, 0.32, 0.5, end, end + 0.06, end + 0.06 + p["soften"], 1.35],
-            [-10, p["crouch"], p["crouch"], -p["extension"], p["tuck"], 3, -10],
-        )
+        if "flight_hold" in p:
+            tucked = end + p["tuck_time"]
+            landing = tucked + p["flight_hold"]
+            pitch = np.interp(t,
+                [0, .32, .5, end, tucked, landing, landing + p["soften"], 2.1],
+                [-10, p["crouch"], p["crouch"], -p["extension"],
+                 p["tuck"], p["tuck"], -10, -10])
+        else:
+            pitch = np.interp(
+                t,
+                [0, 0.32, 0.5, end, end + 0.06, end + 0.06 + p["soften"], 1.35],
+                [-10, p["crouch"], p["crouch"], -p["extension"], p["tuck"], 3, -10],
+            )
         return np.stack(
             (np.zeros((len(t), 4)), np.tile(pitch[:, None], (1, 4))), axis=2
         ).reshape(-1, 8)
@@ -323,10 +341,26 @@ def score_trial(body, name, flight=None):
             and abs(yaw) < 15
             and not body.failed,
             lateral_mm=progress,
+            speed_mm_s=progress / body.time,
         )
+        objective = forward_objective(
+            raw_score=score - .35 * r["tilt_deg"], speed=progress / body.time,
+            yaw=yaw, cross_ratio=cross / max(progress, 1e-9),
+            foot_result=r["foot_clearance"], failed=body.failed,
+            minimum_speed=body.scene.get("qualification", {}).get("minimum_progress_mm_s", 8.0))
+        r.update(objective)
+        return r
     if not flight:
+        score -= .35 * r["tilt_deg"]
         r["passed"] = bool(r["passed"] and r["foot_clearance"]["passed"])
         if not r["foot_clearance"]["passed"]:
             score = -250 + 100 * r["foot_clearance"]["quality"] + float(np.clip(score, -20, 20))
-    r["score"] = -500.0 if body.failed else float(score - 0.35 * r["tilt_deg"])
+        elif not r["passed"]:
+            # Genuine release must not hide travel in the wrong direction,
+            # excess yaw or insufficient progress. Keep feasibility tiers
+            # separate so a faster slipping trial cannot win the search.
+            score = float(np.clip(-90 + score, -110, -50))
+        else:
+            score = float(np.clip(score, -40, 200))
+    r["score"] = -500.0 if body.failed else float(score - (.35 * r["tilt_deg"] if flight else 0))
     return r

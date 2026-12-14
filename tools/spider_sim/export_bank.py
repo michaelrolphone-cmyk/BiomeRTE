@@ -7,7 +7,11 @@ from pathlib import Path
 import platform
 import sys
 
-from playback import forward_program, maneuver_program
+from playback import forward_program, maneuver_program, compress_program
+import named_actions
+
+TRAVEL_ACTIONS = ("forward", "backward", "shift_left", "shift_right", "turn_left", "turn_right")
+ALL_ACTIONS = (*TRAVEL_ACTIONS, "jump", *named_actions.NAMES)
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "firmware/spider/tools"))
@@ -21,13 +25,16 @@ def digest(value):
 
 def source_fingerprint():
     names = ("physics.py", "gaits.py", "maneuvers.py", "playback.py", "clearance.py",
-             "export_bank.py", "exported_qualification.py", "experiment.py", "requirements.txt")
+             "export_bank.py", "exported_qualification.py", "named_actions.py",
+             "experiment.py", "requirements.txt")
     paths = {name: HERE / name for name in names}
     for name in ("motion_engine.h", "motion_bank.h", "factory_keyframes.h", "spider_uart.h",
                  "motion.cpp", "servo_output.h", "leg_channels.h"):
         relative = "firmware/spider/src/" + name
         paths[relative] = HERE.parents[1] / relative
     relative = "firmware/spider/tools/motion_bank.py"
+    paths[relative] = HERE.parents[1] / relative
+    relative = "providers/robot-vision/spider_factory_routines.py"
     paths[relative] = HERE.parents[1] / relative
     return {name: hashlib.sha256(path.read_bytes()).hexdigest()
             for name, path in paths.items()}
@@ -43,7 +50,8 @@ def runtime_versions():
     return versions
 
 
-def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None):
+def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None,
+             max_error_deg=None):
     """Inspect historical winners without claiming qualification or writing a bank."""
     config = json.loads((forward / "config.json").read_text())
     robot = config["robot"]
@@ -56,18 +64,28 @@ def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None
         if json.loads((skills / "skills-config.json").read_text())["robot"] != robot:
             raise ValueError("forward and skill robot profiles differ")
         best = json.loads((skills / "skills-state.json").read_text())["best"]
-        plan = [("turn", "turn_left"), ("turn", "turn_right"),
-                ("strafe", "shift_left"), ("strafe", "shift_right")]
-        if include_jump:
-            plan.append(("jump", "jump"))
-        for family, name in plan:
-            out[name] = maneuver_program(robot, name, best[family]["params"], frame_ms)
+        # A complete bank is the default. A missing action is an error, never
+        # an implicit factory fallback advertised as a trained replacement.
+        requested = ALL_ACTIONS if actions is None else actions
+        for name in requested:
+            if name not in best:
+                if name == "forward":
+                    continue
+                raise ValueError("skills run is missing requested action: " + name)
+            if name in named_actions.NAMES:
+                out[name] = named_actions.program(robot, name, best[name]["params"])
+            else:
+                out[name] = maneuver_program(robot, name, best[name]["params"], frame_ms)
     elif include_jump:
         raise ValueError("jump requires a skills run")
     if actions is not None:
         if not actions or len(set(actions)) != len(actions) or set(actions) - set(out):
             raise ValueError("requested actions must be unique available trained actions")
         out = {name: out[name] for name in actions}
+    if max_error_deg is not None:
+        out = {name: compress_program(program, max_error_deg,
+                                      repeat=name in TRAVEL_ACTIONS)
+               for name, program in out.items()}
     return out
 
 
@@ -143,6 +161,8 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--skills", type=Path)
     p.add_argument("--include-jump", action="store_true")
+    p.add_argument("--max-error-deg", type=float,
+                   help="Explicit keyframe compression tolerance; compressed bytes are requalified")
     p.add_argument("--frame-ms", choices=(20, 40), type=int, default=20,
                    help="Explicit target resolution; every selected resolution is qualified again")
     p.add_argument("--actions", nargs="+", help="Explicit subset of generated action names")
@@ -151,7 +171,10 @@ def main():
     args = p.parse_args()
     if args.include_jump and not args.skills:
         p.error("jump requires --skills")
-    motions = generate(args.forward, args.skills, args.include_jump, args.frame_ms, args.actions)
+    if not args.skills and args.actions is None and not args.inspect_only:
+        p.error("a complete bank requires --skills; use --actions for an explicit subset")
+    motions = generate(args.forward, args.skills, args.include_jump, args.frame_ms,
+                       args.actions, args.max_error_deg)
     if args.inspect_only:
         target = args.output.with_suffix(".candidate.json")
         target.write_text(json.dumps({"qualified": False, "frame_ms": args.frame_ms,
@@ -162,11 +185,21 @@ def main():
     action_suites = {}
     if args.skills:
         skill_spec = json.loads((args.skills / "skills-config.json").read_text())
-        action_suites = {name: skill_spec["suite"] for name in motions if name != "forward"}
+        skill_best = json.loads((args.skills / "skills-state.json").read_text())["best"]
+        action_suites = {name: skill_spec["suite"] for name in motions if name in skill_best}
     report = qualify_programs(spec["robot"], spec["suite"], motions, action_suites=action_suites)
+    report["coverage"] = {
+        "required_motion_names": list(ALL_ACTIONS), "included": list(motions),
+        "complete_motion_set": set(motions) == set(ALL_ACTIONS),
+        "explicit_subset": args.actions is not None,
+        "reference_only": {"zero": "Compiled supported-leg assembly-calibration pose; not a carpet gait"},
+    }
+    report["compression"] = {name: p.get("compression") for name, p in motions.items()}
     report["training_source"] = {"forward": spec.get("source", {})}
     if args.skills:
         report["training_source"]["skills"] = skill_spec.get("source", {})
+        report["action_training_source"] = {
+            name: "skills" if name in skill_best else "forward" for name in motions}
     report_path = args.output.with_suffix(".qualification.json")
     if not report["passed"]:
         report["output_existing_untouched"] = args.output.exists()

@@ -40,6 +40,22 @@ _INITIAL = dict(stride_deg=44.0, lift_deg=52.968566, period_s=4.0,
 for _key, _value in _INITIAL.items():
     BOUNDS[_key] = (*BOUNDS[_key][:2], _value)
 
+# The same release/advance/replant phases apply in every travel direction.
+# Independent action searches can compensate the rectangular chassis and motor
+# asymmetry; opposite directions do not have to share a winner.
+LOCOMOTION_BOUNDS = {
+    **BOUNDS,
+    "stride_deg": (24, 48, 44),
+    "period_s": (3.0, 4.68, 4.2),
+    "front_ratio": (.70, 1.30, 1.044275),
+    "side_bias": (-.35, .35, .195434),
+}
+LOCOMOTION_SIGNS = {
+    "forward": (1, 1, -1, -1), "back": (-1, -1, 1, 1),
+    "left": (1, -1, 1, -1), "right": (-1, 1, -1, 1),
+    "ccw": (1, 1, 1, 1), "cw": (-1, -1, -1, -1),
+}
+
 
 def smoothstep(x):
     x = np.clip(x, 0, 1)
@@ -130,3 +146,57 @@ def targets(profile, controller, count):
             out[:, hip] += shift[:, i]
         out[:, knee] += leg["lift_sign"] * p["lift_deg"] * lift
     return np.rint(STAND + np.minimum(1, t[:, None] / 0.24) * (out - STAND))
+
+
+def locomotion_targets(profile, direction, params, count):
+    """GPIO targets for six independently optimized, weight-shifting walks.
+
+    Translations rotate the whole forward cycle, including leg order and
+    support transfer. Merely reversing a hip stroke leaves an asymmetric
+    support sequence behind. Each rotated action is independently optimized
+    and tested against the actual rectangular body and actuator priors.
+    """
+    if direction not in LOCOMOTION_SIGNS:
+        raise ValueError("Unknown locomotion direction")
+    if (set(params) != set(LOCOMOTION_BOUNDS) or any(
+            not low <= params[key] <= high
+            for key, (low, high, _) in LOCOMOTION_BOUNDS.items())):
+        raise ValueError("Locomotion parameters outside search space")
+    p = params
+    # The declared training diagnostic cleared all five cases clockwise; its
+    # mirror supplies the counterclockwise support order as well as the stroke.
+    canonical = "cw" if direction in ("cw", "ccw") else "forward"
+    t = np.arange(count) / HZ
+    phase = np.maximum(0, t - .24) / p["period_s"]
+    offsets = np.array([0, .5 + p["rear_phase"], .25, .25 + p["rear_phase"]])
+    phi = (phase[:, None] + offsets) % 1
+    swing = np.maximum(0, (phi - p["duty"]) / (1 - p["duty"]))
+    free, lift, rock = swing_curve(swing, p["lift_share"], p["lower_share"])
+    stroke = np.where(phi < p["duty"], .5 - phi / p["duty"], free)
+    shift = support_shift(phi, p["duty"], p["weight_shift_deg"],
+                          [leg["yaw"] for leg in profile["legs"]])
+    out = np.tile(PLANT, (count, 1))
+    for i, leg in enumerate(profile["legs"]):
+        hip, knee = leg["channels"]
+        front, right = leg["pivot_mm"][0] > 0, leg["pivot_mm"][1] < 0
+        size = p["stride_deg"] * (p["front_ratio"] if front else 1)
+        size *= 1 + (1 if right else -1) * p["side_bias"]
+        rest = (1 if right else -1) * (1 if front else -1) * p["stance_deg"]
+        out[:, hip] += (LOCOMOTION_SIGNS[canonical][i] *
+                          (size * stroke[:, i] - p["sweep_deg"] * rock[:, i])
+                          + rest + shift[:, i])
+        out[:, knee] += leg["lift_sign"] * p["lift_deg"] * lift[:, i]
+    out = np.rint(STAND + np.minimum(1, t[:, None] / .24) * (out - STAND))
+    permutation = {"back": (3, 2, 1, 0), "left": (1, 3, 0, 2),
+                   "right": (2, 0, 3, 1), "ccw": (2, 3, 0, 1)}.get(direction)
+    if permutation is None:
+        return out
+    mapped = np.tile(PLANT, (count, 1))
+    for dst, src in enumerate(permutation):
+        target_leg, source_leg = profile["legs"][dst], profile["legs"][src]
+        hip, knee = target_leg["channels"]
+        source_hip, source_knee = source_leg["channels"]
+        mapped[:, hip] += (out[:, source_hip] - PLANT[source_hip]) * (-1 if direction == "ccw" else 1)
+        mapped[:, knee] += ((out[:, source_knee] - PLANT[source_knee]) *
+                            source_leg["lift_sign"] * target_leg["lift_sign"])
+    return mapped

@@ -6,6 +6,8 @@ C++ engine, including late ticks and its four-frame catch-up limit.
 """
 
 import math
+import hashlib
+import json
 
 
 STAND = (60, 90, 90, 120, 120, 90, 90, 60)
@@ -66,6 +68,14 @@ def maneuver_program(robot, name, params, frame_ms=20):
         raise ValueError("frame_ms must explicitly select 20 or 40")
     stride = frame_ms * HZ // 1000
     params = dict(params)
+    if "period_s" in params:
+        from gaits import locomotion_targets
+
+        ticks = round(params["period_s"] * 1000 / frame_ms)
+        params["period_s"] = ticks * frame_ms / 1000
+        intro = 240 // frame_ms
+        gpio = locomotion_targets(robot, direction, params, (ticks + intro) * stride)
+        return _program(gpio[::stride], intro, frame_ms)
     if direction != "jump":
         params["period"] = round(params["period"] * 1000 / frame_ms) * frame_ms / 1000
     q = gait(direction, params, cycles=2)
@@ -193,3 +203,115 @@ def sample_program(program, *, seconds=None, cycles=None, tick_ms=10,
             "completed_cycles": runtime.completed_cycles,
             "final_state": runtime.state, "tick_ms": tick_ms,
             "position_source": "commanded_gpio_target"}
+
+
+def compress_program(program, max_error_deg=1, *, tick_ms=10, repeat=True):
+    """Simplify keyframes with an explicit integer-target error bound.
+
+    This is a candidate transformation, never physical qualification. Durations,
+    the last pose, the first frame, and the intro/loop entry are preserved. The
+    first frame is retained verbatim, so an arbitrary starting pose has exactly
+    the original first interpolation and reaches the same endpoint before any
+    simplified segment. Comparisons use every integer millisecond, covering any
+    phase of the nominal servo update grid. Late-tick catch-up still belongs to
+    the actual compressed program and must be replayed as such.
+    """
+    import numpy as np
+
+    rows, loop = validate_program(program)
+    if (not isinstance(max_error_deg, (int, float)) or not math.isfinite(max_error_deg)
+            or max_error_deg < 0):
+        raise ValueError("max_error_deg must be an explicit finite nonnegative tolerance")
+    if type(tick_ms) is not int or tick_ms < 1 or type(repeat) is not bool:
+        raise ValueError("invalid compression replay cadence or mode")
+    if not repeat and loop:
+        raise ValueError("finite actions cannot have a looping introduction")
+    if "compression" in program:
+        raise ValueError("compress the original program, not an already approximated result")
+
+    def simplify(segment, origin):
+        if not segment:
+            return []
+        poses = np.asarray([origin] + [row[:8] for row in segment], dtype=np.int32)
+        ends = np.cumsum([0] + [row[8] for row in segment])
+        # The reference is exact C++ integer interpolation, including negative
+        # deltas. Each stored endpoint remains an eligible simplification node.
+        reference = np.empty((int(ends[-1]) + 1, 8), dtype=np.int32)
+        reference[0] = poses[0]
+        for i, (begin, end) in enumerate(zip(ends[:-1], ends[1:])):
+            elapsed = np.arange(1, end - begin + 1, dtype=np.int32)[:, None]
+            product = (poses[i + 1] - poses[i]) * elapsed
+            reference[begin + 1:end + 1] = (
+                poses[i] + np.sign(product) * (np.abs(product) // (end - begin)))
+        count = len(segment)
+        cost = [count + 1] * (count + 1)
+        following = [None] * count
+        cost[count] = 0
+        # Dynamic programming finds the fewest frames among original endpoints;
+        # every accepted edge satisfies the same declared multi-joint tolerance.
+        for i in range(count - 1, -1, -1):
+            for j in range(count, i, -1):
+                duration = int(ends[j] - ends[i])
+                if duration > 5000 or 1 + cost[j] >= cost[i]:
+                    continue
+                elapsed = np.arange(1, duration + 1, dtype=np.int32)[:, None]
+                product = (poses[j] - poses[i]) * elapsed
+                fitted = poses[i] + np.sign(product) * (np.abs(product) // duration)
+                error = np.max(np.abs(fitted - reference[ends[i] + 1:ends[j] + 1]))
+                if error <= max_error_deg:
+                    cost[i], following[i] = 1 + cost[j], j
+        out = []
+        i = 0
+        while i < count:
+            j = following[i]
+            if j is None:
+                raise ValueError("no compression path preserves the declared target tolerance")
+            out.append(poses[j].tolist() + [int(ends[j] - ends[i])])
+            i = j
+        return out
+
+    # Keep the first frame and the first loop frame intact. Their origins differ
+    # on startup and wrap, so they must not be merged with subsequent segments.
+    compressed = [list(rows[0])]
+    if loop:
+        compressed += simplify(rows[1:loop], rows[0][:8])
+        new_loop = len(compressed)
+        compressed.append(list(rows[loop]))
+        compressed += simplify(rows[loop + 1:], rows[loop][:8])
+    else:
+        new_loop = 0
+        compressed += simplify(rows[1:], rows[0][:8])
+    out = {**program, "frames": compressed, "loop": new_loop}
+    validate_program(out)
+    cycle_count = 2 if repeat else None
+    error_by_channel = np.zeros(8, dtype=int)
+    # Independent replay of the selected path checks startup, wrap, the bounded
+    # return/finite hold, and all signed integer rounding at runtime boundaries.
+    for cadence in sorted({1, tick_ms}):
+        old = sample_program(program, cycles=cycle_count, repeat=repeat, tick_ms=cadence)
+        new = sample_program(out, cycles=cycle_count, repeat=repeat, tick_ms=cadence)
+        if (old["times_ms"] != new["times_ms"] or old["states"] != new["states"]
+                or old["cycle_counts"] != new["cycle_counts"]):
+            raise ValueError("compression changed program timing or cycle semantics")
+        error_by_channel = np.maximum(error_by_channel, np.max(
+            np.abs(np.asarray(old["targets_deg"]) - np.asarray(new["targets_deg"])), axis=0))
+    observed_error = int(error_by_channel.max())
+    if observed_error > max_error_deg:
+        raise ValueError("compressed runtime targets exceed the declared angle tolerance")
+    source = json.dumps({"frames": rows, "loop": loop}, sort_keys=True,
+                        separators=(",", ":"), allow_nan=False).encode()
+    out["compression"] = {
+        "algorithm": "integer-playback-endpoint-dp-v1",
+        "source_program_sha256": hashlib.sha256(source).hexdigest(),
+        "max_error_deg": float(max_error_deg),
+        "observed_max_error_deg": observed_error,
+        "observed_channel_error_deg": error_by_channel.tolist(),
+        "original_frames": len(rows), "compressed_frames": len(compressed),
+        "duration_ms": duration_ms(program),
+        "loop_duration_ms": sum(row[8] for row in rows[loop:]) if repeat else None,
+        "repeat": repeat, "verified_cycles": 2 if repeat else 1,
+        "servo_tick_ms": tick_ms, "verification_interval_ms": 1,
+        "start_pose_coverage": "first frame unchanged for any starting pose",
+        "requires_physical_qualification": True,
+    }
+    return out
