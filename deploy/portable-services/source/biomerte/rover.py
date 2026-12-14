@@ -198,7 +198,11 @@ class Rover:
                         if lease['state'] not in ('queued', 'fencing', 'held'):
                             raise ConnectionError('Lease unavailable')
                         await asyncio.sleep(.5)
-                        lease = await self.call('cap.lease', lease=lease['id'])
+                        continuation = (lease.get('next_call') or {}).get('arguments', {})
+                        poll = {'lease': lease['id']}
+                        if continuation.get('refresh') is False:
+                            poll['refresh'] = False
+                        lease = await self.call('cap.lease', **poll)
                     # Reattach without closing another shared subscription.
                     descriptor = await self.call('stream.open', lease=lease['id'])
                 descriptor['subscription_lease'] = lease['id']
@@ -237,14 +241,30 @@ class Rover:
                 # This native identity keeps its vision reservation across
                 # transient router errors and replacement stream epochs.
                 keep_vision = retain_subscription or (contract == 'robot.vision.stream:1' and resume is not None and not self.closed)
-                if descriptor is not None and not keep_vision:
+                # A transport failure does not end this persistent control
+                # owner's lifetime. Its stable acquisition task reconciles the
+                # reservation on retry; only shutdown relinquishes control.
+                keep_control = (not self.closed and contract in
+                    ('device.outputs.stream:1', 'robot.motion.stream:1'))
+                preserve_reservation = keep_vision or keep_control
+                if lease is not None and not self.closed and not preserve_reservation:
+                    try:
+                        current = await self.call('cap.lease', lease=lease['id'])
+                        # The old lane can fail after its reservation was held
+                        # or re-fenced. Do not cancel the recovered control owner.
+                        preserve_reservation = (current['state'] == 'held' or
+                            current['state'] in ('bound', 'fencing') and
+                            current.get('generation') != lease.get('generation'))
+                    except Exception:
+                        pass
+                if descriptor is not None and not preserve_reservation:
                     try:
                         await self.call('stream.close', session=descriptor['id'], lease=lease['id'])
                     except Exception:
                         pass
                 # Also release queued/fencing leases on shutdown or failed startup.
                 # A retry must not queue behind capacity retained by this owner.
-                if lease is not None and not keep_vision:
+                if lease is not None and not preserve_reservation:
                     try:
                         await self.call('cap.release', lease=lease['id'])
                     except Exception:
