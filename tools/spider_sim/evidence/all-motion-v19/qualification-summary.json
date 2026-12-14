@@ -1,0 +1,730 @@
+{
+  "all_actions": [
+    {
+      "action": "forward",
+      "failed_conditions": [],
+      "frames": 50,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "backward",
+      "failed_conditions": [],
+      "frames": 50,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "shift_left",
+      "failed_conditions": [],
+      "frames": 50,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "shift_right",
+      "failed_conditions": [],
+      "frames": 50,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "turn_left",
+      "failed_conditions": [],
+      "frames": 49,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "turn_right",
+      "failed_conditions": [],
+      "frames": 49,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "jump",
+      "failed_conditions": [
+        {
+          "case": "train-rug-release",
+          "group": "training",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "train-deep-loaded",
+          "group": "training",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "known-v2-pile14",
+          "group": "training",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "known-v2-low-output",
+          "group": "training",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "train-rug-release",
+          "group": "training",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "train-deep-loaded",
+          "group": "training",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "known-v2-pile14",
+          "group": "training",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "known-v2-low-output",
+          "group": "training",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-loaded-pile9",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-deep-pile13",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-short",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-long-loaded",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-asymmetry",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-seam",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-hard-slick",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-low-output",
+          "group": "verification",
+          "integration_ms": 2.0
+        },
+        {
+          "case": "v3-loaded-pile9",
+          "group": "verification",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-deep-pile13",
+          "group": "verification",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-short",
+          "group": "verification",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-long-loaded",
+          "group": "verification",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-asymmetry",
+          "group": "verification",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-seam",
+          "group": "verification",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-hard-slick",
+          "group": "verification",
+          "integration_ms": 1.0
+        },
+        {
+          "case": "v3-low-output",
+          "group": "verification",
+          "integration_ms": 1.0
+        }
+      ],
+      "frames": 14,
+      "groups": {
+        "cases": {
+          "passed": 0,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 0,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 1,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 1,
+          "total": 5
+        }
+      },
+      "passed": false
+    },
+    {
+      "action": "stand",
+      "failed_conditions": [],
+      "frames": 13,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "lie",
+      "failed_conditions": [],
+      "frames": 3,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "sleep",
+      "failed_conditions": [],
+      "frames": 22,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "hello",
+      "failed_conditions": [],
+      "frames": 11,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "fighting",
+      "failed_conditions": [],
+      "frames": 21,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "pushup",
+      "failed_conditions": [],
+      "frames": 8,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "dance1",
+      "failed_conditions": [],
+      "frames": 18,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "dance2",
+      "failed_conditions": [],
+      "frames": 33,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    },
+    {
+      "action": "dance3",
+      "failed_conditions": [],
+      "frames": 34,
+      "groups": {
+        "cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "fine_cases": {
+          "passed": 8,
+          "total": 8
+        },
+        "training_cases": {
+          "passed": 5,
+          "total": 5
+        },
+        "training_fine_cases": {
+          "passed": 5,
+          "total": 5
+        }
+      },
+      "passed": true
+    }
+  ],
+  "complete_16_passed": false,
+  "elapsed_s": 912.2091394749987,
+  "files": {
+    "__pycache__/run-local.cpython-312.pyc": {
+      "bytes": 26634,
+      "sha256": "11f23d117437e04128f9a906aae2ca87e83ce6e3106ae6e50e4f724c125de7fc"
+    },
+    "__pycache__/run.cpython-312.pyc": {
+      "bytes": 26687,
+      "sha256": "34b6b8ebbd858fb7bc2133cc15339056bdd7ae7ce710f56cd9bedb18bb93e7e4"
+    },
+    "all-motion-travel-selected-v18-59c4bcf0.tar.xz": {
+      "bytes": 113028,
+      "sha256": "175ed9a5c0dcc38aff9edb47586bf47f2ea267f15e480b64e9af1c09fda0f7ce"
+    },
+    "assembly.json": {
+      "bytes": 6325,
+      "sha256": "986419791bf2627a4e3737b8f265a48cd6861b03dc9f2eb6a2bf0e1c299bfbbd"
+    },
+    "native-prephysics-failure.json": {
+      "bytes": 3523,
+      "sha256": "89f349f7dd2d9890988278a2eb53300b5321e00356c839a9a2dca688ccbb4c57"
+    },
+    "replay-check.json": {
+      "bytes": 1072,
+      "sha256": "13452a1bb4918b3d4c8cf92f30aef995afc092a340797bb7d7f067dc0943ebbf"
+    },
+    "run-inputs/all-motion-named-v7/README.md": {
+      "bytes": 414,
+      "sha256": "ca03d61fba682b70003662a246d6c291030792e21f4a22d43b248a71b9d1fbc0"
+    },
+    "run-inputs/all-motion-named-v7/skills-config.json": {
+      "bytes": 6273,
+      "sha256": "5bb237ec6cde4765549e6649fe83de978dfbedcb027a8ee636069f8675cf9103"
+    },
+    "run-inputs/all-motion-named-v7/skills-state.json": {
+      "bytes": 4764,
+      "sha256": "86d45457687c790a5eeed834fb913c44834789067a2d8a314ae2e08cf4a3eed9"
+    },
+    "run-inputs/all-motion-travel-selected-v18-59c4bcf0/config.json": {
+      "bytes": 10586,
+      "sha256": "1c9a0d6bca84921cb5f62bb9a7acab28efa5038fba1f4e9a35007946f11fb6b6"
+    },
+    "run-inputs/all-motion-travel-selected-v18-59c4bcf0/skills-config.json": {
+      "bytes": 10553,
+      "sha256": "b90f85d79338fd9aff98ec9cfc6995b3e9e54694d505069f88fa7806a780774e"
+    },
+    "run-inputs/all-motion-travel-selected-v18-59c4bcf0/skills-state.json": {
+      "bytes": 10611,
+      "sha256": "00d84021a46a5183af9695ae5c81ef1d1c985e70e99c583b200bd1d039fa585c"
+    },
+    "run-inputs/all-motion-travel-selected-v18-59c4bcf0/state.json": {
+      "bytes": 4337,
+      "sha256": "4e3fce4b34c4de588f1e26713e285d0663c559928f6026f9e00e49b97406b73c"
+    },
+    "run-inputs/reconstructed-historical-jump-v7/skills-config.json": {
+      "bytes": 8799,
+      "sha256": "958266b570755d9cca3a9f487d4a78687ede63f2b6522d6211f7674fd42e48ae"
+    },
+    "run-inputs/reconstructed-historical-jump-v7/skills-state.json": {
+      "bytes": 6109,
+      "sha256": "b8610fa0d9370c96abda9f832d37e3e9437166127116882d89e91b5adb647ec9"
+    },
+    "run-inputs/sleep-selected-action-v9-1e84d118/historical-training-config.json": {
+      "bytes": 6273,
+      "sha256": "5bb237ec6cde4765549e6649fe83de978dfbedcb027a8ee636069f8675cf9103"
+    },
+    "run-inputs/sleep-selected-action-v9-1e84d118/historical-training-state.json": {
+      "bytes": 4764,
+      "sha256": "86d45457687c790a5eeed834fb913c44834789067a2d8a314ae2e08cf4a3eed9"
+    },
+    "run-inputs/sleep-selected-action-v9-1e84d118/skills-config.json": {
+      "bytes": 12437,
+      "sha256": "e34ec2477a4b0d7a7ddc30d15bd8a55b276b7cea26269bc267e2696b7ad34c11"
+    },
+    "run-inputs/sleep-selected-action-v9-1e84d118/skills-state.json": {
+      "bytes": 5691,
+      "sha256": "af454df2a8e78866700dbeef09784df481bb18cb593a1b6d8256df9eb072907b"
+    },
+    "run-inputs/stand-selected-action-v13-d8614e40/historical-training-config.json": {
+      "bytes": 6273,
+      "sha256": "5bb237ec6cde4765549e6649fe83de978dfbedcb027a8ee636069f8675cf9103"
+    },
+    "run-inputs/stand-selected-action-v13-d8614e40/historical-training-state.json": {
+      "bytes": 4764,
+      "sha256": "86d45457687c790a5eeed834fb913c44834789067a2d8a314ae2e08cf4a3eed9"
+    },
+    "run-inputs/stand-selected-action-v13-d8614e40/skills-config.json": {
+      "bytes": 10262,
+      "sha256": "0ffa130bd78805ebac2db43ab19d75ac41ed9a4ee17d76d2f3d49274c6323ad8"
+    },
+    "run-inputs/stand-selected-action-v13-d8614e40/skills-state.json": {
+      "bytes": 3324,
+      "sha256": "fa324be7f0a13ec847b704be71ab65e8ad3acc22b60a4cba9a2fa3f967250a35"
+    },
+    "run-local.py": {
+      "bytes": 19243,
+      "sha256": "de8876181a61557d72e897cfedc8fc0fdf13127a684e86af116ed917bea0a1a6"
+    },
+    "run.py": {
+      "bytes": 19077,
+      "sha256": "5cb04321ce7b77249856781ffde24f0d9ae47704571218313371124dc3423032"
+    },
+    "source-inputs/all-motion-named-v7/README.md": {
+      "bytes": 414,
+      "sha256": "ca03d61fba682b70003662a246d6c291030792e21f4a22d43b248a71b9d1fbc0"
+    },
+    "source-inputs/all-motion-named-v7/skills-config.json": {
+      "bytes": 6273,
+      "sha256": "5bb237ec6cde4765549e6649fe83de978dfbedcb027a8ee636069f8675cf9103"
+    },
+    "source-inputs/all-motion-named-v7/skills-state.json": {
+      "bytes": 4764,
+      "sha256": "86d45457687c790a5eeed834fb913c44834789067a2d8a314ae2e08cf4a3eed9"
+    },
+    "source-inputs/reconstructed-historical-jump-v7/mac-input-inspection.jsonl": {
+      "bytes": 5704,
+      "sha256": "e4e0e78854528845dc544473f89ddce1da6828c05c079f2b2a4617fe0bd12c58"
+    },
+    "source-inputs/reconstructed-historical-jump-v7/selected-program.json": {
+      "bytes": 2198,
+      "sha256": "0bcd71ab937fb738e22df2b41eacc6c89e0cb24c3f0b9a88f0275ca36b1d515d"
+    },
+    "source-inputs/reconstructed-historical-jump-v7/skills-config.json": {
+      "bytes": 8799,
+      "sha256": "958266b570755d9cca3a9f487d4a78687ede63f2b6522d6211f7674fd42e48ae"
+    },
+    "source-inputs/reconstructed-historical-jump-v7/skills-state.json": {
+      "bytes": 6109,
+      "sha256": "b8610fa0d9370c96abda9f832d37e3e9437166127116882d89e91b5adb647ec9"
+    },
+    "source-inputs/reconstructed-historical-jump-v7/spider-all-motion-jump-v7-winner.json": {
+      "bytes": 3452,
+      "sha256": "379f2d6c12d9ead40dec0c5087efb1345be19be1f2ace8305bdcee6c8142ee21"
+    },
+    "spider-all16-diagnostic.candidate.json": {
+      "bytes": 85886,
+      "sha256": "3f9ae805bef83295765c335c664530b823e211f74afe968ed85f0be93f0bc51d"
+    },
+    "spider-all16-diagnostic.html": {
+      "bytes": 8477110,
+      "sha256": "9c99c3fddf93c151e5b80fc3e377c76436dbd031a5aad0bffa18f35b96bc536d"
+    },
+    "spider-all16-diagnostic.qualification.json": {
+      "bytes": 6721778,
+      "sha256": "18b2cd1df24c31274eaec68164611b322f0b0421f2a1d6f01039f4ee5e897c52"
+    },
+    "spider-qualified-15-no-jump.json": {
+      "bytes": 71755,
+      "sha256": "4a2ca0ce3dabd78db57ccfcc0349605a2ef2b8c82ea450db14ee77caeb741c1d"
+    },
+    "spider-qualified-15-no-jump.jsonl": {
+      "bytes": 11224,
+      "sha256": "8c4aea9cae58202b56ae9d8f756dfe474a72d3f070690620f3516bbec4988f9c"
+    },
+    "spider-qualified-15-no-jump.mb01": {
+      "bytes": 4902,
+      "sha256": "efe77a7bd2049d640c094d5a6176b72c9a4c24b92a43b074cc12af2ef42b8b98"
+    },
+    "spider-qualified-15-no-jump.qualification.json": {
+      "bytes": 6475390,
+      "sha256": "59f02e8b11c7af8034b8502b92c8483dc310e7ddce7e2f3e7b492f9d9887015c"
+    },
+    "spider-qualified-15-no-jump.request.json": {
+      "bytes": 9872,
+      "sha256": "8999d2aebd668a64f016b075e56dab6c99822c49e0de0240d206ccced74faeeb"
+    },
+    "test-gate.py": {
+      "bytes": 2076,
+      "sha256": "00bcfc01ccc71ef7c6988782bcac3edd3962c322b9c02d40602c20c8087a5a0a"
+    },
+    "unit-tests.json": {
+      "bytes": 4295,
+      "sha256": "1b6facfa3f5aef15ffccfcf796928a659d8151ab5b56fc23920d369e0f945c61"
+    },
+    "unit-tests.stderr.txt": {
+      "bytes": 17304,
+      "sha256": "a585132b8f98723b546b8ef555fff528f59c6a7066b5ea3f0b10c33beed50c3a"
+    },
+    "unit-tests.stdout.txt": {
+      "bytes": 175,
+      "sha256": "6e42dfef2c73a63cee38eda420d387f3eba710ddb8cfae42d1147650e601b66a"
+    }
+  },
+  "full_candidate_sha256": "382f44ce8c0876bda2553f0686d68b74bcbb844f38ec976d55c85764cddd842c",
+  "full_frames": 475,
+  "hardware_status": "unverified",
+  "html": "/workspace/scratch/3d06c01b5dff/unified-motion-bank-v19/spider-all16-diagnostic.html",
+  "kind": "final_unified_motion_bank_qualification",
+  "qualified_15_exported": true,
+  "runtime": {
+    "mujoco": "3.17.0",
+    "numpy": "2.5.5",
+    "python": "3.12.16"
+  },
+  "source": {
+    "clearance.py": "6116aed060d571d7f40aeeefcc381b416955440670e3518953d83f70256c69c9",
+    "experiment.py": "c2e91a0b596453adcb99e4d3e6bd86ac676e2f7e81215652d3332e67548cab4c",
+    "export_bank.py": "53db8b732af09fae724708432f0eafa8bf582b493c7a875454eaf77f97298453",
+    "exported_qualification.py": "1348431cab2e9f9dd62d6765fb245a76906d451c51d71c511c49e12c60e9327e",
+    "firmware/spider/src/factory_keyframes.h": "d89c7495ef1bae02eb527cc1bf0f3b21456a49d75ff06d34205daebd6e4b8eae",
+    "firmware/spider/src/leg_channels.h": "17bded657300a97c802098e167aa933a2627818e835bb307b803bcffb8e70867",
+    "firmware/spider/src/motion.cpp": "9549e0f83474a012e481dc93cde97fac6781cd720716e14c0ea5e4a1327d828e",
+    "firmware/spider/src/motion_bank.h": "257457d84fa0dcce5b5ba26fe8dcec78f18f3b04c59797621fc1f8468703cd77",
+    "firmware/spider/src/motion_engine.h": "ac350bf381889d3ff38d588f223a80cdf9111634f9d166020e123f17c1b43859",
+    "firmware/spider/src/servo_output.h": "c16b0d478935dc78244a10838a9e4a9b2f0f03c31cd3786f275f13d430f93cc7",
+    "firmware/spider/src/spider_uart.h": "aa0d9456d214773cc1ae41a52c742212882e80afbca8d2d7d66106bd53ed822b",
+    "firmware/spider/tools/motion_bank.py": "6d3020006c24d1c9af020e028623dbe0fe35b6485670b647b272ea14ac08bca6",
+    "gaits.py": "e24ddcbd8b2b744ff0af61c711760c70e88f55bdd137d09e5fab8e7a5f9827b0",
+    "maneuvers.py": "e0ddb6cce49106b66b90830400e4c9b6ddc5a0e59c12fb177a9312c95c330f5f",
+    "named_actions.py": "6b53ec5204becfb2d6c3a68faa6290b643898fa543c81d5dc615872c2b82c2ef",
+    "physics.py": "7deab820d8aa26db8b9a0f3b19ef0bc0c0be085afa464be47591e4ca06b92c54",
+    "playback.py": "8483c660b504d09f4a9484e023d40dec9c38709b281b98e956de57738ede75de",
+    "providers/robot-vision/spider_factory_routines.py": "9ac95189bd29d5b0d5f1d3252230c4623b6ac4055ee4304d51b0a2657927babe",
+    "requirements.txt": "5954e53ba1964014ed905a71440892d1d83d4fbe285a1f5288c8a2607db60cc5"
+  },
+  "source_commit": "b76b605ce130729d9973910042efc43f9972b24b",
+  "source_unchanged": true,
+  "subset_frames": 461,
+  "subset_sha256": "efe77a7bd2049d640c094d5a6176b72c9a4c24b92a43b074cc12af2ef42b8b98",
+  "verified_replays": 16
+}

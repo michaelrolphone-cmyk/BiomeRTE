@@ -4,6 +4,12 @@ Train and compare walking, turning, strafing and hopping on a free LAFVIN quadru
 
 The previously installed trained motions failed the user's carpet test: the feet did not visibly lift and the robot vibrated in place. Their earlier simulated displacement and completed controller cycles do not establish physical locomotion. This revision adds foot-release criteria, staggered swing and weight transfer, passive carpet-fiber resistance, and simulation of the exact integer motion-bank playback. These changes require new experiments. A simulation pass remains separate from physical validation.
 
+## Current all-motion result
+
+The [complete result and evidence](evidence/all-motion-v19/README.md) cover all sixteen dynamic actions. All six travel directions and all nine finite poses/gestures passed every one of the 26 exact-program checks per action. Stand also passed 130 preserved starting states. The separately qualified fifteen-action bank uses 461 of 512 frames. Jump passed only two hard-floor checks and remains excluded from that bank; the complete sixteen-action candidate and all failed results remain available.
+
+The [offline report](evidence/all-motion-v19/Spider-All-Motions-Report.html) contains all sixteen verified simulation replays. The [rebuild instructions](evidence/all-motion-v19/REPRODUCE.md) use the archived source and selected inputs through the normal exporter. Source b76b605 passed all 110 simulator tests and both GitHub CI workflows. These are results on inspected model conditions with unmeasured physical parameters; the robot's carpet validation and a qualifying jump remain open.
+
 ## Start a fresh experiment
 
 Use Python 3.12 and a C++17 compiler for the native firmware reference and playback tests. From this directory:

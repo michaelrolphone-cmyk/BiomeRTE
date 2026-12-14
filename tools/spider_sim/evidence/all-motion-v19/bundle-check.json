@@ -1,0 +1,9 @@
+{
+  "file": "Spider-All-Motions-Evidence.zip",
+  "bytes": 7918884,
+  "sha256": "d1cd1d5bfc5084116cf2a01a3a786c50a3260f988c7ca8953b58541afd4e8794",
+  "verified_payload_files": 335,
+  "complete_catalog_passed": false,
+  "qualified_subset_actions": 15,
+  "hardware_status": "unverified"
+}

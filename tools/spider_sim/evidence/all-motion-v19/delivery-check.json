@@ -1,0 +1,30 @@
+{
+  "source_commit": "b76b605ce130729d9973910042efc43f9972b24b",
+  "verified_by": "root independent artifact and coverage checks",
+  "all_action_counts": {
+    "backward": 26,
+    "dance1": 26,
+    "dance2": 26,
+    "dance3": 26,
+    "fighting": 26,
+    "forward": 26,
+    "hello": 26,
+    "jump": 2,
+    "lie": 26,
+    "pushup": 26,
+    "shift_left": 26,
+    "shift_right": 26,
+    "sleep": 26,
+    "stand": 26,
+    "turn_left": 26,
+    "turn_right": 26
+  },
+  "complete_candidate_frames": 475,
+  "qualified_subset_frames": 461,
+  "qualified_subset_bytes": 4902,
+  "qualified_subset_sha256": "efe77a7bd2049d640c094d5a6176b72c9a4c24b92a43b074cc12af2ef42b8b98",
+  "full_candidate_sha256": "382f44ce8c0876bda2553f0686d68b74bcbb844f38ec976d55c85764cddd842c",
+  "unchanged_passing_evidence": true,
+  "verified_replays": 16,
+  "hardware_status": "unverified"
+}
