@@ -12,7 +12,7 @@ class ClearanceTests(unittest.TestCase):
     def sequence(self, bad_leg=None, spike=False, dragging=False):
         score = FootClearance(["FR", "RR", "FL", "RL"], {"pile_mm": 8})
         for _ in range(2):
-            score.observe([0]*4, [0]*4, [0]*4, [True]*4, .02)
+            score.observe([0]*4, [0]*4, [0]*4, [True]*4, .02, hip_goal_deg=[0]*4)
             for i in range(20):
                 clear = not spike or i == 10
                 heights = [16 if clear else 0 for _ in range(4)]
@@ -23,8 +23,9 @@ class ClearanceTests(unittest.TestCase):
                 if dragging:
                     heights = [0]*4
                     contact = [True]*4
-                score.observe([45]*4, [i]*4, heights, contact, .02)
-            score.observe([0]*4, [20]*4, [0]*4, [True]*4, .02)
+                score.observe([45]*4, [i]*4, heights, contact, .02, hip_goal_deg=[i]*4)
+            for _ in range(6):
+                score.observe([0]*4, [20]*4, [0]*4, [True]*4, .02, hip_goal_deg=[20]*4)
         return score.result()
 
     def test_sustained_clearance_on_every_leg(self):
@@ -39,7 +40,7 @@ class ClearanceTests(unittest.TestCase):
         self.assertFalse(self.sequence(spike=True)["passed"])
         score = FootClearance(["FR", "RR", "FL", "RL"], {})
         for _ in range(100):
-            score.observe([0]*4, [30]*4, [0]*4, [True]*4, .02)
+            score.observe([0]*4, [30]*4, [0]*4, [True]*4, .02, hip_goal_deg=[30]*4)
         self.assertFalse(score.result()["passed"])
 
     def test_one_good_step_cannot_qualify_incomplete_cycle(self):
@@ -47,7 +48,7 @@ class ClearanceTests(unittest.TestCase):
         self.assertEqual([r["completed_swings"] for r in result["legs"]], [2]*4)
         score = FootClearance(["FR"], {})
         for i in range(20):
-            score.observe([45], [i], [20], [False], .02)
+            score.observe([45], [i], [20], [False], .02, hip_goal_deg=[i])
         self.assertFalse(score.result()["passed"])
 
     def test_lift_precedes_advance_and_stays_high(self):

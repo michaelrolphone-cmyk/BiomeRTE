@@ -181,7 +181,8 @@ class Body(Arena):
                     gap -= ground_height_mm(toe[:, :2], self.scene)
                     contact = [bool(np.any(d.contact.geom == geom)) for geom in self.toes]
                     self.feet.observe(q[1::2], np.rad2deg(d.qpos[7:])[::2],
-                                      gap, contact, m.opt.timestep)
+                                      gap, contact, m.opt.timestep,
+                                      hip_goal_deg=q[::2] + self.bias[::2])
         else:
             mj.mj_step(m, d, nstep=steps)
         mj.mj_forward(m, d)

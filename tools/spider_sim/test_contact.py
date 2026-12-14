@@ -33,15 +33,16 @@ class ContactEvidenceTests(unittest.TestCase):
     def good_swings(score):
         for _ in range(2):
             for i in range(15):
-                score.observe([20], [i], [15], [False], .01)
-            score.observe([0], [14], [0], [True], .01)
+                score.observe([20], [i], [15], [False], .01, hip_goal_deg=[i])
+            for _ in range(10):
+                score.observe([0], [14], [0], [True], .01, hip_goal_deg=[14])
 
     def test_late_unfinished_drag_is_not_hidden_by_prior_success(self):
         score = FootClearance(["FR"], {"pile_mm": 6})
         self.good_swings(score)
         self.assertTrue(score.result()["passed"])
         for i in range(20):
-            score.observe([20], [i * 2], [0], [True], .01)
+            score.observe([20], [i * 2], [0], [True], .01, hip_goal_deg=[i * 2])
         result = score.result()
         self.assertFalse(result["passed"])
         tail = result["legs"][0]["swings"][-1]
@@ -68,18 +69,19 @@ class ContactEvidenceTests(unittest.TestCase):
             knee = gpio[0] - 70
             clear = state == "walking" and knee > 2
             observation = ([knee], [gpio[1] - 90], [15 if clear else 0], [not clear], .01)
-            complete.observe(*observation)
+            complete.observe(*observation, hip_goal_deg=observation[1])
             if state == "walking":
-                walking_only.observe(*observation)
-        self.assertTrue(walking_only.result()["passed"])
+                walking_only.observe(*observation, hip_goal_deg=observation[1])
+        self.assertFalse(walking_only.result()["passed"])
         before = walking_only.result()["legs"][0]["swings"][-1]
         self.assertTrue(before["partial"])
-        self.assertTrue(before["passed"])
+        self.assertFalse(before["passed"])  # An unobserved replant cannot qualify.
+        self.assertGreaterEqual(before["clear_ms"], 100)
         result = complete.result()
         self.assertFalse(result["passed"])
         last = result["legs"][0]["swings"][-1]
         self.assertFalse(last["partial"])
-        self.assertGreater(last["achieved_advance_deg"], 8)
+        self.assertGreaterEqual(last["achieved_advance_deg"], 8)
         self.assertGreater(last["low_clearance_motion_fraction"], .38)
 
     def test_intertick_contact_resets_sustained_clearance(self):
@@ -92,8 +94,10 @@ class ContactEvidenceTests(unittest.TestCase):
                 for t in range(interval_ms, 121, interval_ms):
                     touching = t == 51
                     score.observe([20], [t * .2], [0 if touching else 15],
-                                  [touching], interval_ms / 1000)
-                score.observe([0], [24], [0], [True], interval_ms / 1000)
+                                  [touching], interval_ms / 1000, hip_goal_deg=[t * .2])
+                for _ in range(100 // interval_ms):
+                    score.observe([0], [24], [0], [True], interval_ms / 1000,
+                                  hip_goal_deg=[24])
             results[interval_ms] = score.result()
         self.assertTrue(results[10]["passed"])
         self.assertFalse(results[1]["passed"])
@@ -102,13 +106,16 @@ class ContactEvidenceTests(unittest.TestCase):
     def test_body_measures_feet_between_servo_updates(self):
         for substeps in (10, 20):
             with self.subTest(integration_ms=20 / substeps):
-                body = Body(self.robot, dict(id="sampling", friction=1.1, contact_ms=13),
+                body = Body(self.robot, dict(id="sampling", friction=1.1, contact_ms=13, bias_deg=3),
                             substeps).reset()
                 with patch.object(body.feet, "observe", wraps=body.feet.observe) as observe:
                     body.tick(body.stand, dt=.01)
                 self.assertEqual(observe.call_count, substeps // 2)
                 self.assertTrue(all(abs(call.args[-1] - .02 / substeps) < 1e-12
                                     for call in observe.call_args_list))
+                for call in observe.call_args_list:
+                    np.testing.assert_array_equal(call.kwargs["hip_goal_deg"],
+                                                  body.stand[::2] + body.bias[::2])
                 self.assertEqual(body.result()["foot_clearance"]["measurement_interval_ms"],
                                  20 / substeps)
 
@@ -175,8 +182,10 @@ class ContactEvidenceTests(unittest.TestCase):
         score = FootClearance(["FR"], {})
         for _ in range(2):
             for i in range(40):
-                score.observe([30], [2 if i % 2 else -2], [20], [False], .02)
-            score.observe([0], [2], [0], [True], .02)
+                score.observe([30], [2 if i % 2 else -2], [20], [False], .02,
+                              hip_goal_deg=[2 if i % 2 else -2])
+            for _ in range(5):
+                score.observe([0], [2], [0], [True], .02, hip_goal_deg=[2])
         result = score.result()
         self.assertFalse(result["passed"])
         for swing in result["legs"][0]["swings"]:
@@ -257,7 +266,11 @@ class ContactEvidenceTests(unittest.TestCase):
                 body.tick(body.stand)
         front = body.result()["foot_clearance"]["legs"][0]
         self.assertFalse(body.failed)
-        self.assertEqual(front["completed_swings"], 2)
+        # The welded bench leaves the toes above the floor even in stand.
+        # Its two requested swings demonstrate real hip stall, but neither
+        # physically replants and therefore neither is a completed swing.
+        self.assertEqual(len(front["swings"]), 2)
+        self.assertEqual(front["completed_swings"], 0)
         self.assertFalse(front["passed"])
         for swing in front["swings"]:
             self.assertGreater(swing["peak_mm"], 30)

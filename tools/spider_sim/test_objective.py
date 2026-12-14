@@ -78,8 +78,11 @@ class ForwardObjectiveTests(unittest.TestCase):
                      pile_mm=10, fiber_force_n=1.2, fiber_stiffness_n_m=180,
                      payload_g=40, power=.72, link_scale=.96)
         program = forward_program(robot, params, frame_ms=20)
-        targets = sample_program(program, cycles=4, include_return=False,
+        # Replant is an achieved postcondition. Finish the firmware return
+        # and hold, rather than cutting the last requested swing short.
+        targets = sample_program(program, cycles=4, include_return=True,
                                  tick_ms=10)["targets_deg"]
+        targets.extend([targets[-1]] * 50)
         rows = {}
         for minimum in (8.0, 25.0):
             arena = Arena(robot, {**scene, "minimum_progress_mm_s": minimum})
@@ -131,8 +134,13 @@ class HeadingBiasTests(unittest.TestCase):
         mass = model.body_mass.copy()
         friction = model.geom_friction.copy()
         torque = model.actuator_forcerange.copy()
-        rows = {bias: arena.run({**self.PARAMS, "side_bias": bias}, 8.0)
-                for bias in (0.0, .08, .16)}
+        rows = {}
+        for bias in (0.0, .08, .16):
+            program = forward_program(self.robot, {**self.PARAMS, "side_bias": bias})
+            commands = sample_program(program, cycles=3, include_return=True,
+                                      tick_ms=10)["targets_deg"]
+            commands.extend([commands[-1]] * 50)
+            rows[bias] = arena.run_commands(commands, sample_ms=10)
         self.assertIs(arena.model, model)
         np.testing.assert_array_equal(model.body_mass, mass)
         np.testing.assert_array_equal(model.geom_friction, friction)

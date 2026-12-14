@@ -269,7 +269,8 @@ class Arena:
             gap -= ground_height_mm(toe[:, :2], self.scene)
             q = (commands[i] - PLANT)[self.channels] * self.sign
             contact = [bool(np.any(d.contact.geom == geom)) for geom in self.toes]
-            feet.observe(q[1::2], np.rad2deg(d.qpos[7:])[::2], gap, contact, dt)
+            feet.observe(q[1::2], np.rad2deg(d.qpos[7:])[::2], gap, contact, dt,
+                         hip_goal_deg=q[::2] + self.bias[::2])
             if trace is not None:
                 mj.mj_forward(m, d)
                 points = np.vstack((d.xpos[1:], d.geom_xpos[self.toes]))
