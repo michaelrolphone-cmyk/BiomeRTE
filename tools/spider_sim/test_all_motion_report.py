@@ -22,11 +22,13 @@ class FullBankReportTests(unittest.TestCase):
     def setUpClass(cls):
         robot, _ = load_inputs()
         suite = {"terrains": {"flat": {"friction": 1.1, "contact_ms": 13}},
+                 "train": [{"id": "report-training-control", "terrain": "flat", "power": .85}],
                  "holdout": [{"id": "report-control", "terrain": "flat"}],
                  "assumptions": "Frozen negative control; no hardware evidence."}
         params = dict(crouch=25.471615, extension=15.706788, soften=.172616,
                       thrust=.086247, tuck=21.901536)
         cls.programs = {"jump": maneuver_program(robot, "jump", params)}
+        cls.robot, cls.suite = robot, suite
         cls.qualification = qualify_programs(robot, suite, cls.programs)
 
     def write_sidecars(self, directory, report=None, *, candidate=True):
@@ -54,6 +56,9 @@ class FullBankReportTests(unittest.TestCase):
         self.assertEqual(data["hardware_status"], "unverified")
         action = next(r for r in data["actions"] if r["name"] == "jump")
         self.assertEqual(action["status"], "failed")
+        self.assertEqual(action["case_scope"], "training and verification")
+        self.assertEqual(action["case_groups"]["training"]["normal_total"], 1)
+        self.assertEqual(action["case_groups"]["training"]["fine_total"], 1)
         self.assertIsNotNone(action["replay"], action["replay_note"])
         replay = action["replay"]
         self.assertTrue(replay["metrics_verified"])
@@ -62,6 +67,56 @@ class FullBankReportTests(unittest.TestCase):
         self.assertEqual(replay["times_s"][0], 0)
         self.assertAlmostEqual(replay["times_s"][-1], 2.1)
         self.assertTrue(all(len(frame) == 13 for frame in replay["frames_mm"]))
+
+    def test_training_fine_replay_selects_the_actual_training_scene(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = self.write_sidecars(tmp)
+            data = build_report(stem, actions=["jump"], case_group="training",
+                                replay_resolution="fine", case_id="report-training-control")
+        action = next(r for r in data["actions"] if r["name"] == "jump")
+        self.assertIsNotNone(action["replay"], action["replay_note"])
+        replay = action["replay"]
+        self.assertEqual((replay["group"], replay["resolution"], replay["integration_ms"]),
+                         ("training", "fine", 1))
+        self.assertEqual(replay["case"], "report-training-control")
+        self.assertEqual(replay["scene"]["power"], .85)
+        self.assertTrue(replay["metrics_verified"])
+
+    def test_group_mismatch_and_missing_fine_training_evidence_are_visible(self):
+        report = copy.deepcopy(self.qualification)
+        report["actions"]["jump"]["training_cases"][0]["group"] = "verification"
+        report["actions"]["jump"]["training_fine_cases"] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = self.write_sidecars(tmp, report)
+            data = build_report(stem, actions=["jump"], case_group="training")
+        action = next(r for r in data["actions"] if r["name"] == "jump")
+        self.assertFalse(action["case_groups"]["training"]["complete"])
+        self.assertFalse(action["complete_case_evidence"])
+        self.assertIsNone(action["replay"])
+        self.assertIn("selected case group", action["replay_note"])
+
+    def test_real_positive_pose_and_historical_verification_only_pass_are_distinct(self):
+        programs = {"lie": named_actions.program(self.robot, "lie")}
+        report = qualify_programs(self.robot, self.suite, programs)
+        self.assertTrue(report["actions"]["lie"]["passed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = self.write_sidecars(tmp, report, candidate=False)
+            sidecar(stem, ".candidate.json").write_text(json.dumps({"programs": programs}))
+            current = build_report(stem, no_replay=True)
+            action = next(r for r in current["actions"] if r["name"] == "lie")
+            self.assertEqual(action["status"], "passed")
+            self.assertTrue(action["case_groups"]["training"]["passed"])
+            self.assertTrue(action["case_groups"]["verification"]["passed"])
+            legacy = copy.deepcopy(report)
+            legacy["actions"]["lie"].pop("training_cases")
+            legacy["actions"]["lie"].pop("training_fine_cases")
+            sidecar(stem, ".qualification.json").write_text(json.dumps(legacy))
+            historical = build_report(stem, no_replay=True)
+        action = next(r for r in historical["actions"] if r["name"] == "lie")
+        self.assertTrue(action["stored_passed"])
+        self.assertEqual(action["status"], "verification only")
+        self.assertFalse(action["complete_case_evidence"])
+        self.assertFalse(historical["observed_full_pass"])
 
     def test_changed_stored_metric_prevents_a_misleading_animation(self):
         report = copy.deepcopy(self.qualification)
@@ -112,6 +167,9 @@ class FullBankReportTests(unittest.TestCase):
             self.assertNotIn("__DATA__", html)
             self.assertTrue(all(a["replay"] is None for a in data["actions"]))
             self.assertNotIn("navigation.json", html)
+            self.assertIn("Training normal", html)
+            self.assertIn("Verification fine", html)
+            self.assertIn('id="case-group"', html)
             node = shutil.which("node")
             if node:
                 script = re.search(r"<script>(.*?)</script>", html, re.S).group(1)

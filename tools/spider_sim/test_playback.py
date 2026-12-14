@@ -119,10 +119,39 @@ class ExportQualificationTests(unittest.TestCase):
         self.programs = {"forward": fixture()}
 
     def evidence(self, robot, suite, name, program):
-        rows = [{"case": r["id"], "passed": True, "minimum_toe_clearance_mm": 12}
+        rows = [{"case": r["id"], "group": "verification", "passed": True, "minimum_toe_clearance_mm": 12}
                 for r in suite["holdout"]]
         return {"passed": True, "cases": rows, "fine_cases": copy.deepcopy(rows),
                 "assumptions": ["synthetic evaluator used to test artifact handling"]}
+
+    def test_known_training_failure_or_missing_exact_replay_blocks_export(self):
+        suite = {**self.suite, "train": [{"id": "known-low-output"}]}
+        def exact_evidence(*args):
+            result = self.evidence(*args)
+            row = {"case": "known-low-output", "group": "training", "passed": True}
+            result.update(training_cases=[row], training_fine_cases=[copy.deepcopy(row)])
+            return result
+        full = qualify_programs(self.robot, suite, self.programs, evaluator=exact_evidence)
+        self.assertTrue(full["passed"])
+        for fault in ("missing", "fails", "wrong_group", "missing_fine"):
+            def incomplete(*args):
+                result = exact_evidence(*args)
+                if fault == "missing":
+                    del result["training_cases"]
+                elif fault == "fails":
+                    result["training_fine_cases"][0]["passed"] = False
+                elif fault == "wrong_group":
+                    result["training_fine_cases"][0]["group"] = "verification"
+                else:
+                    del result["training_fine_cases"]
+                return result
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                report = qualify_programs(self.robot, suite, self.programs, evaluator=incomplete)
+                self.assertFalse(report["passed"])
+                self.assertTrue(all(r["passed"] for r in report["actions"]["forward"]["cases"]))
+                with self.assertRaises(ValueError):
+                    write_qualified(self.programs, Path(tmp) / "rejected.mb01", report)
+                self.assertFalse(list(Path(tmp).iterdir()))
 
     def test_failing_leg_or_missing_case_cannot_create_install_files(self):
         def bad(*args):

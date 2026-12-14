@@ -20,10 +20,13 @@ def evaluate_exported_program(robot, suite, name, program, *, bank=None):
     playback = sample_program(program, cycles=None if jumping else 4,
                               repeat=not jumping, tick_ms=10)
     commands = np.asarray(playback["targets_deg"], dtype=float)
-    cases = []
-    fine_cases = []
-    for substeps, result in ((10, cases), (20, fine_cases)):
-        for case in suite["holdout"]:
+    results = {key: [] for key in ("cases", "fine_cases", "training_cases", "training_fine_cases")}
+    for group, result_key, label, substeps in (
+            ("holdout", "cases", "verification", 10),
+            ("holdout", "fine_cases", "verification", 20),
+            ("train", "training_cases", "training", 10),
+            ("train", "training_fine_cases", "training", 20)):
+        for case in suite.get(group, []):
             scene = {"qualification": suite.get("qualification", {}),
                      **suite["terrains"][case["terrain"]], **case}
             # Existing jump physics qualification is explicitly a flat-surface
@@ -50,10 +53,12 @@ def evaluate_exported_program(robot, suite, name, program, *, bank=None):
             row = score_trial(body, direction, flight)
             row["integration_ms"] = body.model.opt.timestep * 1000
             row["servo_tick_ms"] = 10
-            result.append(row)
+            row["group"] = label
+            results[result_key].append(row)
     return {
-        "passed": bool(cases) and all(r["passed"] for r in cases + fine_cases),
-        "cases": cases, "fine_cases": fine_cases,
+        "passed": bool(results["cases"]) and all(r["passed"] for rows in results.values() for r in rows),
+        **results,
+        "evaluation_scope": "training_and_verification",
         "cycles": 1 if jumping else 4,
         "frame_ms": program.get("frame_ms", 20),
         "assumptions": suite.get("assumptions", robot.get("sources", {}).get("assumptions", "")),

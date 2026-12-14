@@ -11,6 +11,7 @@ import numpy as np
 from experiment import HERE, load_inputs, robust
 from maneuvers import Body, JUMP_CLEARANCE, trial as movement_trial
 from gaits import LOCOMOTION_BOUNDS
+from playback import maneuver_program, compress_program
 import named_actions
 from train import config, lock, save
 
@@ -36,6 +37,14 @@ def trial(body, name, params, record=False, **kwargs):
     return movement_trial(body, name, params, record=record, **kwargs)
 
 
+def exact_program(robot, family, params, playback):
+    """Optimize the representation the bank will actually execute."""
+    program = (named_actions.program(robot, family, params) if family in named_actions.NAMES
+               else maneuver_program(robot, family, params, playback["frame_ms"]))
+    return compress_program(program, playback["max_error_deg"],
+                            repeat=family not in (*named_actions.NAMES, "jump"))
+
+
 def scenarios(spec, group, family, substeps=10):
     suite = spec["suite"]
     for row in suite[group]:
@@ -48,22 +57,29 @@ def scenarios(spec, group, family, substeps=10):
 
 
 def initialize(spec):
-    global training
-    training = {key: list(scenarios(spec, "train", key)) for key in spec["actions"]}
-    if "jump" in training:
-        training["jump"].extend(scenarios(spec, "train", "jump", 20))
+    global training, training_spec
+    training_spec = spec
+    training = {key: [body for substeps in spec["playback"]["physics_substeps"]
+                     for body in scenarios(spec, "train", key, substeps)]
+                for key in spec["actions"]}
 
 
 def assess(job):
     family, params = job
     try:
-        rows = [trial(a, k, params) for a in training[family] for k in FAMILIES[family]]
+        program = exact_program(training_spec["robot"], family, params, training_spec["playback"])
+        rows = []
+        for body in training[family]:
+            for name in FAMILIES[family]:
+                row = trial(body, name, params, program_override=program)
+                row["integration_ms"] = body.model.opt.timestep * 1000
+                rows.append(row)
     except (ValueError, ArithmeticError) as exc:
         return dict(params=params, score=-1000.0, passes=0, invalid_program=str(exc))
     return dict(
         params=params, score=robust(rows), passes=sum(r["passed"] for r in rows),
         total=len(rows), failed_cases=[{
-            k: r[k] for k in ("case", "passed", "x_mm", "y_mm", "yaw_deg", "speed_mm_s",
+            k: r[k] for k in ("case", "integration_ms", "passed", "x_mm", "y_mm", "yaw_deg", "speed_mm_s",
                              "tilt_deg", "gap_mm", "air_ms", "rise_mm", "stable", "named_checks",
                              "peak_com_rise_mm", "peak_upward_com_velocity_mm_s",
                              "peak_min_toe_gap_mm") if k in r
@@ -71,7 +87,7 @@ def assess(job):
     )
 
 
-def configuration(robot, suite, seed, population, actions=None, seeds=None):
+def configuration(robot, suite, seed, population, actions=None, seeds=None, playback=None):
     spec = config(robot, suite, seed, population, None)
     del spec["seconds"]
     for f in ("maneuvers.py", "skills.py", "named_actions.py"):
@@ -81,6 +97,14 @@ def configuration(robot, suite, seed, population, actions=None, seeds=None):
         raise ValueError("Actions must be unique registered motion names")
     spec["actions"] = selected
     spec["initial_parameters"] = seeds or {}
+    spec["playback"] = (dict(frame_ms=20, max_error_deg=1.0, physics_substeps=[10, 20])
+                        if playback is None else dict(playback))
+    if (set(spec["playback"]) != {"frame_ms", "max_error_deg", "physics_substeps"}
+            or spec["playback"]["frame_ms"] not in (20, 40)
+            or not np.isfinite(spec["playback"]["max_error_deg"])
+            or spec["playback"]["max_error_deg"] < 0
+            or spec["playback"]["physics_substeps"] != [10, 20]):
+        raise ValueError("Training requires declared compression and both integration steps")
     return spec
 
 
@@ -90,9 +114,13 @@ def validate(folder, spec, champions):
         names = FAMILIES[family]
         for name in names:
             params = champions[family]["params"]
-            runs = [trial(a, name, params) for a in scenarios(spec, "holdout", family)]
+            program = exact_program(spec["robot"], family, params, spec["playback"])
+            runs = [trial(a, name, params, program_override=program)
+                    for a in scenarios(spec, "holdout", family)]
             for r, a in zip(runs, scenarios(spec, "holdout", family, 20)):
-                r["fine"] = trial(a, name, params)
+                r["fine"] = trial(a, name, params, program_override=program)
+                r["playback"] = spec["playback"]
+                r["compression"] = program.get("compression")
             result[name] = runs
     save(folder / "maneuvers.json", result)
     print(json.dumps(summary(result), indent=1))
@@ -208,7 +236,7 @@ def read_run(folder):
     spec = json.loads((folder / "skills-config.json").read_text())
     if spec != configuration(
         spec["robot"], spec["suite"], spec["seed"], spec["population"],
-        spec.get("actions"), spec.get("initial_parameters")
+        spec.get("actions"), spec.get("initial_parameters"), spec.get("playback")
     ):
         raise ValueError("Mismatch in source or physics version")
     return spec, json.loads((folder / "skills-state.json").read_text())
@@ -220,6 +248,9 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=271)
     parser.add_argument("--population", type=int, default=12)
+    parser.add_argument("--frame-ms", type=int, choices=(20, 40), default=20)
+    parser.add_argument("--max-error-deg", type=float, default=1.0,
+                        help="Train exact compressed bank targets; 0 requires lossless compression")
     parser.add_argument("--generations", type=int, default=6)
     parser.add_argument("--actions", nargs="+", choices=list(FAMILIES),
                         help="Explicit search subset; default is every bank action")
@@ -242,7 +273,9 @@ def main():
         previous = json.loads((args.warm_start / "skills-state.json").read_text())["best"]
         seeds.update({name: row["params"] for name, row in previous.items() if name in FAMILIES})
     spec = configuration(*load_inputs(args.robot, args.suite), args.seed,
-                         args.population, args.actions, seeds)
+                         args.population, args.actions, seeds,
+                         dict(frame_ms=args.frame_ms, max_error_deg=args.max_error_deg,
+                              physics_substeps=[10, 20]))
     with lock(args.run):
         optimize(args.run, spec, args.generations, args.workers)
 

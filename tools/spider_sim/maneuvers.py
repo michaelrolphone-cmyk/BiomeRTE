@@ -299,11 +299,12 @@ class Flight:
         )
 
 
-def trial(body, name, p, record=False, cycles=4):
+def trial(body, name, p, record=False, cycles=4, program_override=None):
     from playback import maneuver_program, sample_program
     body.reset(record)
     flight = Flight(body) if name == "jump" else None
-    sampled = sample_program(maneuver_program(body.robot, name, p), cycles=None if flight else cycles,
+    program = maneuver_program(body.robot, name, p) if program_override is None else program_override
+    sampled = sample_program(program, cycles=None if flight else cycles,
                              repeat=name != "jump", tick_ms=10)
     for i, row in enumerate(np.asarray(sampled["targets_deg"])[:-1]):
         if body.failed:

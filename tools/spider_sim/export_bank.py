@@ -121,15 +121,19 @@ def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None
 
 
 def _covered(result, suite):
-    expected = {r["id"] for r in suite["holdout"]}
-    if not expected or result.get("passed") is not True:
+    if not suite.get("holdout") or result.get("passed") is not True:
         return False
-    for key in ("cases", "fine_cases"):
-        rows = result.get(key)
-        if (not isinstance(rows, list) or len(rows) != len(expected)
-                or {r.get("case") for r in rows} != expected
-                or any(r.get("passed") is not True for r in rows)):
+    for group, keys, label in (("holdout", ("cases", "fine_cases"), "verification"),
+                               ("train", ("training_cases", "training_fine_cases"), "training")):
+        expected = {r["id"] for r in suite.get(group, [])}
+        if len(expected) != len(suite.get(group, [])):
             return False
+        for key in keys:
+            rows = result.get(key, [] if not expected else None)
+            if (not isinstance(rows, list) or len(rows) != len(expected)
+                    or {r.get("case") for r in rows} != expected
+                    or any(r.get("passed") is not True or r.get("group") != label for r in rows)):
+                return False
     return True
 
 

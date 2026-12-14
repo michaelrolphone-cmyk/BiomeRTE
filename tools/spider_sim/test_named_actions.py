@@ -118,6 +118,29 @@ class NamedActionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "calibration"):
             named.program(self.robot, "zero")
 
+    def test_sleep_replanted_knees_hold_terminal_geometry_during_later_lifts(self):
+        from gaits import PLANT
+        params = dict(named.initial("sleep"), extension_deg=24., splay_deg=20.)
+        rows = named.program(self.robot, "sleep", params)["frames"]
+        self.assertEqual(len(rows), 22)
+        for leg, description in enumerate(self.robot["legs"]):
+            knee = description["channels"][1]
+            terminal = int(PLANT[knee] - description["lift_sign"] * params["extension_deg"])
+            replant = 1 + 5*leg + 3
+            self.assertEqual(rows[replant][knee], terminal)
+            self.assertTrue(all(row[knee] == terminal for row in rows[replant:]))
+            for later in range(leg+1, 4):
+                lifting = 1 + 5*later + 1
+                other = self.robot["legs"][later]
+                self.assertEqual(rows[lifting][knee], terminal)
+                self.assertGreater((rows[lifting][other["channels"][1]] -
+                                    PLANT[other["channels"][1]]) * other["lift_sign"], 0)
+        for action in ("dance2", "dance3"):
+            rows = named.program(self.robot, action)["frames"]
+            for leg, description in enumerate(self.robot["legs"]):
+                knee = description["channels"][1]
+                self.assertEqual(rows[1+5*leg+3][knee], int(PLANT[knee]-10*description["lift_sign"]))
+
     def test_factory_routine_references_are_preserved_without_learning_claim(self):
         expected = {"hello": (12, 3500), "fighting": (12, 6000),
                     "pushup": (13, 12700), "dance1": (10, 4000),

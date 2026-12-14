@@ -25,6 +25,36 @@ HERE = Path(__file__).resolve().parent
 METRICS = ("passed", "failed", "x_mm", "y_mm", "yaw_deg", "tilt_deg", "seconds",
            "score", "speed_mm_s", "lateral_mm", "turn_deg", "drift_mm", "air_ms",
            "rise_mm", "gap_mm", "stable", "foot_clearance", "named_checks", "named_evidence")
+CASE_GROUPS = {
+    "verification": ("holdout", "cases", "fine_cases"),
+    "training": ("train", "training_cases", "training_fine_cases"),
+}
+
+
+def case_coverage(evidence, suite=None):
+    """Keep historical verification-only results distinct from full coverage."""
+    groups = {}
+    for group, (suite_key, normal_key, fine_key) in CASE_GROUPS.items():
+        normal, fine = evidence.get(normal_key, []), evidence.get(fine_key, [])
+        expected = {row["id"] for row in (suite or {}).get(suite_key, [])}
+        ids = [{row.get("case") for row in rows} for rows in (normal, fine)]
+        complete = (bool(expected) and all(found == expected for found in ids)
+                    and all(len(rows) == len(expected) for rows in (normal, fine))
+                    and all(row.get("group", group) == group for row in normal + fine))
+        groups[group] = {
+            "normal_passed": sum(row.get("passed") is True for row in normal),
+            "normal_total": len(normal),
+            "fine_passed": sum(row.get("passed") is True for row in fine),
+            "fine_total": len(fine),
+            "expected_total": len(expected) if suite is not None else None,
+            "complete": bool(complete),
+            "passed": bool(complete and all(row.get("passed") is True for row in normal + fine)),
+        }
+    training = groups["training"]
+    scope = ("training and verification" if all(g["complete"] for g in groups.values())
+             else "verification only" if not training["normal_total"] and not training["fine_total"]
+             else "incomplete training or verification")
+    return groups, scope
 
 
 def export_stem(path):
@@ -91,11 +121,15 @@ def _timeline(sampled, count):
     return [0.0] + times[:count]
 
 
-def replay_program(robot, suite, name, program, expected, bank):
+def replay_program(robot, suite, name, program, expected, bank, *, case_group=None):
     """Replay exact frames on a selected case; reject any evidence disagreement."""
-    case = next((c for c in suite["holdout"] if c["id"] == expected["case"]), None)
+    group = case_group or expected.get("group", "verification")
+    if group not in CASE_GROUPS or expected.get("group", group) != group:
+        raise ValueError("stored result does not belong to the selected case group")
+    suite_key = CASE_GROUPS[group][0]
+    case = next((c for c in suite.get(suite_key, []) if c["id"] == expected["case"]), None)
     if case is None:
-        raise ValueError("stored case is absent from its saved suite")
+        raise ValueError("stored case is absent from its saved " + group + " suite")
     integration = float(expected.get("integration_ms", 2.0))
     substeps = round(20 / integration)
     if substeps < 1 or not math.isclose(20 / substeps, integration, abs_tol=1e-9):
@@ -163,7 +197,7 @@ def replay_program(robot, suite, name, program, expected, bank):
     trace = body.trace or []
     if not trace:
         raise ValueError("no executed trajectory was recorded")
-    return {"case": case["id"], "integration_ms": integration, "servo_tick_ms": 10,
+    return {"case": case["id"], "group": group, "integration_ms": integration, "servo_tick_ms": 10,
             "starting_state": label, "metrics_verified": True,
             "comparison_tolerance": {"absolute": 1e-6, "relative": 1e-7},
             "times_s": _timeline(sampled, len(trace)), "frames_mm": [initial] + trace,
@@ -171,7 +205,10 @@ def replay_program(robot, suite, name, program, expected, bank):
                                        and k not in ("foot_clearance", "named_evidence")}}
 
 
-def build_report(path, *, no_replay=False, case_id=None, actions=None):
+def build_report(path, *, no_replay=False, case_id=None, actions=None,
+                 case_group="verification", replay_resolution="normal"):
+    if case_group not in CASE_GROUPS or replay_resolution not in ("normal", "fine"):
+        raise ValueError("select training or verification and normal or fine replay")
     stem = export_stem(path)
     qualification_path = sidecar(stem, ".qualification.json")
     qualification = json.loads(qualification_path.read_text()) if qualification_path.exists() else {}
@@ -222,8 +259,18 @@ def build_report(path, *, no_replay=False, case_id=None, actions=None):
         evidence = qualification.get("actions", {}).get(name, {})
         program = programs.get(name)
         cases, fine = evidence.get("cases", []), evidence.get("fine_cases", [])
+        suite = suites.get(evidence.get("suite_sha256"))
+        groups, scope = case_coverage(evidence, suite)
+        complete_cases = all(group["complete"] for group in groups.values())
+        physical_rows = [r for _, normal_key, fine_key in CASE_GROUPS.values()
+                         for key in (normal_key, fine_key) for r in evidence.get(key, [])]
+        failed = evidence.get("passed") is False or any(r.get("passed") is False for r in physical_rows)
+        status = ("not evaluated" if not evidence else "failed" if failed else
+                  "passed" if evidence.get("passed") is True and all(g["passed"] for g in groups.values())
+                  else "incomplete acceptance evidence" if complete_cases else scope)
         row = {"name": name, "required": name in required, "program_available": program is not None,
-               "status": ("passed" if evidence.get("passed") is True else "failed") if evidence else "not evaluated",
+               "status": status, "stored_passed": evidence.get("passed") is True,
+               "case_groups": groups, "case_scope": scope, "complete_case_evidence": complete_cases,
                "cases_passed": sum(r.get("passed") is True for r in cases), "cases_total": len(cases),
                "fine_passed": sum(r.get("passed") is True for r in fine), "fine_total": len(fine),
                "frames": len(program["frames"]) if program else None,
@@ -242,25 +289,29 @@ def build_report(path, *, no_replay=False, case_id=None, actions=None):
         elif not source_match:
             reason = "Current model or playback source differs from the evaluated source."
         elif not robot or evidence.get("suite_sha256") not in suites:
-            reason = "Saved robot or verification-suite inputs are unavailable."
+            reason = "Saved robot or simulation-suite inputs are unavailable."
         else:
             suite = suites[evidence["suite_sha256"]]
             if digest(robot) != qualification.get("robot_sha256") or digest(suite) != evidence["suite_sha256"]:
                 reason = "Saved simulation inputs fail their qualification digests."
             else:
-                expected = next((r for r in cases if case_id is None or r.get("case") == case_id), None)
+                selected_key = CASE_GROUPS[case_group][1 if replay_resolution == "normal" else 2]
+                expected = next((r for r in evidence.get(selected_key, [])
+                                 if case_id is None or r.get("case") == case_id), None)
                 if expected is None:
-                    reason = "No stored result for the selected verification case."
+                    reason = "No stored " + replay_resolution + " result for the selected " + case_group + " case."
                 else:
                     try:
-                        row["replay"] = replay_program(robot, suite, name, program, expected, programs)
+                        row["replay"] = replay_program(robot, suite, name, program, expected, programs,
+                                                        case_group=case_group)
+                        row["replay"]["resolution"] = replay_resolution
                     except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
                         reason = str(exc)
         row["replay_note"] = reason
         rows.append(row)
     coverage = qualification.get("coverage", {})
     return {
-        "schema": 1, "title": "Spider complete motion-bank evidence",
+        "schema": 2, "title": "Spider complete motion-bank evidence",
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "qualification_file": qualification_path.name, "qualification_available": bool(qualification),
         "stored_passed": qualification.get("passed") is True,
@@ -269,7 +320,13 @@ def build_report(path, *, no_replay=False, case_id=None, actions=None):
         "required_names": required, "coverage": coverage,
         "complete_program_set": set(required).issubset(programs),
         "packing_error": qualification.get("packing_error"),
-        "actions": rows, "selected_case": case_id,
+        "actions": rows, "selected_case": case_id, "selected_group": case_group,
+        "selected_resolution": replay_resolution,
+        "complete_case_evidence": all(r["complete_case_evidence"] for r in rows if r["required"]),
+        "observed_full_pass": qualification.get("passed") is True
+                              and all(r["status"] == "passed" for r in rows if r["required"]),
+        "has_training_evidence": any(r["case_groups"]["training"]["normal_total"]
+                                     or r["case_groups"]["training"]["fine_total"] for r in rows),
         "source": {"matches": source_match, "changed_files": changed,
                    "evaluated": saved_source, "current": current_source,
                    "evaluated_runtime": qualification.get("runtime_versions", {}),
@@ -298,12 +355,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bank", type=Path, help="Bank .mb01/.mb path or export stem")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--case", dest="case_id", help="One saved verification case for every replay")
+    parser.add_argument("--case", dest="case_id", help="One saved case in the selected group for every replay")
+    parser.add_argument("--group", dest="case_group", choices=CASE_GROUPS, default="verification",
+                        help="Case group used for the actual replay (tables always retain both)")
+    parser.add_argument("--resolution", dest="replay_resolution", choices=("normal", "fine"), default="normal",
+                        help="Saved integration resolution used for actual replay")
     parser.add_argument("--actions", nargs="+", help="Replay only these names; the evidence table still shows all actions")
     parser.add_argument("--no-replay", action="store_true", help="Render stored evidence without rerunning physics")
     args = parser.parse_args()
     output, data = write_report(args.bank, args.output, no_replay=args.no_replay,
-                                case_id=args.case_id, actions=args.actions)
+                                case_id=args.case_id, actions=args.actions,
+                                case_group=args.case_group, replay_resolution=args.replay_resolution)
     count = sum(r["replay"] is not None for r in data["actions"])
     print(f"{output}: {len(data['actions'])} actions, {count} verified replays; hardware unverified")
 

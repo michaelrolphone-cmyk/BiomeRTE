@@ -12,6 +12,7 @@ from maneuvers import Body, JUMP_CLEARANCE
 from playback import maneuver_program, sample_program
 from export_bank import ALL_ACTIONS, generate, skill_sources, qualify_programs
 from skills import FAMILIES, configuration
+import skills
 import named_actions
 
 
@@ -50,6 +51,28 @@ class AllMotionTests(unittest.TestCase):
         self.assertNotIn("zero", ALL_ACTIONS)
         spec = configuration(self.robot, self.suite, 101, 4)
         self.assertEqual(set(spec["actions"]), set(ALL_ACTIONS))
+
+    def test_training_uses_exact_compression_at_both_physics_steps(self):
+        # This trained dense-program winner lost a known low-output swing
+        # after compression. Its compressed artifact must participate in
+        # future search fitness, not first appear at final export.
+        suite = json.loads((HERE / "profiles/carpet_v3.json").read_text())
+        case = next(row for row in suite["train"] if row["id"] == "known-v2-low-output")
+        suite = {**suite, "train": [case], "holdout": [suite["holdout"][0]]}
+        params = dict(duty=.870321, front_ratio=1.12131, lift_deg=51.523928,
+                      lift_share=.352374, lower_share=.212214, period_s=4.220222,
+                      rear_phase=.212502, side_bias=.139423, stance_deg=-4,
+                      stride_deg=45.563705, sweep_deg=3.039275, weight_shift_deg=26.205415)
+        spec = configuration(self.robot, suite, 101, 4, ["shift_right"])
+        skills.initialize(spec)
+        result = skills.assess(("shift_right", params))
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["passes"], 0)
+        self.assertEqual({row["integration_ms"] for row in result["failed_cases"]}, {1., 2.})
+        self.assertTrue(all(row["case"] == case["id"] for row in result["failed_cases"]))
+        with self.assertRaisesRegex(ValueError, "both integration steps"):
+            configuration(self.robot, suite, 101, 4, ["shift_right"], playback={
+                "frame_ms": 20, "max_error_deg": 1., "physics_substeps": [10]})
 
     def test_incomplete_training_cannot_masquerade_as_complete_bank(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -118,13 +141,19 @@ class AllMotionTests(unittest.TestCase):
         # separate physical criterion; it is not inferred from this target.
 
     def test_parallel_qualification_retains_identical_failed_jump_evidence(self):
-        suite = {**self.suite, "holdout": [self.suite["holdout"][0]]}
+        suite = {**self.suite, "holdout": [self.suite["holdout"][0]],
+                 "train": [self.suite["train"][0]]}
         params = {k: v[2] for k, v in JUMP_CLEARANCE.items()}
         programs = {"jump": maneuver_program(self.robot, "jump", params)}
         serial = qualify_programs(self.robot, suite, programs)
         parallel = qualify_programs(self.robot, suite, programs, workers=2)
         self.assertEqual(serial, parallel)
         self.assertEqual(len(parallel["actions"]["jump"]["fine_cases"]), 1)
+        result = parallel["actions"]["jump"]
+        for key in ("training_cases", "training_fine_cases"):
+            self.assertEqual(len(result[key]), 1)
+            self.assertEqual(result[key][0]["case"], suite["train"][0]["id"])
+            self.assertEqual(result[key][0]["group"], "training")
 
 
 if __name__ == "__main__":

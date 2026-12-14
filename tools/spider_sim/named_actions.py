@@ -104,7 +104,7 @@ def program(robot, name, params=None):
         out[:, 0] = np.clip(out[:, 0], -42, 42)
         return out
 
-    def relocate(leg, hip):
+    def relocate(leg, hip, terminal_knee=-10):
         nonlocal q
         t = p["tempo_ms"]
         raised = shifted(q, leg)
@@ -113,9 +113,12 @@ def program(robot, name, params=None):
         add(raised, 1.5 * t)
         raised[leg, 0] = hip
         add(raised, t)
-        raised[leg, 1] = -10
+        raised[leg, 1] = terminal_knee
         add(raised, 1.5 * t)
         q[leg, 0] = hip
+        # Keep an already replanted leg in its terminal geometry while the
+        # next leg unloads. Sleep must not extend all four loaded knees last.
+        q[leg, 1] = terminal_knee
         add(q, t)
 
     def wave(leg):
@@ -144,7 +147,7 @@ def program(robot, name, params=None):
     elif name == "sleep":
         add(q, 500)
         for leg, sign in enumerate((-1, 1, 1, -1)):
-            relocate(leg, sign * p["splay_deg"])
+            relocate(leg, sign * p["splay_deg"], -p["extension_deg"])
         q[:, 1] = -p["extension_deg"]
         add(q, 2 * p["tempo_ms"])
     elif name in ("hello", "fighting"):
@@ -530,9 +533,13 @@ def assess_stand(body, params=None, record=False, program_override=None,
 
 
 def evaluate_program(robot, suite, name, candidate, start_programs=None):
-    cases, fine_cases = [], []
-    for substeps, results in ((10, cases), (20, fine_cases)):
-        for case in suite["holdout"]:
+    results = {key: [] for key in ("cases", "fine_cases", "training_cases", "training_fine_cases")}
+    for group, result_key, label, substeps in (
+            ("holdout", "cases", "verification", 10),
+            ("holdout", "fine_cases", "verification", 20),
+            ("train", "training_cases", "training", 10),
+            ("train", "training_fine_cases", "training", 20)):
+        for case in suite.get(group, []):
             scene = {"qualification": suite.get("qualification", {}),
                      **suite["terrains"][case["terrain"]], **case}
             body = Body(robot, scene, substeps)
@@ -541,10 +548,10 @@ def evaluate_program(robot, suite, name, candidate, start_programs=None):
                                    start_names=("lie", "sleep", "dance2", "dance3"))
             else:
                 row = trial(body, name, program_override=candidate)
-            row.update(integration_ms=body.model.opt.timestep * 1000, servo_tick_ms=10)
-            results.append(row)
-    return dict(passed=bool(cases) and all(r["passed"] for r in cases + fine_cases),
-                cases=cases, fine_cases=fine_cases, cycles=1,
+            row.update(integration_ms=body.model.opt.timestep * 1000, servo_tick_ms=10, group=label)
+            results[result_key].append(row)
+    return dict(passed=bool(results["cases"]) and all(r["passed"] for rows in results.values() for r in rows),
+                **results, evaluation_scope="training_and_verification", cycles=1,
                 frame_ms=candidate.get("frame_ms", 20),
                 starting_scope="stand plus declared pose transitions" if name == "stand" else "stand",
                 assumptions=suite.get("assumptions", "Unmeasured geometry/contact/actuator priors"),
