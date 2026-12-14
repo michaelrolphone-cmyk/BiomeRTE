@@ -25,9 +25,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/identity.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody. Placement-bound output handoff and operator custody. Drive acknowledgments include the validated resource from their bound descriptor. Retain held and re-fenced control reservations during old stream teardown and honor passive lease continuations.",
+      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody. Placement-bound output handoff and operator custody. Drive acknowledgments include the validated resource from their bound descriptor. Keep persistent control reservations for the running owner lifetime across stream recovery, including failed or stale lease observations, and honor passive lease continuations.",
       "bytes": 20650,
-      "packaged_sha256": "b0e8e653a071e6737fb43cfe57747d37c424c0d98e6332c6ec770d846afdb13f",
+      "packaged_sha256": "35cdd71c9bb76472dc6294e0b2b3875ef4fc4330c25ef2a0f28f27130e6feeb9",
       "path": "biomerte/rover.py",
       "sha256": "9a47811b473fa385a724d910024ac319010b7ef43b259859ebb2b2c93bda3af1",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/biomerte/rover.py"

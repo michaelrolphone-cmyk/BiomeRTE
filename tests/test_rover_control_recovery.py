@@ -40,9 +40,9 @@ class ControlOwnerRecovery(unittest.IsolatedAsyncioTestCase):
                     generation=current['generation'])
         return controller.call('cap.lease', lease=descriptor['lease'])
 
-    async def recovery(self, implementation, state, shutdown=False):
+    async def recovery(self, implementation, state, shutdown=False, lease_reply=None):
         controller = self.controller()
-        events, replacement = [], {}
+        events, replacement, observed = [], {}, {}
         ready = asyncio.Event()
         test = self
 
@@ -62,9 +62,16 @@ class ControlOwnerRecovery(unittest.IsolatedAsyncioTestCase):
                     controller.call('cap.fenced', provider='test', lease=lease['id'],
                         generation=lease['generation'])
                     return controller.call('cap.lease', lease=lease['id'])
+                if operation == 'cap.lease' and lease_reply:
+                    if lease_reply == 'unavailable':
+                        raise ConnectionError('Lease observation temporarily unavailable')
+                    # An actual response sampled before re-fencing can arrive
+                    # after the controller has already recovered the owner.
+                    return dict(observed)
                 return controller.call(operation, **args)
 
             async def maintain_lane(self, descriptor, lane):
+                observed.update(controller.call('cap.lease', lease=descriptor['lease']))
                 replacement.update(test.replacement(controller, descriptor, state))
                 ready.set()
                 if shutdown:
@@ -89,6 +96,16 @@ class ControlOwnerRecovery(unittest.IsolatedAsyncioTestCase):
             for state in ('held', 'fencing', 'bound'):
                 with self.subTest(runtime=implementation.__module__, state=state):
                     current, replacement, events = await self.recovery(implementation, state)
+                    self.assertEqual((current['state'], current['generation']),
+                                     (replacement['state'], replacement['generation']))
+                    self.assertFalse(any(op in ('stream.close', 'cap.release') for op, _ in events))
+
+    async def test_recovery_does_not_release_after_unavailable_or_stale_lease_observation(self):
+        for implementation in IMPLEMENTATIONS:
+            for reply in ('unavailable', 'sampled_before_refence'):
+                with self.subTest(runtime=implementation.__module__, reply=reply):
+                    current, replacement, events = await self.recovery(
+                        implementation, 'bound', lease_reply=reply)
                     self.assertEqual((current['state'], current['generation']),
                                      (replacement['state'], replacement['generation']))
                     self.assertFalse(any(op in ('stream.close', 'cap.release') for op, _ in events))
@@ -163,7 +180,7 @@ class ControlOwnerRecovery(unittest.IsolatedAsyncioTestCase):
         from websockets.asyncio.server import serve
 
         async def until(predicate):
-            for _ in range(200):
+            for _ in range(500):
                 if predicate():
                     return
                 await asyncio.sleep(.01)
@@ -225,6 +242,25 @@ class ControlOwnerRecovery(unittest.IsolatedAsyncioTestCase):
                                 owner.desired(mask)
                             self.assertEqual(owner.descriptors[CONTRACT]['id'], grant['id'])
                         self.assertEqual(sum(op == 'cap.acquire' for op, _ in calls), 1)
+                        self.assertFalse(any(op in ('stream.close', 'cap.release') for op, _ in calls))
+                        replacement = self.replacement(controller, grant, 'bound')
+                        await until(lambda: owner.descriptors.get(CONTRACT, {}).get('generation') == replacement['generation'])
+                        recovered = owner.descriptors[CONTRACT]
+                        self.assertEqual(recovered['subscription_lease'], grant['subscription_lease'])
+                        current = controller.call('cap.lease', lease=recovered['subscription_lease'])
+                        self.assertEqual((current['state'], current['generation']),
+                                         ('bound', replacement['generation']))
+                        attachment = controller.call('stream.attach', session=recovered['id'], role='provider')
+                        headers = {'Authorization': 'Stream ' + attachment['attachment_credential']}
+                        async with connect(base + '/' + attachment['id'] + '/control', additional_headers=headers) as peer:
+                            await until(lambda: owner.control_ready)
+                            with self.assertRaises(asyncio.TimeoutError):
+                                await asyncio.wait_for(peer.recv(), .05)
+                            owner.desired(8, 500)
+                            value = json.loads(await asyncio.wait_for(peer.recv(), 1))
+                            self.assertEqual(value['outputs'], {'mask': 8})
+                            self.assertGreater(value['sequence'], previous)
+                        self.assertEqual(sum(op == 'cap.acquire' for op, _ in calls), 2)
                         self.assertFalse(any(op in ('stream.close', 'cap.release') for op, _ in calls))
                     finally:
                         await owner.close()

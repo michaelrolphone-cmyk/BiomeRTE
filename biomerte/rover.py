@@ -179,8 +179,13 @@ class Rover:
                     if descriptor is not None and 'map' in descriptor.get('lanes', []):
                         self.map_head = None
                         self.broadcast('map', json.dumps({'type':'snapshot_required'}))
-                preserve_reservation = retain_subscription
-                if lease is not None and not self.closed:
+                # A transport failure does not end this persistent control
+                # owner's lifetime. Its stable acquisition task reconciles the
+                # reservation on retry; only shutdown relinquishes control.
+                keep_control = (not self.closed and contract in
+                    ('device.outputs.stream:1', 'robot.motion.stream:1'))
+                preserve_reservation = retain_subscription or keep_control
+                if lease is not None and not self.closed and not keep_control:
                     try:
                         current = await self.call('cap.lease', lease=lease['id'])
                         preserve_reservation = (current['state'] == 'bound' and retain_subscription or

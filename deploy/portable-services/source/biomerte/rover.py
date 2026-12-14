@@ -241,7 +241,12 @@ class Rover:
                 # This native identity keeps its vision reservation across
                 # transient router errors and replacement stream epochs.
                 keep_vision = retain_subscription or (contract == 'robot.vision.stream:1' and resume is not None and not self.closed)
-                preserve_reservation = keep_vision
+                # A transport failure does not end this persistent control
+                # owner's lifetime. Its stable acquisition task reconciles the
+                # reservation on retry; only shutdown relinquishes control.
+                keep_control = (not self.closed and contract in
+                    ('device.outputs.stream:1', 'robot.motion.stream:1'))
+                preserve_reservation = keep_vision or keep_control
                 if lease is not None and not self.closed and not preserve_reservation:
                     try:
                         current = await self.call('cap.lease', lease=lease['id'])
