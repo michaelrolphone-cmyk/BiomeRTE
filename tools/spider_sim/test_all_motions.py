@@ -7,9 +7,10 @@ import unittest
 import numpy as np
 
 from experiment import HERE, load_inputs
-from gaits import BOUNDS, LOCOMOTION_BOUNDS, locomotion_targets, targets
+from gaits import BOUNDS, LOCOMOTION_BOUNDS, PLANT, locomotion_targets, targets
+from maneuvers import Body, JUMP_CLEARANCE
 from playback import maneuver_program, sample_program
-from export_bank import ALL_ACTIONS, generate
+from export_bank import ALL_ACTIONS, generate, skill_sources
 from skills import FAMILIES, configuration
 import named_actions
 
@@ -65,6 +66,47 @@ class AllMotionTests(unittest.TestCase):
                 generate(forward, skills)
             subset = generate(forward, skills, actions=["forward"])
             self.assertEqual(set(subset), {"forward"})
+
+    def test_independent_action_runs_keep_sources_and_reject_ambiguity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = []
+            for i, name in enumerate(("backward", "hello")):
+                root = Path(tmp) / str(i)
+                root.mkdir()
+                spec = {"robot": self.robot, "suite": self.suite,
+                        "source": {"controller.py": "source-" + str(i)}}
+                (root / "skills-config.json").write_text(json.dumps(spec))
+                (root / "skills-state.json").write_text(json.dumps({
+                    "generation": i + 1, "best": {name: {"params": {"example": i}}}}))
+                roots.append(root)
+            winners, provenance = skill_sources(roots, self.robot)
+            self.assertEqual(set(winners), {"backward", "hello"})
+            self.assertEqual(provenance["backward"]["spec"]["source"]["controller.py"], "source-0")
+            self.assertEqual(provenance["hello"]["generation"], 2)
+            with self.assertRaisesRegex(ValueError, "ambiguous action"):
+                skill_sources([roots[0], roots[0]], self.robot)
+
+    def test_jump_push_off_dwell_reaches_low_output_servo_before_tuck(self):
+        params = {k: v[2] for k, v in JUMP_CLEARANCE.items()}
+        scene = {"id": "low-output-timing", **self.suite["terrains"]["rug"], "power": .5}
+        controls = []
+        for hold in (0., params["extension_hold"]):
+            p = {**params, "extension_hold": hold}
+            playback = sample_program(maneuver_program(self.robot, "jump", p), repeat=False)
+            body = Body(self.robot, scene).reset()
+            low = 90.
+            end = .5 + p["thrust"] + hold + .02
+            for time, row in zip(playback["times_ms"], playback["targets_deg"]):
+                if time / 1000 > end:
+                    break
+                q = (np.asarray(row) - PLANT)[body.channels] * body.sign
+                body.tick(q, dt=.01, measure_feet=False)
+                low = min(low, float(np.max(np.rad2deg(body.d.ctrl)[1::2])))
+            controls.append(low)
+        self.assertGreater(controls[0], -15.)
+        self.assertLess(controls[1], -20.)
+        # This asserts the actuator command reaches push-off. Flight remains a
+        # separate physical criterion; it is not inferred from this target.
 
 
 if __name__ == "__main__":

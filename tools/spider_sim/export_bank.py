@@ -50,6 +50,29 @@ def runtime_versions():
     return versions
 
 
+def skill_sources(paths, robot):
+    """Combine disjoint action searches without losing their source provenance."""
+    if paths is None:
+        return {}, {}
+    if isinstance(paths, (str, Path)):
+        paths = [Path(paths)]
+    best, sources = {}, {}
+    for path in map(Path, paths):
+        spec = json.loads((path / "skills-config.json").read_text())
+        if spec["robot"] != robot:
+            raise ValueError("forward and skill robot profiles differ")
+        state = json.loads((path / "skills-state.json").read_text())
+        for name, winner in state["best"].items():
+            if name in best:
+                raise ValueError("ambiguous action appears in multiple skills runs: " + name)
+            if name not in ALL_ACTIONS:
+                raise ValueError("unregistered skills action: " + name)
+            best[name] = winner
+            sources[name] = {"run": str(path), "config_sha256": digest(spec),
+                             "generation": state["generation"], "spec": spec}
+    return best, sources
+
+
 def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None,
              max_error_deg=None):
     """Inspect historical winners without claiming qualification or writing a bank."""
@@ -61,9 +84,7 @@ def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None
     params = json.loads((forward / "state.json").read_text())["best"]["params"]
     out = {"forward": forward_program(robot, params, frame_ms)}
     if skills:
-        if json.loads((skills / "skills-config.json").read_text())["robot"] != robot:
-            raise ValueError("forward and skill robot profiles differ")
-        best = json.loads((skills / "skills-state.json").read_text())["best"]
+        best, _ = skill_sources(skills, robot)
         # A complete bank is the default. A missing action is an error, never
         # an implicit factory fallback advertised as a trained replacement.
         requested = ALL_ACTIONS if actions is None else actions
@@ -109,6 +130,9 @@ def qualify_programs(robot, suite, programs, *, evaluator=None, action_suites=No
               "qualification_source": source_fingerprint(),
               "runtime_versions": runtime_versions(),
               "robot_sha256": digest(robot), "requested_actions": sorted(programs),
+              "inputs": {"robot": robot, "suites": {
+                  digest(selected): selected for selected in
+                  [suite, *(action_suites or {}).values()]}},
               "actions": {}}
     try:
         data = pack(programs)
@@ -118,8 +142,9 @@ def qualify_programs(robot, suite, programs, *, evaluator=None, action_suites=No
     report.update(artifact_sha256=hashlib.sha256(data).hexdigest(), artifact_bytes=len(data),
                   total_frames=sum(len(p["frames"]) for p in programs.values()))
     if evaluator is None:
+        from functools import partial
         from exported_qualification import evaluate_exported_program
-        evaluator = evaluate_exported_program
+        evaluator = partial(evaluate_exported_program, bank=programs)
     for name, program in programs.items():
         selected = (action_suites or {}).get(name, suite)
         try:
@@ -159,7 +184,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("forward", type=Path)
     p.add_argument("output", type=Path)
-    p.add_argument("--skills", type=Path)
+    p.add_argument("--skills", type=Path, nargs="+",
+                   help="One or more disjoint action searches; every action keeps its original provenance")
     p.add_argument("--include-jump", action="store_true")
     p.add_argument("--max-error-deg", type=float,
                    help="Explicit keyframe compression tolerance; compressed bytes are requalified")
@@ -184,9 +210,9 @@ def main():
     spec = json.loads((args.forward / "config.json").read_text())
     action_suites = {}
     if args.skills:
-        skill_spec = json.loads((args.skills / "skills-config.json").read_text())
-        skill_best = json.loads((args.skills / "skills-state.json").read_text())["best"]
-        action_suites = {name: skill_spec["suite"] for name in motions if name in skill_best}
+        skill_best, sources = skill_sources(args.skills, spec["robot"])
+        action_suites = {name: row["spec"]["suite"] for name, row in sources.items()
+                         if name in motions}
     report = qualify_programs(spec["robot"], spec["suite"], motions, action_suites=action_suites)
     report["coverage"] = {
         "required_motion_names": list(ALL_ACTIONS), "included": list(motions),
@@ -197,12 +223,17 @@ def main():
     report["compression"] = {name: p.get("compression") for name, p in motions.items()}
     report["training_source"] = {"forward": spec.get("source", {})}
     if args.skills:
-        report["training_source"]["skills"] = skill_spec.get("source", {})
+        report["training_source"]["skills"] = {
+            name: {"run": row["run"], "config_sha256": row["config_sha256"],
+                   "generation": row["generation"], "source": row["spec"].get("source", {})}
+            for name, row in sources.items() if name in motions}
         report["action_training_source"] = {
             name: "skills" if name in skill_best else "forward" for name in motions}
     report_path = args.output.with_suffix(".qualification.json")
     if not report["passed"]:
         report["output_existing_untouched"] = args.output.exists()
+        args.output.with_suffix(".candidate.json").write_text(
+            json.dumps({"qualified": False, "programs": motions}, indent=2) + "\n")
         report_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
         print(f"Export rejected; exact playback did not qualify. Evidence: {report_path}", file=sys.stderr)
         return 1

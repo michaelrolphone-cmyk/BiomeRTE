@@ -49,10 +49,11 @@ JUMP = dict(
 # new search can hold the tucked feet during flight and time the landing
 # independently; no body force or kinematic launch is added.
 JUMP_CLEARANCE = {
-    "crouch": (15, 40, 28), "extension": (15, 35, 28),
-    "thrust": (.04, .20, .08), "tuck": (25, 60, 48),
+    "crouch": (15, 40, 28), "extension": (15, 35, 24),
+    "thrust": (.04, .28, .12), "tuck": (25, 60, 48),
     "soften": (.12, .40, .24), "tuck_time": (.04, .18, .08),
     "flight_hold": (.02, .22, .08),
+    "extension_hold": (.0, .30, .12),
 }
 
 
@@ -67,12 +68,17 @@ def gait(name, p, cycles=4):
         t = np.arange(130 if "flight_hold" in p else 80) / HZ
         end = 0.5 + p["thrust"]
         if "flight_hold" in p:
-            tucked = end + p["tuck_time"]
+            release = end + p.get("extension_hold", 0)
+            tucked = release + p["tuck_time"]
             landing = tucked + p["flight_hold"]
+            times = [0, .32, .5, end]
+            angles = [-10, p["crouch"], p["crouch"], -p["extension"]]
+            if release > end:
+                times.append(release)
+                angles.append(-p["extension"])
             pitch = np.interp(t,
-                [0, .32, .5, end, tucked, landing, landing + p["soften"], 2.1],
-                [-10, p["crouch"], p["crouch"], -p["extension"],
-                 p["tuck"], p["tuck"], -10, -10])
+                times + [tucked, landing, landing + p["soften"], 2.1],
+                angles + [p["tuck"], p["tuck"], -10, -10])
         else:
             pitch = np.interp(
                 t,
@@ -234,6 +240,9 @@ class Flight:
         self.rest = body.d.subtree_com[1, 2]
         self.run = self.longest = self.peak = self.clearance = self.landed = 0.0
         self.air_rise = self.air_gap = 0.0
+        self.peak_com_rise = self.peak_upward_velocity = 0.0
+        self.peak_min_gap = -float("inf")
+        self.previous_com = self.rest
         self.dt = body.model.opt.timestep
 
     def observe(self, body):
@@ -242,6 +251,11 @@ class Flight:
         local_ground = ground_height_mm(toe[:, :2], body.scene) / 1000
         pile = body.scene.get("pile_mm", 0) / 1000
         gap = float(np.min(toe[:, 2] - body.model.geom_size[body.toes, 0] - local_ground - pile))
+        com = float(d.subtree_com[1, 2])
+        self.peak_com_rise = max(self.peak_com_rise, com - self.rest)
+        self.peak_upward_velocity = max(self.peak_upward_velocity, (com - self.previous_com) / self.dt)
+        self.previous_com = com
+        self.peak_min_gap = max(self.peak_min_gap, gap)
         if d.ncon == 0 and gap > 0:
             self.run += self.dt
             self.landed = 0.0
@@ -279,6 +293,9 @@ class Flight:
             gap_mm=1000 * self.clearance,
             stable=bool(stable),
             passed=bool(ok),
+            peak_com_rise_mm=1000 * self.peak_com_rise,
+            peak_upward_com_velocity_mm_s=1000 * self.peak_upward_velocity,
+            peak_min_toe_gap_mm=1000 * self.peak_min_gap,
         )
 
 
@@ -318,6 +335,12 @@ def score_trial(body, name, flight=None):
             - r["tilt_deg"]
             + (30 if r["passed"] else 0)
         )
+        if not r["passed"]:
+            # Even grounded attempts retain measured preflight information.
+            # A flat zero for every buried-foot attempt gives the optimizer no
+            # way to discover a useful push-off. Acceptance stays unchanged.
+            score += (.5 * float(np.clip(r["peak_min_toe_gap_mm"], -30, 30))
+                      + .02 * min(r["peak_upward_com_velocity_mm_s"], 300))
     elif name in ("cw", "ccw"):
         turn = yaw * (1 if name == "ccw" else -1)
         drift = math.hypot(x, y)

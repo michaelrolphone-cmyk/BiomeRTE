@@ -7,10 +7,10 @@ from maneuvers import Body, Flight, score_trial
 from playback import sample_program
 
 
-def evaluate_exported_program(robot, suite, name, program):
+def evaluate_exported_program(robot, suite, name, program, *, bank=None):
     import named_actions
     if name in named_actions.NAMES:
-        return named_actions.evaluate_program(robot, suite, name, program)
+        return named_actions.evaluate_program(robot, suite, name, program, start_programs=bank)
     direction = {"turn_left": "ccw", "turn_right": "cw",
                  "shift_left": "left", "shift_right": "right",
                  "backward": "back"}.get(name, name)
@@ -58,4 +58,5 @@ def evaluate_exported_program(robot, suite, name, program):
         "frame_ms": program.get("frame_ms", 20),
         "assumptions": suite.get("assumptions", robot.get("sources", {}).get("assumptions", "")),
         "hardware_status": "unverified",
+        "starting_state": "stand",
     }

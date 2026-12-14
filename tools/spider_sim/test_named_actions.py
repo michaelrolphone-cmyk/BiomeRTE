@@ -49,8 +49,46 @@ class NamedActionTests(unittest.TestCase):
                 q[2, 0] = hip
                 observer.sample(q, [0] * 4, [True] * 4, .06, 0., 0., .01,
                                 commanded_knees=[-10] * 4)
-        observer.sample(stand, [0] * 4, [True] * 4, .06, 0., 0., .01)
+        for _ in range(15):
+            observer.sample(stand, [0] * 4, [True] * 4, .06, 0., 0., .01)
         return named.evaluate(body, "hello", observer, stand.reshape(8))
+
+    def reposition_samples(self, *, dragging=False, replant_before_drag=False):
+        body, observer, q = self.fixture()
+        remained_open = []
+        for leg, sign in enumerate((-1, 1, 1, -1)):
+            intent = np.zeros(4, dtype=bool)
+            intent[leg] = True
+            endpoints = np.full(4, np.nan)
+            endpoints[leg] = sign * 28
+            goal = q[:, 0].copy()
+            goal[leg] = sign * 28
+            q[leg, 1] = 54
+            for hip in np.linspace(0, 12 if dragging else 28, 31):
+                q[leg, 0] = sign * hip
+                gaps, contacts = [0] * 4, [True] * 4
+                gaps[leg], contacts[leg] = 20, False
+                observer.sample(q, gaps, contacts, .06, 0., 0., .01,
+                                q[:, 1], goal, intent, endpoints)
+            no_intent = np.zeros(4, dtype=bool)
+            if dragging:
+                q[leg, 1] = -10 if replant_before_drag else 20
+                for _ in range(15):
+                    observer.sample(q, [0] * 4, [True] * 4, .06, 0., 0., .01,
+                                    [-10] * 4, goal, no_intent, np.full(4, np.nan))
+                remained_open.append(bool(observer.lift_active[leg]))
+                for hip in np.linspace(12, 28, 17)[1:]:
+                    q[leg, 0] = sign * hip
+                    observer.sample(q, [0] * 4, [True] * 4, .06, 0., 0., .01,
+                                    [-10] * 4, goal, no_intent, np.full(4, np.nan))
+            q[leg, 1] = -10
+            for _ in range(15):
+                observer.sample(q, [0] * 4, [True] * 4, .06, 0., 0., .01,
+                                [-10] * 4, goal, no_intent, np.full(4, np.nan))
+        q[:, 1] = -28
+        observer.sample(q, [0] * 4, [True] * 4, .06, 0., 0., .01,
+                        q[:, 1], q[:, 0], [False] * 4, [float("nan")] * 4)
+        return body, observer, q, remained_open
 
     def test_all_nine_builders_have_real_bounded_sparse_finite_programs(self):
         from export_bank import pack
@@ -117,6 +155,44 @@ class NamedActionTests(unittest.TestCase):
         self.assertFalse(evidence["passed"])
         self.assertFalse(evidence["named_checks"]["wave_motion_clear_of_pile"])
 
+    def test_reposition_drag_is_not_hidden_by_an_earlier_clear_segment(self):
+        body, observation, q, _ = self.reposition_samples()
+        self.assertTrue(named.evaluate(body, "sleep", observation, q.reshape(8))["passed"])
+        for replant_first in (False, True):
+            body, observation, q, remained_open = self.reposition_samples(
+                dragging=True, replant_before_drag=replant_first)
+            self.assertTrue(all(remained_open))
+            for action in ("sleep", "dance2", "dance3"):
+                result = named.evaluate(body, action, observation, q.reshape(8))
+                self.assertFalse(result["passed"])
+                self.assertFalse(result["named_checks"]["reposition_motion_clear_of_pile"])
+                np.testing.assert_allclose(result["named_evidence"]["lift_low_clearance_motion_fraction"],
+                                           [16 / 28] * 4)
+
+    def test_intent_comes_from_exact_commands_and_excludes_constant_hip_body_rock(self):
+        from gaits import PLANT
+        from playback import sample_program
+        candidate = named.program(self.robot, "dance3")
+        sampled = sample_program(candidate, repeat=False, tick_ms=10)
+        body = Body(self.robot, dict(id="intent", friction=1.1, contact_ms=13))
+        joints = (np.asarray(sampled["targets_deg"]) - PLANT)[:, body.channels] * body.sign
+        intent, endpoints = named.release_plan(joints)
+        rocking_begins = sum(row[8] for row in candidate["frames"][:21])
+        self.assertTrue(np.all(intent.any(axis=0)))
+        self.assertFalse(np.any(intent[np.asarray(sampled["times_ms"]) >= rocking_begins]))
+        for leg, expected in enumerate((-22, -22, 22, 22)):
+            np.testing.assert_array_equal(np.unique(endpoints[intent[:, leg], leg]), [expected])
+
+    def test_planted_body_rock_is_not_misclassified_as_another_reposition(self):
+        scene = dict(id="named-rock-control", friction=1.1, contact_ms=13,
+                     pile_mm=6, fiber_force_n=.8, fiber_stiffness_n_m=150, power=.85)
+        result = named.trial(Body(self.robot, scene), "dance3")
+        self.assertTrue(result["passed"])
+        evidence = result["named_evidence"]
+        self.assertEqual(evidence["completed_repositions"], [1] * 4)
+        self.assertTrue(all(x <= .25 for x in evidence["lift_low_clearance_motion_fraction"]))
+        self.assertFalse(any(evidence["unfinished_lifts"]))
+
     def test_exact_named_pose_observes_every_substep_and_holds_its_final_target(self):
         scene = dict(id="named-pose-control", friction=1.1, contact_ms=13,
                      pile_mm=6, fiber_force_n=.8, fiber_stiffness_n_m=150, power=.85)
@@ -135,6 +211,66 @@ class NamedActionTests(unittest.TestCase):
             self.assertEqual(len(observations), round(body.time / body.model.opt.timestep))
             self.assertGreater(float(np.min(np.rad2deg(body.d.qpos[7:])[1::2])), 20)
             self.assertEqual(result["named_evidence"]["measurement_interval_ms"], 20 / substeps)
+
+    def test_persistent_stand_preserves_state_anchors_and_previous_first_target(self):
+        from gaits import PLANT
+        scene = dict(id="persistent-stand-control", friction=1.1, contact_ms=13,
+                     pile_mm=6, fiber_force_n=.8, fiber_stiffness_n_m=150, power=.85)
+        body = Body(self.robot, scene)
+        prior = named.reference_program("lie")
+        named.trial(body, "lie", program_override=prior)
+        arrays = {key: getattr(body.d, key).copy() for key in ("qpos", "qvel", "ctrl")}
+        old_time, old_height = body.d.time, body.d.qpos[2]
+        carpet = body.carpet
+        anchors = [None if x is None else x.copy() for x in carpet.anchors]
+        named.reset_measurements(body)
+        for key, expected in arrays.items():
+            np.testing.assert_array_equal(getattr(body.d, key), expected)
+        self.assertEqual(body.d.time, old_time)
+        self.assertIs(body.carpet, carpet)
+        for actual, expected in zip(carpet.anchors, anchors):
+            if expected is None:
+                self.assertIsNone(actual)
+            else:
+                np.testing.assert_array_equal(actual, expected)
+        observed = []
+        original_tick = body.tick
+
+        def first_tick(q, *args, **kwargs):
+            if not observed:
+                for key, expected in arrays.items():
+                    np.testing.assert_array_equal(getattr(body.d, key), expected)
+                expected = (np.array(prior["frames"][-1][:8]) - PLANT)[body.channels] * body.sign
+                np.testing.assert_array_equal(q, expected)
+                observed.append(True)
+            return original_tick(q, *args, **kwargs)
+
+        with patch.object(body, "reset", side_effect=AssertionError("Hidden physical reset")):
+            with patch.object(body, "tick", first_tick):
+                result = named.trial(body, "stand", reset=False, start_angles=prior["frames"][-1][:8])
+        self.assertTrue(observed)
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["starting_state"], "preserved_physical_state")
+        self.assertGreater(body.d.qpos[2] - old_height, .01)
+        body.failed = True
+        named.reset_measurements(body)
+        self.assertTrue(body.failed)
+
+    def test_stand_training_includes_actual_lie_and_sleep_transitions(self):
+        scene = dict(id="stand-training-control", friction=1.1, contact_ms=13,
+                     pile_mm=6, fiber_force_n=.8, fiber_stiffness_n_m=150, power=.85)
+        result = named.assess_stand(Body(self.robot, scene))
+        self.assertTrue(result["passed"])
+        self.assertEqual([r["from_action"] for r in result["transitions"]], ["lie", "sleep"])
+        for row in result["transitions"]:
+            self.assertTrue(row["preparation"]["stable_terminal_pose"])
+            self.assertEqual(row["starting_state"], "preserved_physical_state")
+            self.assertEqual(row["starting_target_deg"], named.reference_program(row["from_action"])["frames"][-1][:8])
+        # Preparing the old sleep endpoint does not certify its old dragging
+        # transition as a new qualified sleep action.
+        sleep = result["transitions"][1]
+        self.assertFalse(sleep["preparation"]["source_action_passed"])
+        self.assertTrue(sleep["passed"])
 
 
 if __name__ == "__main__":

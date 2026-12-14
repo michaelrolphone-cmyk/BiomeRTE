@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from clearance import ground_height_mm
+from clearance import FootClearance, ground_height_mm
 from gaits import PLANT, STAND, support_shift
 from maneuvers import Body
 from playback import sample_program, validate_program
@@ -211,6 +211,32 @@ def _subsequence(events, expected):
     return all(any(actual == wanted for actual in cursor) for wanted in expected)
 
 
+def release_plan(joint_commands):
+    """Identify relocation intent from the exact executed integer targets.
+
+    A raised-knee episode with a constant hip target is a supported body pose,
+    not an attempt to advance that foot. Eligibility comes from commands, while
+    all acceptance measurements still come from achieved joints and contacts.
+    """
+    q = np.asarray(joint_commands, dtype=float).reshape(-1, 4, 2)
+    active = np.zeros((len(q), 4), dtype=bool)
+    endpoints = np.full((len(q), 4), np.nan)
+    for leg in range(4):
+        start = None
+        for i in range(len(q) + 1):
+            raised = i < len(q) and q[i, leg, 1] > 2
+            if raised and start is None:
+                start = i
+            elif not raised and start is not None:
+                stop = min(i + 1, len(q))
+                hips = q[start:stop, leg, 0]
+                if np.ptp(hips) >= 8:
+                    active[start:stop, leg] = True
+                    endpoints[start:stop, leg] = hips[-1]
+                start = None
+    return active, endpoints
+
+
 class Observation:
     """Actual joints and contact at every physics substep, not GPIO intentions."""
     def __init__(self, body):
@@ -227,7 +253,15 @@ class Observation:
         self.lift_active = np.zeros(4, dtype=bool)
         self.lift_motion = np.zeros(4)
         self.lift_low_motion = np.zeros(4)
+        self.segment_motion = np.zeros(4)
+        self.segment_low_motion = np.zeros(4)
+        self.maximum_low_fraction = np.zeros(4)
+        self.completed_lifts = np.zeros(4, dtype=int)
+        self.replant_settle = np.zeros(4)
+        self.endpoint = np.zeros(4)
         self.last_hips = None
+        self.commanded_joint_goal = None
+        self.release_intent = self.release_endpoint = None
         self.corner_events, self.side_events, self.rear_events, self.height_events = [], [], [], []
         self.low_support_run = self.low_support_longest = self.max_tilt = 0.
         self.height_min = self.height_max = self.initial_height
@@ -236,9 +270,18 @@ class Observation:
         self.final_speed = float("inf")
         self.q = np.zeros((4, 2))
 
-    def sample(self, q, gaps_mm, contacts, height, tilt, speed, dt, commanded_knees=None):
+    def command(self, q, intent, endpoints):
+        self.commanded_joint_goal = np.asarray(q, dtype=float).reshape(4, 2)
+        self.release_intent = np.asarray(intent, dtype=bool)
+        self.release_endpoint = np.asarray(endpoints, dtype=float)
+
+    def sample(self, q, gaps_mm, contacts, height, tilt, speed, dt,
+               commanded_knees=None, commanded_hips=None,
+               release_intent=None, release_endpoints=None):
         self.q = np.asarray(q, dtype=float).reshape(4, 2)
         command = self.q[:, 1] if commanded_knees is None else np.asarray(commanded_knees)
+        hip_goal = self.q[:, 0] if commanded_hips is None else np.asarray(commanded_hips)
+        intent = command > 10 if release_intent is None else np.asarray(release_intent)
         movement = np.zeros(4) if self.last_hips is None else np.abs(self.q[:, 0] - self.last_hips)
         self.last_hips = self.q[:, 0].copy()
         self.contacts = np.asarray(contacts, dtype=bool)
@@ -250,14 +293,27 @@ class Observation:
         self.low_support_run = self.low_support_run + dt if self.final_contacts < 2 else 0.
         self.low_support_longest = max(self.low_support_longest, self.low_support_run)
         for i, (gap, contact) in enumerate(zip(gaps_mm, contacts)):
-            if command[i] > 10:
+            if intent[i] and not self.lift_active[i]:
                 self.lift_active[i] = True
+                self.segment_motion[i] = self.segment_low_motion[i] = 0
+                self.replant_settle[i] = 0
+                self.endpoint[i] = (hip_goal[i] if release_endpoints is None
+                                    else release_endpoints[i])
             if self.lift_active[i]:
                 self.lift_motion[i] += movement[i]
+                self.segment_motion[i] += movement[i]
                 if gap < 3 or contact:
                     self.lift_low_motion[i] += movement[i]
-                if command[i] <= 0 and contact and self.q[i, 1] <= 10:
+                    self.segment_low_motion[i] += movement[i]
+                converged = (abs(self.q[i, 0] - hip_goal[i]) <= 2 and
+                             (release_endpoints is None or abs(self.q[i, 0] - self.endpoint[i]) <= 2))
+                settled = command[i] <= 0 and contact and self.q[i, 1] <= 10 and converged
+                self.replant_settle[i] = self.replant_settle[i] + dt if settled else 0
+                if self.replant_settle[i] >= .1:
                     self.lift_active[i] = False
+                    self.completed_lifts[i] += 1
+                    fraction = self.segment_low_motion[i] / max(self.segment_motion[i], 1e-6)
+                    self.maximum_low_fraction[i] = max(self.maximum_low_fraction[i], fraction)
             if gap >= 3 and not contact:
                 self.free_run[i] += dt
                 self.free_longest[i] = max(self.free_longest[i], self.free_run[i])
@@ -288,9 +344,11 @@ class Observation:
         contacts = [bool(np.any(d.contact.geom == geom)) for geom in body.toes]
         q = (np.rad2deg(d.qpos[7:]) - body.bias).reshape(4, 2)
         tilt = math.degrees(math.acos(float(np.clip(d.xmat[1, 8], -1, 1))))
+        goal = ((np.rad2deg(d.ctrl) - body.bias).reshape(4, 2)
+                if self.commanded_joint_goal is None else self.commanded_joint_goal)
         self.sample(q, gaps, contacts, float(d.qpos[2]), tilt,
                     float(np.linalg.norm(d.qvel[:6])), m.opt.timestep,
-                    (np.rad2deg(d.ctrl) - body.bias)[1::2])
+                    goal[:, 1], goal[:, 0], self.release_intent, self.release_endpoint)
 
 
 def evaluate(body, name, observation, final_target):
@@ -299,7 +357,9 @@ def evaluate(body, name, observation, final_target):
         raise ValueError("No floor qualification for this reference/control action")
     o = observation
     span = o.maximum - o.minimum
-    low_fraction = o.lift_low_motion / np.maximum(o.lift_motion, 1e-6)
+    low_fraction = np.maximum(o.maximum_low_fraction,
+                             np.where(o.lift_active,
+                                      o.segment_low_motion / np.maximum(o.segment_motion, 1e-6), 0))
     final_error = float(np.max(np.abs(o.q.reshape(8) - final_target)))
     checks = dict(no_fall=not body.failed, supported=o.low_support_longest <= .05,
                   stable_finish=o.final_contacts >= 3 and o.final_speed < .1,
@@ -343,6 +403,11 @@ def evaluate(body, name, observation, final_target):
         checks["achieved_dance_motion"] = bool(np.min(span[:, 1]) >= 15 and o.max_tilt >= 3)
         quality.extend([min(1., len(events) / 6), min(1., float(np.min(o.free_span)) / 10),
                         min(1., o.max_tilt / 3)])
+    if name in ("sleep", "dance2", "dance3"):
+        checks["completed_repositioning"] = bool(np.all(o.completed_lifts >= 1)
+                                                and not np.any(o.lift_active) and np.all(o.contacts))
+        checks["reposition_motion_clear_of_pile"] = bool(np.all(low_fraction <= .25))
+        quality.append(min(1., .25 / max(.25, float(np.max(low_fraction)))))
     passed = all(checks.values())
     quality = max(0., min(quality))
     score = -500. if body.failed else 20. + 10 * quality - .05 * getattr(body, "time", 0) if passed else -100. + 80 * quality
@@ -357,6 +422,7 @@ def evaluate(body, name, observation, final_target):
                     longest_clear_ms=(1000 * o.free_longest).tolist(),
                     clear_hip_span_deg=o.free_span.tolist(), wave_crossings=o.wave_crossings.tolist(),
                     lift_low_clearance_motion_fraction=low_fraction.tolist(),
+                    completed_repositions=o.completed_lifts.tolist(),
                     unfinished_lifts=o.lift_active.tolist(),
                     corner_events=o.corner_events, side_events=o.side_events,
                     rear_events=o.rear_events, height_events=o.height_events,
@@ -365,40 +431,121 @@ def evaluate(body, name, observation, final_target):
     return result
 
 
-def trial(body, name, params=None, record=False, program_override=None):
+def reset_measurements(body, record=False):
+    """Begin another observation without changing physical state or anchors."""
+    if not hasattr(body, "d"):
+        raise ValueError("A persistent trial requires an initialized body")
+    body.origin = body.d.qpos[:3].copy()
+    body.last_yaw = body.yaw()
+    body.heading = 0.
+    body.max_tilt = math.degrees(math.acos(float(np.clip(body.d.xmat[1, 8], -1, 1))))
+    body.trace = [] if record else None
+    body.feet = FootClearance([leg["id"] for leg in body.robot["legs"]], body.scene)
+    body.time = 0.
+    # Keep failed, qpos/qvel/ctrl, contact state, snag and CarpetContact intact.
+    # Counter deltas can start afresh without discarding the retained anchors.
+    body.carpet.engagements[:] = [0] * len(body.carpet.engagements)
+    body.carpet.releases[:] = [0] * len(body.carpet.releases)
+
+
+def trial(body, name, params=None, record=False, program_override=None,
+          reset=True, start_angles=None):
     candidate = program(body.robot, name, params) if program_override is None else program_override
     if name not in NAMES:
         raise ValueError("Calibration zero is a supported-leg reference, not a carpet gesture")
-    sampled = sample_program(candidate, repeat=False, tick_ms=10)
-    body.reset(record)
+    if reset:
+        if start_angles is not None and list(start_angles) != list(STAND):
+            raise ValueError("A non-standing start requires preserved physical state")
+        body.reset(record)
+        start_angles = np.rint(STAND).astype(int).tolist()
+    else:
+        if start_angles is None:
+            raise ValueError("Persistent playback requires the previous final GPIO target")
+        reset_measurements(body, record)
+    sampled = sample_program(candidate, repeat=False, tick_ms=10, start_angles=start_angles)
     observation = Observation(body)
     commands = np.asarray(sampled["targets_deg"], dtype=float)
+    joints = (commands - PLANT)[:, body.channels] * body.sign
+    intent, endpoints = release_plan(joints)
     for i, row in enumerate(commands[:-1]):
         if body.failed:
             break
-        q = (row - PLANT)[body.channels] * body.sign
+        q = joints[i]
+        observation.command(q, intent[i], endpoints[i])
         dt = (sampled["times_ms"][i + 1] - sampled["times_ms"][i]) / 1000
         body.tick(q, observation, dt=dt)
     final_target = (commands[-1] - PLANT)[body.channels] * body.sign
+    observation.command(final_target, np.zeros(4, dtype=bool), np.full(4, np.nan))
     for _ in range(25):
         if body.failed:
             break
         body.tick(final_target, observation)
-    return evaluate(body, name, observation, final_target)
+    if not np.all(np.isfinite(observation.minimum)):
+        observation.observe(body)
+    result = evaluate(body, name, observation, final_target)
+    result.update(starting_state="stand" if reset else "preserved_physical_state",
+                  starting_target_deg=list(start_angles))
+    return result
 
 
-def evaluate_program(robot, suite, name, candidate):
+def assess_stand(body, params=None, record=False, program_override=None,
+                 start_programs=None, start_names=("lie", "sleep")):
+    """Stand training includes actual supported pose-to-stand transitions."""
+    candidate = program(body.robot, "stand", params) if program_override is None else program_override
+    result = trial(body, "stand", record=record, program_override=candidate)
+    transitions = []
+    for source_name in start_names:
+        if source_name not in ("lie", "sleep", "dance2", "dance3"):
+            raise ValueError("Undeclared stand transition source")
+        if start_programs is not None and source_name in start_programs:
+            source = start_programs[source_name]
+            provenance = "selected_bank_program"
+        elif source_name in POSES:
+            source = reference_program(source_name)
+            provenance = "compiled_factory_pose_reference"
+        else:
+            source = program(body.robot, source_name)
+            provenance = "designed_initial_pose_reference"
+        prepared = trial(body, source_name, program_override=source)
+        before = prepared["named_evidence"]
+        stable_start = (not prepared["failed"] and before["final_contact_count"] >= 3
+                        and before["final_speed"] < .1 and before["final_joint_error_deg"] <= 10)
+        row = trial(body, "stand", record=record, program_override=candidate,
+                    reset=False, start_angles=source["frames"][-1][:8])
+        row.update(from_action=source_name, start_program_provenance=provenance,
+                   preparation={"stable_terminal_pose": bool(stable_start),
+                                "source_action_passed": prepared["passed"],
+                                "source_failed": prepared["failed"],
+                                "final_joint_error_deg": before["final_joint_error_deg"]})
+        row["passed"] = bool(row["passed"] and stable_start)
+        if not stable_start:
+            row["score"] = -500.
+        transitions.append(row)
+    result["transitions"] = transitions
+    result["transition_scope"] = list(start_names)
+    result["passed"] = bool(result["passed"] and all(r["passed"] for r in transitions))
+    result["score"] = min([result["score"]] + [r["score"] for r in transitions])
+    result["named_checks"]["declared_start_transitions"] = all(r["passed"] for r in transitions)
+    return result
+
+
+def evaluate_program(robot, suite, name, candidate, start_programs=None):
     cases, fine_cases = [], []
     for substeps, results in ((10, cases), (20, fine_cases)):
         for case in suite["holdout"]:
             scene = {"qualification": suite.get("qualification", {}),
                      **suite["terrains"][case["terrain"]], **case}
             body = Body(robot, scene, substeps)
-            row = trial(body, name, program_override=candidate)
+            if name == "stand":
+                row = assess_stand(body, program_override=candidate, start_programs=start_programs,
+                                   start_names=("lie", "sleep", "dance2", "dance3"))
+            else:
+                row = trial(body, name, program_override=candidate)
             row.update(integration_ms=body.model.opt.timestep * 1000, servo_tick_ms=10)
             results.append(row)
     return dict(passed=bool(cases) and all(r["passed"] for r in cases + fine_cases),
                 cases=cases, fine_cases=fine_cases, cycles=1,
                 frame_ms=candidate.get("frame_ms", 20),
+                starting_scope="stand plus declared pose transitions" if name == "stand" else "stand",
                 assumptions=suite.get("assumptions", "Unmeasured geometry/contact/actuator priors"),
                 hardware_status="unverified")

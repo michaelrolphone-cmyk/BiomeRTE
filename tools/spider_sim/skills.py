@@ -29,6 +29,8 @@ def limits_for(name):
 
 
 def trial(body, name, params, record=False, **kwargs):
+    if name == "stand":
+        return named_actions.assess_stand(body, params, record=record, **kwargs)
     if name in named_actions.NAMES:
         return named_actions.trial(body, name, params, record=record, **kwargs)
     return movement_trial(body, name, params, record=record, **kwargs)
@@ -62,7 +64,9 @@ def assess(job):
         params=params, score=robust(rows), passes=sum(r["passed"] for r in rows),
         total=len(rows), failed_cases=[{
             k: r[k] for k in ("case", "passed", "x_mm", "y_mm", "yaw_deg", "speed_mm_s",
-                             "tilt_deg", "gap_mm", "air_ms", "stable", "named_checks") if k in r
+                             "tilt_deg", "gap_mm", "air_ms", "rise_mm", "stable", "named_checks",
+                             "peak_com_rise_mm", "peak_upward_com_velocity_mm_s",
+                             "peak_min_toe_gap_mm") if k in r
         } for r in rows if not r["passed"]]
     )
 

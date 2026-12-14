@@ -77,28 +77,48 @@ The terrain profile controls `pile_mm`, `fiber_force_n`, `fiber_stiffness_n_m`, 
 
 These values are **unmeasured uncertainty priors**. They are not fitted material properties or an identified explanation of the physical failure. The simulator still uses idealized capsules and spheres, a rigid plate, compliant Coulomb contact and torque-limited position servos. Detailed fiber entanglement, gear backlash, servo supply coupling, actual mass asymmetry and leg-to-leg collisions remain unmodeled. Motor-output sweeps are sensitivity studies, not a battery-voltage model. A modeled toe-release pass does not establish reliable walking on the real carpet.
 
-## Maneuvers and jump
+## Complete motion catalog
 
-Train independent maneuver families in a separate run directory using the same explicit robot and terrain profiles:
+The current search and exporter cover sixteen dynamically replaceable actions:
+
+| Group | Action names |
+| --- | --- |
+| Travel | `forward`, `backward`, `shift_left`, `shift_right`, `turn_left`, `turn_right` |
+| Hop | `jump` |
+| Poses | `stand`, `lie`, `sleep` |
+| Gestures | `hello` (the `wave` alias), `fighting`, `pushup`, `dance1`, `dance2`, `dance3` |
+
+`zero` remains the exact compiled assembly-calibration pose, intended for supported legs. It is explicitly represented as a reference and does not consume one of the sixteen bank slots. Transport/control operations such as stop, finish, origin and calibration save are not learned motion names.
+
+Each travel direction now has its own twelve-parameter distribution. Backward and lateral travel rotate the entire physical-joint cycle, including leg order, lifting and support transfer, before destination GPIO mapping. Counterclockwise turning reflects the complete clockwise cycle. Each is still evaluated against the actual rectangular model and uncertainty cases; geometric symmetry is a seed, not qualification. All translations require at least 8 mm/s, less than 15° yaw and cross-axis displacement below 35% of progress, as well as every-foot clearance. Turns require more than 35° in four cycles with less than 60 mm drift and the same release criteria.
+
+Finite poses and gestures have separate achieved-motion contracts in `named_actions.py`. A stationary pose cannot substitute for a wave, pushup or dance. Repositioned feet must remain clear during their actual hip motion through lowering and replanting. Release windows are derived from the exact target sequence; constant-hip planted body rocking is not mislabeled as a free-foot sweep. Stand is trained from actual lie/sleep trajectories and qualified from the composed bank's lie, sleep and dance terminal poses without resetting the physical state. Other action qualification starts from stand; arbitrary direct pose-to-motion transitions are not claimed.
+
+Train the complete catalog in one source-pinned directory, or use disjoint action runs so independent searches can proceed in parallel:
 
 ```bash
-./spider-lab skills runs/skills-carpet-v3 --suite profiles/carpet_v3.json --population 16 --generations 8 --workers 4
-./spider-lab qualify runs/skills-carpet-v3 --workers 4
-./spider-lab inspect-skills runs/skills-carpet-v3
-open runs/skills-carpet-v3/skills.html
+./spider-lab skills runs/travel --suite profiles/carpet_v3.json --seed 613 --population 16 --generations 8 --workers 4 --forward-seed runs/carpet-clearance-v5 --actions forward backward shift_left shift_right turn_left turn_right jump
+./spider-lab skills runs/named --suite profiles/carpet_v3.json --seed 614 --population 12 --generations 6 --workers 4 --actions stand lie sleep hello fighting pushup dance1 dance2 dance3
+python export_bank.py runs/carpet-clearance-v5 runs/complete.mb01 --skills runs/travel runs/named --max-error-deg 1
 ```
 
-`skills.py` fits separate distributions for turn, strafe and jump. Turn and strafe use nine parameters, including the same lift/advance/lower phase shares and weight shift. Each is tested in both directions. Four cycles must turn more than 35° with under 60 mm displacement, or move laterally more than 65 mm with less than 15° yaw and cross-axis deviation below 35% of progress. All walking maneuvers must also pass the per-foot release criteria and stay upright. The normal and fine integration results remain separate evidence.
+The exporter requires the complete set by default when skills runs are supplied. Missing or ambiguous actions are errors. Use `--actions` only to request an explicit subset. Per-action training source, configuration digest, search generation and suite remain in the qualification receipt when combining runs. Old navigation/recovery fixtures are independent controls; they do not qualify a new motion bank.
+
+### Jump
 
 A jump is a vertical hop from rest. A passing attempt needs at least 20 ms without ground contact, at least 2 mm of minimum-toe gap above the local surface and pile at the best instant, and at least 2 mm of center-of-mass rise above standing during that flight, followed by stable four-foot support. The evaluator retains pile resistance while removing raised seams from jump cases. The simulated jump criteria must pass at both 1 ms and 2 ms integration. No navigation policy treats a hop as reliable traversal.
 
-The trainer saves one record per generation and atomically replaces its checkpoint. To continue a skills run, increase the total generation count while retaining its seed, profiles and population. Rebuild qualification and the report after changing a winner. The report checks its replay against stored results and embeds selected simulation traces; it collects no live sensor streams.
+The revised jump search independently controls push-off duration, extension dwell, tuck duration, airborne hold and landing softness. The extension dwell lets a slew-limited servo reach the push-off before the target reverses. Failed attempts also report peak COM rise, upward COM velocity and minimum-toe gap; these provide search gradients without changing the flight or landing requirements. The original five- and seven-parameter trajectories remain replayable as historical controls.
+
+The trainer atomically checkpoints each completed action within a generation and retains completed action results for exact resumption. To continue a skills run, increase the total generation count while retaining its seed, profiles, selected actions and population. A changed source needs a new run; `--warm-start` records earlier winners only as initialization. Requalify after changing any winner.
 
 ## Exact motion-bank playback and export
 
 Training candidates use `playback.py` to construct integer GPIO targets and replay the firmware `MotionEngine` semantics before contact simulation. This includes interpolation with C++ truncation toward zero, the one-time introduction, loop entry, cycle counts, the four-frame catch-up limit for late ticks, named-action completion and the compiled 500 ms return to stand. `playback_reference.cpp` provides the native engine oracle for parity tests. Its returned GPIO targets are commands, not sensed servo positions.
 
 Motion-bank frame durations are explicitly selectable at 20 ms or 40 ms; playback is sampled at the controller's 10 ms write ticks. The physics integration step is independent. Selecting another frame resolution changes the artifact and requires qualification of those exact frames again. The exporter uses the shared forward and maneuver generators, quantizes their periods, validates the firmware's angle/duration limits, and packs MB01 bytes.
+
+The complete set uses explicit bounded-error keyframe compression rather than dropping actions. `--max-error-deg 1` preserves timing, startup and loop boundaries and verifies at most 1° target difference at every integer millisecond of regular-clock playback. Compressed rows have variable durations; `frame_ms` records the original sampling resolution. Native tests separately verify the compressed program's late-tick behavior. The resulting bytes, not the dense source trajectory, must pass physical simulation again. Capacity remains 16 actions, 255 frames per action and 512 frames overall. A failed action or overflow rejects the whole requested bank and retains candidate JSON plus the failed evidence.
 
 `export_bank.py` is a Python CLI, separate from the `spider-lab` launcher. To inspect a historical or new candidate without creating an installable bank:
 
@@ -109,16 +129,16 @@ Motion-bank frame durations are explicitly selectable at 20 ms or 40 ms; playbac
 This writes `forward.candidate.json` with `qualified: false`. To evaluate and conditionally export the exact forward bank:
 
 ```bash
-.venv/bin/python export_bank.py runs/carpet-clearance-v5 runs/carpet-clearance-v5/forward.mb01 --frame-ms 20
+.venv/bin/python export_bank.py runs/carpet-clearance-v5 runs/carpet-clearance-v5/forward.mb01 --frame-ms 20 --actions forward
 ```
 
 To include trained turn and strafe actions, provide the compatible skills run:
 
 ```bash
-.venv/bin/python export_bank.py runs/carpet-clearance-v5 runs/carpet-clearance-v5/mobility.mb01 --skills runs/skills-carpet-v3 --frame-ms 20
+.venv/bin/python export_bank.py runs/carpet-clearance-v5 runs/complete.mb01 --skills runs/travel runs/named --frame-ms 20 --max-error-deg 1
 ```
 
-`--include-jump` explicitly adds jump and requires `--skills`. `--actions forward turn_left` selects an explicit subset of available generated names. The generated names are `forward`, `turn_left`, `turn_right`, `shift_left`, `shift_right`, and, when requested, `jump`. The CLI does not generate a trained reverse action.
+The default skills export includes all sixteen names, including backward and jump. The compatibility option `--include-jump` still requires skills input; it is unnecessary for a complete catalog. `--actions forward turn_left` selects an explicitly labeled subset. Such a subset cannot be reported as the complete motion set.
 
 `exported_qualification.py` replays every selected action's exact integer program in free-body simulation on its saved holdouts at both integration resolutions. Walking actions execute four cycles and return to stand; jump executes once. An exported forward bank must meet the shared progress/alignment and per-foot criteria for that exact replay, which is a separate check from the forward search benchmark. Return and settling remain part of the observed physical sequence, so a final dragging swing is not discarded at the end of the walking state.
 
