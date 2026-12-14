@@ -92,8 +92,7 @@ def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None
     reference = json.loads((HERE / "profiles/lafvin.json").read_text())
     if robot["legs"] != reference["legs"]:
         raise ValueError("unexpected actuator mapping")
-    params = json.loads((forward / "state.json").read_text())["best"]["params"]
-    out = {"forward": forward_program(robot, params, frame_ms)}
+    out = {}
     if skills:
         best, _ = skill_sources(skills, robot, action_sources)
         # A complete bank is the default. A missing action is an error, never
@@ -110,6 +109,12 @@ def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None
                 out[name] = maneuver_program(robot, name, best[name]["params"], frame_ms)
     elif include_jump:
         raise ValueError("jump requires a skills run")
+    # A selected forward maneuver can use the wider locomotion family. Do
+    # not construct an unused legacy-forward fallback before that selection;
+    # its different parameter bounds can reject an otherwise valid bank.
+    if "forward" not in out and (actions is None or "forward" in actions):
+        params = json.loads((forward / "state.json").read_text())["best"]["params"]
+        out["forward"] = forward_program(robot, params, frame_ms)
     if actions is not None:
         if not actions or len(set(actions)) != len(actions) or set(actions) - set(out):
             raise ValueError("requested actions must be unique available trained actions")

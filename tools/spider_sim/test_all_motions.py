@@ -119,6 +119,32 @@ class AllMotionTests(unittest.TestCase):
             self.assertEqual(provenance["backward"]["generation"], 4)
             self.assertEqual(set(winners), {"backward", "hello"})
 
+    def test_selected_forward_does_not_construct_an_incompatible_legacy_fallback(self):
+        params = {key: value[2] for key, value in LOCOMOTION_BOUNDS.items()}
+        self.assertGreater(params["stride_deg"], BOUNDS["stride_deg"][1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = {"robot": self.robot, "suite": self.suite}
+            (root / "config.json").write_text(json.dumps(spec))
+            (root / "state.json").write_text(json.dumps({"best": {"params": params}}))
+            (root / "skills-config.json").write_text(json.dumps(spec))
+            (root / "skills-state.json").write_text(json.dumps({"generation": 0,
+                "best": {"forward": {"params": params}}}))
+            programs = generate(root, root, actions=["forward"])
+            self.assertEqual(programs, {"forward": maneuver_program(self.robot, "forward", params)})
+
+    def test_nonforward_subset_does_not_require_an_unused_forward_state(self):
+        params = named_actions.initial("hello")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = {"robot": self.robot, "suite": self.suite}
+            (root / "config.json").write_text(json.dumps(spec))
+            (root / "skills-config.json").write_text(json.dumps(spec))
+            (root / "skills-state.json").write_text(json.dumps({"generation": 0,
+                "best": {"hello": {"params": params}}}))
+            programs = generate(root, root, actions=["hello"])
+            self.assertEqual(programs, {"hello": named_actions.program(self.robot, "hello", params)})
+
     def test_per_action_compression_is_explicit_and_does_not_change_other_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
