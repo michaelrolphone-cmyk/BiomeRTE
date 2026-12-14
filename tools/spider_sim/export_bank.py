@@ -50,31 +50,41 @@ def runtime_versions():
     return versions
 
 
-def skill_sources(paths, robot):
+def skill_sources(paths, robot, selections=None):
     """Combine disjoint action searches without losing their source provenance."""
     if paths is None:
         return {}, {}
     if isinstance(paths, (str, Path)):
         paths = [Path(paths)]
-    best, sources = {}, {}
+    choices = {}
+    selected_paths = {name: str(Path(path).resolve()) for name, path in (selections or {}).items()}
     for path in map(Path, paths):
         spec = json.loads((path / "skills-config.json").read_text())
         if spec["robot"] != robot:
             raise ValueError("forward and skill robot profiles differ")
         state = json.loads((path / "skills-state.json").read_text())
         for name, winner in state["best"].items():
-            if name in best:
-                raise ValueError("ambiguous action appears in multiple skills runs: " + name)
             if name not in ALL_ACTIONS:
                 raise ValueError("unregistered skills action: " + name)
-            best[name] = winner
-            sources[name] = {"run": str(path), "config_sha256": digest(spec),
-                             "generation": state["generation"], "spec": spec}
+            choices.setdefault(name, []).append((winner, {
+                "run": str(path.resolve()), "config_sha256": digest(spec),
+                "generation": state["generation"], "spec": spec}))
+    if set(selected_paths) - set(choices):
+        raise ValueError("explicit action source has no trained winner")
+    best, sources = {}, {}
+    for name, options in choices.items():
+        if name in selected_paths:
+            options = [x for x in options if x[1]["run"] == selected_paths[name]]
+            if not options:
+                raise ValueError("explicit action source was not supplied for " + name)
+        if len(options) != 1:
+            raise ValueError("ambiguous action appears in multiple skills runs: " + name)
+        best[name], sources[name] = options[0]
     return best, sources
 
 
 def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None,
-             max_error_deg=None):
+             max_error_deg=None, action_sources=None):
     """Inspect historical winners without claiming qualification or writing a bank."""
     config = json.loads((forward / "config.json").read_text())
     robot = config["robot"]
@@ -84,7 +94,7 @@ def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None
     params = json.loads((forward / "state.json").read_text())["best"]["params"]
     out = {"forward": forward_program(robot, params, frame_ms)}
     if skills:
-        best, _ = skill_sources(skills, robot)
+        best, _ = skill_sources(skills, robot, action_sources)
         # A complete bank is the default. A missing action is an error, never
         # an implicit factory fallback advertised as a trained replacement.
         requested = ALL_ACTIONS if actions is None else actions
@@ -186,6 +196,8 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--skills", type=Path, nargs="+",
                    help="One or more disjoint action searches; every action keeps its original provenance")
+    p.add_argument("--action-source", action="append", default=[], metavar="NAME=RUN",
+                   help="Explicit winner selection when independently updated runs overlap")
     p.add_argument("--include-jump", action="store_true")
     p.add_argument("--max-error-deg", type=float,
                    help="Explicit keyframe compression tolerance; compressed bytes are requalified")
@@ -199,8 +211,14 @@ def main():
         p.error("jump requires --skills")
     if not args.skills and args.actions is None and not args.inspect_only:
         p.error("a complete bank requires --skills; use --actions for an explicit subset")
+    selections = {}
+    for item in args.action_source:
+        name, separator, path = item.partition("=")
+        if not separator or not path or name not in ALL_ACTIONS or name in selections:
+            p.error("--action-source requires unique registered NAME=RUN entries")
+        selections[name] = path
     motions = generate(args.forward, args.skills, args.include_jump, args.frame_ms,
-                       args.actions, args.max_error_deg)
+                       args.actions, args.max_error_deg, selections)
     if args.inspect_only:
         target = args.output.with_suffix(".candidate.json")
         target.write_text(json.dumps({"qualified": False, "frame_ms": args.frame_ms,
@@ -210,7 +228,7 @@ def main():
     spec = json.loads((args.forward / "config.json").read_text())
     action_suites = {}
     if args.skills:
-        skill_best, sources = skill_sources(args.skills, spec["robot"])
+        skill_best, sources = skill_sources(args.skills, spec["robot"], selections)
         action_suites = {name: row["spec"]["suite"] for name, row in sources.items()
                          if name in motions}
     report = qualify_programs(spec["robot"], spec["suite"], motions, action_suites=action_suites)
@@ -218,6 +236,7 @@ def main():
         "required_motion_names": list(ALL_ACTIONS), "included": list(motions),
         "complete_motion_set": set(motions) == set(ALL_ACTIONS),
         "explicit_subset": args.actions is not None,
+        "explicit_action_sources": selections,
         "reference_only": {"zero": "Compiled supported-leg assembly-calibration pose; not a carpet gait"},
     }
     report["compression"] = {name: p.get("compression") for name, p in motions.items()}

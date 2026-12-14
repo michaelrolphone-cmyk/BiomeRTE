@@ -100,9 +100,15 @@ Train the complete catalog in one source-pinned directory, or use disjoint actio
 ./spider-lab skills runs/travel --suite profiles/carpet_v3.json --seed 613 --population 16 --generations 8 --workers 4 --forward-seed runs/carpet-clearance-v5 --actions forward backward shift_left shift_right turn_left turn_right jump
 ./spider-lab skills runs/named --suite profiles/carpet_v3.json --seed 614 --population 12 --generations 6 --workers 4 --actions stand lie sleep hello fighting pushup dance1 dance2 dance3
 python export_bank.py runs/carpet-clearance-v5 runs/complete.mb01 --skills runs/travel runs/named --max-error-deg 1
+./spider-lab motion-report runs/complete.mb01
+./spider-lab bundle-motions runs/complete.mb01 runs/complete-evidence.zip --runs runs/travel runs/named
 ```
 
 The exporter requires the complete set by default when skills runs are supplied. Missing or ambiguous actions are errors. Use `--actions` only to request an explicit subset. Per-action training source, configuration digest, search generation and suite remain in the qualification receipt when combining runs. Old navigation/recovery fixtures are independent controls; they do not qualify a new motion bank.
+
+To replace an independently retrained action, include its new run and select it explicitly, for example `--skills runs/travel runs/named runs/jump-v7 --action-source jump=runs/jump-v7`. There is no implicit last-file-wins rule. The combined bank still requires fresh qualification of every requested action.
+
+The offline motion report always lists the complete catalog, including failed or missing actions. Its optional animation reruns the exact stored frames and is included only if the selected case agrees with the saved qualification metrics. The evidence bundle includes source-pinned run configurations, search generations, per-case results and a checksum manifest. A failed export bundles its unqualified candidate; it cannot accidentally include an older successful bank left at the same output path.
 
 ### Jump
 

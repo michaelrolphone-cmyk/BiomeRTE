@@ -85,6 +85,15 @@ class AllMotionTests(unittest.TestCase):
             self.assertEqual(provenance["hello"]["generation"], 2)
             with self.assertRaisesRegex(ValueError, "ambiguous action"):
                 skill_sources([roots[0], roots[0]], self.robot)
+            root = Path(tmp) / "updated"
+            root.mkdir()
+            (root / "skills-config.json").write_text((roots[0] / "skills-config.json").read_text())
+            (root / "skills-state.json").write_text(json.dumps({"generation": 4,
+                "best": {"backward": {"params": {"example": 42}}}}))
+            winners, provenance = skill_sources([*roots, root], self.robot, {"backward": root})
+            self.assertEqual(winners["backward"]["params"]["example"], 42)
+            self.assertEqual(provenance["backward"]["generation"], 4)
+            self.assertEqual(set(winners), {"backward", "hello"})
 
     def test_jump_push_off_dwell_reaches_low_output_servo_before_tuck(self):
         params = {k: v[2] for k, v in JUMP_CLEARANCE.items()}

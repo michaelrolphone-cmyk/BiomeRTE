@@ -71,6 +71,9 @@ def main():
     args = parser.parse_args()
     folder = args.run
     with lock(folder):
+        if json.loads((folder / "skills-config.json").read_text()).get("actions"):
+            parser.error("Current action searches use export_bank.py for exact bank qualification; "
+                         "this command retains the independent legacy navigation fixtures")
         spec, state = read_run(folder)
         env = json.loads(args.rooms.read_text())
         if env["schema"] != 1 or not 0 <= env["dropout"] <= 1:

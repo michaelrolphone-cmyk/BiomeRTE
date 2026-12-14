@@ -10,6 +10,9 @@ from train import lock
 
 
 def package(folder):
+    if json.loads((folder / "skills-config.json").read_text()).get("actions"):
+        raise ValueError("Use spider-lab motion-report BANK for current full-catalog evidence; "
+                         "this viewer requires the independent legacy navigation fixture")
     spec, state = read_run(folder)
     routes = json.loads((folder / "navigation.json").read_text())
     if (
