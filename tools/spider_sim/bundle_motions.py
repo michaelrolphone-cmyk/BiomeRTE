@@ -11,7 +11,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def bundle(stem, runs, output):
+def bundle(stem, runs, output, *, evidence=()):
     stem = Path(stem)
     if stem.suffix in (".mb01", ".mb"):
         stem = stem.with_suffix("")
@@ -38,16 +38,39 @@ def bundle(stem, runs, output):
         files["motion-report.html"] = page.read_bytes()
     for i, run in enumerate(map(Path, runs), 1):
         for pattern in ("skills-config.json", "skills-state.json", "maneuvers.json",
-                        "round-*.json", "initial-diagnostics.json"):
+                        "round-*.json", "initial-diagnostics.json", "selection*.json*",
+                        "source-qualification.json", "selected-program*.json",
+                        "historical-training-*.json", "binding.py", "manifest.json"):
             for path in sorted(run.glob(pattern)):
                 files[f"training/{i}-{run.name}/{path.name}"] = path.read_bytes()
+    # Bounded candidate selection and rejected experiments are part of the
+    # evidence, even when they were not produced by the population trainer.
+    # Only explicitly selected paths are copied; keep their relative layout.
+    for i, selected in enumerate(map(Path, evidence), 1):
+        if not selected.exists():
+            raise FileNotFoundError(selected)
+        root = selected.resolve()
+        paths = sorted(selected.rglob("*")) if selected.is_dir() else [selected]
+        for path in paths:
+            if not path.is_file():
+                continue
+            if selected.is_dir():
+                if not path.resolve().is_relative_to(root):
+                    raise ValueError("Evidence link escapes its selected directory: " + str(path))
+                name = f"evidence/{i}-{selected.name}/{path.relative_to(selected).as_posix()}"
+            else:
+                name = f"evidence/{i}-{selected.name}"
+            files[name] = path.read_bytes()
     try:
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent,
             text=True, stderr=subprocess.DEVNULL).strip()
     except subprocess.CalledProcessError:
         revision = None
-    manifest = {"schema": 1, "source_revision": revision,
+    manifest = {"schema": 2, "source_revision": revision,
+                "source_revision_role": "packaging checkout",
+                "qualification_source": report.get("qualification_source", {}),
+                "qualification_runtime": report.get("runtime_versions", {}),
                 "qualification_passed": report.get("passed") is True,
                 "complete_motion_set": report.get("coverage", {}).get("complete_motion_set") is True,
                 "hardware_status": report.get("hardware_status", "unverified"),
@@ -68,8 +91,10 @@ def main():
     p.add_argument("bank", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--runs", type=Path, nargs="+", required=True)
+    p.add_argument("--evidence", type=Path, nargs="*", default=[],
+                   help="Explicit files or directories of selection and rejected-trial evidence")
     args = p.parse_args()
-    print(json.dumps(bundle(args.bank, args.runs, args.output), indent=2))
+    print(json.dumps(bundle(args.bank, args.runs, args.output, evidence=args.evidence), indent=2))
 
 
 if __name__ == "__main__":
