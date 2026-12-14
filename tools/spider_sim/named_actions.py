@@ -29,7 +29,7 @@ POSES = {
 }
 _RELEASE = dict(lift_deg=(46., 60., 54.), weight_shift_deg=(18., 28., 26.))
 _BOUNDS = {
-    "stand": dict(transition_ms=(500., 1400., 800.)),
+    "stand": dict(transition_ms=(500., 1400., 500.)),
     "lie": dict(knee_deg=(20., 38., 28.), transition_ms=(800., 1800., 1200.)),
     "sleep": dict(splay_deg=(20., 36., 28.), extension_deg=(20., 36., 28.),
                   tempo_ms=(400., 700., 550.), **_RELEASE),
@@ -139,6 +139,28 @@ def program(robot, name, params=None):
 
     if name == "stand":
         add(q, p["transition_ms"])
+        # A neutral target alone leaves a loaded front knee stalled after
+        # splayed poses. Extend the supporting knees while each front foot
+        # releases, then hold its returned contact before shifting support.
+        # These sparse phases are qualified from the preceding physical pose;
+        # no reset or command acknowledgement establishes a completed stand.
+        for leg in (0, 2):
+            phase = np.full((1, 4), .4)
+            phase[0, leg] = .9
+            support = q.copy()
+            support[:, 1] = -24
+            support[leg, 1] = -10
+            support[:, 0] += support_shift(phase, .8, 26,
+                                           [x["yaw"] for x in robot["legs"]])[0]
+            support[leg, 0] = 0
+            add(support, 500)
+            raised = support.copy()
+            raised[leg, 1] = 54
+            add(raised, 900)
+            add(raised, 300)
+            add(support, 900)
+            add(q, 500)
+            add(q, 400)
     elif name == "lie":
         add(q, 500)
         q[:, 1] = p["knee_deg"]
@@ -214,12 +236,13 @@ def _subsequence(events, expected):
     return all(any(actual == wanted for actual in cursor) for wanted in expected)
 
 
-def release_plan(joint_commands):
+def release_plan(joint_commands, *, constant_hip_lifts=False):
     """Identify relocation intent from the exact executed integer targets.
 
-    A raised-knee episode with a constant hip target is a supported body pose,
-    not an attempt to advance that foot. Eligibility comes from commands, while
-    all acceptance measurements still come from achieved joints and contacts.
+    A raised-knee episode with a constant hip target is normally a supported
+    body pose. Stand recovery explicitly replants feet without advancing them,
+    so it opts those episodes in after its initial approach to neutral.
+    Eligibility comes from commands; acceptance uses achieved joints/contact.
     """
     q = np.asarray(joint_commands, dtype=float).reshape(-1, 4, 2)
     active = np.zeros((len(q), 4), dtype=bool)
@@ -233,7 +256,7 @@ def release_plan(joint_commands):
             elif not raised and start is not None:
                 stop = min(i + 1, len(q))
                 hips = q[start:stop, leg, 0]
-                if np.ptp(hips) >= 8:
+                if constant_hip_lifts or np.ptp(hips) >= 8:
                     active[start:stop, leg] = True
                     endpoints[start:stop, leg] = hips[-1]
                 start = None
@@ -260,11 +283,16 @@ class Observation:
         self.segment_low_motion = np.zeros(4)
         self.maximum_low_fraction = np.zeros(4)
         self.completed_lifts = np.zeros(4, dtype=int)
+        self.cleared_replants = np.zeros(4, dtype=int)
+        self.segment_clear_run = np.zeros(4)
+        self.segment_clear_longest = np.zeros(4)
         self.replant_settle = np.zeros(4)
         self.endpoint = np.zeros(4)
         self.last_hips = None
         self.commanded_joint_goal = None
         self.release_intent = self.release_endpoint = None
+        self.replant_expected = None
+        self.premature_replant_transfer = False
         self.corner_events, self.side_events, self.rear_events, self.height_events = [], [], [], []
         self.low_support_run = self.low_support_longest = self.max_tilt = 0.
         self.height_min = self.height_max = self.initial_height
@@ -297,12 +325,18 @@ class Observation:
         self.low_support_longest = max(self.low_support_longest, self.low_support_run)
         for i, (gap, contact) in enumerate(zip(gaps_mm, contacts)):
             if intent[i] and not self.lift_active[i]:
+                if self.replant_expected is not None and np.any(self.lift_active):
+                    self.premature_replant_transfer = True
                 self.lift_active[i] = True
                 self.segment_motion[i] = self.segment_low_motion[i] = 0
+                self.segment_clear_run[i] = self.segment_clear_longest[i] = 0
                 self.replant_settle[i] = 0
                 self.endpoint[i] = (hip_goal[i] if release_endpoints is None
                                     else release_endpoints[i])
             if self.lift_active[i]:
+                clear = gap >= 3 and not contact
+                self.segment_clear_run[i] = self.segment_clear_run[i] + dt if clear else 0
+                self.segment_clear_longest[i] = max(self.segment_clear_longest[i], self.segment_clear_run[i])
                 self.lift_motion[i] += movement[i]
                 self.segment_motion[i] += movement[i]
                 if gap < 3 or contact:
@@ -311,10 +345,13 @@ class Observation:
                 converged = (abs(self.q[i, 0] - hip_goal[i]) <= 2 and
                              (release_endpoints is None or abs(self.q[i, 0] - self.endpoint[i]) <= 2))
                 settled = command[i] <= 0 and contact and self.q[i, 1] <= 10 and converged
+                if self.replant_expected is not None:
+                    settled = settled and abs(self.q[i, 1] - command[i]) <= 8
                 self.replant_settle[i] = self.replant_settle[i] + dt if settled else 0
                 if self.replant_settle[i] >= .1:
                     self.lift_active[i] = False
                     self.completed_lifts[i] += 1
+                    self.cleared_replants[i] += int(self.segment_clear_longest[i] >= .1)
                     fraction = self.segment_low_motion[i] / max(self.segment_motion[i], 1e-6)
                     self.maximum_low_fraction[i] = max(self.maximum_low_fraction[i], fraction)
             if gap >= 3 and not contact:
@@ -370,6 +407,14 @@ def evaluate(body, name, observation, final_target):
     quality = [min(1., 10 / max(10., final_error)), min(1., .1 / max(.1, o.final_speed))]
     if name == "stand":
         checks["standing_joints"] = bool(np.max(np.abs(o.q[:, 1] + 10)) <= 8)
+        if o.replant_expected is not None and np.any(o.replant_expected):
+            legs = o.replant_expected
+            checks["released_replanting_feet"] = bool(np.all(o.cleared_replants[legs] >= 1)
+                                                      and np.all(o.cleared_replants[legs] == o.completed_lifts[legs]))
+            checks["completed_replanting"] = bool(np.all(o.completed_lifts[legs] >= 1)
+                                                   and not np.any(o.lift_active[legs])
+                                                   and np.all(o.contacts[legs]))
+            checks["replanted_before_next_release"] = not o.premature_replant_transfer
     elif name == "lie":
         checks["lowered_body"] = o.initial_height - o.height_min >= .008
         checks["folded_all_knees"] = bool(np.min(o.q[:, 1]) >= 15)
@@ -426,7 +471,10 @@ def evaluate(body, name, observation, final_target):
                     clear_hip_span_deg=o.free_span.tolist(), wave_crossings=o.wave_crossings.tolist(),
                     lift_low_clearance_motion_fraction=low_fraction.tolist(),
                     completed_repositions=o.completed_lifts.tolist(),
+                    cleared_replants=o.cleared_replants.tolist(),
                     unfinished_lifts=o.lift_active.tolist(),
+                    replant_expected=(None if o.replant_expected is None else o.replant_expected.tolist()),
+                    premature_replant_transfer=bool(o.premature_replant_transfer),
                     corner_events=o.corner_events, side_events=o.side_events,
                     rear_events=o.rear_events, height_events=o.height_events,
                     measurement_interval_ms=body.model.opt.timestep * 1000),
@@ -470,6 +518,13 @@ def trial(body, name, params=None, record=False, program_override=None,
     commands = np.asarray(sampled["targets_deg"], dtype=float)
     joints = (commands - PLANT)[:, body.channels] * body.sign
     intent, endpoints = release_plan(joints)
+    if name == "stand":
+        # The first interpolation approaches neutral from the previous pose.
+        # Its initially folded knees are not newly requested foot releases.
+        begin = int(np.searchsorted(sampled["times_ms"], candidate["frames"][0][8]))
+        intent[:], endpoints[:] = False, np.nan
+        intent[begin:], endpoints[begin:] = release_plan(joints[begin:], constant_hip_lifts=True)
+        observation.replant_expected = np.any(intent, axis=0)
     for i, row in enumerate(commands[:-1]):
         if body.failed:
             break

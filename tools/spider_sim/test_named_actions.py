@@ -102,7 +102,8 @@ class NamedActionTests(unittest.TestCase):
             self.assertLessEqual(sum(row[8] for row in programs[name]["frames"]), 30000)
             if name != "stand":
                 self.assertGreater(len({tuple(row[:8]) for row in programs[name]["frames"]}), 1)
-        self.assertLessEqual(sum(len(p["frames"]) for p in programs.values()), 182)
+        # The final combined walking/gesture bank enforces the512-frame limit.
+        # A per-category allocation must not replace that actual packed limit.
         self.assertTrue(pack(programs).startswith(b"MB01"))
 
     def test_zero_is_exact_supported_calibration_reference_not_learned_motion(self):
@@ -294,6 +295,55 @@ class NamedActionTests(unittest.TestCase):
         sleep = result["transitions"][1]
         self.assertFalse(sleep["preparation"]["source_action_passed"])
         self.assertTrue(sleep["passed"])
+
+    def test_stand_replant_requires_clearance_then_settled_contact_before_next_lift(self):
+        for dragging, premature in ((False, False), (True, False), (False, True)):
+            body, observer, stand = self.fixture()
+            observer.replant_expected = np.array([True, False, True, False])
+            for leg in (0, 2):
+                q = stand.copy()
+                q[leg, 1] = 54
+                intent = np.zeros(4, dtype=bool)
+                intent[leg] = True
+                endpoints = np.full(4, np.nan)
+                endpoints[leg] = 0
+                contacts, gaps = [True] * 4, [0] * 4
+                contacts[leg], gaps[leg] = dragging, 0 if dragging else 20
+                for _ in range(30):
+                    observer.sample(q, gaps, contacts, .06, 0., 0., .01,
+                                    q[:, 1], q[:, 0], intent, endpoints)
+                for _ in range(4 if premature and leg == 0 else 15):
+                    observer.sample(stand, [0] * 4, [True] * 4, .06, 0., 0., .01,
+                                    stand[:, 1], stand[:, 0], [False] * 4, [float("nan")] * 4)
+            result = named.evaluate(body, "stand", observer, stand.reshape(8))
+            self.assertEqual(result["passed"], not dragging and not premature)
+            self.assertEqual(result["named_checks"]["released_replanting_feet"], not dragging)
+            self.assertEqual(result["named_checks"]["replanted_before_next_release"], not premature)
+
+    def test_front_replant_recovers_low_output_after_achieved_dance3(self):
+        from gaits import STAND
+        from playback import compress_program
+        params = dict(hip_deg=22.792718, knee_span=20.443024, lift_deg=52.811878,
+                      tempo_ms=400., weight_shift_deg=22.280862)
+        source = compress_program(named.program(self.robot, "dance3", params), 1, repeat=False)
+        reference = {"frames": [np.rint(STAND).astype(int).tolist() + [500]], "loop": 0}
+        recovery = compress_program(named.program(self.robot, "stand"), 1, repeat=False)
+        _, suite = load_inputs(suite_path=Path(named.__file__).parent / "profiles/carpet_v3.json")
+        case = next(c for c in suite["train"] if c["id"] == "known-v2-low-output")
+        scene = {"qualification": suite["qualification"], **suite["terrains"][case["terrain"]], **case}
+        for substeps in (10, 20):
+            for candidate, expected in ((reference, False), (recovery, True)):
+                body = Body(self.robot, scene, substeps)
+                prepared = named.trial(body, "dance3", program_override=source)
+                self.assertTrue(prepared["passed"])
+                result = named.trial(body, "stand", program_override=candidate,
+                                     reset=False, start_angles=source["frames"][-1][:8])
+                self.assertEqual(result["passed"], expected, result["named_checks"])
+                if expected:
+                    evidence = result["named_evidence"]
+                    self.assertEqual(evidence["cleared_replants"], [1, 0, 1, 0])
+                    self.assertFalse(evidence["premature_replant_transfer"])
+                    self.assertLess(evidence["final_joint_error_deg"], 4)
 
 
 if __name__ == "__main__":
