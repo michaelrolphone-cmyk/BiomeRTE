@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import math
 from pathlib import Path
 import platform
 import sys
@@ -84,7 +85,7 @@ def skill_sources(paths, robot, selections=None):
 
 
 def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None,
-             max_error_deg=None, action_sources=None):
+             max_error_deg=None, action_sources=None, action_errors=None):
     """Inspect historical winners without claiming qualification or writing a bank."""
     config = json.loads((forward / "config.json").read_text())
     robot = config["robot"]
@@ -113,10 +114,16 @@ def generate(forward, skills=None, include_jump=False, frame_ms=20, actions=None
         if not actions or len(set(actions)) != len(actions) or set(actions) - set(out):
             raise ValueError("requested actions must be unique available trained actions")
         out = {name: out[name] for name in actions}
-    if max_error_deg is not None:
-        out = {name: compress_program(program, max_error_deg,
-                                      repeat=name in TRAVEL_ACTIONS)
-               for name, program in out.items()}
+    overrides = action_errors or {}
+    if set(overrides) - set(out):
+        raise ValueError("compression override must name an included action")
+    tolerances = {name: overrides.get(name, max_error_deg) for name in out}
+    if any(value is not None and (not math.isfinite(value) or value < 0)
+           for value in tolerances.values()):
+        raise ValueError("compression tolerances must be finite and nonnegative")
+    out = {name: (program if tolerances[name] is None else
+                  compress_program(program, tolerances[name], repeat=name in TRAVEL_ACTIONS))
+           for name, program in out.items()}
     return out
 
 
@@ -226,6 +233,8 @@ def main():
     p.add_argument("--include-jump", action="store_true")
     p.add_argument("--max-error-deg", type=float,
                    help="Explicit keyframe compression tolerance; compressed bytes are requalified")
+    p.add_argument("--action-error", action="append", default=[], metavar="NAME=DEGREES",
+                   help="Explicit per-action compression tolerance; each changed program is requalified")
     p.add_argument("--workers", type=int, default=4,
                    help="Independent action qualification processes; physics and acceptance are unchanged")
     p.add_argument("--frame-ms", choices=(20, 40), type=int, default=20,
@@ -244,8 +253,19 @@ def main():
         if not separator or not path or name not in ALL_ACTIONS or name in selections:
             p.error("--action-source requires unique registered NAME=RUN entries")
         selections[name] = path
+    tolerances = {}
+    for item in args.action_error:
+        name, separator, value = item.partition("=")
+        try:
+            tolerance = float(value)
+        except ValueError:
+            p.error("--action-error requires unique registered NAME=DEGREES entries")
+        if (not separator or name not in ALL_ACTIONS or name in tolerances
+                or not math.isfinite(tolerance) or tolerance < 0):
+            p.error("--action-error requires unique names and finite nonnegative degrees")
+        tolerances[name] = tolerance
     motions = generate(args.forward, args.skills, args.include_jump, args.frame_ms,
-                       args.actions, args.max_error_deg, selections)
+                       args.actions, args.max_error_deg, selections, tolerances)
     if args.inspect_only:
         target = args.output.with_suffix(".candidate.json")
         target.write_text(json.dumps({"qualified": False, "frame_ms": args.frame_ms,
@@ -265,6 +285,7 @@ def main():
         "complete_motion_set": set(motions) == set(ALL_ACTIONS),
         "explicit_subset": args.actions is not None,
         "explicit_action_sources": selections,
+        "explicit_action_compression": tolerances,
         "reference_only": {"zero": "Compiled supported-leg assembly-calibration pose; not a carpet gait"},
     }
     report["compression"] = {name: p.get("compression") for name, p in motions.items()}

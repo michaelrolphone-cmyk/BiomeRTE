@@ -104,6 +104,7 @@ class AllMotionTests(unittest.TestCase):
                 roots.append(root)
             winners, provenance = skill_sources(roots, self.robot)
             self.assertEqual(set(winners), {"backward", "hello"})
+
             self.assertEqual(provenance["backward"]["spec"]["source"]["controller.py"], "source-0")
             self.assertEqual(provenance["hello"]["generation"], 2)
             with self.assertRaisesRegex(ValueError, "ambiguous action"):
@@ -117,6 +118,26 @@ class AllMotionTests(unittest.TestCase):
             self.assertEqual(winners["backward"]["params"]["example"], 42)
             self.assertEqual(provenance["backward"]["generation"], 4)
             self.assertEqual(set(winners), {"backward", "hello"})
+
+    def test_per_action_compression_is_explicit_and_does_not_change_other_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            params = {key: value[2] for key, value in BOUNDS.items()}
+            (root / "config.json").write_text(json.dumps({"robot": self.robot, "suite": self.suite}))
+            (root / "state.json").write_text(json.dumps({"best": {"params": params}}))
+            (root / "skills-config.json").write_text(json.dumps({"robot": self.robot, "suite": self.suite}))
+            (root / "skills-state.json").write_text(json.dumps({"generation": 0, "best": {
+                "forward": {"params": params}, "backward": {"params": params}}}))
+            baseline = generate(root, root, actions=["forward", "backward"], max_error_deg=1.)
+            changed = generate(root, root, actions=["forward", "backward"], max_error_deg=1.,
+                               action_errors={"forward": 2.})
+            self.assertEqual(changed["backward"], baseline["backward"])
+            self.assertEqual(changed["forward"]["compression"]["max_error_deg"], 2.)
+            self.assertLess(len(changed["forward"]["frames"]), len(baseline["forward"]["frames"]))
+            self.assertTrue(changed["forward"]["compression"]["requires_physical_qualification"])
+            for overrides in ({"hello": 2.}, {"forward": float("nan")}, {"forward": -1.}):
+                with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                    generate(root, root, actions=["forward", "backward"], action_errors=overrides)
 
     def test_jump_push_off_dwell_reaches_low_output_servo_before_tuck(self):
         params = {k: v[2] for k, v in JUMP_CLEARANCE.items()}

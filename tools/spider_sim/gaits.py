@@ -43,13 +43,20 @@ for _key, _value in _INITIAL.items():
 # The same release/advance/replant phases apply in every travel direction.
 # Independent action searches can compensate the rectangular chassis and motor
 # asymmetry; opposite directions do not have to share a winner.
-LOCOMOTION_BOUNDS = {
+PRE_SETTLE_LOCOMOTION_BOUNDS = {
     **BOUNDS,
     "stride_deg": (24, 48, 44),
     "period_s": (3.0, 4.68, 4.2),
     "front_ratio": (.70, 1.30, 1.044275),
     "side_bias": (-.35, .35, .195434),
 }
+LOCOMOTION_BOUNDS = {**PRE_SETTLE_LOCOMOTION_BOUNDS, "support_dwell": (.01, .04, .03)}
+_SETTLED_INITIAL = dict(stride_deg=44, lift_deg=56, period_s=4.4, duty=.86,
+                        rear_phase=.25, sweep_deg=3, front_ratio=1, stance_deg=0,
+                        lift_share=.38, lower_share=.30, weight_shift_deg=27,
+                        side_bias=0)
+for _key, _value in _SETTLED_INITIAL.items():
+    LOCOMOTION_BOUNDS[_key] = (*LOCOMOTION_BOUNDS[_key][:2], _value)
 LOCOMOTION_SIGNS = {
     "forward": (1, 1, -1, -1), "back": (-1, -1, 1, 1),
     "left": (1, -1, 1, -1), "right": (-1, 1, -1, 1),
@@ -90,6 +97,35 @@ def support_shift(phi, duty, amplitude, yaw_deg=(-45, -135, 45, 135)):
     distance = (phi - (duty + (1 - duty) / 2) + .5) % 1 - .5
     weights = np.exp(-(distance / .20) ** 4)
     desired = -(weights @ radial) / weights.sum(axis=1)[:, None]
+    return -amplitude * desired @ tangent.T
+
+
+def settled_support_shift(phi, duty, amplitude, yaw_deg, dwell):
+    """Hold the unloaded support direction before lift and after knee lowering.
+
+    The original Gaussian transfer is retained for historical controllers.
+    This controller uses the commanded four-foot stance interval to transfer support and
+    leaves an explicit replant interval before the next transfer begins.
+    """
+    offsets = np.sort(phi[0])
+    spacing = np.diff(np.r_[offsets, offsets[0] + 1.])
+    if min(spacing) <= 1 - duty + 2 * dwell + 1e-8:
+        raise ValueError("Support dwell requires a remaining commanded four-foot transfer interval")
+    yaw = np.deg2rad(yaw_deg)
+    radial = np.stack((np.cos(yaw), np.sin(yaw)), axis=1)
+    tangent = np.stack((-np.sin(yaw), np.cos(yaw)), axis=1)
+    held = (phi >= duty - dwell) | (phi <= dwell)
+    remaining = (duty - dwell - phi) % 1
+    elapsed = (phi - dwell) % 1
+    next_leg = np.argmin(remaining, axis=1)
+    previous = np.argmin(elapsed, axis=1)
+    index = np.arange(len(phi))
+    since = elapsed[index, previous]
+    gap = since + remaining[index, next_leg]
+    blend = smoothstep(since / np.maximum(gap, 1e-9))
+    desired = -((1 - blend[:, None]) * radial[previous] + blend[:, None] * radial[next_leg])
+    protected = np.any(held, axis=1)
+    desired[protected] = -radial[np.argmax(held[protected], axis=1)]
     return -amplitude * desired @ tangent.T
 
 
@@ -158,9 +194,11 @@ def locomotion_targets(profile, direction, params, count):
     """
     if direction not in LOCOMOTION_SIGNS:
         raise ValueError("Unknown locomotion direction")
-    if (set(params) != set(LOCOMOTION_BOUNDS) or any(
+    bounds = (PRE_SETTLE_LOCOMOTION_BOUNDS if set(params) == set(PRE_SETTLE_LOCOMOTION_BOUNDS)
+              else LOCOMOTION_BOUNDS)
+    if (set(params) != set(bounds) or any(
             not low <= params[key] <= high
-            for key, (low, high, _) in LOCOMOTION_BOUNDS.items())):
+            for key, (low, high, _) in bounds.items())):
         raise ValueError("Locomotion parameters outside search space")
     p = params
     # The declared training diagnostic cleared all five cases clockwise; its
@@ -173,8 +211,9 @@ def locomotion_targets(profile, direction, params, count):
     swing = np.maximum(0, (phi - p["duty"]) / (1 - p["duty"]))
     free, lift, rock = swing_curve(swing, p["lift_share"], p["lower_share"])
     stroke = np.where(phi < p["duty"], .5 - phi / p["duty"], free)
-    shift = support_shift(phi, p["duty"], p["weight_shift_deg"],
-                          [leg["yaw"] for leg in profile["legs"]])
+    yaw = [leg["yaw"] for leg in profile["legs"]]
+    shift = (settled_support_shift(phi, p["duty"], p["weight_shift_deg"], yaw, p["support_dwell"])
+             if "support_dwell" in p else support_shift(phi, p["duty"], p["weight_shift_deg"], yaw))
     out = np.tile(PLANT, (count, 1))
     for i, leg in enumerate(profile["legs"]):
         hip, knee = leg["channels"]
