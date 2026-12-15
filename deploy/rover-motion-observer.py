@@ -12,6 +12,7 @@ import signal
 import time
 from aiohttp import ClientSession,WSMsgType
 from biomerte.app import Application
+from biomerte.motion_model import DIFFERENTIAL_CHASSIS, active_observation_store
 from biomerte.motion_tracking import MotionRecorder,cached_query,observation_payload
 from biomerte.stream_router import decode
 
@@ -37,7 +38,8 @@ async def run():
     controller=Application(str(Path.home()/".local/share/biomerte-controller"))
     secret=controller.config["stream_router_secret"]
     token=hmac.new(secret.encode(),b"rover-site",hashlib.sha256).hexdigest()
-    recorder=MotionRecorder(Path.home()/".local/share/biome-rover-motion/motion/observations.sqlite")
+    database, revision = active_observation_store(Path.home()/".local/share/biome-rover-motion/motion/observations.sqlite")
+    recorder = MotionRecorder(database, revision)
     recorder.offer("gap",dict(reason="observer_started",source_mode="read_only_multiplexed_subscriber"))
     stopped=asyncio.Event()
     for sig in (signal.SIGTERM,signal.SIGINT):
@@ -125,7 +127,10 @@ async def run():
             recorder.offer("heartbeat",{})
             await asyncio.sleep(.5)
     tasks=[asyncio.create_task(observe("control")),asyncio.create_task(observe("vision")),
-           asyncio.create_task(sonar()),asyncio.create_task(snapshots()),asyncio.create_task(ahrs()),asyncio.create_task(heartbeat())]
+           asyncio.create_task(snapshots()),asyncio.create_task(heartbeat())]
+    if revision != DIFFERENTIAL_CHASSIS:
+        tasks.append(asyncio.create_task(sonar()))
+        tasks.append(asyncio.create_task(ahrs()))
     try:await stopped.wait()
     finally:
         for task in tasks:task.cancel()

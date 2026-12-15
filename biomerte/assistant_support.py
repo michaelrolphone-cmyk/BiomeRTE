@@ -108,7 +108,8 @@ def capability(tx,ctx,f,key,action,question=None,protocol=False,backlog_effect=F
     elif record['action']!=action:raise Fault('Effect changed while retaining operation identity',409)
     operation=record['operation']
     existing=tx.get('_submissions',operation)
-    if not existing:
+    waiting = getattr(ctx, 'assistant_wait', {}).get('operation') == operation
+    if not existing and not record.get('submitted') and not waiting:
         if backlog_effect:
             from .assistant_backlog import bound_input
             body = bound_input(tx, ctx, f)
@@ -135,6 +136,8 @@ def capability(tx,ctx,f,key,action,question=None,protocol=False,backlog_effect=F
                 return outcome(f,disp,meaning)
             authorization.dispatch(tx,ctx,auth['authorization_id'],p,operation)
             record['authorization_id']=auth['authorization_id']
+    # Keep dispatch evidence with the workflow so missing history cannot recreate an effect.
+    record['submitted'] = True
     status,a=action_status(tx,ctx,operation)
     if status!='completed':return outcome(f,status,'operation_'+a.get('state','unknown'),continuation={'operation':operation})
     result=a.get('result',{})

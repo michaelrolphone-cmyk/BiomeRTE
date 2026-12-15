@@ -58,6 +58,9 @@ class AppliedControlStream:
                 await asyncio.sleep(.1)
 
     def _deliver(self,value):
+        resource = self.config.get("resource")
+        if resource and value.get("type") != "gap" and value.get("resource") != resource:
+            return
         received=time.monotonic()
         self.detector.control(value,received)
         if self.on_control:self.on_control(value,received)

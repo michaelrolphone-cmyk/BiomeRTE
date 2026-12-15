@@ -1,0 +1,44 @@
+{
+  "schema": "spider.mapping-sweep-validation/1",
+  "runtime": {
+    "python": "3.12.16",
+    "numpy": "2.5.5",
+    "mujoco": "3.17.0"
+  },
+  "parents": [
+    "34a2b12f996d02ecc9ed1d3ecb08c6b4ff7eddfb",
+    "c38cce3f794bcceb289bebb9a0f020bda078c140"
+  ],
+  "source_sha256": {
+    "providers/robot-vision/cooperative_sweep.py": "b7e4ef6a7e887d2f10c614169f6049fe59387d55eec17bd61ef859f5fb30a385",
+    "providers/robot-vision/peer_mapping.py": "c589c0b3e6c9fee91fc1fa7a3a07d95214a178d9d087478214a6c3c22b67d5ea",
+    "providers/robot-vision/scan_surface_mesh.py": "14f216e0372e9c8dc4a9f9de8a9b0c3f9fc76246b6e06501c2e3d4269932466b",
+    "providers/robot-vision/tests/test_cooperative_sweep.py": "d56ceadabfac939d1714500b31e337b2a917c0800d1edf9773cee357f162ec86",
+    "providers/robot-vision/tests/test_peer_mapping.py": "1d6434766054b7d6907eadbf52b0cdca24a0992ec3bd26025e06e543318e6130",
+    "tools/spider_sim/check_peer_bridge.py": "8cf5c3accc7e438bb8e3949343420eef6cfdd94814a09154f5b51c60aa92bb2a",
+    "tools/spider_sim/mapping_report.py": "76821e52bbccbd83a6292f5d8a9bf945c2e5a71492edd05e7465b8fa3a596797",
+    "tools/spider_sim/mapping_sweep.py": "17b8ea19019984e5fe692f9f80af6171069527a5b76593fe946fd079d35bcea4",
+    "tools/spider_sim/scan_motion.py": "ade4f325b452f747bbf746029d8f9a6eac6d1c916ea6062215fd1597cb2fa902",
+    "tools/spider_sim/scan_motion_study.py": "3edcdfaf66c7714e836e2bc744b12a7acd442d60653a419cb4510e6bd1386c71",
+    "tools/spider_sim/test_scan_motion.py": "4d7cc7264a530798a5f073a479cbc961d40644da8d566f981cdea8ae8b72a40e"
+  },
+  "checks": {
+    "provider": {
+      "tests": 41,
+      "seconds": 0.751,
+      "passed": true
+    },
+    "physical_unit": {
+      "tests": 7,
+      "seconds": 5.207,
+      "passed": true
+    }
+  },
+  "physical_conditions": "26/26",
+  "persistent_repeat_conditions": "4/4",
+  "room_cases": 54,
+  "bridge_flow": "passed synthetic actual-console-producer through tracker/planner/mask",
+  "html": "JavaScript syntax and synthetic DOM/canvas controls passed; no browser visual QA",
+  "hardware_tested": false,
+  "deployed": false
+}

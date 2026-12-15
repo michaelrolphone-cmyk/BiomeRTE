@@ -30,11 +30,8 @@ def available(tx, role):
     from .assistant_maintenance_queue import quality_projects
     if not quality_projects(tx, role):
         return False
-    if any(selectable_work(tx, item, role) or (item.get('assigned') == role and item['state'] == 'running')
-           for item in tx.matching('work', states=('open', 'running'))):
-        return False
-    if any(row['responsibility_id'] == role for kind in ('assistant_episodes', 'assistant_background')
-           for row in tx.matching(kind, states=('running',))):
+    # Give ready backlog tasks priority. An in-flight repair can wait independently of a source scan.
+    if any(selectable_work(tx, item, role) for item in tx.matching('work', states=('open',))):
         return False
     active = tx.get('assistant_maintenance_active', role)
     if active:

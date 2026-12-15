@@ -1,0 +1,320 @@
+{
+  "frames": [
+    [
+      60,
+      90,
+      90,
+      120,
+      120,
+      90,
+      90,
+      60,
+      500
+    ],
+    [
+      92,
+      64,
+      64,
+      130,
+      88,
+      64,
+      64,
+      50,
+      400
+    ],
+    [
+      92,
+      64,
+      64,
+      130,
+      88,
+      64,
+      64,
+      50,
+      400
+    ],
+    [
+      92,
+      90,
+      90,
+      130,
+      88,
+      90,
+      90,
+      50,
+      400
+    ],
+    [
+      92,
+      90,
+      90,
+      130,
+      88,
+      90,
+      90,
+      50,
+      400
+    ],
+    [
+      92,
+      116,
+      116,
+      130,
+      88,
+      116,
+      116,
+      50,
+      400
+    ],
+    [
+      92,
+      116,
+      116,
+      130,
+      88,
+      116,
+      116,
+      50,
+      400
+    ],
+    [
+      60,
+      116,
+      116,
+      120,
+      120,
+      116,
+      116,
+      60,
+      400
+    ],
+    [
+      60,
+      116,
+      116,
+      120,
+      120,
+      116,
+      116,
+      60,
+      400
+    ],
+    [
+      60,
+      90,
+      90,
+      120,
+      120,
+      90,
+      90,
+      60,
+      400
+    ],
+    [
+      60,
+      90,
+      90,
+      120,
+      120,
+      90,
+      90,
+      60,
+      400
+    ],
+    [
+      60,
+      64,
+      64,
+      120,
+      120,
+      64,
+      64,
+      60,
+      400
+    ],
+    [
+      60,
+      64,
+      64,
+      120,
+      120,
+      64,
+      64,
+      60,
+      400
+    ],
+    [
+      50,
+      64,
+      64,
+      88,
+      130,
+      64,
+      64,
+      92,
+      400
+    ],
+    [
+      50,
+      64,
+      64,
+      88,
+      130,
+      64,
+      64,
+      92,
+      400
+    ],
+    [
+      50,
+      90,
+      90,
+      88,
+      130,
+      90,
+      90,
+      92,
+      400
+    ],
+    [
+      50,
+      90,
+      90,
+      88,
+      130,
+      90,
+      90,
+      92,
+      400
+    ],
+    [
+      50,
+      116,
+      116,
+      88,
+      130,
+      116,
+      116,
+      92,
+      400
+    ],
+    [
+      50,
+      116,
+      116,
+      88,
+      130,
+      116,
+      116,
+      92,
+      400
+    ],
+    [
+      60,
+      90,
+      90,
+      120,
+      120,
+      90,
+      90,
+      60,
+      900
+    ],
+    [
+      60,
+      90,
+      90,
+      120,
+      120,
+      90,
+      90,
+      60,
+      500
+    ]
+  ],
+  "loop": 0,
+  "frame_ms": 20,
+  "provenance": "supported_mapping_sweep_candidate",
+  "params": {
+    "hip_deg": 26.0,
+    "fold_deg": 22.0,
+    "support_deg": -20.0,
+    "transition_ms": 400,
+    "hold_ms": 400
+  },
+  "waypoints": [
+    {
+      "band": 0,
+      "hip_target_deg": -26.0,
+      "front_knee_target_deg": 22.0,
+      "rear_knee_target_deg": -20.0,
+      "hold_start_ms": 900,
+      "hold_end_ms": 1300
+    },
+    {
+      "band": 0,
+      "hip_target_deg": 0.0,
+      "front_knee_target_deg": 22.0,
+      "rear_knee_target_deg": -20.0,
+      "hold_start_ms": 1700,
+      "hold_end_ms": 2100
+    },
+    {
+      "band": 0,
+      "hip_target_deg": 26.0,
+      "front_knee_target_deg": 22.0,
+      "rear_knee_target_deg": -20.0,
+      "hold_start_ms": 2500,
+      "hold_end_ms": 2900
+    },
+    {
+      "band": 1,
+      "hip_target_deg": 26.0,
+      "front_knee_target_deg": -10.0,
+      "rear_knee_target_deg": -10.0,
+      "hold_start_ms": 3300,
+      "hold_end_ms": 3700
+    },
+    {
+      "band": 1,
+      "hip_target_deg": 0.0,
+      "front_knee_target_deg": -10.0,
+      "rear_knee_target_deg": -10.0,
+      "hold_start_ms": 4100,
+      "hold_end_ms": 4500
+    },
+    {
+      "band": 1,
+      "hip_target_deg": -26.0,
+      "front_knee_target_deg": -10.0,
+      "rear_knee_target_deg": -10.0,
+      "hold_start_ms": 4900,
+      "hold_end_ms": 5300
+    },
+    {
+      "band": 2,
+      "hip_target_deg": -26.0,
+      "front_knee_target_deg": -20.0,
+      "rear_knee_target_deg": 22.0,
+      "hold_start_ms": 5700,
+      "hold_end_ms": 6100
+    },
+    {
+      "band": 2,
+      "hip_target_deg": 0.0,
+      "front_knee_target_deg": -20.0,
+      "rear_knee_target_deg": 22.0,
+      "hold_start_ms": 6500,
+      "hold_end_ms": 6900
+    },
+    {
+      "band": 2,
+      "hip_target_deg": 26.0,
+      "front_knee_target_deg": -20.0,
+      "rear_knee_target_deg": 22.0,
+      "hold_start_ms": 7300,
+      "hold_end_ms": 7700
+    }
+  ],
+  "action": "mapping_sweep"
+}

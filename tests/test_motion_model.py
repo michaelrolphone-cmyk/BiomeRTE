@@ -5,10 +5,30 @@ import pathlib
 import tempfile
 import time
 import unittest
-from biomerte.motion_model import MotionModel, controls
+from biomerte.motion_model import DIFFERENTIAL_CHASSIS, MotionModel, active_observation_store, controls
 from biomerte.motion_tracking import MotionRecorder, metric_delta
 
 class MotionTests(unittest.TestCase):
+    def test_replacement_uses_separate_history_and_neutral_releases_the_turn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = pathlib.Path(directory)/"observations.sqlite"
+            config = pathlib.Path(directory)/"config.json"
+            self.assertEqual(active_observation_store(base, config), (base, None))
+            config.write_text(json.dumps({"hardware_revision": DIFFERENTIAL_CHASSIS}))
+            new_store, revision = active_observation_store(base, config)
+            self.assertNotEqual(base, new_store)
+            self.assertEqual(revision, DIFFERENTIAL_CHASSIS)
+            recorder = MotionRecorder(new_store, revision)
+            recorder.offer("gap", {"reason": "test"})
+            recorder.close()
+            model = MotionModel(recorder.latest_model)
+            model.advance(model.state, 4, .1)
+            self.assertEqual(model.state["steering_latch"], 1)
+            model.advance(model.state, 0, .1)
+            self.assertEqual(model.state["steering_latch"], 0)
+            self.assertEqual(model.status()["steering_representation"], "differential_wheel_command")
+            self.assertIsNone(model.predict([dict(mask=4, duration_s=.1)])["steps"][0]["yaw_deg"])
+
     def test_neutral_retains_transient_memory_and_straight_relaxation_is_gradual(self):
         m=MotionModel()
         m.advance(m.state,5,1.)

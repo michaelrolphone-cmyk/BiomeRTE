@@ -18,7 +18,8 @@ class SensorBoardStatus:
         self.path = directory / "sensor-push-status.json"
         self.boards = {}
         sources = [("sensor-push.json", "front")]
-        if camera_enabled:
+        config = read_object(directory / "config.json")
+        if camera_enabled and config.get("hardware_revision") != "rover-c3-gimbal-v1":
             sources.append(("rear-sensor-push.json", "rear"))
         for filename, default_role in sources:
             config = read_object(directory / filename)

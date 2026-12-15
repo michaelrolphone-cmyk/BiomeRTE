@@ -32,6 +32,46 @@ Startup imports existing map/checkpoint identities into the world index. This re
 disconnected mapping attempts without pretending they share a coordinate frame. Historical
 map association does not establish geometric alignment; that still requires verified matches.
 
+## Shared rooms for the driving rover and spider
+
+In the Rover GUI, **World** opens the same room for either robot. The surveyed bedroom uses
+the measured room axes (east, north and up). Each robot keeps its original captures. A
+surveyed-start anchor or an independently verified geometric match places a local scan
+in World. Until placement succeeds, **Local** still opens the scan in its recorded frame.
+
+For the commissioned bedroom and its two enrolled providers use
+
+```sh
+python configure_shared_space.py \
+  --state ~/.local/share/biome-robot-vision --state ~/.local/share/biome-spider-vision \
+  --survey ~/.local/share/biome-robot-vision/survey-world.json \
+  --source-survey-revision spider carpet-station-v1 \
+  --manifest ~/.local/share/biomerte-worlds/8f2a45a8-2761-4980-a1f8-d5492537f929/shared-room.json
+```
+
+For a new space without a survey, select a captured submap and its recorded native revision
+as the room origin. Run the enrollment command from this directory on the mapping host,
+using the two existing provider state directories and a separate manifest for the new room.
+
+```sh
+python configure_shared_space.py --state "$rover_state" --state "$spider_state" \
+  --manifest "$new_room_manifest" --space-id "$new_room_id" \
+  --local-reference "$reference_robot" "$reference_source_world" "$reference_map" "$reference_revision"
+```
+
+The command previews enrollment. Add `--apply` during the providers' normal stopped-service
+configuration window, then start both providers. The reference frame has its forward, left
+and up axes at the chosen scan origin. Other captures enter this room after their measured
+surfaces align with independent room observations and held-out points confirm the fit.
+A scan with too little overlap stays available in Local. Use the original room manifest to
+return the providers to an already enrolled room.
+
+Configure each participating LiDAR provider's `mapping.shared_space` with the same manifest path. The manifest identifies the physical survey and the native observation stores that contribute to that room. Each source records its robot ID, native world ID and database path. A source surveyed against a floor marker supplies its `surveyed_start` binding and the `source_survey_revision` recorded in its native zero links. A gimbal source with ENU surveyed starts uses `registration: "gimbal_surveyed_start_enu"`. Enrollment preserves the source's own origin and existing archives.
+
+Both providers serve the same ENU room ID, pinned revision, aggregate obstacle probabilities and surface coordinates through `robot.world.read`. Each room voxel occurs once. Per-submap point indices record which robots observed it. Qualified placements come from survey evidence or a validated geometric registration with a grounded reference. Unplaced captures remain available through `robot.map.obstacles` using their source world ID, submap ID and native revision. The current robot's localization and scan controls retain their robot identity.
+
+The metadata index beside the manifest records source revisions and survey versions. It caches one shared, rebuildable room product. Both readers can access either source through its SQLite archive while that robot is offline. Historical map revisions retain their original paths and frames.
+
 ## Offline video producer handoff
 
 Producer imports `WorldImportQueue` from `world_import.py`. The single running

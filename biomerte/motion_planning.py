@@ -5,7 +5,7 @@ change. Search is bounded and approximate; absence of a solution is not a proof
 of physical infeasibility. This module does not acquire control or drive.
 """
 import copy
-from biomerte.motion_model import number
+from biomerte.motion_model import DIFFERENTIAL_CHASSIS, number
 
 
 def plan_motion(model, target, initial_state=None, constraints=None):
@@ -50,6 +50,8 @@ def plan_motion(model, target, initial_state=None, constraints=None):
                   search="beam_search_then_duration_refinement; no global optimality guarantee",
                   terminal_behavior="pulse horizon only; no guaranteed stop or obstacle clearance")
     masks = [1, 5, 9] + ([2, 6, 10] if cfg["allow_reverse"] else [])
+    if model.hardware_revision == DIFFERENTIAL_CHASSIS:
+        masks.extend([4, 8])
     masks = [m for m in masks if str(m) in model.angular.domains
              and str(m) in model.metric.domains]
     result["supported_masks"] = masks

@@ -1,0 +1,12 @@
+test_capture_requires_full_stable_interval_and_rejects_hidden_spike (test_scan_motion.ScanMotionTests.test_capture_requires_full_stable_interval_and_rejects_hidden_spike) ... ok
+test_contact_loss_resets_stability_without_declaring_a_completed_exposure (test_scan_motion.ScanMotionTests.test_contact_loss_resets_stability_without_declaring_a_completed_exposure) ... ok
+test_exact_scan_fits_alongside_fifteen_existing_actions_and_returns_to_stand (test_scan_motion.ScanMotionTests.test_exact_scan_fits_alongside_fifteen_existing_actions_and_returns_to_stand) ... ok
+test_invalid_mount_is_rejected_before_physics (test_scan_motion.ScanMotionTests.test_invalid_mount_is_rejected_before_physics) ... ok
+test_physics_trajectory_uses_body_rotation_and_offset_not_servo_angle (test_scan_motion.ScanMotionTests.test_physics_trajectory_uses_body_rotation_and_offset_not_servo_angle) ... ok
+test_repeated_scan_preserves_one_physical_body_between_cycles (test_scan_motion.ScanMotionTests.test_repeated_scan_preserves_one_physical_body_between_cycles) ... ok
+test_spherical_view_coverage_counts_orientation_and_wraps_yaw (test_scan_motion.ScanMotionTests.test_spherical_view_coverage_counts_orientation_and_wraps_yaw) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 5.207s
+
+OK

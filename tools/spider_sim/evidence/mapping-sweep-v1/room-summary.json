@@ -1,0 +1,23 @@
+[
+  {
+    "lag_ms": 0,
+    "factory_rmse_mm": 8.425124688156382,
+    "factory_cells": 2706,
+    "adaptive_rmse_mm": 8.401063631903366,
+    "adaptive_cells": 1563.6666666666667
+  },
+  {
+    "lag_ms": 50,
+    "factory_rmse_mm": 44.9516003945754,
+    "factory_cells": 2391.3333333333335,
+    "adaptive_rmse_mm": 8.412317708428523,
+    "adaptive_cells": 1526.6666666666667
+  },
+  {
+    "lag_ms": 100,
+    "factory_rmse_mm": 88.57299782832577,
+    "factory_cells": 1818.4444444444443,
+    "adaptive_rmse_mm": 8.446292151473182,
+    "adaptive_cells": 1549
+  }
+]

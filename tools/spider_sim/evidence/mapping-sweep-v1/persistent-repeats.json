@@ -1,0 +1,705 @@
+{
+  "results": [
+    {
+      "case": "train-rug-release",
+      "passed": true,
+      "checks": {
+        "no_fall": true,
+        "supported": true,
+        "bounded_tilt": true,
+        "bounded_peak_drift": true,
+        "bounded_foot_displacement": true,
+        "returned_to_stand": true,
+        "stable_finish": true,
+        "bounded_final_drift": true,
+        "returned_heading": true,
+        "usable_captures": true,
+        "every_requested_view_sampled": true
+      },
+      "duration_s": 27.3,
+      "program_duration_s": 9.1,
+      "cycles": 3,
+      "initial_state": "standing",
+      "physical_resets": 1,
+      "cycle_endings": [
+        {
+          "cycle": 1,
+          "time_s": 9.1,
+          "body_position_m": [
+            -5.920736372477715e-06,
+            1.0623968514002738e-05,
+            0.05620241725706306
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999986054189,
+            4.778569250957635e-07,
+            2.0918712970779862e-07,
+            -5.2809939190847755e-05
+          ],
+          "drift_from_initial_mm": 0.012162393932921213,
+          "yaw_from_initial_deg": -0.006051573255313952,
+          "joint_error_deg": 0.26485111297397346,
+          "contact_count": 4
+        },
+        {
+          "cycle": 2,
+          "time_s": 18.2,
+          "body_position_m": [
+            -5.920736372494549e-06,
+            1.062396851420006e-05,
+            0.05620241725706308
+          ],
+          "body_quaternion_wxyz": [
+            0.999999998605419,
+            4.778569251078921e-07,
+            2.091871297133505e-07,
+            -5.28099391907178e-05
+          ],
+          "drift_from_initial_mm": 0.01216239393310177,
+          "yaw_from_initial_deg": -0.00605157325529906,
+          "joint_error_deg": 0.2648511129739699,
+          "contact_count": 4
+        },
+        {
+          "cycle": 3,
+          "time_s": 27.3,
+          "body_position_m": [
+            -5.920736372493277e-06,
+            1.0623968514198518e-05,
+            0.05620241725706307
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999986054189,
+            4.778569251117949e-07,
+            2.0918712971336596e-07,
+            -5.2809939190716946e-05
+          ],
+          "drift_from_initial_mm": 0.012162393933099806,
+          "yaw_from_initial_deg": -0.006051573255298962,
+          "joint_error_deg": 0.26485111297397346,
+          "contact_count": 4
+        }
+      ],
+      "executed_s": 27.300000000001468,
+      "program_frames": 21,
+      "integration_ms": 2.0,
+      "servo_tick_ms": 10,
+      "sensor_hz": 5,
+      "capture_count": 136,
+      "accepted_captures": 38,
+      "angular_coverage": {
+        "solid_angle_sr": 1.2109302315805346,
+        "angular_cells": 461,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "all_frame_angular_coverage": {
+        "solid_angle_sr": 1.2109302315805346,
+        "angular_cells": 461,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "waypoint_capture_counts": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "accepted_azimuth_span_deg": 26.710161242003466,
+      "accepted_elevation_span_deg": 12.746996580849999,
+      "all_four_contact_fraction": 1.0,
+      "minimum_contact_count": 4,
+      "longest_low_support_ms": 0.0,
+      "max_tilt_deg": 6.565071319063438,
+      "max_body_drift_mm": 6.612966741069646,
+      "max_foot_displacement_mm": 21.387227104075073,
+      "final_drift_mm": 0.012162393933099806,
+      "final_yaw_error_deg": 0.006051573255298962,
+      "final_joint_error_deg": 0.26485111297397346,
+      "final_speed": 0.000577547792559174,
+      "capture_rule": {
+        "min_contacts": 4,
+        "stable_window_ms": 200,
+        "max_angular_speed_deg_s": 5,
+        "max_linear_speed_m_s": 0.02
+      },
+      "sensor_mount": {
+        "R_body_optical": [
+          [
+            0.0,
+            0.0,
+            1.0
+          ],
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0
+          ]
+        ],
+        "position_body_m": [
+          0.046,
+          0.0,
+          0.032
+        ],
+        "qualification": "explicit_model_prior_not_measured_hardware"
+      },
+      "hardware_status": "unverified"
+    },
+    {
+      "case": "train-rug-release",
+      "passed": true,
+      "checks": {
+        "no_fall": true,
+        "supported": true,
+        "bounded_tilt": true,
+        "bounded_peak_drift": true,
+        "bounded_foot_displacement": true,
+        "returned_to_stand": true,
+        "stable_finish": true,
+        "bounded_final_drift": true,
+        "returned_heading": true,
+        "usable_captures": true,
+        "every_requested_view_sampled": true
+      },
+      "duration_s": 27.3,
+      "program_duration_s": 9.1,
+      "cycles": 3,
+      "initial_state": "standing",
+      "physical_resets": 1,
+      "cycle_endings": [
+        {
+          "cycle": 1,
+          "time_s": 9.1,
+          "body_position_m": [
+            -1.2476826875546175e-05,
+            1.299251817848164e-05,
+            0.05620241725640192
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999994154016,
+            5.850239380586215e-07,
+            4.412183377410148e-07,
+            -3.418567286655082e-05
+          ],
+          "drift_from_initial_mm": 0.018013237600095485,
+          "yaw_from_initial_deg": -0.003917389521321365,
+          "joint_error_deg": 0.2649134616108455,
+          "contact_count": 4
+        },
+        {
+          "cycle": 2,
+          "time_s": 18.2,
+          "body_position_m": [
+            -1.2476826875561601e-05,
+            1.299251817868024e-05,
+            0.056202417256401925
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999994154015,
+            5.850239380582266e-07,
+            4.412183377521369e-07,
+            -3.418567286643066e-05
+          ],
+          "drift_from_initial_mm": 0.018013237600249414,
+          "yaw_from_initial_deg": -0.003917389521307596,
+          "joint_error_deg": 0.2649134616108402,
+          "contact_count": 4
+        },
+        {
+          "cycle": 3,
+          "time_s": 27.3,
+          "body_position_m": [
+            -1.2476826875561303e-05,
+            1.2992518178681191e-05,
+            0.05620241725640193
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999994154013,
+            5.850239380591535e-07,
+            4.412183377506422e-07,
+            -3.418567286643022e-05
+          ],
+          "drift_from_initial_mm": 0.018013237600249893,
+          "yaw_from_initial_deg": -0.003917389521307546,
+          "joint_error_deg": 0.26491346161083484,
+          "contact_count": 4
+        }
+      ],
+      "executed_s": 27.300000000001468,
+      "program_frames": 21,
+      "integration_ms": 1.0,
+      "servo_tick_ms": 10,
+      "sensor_hz": 5,
+      "capture_count": 136,
+      "accepted_captures": 38,
+      "angular_coverage": {
+        "solid_angle_sr": 1.2134044377296784,
+        "angular_cells": 462,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "all_frame_angular_coverage": {
+        "solid_angle_sr": 1.2134044377296784,
+        "angular_cells": 462,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "waypoint_capture_counts": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "accepted_azimuth_span_deg": 26.71439215169839,
+      "accepted_elevation_span_deg": 12.746968962163148,
+      "all_four_contact_fraction": 1.0,
+      "minimum_contact_count": 4,
+      "longest_low_support_ms": 0.0,
+      "max_tilt_deg": 6.563920241029464,
+      "max_body_drift_mm": 6.628819946784566,
+      "max_foot_displacement_mm": 21.310736156718527,
+      "final_drift_mm": 0.018013237600249893,
+      "final_yaw_error_deg": 0.003917389521307546,
+      "final_joint_error_deg": 0.26491346161083484,
+      "final_speed": 0.00038444595065889326,
+      "capture_rule": {
+        "min_contacts": 4,
+        "stable_window_ms": 200,
+        "max_angular_speed_deg_s": 5,
+        "max_linear_speed_m_s": 0.02
+      },
+      "sensor_mount": {
+        "R_body_optical": [
+          [
+            0.0,
+            0.0,
+            1.0
+          ],
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0
+          ]
+        ],
+        "position_body_m": [
+          0.046,
+          0.0,
+          0.032
+        ],
+        "qualification": "explicit_model_prior_not_measured_hardware"
+      },
+      "hardware_status": "unverified"
+    },
+    {
+      "case": "known-v2-low-output",
+      "passed": true,
+      "checks": {
+        "no_fall": true,
+        "supported": true,
+        "bounded_tilt": true,
+        "bounded_peak_drift": true,
+        "bounded_foot_displacement": true,
+        "returned_to_stand": true,
+        "stable_finish": true,
+        "bounded_final_drift": true,
+        "returned_heading": true,
+        "usable_captures": true,
+        "every_requested_view_sampled": true
+      },
+      "duration_s": 27.3,
+      "program_duration_s": 9.1,
+      "cycles": 3,
+      "initial_state": "standing",
+      "physical_resets": 1,
+      "cycle_endings": [
+        {
+          "cycle": 1,
+          "time_s": 9.1,
+          "body_position_m": [
+            2.579829141189267e-06,
+            1.0333464438346749e-06,
+            0.05550061783111093
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999994846469,
+            6.292164024071905e-08,
+            -1.2311832451813528e-07,
+            -3.2104325982735376e-05
+          ],
+          "drift_from_initial_mm": 0.00277908676918366,
+          "yaw_from_initial_deg": -0.0036788847673656206,
+          "joint_error_deg": 0.3064331187998075,
+          "contact_count": 4
+        },
+        {
+          "cycle": 2,
+          "time_s": 18.2,
+          "body_position_m": [
+            2.5798291411894592e-06,
+            1.0333464438349817e-06,
+            0.05550061783111093
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999994846469,
+            6.292164024029507e-08,
+            -1.231183245205876e-07,
+            -3.2104325982734644e-05
+          ],
+          "drift_from_initial_mm": 0.0027790867691839523,
+          "yaw_from_initial_deg": -0.003678884767365537,
+          "joint_error_deg": 0.3064331187998075,
+          "contact_count": 4
+        },
+        {
+          "cycle": 3,
+          "time_s": 27.3,
+          "body_position_m": [
+            2.579829141189976e-06,
+            1.0333464438351865e-06,
+            0.05550061783111093
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999994846469,
+            6.292164023800458e-08,
+            -1.231183245178242e-07,
+            -3.2104325982737416e-05
+          ],
+          "drift_from_initial_mm": 0.0027790867691845082,
+          "yaw_from_initial_deg": -0.0036788847673658543,
+          "joint_error_deg": 0.3064331187998093,
+          "contact_count": 4
+        }
+      ],
+      "executed_s": 27.300000000001468,
+      "program_frames": 21,
+      "integration_ms": 2.0,
+      "servo_tick_ms": 10,
+      "sensor_hz": 5,
+      "capture_count": 136,
+      "accepted_captures": 38,
+      "angular_coverage": {
+        "solid_angle_sr": 1.2037030761798557,
+        "angular_cells": 458,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "all_frame_angular_coverage": {
+        "solid_angle_sr": 1.2037030761798557,
+        "angular_cells": 458,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "waypoint_capture_counts": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "accepted_azimuth_span_deg": 27.004114757801517,
+      "accepted_elevation_span_deg": 12.5495504742996,
+      "all_four_contact_fraction": 1.0,
+      "minimum_contact_count": 4,
+      "longest_low_support_ms": 0.0,
+      "max_tilt_deg": 6.4538698900649365,
+      "max_body_drift_mm": 7.339446904304981,
+      "max_foot_displacement_mm": 20.7707974485248,
+      "final_drift_mm": 0.0027790867691845082,
+      "final_yaw_error_deg": 0.0036788847673658543,
+      "final_joint_error_deg": 0.3064331187998093,
+      "final_speed": 0.0004937560945594007,
+      "capture_rule": {
+        "min_contacts": 4,
+        "stable_window_ms": 200,
+        "max_angular_speed_deg_s": 5,
+        "max_linear_speed_m_s": 0.02
+      },
+      "sensor_mount": {
+        "R_body_optical": [
+          [
+            0.0,
+            0.0,
+            1.0
+          ],
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0
+          ]
+        ],
+        "position_body_m": [
+          0.046,
+          0.0,
+          0.032
+        ],
+        "qualification": "explicit_model_prior_not_measured_hardware"
+      },
+      "hardware_status": "unverified"
+    },
+    {
+      "case": "known-v2-low-output",
+      "passed": true,
+      "checks": {
+        "no_fall": true,
+        "supported": true,
+        "bounded_tilt": true,
+        "bounded_peak_drift": true,
+        "bounded_foot_displacement": true,
+        "returned_to_stand": true,
+        "stable_finish": true,
+        "bounded_final_drift": true,
+        "returned_heading": true,
+        "usable_captures": true,
+        "every_requested_view_sampled": true
+      },
+      "duration_s": 27.3,
+      "program_duration_s": 9.1,
+      "cycles": 3,
+      "initial_state": "standing",
+      "physical_resets": 1,
+      "cycle_endings": [
+        {
+          "cycle": 1,
+          "time_s": 9.1,
+          "body_position_m": [
+            -6.347387669240641e-07,
+            1.0620158869625951e-06,
+            0.055500617817995486
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999998686888,
+            6.483863001883974e-08,
+            3.038563605939118e-08,
+            -1.6205470881673153e-05
+          ],
+          "drift_from_initial_mm": 0.001237243325452749,
+          "yaw_from_initial_deg": -0.001857010172939565,
+          "joint_error_deg": 0.30642043616878745,
+          "contact_count": 4
+        },
+        {
+          "cycle": 2,
+          "time_s": 18.2,
+          "body_position_m": [
+            -6.347387669255791e-07,
+            1.0620158869637371e-06,
+            0.05550061781799548
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999998686883,
+            6.483863000823354e-08,
+            3.0385636063457976e-08,
+            -1.620547088167328e-05
+          ],
+          "drift_from_initial_mm": 0.0012372433254545063,
+          "yaw_from_initial_deg": -0.0018570101729395807,
+          "joint_error_deg": 0.30642043616878034,
+          "contact_count": 4
+        },
+        {
+          "cycle": 3,
+          "time_s": 27.3,
+          "body_position_m": [
+            -6.347387669240113e-07,
+            1.0620158869615361e-06,
+            0.055500617817995486
+          ],
+          "body_quaternion_wxyz": [
+            0.9999999998686887,
+            6.483863002080744e-08,
+            3.0385636063049316e-08,
+            -1.6205470881672455e-05
+          ],
+          "drift_from_initial_mm": 0.0012372433254518127,
+          "yaw_from_initial_deg": -0.0018570101729394855,
+          "joint_error_deg": 0.3064204361687892,
+          "contact_count": 4
+        }
+      ],
+      "executed_s": 27.300000000001468,
+      "program_frames": 21,
+      "integration_ms": 1.0,
+      "servo_tick_ms": 10,
+      "sensor_hz": 5,
+      "capture_count": 136,
+      "accepted_captures": 38,
+      "angular_coverage": {
+        "solid_angle_sr": 1.2085863341292256,
+        "angular_cells": 460,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "all_frame_angular_coverage": {
+        "solid_angle_sr": 1.2085863341292256,
+        "angular_cells": 460,
+        "resolution_deg": 3.0,
+        "fov_deg": 45.0,
+        "scope": "optical_direction_union_not_room_completion"
+      },
+      "waypoint_capture_counts": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "accepted_azimuth_span_deg": 27.077259069800917,
+      "accepted_elevation_span_deg": 12.549284902033698,
+      "all_four_contact_fraction": 1.0,
+      "minimum_contact_count": 4,
+      "longest_low_support_ms": 0.0,
+      "max_tilt_deg": 6.453320115522859,
+      "max_body_drift_mm": 7.406026859654258,
+      "max_foot_displacement_mm": 20.673152185159857,
+      "final_drift_mm": 0.0012372433254518127,
+      "final_yaw_error_deg": 0.0018570101729394855,
+      "final_joint_error_deg": 0.3064204361687892,
+      "final_speed": 0.0002493445252447917,
+      "capture_rule": {
+        "min_contacts": 4,
+        "stable_window_ms": 200,
+        "max_angular_speed_deg_s": 5,
+        "max_linear_speed_m_s": 0.02
+      },
+      "sensor_mount": {
+        "R_body_optical": [
+          [
+            0.0,
+            0.0,
+            1.0
+          ],
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0,
+            0.0
+          ]
+        ],
+        "position_body_m": [
+          0.046,
+          0.0,
+          0.032
+        ],
+        "qualification": "explicit_model_prior_not_measured_hardware"
+      },
+      "hardware_status": "unverified"
+    }
+  ],
+  "passed": true
+}

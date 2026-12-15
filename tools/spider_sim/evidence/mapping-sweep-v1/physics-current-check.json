@@ -1,0 +1,12 @@
+{
+  "original_room_input_sha256": "f1ac65cfdb854a9fccf6ccda1f9ade310860cf941205472d5406a7cb1e7f9142",
+  "current_study_sha256": "dd1ab60b17e108bd5eb7662511a9fc11e38914bcc5c97d83cc4c066a7fdf1a3b",
+  "room_model_sensor_frames_identical": {
+    "factory": true,
+    "optimized": true
+  },
+  "all26_original_metrics_exactly_identical": true,
+  "current_study_passed": true,
+  "persistent_repeats_passed": true,
+  "wall_s": 73.1588794219997
+}

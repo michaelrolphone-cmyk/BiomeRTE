@@ -3,7 +3,7 @@ import json
 import math
 import sqlite3
 import threading
-from collections import defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +14,7 @@ from navigation_frames import rigid_transform
 
 def transform_points(pose, points):
     pose = np.asarray(pose)
-    return np.asarray(points) @ pose[:3, :3].T + pose[:3, 3]
+    return np.asarray(points).reshape(-1,3) @ pose[:3, :3].T + pose[:3, 3]
 
 
 SURFACE_VOXEL_M = .04
@@ -24,7 +24,7 @@ def surface_voxels(frames, world_from_submap=None):
     """Keep one measured LiDAR endpoint per display voxel in the requested frame."""
     cells = {}
     for frame in frames:
-        if not len(frame["ends"]):
+        if not len(frame["ends"]) or frame.get("angular_status") == "awaiting_visual_orientation":
             continue
         pose = np.asarray(frame["pose"])
         if world_from_submap is not None:
@@ -39,7 +39,7 @@ def encoded(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
 
-def fit_lidar_submap(source, target):
+def fit_lidar_submap(source, target, *, holdout=False):
     """Match metric point neighbourhoods, then verify distinct planar rigid hypotheses."""
     a, b = np.asarray(source), np.asarray(target)
     if min(len(a), len(b)) < 24:
@@ -56,6 +56,11 @@ def fit_lidar_submap(source, target):
     inverse = cKDTree(da).query(db)[1]
     selected = np.flatnonzero((diff[:, 0] < .10) & (diff[:, 0] < .85 * diff[:, 1]) &
                               (inverse[idx[:, 0]] == np.arange(len(a))))
+    if holdout:
+        # Use the full local neighborhood to describe the shape around each beam.
+        # These reserved beam centers never vote for the transform.
+        withheld = np.random.default_rng(59371).permutation(len(a))[:len(a)//4]
+        selected = selected[~np.isin(selected, withheld)]
     if len(selected) < 16:
         return None
     src, dst = a[selected], b[idx[selected, 0]]
@@ -82,35 +87,88 @@ def fit_lidar_submap(source, target):
         return None
     if any(n >= .9 * count and np.max(np.abs(t - pose)) > .12 for n, _, t, _ in best):
         return None
-    return dict(T_world_submap=pose.tolist(), inliers=count, rms_m=math.sqrt(mse),
-                method="lidar_neighbourhood_rigid_fit", matches=len(src))
+    result = dict(T_world_submap=pose.tolist(), inliers=count, rms_m=math.sqrt(mse),
+                  method="lidar_neighbourhood_rigid_fit", matches=len(src))
+    if holdout:
+        result["withheld_points"] = a[withheld]
+    return result
+
+
+def occupancy_from_frames(frames, resolution):
+    """Integrate each original range observation in the requested metric frame."""
+    counts = defaultdict(lambda: [0, 0, 0])
+    for pose, frame in frames:
+        # A keyframe contributes one hit/miss per cell regardless of beam density.
+        hit, miss = set(), set()
+        ends = transform_points(pose, frame["ends"])
+        origins = transform_points(pose, frame["origins"])
+        for start, end in zip(origins, ends):
+            cell = tuple(np.floor(end / resolution).astype(int))
+            hit.add(cell)
+            steps = max(1, math.ceil(np.linalg.norm(end - start) / (.5 * resolution)))
+            for point in start + np.arange(steps)[:, None] / steps * (end-start):
+                miss.add(tuple(np.floor(point / resolution).astype(int)))
+        # Sonar contributes endpoint evidence; a broad echo cone alone cannot certify clearance.
+        sonar_clear = set()
+        for ray in frame.get("sonar", ()):
+            start, end = transform_points(pose, [ray["origin"], ray["end"]])
+            steps = max(1, math.ceil(np.linalg.norm(end-start) / (.5*resolution)))
+            hit.add(tuple(np.floor(end/resolution).astype(int)))
+            for point in start + np.arange(steps)[:,None]/steps * (end-start):
+                sonar_clear.add(tuple(np.floor(point/resolution).astype(int)))
+        for cell in sonar_clear - hit - miss:
+            counts[cell][1] += .25
+        for cell in hit:
+            counts[cell][0] += 1
+        for cell in miss - hit:
+            counts[cell][1] += 1
+            counts[cell][2] += 1
+    rows = []
+    for index, (hits, misses, lidar_free) in sorted(counts.items()):
+        log_odds = float(np.clip(hits * .95 - misses * .70, -8, 8))
+        probability = 1 / (1 + math.exp(-log_odds))
+        rows.append(dict(index=[int(v) for v in index], occupied_probability=round(probability, 4),
+                         state="occupied" if probability >= .65 else "free" if probability <= .35 else "uncertain",
+                         free_space_certified=probability < .15 and lidar_free >= 3,
+                         hits=hits, misses=misses))
+    return rows
 
 
 class RangeWorld:
-    def __init__(self, path, world_id, resolution=.10):
+    def __init__(self, path, world_id, resolution=.10, *, read_only=False):
         if not isinstance(world_id, str) or not world_id or not .03 <= resolution <= .30:
             raise ValueError("invalid_range_world_configuration")
         self.world_id, self.resolution = world_id, resolution
         self.lock = threading.RLock()
         path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path, timeout=5, check_same_thread=False, isolation_level=None)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript("""
-            CREATE TABLE IF NOT EXISTS range_meta(world TEXT PRIMARY KEY,resolution REAL,revision INTEGER);
-            CREATE TABLE IF NOT EXISTS range_frames(world TEXT,robot TEXT,map TEXT,key INTEGER,rev INTEGER,data TEXT,
-                PRIMARY KEY(world,robot,map,key,rev));
-            CREATE TABLE IF NOT EXISTS range_links(world TEXT,robot TEXT,map TEXT,rev INTEGER,data TEXT,
-                PRIMARY KEY(world,robot,map,rev));
-            CREATE TABLE IF NOT EXISTS places(world TEXT,id TEXT,rev INTEGER,data TEXT,PRIMARY KEY(world,id));
-            CREATE TABLE IF NOT EXISTS range_runs(world TEXT,robot TEXT,id TEXT,run TEXT,pending INTEGER DEFAULT 0,
-                PRIMARY KEY(world,robot,id));
-        """)
-        self.db.execute("INSERT OR IGNORE INTO range_meta VALUES(?,?,0)", (world_id, resolution))
-        if self.db.execute("SELECT resolution FROM range_meta WHERE world=?", (world_id,)).fetchone()[0] != resolution:
+        if read_only:
+            self.db = sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5,
+                                      check_same_thread=False,isolation_level=None)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(path, timeout=5, check_same_thread=False, isolation_level=None)
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.executescript("""
+                CREATE TABLE IF NOT EXISTS range_meta(world TEXT PRIMARY KEY,resolution REAL,revision INTEGER);
+                CREATE TABLE IF NOT EXISTS range_frames(world TEXT,robot TEXT,map TEXT,key INTEGER,rev INTEGER,data TEXT,
+                    PRIMARY KEY(world,robot,map,key,rev));
+                CREATE TABLE IF NOT EXISTS range_links(world TEXT,robot TEXT,map TEXT,rev INTEGER,data TEXT,
+                    PRIMARY KEY(world,robot,map,rev));
+                CREATE TABLE IF NOT EXISTS places(world TEXT,id TEXT,rev INTEGER,data TEXT,PRIMARY KEY(world,id));
+                CREATE TABLE IF NOT EXISTS range_runs(world TEXT,robot TEXT,id TEXT,run TEXT,pending INTEGER DEFAULT 0,
+                    PRIMARY KEY(world,robot,id));
+            """)
+            self.db.execute("INSERT OR IGNORE INTO range_meta VALUES(?,?,0)", (world_id, resolution))
+        row = self.db.execute("SELECT resolution FROM range_meta WHERE world=?", (world_id,)).fetchone()
+        if row is None or (not read_only and row[0] != resolution):
+            self.db.close()
             raise ValueError("shared_world_resolution_mismatch")
+        self.resolution = row[0]
         self._cached_grid = None
         self._cached_surfaces = None
+        self._local_surfaces = OrderedDict()
+        self._display_frames = OrderedDict()
+        self._surface_lock = threading.RLock()
 
     @property
     def revision(self):
@@ -146,6 +204,75 @@ class RangeWorld:
             return list(self.db.execute("SELECT robot,map,COUNT(DISTINCT key),MAX(rev) FROM range_frames "
                        "WHERE world=? AND rev<=? GROUP BY robot,map ORDER BY robot,map",(self.world_id,revision)))
 
+    def _geometry_frames(self, robot, map_id, revision):
+        """Read only changed frame versions, releasing the writer lock before decoding sensor history."""
+        with self._surface_lock:
+            with self.lock:
+                versions = list(self.db.execute(
+                    "SELECT key,MAX(rev) FROM range_frames WHERE world=? AND robot=? AND map=? AND rev<=? "
+                    "GROUP BY key ORDER BY key", (self.world_id,robot,map_id,revision)))
+            result = []
+            for frame_key,frame_revision in versions:
+                key = robot,map_id,frame_key,frame_revision
+                if key not in self._display_frames:
+                    with self.lock:
+                        data, = self.db.execute(
+                            "SELECT data FROM range_frames WHERE world=? AND robot=? AND map=? AND key=? AND rev=?",
+                            (self.world_id,*key)).fetchone()
+                    full = json.loads(data)
+                    frame = {name:full[name] for name in ("pose","ends","origins","sonar","angular_status","observed_at",
+                             "parked_view","archive_replay","projection","sensor","boot","capture_us",
+                             "receiver_id","sequence","zones","capture_monotonic_us") if name in full}
+                    frame["zone_counts"] = Counter(v["status"] for v in full.get("zone_selection",{}).values())
+                    frame["camera_source"] = (full.get("camera_rotation") or {}).get("source")
+                    self._display_frames[key] = frame
+                    if len(self._display_frames) > 1024:
+                        self._display_frames.popitem(last=False)
+                self._display_frames.move_to_end(key)
+                result.append(self._display_frames[key])
+            return result
+
+    def local_surface(self, robot, map_id, revision):
+        """Return measured voxel endpoints in the chassis frame of this submap's origin."""
+        with self._surface_lock:
+            key = robot, map_id, revision
+            if key not in self._local_surfaces:
+                frames = self._geometry_frames(robot, map_id, revision)
+                points = surface_voxels(frames)
+                visual = sum(f["camera_source"] == "camera_pure_rotation" for f in frames)
+                response = sum(f.get("angular_status") == "calibrated_head_response" for f in frames)
+                withheld = sum(f.get("angular_status") == "awaiting_visual_orientation" for f in frames)
+                gimbal = sum(bool(f.get("parked_view")) for f in frames)
+                evidence = Counter()
+                for frame in frames:
+                    evidence.update(frame["zone_counts"])
+                source = "range_pose"
+                if gimbal:
+                    source = ("camera_and_calibrated_response" if visual and response else
+                              "camera_rotation" if visual else "calibrated_head_response" if response else
+                              "awaiting_visual_orientation" if withheld else "commanded_gimbal")
+                earlier = {f.get("archive_replay",{}).get("provisional_revision") for f in frames}
+                provisional = earlier.pop() if len(earlier) == 1 else None
+                captured_at = max((f.get("observed_at",0.) for f in frames),default=0.)
+                supported = sum(bool(f.get("ends")) and f.get("angular_status") != "awaiting_visual_orientation" and
+                    (bool(f["camera_source"]) or bool(f["zone_counts"]["consistent"])) for f in frames)
+                for old in list(self._local_surfaces):
+                    if old[:2] == key[:2]:
+                        del self._local_surfaces[old]
+                self._local_surfaces[key] = dict(provisional_revision=provisional,captured_at=captured_at,
+                    supported_keyframe_count=supported,points=[point.round(4).tolist() for point in points],
+                    visual_keyframe_count=visual, keyframe_count=len(frames), pose_source=source,
+                    zone_evidence_counts=dict(evidence), response_keyframe_count=response, withheld_keyframe_count=withheld)
+                if frames and frames[0].get("projection") and all(f.get("projection")==frames[0]["projection"] for f in frames):
+                    self._local_surfaces[key]["projection"] = frames[0]["projection"]
+                if len(self._local_surfaces) > 16:
+                    self._local_surfaces.popitem(last=False)
+            self._local_surfaces.move_to_end(key)
+            return self._local_surfaces[key]
+
+    def local_surface_points(self, robot, map_id, revision):
+        return self.local_surface(robot,map_id,revision)["points"]
+
     def display_surfaces(self, revision, submaps):
         """Publish registered returns separately from navigation's hit/miss occupancy."""
         cached = self._cached_surfaces
@@ -156,15 +283,47 @@ class RangeWorld:
         remaining = 32000  # Bound the additional geometry in the live map packet.
         surfaces = []
         for index, submap in enumerate(placed):
-            frames = self.frames(revision, submap["robot_id"], submap["map_id"])
+            frames = self._geometry_frames(submap["robot_id"], submap["map_id"], revision)
             transform = np.asarray(submap["T_world_submap"])
-            cells = list(surface_voxels(frames.values(), transform))
+            cells = list(surface_voxels(frames, transform))
             count = min(len(cells), remaining // (len(placed) - index))
             sample = [cells[i * len(cells) // count].round(4).tolist() for i in range(count)]
             remaining -= count
             surfaces.append(dict(robot_id=submap["robot_id"], map_id=submap["map_id"],
                                  voxel_count=len(cells), points=sample))
-        result = dict(coordinate_frame="world", voxel_m=SURFACE_VOXEL_M, submaps=surfaces)
+        recent = sorted(submaps, key=lambda s: -s["updated_revision"])[:8]
+        local = []
+        remaining = 25000
+        for index,item in enumerate(recent):
+            cloud = self.local_surface(item["robot_id"], item["map_id"], item["updated_revision"])
+            points = cloud["points"]
+            # Reserve short previews for older submaps, with room for all 169×64
+            # returns of the newest stationary raster. Full archives remain paged.
+            reserved = 2000 * (len(recent)-index-1)
+            count = min(len(points),remaining-reserved)
+            remaining -= count
+            sample = [points[i * len(points) // count] for i in range(count)]
+            local.append(dict(robot_id=item["robot_id"], map_id=item["map_id"], keyframe_count=item["keyframe_count"],
+                              visual_keyframe_count=cloud["visual_keyframe_count"],pose_source=cloud["pose_source"],
+                              zone_evidence_counts=cloud["zone_evidence_counts"],provisional_revision=cloud["provisional_revision"],
+                              response_keyframe_count=cloud["response_keyframe_count"],
+                              withheld_keyframe_count=cloud["withheld_keyframe_count"],
+                              point_count=len(points), preview_point_count=count, preview_complete=count==len(points),
+                              voxel_count=len(points), points=sample, resolution_m=SURFACE_VOXEL_M,
+                              coordinate_frame="submap", coordinate_convention="x_forward_y_left_z_up", units="m",
+                              captured_at=cloud["captured_at"],supported_keyframe_count=cloud["supported_keyframe_count"],
+                              updated_revision=item["updated_revision"]))
+            if cloud.get("projection"):
+                local[-1]["projection"] = cloud["projection"]
+        # Reprojection advances a revision but does not change when a scan was taken.
+        # Favor a range acquisition supported across directions over a one-look diagnostic.
+        preferred = {}
+        for s in sorted(local,key=lambda s:(s["supported_keyframe_count"] >= 2,s["keyframe_count"] >= 2,
+                                           s["captured_at"],s["updated_revision"])):
+            if s["point_count"]:
+                preferred[s["robot_id"]] = s["map_id"]
+        result = dict(coordinate_frame="world", voxel_m=SURFACE_VOXEL_M, submaps=surfaces, local_submaps=local,
+                      preferred_local_map_ids=preferred,preferred_local_map_id=preferred.get("rover"))
         self._cached_surfaces = (revision, result)
         return result
 
@@ -175,7 +334,22 @@ class RangeWorld:
                 "SELECT robot,map,data FROM range_links WHERE world=? AND rev<=? ORDER BY rev",
                 (self.world_id, revision))}
 
-    def put_frames(self, robot, map_id, frames, anchor=None):
+    def survey_zero_applied(self, robot, request_id, survey_revision):
+        with self.lock:
+            return self.db.execute(
+                "SELECT 1 FROM range_links WHERE world=? AND robot=? AND json_extract(data,'$.zero_id')=? "
+                "AND json_extract(data,'$.survey_revision')=? LIMIT 1",
+                (self.world_id, robot, request_id, survey_revision)).fetchone() is not None
+
+    def anchor_submap(self, robot, map_id, transform, survey_revision, request_id):
+        def write(revision):
+            data = dict(T_world_submap=rigid_transform(transform), method="gimbal_surveyed_start_enu",
+                        survey_revision=survey_revision, zero_id=request_id, revision=revision)
+            self.db.execute("INSERT INTO range_links VALUES(?,?,?,?,?)",
+                            (self.world_id, robot, map_id, revision, encoded(data)))
+        return self._write(write)
+
+    def put_frames(self, robot, map_id, frames, anchor=None, *, allow_first_origin=True):
         def write(revision):
             links = self.links(revision)
             evidence = None
@@ -186,7 +360,7 @@ class RangeWorld:
                     raise ValueError("survey_anchor_provenance_required")
                 evidence = dict(T_world_submap=rigid_transform(anchor["T_world_submap"]), method="survey_pose_zero",
                                 survey_revision=anchor["survey_revision"], zero_id=anchor["zero_id"], revision=revision)
-            elif not links:
+            elif not links and allow_first_origin:
                 evidence = dict(T_world_submap=np.eye(4).tolist(), method="first_range_submap", revision=revision)
             if evidence is not None:
                 self.db.execute("INSERT INTO range_links VALUES(?,?,?,?,?)",
@@ -198,10 +372,13 @@ class RangeWorld:
     def try_link(self, robot, map_id):
         revision = self.revision
         links = self.links(revision)
-        if (robot, map_id) in links:
+        if not links or (robot, map_id) in links:
             return
         target, source = [], []
-        for (r, m, _), f in self.frames(revision).items():
+        maps = [(robot,map_id),*links]
+        for r,m,f in ((r,m,f) for r,m in maps for f in self._geometry_frames(r,m,revision)):
+            if f.get("angular_status") == "awaiting_visual_orientation":
+                continue
             if (r, m) == (robot, map_id):
                 source.extend(transform_points(f["pose"], f["ends"]))
             elif (r, m) in links:
@@ -221,46 +398,17 @@ class RangeWorld:
         if self._cached_grid and self._cached_grid[0] == cache_key:
             return self._cached_grid[1]
         links = self.links(revision)
-        counts = defaultdict(lambda: [0, 0, 0])
-        for (r, m, _), frame in self.frames(revision, robot, map_id).items():
-            pose = np.asarray(frame["pose"])
-            if robot is None:
-                if (r, m) not in links:
-                    continue
-                pose = np.asarray(links[r, m]["T_world_submap"]) @ pose
-            # A keyframe contributes one hit/miss per cell regardless of beam density.
-            hit, miss = set(), set()
-            ends = transform_points(pose, frame["ends"])
-            origins = transform_points(pose, frame["origins"])
-            for start, end in zip(origins, ends):
-                cell = tuple(np.floor(end / self.resolution).astype(int))
-                hit.add(cell)
-                steps = max(1, math.ceil(np.linalg.norm(end - start) / (.5 * self.resolution)))
-                for point in start + np.arange(steps)[:, None] / steps * (end-start):
-                    miss.add(tuple(np.floor(point / self.resolution).astype(int)))
-            # Sonar contributes endpoint evidence; a broad echo cone alone cannot certify clearance.
-            sonar_clear = set()
-            for ray in frame.get("sonar", ()):
-                start, end = transform_points(pose, [ray["origin"], ray["end"]])
-                steps = max(1, math.ceil(np.linalg.norm(end-start) / (.5*self.resolution)))
-                hit.add(tuple(np.floor(end/self.resolution).astype(int)))
-                for point in start + np.arange(steps)[:,None]/steps * (end-start):
-                    sonar_clear.add(tuple(np.floor(point/self.resolution).astype(int)))
-            for cell in sonar_clear - hit - miss:
-                counts[cell][1] += .25
-            for cell in hit:
-                counts[cell][0] += 1
-            for cell in miss - hit:
-                counts[cell][1] += 1
-                counts[cell][2] += 1
-        rows = []
-        for index, (hits, misses, lidar_free) in sorted(counts.items()):
-            log_odds = float(np.clip(hits * .95 - misses * .70, -8, 8))
-            probability = 1 / (1 + math.exp(-log_odds))
-            rows.append(dict(index=[int(v) for v in index], occupied_probability=round(probability, 4),
-                             state="occupied" if probability >= .65 else "free" if probability <= .35 else "uncertain",
-                             free_space_certified=probability < .15 and lidar_free >= 3,
-                             hits=hits, misses=misses))
+        maps = links if robot is None else [(robot,map_id)]
+        def observations():
+            for r,m in maps:
+                for frame in self._geometry_frames(r,m,revision):
+                    if frame.get("angular_status") == "awaiting_visual_orientation":
+                        continue
+                    pose = np.asarray(frame["pose"])
+                    if robot is None:
+                        pose = np.asarray(links[r,m]["T_world_submap"]) @ pose
+                    yield pose, frame
+        rows = occupancy_from_frames(observations(), self.resolution)
         self._cached_grid = cache_key, rows
         return rows
 

@@ -77,6 +77,8 @@ def requirement(operation):
     if operation == "robot.vision.project_ground:2":
         return "fixed_floor_contact"
     operation = operation.split(":")[0]
+    if operation.startswith("robot.gimbal."):
+        return "gimbal"
     if operation.startswith("robot.tof."):
         return "ftm"
     if operation.startswith("robot.radio.") or operation == "robot.map.radio.read":

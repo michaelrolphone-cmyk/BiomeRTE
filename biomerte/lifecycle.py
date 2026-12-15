@@ -261,8 +261,11 @@ def sweep(tx, ctx, now):
     # ordinary recovery path. Deletion batches catch up after missed ticks.
     for action in tx.matching('actions', TERMINAL, delivery=True)[:64]:
         settled(tx, action, now)
-    referenced = {t.get('action') for run in tx.matching('runs', ('running',))
-                  for t in run.get('tokens', [])}
+    # Native capability calls and assistant continuations both own their original operation.
+    referenced = {operation for run in tx.matching('runs', ('running',))
+                  for token in run.get('tokens', [])
+                  for operation in (token.get('action'), (token.get('assistant_wait') or {}).get('operation'))
+                  if operation}
     protected_leases = {a['lease'] for key in referenced if key
                         for a in [tx.get('actions', key)] if a}
     for key in tx.expired_keys('destinations', now):
