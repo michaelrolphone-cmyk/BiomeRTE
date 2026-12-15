@@ -135,3 +135,18 @@ device_commands_active and anchors_active, with effects_active as their union.
 The native route/provision loop uses its own explicit interval gate; enabling
 that loop is a transfer of the previous router's ownership even when optional
 ToF device/UDP operations remain disabled.
+
+### macOS rover neighbor recovery
+
+For a LAN where the rover can reach the receiver but broadcast ARP goes
+unanswered, run `rover_neighbor_recovery.py /path/to/private-config.json`
+under the Mac login account with existing libpcap access. Use `--once` for
+one pass. The private JSON object specifies `interface` (such as en1),
+`interface_mac`, `network` in IPv4 CIDR notation and `devices` mapping the
+one or two paired board addresses to their verified hardware addresses.
+Use DHCP reservations or update the bindings on reassignment.
+
+Only unresolved entries on the configured interface and subnet trigger a
+unicast ARP request. There is no registry write, static ARP entry, packet
+capture, provisioning change or drive action. Leave the existing host I/O
+route refresh enabled. Stop the recovery job to revert this behavior.
