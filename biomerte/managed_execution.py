@@ -325,6 +325,13 @@ class ManagedExecution:
                                      if self.required_witness(self.action_keys(message, item)) <= self.published]
                 result["activations"] = [item for item in result.get("activations", [])
                                          if self.required_witness(self.scope_keys(message, item)) <= self.published]
+                # A successful empty poll instructs the drive board to close
+                # its live socket. A withheld grant is not a revocation. Let
+                # the board retry without exposing any unwitnessed work.
+                if (any(item.get("contract") == "device.outputs.stream:1" and version > self.published
+                        for item, version in stream_versions)
+                        and not any(result[k] for k in ("streams", "actions", "fences", "activations"))):
+                    raise Fault("Witnessed work is pending", 503)
                 return result
             is_stream = message.get("type") == "inspect" or operation in (
                 "stream.inspect", "stream.attach", "stream.resume")
