@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 from pathlib import Path
 import time
 import uuid
@@ -296,6 +297,41 @@ class SiteBridge:
         self.broadcast(value)
         return value
 
+    def managed_drive(self, binding):
+        resource = getattr(self.rover, 'resources', {}).get('device.outputs.stream:1', '')
+        return bool(binding and len(binding) == 3 and isinstance(resource, str) and resource.startswith('stepper.c3.'))
+
+    def manual_state(self, state, binding):
+        if not self.managed_drive(binding):
+            return state
+        confirmed = self.rover.drive_owner.prepared == binding[2]
+        return dict(state, ready=bool(state['ready'] and confirmed), neutral_confirmed=confirmed)
+
+    async def prepare_manual(self, binding, outbox):
+        """Confirm zero output before a fresh operator press, never queue motion."""
+        owner = self.rover.drive_owner
+        last = None
+        while True:
+            ready = self.rover.control_ready
+            if (ready and owner.prepared != binding[2] and owner.pending is None
+                    and not getattr(getattr(self, 'search', None), 'active', False)):
+                try:
+                    # prepare_owner verifies custody and the captured placement,
+                    # and requires an applied reply matching a fresh challenge.
+                    # A resumed C3 session retains its last accepted sequence.
+                    self.rover.sequence = max(self.rover.sequence, time.time_ns() // 1_000_000)
+                    await owner.prepare_owner(binding, time.monotonic() + .9)
+                except (ValueError, RuntimeError, OSError, sqlite3.Error):
+                    if owner.manual_binding() != binding:
+                        # Reconnect to capture a new placement. Never upgrade this socket.
+                        return
+                    await asyncio.sleep(.5)
+            current = (self.rover.control_ready, owner.prepared == binding[2])
+            if current != last:
+                outbox.offer('state', self.manual_state(self.state(), binding))
+                last = current
+            await asyncio.sleep(.1)
+
     async def accept(self, value, previous, manual_owner=None):
         self.synchronize()
         seq = value.get('sequence')
@@ -324,7 +360,12 @@ class SiteBridge:
             if owner.manual_binding() != manual_owner:
                 raise ValueError('Browser controller placement changed')
             deadline = time.monotonic()+min(self.intent_ttl_ms/1000, max(0., issued+.5-time.time()))
-            await owner.prepare_owner(manual_owner, deadline)
+            if self.managed_drive(manual_owner):
+                if owner.prepared != manual_owner[2]:
+                    raise ValueError('Drive neutral confirmation pending')
+                owner.check_owner(manual_owner)
+            else:
+                await owner.prepare_owner(manual_owner, deadline)
             # Other clients can stop or reconnect while the board confirms neutral.
             self.synchronize()
             if value.get('epoch') != self.epoch or value.get('stop_generation') != self.stop_generation:
@@ -518,7 +559,10 @@ class SiteBridge:
                         else:await socket.send_json(value)
                 async def collect(queue, kind):
                     while True:
-                        outbox.offer(kind, await queue.get())
+                        item = await queue.get()
+                        if kind == 'state':
+                            item = self.manual_state(item, manual_owner)
+                        outbox.offer(kind, item)
                 async def camera_reply(value):
                     identity = value['id']
                     try:
@@ -577,6 +621,7 @@ class SiteBridge:
                             reasons = {'Old or duplicate browser sequence', 'Unknown browser stream message',
                                        'Superseded browser control epoch', 'Expired browser intent',
                                        'Expected four Boolean directions', 'Control stream unavailable',
+                                       'Drive neutral confirmation pending',
                                        'Invalid control clock request', 'Invalid LED socket request'}
                             reason = str(error) if str(error) in reasons else 'Invalid control input'
                             detail = ''
@@ -586,6 +631,8 @@ class SiteBridge:
                             outbox.offer('rejected', {'type': 'rejected', 'message': reason + detail + '; release and press again.'})
                 tasks = [asyncio.create_task(receive())]
                 if lane == 'control':
+                    if self.managed_drive(manual_owner):
+                        tasks.append(asyncio.create_task(self.prepare_manual(manual_owner, outbox)))
                     tasks.extend((asyncio.create_task(outbox.run()),
                                   asyncio.create_task(collect(queues[lane], 'ack')),
                                   asyncio.create_task(collect(status_queue, 'state'))))

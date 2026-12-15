@@ -132,6 +132,63 @@ class DriveTests(unittest.IsolatedAsyncioTestCase):
                 lane.cancel()
                 await asyncio.gather(lane, return_exceptions=True)
 
+    async def test_c3_prepares_before_press_and_never_replays_waiting_input(self):
+        with tempfile.TemporaryDirectory() as td:
+            resource = 'stepper.c3.test'
+            rover = Rover(None, {CONTRACT:resource}, require_provider_ready=True)
+            owner = DriveOwner(rover, Path(td), 'rover', resource, {'forward':1,'turn_left':4,'turn_right':8})
+            rover.drive_guard = owner.authorize
+            stamp = dict(service_id='controller', boot_epoch='boot-12', grant_generation=2)
+            with contextlib.closing(sqlite3.connect(owner.custody)) as db:
+                db.execute('CREATE TABLE custody(slot,lease,generation,opened,until,closed,controller_fence)')
+                db.execute('CREATE TABLE placement(slot,fence)')
+                db.execute('INSERT INTO placement VALUES(1,?)', (json.dumps(stamp),))
+                db.commit()
+                binding = owner.manual_binding()
+                descriptor = dict(authority='authority', epoch='epoch', generation=1)
+                rover.descriptors[CONTRACT] = descriptor
+                rover.control_ready = True
+                bridge = SiteBridge(rover, 'x'*32, dict(forward=1,reverse=2,left=3,right=4))
+                bridge.synchronize()
+                def press(age=0):
+                    return dict(type='intent', sequence=1, epoch=bridge.epoch,
+                                stop_generation=bridge.stop_generation, issued_at=time.time()-age,
+                                directions=dict(forward=True,reverse=False,left=False,right=True))
+                states = asyncio.Queue()
+                outbox = SimpleNamespace(offer=lambda kind, state: states.put_nowait(state))
+                self.assertFalse(bridge.manual_state(bridge.state(),binding)['ready'])
+                task = asyncio.create_task(bridge.prepare_manual(binding,outbox))
+                try:
+                    neutral = await asyncio.wait_for(rover.intent.get(), .4)
+                    self.assertEqual(neutral['outputs'], {'mask':0})
+                    with self.assertRaisesRegex(ValueError, 'confirmation pending'):
+                        await bridge.accept(press(),0,binding)
+                    ack = dict(descriptor,type='ack',stage='applied',commanded_mask=0,
+                               placement_fence_v1=True,controller_fence=stamp,fence_challenge='wrong')
+                    owner.observe(ack)
+                    self.assertIsNone(owner.prepared)
+                    # Delayed proof is slower than an entire browser command lifetime.
+                    await asyncio.sleep(.55)
+                    owner.observe(dict(ack, fence_challenge=neutral['fence_challenge']))
+                    self.assertTrue((await asyncio.wait_for(states.get(), .2))['ready'])
+                    self.assertTrue(rover.intent.empty())
+                    with self.assertRaisesRegex(ValueError, 'Expired browser intent'):
+                        await bridge.accept(press(.6),0,binding)
+                    await bridge.accept(press(.1),0,binding)
+                    cmd = rover.intent.get_nowait()
+                    self.assertEqual(cmd['outputs'], {'mask':9})
+                    self.assertGreater(cmd['expires_at']-cmd['issued_at'], .30)
+                    self.assertLessEqual(cmd['expires_at']-cmd['issued_at'], .401)
+                    await asyncio.sleep(.12)
+                    self.assertTrue(rover.intent.empty())
+                    rover.control_ready = False
+                    self.assertFalse(bridge.manual_state(bridge.state(),binding)['ready'])
+                    rover.control_ready = True
+                    self.assertEqual((await asyncio.wait_for(rover.intent.get(),.3))['outputs'],{'mask':0})
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task,return_exceptions=True)
+
     async def test_managed_owner_requires_receiver_ack_and_rechecks_queued_placement(self):
         with tempfile.TemporaryDirectory() as td:
             directory = Path(td)
