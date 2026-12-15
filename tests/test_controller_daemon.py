@@ -413,6 +413,36 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         call("cap.release", lease=lease["id"])
         self.assertGreaterEqual((await self.daemon.dispatch(req))["status"], 400)
 
+    async def test_drive_poll_retries_held_grant_but_observes_release(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        self.app.config.update(stream_router_secret="x" * 64, stream_gateway_url="wss://router.test/stream")
+        self.config["witness_wait_s"] = .015
+        scope = dict(contract="device.outputs.stream:1", resource="drive")
+        call("cap.define", name="device.outputs.stream", inputs={}, outputs={})
+        call("cap.offer", provider="board", capacity=2, **scope,
+             configuration={"lease_class": "persistent", "stream": {"enabled": True}})
+        lease = call("cap.acquire", task="dashboard", **scope)
+        call("cap.fenced", provider="board", lease=lease["id"], generation=lease["generation"])
+        session = call("stream.open", lease=lease["id"])["id"]
+        poll = self.signed("provider.poll", dict(provider="board", limit=1))
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"][0]["id"], session)
+        joining = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="guest", **scope)))
+        self.assertEqual(joining["status"], 202)
+        self.assertEqual((await self.daemon.dispatch(poll))["status"], 503)
+        self.config["witness_wait_s"] = .5
+        publisher = await self.start_publisher()
+        execution = self.daemon.execution
+        self.assertTrue(await execution.wait_for(execution.sequence))
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"][0]["id"], session)
+        call("stream.close", session=session, lease=lease["id"])
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"][0]["id"], session)
+        call("stream.close", session=session, lease=joining["result"]["id"])
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"], [])
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+
     async def test_stream_handouts_ignore_unrelated_sensor_fence_on_same_robot(self):
         from uuid import uuid4
         def call(op, **args):

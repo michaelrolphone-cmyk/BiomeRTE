@@ -656,9 +656,14 @@ def tick(tx, ctx, budget=64):
                 moves += 1
                 if moves == budget:
                     return moves
-    runs = tx.matching('runs', 'state', ('running',))
+    from . import process_idle
+    automatic = getattr(tx, 'ownership_execution', False)
     cursor = tx.get('_meta', 'last_run', '')
-    runs.sort(key=lambda r: (r['id'] <= cursor, r['id']))
+    if automatic:
+        runs = process_idle.candidates(tx, cursor)
+    else:
+        runs = tx.matching('runs', 'state', ('running',))
+        runs.sort(key=lambda r: (r['id'] <= cursor, r['id']))
     for r in runs:
         version = tx.need('process_versions', r['rev'])
         live = assistant_live_variables(version['graph']['nodes']) if r['name'].startswith('assistant.') else None
@@ -710,6 +715,8 @@ def tick(tx, ctx, budget=64):
             tx.db.execute('RELEASE activity')
             if live is not None and t in r['tokens'] and compact_assistant_token(r, t, live):
                 tx.put('runs', r['id'], r)
+            if automatic and not changed:
+                process_idle.remember(tx.db, r, n, t)
             if changed:
                 r['steps'] += 1
                 tx.put('runs', r['id'], r)
