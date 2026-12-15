@@ -1,0 +1,294 @@
+{
+  "schema": 1,
+  "source_commit": "d7fa8930a470fa317fe2014a8c574859cce54c1f",
+  "hardware_status": "unverified_new_candidate; prior installed bank failed owner carpet test",
+  "environment": "Mac arm64; Python3.12; pinned dependencies in config",
+  "tests": {
+    "count": 46,
+    "seconds": 20.117
+  },
+  "search": {
+    "generation": 8,
+    "population": 24,
+    "seed": 1513,
+    "passed": false,
+    "summary": {
+      "failures": 0,
+      "median_mm_s": 9.396990006606242,
+      "robust": -27.659554203800027,
+      "worst_mm_s": 7.774162217700987
+    },
+    "training_passes": 5,
+    "train_total": 5,
+    "verification": [
+      {
+        "case": "v3-loaded-pile9",
+        "passed": true,
+        "mm_s": 9.316440099073443,
+        "yaw_deg": -6.0253844814213275
+      },
+      {
+        "case": "v3-deep-pile13",
+        "passed": true,
+        "mm_s": 9.55472689726379,
+        "yaw_deg": -2.096419308318227
+      },
+      {
+        "case": "v3-short",
+        "passed": true,
+        "mm_s": 9.221528728037821,
+        "yaw_deg": -3.7705586604685957
+      },
+      {
+        "case": "v3-long-loaded",
+        "passed": true,
+        "mm_s": 9.757696887760055,
+        "yaw_deg": -6.234736344460233
+      },
+      {
+        "case": "v3-asymmetry",
+        "passed": true,
+        "mm_s": 8.90891750337007,
+        "yaw_deg": -5.5815189385259885
+      },
+      {
+        "case": "v3-seam",
+        "passed": true,
+        "mm_s": 9.47753991413904,
+        "yaw_deg": -6.834915765325431
+      },
+      {
+        "case": "v3-hard-slick",
+        "passed": false,
+        "mm_s": 7.774162217700987,
+        "yaw_deg": 0.062878979065882
+      },
+      {
+        "case": "v3-low-output",
+        "passed": true,
+        "mm_s": 9.740835308467581,
+        "yaw_deg": -3.04086938991979
+      }
+    ]
+  },
+  "params": {
+    "duty": 0.878381,
+    "front_ratio": 1.044275,
+    "lift_deg": 49.997594,
+    "lift_share": 0.36087,
+    "lower_share": 0.18,
+    "period_s": 4.201224,
+    "rear_phase": 0.213375,
+    "side_bias": 0.195434,
+    "stance_deg": -3.397502,
+    "stride_deg": 44,
+    "sweep_deg": 2.713268,
+    "weight_shift_deg": 26.144187
+  },
+  "exact_export": {
+    "passed": true,
+    "artifact_sha256": "5f95cc99b442ee6d11b3d34419d78e3ab268c1e82e69ba64dc642d6767423ba9",
+    "bytes": 2512,
+    "frames": 222,
+    "cases": [
+      {
+        "group": "cases",
+        "case": "v3-loaded-pile9",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 169.848,
+        "yaw_deg": -7.532,
+        "min_clear_ms": 390,
+        "min_advance_deg": 39.0592,
+        "max_low_motion_fraction": 0.1029,
+        "unfinished_swings": false
+      },
+      {
+        "group": "cases",
+        "case": "v3-deep-pile13",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 175.104,
+        "yaw_deg": -2.611,
+        "min_clear_ms": 356,
+        "min_advance_deg": 38.6838,
+        "max_low_motion_fraction": 0.132299,
+        "unfinished_swings": false
+      },
+      {
+        "group": "cases",
+        "case": "v3-short",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 169.671,
+        "yaw_deg": -5.049,
+        "min_clear_ms": 400,
+        "min_advance_deg": 39.2703,
+        "max_low_motion_fraction": 0.096975,
+        "unfinished_swings": false
+      },
+      {
+        "group": "cases",
+        "case": "v3-long-loaded",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 178.272,
+        "yaw_deg": -7.836,
+        "min_clear_ms": 406,
+        "min_advance_deg": 39.1152,
+        "max_low_motion_fraction": 0.09147,
+        "unfinished_swings": false
+      },
+      {
+        "group": "cases",
+        "case": "v3-asymmetry",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 162.362,
+        "yaw_deg": -6.758,
+        "min_clear_ms": 378,
+        "min_advance_deg": 38.8628,
+        "max_low_motion_fraction": 0.113154,
+        "unfinished_swings": false
+      },
+      {
+        "group": "cases",
+        "case": "v3-seam",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 170.686,
+        "yaw_deg": -7.187,
+        "min_clear_ms": 388,
+        "min_advance_deg": 39.0009,
+        "max_low_motion_fraction": 0.105647,
+        "unfinished_swings": false
+      },
+      {
+        "group": "cases",
+        "case": "v3-hard-slick",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 142.155,
+        "yaw_deg": -1.91,
+        "min_clear_ms": 438,
+        "min_advance_deg": 38.7683,
+        "max_low_motion_fraction": 0.064759,
+        "unfinished_swings": false
+      },
+      {
+        "group": "cases",
+        "case": "v3-low-output",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 178.247,
+        "yaw_deg": -3.506,
+        "min_clear_ms": 316,
+        "min_advance_deg": 38.3385,
+        "max_low_motion_fraction": 0.155568,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-loaded-pile9",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 168.332,
+        "yaw_deg": -7.735,
+        "min_clear_ms": 389,
+        "min_advance_deg": 39.0145,
+        "max_low_motion_fraction": 0.104768,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-deep-pile13",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 174.319,
+        "yaw_deg": -2.578,
+        "min_clear_ms": 353,
+        "min_advance_deg": 38.5181,
+        "max_low_motion_fraction": 0.135685,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-short",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 168.828,
+        "yaw_deg": -5.214,
+        "min_clear_ms": 399,
+        "min_advance_deg": 39.2018,
+        "max_low_motion_fraction": 0.09848,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-long-loaded",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 176.557,
+        "yaw_deg": -7.998,
+        "min_clear_ms": 405,
+        "min_advance_deg": 39.0361,
+        "max_low_motion_fraction": 0.092909,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-asymmetry",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 161.075,
+        "yaw_deg": -7.194,
+        "min_clear_ms": 376,
+        "min_advance_deg": 38.7407,
+        "max_low_motion_fraction": 0.114143,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-seam",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 161.615,
+        "yaw_deg": -4.124,
+        "min_clear_ms": 389,
+        "min_advance_deg": 39.0285,
+        "max_low_motion_fraction": 0.101507,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-hard-slick",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 142.762,
+        "yaw_deg": -2.563,
+        "min_clear_ms": 437,
+        "min_advance_deg": 38.6874,
+        "max_low_motion_fraction": 0.065183,
+        "unfinished_swings": false
+      },
+      {
+        "group": "fine_cases",
+        "case": "v3-low-output",
+        "passed": true,
+        "seconds": 18.04,
+        "forward_mm": 179.382,
+        "yaw_deg": -3.332,
+        "min_clear_ms": 313,
+        "min_advance_deg": 37.7704,
+        "max_low_motion_fraction": 0.150955,
+        "unfinished_swings": false
+      }
+    ]
+  },
+  "limits": [
+    "Verification cases were inspected in earlier development; they are not a newly blind experiment.",
+    "Model geometry, carpet and actuator parameters are uncertain priors, not physical calibration.",
+    "Exact export checks travel and alignment over four cycles; the independent search benchmark also has an8mm/s requirement.",
+    "Only forward is included. No hardware command or bank installation was performed."
+  ]
+}

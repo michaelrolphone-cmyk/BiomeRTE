@@ -2,11 +2,11 @@
 
 #include <math.h>
 
+#include "leg_channels.h"
 #include "spider_uart.h"
 
 namespace spider {
 
-constexpr size_t legCount = 4;
 constexpr size_t gaitCount = 6;
 constexpr size_t gaitFrames = 11;
 
@@ -48,8 +48,6 @@ struct LegPoints {
     Vec3 hip, lift, foot;
 };
 
-constexpr size_t hipChannel[legCount] = {1, 2, 5, 6};
-constexpr size_t liftChannel[legCount] = {0, 3, 4, 7};
 constexpr float pi = 3.14159265358979323846f;
 
 inline LegPoints legPoints(const LegModel& model, uint8_t hip, uint8_t lift) {

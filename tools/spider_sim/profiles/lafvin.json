@@ -1,0 +1,19 @@
+{
+  "schema": 1, "name":"LAFVIN SpiderBot / MG90D hips + MG90S lifts",
+  "sources": {
+    "firmware":"9f22c84f475bed6798cba9a3791608b1d6d4c814",
+    "kit_envelope_mm":[170,160,90],
+    "drawing_estimates":"112 x 83 mm plate, 85 x 71 mm hip spacing. Front +X, left +Y, up +Z.",
+    "assumptions":"Link offsets and yaw approximate the kit footprint. Inertias, centered trims, loads, motor dynamics and carpet contact are priors. No physical fit claimed."
+  },
+  "plate_mm":[112,83,26], "body_kg":0.215,
+  "upper_kg":0.016, "lower_kg":0.006, "toe_radius_mm":4,
+  "hip_to_knee_mm":32, "knee_to_toe_mm":[25,50],
+  "actuators":{"torque_nm":[0.165,0.145],"slew_deg_s":[430,460],"kp":[2.2,2.5],"kv":[0.024,0.023]},
+  "legs":[
+    {"id":"FR","pivot_mm":[42.5,-35.5,0],"yaw":-45,"channels":[1,0],"lift_sign":1,"bias_deg":[0,0]},
+    {"id":"RR","pivot_mm":[-42.5,-35.5,0],"yaw":-135,"channels":[2,3],"lift_sign":-1,"bias_deg":[0,0]},
+    {"id":"FL","pivot_mm":[42.5,35.5,0],"yaw":45,"channels":[5,4],"lift_sign":-1,"bias_deg":[0,0]},
+    {"id":"RL","pivot_mm":[-42.5,35.5,0],"yaw":135,"channels":[6,7],"lift_sign":1,"bias_deg":[0,0]}
+  ]
+}

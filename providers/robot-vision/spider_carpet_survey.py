@@ -20,7 +20,8 @@ from aiohttp import ClientSession, ClientTimeout, UnixConnector
 from scipy.spatial.transform import Rotation
 
 from range_world import RangeWorld, surface_voxels, transform_points
-from spider_factory_routines import ROUTINES
+from robot_motion import ACTUATOR_IDLE_S
+from spider_factory_routines import ROUTINES, STOCK_GAITS
 from spider_survey_navigation import SavedRoom, locate_in_saved_room
 from spider_room_exploration import VIEW_SPACING, cell
 from spider_survey_map import SOURCE, UP, StationMap, cloud, delta_heading, fit_mount, floor_plane, paired, rotation, zero_pose
@@ -33,6 +34,13 @@ from local_robot_stream import LocalRobotStreams, private_endpoint
 DEFAULT_STATE = Path.home() / ".local/share/biome-spider-vision"
 SURVEYS = "surveys/carpet-station"
 WORLD = "spider-carpet-station"
+# MotionBank::valid rejects finite named programs over 30 seconds. This is
+# the admitted program-duration bound, not proof that execution completed.
+NAMED_PROGRAM_LIMIT_S = 30.
+# A learned gait is at most five seconds; completion returns through the
+# compiled 500 ms stand before the same-command Idle feedback is observable.
+LEARNED_GAIT_LIMIT_S = 5.
+COMPILED_STAND_DURATION_S = .5
 
 
 def raw_attitude(response):
@@ -444,27 +452,70 @@ class Capture:
         if (not q or not r or m.get("session")!=self.session or m.get("state")!=0 or m.get("routine")
                 or m.get("last_acknowledged_sequence") != self.previous_sequence):
             raise ValueError("survey lost its idle sensor or actuator binding")
+        # Pin the route observed before admission. A bank-backed routine is one
+        # finite firmware program, not the provider's sequence of factory rows.
+        # Explicit named admission also prevents a missing/replaced bank from
+        # silently falling back to the factory routine between these reads.
+        name = "hello" if mode == "routine" and action == "wave" else action
+        named = mode == "named" or (mode == "routine" and name in m.get("motion_names", []))
+        banked_gait = mode == "gait" and name in m.get("motion_names", [])
+        bank = m.get("motion_bank_v1") if named or banked_gait else None
+        frames = None
+        if named or banked_gait:
+            if type(bank) is not int or name not in m.get("motion_names", []):
+                raise ValueError("named motion bank is unavailable")
+        if named:
+            # Allow the admitted program and a bounded final observation window.
+            # Only same-command Idle feedback below proves completion.
+            budget = NAMED_PROGRAM_LIMIT_S + ACTUATOR_IDLE_S
+        elif banked_gait:
+            budget = LEARNED_GAIT_LIMIT_S + COMPILED_STAND_DURATION_S + ACTUATOR_IDLE_S
+        elif mode == "routine":
+            frames = {**ROUTINES, **STOCK_GAITS}.get(name)
+            if not frames:
+                raise ValueError("unknown factory routine")
+            # The provider waits each frame's duration plus ACTUATOR_IDLE_S
+            # for its acknowledged Idle state before sending the next row.
+            budget = sum(row[8] / 1000 + ACTUATOR_IDLE_S for row in frames)
+        else:
+            budget = 6.
         # This call is a single finite routine or one gait. Never repeat an uncertain command.
         cycles_before = m.get("completed_walk_cycles")
-        profile = "carpet_gait" if mode=="gait" and m.get("carpet_gait_v2") is True else mode
-        reply = await self.hw.command(profile, action)
+        profile = ("named" if named else "carpet_gait"
+                   if mode=="gait" and not banked_gait and m.get("carpet_gait_v2") is True else mode)
+        started = time.monotonic()
+        reply = await self.hw.command(profile, name)
         if reply.get("delivery")!="queued" or reply.get("session")!=self.session:
             raise ValueError(reply.get("reason","actuator did not queue this command"))
         self.sequence, self.mode = reply["sequence"], mode
-        target = self.sequence + (len(ROUTINES["fighting"])-1 if mode=="routine" else 0)
-        until = time.monotonic() + (13. if mode=="routine" else 6.)
+        target = self.sequence + (len(frames)-1 if frames else 0)
+        until = started + budget
         while time.monotonic()<until:
             await self.sample()
             m = idle_motion(self.state)
             ack = m.get("last_acknowledged_sequence",-1)
             if m.get("session") != self.session or ack>target or m.get("control_source")=="infrared":
                 raise ValueError("actuator ownership changed")
+            if named or banked_gait:
+                if m.get("motion_bank_v1") != bank or name not in m.get("motion_names", []):
+                    raise ValueError("named motion bank changed")
+            if banked_gait and ack == target and m.get("state") == 1:
+                if m.get("gait_profile") != "learned" or m.get("motion_name") != name:
+                    raise ValueError("learned gait was replaced")
+            if named:
+                if ack == target and (m.get("action") != "custom" or m.get("routine")
+                        or m.get("state") not in (0, 2)
+                        or (m.get("state") == 2 and m.get("motion_name") != name)):
+                    raise ValueError("named motion was interrupted or replaced")
+            if frames and ack == target and m.get("state") == 0 and m.get("action") != "custom":
+                raise ValueError("factory routine was interrupted or replaced")
             if ack==target and m.get("state")==0 and not m.get("routine") and m.get("control_source")=="socket":
                 if mode=="gait" and m.get("completed_walk_cycles") == cycles_before:
                     raise ValueError("actuator returned without a completed gait cycle")
                 self.previous_sequence = target
                 self.sequence = None
-                self.record("action_complete",dict(mode=profile, action=action, **motion_receipt(m)))
+                self.record("action_complete",dict(mode=profile, action=name,
+                    elapsed_s=time.monotonic()-started, **motion_receipt(m)))
                 return
             await asyncio.sleep(.065)
         raise ValueError("actuator did not acknowledge the complete finite action")

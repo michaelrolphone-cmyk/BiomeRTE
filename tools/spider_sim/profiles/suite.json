@@ -1,0 +1,27 @@
+{
+ "schema":1,
+ "terrains":{
+   "hard":{"friction":0.68,"contact_ms":6},
+   "rug":{"friction":1.1,"contact_ms":13},
+   "deep":{"friction":1.4,"contact_ms":20}
+ },
+ "train":[
+  {"id":"rug","terrain":"rug"},
+  {"id":"heavy","terrain":"deep","ridge_mm":3,"payload_g":40,"power":0.82,"link_scale":0.94},
+  {"id":"smooth","terrain":"hard","power":0.90,"link_scale":1.05}
+ ],
+ "holdout":[
+  {"id":"rug-loaded","terrain":"rug","payload_g":60,"power":0.91,"bias_deg":2},
+  {"id":"soft-weak","terrain":"deep","power":0.74,"bias_deg":-3,"link_scale":1.07},
+  {"id":"hard-light","terrain":"hard","payload_g":-25,"power":0.98,"link_scale":0.92},
+  {"id":"pile","terrain":"deep","ridge_mm":6,"contact_ms":23,"friction":1.55,"link_scale":0.96,"bias_deg":2},
+  {"id":"slick","terrain":"hard","friction":0.42,"power":0.8,"bias_deg":3},
+  {"id":"short-links","terrain":"rug","link_scale":0.88,"payload_g":20,"bias_deg":-2},
+  {"id":"long-links","terrain":"rug","link_scale":1.12,"power":0.86,"payload_g":30},
+  {"id":"asymmetry","terrain":"rug","ridge_mm":4,"bias_deg":4,"power":0.78,"payload_g":45},
+  {"id":"narrow","terrain":"deep","power":0.67,"splay_deg":-10,"bias_deg":-3,"payload_g":40},
+  {"id":"spread","terrain":"rug","splay_deg":10,"ridge_mm":5,"friction":1.26,"link_scale":1.08},
+  {"id":"low-output","terrain":"deep","power":0.42,"ridge_mm":4,"payload_g":35},
+  {"id":"rough-loaded","terrain":"rug","power":0.65,"ridge_mm":7,"payload_g":70,"splay_deg":6,"bias_deg":2}
+ ]
+}

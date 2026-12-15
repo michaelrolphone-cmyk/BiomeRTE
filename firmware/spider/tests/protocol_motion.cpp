@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -162,6 +163,95 @@ static void verifyStopsAndPoses() {
     assert(motion.state() == State::Returning);
 }
 
+static void verifyCarpetGaits() {
+    // Known advancing beats and hip targets for FR, RR, FL, RL in each kit program.
+    struct Expected {
+        Action direction;
+        size_t beats;
+        uint8_t advancing[4];
+        uint8_t hipAtPeak[4];
+    };
+    const Expected cases[] = {
+        {Action::Forward,    11, {6, 3, 9, 1}, {90, 115, 90, 45}},
+        {Action::Backward,   11, {1, 9, 3, 6}, {45, 90, 112, 90}},
+        {Action::ShiftLeft,  11, {3, 1, 6, 9}, {112, 45, 90, 90}},
+        {Action::ShiftRight, 11, {9, 6, 1, 3}, {90, 90, 45, 112}},
+        {Action::TurnLeft,    8, {1, 4, 4, 1}, {112, 112, 112, 112}},
+        {Action::TurnRight,   8, {4, 1, 1, 4}, {68, 68, 68, 68}},
+    };
+    for (const auto& expected : cases) {
+        const Program stock = programFor(expected.direction);
+        assert(stock.length == expected.beats);
+        MotionEngine tap;
+        assert(tap.command({Kind::CarpetGait, expected.direction, 1, 350}, 0));
+        for (size_t frame = 0; frame < stock.length; ++frame) {
+            assert(tap.keyframe() == frame);
+            uint8_t start[jointCount];
+            memcpy(start, tap.angles(), sizeof(start));
+            unsigned contact = 0;
+            for (size_t leg = 0; leg < legCount; ++leg) {
+                const auto lift = liftChannel[leg];
+                if (frame && stock.frames[frame-1].angles[lift] == stock.frames[0].angles[lift] &&
+                    stock.frames[frame].angles[lift] == stock.frames[0].angles[lift])
+                    contact |= 1u << leg;
+            }
+            assert(tap.stance() == contact);
+            for (int ms = 10; ms <= 200; ms += 10) {
+                tap.tick(frame * 200 + ms);
+                if (frame == 0 && ms == 20) assert(tap.command({Kind::FinishGait, Action::None}, 20));
+                for (size_t leg = 0; leg < legCount; ++leg) {
+                    const auto hip = hipChannel[leg], lift = liftChannel[leg];
+                    const int planted = stock.frames[0].angles[lift];
+                    const int rise = int(stock.frames[frame].angles[lift]) - planted;
+                    const int high = planted + rise + rise * 3 / 4;
+                    assert(tap.angles()[lift] == start[lift] + (high - start[lift]) * ms / 200);
+                    if (frame == expected.advancing[leg]) {
+                        const int end = expected.hipAtPeak[leg];
+                        const int sign = end > start[hip] ? 1 : -1;
+                        const int advance = sign * (int(tap.angles()[hip]) - start[hip]);
+                        if (ms == 20) assert(advance == -1);
+                        if (ms == 40) assert(advance == -2);
+                        if (ms == 60) {
+                            assert(advance == -3);
+                            assert(std::abs(int(tap.angles()[lift]) - planted) == 10);
+                        }
+                        if (ms == 130) assert(advance > 0);
+                        if (ms == 200) {
+                            assert(tap.angles()[hip] == end);
+                            assert(std::abs(high - planted) == 35);
+                        }
+                    } else {
+                        const int end = stock.frames[frame].angles[hip];
+                        assert(tap.angles()[hip] == start[hip] + (end - start[hip]) * ms / 200);
+                    }
+                }
+            }
+        }
+        assert(tap.completedWalkCycles() == 1 && !tap.carpetWalking() && tap.state() == State::Returning);
+        assert(memcmp(tap.angles(), stock.frames[0].angles, jointCount) == 0);
+        tap.tick(stock.length * 200 + 500);
+        assert(tap.state() == State::Idle && memcmp(tap.angles(), stand[0].angles, jointCount) == 0);
+    }
+
+    MotionEngine held;
+    for (uint32_t ms = 0; ms <= 2600; ms += 10) {
+        if (ms % 150 == 0) assert(held.command({Kind::CarpetGait, Action::Forward, 1, 350}, ms));
+        held.tick(ms);
+    }
+    assert(held.carpetWalking() && held.completedWalkCycles() == 1 && held.keyframe() == 2);
+    assert(held.command({Kind::Stop, Action::None}, 2601));
+    assert(!held.carpetWalking() && held.state() == State::Returning);
+    assert(held.command({Kind::CarpetGait, Action::Forward, 1, 350}, 3100));
+    assert(held.command({Kind::Gait, Action::Forward, 2, 350}, 3110));
+    assert(!held.carpetWalking() && held.stance() == inferStance && held.keyframe() == 0);
+    assert(held.command({Kind::CarpetGait, Action::ShiftRight, 2, 350}, 3120));
+    assert(held.command({Kind::CarpetGait, Action::TurnRight, 3, 350}, 3130));
+    for (uint32_t ms = 3140; ms <= 4730; ms += 10) held.tick(ms);
+    assert(held.state() == State::Returning && held.completedWalkCycles() == 2);
+    assert(!held.command({Kind::CarpetGait, Action::Stand, 4, 350}, 4730));
+    assert(!held.command({Kind::CarpetGait, Action::Forward, 4, 0}, 4730));
+}
+
 static void verifyCommandLeases() {
     CommandGate gate;
     const Intent walk{Kind::Walk, Action::Forward, 1, 100, 400100};
@@ -182,6 +272,7 @@ int main() {
     verifyWire();
     verifyGaits();
     verifyCompleteCycles();
+    verifyCarpetGaits();
     verifyBoundedWalk();
     verifyStopsAndPoses();
     verifyCommandLeases();

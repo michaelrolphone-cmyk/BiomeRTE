@@ -1,0 +1,66 @@
+{
+  "backward": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "dance1": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "dance2": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "dance3": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "fighting": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "forward": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "hello": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "jump": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "lie": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "pushup": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "shift_left": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "shift_right": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "sleep": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "stand": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "turn_left": {
+    "metrics_verified": true,
+    "note": null
+  },
+  "turn_right": {
+    "metrics_verified": true,
+    "note": null
+  }
+}

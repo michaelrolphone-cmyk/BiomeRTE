@@ -1,0 +1,309 @@
+{
+  "schema": "spider.mapping-peer-bridge-compatibility/1",
+  "status": "passed",
+  "execution": "local_synthetic",
+  "hardware_motion": false,
+  "deployment": false,
+  "console_head": "5087bdfda5e8dc552b7fdac3a59b36668ddbbad2",
+  "producer": "bridge/peer_fusion.py:sight",
+  "producer_sha256": "3a5839d194618a666d07b3395598ced8683b561a58dcd2e381d6bf4d62c59222",
+  "consumer": "providers/robot-vision/peer_mapping.py:bridge_fix_observation",
+  "consumer_sha256": "c589c0b3e6c9fee91fc1fa7a3a07d95214a178d9d087478214a6c3c22b67d5ea",
+  "fixture": "64 axial zones at2000mm; zone28 moves to1000mm in exclusive acknowledged slot, visualchangezone28",
+  "fix": {
+    "xy": [
+      1.0798929820772971,
+      0.05591328988599276
+    ],
+    "error": 0.11366027821714018,
+    "visual": true,
+    "hits": 1
+  },
+  "adapted": {
+    "valid": true,
+    "observation": {
+      "id": "synthetic-motion-slot-8:rover-head:synthetic-head-boot:51",
+      "observer_id": "rover",
+      "peer_id": "spider",
+      "sensor_id": "rover-head",
+      "sensor_boot_id": "synthetic-head-boot",
+      "sequence": 51,
+      "clock_id": "synthetic-acquisition-clock",
+      "observed_at_s": 2.0,
+      "time_uncertainty_s": 0.10000000000000009,
+      "coordinate_frame": "body",
+      "position_reference": "observed_centroid",
+      "position_m": [
+        1.0798929820772971,
+        0.05591328988599276,
+        0.012500000000000004
+      ],
+      "covariance_m2": [
+        [
+          0.012918658844397711,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.012918658844397711,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.013806249999999999
+        ]
+      ],
+      "identity": {
+        "confirmed": true,
+        "candidates": [
+          "spider"
+        ],
+        "evidence_id": "synthetic-motion-slot-8",
+        "method": "exclusive_completed_motion_slot_rgb_range"
+      },
+      "dependencies": [
+        "synthetic-ack-8",
+        "synthetic-completed-cycle-8"
+      ],
+      "uncertainty_qualification": "heuristic_range_silhouette_and_bounded_capture_interval",
+      "producer": "biome-rover-console/bridge/peer_fusion.py:sight",
+      "producer_support": {
+        "hits": 1,
+        "visual": true,
+        "error_m": 0.11366027821714018,
+        "height_interval_m": [
+          -0.105,
+          0.13
+        ],
+        "capture_bounds_s": [
+          1.9,
+          2.1
+        ]
+      }
+    },
+    "position_reference": "observed_centroid",
+    "eligible_for_body_origin_alignment": false
+  },
+  "track": {
+    "schema": "robot.peer.track/1",
+    "observer_id": "rover",
+    "peer_id": "spider",
+    "frame_id": "synthetic-room",
+    "frame_epoch": "basis-1",
+    "clock_id": "synthetic-acquisition-clock",
+    "valid": true,
+    "status": "tracking",
+    "reacquire": false,
+    "local_mapping_allowed": true,
+    "observed_at_s": 2.0,
+    "predicted_at_s": 2.1,
+    "age_s": 0.10000000000000009,
+    "position_m": [
+      1.0798929820772971,
+      0.05591328988599276,
+      0.012500000000000004
+    ],
+    "last_position_m": [
+      1.0798929820772971,
+      0.05591328988599276,
+      0.012500000000000004
+    ],
+    "velocity_mps": [
+      0.0,
+      0.0
+    ],
+    "covariance_xy_m2": [
+      [
+        0.023850994553577233,
+        -1.6553621086199305e-06
+      ],
+      [
+        -1.6553621086199305e-06,
+        0.02388288002562388
+      ]
+    ],
+    "z_variance_m2": 0.024007250000000015,
+    "position_reference": "observed_centroid",
+    "sigma_m": 0.15454114576643782,
+    "evidence_ids": [
+      "synthetic-motion-slot-8:rover-head:synthetic-head-boot:51"
+    ],
+    "measurement": {
+      "schema": "robot.peer.observation/1",
+      "valid": true,
+      "status": "measured",
+      "observer_id": "rover",
+      "peer_id": "spider",
+      "frame_id": "synthetic-room",
+      "frame_epoch": "basis-1",
+      "clock_id": "synthetic-acquisition-clock",
+      "observed_at_s": 2.0,
+      "time_uncertainty_s": 0.10100000000000009,
+      "position_reference": "observed_centroid",
+      "position_m": [
+        1.0798929820772971,
+        0.05591328988599276,
+        0.012500000000000004
+      ],
+      "covariance_m2": [
+        [
+          0.023219744553577233,
+          -1.6553621086199305e-06,
+          0.0
+        ],
+        [
+          -1.6553621086199305e-06,
+          0.02325163002562388,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.024007250000000015
+        ]
+      ],
+      "covariance_xy_m2": [
+        [
+          0.023219744553577233,
+          -1.6553621086199305e-06
+        ],
+        [
+          -1.6553621086199305e-06,
+          0.02325163002562388
+        ]
+      ],
+      "exposure_key": [
+        "rover",
+        "rover-head",
+        "synthetic-head-boot",
+        "sequence",
+        51,
+        "spider"
+      ],
+      "evidence_id": "synthetic-motion-slot-8:rover-head:synthetic-head-boot:51",
+      "dependency_ids": [
+        "synthetic-ack-8",
+        "synthetic-completed-cycle-8",
+        "synthetic-motion-slot-8:rover-head:synthetic-head-boot:51",
+        "synthetic-native-observer-pose"
+      ],
+      "identity_evidence": {
+        "confirmed": true,
+        "candidates": [
+          "spider"
+        ],
+        "evidence_id": "synthetic-motion-slot-8",
+        "method": "exclusive_completed_motion_slot_rgb_range"
+      },
+      "mount_revision": null,
+      "uncertainty_qualification": "heuristic_range_silhouette_and_bounded_capture_interval",
+      "producer": "biome-rover-console/bridge/peer_fusion.py:sight"
+    },
+    "accepted": true,
+    "innovation_chi2": null,
+    "fusion": "covariance_intersection_unknown_cross_correlation"
+  },
+  "planner": {
+    "action": "scan_sector",
+    "robot_id": "rover",
+    "view_id": "0",
+    "target_position_m": [
+      0,
+      0,
+      0
+    ],
+    "target_heading_deg": 0,
+    "named_action": "mapping_sweep",
+    "expected_gain": 1.0,
+    "overlap_fraction": 0.0,
+    "modeled_cost_s": 9.1,
+    "score": 0.10989010989010989,
+    "room_complete": false,
+    "replan_on": "achieved_heading_and_distinct_stable_exposures",
+    "peer_window": {
+      "required": true,
+      "visible": false,
+      "bearing_deg": 2.9639394063143856,
+      "peer_id": "spider",
+      "action": "observe_moving_partner",
+      "requested_max_age_s": 4.0,
+      "observer_needed_during_scan": true,
+      "achieved_update_interval_s": null
+    },
+    "storage": "bounded_derived_coverage_and_native_map_keyframes"
+  },
+  "mask": {
+    "peer_mask": [
+      true,
+      false,
+      false,
+      false
+    ],
+    "occluded_mask": [
+      false,
+      true,
+      false,
+      false
+    ],
+    "static_mask": [
+      false,
+      false,
+      true,
+      true
+    ],
+    "status": "masked",
+    "reacquire": false,
+    "radius_with_uncertainty_m": 0.6436234372993135
+  },
+  "derived_coverage": {
+    "accepted": true,
+    "new_voxels": 2,
+    "valid_zones": 2,
+    "masked_peer_zones": 2
+  },
+  "lost_peer_plan": {
+    "action": "scan_sector",
+    "robot_id": "rover",
+    "view_id": "0",
+    "target_position_m": [
+      0,
+      0,
+      0
+    ],
+    "target_heading_deg": 0,
+    "named_action": "mapping_sweep",
+    "expected_gain": 0.9877717391304348,
+    "overlap_fraction": 0.015625,
+    "modeled_cost_s": 9.1,
+    "score": 0.10922475961538462,
+    "room_complete": false,
+    "replan_on": "achieved_heading_and_distinct_stable_exposures",
+    "peer_window": {
+      "required": true,
+      "visible": false,
+      "bearing_deg": null,
+      "peer_id": "spider",
+      "action": "acquire_identity",
+      "requested_max_age_s": 4.0,
+      "observer_needed_during_scan": true,
+      "achieved_update_interval_s": null
+    },
+    "storage": "bounded_derived_coverage_and_native_map_keyframes"
+  },
+  "checks": [
+    "real existing sight producer called",
+    "exclusive acknowledged completed slot and stationary observer",
+    "capture interval retained as uncertainty",
+    "boot-scoped sequence without invented native timestamp",
+    "centroid XY preserved",
+    "heuristic error enlarged for timing and observer uncertainty",
+    "no heading or body-origin pose invented",
+    "not eligible for body-origin alignment",
+    "actual tracker schema consumed by scan planner",
+    "peer and occluded beams excluded from static coverage",
+    "nearer obstacle retained",
+    "lost peer requests reacquisition while local scan continues"
+  ]
+}

@@ -54,6 +54,6 @@ private:
     WiFiUDP udp_;
     uint32_t lastProbe_ = 0;
     bool offered_ = false, receiving_ = false;
-    uint8_t buffer_[2240];
+    uint8_t buffer_[2702];
 };
 }  // namespace spider

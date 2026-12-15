@@ -24,7 +24,7 @@ class ActuatorDatagrams(asyncio.DatagramProtocol):
         socket = self.receiver.actuator_socket
         if not socket or not control or not control.packet or not control.clock:
             return
-        if addr[0] != socket.remote_address[0] or not 32 < len(data) <= 2300:
+        if addr[0] != socket.remote_address[0] or not 32 < len(data) <= 2702:
             return
         tag, body = data[:32], data[32:]
         if not hmac.compare_digest(tag, hmac.digest(self.key, body, hashlib.sha256)):

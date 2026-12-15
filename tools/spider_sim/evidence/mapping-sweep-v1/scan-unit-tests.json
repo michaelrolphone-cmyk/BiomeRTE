@@ -1,0 +1,14 @@
+{
+  "command": "python -m unittest test_scan_motion -v",
+  "working_directory": "tools/spider_sim",
+  "exit_code": 0,
+  "tests": 7,
+  "elapsed_s_reported_by_unittest": 3.314,
+  "result": "OK",
+  "source_sha256": {
+    "tools/spider_sim/scan_motion.py": "ade4f325b452f747bbf746029d8f9a6eac6d1c916ea6062215fd1597cb2fa902",
+    "tools/spider_sim/scan_motion_study.py": "3edcdfaf66c7714e836e2bc744b12a7acd442d60653a419cb4510e6bd1386c71",
+    "tools/spider_sim/test_scan_motion.py": "4d7cc7264a530798a5f073a479cbc961d40644da8d566f981cdea8ae8b72a40e"
+  },
+  "evidence": "Observed direct unittest output, seven named tests including two physical-model tests; no hardware action."
+}

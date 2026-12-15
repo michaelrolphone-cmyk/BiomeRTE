@@ -1,0 +1,12 @@
+{
+  "schema": "spider.mapping-sweep-bank/1",
+  "qualification_scope": "The existing 15 exact programs retain their previous evidence. The added scan is qualified in simulation from an achieved stand. Hardware performance and arbitrary prior-pose-to-scan transitions remain unverified.",
+  "previous_actions_unchanged": true,
+  "actions": 16,
+  "frames": 482,
+  "bytes": 5112,
+  "sha256": "a4ca67cf68c043f627469db3ffcab0919b485ff8254ac5c1784dcda7ac78f846",
+  "scan_passes": 26,
+  "persistent_repeat_cases": 4,
+  "source_program_sha256": "bd5b0d9c234c9c9784bf7fa5ad8e4baec0cbf85ce25999e505b619f1519cb0ee"
+}

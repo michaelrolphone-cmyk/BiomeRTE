@@ -1,0 +1,133 @@
+{
+  "schema": "spider.mapping-sweep-manifest/1",
+  "files": {
+    "providers/robot-vision/cooperative_sweep.py": {
+      "bytes": 17219,
+      "sha256": "b7e4ef6a7e887d2f10c614169f6049fe59387d55eec17bd61ef859f5fb30a385"
+    },
+    "providers/robot-vision/peer_mapping.py": {
+      "bytes": 35014,
+      "sha256": "c589c0b3e6c9fee91fc1fa7a3a07d95214a178d9d087478214a6c3c22b67d5ea"
+    },
+    "providers/robot-vision/scan_surface_mesh.py": {
+      "bytes": 5138,
+      "sha256": "14f216e0372e9c8dc4a9f9de8a9b0c3f9fc76246b6e06501c2e3d4269932466b"
+    },
+    "providers/robot-vision/tests/test_cooperative_sweep.py": {
+      "bytes": 6121,
+      "sha256": "d56ceadabfac939d1714500b31e337b2a917c0800d1edf9773cee357f162ec86"
+    },
+    "providers/robot-vision/tests/test_peer_mapping.py": {
+      "bytes": 22871,
+      "sha256": "1d6434766054b7d6907eadbf52b0cdca24a0992ec3bd26025e06e543318e6130"
+    },
+    "tools/spider_sim/check_peer_bridge.py": {
+      "bytes": 6181,
+      "sha256": "8cf5c3accc7e438bb8e3949343420eef6cfdd94814a09154f5b51c60aa92bb2a"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/PHYSICS.md": {
+      "bytes": 8072,
+      "sha256": "8f5242fe8a918e314fd822552e8f014eef165032c268411c0e136ab7bc120c55"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/README.md": {
+      "bytes": 10915,
+      "sha256": "aa108c8fd2c21cc7857bba1e1ab5c276c51a937c8561f3c337a9ada0f06e7b6d"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/Spider-Mapping-Sweep.html": {
+      "bytes": 3846600,
+      "sha256": "6113f44fff090cd73780bef5a50a1abd2fc12313822d73a03dcfd9c3fa670e4d"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/bank-check.json": {
+      "bytes": 605,
+      "sha256": "5668a6a9e873ea7df2cee8d46cae86246c7769dd1cd740d08107661f08f686dd"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/peer-bridge-compatibility.json": {
+      "bytes": 8410,
+      "sha256": "36d040ffff4dd68c784961271d513af5160b00e9b2420cca1087beca3c57aed2"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/persistent-repeats.json": {
+      "bytes": 18742,
+      "sha256": "d9a55fbb5b680e6ce8f8ecaf1ee684386230774e701fa8bf261fb34f7cfbd906"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/physics-current-check.json": {
+      "bytes": 438,
+      "sha256": "6210379bea4a2c5adeda850aba40810db461905e00dd75cc338861004ad66e47"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/physics-current.json": {
+      "bytes": 424170,
+      "sha256": "dd1ab60b17e108bd5eb7662511a9fc11e38914bcc5c97d83cc4c066a7fdf1a3b"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/physics.json": {
+      "bytes": 376164,
+      "sha256": "f1ac65cfdb854a9fccf6ccda1f9ade310860cf941205472d5406a7cb1e7f9142"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/room-comparison-before-station-fix.json": {
+      "bytes": 54868,
+      "sha256": "3b71172082481cc23af97c06a0089e2a96fb662a1491fc4e1cfd0d0bafcdee8c"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/room-comparison.json": {
+      "bytes": 3785916,
+      "sha256": "c1dd35d73150f6e6443914b8105e9540c768f6aad3b50eba6b96299251f630b0"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/room-summary.json": {
+      "bytes": 556,
+      "sha256": "ff7f82bed2766f389f184943935906625d0238f91b7a4c07cdd6937649d8779c"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/scan-motion-final.log": {
+      "bytes": 1310,
+      "sha256": "61aa7b0953e152cb4625e15eea3c563038bc2eefc013e1b88051413dba7a21a5"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/scan-provider-final.log": {
+      "bytes": 7554,
+      "sha256": "10c474efc7030106275f41127720dca52503278c677668977e52f17a7ceab916"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/scan-unit-tests.json": {
+      "bytes": 675,
+      "sha256": "c25f17586f9077b088b767386d2ee160918d0917029d46c78b3917fe3ee33174"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/search-coarse.json": {
+      "bytes": 67271,
+      "sha256": "a7c483a94c2712801dbb53a426bbbee0c31a4cdd25c1f991756220d7d53102ea"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/search-timing.json": {
+      "bytes": 143929,
+      "sha256": "dd714d1c2c08afb9c992cd50c223d1f3b18bfb758b1646e9806650c97fd86928"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/selected-scan-program.json": {
+      "bytes": 4208,
+      "sha256": "bd5b0d9c234c9c9784bf7fa5ad8e4baec0cbf85ce25999e505b619f1519cb0ee"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/spider-15-plus-mapping-sweep-candidate.json": {
+      "bytes": 76621,
+      "sha256": "ec9f064f87754976f728f8f915b8cdbe2c063f43edd2e0224f23d6343e8fc8d4"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/spider-15-plus-mapping-sweep-candidate.mb01": {
+      "bytes": 5112,
+      "sha256": "a4ca67cf68c043f627469db3ffcab0919b485ff8254ac5c1784dcda7ac78f846"
+    },
+    "tools/spider_sim/evidence/mapping-sweep-v1/validation.json": {
+      "bytes": 2081,
+      "sha256": "f784249d7bf9b8fcab0c68b6239c14380bcb4fc1a340c050c48d1bebd2de900f"
+    },
+    "tools/spider_sim/mapping_report.py": {
+      "bytes": 16025,
+      "sha256": "76821e52bbccbd83a6292f5d8a9bf945c2e5a71492edd05e7465b8fa3a596797"
+    },
+    "tools/spider_sim/mapping_sweep.py": {
+      "bytes": 13137,
+      "sha256": "17b8ea19019984e5fe692f9f80af6171069527a5b76593fe946fd079d35bcea4"
+    },
+    "tools/spider_sim/scan_motion.py": {
+      "bytes": 16660,
+      "sha256": "ade4f325b452f747bbf746029d8f9a6eac6d1c916ea6062215fd1597cb2fa902"
+    },
+    "tools/spider_sim/scan_motion_study.py": {
+      "bytes": 8920,
+      "sha256": "3edcdfaf66c7714e836e2bc744b12a7acd442d60653a419cb4510e6bd1386c71"
+    },
+    "tools/spider_sim/test_scan_motion.py": {
+      "bytes": 6963,
+      "sha256": "4d7cc7264a530798a5f073a479cbc961d40644da8d566f981cdea8ae8b72a40e"
+    }
+  }
+}

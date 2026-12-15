@@ -1,0 +1,4725 @@
+{
+  "rows": [
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 400
+      },
+      "passed": true,
+      "score": 0.12128970003425621,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.50561214516695,
+          "accepted_elevation_span_deg": 12.747035377887414,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.481596204479359,
+          "max_body_drift_mm": 5.907271703321788,
+          "max_foot_displacement_mm": 21.16518079055474,
+          "final_drift_mm": 0.009674841629654388,
+          "final_yaw_error_deg": 0.004934387753310799,
+          "final_joint_error_deg": 0.2648306053317455,
+          "final_speed": 0.00047077045844712555,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.12343747865209,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.12343747865209,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 21.32981018170871,
+          "accepted_elevation_span_deg": 13.3474803310478,
+          "all_four_contact_fraction": 0.9828571428571365,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.783071805252826,
+          "max_body_drift_mm": 6.715582390324804,
+          "max_foot_displacement_mm": 23.224336804111363,
+          "final_drift_mm": 2.335825192957595,
+          "final_yaw_error_deg": 0.8046623001504496,
+          "final_joint_error_deg": 0.27549215406350847,
+          "final_speed": 1.8548567744518537e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.633600872306296,
+          "accepted_elevation_span_deg": 12.54906112794793,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.384565155263544,
+          "max_body_drift_mm": 7.498752333088643,
+          "max_foot_displacement_mm": 20.732293747782073,
+          "final_drift_mm": 0.0024796545404425913,
+          "final_yaw_error_deg": 0.002876833132571102,
+          "final_joint_error_deg": 0.3064286391759339,
+          "final_speed": 0.00038622501866226484,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 600
+      },
+      "passed": true,
+      "score": 0.10126020828547995,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 20.58561099778379,
+          "accepted_elevation_span_deg": 12.747228431416675,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.481217705957996,
+          "max_body_drift_mm": 5.907271703321788,
+          "max_foot_displacement_mm": 21.160981765233775,
+          "final_drift_mm": 0.009594436107068387,
+          "final_yaw_error_deg": 0.0050209434931186596,
+          "final_joint_error_deg": 0.26482989379070787,
+          "final_speed": 0.0004788744702046849,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.12343747865209,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.12343747865209,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 21.329832377658715,
+          "accepted_elevation_span_deg": 13.34748033576919,
+          "all_four_contact_fraction": 0.985688073394491,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.783071800931052,
+          "max_body_drift_mm": 6.715537748691984,
+          "max_foot_displacement_mm": 23.224336906838392,
+          "final_drift_mm": 2.335804984028497,
+          "final_yaw_error_deg": 0.804636294185052,
+          "final_joint_error_deg": 0.275492154063512,
+          "final_speed": 1.854856743405091e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 20.831640288952297,
+          "accepted_elevation_span_deg": 12.549169676039359,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.3844826541973765,
+          "max_body_drift_mm": 7.498752333088643,
+          "max_foot_displacement_mm": 20.682780202858392,
+          "final_drift_mm": 0.002497221303379169,
+          "final_yaw_error_deg": 0.0028946144430721486,
+          "final_joint_error_deg": 0.3064286864530015,
+          "final_speed": 0.0003886131078526212,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 400
+      },
+      "passed": true,
+      "score": 0.10126020828547995,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.501253906231813,
+          "accepted_elevation_span_deg": 12.747144323494815,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.479986174958269,
+          "max_body_drift_mm": 6.069486928462836,
+          "max_foot_displacement_mm": 21.23931156124356,
+          "final_drift_mm": 0.010428109018227367,
+          "final_yaw_error_deg": 0.004729795814974978,
+          "final_joint_error_deg": 0.26483794528748916,
+          "final_speed": 0.0004520155998573929,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1390861037744697,
+            "angular_cells": 434,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1390861037744697,
+            "angular_cells": 434,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 21.71724212213158,
+          "accepted_elevation_span_deg": 13.34745957309306,
+          "all_four_contact_fraction": 0.996697247706421,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.78597303727824,
+          "max_body_drift_mm": 6.465028003571308,
+          "max_foot_displacement_mm": 23.440510449145627,
+          "final_drift_mm": 1.6918157641488,
+          "final_yaw_error_deg": 1.5055723796966214,
+          "final_joint_error_deg": 0.275492154063512,
+          "final_speed": 1.854856772768774e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.816834901231918,
+          "accepted_elevation_span_deg": 12.548622429371218,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.381982294955211,
+          "max_body_drift_mm": 6.941751542164966,
+          "max_foot_displacement_mm": 20.577444171434642,
+          "final_drift_mm": 0.0024824674016898167,
+          "final_yaw_error_deg": 0.0028797411969206555,
+          "final_joint_error_deg": 0.30642844025665106,
+          "final_speed": 0.00038661554034121436,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 600
+      },
+      "passed": true,
+      "score": 0.08690836774108122,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 20.60360934852327,
+          "accepted_elevation_span_deg": 12.747340935509637,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.479518072704154,
+          "max_body_drift_mm": 6.069557984397697,
+          "max_foot_displacement_mm": 21.257161535410262,
+          "final_drift_mm": 0.010330037833026813,
+          "final_yaw_error_deg": 0.004836866666258809,
+          "final_joint_error_deg": 0.26483704699687216,
+          "final_speed": 0.0004620178884394869,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1390861037744697,
+            "angular_cells": 434,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1390861037744697,
+            "angular_cells": 434,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 21.717271672986875,
+          "accepted_elevation_span_deg": 13.347459573369186,
+          "all_four_contact_fraction": 0.997165354330708,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.785973037111892,
+          "max_body_drift_mm": 6.465010221100638,
+          "max_foot_displacement_mm": 23.440510844187852,
+          "final_drift_mm": 1.6918173264946597,
+          "final_yaw_error_deg": 1.5055613445752365,
+          "final_joint_error_deg": 0.2754921540635138,
+          "final_speed": 1.8548567684381455e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1037362703117315,
+            "angular_cells": 420,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 20.96209570966161,
+          "accepted_elevation_span_deg": 12.548874296333736,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.381981141504436,
+          "max_body_drift_mm": 6.941751542164966,
+          "max_foot_displacement_mm": 20.58751687977319,
+          "final_drift_mm": 0.0025018771666464852,
+          "final_yaw_error_deg": 0.0028986096203592444,
+          "final_joint_error_deg": 0.30642858583022914,
+          "final_speed": 0.0003891499485899909,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 400
+      },
+      "passed": true,
+      "score": 0.12234862390248755,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1230086847135419,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1230086847135419,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.64906842593949,
+          "accepted_elevation_span_deg": 13.70912297677706,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.970020743786483,
+          "max_body_drift_mm": 5.7616635572352015,
+          "max_foot_displacement_mm": 22.43553073419977,
+          "final_drift_mm": 0.010154222030115364,
+          "final_yaw_error_deg": 0.004544267853305222,
+          "final_joint_error_deg": 0.2648335064666725,
+          "final_speed": 0.0004343782585703513,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1430527268020922,
+            "angular_cells": 436,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1430527268020922,
+            "angular_cells": 436,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 21.428458867575607,
+          "accepted_elevation_span_deg": 14.325192242687654,
+          "all_four_contact_fraction": 0.9793406593406517,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.27620781640225,
+          "max_body_drift_mm": 6.8729425086493245,
+          "max_foot_displacement_mm": 24.581862307410635,
+          "final_drift_mm": 2.6999021978906113,
+          "final_yaw_error_deg": 0.7954185243704527,
+          "final_joint_error_deg": 0.2754921731031885,
+          "final_speed": 1.848525442716676e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1133724775126366,
+            "angular_cells": 424,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1133724775126366,
+            "angular_cells": 424,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.703024962877507,
+          "accepted_elevation_span_deg": 13.514788026413934,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.871806937304966,
+          "max_body_drift_mm": 7.584143968463842,
+          "max_foot_displacement_mm": 22.07749035371913,
+          "final_drift_mm": 0.0023278583392567563,
+          "final_yaw_error_deg": 0.0028824957842231826,
+          "final_joint_error_deg": 0.30642759588155677,
+          "final_speed": 0.0003869245104840224,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 600
+      },
+      "passed": true,
+      "score": 0.10214426399198501,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1230086847135419,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1230086847135419,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 20.723057374253884,
+          "accepted_elevation_span_deg": 13.709276070793157,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.969773631499326,
+          "max_body_drift_mm": 5.7616635572352015,
+          "max_foot_displacement_mm": 22.427820549649795,
+          "final_drift_mm": 0.01003162010319017,
+          "final_yaw_error_deg": 0.004612926343999348,
+          "final_joint_error_deg": 0.26483230841052396,
+          "final_speed": 0.0004407480930938207,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1430527268020922,
+            "angular_cells": 436,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1430527268020922,
+            "angular_cells": 436,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 21.428479768928185,
+          "accepted_elevation_span_deg": 14.325192249006054,
+          "all_four_contact_fraction": 0.9827522935779763,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.276207811192128,
+          "max_body_drift_mm": 6.872894722738427,
+          "max_foot_displacement_mm": 24.581852108407887,
+          "final_drift_mm": 2.6998865604130304,
+          "final_yaw_error_deg": 0.7953924090284723,
+          "final_joint_error_deg": 0.2754921731031903,
+          "final_speed": 1.8485255494993879e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1133724775126366,
+            "angular_cells": 424,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1133724775126366,
+            "angular_cells": 424,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 20.911420667579666,
+          "accepted_elevation_span_deg": 13.51483358641477,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.871664320743375,
+          "max_body_drift_mm": 7.584143968463842,
+          "max_foot_displacement_mm": 22.01202845164997,
+          "final_drift_mm": 0.0023449459917124263,
+          "final_yaw_error_deg": 0.002900222019896203,
+          "final_joint_error_deg": 0.3064276017609462,
+          "final_speed": 0.000389304968766012,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 400
+      },
+      "passed": true,
+      "score": 0.10259226930844095,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1230086847135419,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1230086847135419,
+            "angular_cells": 428,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.6391547850696,
+          "accepted_elevation_span_deg": 13.709215253774264,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.96773044836359,
+          "max_body_drift_mm": 5.88187140790714,
+          "max_foot_displacement_mm": 22.483813602678428,
+          "final_drift_mm": 0.01065269932525456,
+          "final_yaw_error_deg": 0.0043853646595247466,
+          "final_joint_error_deg": 0.26483905719153533,
+          "final_speed": 0.0004198204526732397,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1537153727457814,
+            "angular_cells": 440,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1537153727457814,
+            "angular_cells": 440,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 21.91588937926413,
+          "accepted_elevation_span_deg": 14.325168813116058,
+          "all_four_contact_fraction": 0.9924770642201812,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.280214315819651,
+          "max_body_drift_mm": 6.4478834195959545,
+          "max_foot_displacement_mm": 24.693055197733273,
+          "final_drift_mm": 1.8235725653749346,
+          "final_yaw_error_deg": 1.538740103238074,
+          "final_joint_error_deg": 0.27549217310319385,
+          "final_speed": 1.8485256313052862e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1182557354620064,
+            "angular_cells": 426,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1182557354620064,
+            "angular_cells": 426,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 20.930857370787088,
+          "accepted_elevation_span_deg": 13.514240901691185,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.869489377404386,
+          "max_body_drift_mm": 6.706083123787094,
+          "max_foot_displacement_mm": 21.890390473926534,
+          "final_drift_mm": 0.0023263120464208456,
+          "final_yaw_error_deg": 0.002883156083491984,
+          "final_joint_error_deg": 0.30642729434587146,
+          "final_speed": 0.000387012335037299,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 20,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 600
+      },
+      "passed": true,
+      "score": 0.08824132183167188,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1254828908626853,
+            "angular_cells": 429,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1254828908626853,
+            "angular_cells": 429,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 20.736622223700998,
+          "accepted_elevation_span_deg": 13.709374056965423,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.967637691449749,
+          "max_body_drift_mm": 5.8819260272811915,
+          "max_foot_displacement_mm": 22.500201519097068,
+          "final_drift_mm": 0.01055497272548492,
+          "final_yaw_error_deg": 0.004475797432370328,
+          "final_joint_error_deg": 0.26483816115275616,
+          "final_speed": 0.0004282370185649557,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1537153727457814,
+            "angular_cells": 440,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1537153727457814,
+            "angular_cells": 440,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 21.915918444449133,
+          "accepted_elevation_span_deg": 14.325168813531995,
+          "all_four_contact_fraction": 0.9935433070866124,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.280214315589297,
+          "max_body_drift_mm": 6.447865129058982,
+          "max_foot_displacement_mm": 24.693054436219967,
+          "final_drift_mm": 1.8235740550517956,
+          "final_yaw_error_deg": 1.5387283258701003,
+          "final_joint_error_deg": 0.2754921731031956,
+          "final_speed": 1.8485255870729136e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.1206647872622328,
+            "angular_cells": 427,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.1206647872622328,
+            "angular_cells": 427,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 21.077487617107348,
+          "accepted_elevation_span_deg": 13.514455364542577,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.86948065625407,
+          "max_body_drift_mm": 6.706083123787094,
+          "max_foot_displacement_mm": 21.900939207804786,
+          "final_drift_mm": 0.0023480037411584237,
+          "final_yaw_error_deg": 0.0029042094060679753,
+          "final_joint_error_deg": 0.3064274550396551,
+          "final_speed": 0.0003898401268768535,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 400
+      },
+      "passed": true,
+      "score": 0.13227506331646766,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2109302315805346,
+            "angular_cells": 461,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2109302315805346,
+            "angular_cells": 461,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 26.62383925087368,
+          "accepted_elevation_span_deg": 12.746862547927478,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.565071319063438,
+          "max_body_drift_mm": 6.612966741069646,
+          "max_foot_displacement_mm": 21.387227104075073,
+          "final_drift_mm": 0.012162393932921213,
+          "final_yaw_error_deg": 0.006051573255313952,
+          "final_joint_error_deg": 0.26485111297397346,
+          "final_speed": 0.0005775477925600464,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2333181711203944,
+            "angular_cells": 470,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2333181711203944,
+            "angular_cells": 470,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 27.451827815360396,
+          "accepted_elevation_span_deg": 13.347500606135913,
+          "all_four_contact_fraction": 0.9817582417582351,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.842110252752276,
+          "max_body_drift_mm": 8.372359559534814,
+          "max_foot_displacement_mm": 24.112777699468104,
+          "final_drift_mm": 2.6825794863816377,
+          "final_yaw_error_deg": 0.7847254626415722,
+          "final_joint_error_deg": 0.27549212783029375,
+          "final_speed": 1.8535665853623712e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2037030761798557,
+            "angular_cells": 458,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2037030761798557,
+            "angular_cells": 458,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 26.874499400155592,
+          "accepted_elevation_span_deg": 12.549450726780265,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.4538698900649365,
+          "max_body_drift_mm": 7.339446904304981,
+          "max_foot_displacement_mm": 20.770797230592144,
+          "final_drift_mm": 0.00277908676918366,
+          "final_yaw_error_deg": 0.0036788847673656206,
+          "final_joint_error_deg": 0.3064331187998075,
+          "final_speed": 0.0004937560945593989,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 600
+      },
+      "passed": true,
+      "score": 0.11132150804859435,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2134044377296784,
+            "angular_cells": 462,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2134044377296784,
+            "angular_cells": 462,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 26.746270804189443,
+          "accepted_elevation_span_deg": 12.747104436483532,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.564753357628823,
+          "max_body_drift_mm": 6.637591255993874,
+          "max_foot_displacement_mm": 21.37421532568779,
+          "final_drift_mm": 0.01212125784434497,
+          "final_yaw_error_deg": 0.006191043998226495,
+          "final_joint_error_deg": 0.26485054800913943,
+          "final_speed": 0.0005906557126176638,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2333181711203944,
+            "angular_cells": 470,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2333181711203944,
+            "angular_cells": 470,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 27.45176880490512,
+          "accepted_elevation_span_deg": 13.347500608027067,
+          "all_four_contact_fraction": 0.9847706422018302,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.842110250892271,
+          "max_body_drift_mm": 8.37218007479348,
+          "max_foot_displacement_mm": 24.112624580804372,
+          "final_drift_mm": 2.682520347221235,
+          "final_yaw_error_deg": 0.7846167150376189,
+          "final_joint_error_deg": 0.2754921278302973,
+          "final_speed": 1.8535665861459569e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2183528500279652,
+            "angular_cells": 464,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2183528500279652,
+            "angular_cells": 464,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 27.132007304957874,
+          "accepted_elevation_span_deg": 12.54954887305546,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.45366083283515,
+          "max_body_drift_mm": 7.339446904304981,
+          "max_foot_displacement_mm": 20.7237655837258,
+          "final_drift_mm": 0.0028047239496959,
+          "final_yaw_error_deg": 0.003707981732514609,
+          "final_joint_error_deg": 0.3064332703345958,
+          "final_speed": 0.0004976625682947757,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 400
+      },
+      "passed": true,
+      "score": 0.11043147487888584,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2109302315805346,
+            "angular_cells": 461,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2109302315805346,
+            "angular_cells": 461,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 26.66583501615571,
+          "accepted_elevation_span_deg": 12.74702901455686,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.558289287521674,
+          "max_body_drift_mm": 6.639567144754125,
+          "max_foot_displacement_mm": 21.44145616728323,
+          "final_drift_mm": 0.013436540625945563,
+          "final_yaw_error_deg": 0.005809613363179972,
+          "final_joint_error_deg": 0.2648616436210194,
+          "final_speed": 0.0005556652974281608,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2439808170640834,
+            "angular_cells": 474,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2439808170640834,
+            "angular_cells": 474,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 27.96845549642645,
+          "accepted_elevation_span_deg": 13.347474525243644,
+          "all_four_contact_fraction": 0.9948623853210994,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.846024484770312,
+          "max_body_drift_mm": 7.568982086864881,
+          "max_foot_displacement_mm": 23.54941562204401,
+          "final_drift_mm": 1.94606435181808,
+          "final_yaw_error_deg": 1.3463752142691698,
+          "final_joint_error_deg": 0.27549212783029553,
+          "final_speed": 1.853566704524228e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2037030761798557,
+            "angular_cells": 458,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2037030761798557,
+            "angular_cells": 458,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 27.05694072392233,
+          "accepted_elevation_span_deg": 12.54904413436183,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.448785255447844,
+          "max_body_drift_mm": 7.223173893739063,
+          "max_foot_displacement_mm": 20.602852419872477,
+          "final_drift_mm": 0.002781909907551126,
+          "final_yaw_error_deg": 0.003686180749416639,
+          "final_joint_error_deg": 0.30643290196829653,
+          "final_speed": 0.0004947343399253198,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 22,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 600
+      },
+      "passed": true,
+      "score": 0.09554365651414791,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2134044377296784,
+            "angular_cells": 462,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2134044377296784,
+            "angular_cells": 462,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 26.81624958401452,
+          "accepted_elevation_span_deg": 12.747267140976692,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.558149618173756,
+          "max_body_drift_mm": 6.6897015171614,
+          "max_foot_displacement_mm": 21.456641106809506,
+          "final_drift_mm": 0.013384003610742892,
+          "final_yaw_error_deg": 0.005974808154516046,
+          "final_joint_error_deg": 0.26486089592991924,
+          "final_speed": 0.0005711514079288468,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2439808170640834,
+            "angular_cells": 474,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2439808170640834,
+            "angular_cells": 474,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 27.968439137165614,
+          "accepted_elevation_span_deg": 13.347474525410036,
+          "all_four_contact_fraction": 0.9955905511811012,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 6.846024484688663,
+          "max_body_drift_mm": 7.5688883360835835,
+          "max_foot_displacement_mm": 23.54933876924465,
+          "final_drift_mm": 1.9460564818511878,
+          "final_yaw_error_deg": 1.3463125743495186,
+          "final_joint_error_deg": 0.2754921278302991,
+          "final_speed": 1.853566722583549e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2208854288989512,
+            "angular_cells": 465,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2208854288989512,
+            "angular_cells": 465,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 27.27526123099539,
+          "accepted_elevation_span_deg": 12.549248076252045,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.4487630500406485,
+          "max_body_drift_mm": 7.223262788165929,
+          "max_foot_displacement_mm": 20.615004129643516,
+          "final_drift_mm": 0.0028079482826423056,
+          "final_yaw_error_deg": 0.0037142852056155696,
+          "final_joint_error_deg": 0.30643308492870425,
+          "final_speed": 0.0004985080130860238,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 400
+      },
+      "passed": false,
+      "score": -1,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.227858748531036,
+            "angular_cells": 468,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.227858748531036,
+            "angular_cells": 468,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 26.806568943838702,
+          "accepted_elevation_span_deg": 13.709038631271873,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 7.053661690289532,
+          "max_body_drift_mm": 6.52990849533004,
+          "max_foot_displacement_mm": 22.65047628324958,
+          "final_drift_mm": 0.01241843976863142,
+          "final_yaw_error_deg": 0.005598809858720464,
+          "final_joint_error_deg": 0.2648556540268885,
+          "final_speed": 0.0005351198409106054,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": false,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": false,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2504216462408497,
+            "angular_cells": 477,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2504216462408497,
+            "angular_cells": 477,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 27.560401484455603,
+          "accepted_elevation_span_deg": 14.32521360587183,
+          "all_four_contact_fraction": 0.9762637362637275,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.3404407680519626,
+          "max_body_drift_mm": 8.673790438716933,
+          "max_foot_displacement_mm": 25.610627844215763,
+          "final_drift_mm": 2.8901145222693403,
+          "final_yaw_error_deg": 0.6753870639349161,
+          "final_joint_error_deg": 0.2754921521643432,
+          "final_speed": 1.8462025993029616e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 9.1,
+          "executed_s": 9.09999999999985,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 45,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2255148510797271,
+            "angular_cells": 467,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2255148510797271,
+            "angular_cells": 467,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 26.989359328346683,
+          "accepted_elevation_span_deg": 13.515124360585961,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.943352209864278,
+          "max_body_drift_mm": 7.612153030794566,
+          "max_foot_displacement_mm": 22.119035600540016,
+          "final_drift_mm": 0.002671153009588204,
+          "final_yaw_error_deg": 0.003668961395722844,
+          "final_joint_error_deg": 0.3064323927604651,
+          "final_speed": 0.0004923896700214504,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 400,
+        "hold_ms": 600
+      },
+      "passed": false,
+      "score": -1,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.230391327402022,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.230391327402022,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 26.91992235111305,
+          "accepted_elevation_span_deg": 13.709221940033144,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 7.053493951753659,
+          "max_body_drift_mm": 6.546949543392921,
+          "max_foot_displacement_mm": 22.63321949185118,
+          "final_drift_mm": 0.012307638728737294,
+          "final_yaw_error_deg": 0.005721000493065756,
+          "final_joint_error_deg": 0.26485457177694904,
+          "final_speed": 0.0005465335446587512,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": false,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": false,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2504216462408497,
+            "angular_cells": 477,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2504216462408497,
+            "angular_cells": 477,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 27.560329409311624,
+          "accepted_elevation_span_deg": 14.325213608009477,
+          "all_four_contact_fraction": 0.980183486238526,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.340440766150969,
+          "max_body_drift_mm": 8.673594304801135,
+          "max_foot_displacement_mm": 25.610446910495256,
+          "final_drift_mm": 2.8900357117166586,
+          "final_yaw_error_deg": 0.675270037434241,
+          "final_joint_error_deg": 0.2754921521643432,
+          "final_speed": 1.846202552042433e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2305216360998563,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2305216360998563,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 27.251580287159918,
+          "accepted_elevation_span_deg": 13.515211530792428,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.943035156534499,
+          "max_body_drift_mm": 7.612153030794566,
+          "max_foot_displacement_mm": 22.054901663757306,
+          "final_drift_mm": 0.002696838638599499,
+          "final_yaw_error_deg": 0.003699080905255421,
+          "final_joint_error_deg": 0.30643251528819704,
+          "final_speed": 0.0004964330784119547,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 400
+      },
+      "passed": true,
+      "score": 0.11287993829376348,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.230391327402022,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.230391327402022,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 26.84774917568953,
+          "accepted_elevation_span_deg": 13.709144227613649,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 7.047800978123204,
+          "max_body_drift_mm": 6.551625612936588,
+          "max_foot_displacement_mm": 22.705517050085852,
+          "final_drift_mm": 0.013448940597938198,
+          "final_yaw_error_deg": 0.005321836531358168,
+          "final_joint_error_deg": 0.26486427678070257,
+          "final_speed": 0.0005098859709830754,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2531984803467453,
+            "angular_cells": 478,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2531984803467453,
+            "angular_cells": 478,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 28.126315292209554,
+          "accepted_elevation_span_deg": 14.32518605708507,
+          "all_four_contact_fraction": 0.9906422018348595,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.343783673042265,
+          "max_body_drift_mm": 7.333537858738279,
+          "max_foot_displacement_mm": 24.247337473706015,
+          "final_drift_mm": 2.086545055162227,
+          "final_yaw_error_deg": 1.0445547823697816,
+          "final_joint_error_deg": 0.27549215216434675,
+          "final_speed": 1.846202577577866e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 10.9,
+          "executed_s": 10.899999999999812,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 54,
+          "accepted_captures": 12,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2305216360998563,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2305216360998563,
+            "angular_cells": 469,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "accepted_azimuth_span_deg": 27.20800144142177,
+          "accepted_elevation_span_deg": 13.514354981670502,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.939262817657173,
+          "max_body_drift_mm": 7.276132219283381,
+          "max_foot_displacement_mm": 21.916391131206503,
+          "final_drift_mm": 0.0026677282526483513,
+          "final_yaw_error_deg": 0.0036740364048865964,
+          "final_joint_error_deg": 0.30643205442458843,
+          "final_speed": 0.0004930683065437819,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    },
+    {
+      "params": {
+        "hip_deg": 26,
+        "fold_deg": 24,
+        "support_deg": -20.0,
+        "transition_ms": 600,
+        "hold_ms": 600
+      },
+      "passed": true,
+      "score": 0.09708062254118172,
+      "results": [
+        {
+          "case": "train-rug-release",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2329239062730077,
+            "angular_cells": 470,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2329239062730077,
+            "angular_cells": 470,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 26.999230867170255,
+          "accepted_elevation_span_deg": 13.709338226027628,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 7.047642505755642,
+          "max_body_drift_mm": 6.592952543468802,
+          "max_foot_displacement_mm": 22.71623936255156,
+          "final_drift_mm": 0.013358885598052537,
+          "final_yaw_error_deg": 0.005485561454691,
+          "final_joint_error_deg": 0.2648633173276149,
+          "final_speed": 0.0005251763129315674,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "train-hard",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2531984803467453,
+            "angular_cells": 478,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2531984803467453,
+            "angular_cells": 478,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 28.12628134241781,
+          "accepted_elevation_span_deg": 14.325186057310797,
+          "all_four_contact_fraction": 0.9919685039370058,
+          "minimum_contact_count": 2,
+          "longest_low_support_ms": 4.0,
+          "max_tilt_deg": 7.343783672941142,
+          "max_body_drift_mm": 7.333416394870326,
+          "max_foot_displacement_mm": 24.247241235937402,
+          "final_drift_mm": 2.0865256713618887,
+          "final_yaw_error_deg": 1.044477916201777,
+          "final_joint_error_deg": 0.2754921521643485,
+          "final_speed": 1.84620255172225e-07,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        },
+        {
+          "case": "known-v2-low-output",
+          "passed": true,
+          "checks": {
+            "no_fall": true,
+            "supported": true,
+            "bounded_tilt": true,
+            "bounded_peak_drift": true,
+            "bounded_foot_displacement": true,
+            "returned_to_stand": true,
+            "stable_finish": true,
+            "bounded_final_drift": true,
+            "returned_heading": true,
+            "usable_captures": true,
+            "every_requested_view_sampled": true
+          },
+          "duration_s": 12.7,
+          "executed_s": 12.699999999999774,
+          "program_frames": 21,
+          "integration_ms": 2.0,
+          "servo_tick_ms": 10,
+          "sensor_hz": 5,
+          "capture_count": 63,
+          "accepted_captures": 21,
+          "angular_coverage": {
+            "solid_angle_sr": 1.2355867938418283,
+            "angular_cells": 471,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "all_frame_angular_coverage": {
+            "solid_angle_sr": 1.2355867938418283,
+            "angular_cells": 471,
+            "resolution_deg": 3.0,
+            "fov_deg": 45.0,
+            "scope": "optical_direction_union_not_room_completion"
+          },
+          "waypoint_capture_counts": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2
+          ],
+          "accepted_azimuth_span_deg": 27.424601624982486,
+          "accepted_elevation_span_deg": 13.514840871121894,
+          "all_four_contact_fraction": 1.0,
+          "minimum_contact_count": 4,
+          "longest_low_support_ms": 0.0,
+          "max_tilt_deg": 6.939228118555505,
+          "max_body_drift_mm": 7.276132219283381,
+          "max_foot_displacement_mm": 21.92729331848296,
+          "final_drift_mm": 0.0026977067655203158,
+          "final_yaw_error_deg": 0.003705766903631975,
+          "final_joint_error_deg": 0.30643228111753196,
+          "final_speed": 0.0004973289781885829,
+          "capture_rule": {
+            "min_contacts": 4,
+            "stable_window_ms": 200,
+            "max_angular_speed_deg_s": 5,
+            "max_linear_speed_m_s": 0.02
+          },
+          "sensor_mount": {
+            "R_body_optical": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              [
+                0.0,
+                -1.0,
+                0.0
+              ]
+            ],
+            "position_body_m": [
+              0.046,
+              0.0,
+              0.032
+            ],
+            "qualification": "explicit_model_prior_not_measured_hardware"
+          },
+          "hardware_status": "unverified"
+        }
+      ]
+    }
+  ],
+  "wall_s": 48.73026791600023
+}

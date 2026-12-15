@@ -4,9 +4,11 @@
 #include <Servo.h>
 
 #include "motion_engine.h"
+#include "servo_output.h"
 #ifndef SPIDER_MOTION_UART
 #include "actuator_socket.h"
 #include "placement_store.h"
+#include "motion_storage.h"
 #include "actuator_ota.h"
 #include "wireless_motion.h"
 #include "actuator_tx.h"
@@ -22,8 +24,15 @@
 namespace {
 
 constexpr uint8_t servoPins[] = {14, 12, 13, 15, 16, 5, 4, 2};
-constexpr int pulseMinUs = 400;
-constexpr int pulseMaxUs = 2400;
+#if defined(SPIDER_HIP_PULSE_AT_1_US) && defined(SPIDER_HIP_PULSE_AT_180_US)
+constexpr spider::ServoPulseMapping hipPulses{SPIDER_HIP_PULSE_AT_1_US, SPIDER_HIP_PULSE_AT_180_US};
+static_assert(hipPulses.valid(), "Hip pulse endpoints must be compatible with ESP8266 Servo::attach");
+#elif defined(SPIDER_HIP_PULSE_AT_1_US) || defined(SPIDER_HIP_PULSE_AT_180_US)
+#error Define both SPIDER_HIP_PULSE_AT_1_US and SPIDER_HIP_PULSE_AT_180_US
+#else
+constexpr auto hipPulses = spider::factoryServoPulses;
+#endif
+constexpr uint32_t servoStartSpacingMs = 10;
 constexpr uint32_t updateMs = 10;
 Servo servos[8];
 int8_t trims[8] = {};
@@ -36,12 +45,24 @@ uint32_t lastSample;
 uint32_t boot;
 uint8_t targets[spider::jointCount];
 
+void attachServos() {
+    for (size_t i = 0; i < spider::jointCount; ++i) {
+        const auto pulses = spider::servoPulsesForChannel(i, hipPulses);
+        const int angle = spider::servoTargetAngle(motion.angles()[i], trims[i]);
+        // Select the calibrated first pulse on attach, then pace channels as the kit does.
+        servos[i].attach(servoPins[i], pulses.at1Us, pulses.at180Us, pulses.pulseUs(angle));
+        targets[i] = angle;
+        delay(servoStartSpacingMs);
+    }
+}
+
 void writeServo(size_t channel) {
-    const int angle = constrain(int(motion.angles()[channel]) + trims[channel], 1, 180);
+    const int angle = spider::servoTargetAngle(motion.angles()[channel], trims[channel]);
     // The hardware timer already repeats this pulse every servo frame.
     if (targets[channel] == angle) return;
     targets[channel] = angle;
-    servos[channel].writeMicroseconds(map(angle, 1, 180, pulseMinUs, pulseMaxUs));
+    const auto pulses = spider::servoPulsesForChannel(channel, hipPulses);
+    servos[channel].writeMicroseconds(pulses.pulseUs(angle));
 }
 
 #ifdef SPIDER_MOTION_UART
@@ -56,6 +77,7 @@ void send(const spider::Message& message) {
 using namespace spider;
 ActuatorSocket socketClient;
 PlacementStore placement;
+MotionStore<BankFiles> motions;
 ActuatorDatagrams datagrams;
 LegTracker tracker(legCalibration);
 char bootId[17], sessionId[17];
@@ -161,11 +183,7 @@ void recoverOta() {
     edgeOverflow = false;
     interrupts();
     motion.tick(millis(), false);
-    for (size_t i = 0; i < spider::jointCount; ++i) {
-        servos[i].attach(servoPins[i], pulseMinUs, pulseMaxUs);
-        targets[i] = 0;
-        writeServo(i);
-    }
+    attachServos();
 }
 #endif
 
@@ -194,6 +212,7 @@ void pollInfrared() {
         if (!remote.falling(edge, intent) || micros() - edge > 100000) continue;
         const uint32_t now = millis();
         if (motion.command(intent, now)) {
+            motions.cancel();
             owner = ControlSource::Infrared;
             lastInfraredMs = now;
             irPriority = true;
@@ -265,6 +284,7 @@ void socketEvent(WStype_t event, uint8_t* data, size_t size) {
         return;
     }
     if (event == WStype_DISCONNECTED) {
+        motions.cancel();
         datagrams.reset();
         connected = false;
         if (owner == ControlSource::Socket && (motion.state() == State::Walking || motion.state() == State::Posing)) {
@@ -298,6 +318,7 @@ void applyCommand(const JsonDocument& request, int64_t now) {
     ActuatorCommand command;
     if (!readActuatorCommand(request, sessionId, acceptedSequence, now, command)) return;
     const bool stop = command.message.kind == Kind::Stop && !command.saveCalibration;
+    if (!command.bankOp || placement.advances(command.placement)) motions.cancel();
     if (placement.advances(command.placement) && owner == ControlSource::Socket &&
         (motion.state() == State::Walking || motion.state() == State::Posing)) {
         motion.command({Kind::Stop, Action::None}, millis(), false);
@@ -311,7 +332,13 @@ void applyCommand(const JsonDocument& request, int64_t now) {
         if (leftUs < 1000) return;
         command.message.value = static_cast<uint16_t>(leftUs / 1000);
     }
-    if (command.saveCalibration) {
+    if (command.bankOp) {
+        if (irPriority || !motions.update(command.bankOp, motion.state() == State::Idle)) return;
+        motion.setBank(motions.bank());
+    } else if (command.named) {
+        if (irPriority || !motion.play(command.named,millis())) return;
+        owner = ControlSource::Socket;
+    } else if (command.saveCalibration) {
         if (!saveCalibration(command.offsets)) return;
     } else if (command.message.kind == Kind::Origin) {
         tracker.zero();
@@ -327,7 +354,7 @@ void applyCommand(const JsonDocument& request, int64_t now) {
 }
 
 void observeJoints(uint32_t now) {
-    Message sample{Kind::JointSample, motion.action(), now,
+    Message sample{Kind::JointSample, motion.learned() ? Action::Custom : motion.action(), now,
                    uint16_t(uint16_t(motion.keyframe()) << 8 | uint16_t(motion.state()))};
     memcpy(sample.angles, targets, sizeof(targets));
     sample.stance = motion.stance();
@@ -363,6 +390,18 @@ void publishStatus(uint32_t sequence, bool sendTcp) {
     status["ota_hostname"] = ArduinoOTA.getHostname();
 #endif
     status["timed_gaits"] = true;
+    status["carpet_gait_v1"] = true;
+    status["carpet_gait_v2"] = true;  // All six directions, with a reverse hip stroke at lift-off.
+    if (placement.ready()) {
+        status["motion_bank_v1"] = motions.id();
+        if (auto bank = motions.bank()) {
+            auto names = status["motion_names"].to<JsonArray>();
+            for (const auto& e : bank->entries) if (e.count) names.add(e.name);
+        }
+    }
+    if (motion.learned()) status["motion_name"] = motion.namedAction();
+    if (motion.state() == State::Walking)
+        status["gait_profile"] = motion.learned() ? "learned" : motion.carpetWalking() ? "carpet" : "factory";
     status["completed_walk_cycles"] = motion.completedWalkCycles();
     status["bounded_walk_cycles_v1"] = true;
     if (motion.reachedWalkTarget()) status["reached_walk_target"] = motion.completedWalkCycles();
@@ -442,6 +481,10 @@ void setup() {
     pinMode(sonarEcho, INPUT);
     attachInterrupt(digitalPinToInterrupt(sonarEcho), sonarEdge, CHANGE);
     placement.begin();
+    if (placement.ready()) {
+        motions.begin();
+        motion.setBank(motions.bank());
+    }
     randomId(bootId);
     pinMode(irPin, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(irPin), captureIrEdge, FALLING);
@@ -462,10 +505,7 @@ void setup() {
 #else
     if (erased || !valid) memset(trims, 0, sizeof(trims));
 #endif
-    for (size_t i = 0; i < sizeof(trims); ++i) {
-        servos[i].attach(servoPins[i], pulseMinUs, pulseMaxUs);
-        writeServo(i);
-    }
+    attachServos();
 #ifndef SPIDER_MOTION_UART
     if (!*SPIDER_WIFI_SSID) return;
     WiFi.persistent(false);

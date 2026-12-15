@@ -32,6 +32,8 @@ constexpr uint32_t tickPeriodMs = 50;
 struct ActuatorCommand {
     Message message;
     Placement placement{};
+    const char* bankOp = nullptr;
+    const char* named = nullptr;
     bool saveCalibration = false;
     bool countedWalk = false, countedStart = false;
     uint32_t cycleTarget = 0;
@@ -99,6 +101,7 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
         out.cycleTarget = request["cycle_target"].as<uint32_t>();
     }
     else if (!strcmp(mode, "gait") && isWalk(selected)) kind = Kind::Gait;
+    else if (!strcmp(mode, "carpet_gait") && isWalk(selected)) kind = Kind::CarpetGait;
     else if (!strcmp(mode, "gait") && !strcmp(action, "finish")) kind = Kind::FinishGait;
     else if (!strcmp(mode, "pose") && isPose(selected)) kind = Kind::Pose;
     else if (!strcmp(mode, "stop") && !strcmp(action, "none")) kind = Kind::Stop;
@@ -106,19 +109,32 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
     else if (!strcmp(mode, "joint_pose") && selected == Action::Custom) kind = Kind::JointPose;
     else if (!strcmp(mode, "origin") && selected == Action::Zero) kind = Kind::Origin;
     else if (!strcmp(mode, "calibration") && !strcmp(action, "save")) out.saveCalibration = true;
-    else return false;
+    else if (managed && (!strcmp(mode,"motion_bank") || !strcmp(mode,"named"))) {
+        const auto field = request["action"].as<JsonString>();
+        if (!*action || field.size() > 660 || strlen(action) != field.size() ||
+            strpbrk(action,"\r\n")) return false;
+        if (!strcmp(mode,"named")) out.named = action;
+        else out.bankOp = action;
+    } else return false;
 
-    char header[210];
-    const int length = snprintf(header, sizeof(header), "%s\n%s\n%s\n%lu\n%s\n%s\n%lld\n%lld",
-                                wire, session, actuatorId, static_cast<unsigned long>(sequence), mode, action,
-                                static_cast<long long>(issued), static_cast<long long>(expires));
-    if (length <= 0 || size_t(length) >= sizeof(header)) return false;
-    String canonical(header);
+    char header[175], times[48];
+    const int length = snprintf(header, sizeof(header), "%s\n%s\n%s\n%lu\n%s\n",
+                                wire, session, actuatorId, static_cast<unsigned long>(sequence), mode);
+    const int tail = snprintf(times, sizeof(times), "\n%lld\n%lld",
+                              static_cast<long long>(issued), static_cast<long long>(expires));
+    if (length <= 0 || size_t(length) >= sizeof(header) || tail <= 0 || size_t(tail) >= sizeof(times))
+        return false;
+    String canonical;
+    if (!canonical.reserve(length + strlen(action) + tail + 256)) return false;
+    canonical += header;
+    canonical += action;
+    canonical += times;
     if (out.countedWalk) {
         canonical += '\n';
         canonical += static_cast<unsigned long>(out.cycleTarget);
     }
-    out.message = {kind, selected, sequence, uint16_t((kind == Kind::Walk || kind == Kind::Gait) ? (expires - now) / 1000 : 0)};
+    const bool timed = kind == Kind::Walk || kind == Kind::Gait || kind == Kind::CarpetGait;
+    out.message = {kind, selected, sequence, uint16_t(timed ? (expires - now) / 1000 : 0)};
     if (kind == Kind::JointPose || kind == Kind::FactoryFrame || out.saveCalibration) {
         const auto values = request[out.saveCalibration ? "offsets_deg" : "angles_deg"].as<JsonArrayConst>();
         if (values.size() != jointCount) return false;
@@ -148,7 +164,7 @@ inline bool readActuatorCommand(const JsonDocument& request, const char* session
         canonical += '\n'; canonical += out.placement.epoch;
         canonical += '\n'; canonical += static_cast<unsigned long>(out.placement.generation);
     }
-    return (out.saveCalibration || kind == Kind::Origin || isCommand(out.message)) &&
+    return (out.bankOp || out.named || out.saveCalibration || kind == Kind::Origin || isCommand(out.message)) &&
            matchSignature(canonical, request["signature"] | "");
 }
 } // namespace spider

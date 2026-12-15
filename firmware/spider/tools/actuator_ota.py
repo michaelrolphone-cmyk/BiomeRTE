@@ -1,6 +1,7 @@
 """Prepare and upload an enrolled LAFVIN actuator release from its LAN controller."""
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,63 @@ import secrets
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
+
+
+def mac_address(value):
+    if not re.fullmatch(r"[0-9a-fA-F]{1,2}(?::[0-9a-fA-F]{1,2}){5}", value):
+        raise ValueError("expected a six-octet Ethernet address")
+    return ":".join(part.lower().zfill(2) for part in value.split(":"))
+
+
+def neighbor_addresses(expected_mac):
+    if sys.platform == "darwin":
+        table = subprocess.check_output(["/usr/sbin/arp", "-an"], text=True, timeout=3)
+        pairs = re.findall(r"\(([0-9.]+)\) at ([\da-fA-F:]+) on ", table)
+    else:
+        rows = (line.split() for line in Path("/proc/net/arp").read_text().splitlines()[1:])
+        pairs = [(row[0], row[3]) for row in rows if len(row) >= 6 and int(row[2], 16) & 2]
+    return {address for address, mac in pairs if mac_address(mac) == expected_mac}
+
+
+def locate_actuator(host, last_address, expected_mac):
+    """Resolve the enrolled MAC, including when the host has no ARP entry yet."""
+    expected_mac = mac_address(expected_mac)
+    cached = neighbor_addresses(expected_mac)
+    tried = set()
+    still_cached = []
+
+    def probe(addresses):
+        for address in addresses:
+            if not address or address in tried:
+                continue
+            tried.add(address)
+            # The outbound packet triggers ARP even on devices that ignore ICMP.
+            timeout = "650" if sys.platform == "darwin" else "1"
+            try:
+                result = subprocess.run(["ping", "-n", "-c", "1", "-W", timeout, address],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+                replied = result.returncode == 0
+            except subprocess.TimeoutExpired:
+                replied = False
+            if address not in neighbor_addresses(expected_mac):
+                continue
+            if replied or address not in cached:
+                return address
+            still_cached.append(address)
+        return None
+
+    address = probe([str(ipaddress.IPv4Address(last_address))] if last_address else [])
+    if address:
+        return address
+    try:
+        advertised = socket.gethostbyname_ex(host)[2]
+    except OSError:
+        advertised = []
+    # Keep a matching cached route for a caller with fresh application feedback.
+    # Probe changed addresses first so a stale entry cannot hide a new DHCP lease.
+    return probe([*advertised, *sorted(cached)]) or next(iter(still_cached), None)
 
 
 def main():
@@ -26,7 +83,17 @@ def main():
     up.add_argument("--host", default="spider-actuator.local")
     up.add_argument("--core", type=Path,
                     default=Path.home()/".platformio/packages/framework-arduinoespressif8266")
+    loc = commands.add_parser("locate", help="refresh the LAN neighbor entry and print the enrolled IPv4 address")
+    loc.add_argument("--host", default="spider-actuator.local")
+    loc.add_argument("--last-address", type=ipaddress.IPv4Address)
+    loc.add_argument("--mac", type=mac_address, required=True)
     args = parser.parse_args()
+    if args.command == "locate":
+        address = locate_actuator(args.host, args.last_address, args.mac)
+        if not address:
+            raise SystemExit("Enrolled actuator has no matching LAN neighbor")
+        print(address)
+        return
     os.umask(0o077)
     state = args.state.expanduser()
     key, password_file = state/"signing.pem", state/"upload.password"

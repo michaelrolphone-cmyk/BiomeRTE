@@ -1,0 +1,14 @@
+{
+  "Spider-Mapping-Sweep-Evidence.zip": {
+    "bytes": 2767735,
+    "sha256": "bb0d28efbfbf73dea3a466af03f5d9570e59a38393581ef2d201ba45b45c425c"
+  },
+  "Spider-Mapping-Sweep.html": {
+    "bytes": 3846600,
+    "sha256": "6113f44fff090cd73780bef5a50a1abd2fc12313822d73a03dcfd9c3fa670e4d"
+  },
+  "spider-15-plus-mapping-sweep-candidate.mb01": {
+    "bytes": 5112,
+    "sha256": "a4ca67cf68c043f627469db3ffcab0919b485ff8254ac5c1784dcda7ac78f846"
+  }
+}
