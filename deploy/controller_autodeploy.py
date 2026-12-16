@@ -466,10 +466,20 @@ class Watcher:
     def _activate(self, candidate):
         with file_lock(self.lock_path):
             previous = self.state['last_good']
+            # A rejected candidate never arms recovery or enters rollback.
+            # Revalidate under the same lock used by activation and recovery.
+            try:
+                self._guard(candidate)
+            except DeployError as error:
+                unresolved = self.state.get('pending') is not None
+                self._save(phase='rollback_failed' if unresolved else 'idle',
+                           rejected_commit=candidate['commit'],
+                           rejected_release=candidate, last_error=error.code,
+                           next_retry_at=0)
+                return False
             self._save(phase='activating',
                        pending={'candidate': candidate, 'previous': previous})
             try:
-                self._guard(candidate)
                 atomic_link(self.current_link, candidate['path'])
                 self._save(current=candidate, phase='verifying')
                 self._restart(candidate)

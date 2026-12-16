@@ -102,6 +102,29 @@ class WatcherTests(unittest.TestCase):
         with open(self.worker.state_path, 'rb') as stream:
             self.assertEqual(stream.read(), before)
 
+    def test_candidate_release_guard_denial_cannot_arm_or_restart(self):
+        from unittest import mock
+        candidate = self.worker._stage(A)
+        state = self.worker.state.copy()
+        pointer = os.readlink(self.worker.current_link)
+        before = os.stat(self.worker.current_link).st_mtime_ns
+        with mock.patch.object(self.worker, '_guard',
+                               side_effect=watcher.DeployError('fixture_custody_denied',
+                                                             permanent=True)), \
+             mock.patch.object(self.worker, '_save', wraps=self.worker._save) as save_state, \
+             mock.patch.object(self.worker, '_rollback', wraps=self.worker._rollback) as rollback:
+            self.assertFalse(self.worker._activate(candidate))
+        self.assertEqual(len(save_state.call_args_list), 1)
+        self.assertNotIn('pending', save_state.call_args.kwargs)
+        rollback.assert_not_called()
+        self.assertIsNone(self.worker.state['pending'])
+        self.assertEqual(self.worker.state['last_good'], state['last_good'])
+        self.assertEqual(self.worker.state['current'], state['current'])
+        self.assertEqual(os.readlink(self.worker.current_link), pointer)
+        self.assertEqual(os.stat(self.worker.current_link).st_mtime_ns, before)
+        self.assertEqual(self.worker.restarts, [])
+        self.assertEqual(self.worker.state['rejected_commit'], A)
+
     def test_failed_start_rolls_back_and_next_branch_patch_recovers(self):
         self.worker.bad.add(A)
         self.worker.tick()
