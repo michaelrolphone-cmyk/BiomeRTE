@@ -454,7 +454,7 @@ async def run():
     clock=ControlClock()
     clock_start=asyncio.create_task(clock.start())
     rover=FreshRover(remote,{'robot.vision.stream:1':'robotvision.mac.ae3c74c06d1909a1ccdc',
-                           'device.outputs.stream:1':'relay6ch.30eda0d95f24'},task='rover-site-server',clock=clock)
+                           'device.outputs.stream:1':'stepper.c3.146393940f28'},task='rover-site-server',clock=clock)
     rover.local_router=local_router(os.environ.get('BIOMERTE_LOCAL_STREAM_ROUTER'))
     if rover.local_router:
         if not hasattr(rover,'require_provider_ready'):
@@ -462,9 +462,12 @@ async def run():
         rover.require_provider_ready=True
     spider = None
     spider_resource = os.environ.get('ROVER_SPIDER_VISION_RESOURCE')
-    if spider_resource:
-        spider_state = home.with_name('biome-spider-vision')
+    spider_state = home.with_name('biome-spider-vision')
+    if spider_resource or (spider_resource is None and (spider_state / 'provider-manifest.json').is_file()):
         manifest = read_json(str(spider_state / 'provider-manifest.json'))
+        if spider_resource is None:
+            # An installed local provider already has a stable resource identity.
+            spider_resource = rover.resources['robot.vision.stream:1'] + '.spider'
         if (manifest.get('robot_id'), manifest.get('resource')) != ('spider', spider_resource):
             raise ValueError('Spider vision resource does not match the local provider')
         from local_robot_stream import LocalRobotStreams

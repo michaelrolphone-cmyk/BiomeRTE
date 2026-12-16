@@ -25,9 +25,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/identity.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody. Placement-bound output handoff and operator custody.",
+      "adaptations": "Explicit endpoint/configuration injection, persistent grant renewal and reconnection using the owner\u2019s subscription lease. Local navigation shares the paired output stream under robot-session custody. Placement-bound output handoff and operator custody. Drive acknowledgments include the validated resource from their bound descriptor. Keep persistent control reservations for the running owner lifetime across stream recovery, including failed or stale lease observations, and honor passive lease continuations.",
       "bytes": 20650,
-      "packaged_sha256": "3c35be1c6c5d50090cbf8a00521045ee925de539981811a7e8b049faac8c9ef8",
+      "packaged_sha256": "35cdd71c9bb76472dc6294e0b2b3875ef4fc4330c25ef2a0f28f27130e6feeb9",
       "path": "biomerte/rover.py",
       "sha256": "9a47811b473fa385a724d910024ac319010b7ef43b259859ebb2b2c93bda3af1",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/biomerte/rover.py"
@@ -68,9 +68,9 @@
       "source": "repository:biomerte/stream_lifecycle.py"
     },
     {
-      "adaptations": "Use authenticated lifecycle changes and local expiry for negotiated leases. Preserve legacy watcher negotiation and independent sensor delivery.",
+      "adaptations": "Use authenticated lifecycle changes and local expiry for negotiated leases. Preserve legacy watcher negotiation and independent sensor delivery. Forward stationary scan state changes that retain the same world revision.",
       "bytes": 32112,
-      "packaged_sha256": "99f90cb7f45b71386f9e90f3d00de854a1f418a1ae3e2b97dcd6bab677b3fd68",
+      "packaged_sha256": "3ec2813dfead1617fdca57b74736e34569b67038bbae1bf242157400000d1e5e",
       "path": "biomerte/stream_router.py",
       "sha256": "f57c3ba0a57e7c7d33557bfbb4a9eb40d49e2d7d48679a31c1fd3abffc488f43",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/router/biomerte/stream_router.py"
@@ -99,9 +99,9 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_routes.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained. Local navigation shares the paired output stream under robot-session custody.",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained. Local navigation shares the paired output stream under robot-session custody. The configured output stream binds the C3 drive resource.",
       "bytes": 25244,
-      "packaged_sha256": "79b5f4a50659537d7580d6c010b7ebb7ef915be583e52276333cc5c9f3332d82",
+      "packaged_sha256": "584478c1173ee7ea3d95e0d35bafadfb0034fc662bb169497692b20d2c05b7cd",
       "path": "rover_service.py",
       "sha256": "ddfed9386e80d0c9ba99ad7c40f95dfe3cda529bf936ad89282f9747c8fd6f75",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_service.py"
@@ -115,16 +115,17 @@
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/rover_transport.py"
     },
     {
-      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody.",
-      "bytes": 22524,
-      "packaged_sha256": "122f839250e1535ea255d25f8f22f8b06f09f2fd6c7f79ba38a3247c082cd842",
+      "adaptations": "Explicit endpoint/configuration injection where needed and normalized trailing whitespace; native semantics retained Placement-bound output handoff and operator custody. Spider browser sockets bind the local provider placement at connection. The driving rover serves resource-qualified control state and gimbal capabilities. Gimbal controls use the paired driving rover vision endpoint. Scan acknowledgements carry the active stationary map. Archived local maps use bounded revision-pinned rover pages. Indeterminate scans reconcile by exact native receipt.",
+      "bytes": 25599,
+      "packaged_sha256": "17d274599e3b72b66e628b7182e43697fde7b874a07ba1e2dcef1451cdab7acd",
       "path": "site_bridge.py",
       "sha256": "7e1724fd22caf289e275dbcc763a916a7c8b8ceb07393bf5a769eb1e9a30c217",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/site_bridge.py"
     },
     {
+      "adaptations": "Survey zero verifies a scan reference from the private rover vision socket.",
       "bytes": 1386,
-      "packaged_sha256": "f34712c47d2ce4fa342447eedfe6a41bba40ca57f7aa757f9c49b5443257d86b",
+      "packaged_sha256": "d157e814a78695f288c01ce15b1dd582024a86663ae230cdceb6bbe7771a2018",
       "path": "survey_zero.py",
       "sha256": "0e4f258ba867f11e2c7a971f7396201db8e3770de65296d5305db086671e759f",
       "source": "/Users/micahelbyrns/.local/share/biomerte-releases/service-authorities-0b5d03ea8465/rover/survey_zero.py"

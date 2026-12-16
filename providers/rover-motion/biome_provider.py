@@ -37,11 +37,11 @@ CONTRACTS = {
     description="Inverse motion estimate: target {distance_m,yaw_deg} to pulse timings using the learned history-dependent model. Distance is signed travelled distance; yaw is unwrapped heading change in degrees, positive left. Optional initial_state, model_revision and constraints bound the scenario/search. Returns pulse plan, forward prediction, residual, uncertainty and support; untrained models return insufficient_calibration without invented timings. Read-only; never drives or guarantees stopping/obstacle clearance."),
  "robot.motion.model:1": dict(name="robot.motion.model",version=1,inputs={"include_parameters":"bool?"},
     outputs={"result":"obj"},synchronous=False,
-    description="Read the adaptive rover motion model, retained steering/motion state, observation support and freshness. Steering persists across neutral/straight pulses. include_parameters exports the portable estimator snapshot; no movement is commanded."),
+    description="Read the adaptive rover motion model, retained steering/motion state, observation support and freshness. Read steering_representation for the installed chassis. include_parameters exports the portable estimator snapshot; no movement is commanded."),
  "robot.motion.predict:1": dict(name="robot.motion.predict",version=1,
     inputs={"pulses":"list","initial_state":"obj?","step_s":"num?","model_revision":"int?"},
     outputs={"result":"obj"},synchronous=False,
-    description="Estimate a planned pulse sequence using retained steering, prior drive/speed/yaw and adaptive response. Each pulse is {mask,duration_s}; mask bits1 forward,2 reverse,4 left,8 right. Neutral/straight never assumes centered wheels. Optional initial_state and model_revision pin scenario assumptions. Read-only: never drives. Unsupported/untrained outputs are null; uncertainty is observational, not a certified bound.")
+    description="Estimate a planned pulse sequence using retained steering, prior drive/speed/yaw and adaptive response. Each pulse is {mask,duration_s}; mask bits1 forward,2 reverse,4 left,8 right. The selected chassis determines the steering response. Optional initial_state and model_revision pin scenario assumptions. Read-only: never drives. Unsupported/untrained outputs are null; uncertainty is observational, not a certified bound.")
 }
 
 class QueryError(ValueError):
@@ -59,7 +59,7 @@ class ModelBackend:
             try:
                 db.execute("BEGIN")
                 row=db.execute("SELECT payload,updated_utc FROM model WHERE id=1").fetchone()
-                latest=db.execute("SELECT payload,received_monotonic FROM events WHERE kind='vision' ORDER BY id DESC LIMIT 1").fetchone()
+                latest=db.execute("SELECT payload,recorded_utc FROM events WHERE kind='vision' ORDER BY id DESC LIMIT 1").fetchone()
             finally:db.close()
         except sqlite3.Error as error:
             raise QueryError("model_unavailable","The observational model store is unavailable") from error
@@ -67,16 +67,28 @@ class ModelBackend:
         try:saved=json.loads(row[0])
         except (ValueError,TypeError) as error:
             raise QueryError("model_invalid","The stored model snapshot is not valid JSON") from error
-        capture_age=None
-        if latest:
-            sample=json.loads(latest[0])
-            interval=(sample.get("frame") or {}).get("capture_host_monotonic_interval_s")
-            if isinstance(interval,list) and len(interval)==2:
-                try:capture_age=time.monotonic()-float(interval[0])
-                except (ValueError,TypeError):pass
-        freshness=dict(model_updated_utc=row[1],model_age_s=max(0.,time.time()-row[1]),
-            capture_age_s=capture_age,
-            live_state_available=capture_age is not None and 0<=capture_age<=2. and 0<=time.time()-row[1]<=2.)
+        capture_age = None
+        recent_record = False
+        now = time.time()
+        uptime = time.monotonic()
+        # A persisted monotonic capture timestamp is meaningful only in the
+        # host boot that recorded it. An old value can even match today's uptime.
+        if latest and isinstance(latest[1], (int, float)) and now - uptime <= latest[1] <= now:
+            recent_record = now - latest[1] <= 2.
+            sample = json.loads(latest[0])
+            interval = (sample.get("frame") or {}).get("capture_host_monotonic_interval_s")
+            if isinstance(interval, list) and len(interval) == 2:
+                try:
+                    lower = float(interval[0])
+                    if 0 <= lower <= uptime:
+                        capture_age = uptime - lower
+                except (ValueError, TypeError, OverflowError):
+                    pass
+        model_age = now - row[1]
+        freshness = dict(
+            model_updated_utc=row[1], model_age_s=max(0., model_age), capture_age_s=capture_age,
+            live_state_available=(recent_record and capture_age is not None
+                                  and capture_age <= 2. and 0 <= model_age <= 2.))
         return saved,freshness,hashlib.sha256(row[0].encode()).hexdigest()
 
     def query(self,contract,inputs):
@@ -151,6 +163,28 @@ def register_runner_contracts():
         tuple(supervised_commands.CONTRACTS)+tuple(CONTRACTS)))
     return supervised_commands.CONTRACTS
 
+def retry_loop(stopped, operation, label, interval):
+    """Keep healthy polling responsive and bound traffic during an outage."""
+    failure = None
+    delay = 1.
+    while not stopped.is_set():
+        try:
+            operation()
+        except Exception as error:
+            state = (type(error).__name__, getattr(error, "status", None))
+            if state != failure:
+                print(f"Motion {label} paused: {state[0]} (status={state[1]})",
+                      file=sys.stderr, flush=True)
+            failure = state
+            stopped.wait(delay)
+            delay = min(delay * 2., 60.)
+        else:
+            if failure is not None:
+                print(f"Motion {label} resumed", file=sys.stderr, flush=True)
+            failure = None
+            delay = 1.
+            stopped.wait(interval)
+
 def serve(cfg):
     sys.path.insert(0,cfg.get("worker_runtime",cfg["runtime"]))
     from biomerte.worker import Worker,ActionPool
@@ -164,32 +198,26 @@ def serve(cfg):
         offers=local_offers(cfg)
         worker=Worker(str(state/"worker.sqlite"),remote,offers,None)
         pool=ActionPool(worker,cfg["slots"])
+        published = {}
         def publish():
-            previous=None
-            while not stopped.is_set():
-                try:
-                    ModelBackend(cfg["database"]).read()
-                    status="ready"
-                except (QueryError,ValueError,OSError):status="offline"
-                try:
-                    if status!=previous:
-                        for contract,spec in CONTRACTS.items():
-                            remote.call("cap.define",spec)
-                            args={k:v for k,v in next(o for o in offers if o["contract"]==contract).items() if k!="argv"}
-                            args["state"]=status
-                            args["configuration"]={"execution_custody":True}
-                            remote.call("cap.offer",args)
-                        previous=status
-                except Exception as error:
-                    print("Motion registration retry:",type(error).__name__,file=sys.stderr,flush=True)
-                stopped.wait(2.)
-        publisher=threading.Thread(target=publish,name="motion-registration",daemon=True);publisher.start()
+            try:
+                ModelBackend(cfg["database"]).read()
+                status = "ready"
+            except (QueryError, ValueError, OSError):
+                status = "offline"
+            for offer in offers:
+                contract = offer["contract"]
+                if published.get(contract) == status:
+                    continue
+                remote.call("cap.define", CONTRACTS[contract])
+                args = {k: v for k, v in offer.items() if k != "argv"}
+                args.update(state=status, configuration={"execution_custody": True})
+                remote.call("cap.offer", args)
+                published[contract] = status
+        publisher=threading.Thread(target=retry_loop,args=(stopped,publish,"registration",2.),
+                                   name="motion-registration",daemon=True);publisher.start()
         try:
-            while not stopped.is_set():
-                try:worker.once(pool)
-                except Exception as error:
-                    print("Motion provider retry:",type(error).__name__,file=sys.stderr,flush=True)
-                stopped.wait(.1)
+            retry_loop(stopped, lambda: worker.once(pool), "provider", .1)
         finally:
             stopped.set()
             pool.executor.shutdown(wait=True)
@@ -213,6 +241,8 @@ def main():
                    adapter_path=str(Path(__file__).resolve()), state=str(Path(args.state).resolve()),
                    execution_args=["--packaged-runtime", str(root)])
     sys.path.insert(0,cfg["runtime"])
+    from biomerte.motion_model import active_observation_store
+    cfg["database"], _ = active_observation_store(cfg["database"])
     if args.mode=="serve":
         serve(cfg);return
     try:

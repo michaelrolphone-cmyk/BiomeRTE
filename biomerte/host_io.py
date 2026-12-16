@@ -30,7 +30,7 @@ from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 import uuid
 
-from .host_io_client import PROTOCOL, MAX_JSON, MAX_FRAME, read_exact
+from .host_io_client import PROTOCOL, MAX_JSON, MAX_FRAME, gimbal_scan_timeout, read_exact
 
 MAC = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$")
 DEVICE_PATHS = frozenset(("/api/telemetry/ftm", "/api/ahrs/calibration"))
@@ -303,12 +303,67 @@ class HostIO:
             raise ValueError("native device response exceeds limit")
         return json.loads(body)
 
-    def survey_zero(self, world_id, request_id):
+    def _rover_vision_query(self, operation, inputs):
+        directory = Path(self.settings["vision_directory"])
+        if json.loads((directory / "provider-manifest.json").read_text()).get("robot_id") != "rover":
+            raise ValueError("driving rover vision binding mismatch")
+        wait = gimbal_scan_timeout(operation, inputs)
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(wait or 5)
+            sock.connect(str(directory / "vision.sock"))
+            connection = http.client.HTTPConnection("localhost")
+            connection.sock = sock
+            payload = {"operation": operation, "inputs": inputs}
+            connection.request("POST", "/v1/query", json.dumps(payload), {"Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                raw = response.read(MAX_JSON + 1)
+                if response.status != 200 or len(raw) > MAX_JSON:
+                    raise OSError("rover vision request failed")
+        return json.loads(raw)
+
+    def local_map(self, inputs):
+        """Read one bounded obstacle page from the enrolled driving rover."""
+        if not isinstance(inputs, dict) or set(inputs) - {"world_id", "map_id", "revision", "cursor"}:
+            raise ValueError("invalid local map request")
+        for key in ("world_id", "map_id"):
+            value = inputs.get(key)
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
+                raise ValueError("invalid local map identity")
+        max_revision = (1 << 63) - 1
+        if "revision" in inputs:
+            revision = inputs["revision"]
+            if type(revision) is not int or not 0 <= revision <= max_revision:
+                raise ValueError("invalid local map revision")
+        if "cursor" in inputs:
+            cursor = inputs["cursor"]
+            page = re.fullmatch(r"([0-9]{1,19})/([0-9]{1,19})", cursor) if isinstance(cursor, str) else None
+            if not page or any(int(part) > max_revision for part in page.groups()):
+                raise ValueError("invalid local map cursor")
+            if "revision" in inputs and inputs["revision"] != int(page[1]):
+                raise ValueError("local map cursor revision mismatch")
+        return self._rover_vision_query("robot.map.obstacles", {**inputs, "limit": 1000})
+
+    def gimbal(self, action, inputs):
+        if action not in ("status", "set", "scan") or not isinstance(inputs, dict):
+            raise ValueError("unknown gimbal request")
+        if action != "status" and self.settings.get("enable_effects") is not True:
+            raise PermissionError("host effects are not active")
+        return self._rover_vision_query("robot.gimbal." + action, inputs)
+
+    def survey_zero(self, world_id, request_id, robot_id=None):
         if self.settings.get("enable_effects") is not True:
             raise PermissionError("host effects are not active")
         uuid.UUID(request_id)
         if not isinstance(world_id, str) or not 0 < len(world_id) <= 256:
             raise ValueError("invalid survey world")
+        if robot_id is not None:
+            if robot_id != "rover":
+                raise ValueError("unknown driving rover")
+            inputs = {"robot_id": robot_id, "world_id": world_id, "request_id": request_id}
+            result = self._rover_vision_query("robot.survey.zero", inputs)
+            if not isinstance(result, dict) or result.get("ok") and (result.get("robot_id"), result.get("world_id"), result.get("reset_id")) != (robot_id, world_id, request_id):
+                raise ValueError("invalid survey-start acknowledgment")
+            return result
         body = dict(type="request", world_id=world_id, request_id=request_id)
         target = self.settings.get("survey_control", {})
         if target.get("url"):
@@ -343,7 +398,8 @@ class HostIO:
         methods = {"clock": self.clock, "health": self.health,
                    "routes.list": self.routes.list, "routes.get": self.routes.get,
                    "routes.candidates": self.candidates, "routes.observe_anchor": self.observe_anchor,
-                   "routes.refresh": self.refresh, "survey.zero": self.survey_zero,
+                   "routes.refresh": self.refresh, "survey.zero": self.survey_zero, "rover.gimbal": self.gimbal,
+                   "rover.local-map": self.local_map,
                    "device.request": self.device_request, "anchors.send": self.anchors.send}
         if operation not in methods:
             raise ValueError("unsupported host operation")
@@ -352,13 +408,21 @@ class HostIO:
         return methods[operation](**arguments)
 
     @contextmanager
-    def vision(self, stream):
+    def vision(self, stream, robot=None):
         paths = {"live": "/v1/live", "rear": "/v1/live/rear", "map": "/v1/live/map"}
         if stream not in paths:
             raise ValueError("unsupported vision stream")
+        directory = Path(self.settings["vision_directory"])
+        if robot is not None:
+            registered = self.settings.get("robot_vision_directories", {}).get(robot)
+            if not registered:
+                raise ValueError("unknown robot vision binding")
+            directory = Path(registered)
+            if json.loads((directory / "provider-manifest.json").read_text()).get("robot_id") != robot:
+                raise ValueError("robot vision binding identity mismatch")
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(5)
-            sock.connect(str(Path(self.settings["vision_directory"]) / "vision.sock"))
+            sock.connect(str(directory / "vision.sock"))
             connection = http.client.HTTPConnection("localhost")
             connection.sock = sock
             connection.request("GET", paths[stream])
@@ -422,8 +486,16 @@ def make_server(settings, backend):
             self.connection.settimeout(5)
             try:
                 if self.path.startswith("/v1/host-io/vision/"):
-                    stream = self.path.rsplit("/", 1)[-1]
-                    with backend.vision(stream) as source:
+                    # A named robot route forwards observation metadata only. The
+                    # surveyed estimator's default stream continues carrying its JPEGs.
+                    suffix = self.path.removeprefix("/v1/host-io/vision/")
+                    match = re.fullmatch(r"robots/([a-z][a-z0-9-]{0,31})/observations", suffix)
+                    robot = match[1] if match else None
+                    if not robot and suffix not in ("live", "rear", "map"):
+                        return self.reply(404, {"error": "unknown_vision_route"})
+                    if robot and robot not in settings.get("robot_vision_directories", {}):
+                        return self.reply(404, {"error": "unknown_robot"})
+                    with backend.vision("live" if robot else suffix, robot) as source:
                         self.send_response(200)
                         self.send_header("Content-Type", "application/octet-stream")
                         self.send_header("Cache-Control", "no-store")
@@ -436,6 +508,19 @@ def make_server(settings, backend):
                                 raise ValueError("invalid native vision frame")
                             metadata = json.loads(read_exact(source, size))
                             jpeg = read_exact(source, total - 4 - size)
+                            if robot:
+                                if metadata.get("robot_id") != robot:
+                                    continue
+                                packet = metadata.get("sensor_packet") or {}
+                                metadata = {key: metadata[key] for key in (
+                                    "robot_id", "capture_host_monotonic_interval_s", "sensor_tick",
+                                    "ranging_observation", "processed_monotonic", "capture_age_upper_s")
+                                    if key in metadata}
+                                metadata["image_available"] = bool(jpeg)
+                                if packet.get("lidar"):
+                                    metadata["lidar"] = packet["lidar"]
+                                    metadata["capture_monotonic_us"] = packet.get("capture_monotonic_us")
+                                jpeg = b""
                             envelope = json.dumps(dict(metadata=metadata, clock=backend.clock()),
                                                   allow_nan=False, separators=(",", ":")).encode()
                             if len(envelope) > MAX_JSON:

@@ -4,6 +4,7 @@
 #include <WebSocketsClient.h>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 
 namespace spider {
@@ -13,9 +14,38 @@ namespace spider {
 // dispatch, masking, fragmentation, control frames and connection lifecycle.
 class ActuatorReceiveClient : public WebSocketsClient {
 public:
+    // The enrolled receiver sends a clock challenge once per second. TCP can
+    // remain established locally after the peer has discarded its socket.
+    static constexpr uint32_t peerClockTimeoutMs = 10000;
+
+    void observedPeerClock(const char* id) {
+        if (!id || !*id || std::strlen(id) >= sizeof(lastPeerClockId_) ||
+            std::strcmp(lastPeerClockId_, id) == 0) return;
+        // A new challenge acknowledges our previous clock response. Repeated
+        // retransmission of the same challenge cannot extend a one-way link.
+        std::strcpy(lastPeerClockId_, id);
+        lastPeerClockMs_ = millis();
+        waitingForPeerClock_ = true;
+    }
+
     void loop() {
-        if (_client.status != WSC_CONNECTED || !clientIsConnected(&_client)) {
+        if (_client.status == WSC_NOT_CONNECTED || !clientIsConnected(&_client)) {
             resetReceive();
+            WebSocketsClient::loop();
+            return;
+        }
+        if (!waitingForPeerClock_) {
+            lastPeerClockMs_ = millis();
+            waitingForPeerClock_ = true;
+        }
+        if (uint32_t(millis() - lastPeerClockMs_) >= peerClockTimeoutMs) {
+            // WiFiClient::flush waits for a dead peer. Abort this TCP connection
+            // first, then use normal session cleanup and the reconnect interval.
+            _client.tcp->abort();
+            clientDisconnect(&_client);
+            return;
+        }
+        if (_client.status != WSC_CONNECTED) {
             WebSocketsClient::loop();
             return;
         }
@@ -36,10 +66,15 @@ private:
     std::unique_ptr<uint8_t, decltype(&std::free)> payload_{nullptr, &std::free};
     size_t headerBytes_ = 0, payloadBytes_ = 0;
     uint32_t lastProgressMs_ = 0;
+    char lastPeerClockId_[65]{};
+    uint32_t lastPeerClockMs_ = 0;
+    bool waitingForPeerClock_ = false;
 
     void resetReceive() {
         payload_.reset();
         headerBytes_ = payloadBytes_ = 0;
+        lastPeerClockId_[0] = 0;
+        waitingForPeerClock_ = false;
     }
 
     bool fill(uint8_t* data, size_t& used, size_t wanted) {

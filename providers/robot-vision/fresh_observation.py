@@ -1,9 +1,8 @@
 """Fresh, bounded sensor projections from the installed local vision socket."""
+import hashlib
+import json
 import math
 import time
-
-CONTRACTS = frozenset(('robot.vision.status:1', 'robot.ahrs.status:1'))
-
 
 def number(value):
     return type(value) in (float, int) and math.isfinite(value)
@@ -44,19 +43,46 @@ def attitude(sample, queried_at, received):
     return queried_at-age/1000, f'{receiver}:{boot}:{tick}', {'kind':'attitude_report','attitude':projection}
 
 
+def lidar(sample, requested_at, received):
+    heads = []
+    identities = []
+    for head in sample.get('sensors', []):
+        lower = head.get('observed_monotonic_lower_s')
+        raw = head.get('raw') or {}
+        tick = raw.get('observed_monotonic_us')
+        source = (head.get('sensor_id'), head.get('receiver_id'), head.get('boot_id'))
+        if (head.get('ready') is not True or not number(lower) or not requested_at <= lower <= received
+                or type(tick) is not int or tick <= 0 or not all(isinstance(s, str) and s for s in source)):
+            continue
+        heads.append(head)
+        identities.append((*source, tick))
+    if heads:
+        # A signed multi-head sample is only as fresh as its oldest included grid.
+        identity = hashlib.sha256(json.dumps(sorted(identities)).encode()).hexdigest()
+        return min(head['observed_monotonic_lower_s'] for head in heads), 'lidar:' + identity, {
+            'kind': 'lidar_ranges', 'robot_id': sample['robot_id'], 'units': 'mm', 'sensors': heads}
+
+
+SOURCES = {
+    'robot.vision.status:1': ('robot.vision.snapshot', camera),
+    'robot.ahrs.status:1': ('robot.ahrs.snapshot', attitude),
+    'robot.lidar.snapshot:1': ('robot.lidar.snapshot', lidar),
+}
+CONTRACTS = frozenset(SOURCES)
+
+
 def capture(client, contract):
     if contract not in CONTRACTS:
         raise ValueError('Contract has no local fresh-sensor implementation')
-    start = time.monotonic()
     wall_start = time.time()
-    operation, extract = (('robot.vision.snapshot', camera) if contract == 'robot.vision.status:1'
-                          else ('robot.ahrs.snapshot', attitude))
+    start = time.monotonic()
+    operation, extract = SOURCES[contract]
     until = start + 2
     while (query_started := time.monotonic()) < until:
         response = client.query(operation,{})
         received = time.monotonic()
-        sample = response.get('snapshot') or {}
-        observation = extract(sample, query_started, received)
+        observation = (extract(response, start, received) if extract is lidar else
+                       extract(response.get('snapshot') or {}, query_started, received))
         if observation:
             lower_bound, source_id, result = observation
             if start <= lower_bound <= received <= until:

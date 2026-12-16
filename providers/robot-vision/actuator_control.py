@@ -171,7 +171,7 @@ class ActuatorControl:
                 desired = frames[0]
             else:
                 desired = validate_intent(inputs, self.identity, self.control)
-            if not current or not command_ready(packet, desired["mode"], desired.get("controller_fence")):
+            if not current or not command_ready(packet, desired["mode"], desired.get("controller_fence"), desired["action"]):
                 return {**self.identity, "availability": "unavailable", "reason": "actuator_connection_required"}
             if self.routine_task is not None:
                 self.routine_task.cancel()

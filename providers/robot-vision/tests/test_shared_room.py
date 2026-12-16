@@ -1,6 +1,7 @@
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 import tempfile
 import time
 import unittest
@@ -34,6 +35,72 @@ class SharedRoomTest(unittest.TestCase):
         p = dict(receiver_id="camera",boot_id=boot,capture_monotonic_us=12000,bno085=bno)
         t = time.monotonic()-delay
         return p,(t,t)
+
+    def test_range_reader_keeps_the_room_and_places_only_the_designated_world(self):
+        import numpy as np
+        from unittest.mock import Mock
+        from vision_service import VisionService
+        from world_snapshot_stream import WorldSnapshotFeed
+        self.baseline["reference"]["T_enu_body"]=[[0,-1,0,2],[1,0,0,-3],[0,0,1,0],[0,0,0,1]]
+        self.baseline["survey"].update(room={"door":{"measured_opening_width":30}},
+                                       fixed_ranging_radios={"xyz_from_survey":{"test":[3,4,5]}})
+        self.path.write_text(json.dumps(self.baseline))
+        binding = dict(range_world_id="floor",room_world_id=self.world,origin="floor_at_surveyed_start")
+        service = SimpleNamespace(capabilities={"robot.world.read"},camera_mapping=False,
+            state_dir=self.state,shared_room=self.frame,config={"mapping":{"surveyed_start":binding}},
+            navigation=Mock(),range_graph=SimpleNamespace(world=SimpleNamespace(world_id="floor",revision=7)))
+        def read(op, args):
+            return {"map":{"map_id":"floor","revision":7,"metadata":{"kind":"metric_range_world"}}}
+        service.navigation.read_world.side_effect=read
+        def metadata():
+            return VisionService._query_core(service,"robot.world.read",{})["map"]["metadata"]
+        meta=metadata()
+        self.assertEqual(meta["room_survey"]["survey"]["fixed_ranging_radios"],
+                         self.baseline["survey"]["fixed_ranging_radios"])
+        transform=np.array(meta["range_registration"]["T_enu_range"])
+        np.testing.assert_allclose(transform @ [1,.2,.25,1],[1.8,-2,.25,1])
+        feed=WorldSnapshotFeed(service)
+        before=feed.version()
+        self.baseline["survey_revision"]=4
+        self.baseline["reference"]["heading_deg"]=90
+        self.path.write_text(json.dumps(self.baseline)+"\n")
+        self.assertNotEqual(before,feed.version())
+        turned=metadata()["range_registration"]
+        self.assertEqual(turned["survey_revision"],4)
+        np.testing.assert_allclose(np.array(turned["T_enu_range"]) @ [1,.2,.25,1],[3,-2.8,.25,1])
+        binding["room_world_id"]="different-room"
+        self.assertIn("room_survey",metadata())
+        self.assertNotIn("range_registration",metadata())
+
+    def test_camera_free_depth_is_published_with_fresh_body_orientation(self):
+        from dual_camera_feed import DualCameraFrames
+        from robot_profiles import model_definition
+        from vision_service import VisionService
+
+        identity = {"robot_id": "spider", "model": "lafvin-spider"}
+        model = model_definition(self.state, identity)
+        tick, interval = self.sample(boot="c3")
+        self.frame.zero(self.inputs, (tick, interval))
+        tick.update(camera_id="rear", lidar={"sensors": [{
+            "id": "spider-tof-1", "address_7bit": 43, "valid": True, "ready": True,
+            "resolution": 64, "observed_monotonic_us": 10000,
+            "sequence": 7, "distance_mm": [500] * 64, "target_status": [5] * 64}]})
+        service = SimpleNamespace(robot_identity=identity, robot_definition=model, sensor_profile=model["rig"],
+            legacy_rover=False, stream_profile={"camera_roles": []}, shared_room=self.frame,
+            sensor_ticks=SimpleNamespace(_push_snapshot=(tick, interval)),
+            stream_derivations=SimpleNamespace(enrich=lambda *args: None),
+            lidar=SimpleNamespace(status=lambda: {}), inventory=SimpleNamespace(observe=lambda *args: None))
+        feed = DualCameraFrames(lambda meta, image: VisionService._prepare_stream(service, meta, image))
+        with feed.subscribe() as subscriber:
+            feed.publish({"type": "sensor_tick", "sensor_tick": True, "image_available": False,
+                          "sensor_packet": tick, "capture_host_monotonic_interval_s": interval}, b"")
+            wire = subscriber.get(timeout=1)
+        metadata = json.loads(wire[8:])
+        self.assertNotIn("camera_id", metadata)
+        self.assertNotIn("camera_id", metadata["sensor_packet"])
+        self.assertEqual(tick["camera_id"], "rear")
+        self.assertEqual(len(metadata["lidar"]["world_hits"]), 64)
+        self.assertTrue(metadata["world_orientation"]["valid"])
 
     def test_room_and_zero_are_separate_per_robot(self):
         self.assertEqual(self.room["features"],[{"kind":"wall"}])
@@ -71,6 +138,31 @@ class SharedRoomTest(unittest.TestCase):
         move(origin_epoch=4)
         self.assertTrue(self.frame.orientation(self.sample())["pose"]["positionHeld"])
 
+    def test_fitted_camera_accelerometer_uses_report_time(self):
+        from bno_capture import acceleration_vector
+        packet, _ = self.sample()
+        row = {"x": -.8, "y": 4.7, "z": 8.5, "valid": True, "observed_monotonic_us": 10000}
+        packet["bno085"]["accel_ms2"] = row
+        self.assertEqual(acceleration_vector(packet), [-.8, 4.7, 8.5])
+        packet["capture_monotonic_us"] += 150000
+        self.assertIsNone(acceleration_vector(packet))
+
+    def test_live_ahrs_heading_expires_with_its_measurement(self):
+        from robot_alignment import bno_snapshot
+        self.frame.zero(self.inputs, self.sample())
+        ticks = SimpleNamespace(latest_sensor=self.sample(.3))
+        service = SimpleNamespace(sensor_ticks=ticks, ahrs=SimpleNamespace(enabled=True), shared_room=self.frame)
+        self.assertIn("survey_heading", bno_snapshot(service))
+        ticks.latest_sensor = self.sample(.3, delay=.4)
+        stale = bno_snapshot(service)
+        attitude = stale["sensors"]["attitude"]
+        self.assertAlmostEqual(attitude["capture_sample_age_ms"], 2.)
+        self.assertGreaterEqual(attitude["capture_to_query_upper_ms"], 400.)
+        self.assertAlmostEqual(attitude["effective_age_ms"],
+                               attitude["capture_to_query_upper_ms"] + attitude["capture_sample_age_ms"])
+        self.assertFalse(stale["fresh"])
+        self.assertNotIn("survey_heading", stale)
+
     def test_sideways_sensor_zero_and_live_forward_depth_with_pitch(self):
         import numpy as np
         q0 = [math.sqrt(.5), -math.sqrt(.5), 0, 0]
@@ -102,6 +194,7 @@ class SharedRoomTest(unittest.TestCase):
             p, interval = self.sample(angle, boot=boot, delay=lag)
             p['bno085'].update(product={'part_number':10003608}, coordinate_frame='sensor_body_unmounted',
                                resets=0, last_command={'command_id':'','completed_monotonic_us':0})
+            p['bno085']['quaternion']['accuracy'] = 3
             return p, interval
 
         self.frame.zero(self.inputs, reading(.4, 'first'))
@@ -110,6 +203,14 @@ class SharedRoomTest(unittest.TestCase):
         self.assertFalse(self.frame.orientation(current)['valid'])
         self.assertAlmostEqual(self.frame.orientation(current, at_capture=True)['pose']['yaw'], -.2)
         self.assertEqual(saved, self.frame.zero_path.read_bytes())
+        current[0]['bno085']['quaternion']['accuracy'] = 0
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
+        current[0]['bno085']['quaternion']['accuracy'] = 3
+        # A pre-upgrade zero works in its own epoch but cannot certify north after a reboot.
+        del self.frame.reference['imu_accuracy']
+        self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
+        self.assertTrue(self.frame.orientation(reading(.5, 'first'))['valid'])
+        self.frame.reference['imu_accuracy'] = 3
         current[0]['bno085']['product']['part_number'] += 1
         self.assertFalse(self.frame.orientation(current, at_capture=True)['valid'])
         current[0]['bno085']['product']['part_number'] -= 1

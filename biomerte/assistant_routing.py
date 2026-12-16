@@ -3,6 +3,21 @@ Unknown/missing evidence always selects the explicit default, never approval.
 """
 import time
 
+def selectable_work(tx,item,responsibility_id=None):
+    if responsibility_id is not None:
+        assigned = item.get('assigned')
+        if assigned and assigned != responsibility_id:
+            return False
+        if not assigned and tx.get('assistant_backlog_policies',responsibility_id):
+            return False
+    if item.get('kind')!='task' or item.get('state')!='open':
+        return False
+    if tx.get('assistant_assignment',item['id']) or tx.get('assistant_dispatch_failures',item['id']):
+        return False
+    return all(tx.need('work',dep)['state']=='accepted'
+               for dep in item.get('dependencies',[])+item.get('sequence_dependencies',[]))
+
+
 def select(p,g,f,cfg,tx):
     k=p+'.'+g; v=lambda x,d=None:f.get(x,d)
     yes=lambda b:0 if b else 1
@@ -50,7 +65,7 @@ def select(p,g,f,cfg,tx):
     if k=='checkpoint.merge':return 0 if v('merge_independent') is True else 1
     if k=='checkpoint.commit_failure':return 0 if v('last_result_code') in ('revision_conflict','receipt_uncertain') else 1
     if k=='discovery.probe':return yes(bool(v('probe_action')))
-    if k=='planning.fit':return yes(any(x.get('kind')=='task' and x.get('state')=='open' and not tx.get('assistant_assignment',x['id']) for x in tx.rows('work')))
+    if k=='planning.fit':return yes(any(selectable_work(tx,x,v('responsibility_id')) for x in tx.rows('work')))
     if k=='planning.reserved':return 0 if v('assignment') else 1
     if k in ('supervision.valid','controller_recovery.valid'):return yes(v('owner_epoch')==state.get('epoch'))
     if k=='supervision.state':return 0 if state.get('desired') in ('pause','stop') or state.get('active_cycle') or state.get('coverage') else 2 if not safe else 1
@@ -60,10 +75,12 @@ def select(p,g,f,cfg,tx):
     if k=='wake.state':return 2 if v('desired') in ('pause','stop') else 0 if v('wake',{}).get('ready') or v('wake',{}).get('due_at',float('inf'))<=time.time() else 1
     if k=='progress.route':return 4 if v('external_wait') else 0 if v('new_information') else 1 if rec=='reframe' else 3 if rec in ('infeasible','no_action') else 2
     if k=='development.passed':return yes(v('tests_passed') is True)
-    if k=='development.attempts':return 0 if v('local_attempt',0)<5 else 1
-    if k=='development.feedback':return 0 if v('review',{}).get('recommendation')=='sign_off' else 1 if v('review',{}).get('recommendation')=='changes' else -1
+    if k=='development.attempts':
+        if v('implementation_owner')=='chatgpt':return 2
+        return 0 if v('local_attempt',0)<5 else 1
+    if k=='development.feedback':return 0 if v('review',{}).get('recommendation')=='sign_off' else 1 if v('review',{}).get('recommendation') in ('changes','infeasible') else -1
     if k=='development.eligible':return yes(v('tests_passed') is True and bool(v('tested_revision')) and v('tested_revision')==v('review',{}).get('revision')==v('candidate_revision'))
-    if k=='development.rounds':return yes(v('feedback_round',0)<3)
+    if k=='development.rounds':return yes(v('implementation_owner')!='chatgpt' and v('feedback_round',0)<2)
     if k=='qualification.policy_valid':return yes(v('policy_valid') is True)
     if k=='qualification.contracts_valid':return yes(v('contracts_valid') is True)
     if k=='qualification.tests_valid':return yes(result.get('exit_code')==0)

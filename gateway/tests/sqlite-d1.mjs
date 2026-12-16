@@ -4,7 +4,11 @@ export function sqliteD1(sql){
  return {
   prepare(query){
    const stmt=sql.prepare(query);let args=[];
-   return {bind(...values){args=values;return this},execute(){return stmt.run(...args)},async first(){return stmt.get(...args)},async run(){return stmt.run(...args)},async all(){return {results:stmt.all(...args)}}};
+   const execute=()=>{
+    if(/^\s*SELECT\b/i.test(query))return {results:stmt.all(...args)};
+    return stmt.run(...args);
+   };
+   return {bind(...values){args=values;return this},execute,async first(){return stmt.get(...args)},async run(){return stmt.run(...args)},async all(){return {results:stmt.all(...args)}}};
   },
   async batch(statements){
    sql.exec('BEGIN');

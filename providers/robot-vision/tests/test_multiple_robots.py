@@ -72,6 +72,9 @@ class MultipleRobotTest(unittest.TestCase):
                                             detector=FakeDetector(), backend_factory=BackendFactory())
                     services.append(service)
                 rover, spider = services
+                self.assertEqual(spider.config["camera"]["device_id"], "spider-camera")
+                self.assertEqual(spider.config["camera"]["route_registry"],
+                                 str(spider_state / "device-routes.sqlite3"))
                 self.assertNotEqual(spider.map_id, rover.map_id)
                 self.assertIsNot(spider.backend, rover.backend)
                 self.assertEqual(spider.store.read_map(spider.map_id)["map"]["metadata"]["robot_id"], "spider")
@@ -105,6 +108,10 @@ class MultipleRobotTest(unittest.TestCase):
                 self.assertNotEqual(first["provider"], second["provider"])
                 self.assertTrue(set(job_labels(first)).isdisjoint(job_labels(second)))
                 spider_status = spider.query("robot.vision.status", {"provider_only": True})
+                spider_contracts = supported_contracts(spider_status, second)
+                for control in ("robot.camera.light", "robot.camera.exposure"):
+                    for action in ("status", "set"):
+                        self.assertIn(f"{control}.{action}:1", spider_contracts)
                 advertised = stream_offer(second, spider_status)
                 self.assertEqual(advertised["configuration"]["robot_id"], "spider")
                 self.assertIn("robot.vision.project_ground:2", supported_contracts(

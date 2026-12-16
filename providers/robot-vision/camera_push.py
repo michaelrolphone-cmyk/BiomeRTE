@@ -23,7 +23,7 @@ def unpack_capture(message, receiver_id, role, *, include_radio=False):
     return packet, jpeg
 
 
-async def receive_camera(socket, receiver_id, role, clock, deliver, boot_hint=None, preview=None, messages=None, *, include_radio=False, offload=False):
+async def receive_camera(socket, receiver_id, role, clock, deliver, boot_hint=None, preview=None, messages=None, *, include_radio=False, offload=False, observed=None):
     pending = {}
     ready_boot=None
     async def synchronize():
@@ -59,6 +59,8 @@ async def receive_camera(socket, receiver_id, role, clock, deliver, boot_hint=No
                 return packet, delivered
 
             packet, delivered = await asyncio.to_thread(forward) if offload else forward()
+            if observed is not None:
+                observed(packet["receiver_id"])
             if inspect.isawaitable(delivered):
                 await delivered
             await socket.send(json.dumps({'type':'camera_ack','frame_id':packet['frame_id']}))

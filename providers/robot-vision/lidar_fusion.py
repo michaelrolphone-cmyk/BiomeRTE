@@ -15,14 +15,17 @@ from sensor_profile import installed_mounts, profile_packet, sensors, validate_r
 # ST DS13754, sections 7.2.4 and 7.3.3, characterizes metric accuracy from 20 mm.
 VL53L5CX_MIN_METRIC_DISTANCE_MM = 20
 
+def vl53l5cx_optics():
+    return dict(fov_horizontal_deg=45., fov_vertical_deg=45., flip_x=True, flip_y=True,
+                valid_statuses=[5, 9], distance_semantics="axial_z")
+
+
 def defaults():
     front=np.eye(4);front[1,3]=-.02
     rear=np.diag([-1.,1.,-1.,1.]);rear[1,3]=-.02;rear[2,3]=-.0762
     return {"schema":"rover.sensor-rig/1","revision":1,"lidar":{
         name:{"camera_id":name,"T_front_camera_sensor_m":T.tolist(),
-              "fov_horizontal_deg":45.,"fov_vertical_deg":45.,
-              "flip_x":True,"flip_y":True,"valid_statuses":[5,9],
-              "distance_semantics":"axial_z","module_size_m":[.025,.025,.005],
+              **vl53l5cx_optics(),"module_size_m":[.025,.025,.005],
               "qualification":"provisional_20mm_above_corresponding_camera",
               "zone_orientation":"ST_lens_inverts_both_axes_provisional_mount_orientation"}
         for name,T in (("front",front),("rear",rear))}}
@@ -47,7 +50,7 @@ def validate_config(value, robot_id=None):
             if not isinstance(depth, dict) or set(depth) - {"fov_horizontal_deg", "fov_vertical_deg",
                     "flip_x", "flip_y", "valid_statuses", "distance_semantics"}:
                 raise ValueError("invalid_lidar_optics")
-            mount = dict(defaults()["lidar"]["front"], **depth)
+            mount = dict(vl53l5cx_optics(), **depth)
             mount.update(camera_id=primary["facing"], T_body_sensor=pose, T_front_camera_sensor_m=np.linalg.solve(camera, pose).tolist(),
                          qualification=row["qualification"], validated=True)
             lidar[row["facing"]] = mount
@@ -150,14 +153,17 @@ class LidarFusion:
             from survey_lidar_landmarks import SurveyLidarLandmarks
             self.survey_landmarks=SurveyLidarLandmarks(service.state_dir,service.atlas, state_path=getattr(service, "tof_path", None))
             service.atlas.survey_lidar=self.survey_landmarks
-        self.service=service;self.path=service.state_dir/"sensor-rig.json"
+        self.service=service
+        name = "gimbal-sensor-rig.json" if getattr(service, "robot_definition", {}).get("gimbal") else "sensor-rig.json"
+        self.path=service.state_dir/name
         self.robot_id = (getattr(service, "robot_identity", {}).get("robot_id")
                          if not getattr(service, "legacy_rover", True) else None)
         self.profile = getattr(service, "sensor_profile", None)
-        initial = defaults()
-        if self.robot_id is not None and self.profile is not None:
+        if self.robot_id is None:
+            initial = defaults()
+        elif self.profile is not None:
             initial = validate_config({**self.profile, "revision": 1, "robot_id": self.robot_id}, self.robot_id)
-        elif self.robot_id is not None:
+        else:
             initial = {"schema": "rover.sensor-rig/1", "revision": 1, "robot_id": self.robot_id, "lidar": {}}
         self.config = validate_config(json.loads(self.path.read_text()), self.robot_id) if self.path.exists() else initial
         if self.profile and self.config.get("schema") == "robot.sensor-rig/2":
@@ -211,7 +217,7 @@ class LidarFusion:
             declarations = self.config if self.config.get("schema") == "robot.sensor-rig/2" else self.profile
             primary = next(iter(sensors(declarations, "camera")), {}) if declarations else {}
             if (packet.get("receiver_id") == self.service.config["camera"].get("source_id") and
-                    (role is None or role in primary.get("hardware", {}).get("wire_ids", []) or role == primary.get("facing"))):
+                    (not primary or role is None or role in primary["hardware"].get("wire_ids", []) or role == primary.get("facing"))):
                 role = self.service.primary_camera_role
                 packet = dict(packet, camera_id=role)
             if declarations and (not self.config.get("lidar") or self.config.get("schema") == "robot.sensor-rig/2"):
@@ -271,6 +277,10 @@ class LidarFusion:
         with self.lock:
             receipt = self.head_receipts.get(name)
             optics = self.config["lidar"].get(name) or sensor.get("depth", {})
+        return self.receipt_health(receipt, optics, now)
+
+    @staticmethod
+    def receipt_health(receipt, optics, now):
         if receipt is None:
             return {"ready": False, "age_s": None, "reason": "no_range_observation"}
         _, tick, capture, received, row = receipt
@@ -282,6 +292,28 @@ class LidarFusion:
         ready = streaming and count > 0
         return {"ready": ready, "age_s": age, "streaming": streaming, "qualified_zones": count,
                 "reason": None if ready else ("no_qualified_ranges" if streaming else "range_observation_unavailable")}
+
+    def snapshot(self):
+        # enqueue replaces receipts and configure replaces the rig. Keep a
+        # coherent view while copying the grids away from the ingress lock.
+        with self.lock:
+            receipts = dict(self.head_receipts)
+            mounts = self.config["lidar"]
+            declarations = {s["facing"]: s for s in (self.profile or {}).get("sensors", ())
+                            if s["type"] == "lidar"}
+            wall_time = time.time()
+            now = time.monotonic()
+        heads = []
+        for name, receipt in sorted(receipts.items()):
+            sensor = declarations.get(name, {})
+            health = self.receipt_health(receipt, mounts.get(name) or sensor.get("depth", {}), now)
+            age = health["age_s"]
+            source, row = (receipt[0], receipt[4]) if receipt else ((None, None), None)
+            heads.append({**health, "sensor_id": sensor.get("id", "lidar." + name), "facing": name,
+                          "receiver_id": source[0], "boot_id": source[1], "raw": copy.deepcopy(row),
+                          "observed_monotonic_lower_s": now - age if age is not None else None,
+                          "observed_at_lower_ms": int(1000 * (wall_time - age)) if age is not None else None})
+        return {"units": "mm", "sensors": heads}
 
     def for_camera(self,frame,name,cal,camera_mount=None):
         with self.lock:

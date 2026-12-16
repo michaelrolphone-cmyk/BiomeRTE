@@ -276,6 +276,32 @@ def expire_result(operation,historical=None):
     return {'expired':True}
 
 
+def acknowledged_runner_failure(directory, saved, result_digest):
+    """Match an interrupted terminal to its quiescent, acknowledged supervisor."""
+    runner = ROOT / 'command-runners' / directory.name
+    try:
+        marker = json.loads((runner / 'state.json').read_text())
+        ack = json.loads((runner / 'acknowledged.json').read_text())
+    except FileNotFoundError:
+        return False
+    adapter, pgid = saved.get('adapter_pid'), saved.get('pgid')
+    if (marker.get('operation') != saved['operation'] or marker.get('adapter_pid') != adapter
+            or type(adapter) is not int or adapter <= 1 or type(pgid) is not int or pgid <= 1
+            or pgid != saved.get('pid') or not marker.get('signature')
+            or ack.get('signature') != marker['signature'] or ack.get('state') != 'failed'
+            or not result_digest or ack.get('result_digest') != result_digest):
+        return False
+    for probe, identifier in ((os.kill, adapter), (os.killpg, pgid)):
+        try:
+            probe(identifier, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            return False
+        return False
+    return True
+
+
 def acknowledge_result(request):
     """Discard only new output copies after controller acknowledgement is durable."""
     operation = request['operation']
@@ -294,6 +320,8 @@ def acknowledge_result(request):
         if saved['state'] == 'acknowledged':
             if saved.get('result_digest') != request['result_digest']:
                 raise RuntimeError('Terminal acknowledgement result mismatch')
+            if saved.get('partial_output_retained'):
+                return {'acknowledged': True, 'partial_output_retained': True}
         else:
             published = directory / 'published.json'
             if saved['state'] == 'recovered_failure':
@@ -310,6 +338,13 @@ def acknowledge_result(request):
                         or evidence.get('adapter_pid') != saved['adapter_pid']
                         or evidence.get('pgid') != saved['pgid']):
                     raise RuntimeError('Unresolved terminal output cannot be retired')
+            elif saved['state'] == 'running' and acknowledged_runner_failure(directory, saved, request['result_digest']):
+                # The acknowledged failure belongs to the supervisor. Partial
+                # stdout/stderr were never published as terminal results. Keep
+                # them with the original process identity until normal expiry.
+                save_receipt(receipt, dict(saved, state='acknowledged', execution_state='failed',
+                                           result_digest=request['result_digest'], partial_output_retained=True))
+                return {'acknowledged': True, 'partial_output_retained': True}
             else:
                 raise RuntimeError('Unresolved terminal output cannot be retired')
             digest = hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()

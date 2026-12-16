@@ -1,5 +1,5 @@
 """Authenticated portable packages, bounded catch-up and scoped offline child work."""
-from .api import op, ident
+from .api import op, ident, deliver_message
 from .store import Fault, uid, digest
 from .identity import verify, signed, fingerprint
 from .knowledge import revision
@@ -100,8 +100,7 @@ def receive(tx, ctx, packet):
             key = digest([author, data['id']])
             msg = dict(data, id=key, origin=author, read=False)
             if not tx.get('messages', key):
-                tx.put('messages', key, msg)
-                tx.emit('message.received', {'message': key, 'to': msg['to']})
+                deliver_message(tx, msg)
         if r['type'] == 'bus_event' and 'sync.events' in source['scopes'] and r['key'] == 'event.' + data['id'] and data['topic'].startswith('user.'):
             tx.emit(data['topic'], {'origin': author, 'event': data['id'], 'body': data['payload']})
     if applied:

@@ -51,6 +51,7 @@ class HealthEvidenceTests(unittest.TestCase):
                         adapter.serve(cfg)
                 self.assertEqual([pathlib.Path(folder)/'provider/stream-sequences.sqlite'],sequence_paths)
                 self.assertEqual(withdraws,bool(offline))
+                self.assertLessEqual(set(offline), {"robot.vision.stream:1"})
 
     def test_unrelated_definition_does_not_block_healthy_query_offers(self):
         cfg = {'provider':'provider', 'site':'site', 'resource':'camera', 'slots':1}

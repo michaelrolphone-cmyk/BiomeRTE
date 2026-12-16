@@ -1,5 +1,6 @@
 import json, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 from biomerte.worker import Worker
 from biomerte.store import Fault, digest, encode
 
@@ -21,6 +22,50 @@ class WorkerRecovery(unittest.TestCase):
         self.w=Worker(str(Path(self.tmp.name)/'worker.sqlite'),self.remote,
                       [{'resource':'terminal','contract':'terminal:1','argv':['/bin/true']}],None)
         self.addCleanup(self.w.db.close)
+
+    def test_compact_publication_uses_original_signed_identity_and_only_downgrades_on_schema_rejection(self):
+        action=dict(id='read-operation',contract='terminal:1',inputs={},resource='terminal',
+                    provider='worker',generation=4,lease='lease')
+        signature=digest([action[k] for k in ('contract','inputs','resource','generation','lease')])
+        output={'reading':23}
+        self.w.db.execute('INSERT INTO fences VALUES(?,?,?)',('terminal',4,'lease'))
+        self.w.db.execute('INSERT INTO actions VALUES(?,?,?,?,?)',
+                          (action['id'],signature,'succeeded',encode(output),'terminal'))
+        calls=[]
+        mode=['unknown']
+        def call(name,args,rid=None):
+            if name=='provider.claim':
+                return dict(action,state='claimed',compact_result_ack=1)
+            self.assertEqual(name,'provider.result')
+            calls.append((dict(args),rid))
+            if 'ack_identity' in args:
+                if mode[0]=='unknown':
+                    raise Fault('Unknown argument: ack_identity',400)
+                if mode[0]=='timeout':
+                    raise TimeoutError('reply lost')
+                return dict(id=action['id'],state='succeeded',provider='worker',generation=4,
+                            compact_result_ack=1,identity_digest=signature,
+                            result_digest=digest(output) if mode[0]=='exact' else 'wrong')
+            return dict(action,state='succeeded',result=output)
+        self.remote.call=call
+        with patch.object(self.w,'retire_result',return_value=False) as retire:
+            self.w.perform(action)
+            first=calls[0][1]
+            self.assertEqual(calls[0][0]['ack_identity'],signature)
+            self.assertEqual(calls[1][1], first+'-legacy')
+            self.assertNotIn('ack_identity',calls[1][0])
+            retire.assert_called_once()
+            for behavior in ('timeout','bad','exact'):
+                retire.reset_mock()
+                calls.clear()
+                mode[0]=behavior
+                if behavior=='timeout':
+                    with self.assertRaises(TimeoutError):
+                        self.w.perform(action)
+                else:
+                    self.w.perform(action)
+                self.assertEqual([rid for _,rid in calls],[first])
+                self.assertEqual(retire.called,behavior=='exact')
 
     def test_completed_local_fence_wakes_the_next_worker_poll(self):
         from biomerte.worker import ActionPool
@@ -106,7 +151,24 @@ class WorkerRecovery(unittest.TestCase):
         with self.assertLogs(level='WARNING'):
             self.w.cleanup_results()
         self.assertEqual([('a-failed',)], self.w.db.execute('SELECT id FROM result_cleanup').fetchall())
-        with self.assertRaises(Fault):
+        with patch('subprocess.Popen', side_effect=AssertionError('retry before backoff')):
             self.w.cleanup_results('a-failed')
+        self.w.db.execute("UPDATE result_retry SET due=0 WHERE id='a-failed'")
+        with patch('logging.warning') as warning:
+            self.w.cleanup_results()
+            warning.assert_not_called()
+        self.assertEqual((30,), self.w.db.execute("SELECT delay FROM result_retry WHERE id='a-failed'").fetchone())
         self.assertEqual([('a-failed',), ('b-good',)], self.w.db.execute(
             'SELECT id FROM result_acknowledged ORDER BY id').fetchall())
+
+    def test_concurrent_retirement_preserves_current_result_and_repeated_ack(self):
+        operation, signature = 'read', digest('read')
+        current = {'frame': 2}
+        self.w.db.execute('INSERT INTO actions VALUES(?,?,?,?,?)',
+                          (operation, signature, 'succeeded', encode(current), 'camera'))
+        self.w.db.execute('INSERT INTO result_retention_eligible VALUES(?,?)', (operation, signature))
+        self.assertFalse(self.w.retire_result(operation, signature, 'succeeded', {'frame': 1}))
+        self.assertEqual((operation,), self.w.db.execute('SELECT id FROM result_recovery_pending').fetchone())
+        self.assertTrue(self.w.retire_result(operation, signature, 'succeeded', current))
+        self.assertFalse(self.w.retire_result(operation, signature, 'succeeded', current))
+        self.assertEqual([(encode(current),)], list(self.w.db.execute('SELECT result FROM result_debug')))

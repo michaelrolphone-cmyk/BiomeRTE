@@ -14,37 +14,8 @@ import threading
 import time
 from http import HTTPStatus
 from rear_return_path import RearReturnPathCS5
-
-class ClockAlignment:
-    def __init__(self):
-        self.boot = None
-        self.bounds = None
-        self.observed = None
-
-    def observe(self, boot, sent, received, device_received, device_sent):
-        if (not isinstance(boot, str) or not boot or
-                type(device_received) is not int or type(device_sent) is not int or
-                not 0 <= device_received <= device_sent or received < sent):
-            raise ValueError('Invalid clock exchange')
-        lower, upper = sent-device_sent/1e6, received-device_received/1e6
-        if upper < lower:
-            raise ValueError('Invalid clock interval')
-        if self.boot == boot and self.bounds is not None:
-            drift=max(0.,received-self.observed)*.0001
-            shared=(max(lower,self.bounds[0]-drift),min(upper,self.bounds[1]+drift))
-            if shared[0]<=shared[1]:lower,upper=shared
-        self.boot, self.bounds, self.observed = boot, (lower, upper), received
-
-    def capture_interval(self, packet, received):
-        if self.boot != packet['boot_id'] or self.bounds is None:
-            raise ValueError('Clock not aligned to sensor boot')
-        # Crystal drift broadens the interval between actual clock exchanges.
-        drift = max(0., received-self.observed)*.0001
-        tick = packet['capture_monotonic_us']/1e6
-        lower, upper = tick+self.bounds[0]-drift, tick+self.bounds[1]+drift
-        if lower > received:
-            raise ValueError('Sensor timestamp is in the future')
-        return [lower, min(upper, received)]
+from sensor_board_status import SensorBoardStatus
+from sensor_push import ClockAlignment
 
 
 def validate_packet(packet, receiver_id):
@@ -91,6 +62,7 @@ class RearSensorIngress:
     def __init__(self,rig):
         self.rig=rig
         self.service=rig.service
+        self.boards = SensorBoardStatus(self.service.state_dir)
         self.stop=threading.Event()
         self.thread=self.scheduler=self.device_thread=None
         self.clock_snapshot=None
@@ -268,7 +240,7 @@ class RearSensorIngress:
                     return asyncio.to_thread(publish_image, self, packet, *args)
                 # A slow JPEG consumer can hold up its own acknowledgement only.
                 await receive_camera(socket, self.config['receiver_id'], 'rear', ClockAlignment(),
-                    deliver_validated,
+                    deliver_validated, observed=self.boards.observe,
                     messages=messages_with_idle_recovery(socket, idle_seconds),
                     boot_hint=lambda: getattr(self, 'last_wire_boot', None),
                     preview=preview_validated)
@@ -304,6 +276,7 @@ class RearSensorIngress:
                         continue
                     validate_packet(packet,self.config["receiver_id"])
                     after_validated(packet)
+                    self.boards.observe(packet["receiver_id"])
                     self.last_wire_tick=time.monotonic()
                     self.last_wire_boot=packet["boot_id"]
                     peer=getattr(socket,"remote_address",None)
@@ -338,7 +311,12 @@ class RearSensorIngress:
             async with serve(receive,self.config.get("listen","0.0.0.0"),self.config.get("port",9878),
                              process_request=authorize,max_size=None,max_queue=None,ping_interval=None) as server:
                 self.bound_port=server.sockets[0].getsockname()[1]
+                saved = None
+                next_flush = 0.
                 while not self.stop.is_set():
+                    if time.monotonic() >= next_flush:
+                        saved = await self.boards.flush_changes(saved)
+                        next_flush = time.monotonic() + 1
                     await asyncio.sleep(.1)
         finally:
             readings.close()

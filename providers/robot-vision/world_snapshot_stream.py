@@ -38,11 +38,20 @@ class WorldSnapshotFeed:
 
     def version(self):
         graph = getattr(self.service, "range_graph", None)
-        if graph and not self.service.camera_mapping:
-            return graph.world.world_id, graph.world.revision, None
-        atlas = self.service.atlas
-        with atlas.lock:
-            map_id, revision = atlas.db.execute("SELECT id,revision FROM world").fetchone()
+        stationary = None
+        room = getattr(self.service, "room_atlas", None)
+        if graph and (room or not self.service.camera_mapping):
+            world = room or graph.world
+            map_id, revision = world.world_id, world.revision
+            if getattr(graph,"stationary",None):
+                with graph.lock:
+                    scan = graph.stationary.status()
+                    stationary = (scan["session_id"],scan["active"],scan["status"],
+                                  scan["visual"]["status"],scan["visual"].get("revision"))
+        else:
+            atlas = self.service.atlas
+            with atlas.lock:
+                map_id, revision = atlas.db.execute("SELECT id,revision FROM world").fetchone()
         try:
             shared = getattr(self.service, "shared_room", None)
             stat = (shared.path if shared else Path(self.service.state_dir) / "survey-world.json").stat()
@@ -54,7 +63,7 @@ class WorldSnapshotFeed:
             attitude = stat.st_ino, stat.st_mtime_ns, stat.st_size
         except FileNotFoundError:
             attitude = None
-        return map_id, revision, (survey, attitude)
+        return map_id, revision, (survey, attitude, stationary)
 
     def refresh(self):
         local_key = (self.service.map_id, self.service.revision)
@@ -70,7 +79,7 @@ class WorldSnapshotFeed:
             message = snapshot_message(self.service.query)
         if (message["map_id"], message["revision"]) != key[:2]:
             return
-        # A survey edit need not advance the visual atlas clock.
+        # A survey edit or head start/stop need not change any geometry.
         if self.version()[2] != key[2]:
             return
         self.service.live_maps.publish_world(packet(message))

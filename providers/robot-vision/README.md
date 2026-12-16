@@ -1117,13 +1117,13 @@ lease generation on both transports. An ambiguous transport failure retries
 the same request identity through the gateway. A pending fence wakes the worker
 to poll again, and its commands become visible after the witness commits.
 
-## Fresh camera and attitude samples on a held lease
+## Fresh camera, attitude and LiDAR samples on a held lease
 
 With the managed controller, Worker gateway and vision provider on a release supporting
 `biome_sensor_read`, set `"fresh_sensor_reads": true` in the vision provider's
 `provider-manifest.json` and restart the provider. Its normal registration advertises
-`configuration.fresh_samples: true` on the ready `robot.vision.status:1` and
-`robot.ahrs.status:1` offers. The provider uses its installed local gateway's
+`configuration.fresh_samples: true` on the ready `robot.vision.status:1`,
+`robot.ahrs.status:1` and `robot.lidar.snapshot:1` offers supported by the robot. The provider uses its installed local gateway's
 enrolled machine key for that exact resource and contract. Check for the new offer
 flag in discovery before requesting a sample.
 
@@ -1143,9 +1143,14 @@ envelope body and check its lease, generation, provider, resource and cutoff.
 This preserves the exact signed numeric representation across JSON runtimes.
 In the verified `arguments`,
 `observed_at_ms` is the conservative lower bound on acquisition time. `source_id`
-identifies receiver, device boot and measurement tick. `result.result` contains a
-`camera_capture` frame summary or an `attitude_report` with quaternion and report
-metadata. Camera time denotes the receiver's capture event. AHRS uses the measured
+identifies the measurements in the response. `result.result` contains a
+`camera_capture` frame summary, an `attitude_report` with quaternion and report
+metadata, or a `lidar_ranges` sample. The LiDAR sample contains each head with a
+qualified grid captured since the request, its receiver, boot, physical facing,
+raw millimetres and zone statuses. Its timestamp is the oldest included capture.
+An ordinary `cap.invoke` of `robot.lidar.snapshot:1` also includes stale and
+unobserved heads, with their individual ages and reasons. Camera time denotes
+the receiver's capture event. AHRS uses the measured
 device report age. A missing frame, stale AHRS report or unavailable sensor can
 expire the request. Controller, provider and caller clocks must agree on UTC.
 

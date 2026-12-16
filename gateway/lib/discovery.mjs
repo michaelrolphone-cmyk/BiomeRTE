@@ -2,6 +2,8 @@ import {controllerRuntimeConfig,catalogRuntimeHealth} from './controller-runtime
 import {runTool,toolError,routedControllerCall,DEFAULT_DISCOVERY_LIMIT} from './bridge.mjs';
 import {masterDiscovery} from './capability-map.mjs';
 import {controllerNetworkSchema,controllerNetworkRegistration} from './controller-network.mjs';
+import {declaredServiceScope} from './service-authorities.mjs';
+import {logicalCatalogPage} from './logical-catalog.mjs';
 
 import {defaultController} from './ha.mjs';
 
@@ -66,6 +68,20 @@ export async function discoverPage(env,args={},realm='site'){
  let managed;try{managed=realm==='site'?await controllerRuntimeConfig(env):null}catch(error){return toolError(error.message)}
  if(!managed&&args.controller===undefined&&env.CONTROLLER_COORDINATION_MODE==='local'&&(['contracts','offers'].includes(args.section)||args.cursor?.startsWith('master1.')))return masterDiscovery(env,args,realm);
  const {controller,...inputs}=args;
+ if (managed && controller !== undefined) {
+  try {
+   if (declaredServiceScope(env,'authority',controller)) {
+    if (inputs.requirements !== undefined || inputs.goal !== undefined)
+     throw Error('Logical authority discovery accepts capability sections only.');
+    const response = await runTool(env,'biome_invoke',{operation:'cap.discover',
+     arguments:{},realm,controller,request_id:'discovery-'+crypto.randomUUID()});
+    if (response.isError) return response;
+    const catalog = JSON.parse(response.content[0].text);
+    const page = logicalCatalogPage(catalog,controller,inputs,DEFAULT_DISCOVERY_LIMIT);
+    return {...response,content:[{type:'text',text:JSON.stringify(page)}]};
+   }
+  } catch (error) { return toolError(error.message); }
+ }
  let identity=controller;
  if(!identity&&env.CONTROLLER_COORDINATION_MODE==='local'){
   if(managed)identity=managed.authority;

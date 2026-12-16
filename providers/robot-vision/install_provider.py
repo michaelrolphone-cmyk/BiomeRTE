@@ -38,7 +38,10 @@ def make_config(repo, state, gateway, terminal_manifest, terminal_identity, slot
     repo, state, gateway = [Path(p).expanduser().resolve() for p in (repo, state, gateway)]
     site, host_node = terminal_manifest["site"], terminal_identity["node"]
     config_path = state / "config.json"
-    identity = robot_identity(json.loads(config_path.read_text()) if config_path.exists() else {})
+    from vision_config import spider_state
+    identity = ({"robot_id": "spider", "model": "lafvin-spider"}
+                if not config_path.exists() and spider_state(state)
+                else robot_identity(json.loads(config_path.read_text()) if config_path.exists() else {}))
     robot = identity["robot_id"]
     suffix = "" if robot == "rover" else "." + robot
     host_provider = "biomerte/mac/robot-vision/v1/" + host_node

@@ -49,6 +49,8 @@ def resolve_url(url,config):
     if ":" in host:host="["+host+"]"
     if parsed.port:host+=":"+str(parsed.port)
     if "@" in parsed.netloc:host=parsed.netloc.rsplit("@",1)[0]+"@"+host
+    if not url and config.get("capture_transport") == "websocket_push":
+        return urlunsplit(("http", host, "", "", ""))
     return urlunsplit(parsed._replace(netloc=host))
 
 

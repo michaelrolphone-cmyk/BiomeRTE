@@ -1,0 +1,9 @@
+services:
+  configuration:
+    user: "${BIOME_CONFIG_UID:?Set to the owner uid of the private state directory}:${BIOME_CONFIG_GID:?Set its gid}"
+    volumes:
+      - type: bind
+        source: ${BIOME_CONFIG_HOME:?Set the private bootstrap directory}/state
+        target: /state
+        bind:
+          create_host_path: false

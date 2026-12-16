@@ -94,6 +94,29 @@ class GrokReceivers(unittest.TestCase):
         self.assertNotIn('private-example',json.dumps(view))
         self.assertNotIn('example-key',json.dumps(view))
 
+    def test_two_callbacks_can_claim_their_exact_waits_before_either_completes(self):
+        self.register()
+        first = self.start('grok')
+        second = self.start('grok')
+        self.st.deliver()
+        self.assertEqual([message[2]['data']['run_id'] for message in self.messages], [first, second])
+        claims = []
+        for _, _, event, _ in self.messages:
+            call = event['next_call']
+            wait_id = event['data']['delegation_id']
+            self.assertEqual(call, dict(operation='delegation.get', arguments={'id': wait_id}, realm='site'))
+            self.assertEqual(len(wait_id), 32)
+            wait = self.call(call['operation'], call['arguments'], call['realm'])
+            self.assertEqual((wait['run'], wait['state'], wait['run_state']),
+                             (event['data']['run_id'], 'open', 'running'))
+            claim = dict(id=wait_id, claimant='grok-' + uid(), claim_proof=uid())
+            self.call('delegation.claim', claim)
+            claims.append(claim)
+        for claim in claims:
+            self.assertEqual(self.call('delegation.get', {'id': claim['id']})['claimant'], claim['claimant'])
+        for claim in claims:
+            self.call('delegation.complete', dict(claim, result={'answer': 'observed'}))
+
     def test_retry_rotation_lifecycle_and_auth(self):
         self.register()
         self.start('grok')

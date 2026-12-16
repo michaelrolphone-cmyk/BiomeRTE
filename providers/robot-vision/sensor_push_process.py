@@ -80,9 +80,9 @@ class _QueueSink:
     def ingress_metrics(self, metrics):
         self.readings.put(time.monotonic(), ('metrics',dict(metrics)))
 
-def _receiver_process(state_dir, delivery, stop, images, window, config, motion_outbox=None, actuator=None, control_settings=None):
+def _receiver_process(state_dir, delivery, stop, images, window, config, motion_outbox=None, actuator=None, control_settings=None, camera_enabled=True):
     from sensor_push import SensorPushReceiver
-    receiver=SensorPushReceiver(_QueueSink(state_dir,delivery,images,window,config,actuator))
+    receiver=SensorPushReceiver(_QueueSink(state_dir,delivery,images,window,config,actuator), camera_enabled=camera_enabled)
     if control_settings is not None:
         from actuator_control import ActuatorControl
         receiver.control = ActuatorControl(receiver, *control_settings)
@@ -98,7 +98,8 @@ def _receiver_process(state_dir, delivery, stop, images, window, config, motion_
         if actuator is not None:
             offer_latest(receiver.stream.actuator_mailbox, None)
             actuator.cancel_join_thread()
-        images.cancel_join_thread()
+        if images is not None:
+            images.cancel_join_thread()
         receiver.stream.readings.close()
         receiver.stream.writer.join()
         delivery.put(('end',))
@@ -161,7 +162,7 @@ def start_isolated_receiver(receiver):
     receiver.stop=context.Event()
     receiver.delivery_window=freshness_window(receiver.stream.service)
     receiver._delivery_queue=context.Queue(maxsize=1)
-    receiver._images=context.Queue(maxsize=1)
+    receiver._images=context.Queue(maxsize=1) if receiver.camera_enabled else None
     from spider_actuator import configured
     receiver._actuator = context.Queue(maxsize=1) if configured(receiver.config) else None
     from robot_motion import COMMAND
@@ -176,14 +177,15 @@ def start_isolated_receiver(receiver):
     # partial service object that loses camera validation configuration.
     service_config=copy.deepcopy(receiver.stream.service.config)
     receiver.process=context.Process(target=_receiver_process,
-        args=(str(receiver.stream.service.state_dir),receiver._delivery_queue,receiver.stop,receiver._images,receiver.delivery_window,service_config,receiver.motion_outbox,receiver._actuator,settings),
+        args=(str(receiver.stream.service.state_dir),receiver._delivery_queue,receiver.stop,receiver._images,receiver.delivery_window,service_config,receiver.motion_outbox,receiver._actuator,settings,receiver.camera_enabled),
         name='sensor-websocket-ingress',daemon=True)
     receiver.process.start()
     if receiver._actuator is not None:
         receiver._actuator_thread = threading.Thread(target=_deliver_actuator, args=(receiver,), daemon=True)
         receiver._actuator_thread.start()
-    receiver._image_thread=threading.Thread(target=_deliver_images,args=(receiver,),name='pushed-camera-delivery',daemon=True)
-    receiver._image_thread.start()
+    if receiver._images is not None:
+        receiver._image_thread=threading.Thread(target=_deliver_images,args=(receiver,),name='pushed-camera-delivery',daemon=True)
+        receiver._image_thread.start()
     receiver.thread=threading.Thread(target=_deliver,args=(receiver,),
         name='sensor-websocket-delivery',daemon=True)
     receiver.thread.start()

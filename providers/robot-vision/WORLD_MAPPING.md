@@ -32,6 +32,46 @@ Startup imports existing map/checkpoint identities into the world index. This re
 disconnected mapping attempts without pretending they share a coordinate frame. Historical
 map association does not establish geometric alignment; that still requires verified matches.
 
+## Shared rooms for the driving rover and spider
+
+In the Rover GUI, **World** opens the same room for either robot. The surveyed bedroom uses
+the measured room axes (east, north and up). Each robot keeps its original captures. A
+surveyed-start anchor or an independently verified geometric match places a local scan
+in World. Until placement succeeds, **Local** still opens the scan in its recorded frame.
+
+For the commissioned bedroom and its two enrolled providers use
+
+```sh
+python configure_shared_space.py \
+  --state ~/.local/share/biome-robot-vision --state ~/.local/share/biome-spider-vision \
+  --survey ~/.local/share/biome-robot-vision/survey-world.json \
+  --source-survey-revision spider carpet-station-v1 \
+  --manifest ~/.local/share/biomerte-worlds/8f2a45a8-2761-4980-a1f8-d5492537f929/shared-room.json
+```
+
+For a new space without a survey, select a captured submap and its recorded native revision
+as the room origin. Run the enrollment command from this directory on the mapping host,
+using the two existing provider state directories and a separate manifest for the new room.
+
+```sh
+python configure_shared_space.py --state "$rover_state" --state "$spider_state" \
+  --manifest "$new_room_manifest" --space-id "$new_room_id" \
+  --local-reference "$reference_robot" "$reference_source_world" "$reference_map" "$reference_revision"
+```
+
+The command previews enrollment. Add `--apply` during the providers' normal stopped-service
+configuration window, then start both providers. The reference frame has its forward, left
+and up axes at the chosen scan origin. Other captures enter this room after their measured
+surfaces align with independent room observations and held-out points confirm the fit.
+A scan with too little overlap stays available in Local. Use the original room manifest to
+return the providers to an already enrolled room.
+
+Configure each participating LiDAR provider's `mapping.shared_space` with the same manifest path. The manifest identifies the physical survey and the native observation stores that contribute to that room. Each source records its robot ID, native world ID and database path. A source surveyed against a floor marker supplies its `surveyed_start` binding and the `source_survey_revision` recorded in its native zero links. A gimbal source with ENU surveyed starts uses `registration: "gimbal_surveyed_start_enu"`. Enrollment preserves the source's own origin and existing archives.
+
+Both providers serve the same ENU room ID, pinned revision, aggregate obstacle probabilities and surface coordinates through `robot.world.read`. Each room voxel occurs once. Per-submap point indices record which robots observed it. Qualified placements come from survey evidence or a validated geometric registration with a grounded reference. Unplaced captures remain available through `robot.map.obstacles` using their source world ID, submap ID and native revision. The current robot's localization and scan controls retain their robot identity.
+
+The metadata index beside the manifest records source revisions and survey versions. It caches one shared, rebuildable room product. Both readers can access either source through its SQLite archive while that robot is offline. Historical map revisions retain their original paths and frames.
+
 ## Offline video producer handoff
 
 Producer imports `WorldImportQueue` from `world_import.py`. The single running
@@ -167,3 +207,87 @@ the actuator returns to stand and reports `reached_walk_target`, including
 when the provider is delayed. The terminal result includes
 the observed number of cycles and stop evidence. Replaying the same controller
 operation returns the original run.
+
+### Spider room survey from the carpet mark
+
+On the enrolled Mac, `~/.local/bin/spider-lidar-survey start REQUEST_ID` starts
+a walking room survey when the owner has placed the spider on the carpet mark
+facing the original direction. Use one ID per assignment. A retry returns the
+same run. `status [REQUEST_ID]` shows the current phase, measured travel, last
+localized XY, surveyed viewpoints and remaining exploration targets.
+`stop [REQUEST_ID]` requests a stop. `preflight` reads the C3 and actuator state.
+Powering up alone leaves the launcher idle.
+
+For a carpet mark placed at the measured room's surveyed start and heading, run
+`configure-world --surveyed-start` once and reload the spider vision service.
+The World view uses the original room plan and fixed radio locations. It places
+the registered LiDAR returns in east, north and up using the surveyed start,
+including on reconnect with the robot powered down. A live zero at the marked
+start aligns the current robot attitude to that room.
+
+The floor beneath the initial optical center is zero. X points forward at zero,
+Y left and Z up. The C3's front 8×8 ranges and BNO085 attitudes are paired on
+the capture clock. At the mark, the spider turns and uses its fighting routine
+to collect overlapping pitched views. It then chooses reachable viewpoints near
+unknown or poorly surveyed floor, steers with measured turns and walks a finite
+forward gait at a time. The planner routes around occupied cells using its nominal
+14 cm footprint radius. It checks a fresh view for floor support across the
+forward path and obstacles in the body envelope before each gait. A measured gap
+between tall coplanar wall sections can provide a doorway boundary. Open-plan
+spaces without a discernible boundary are one connected survey area. When the
+assignment covers the whole connected space, `start REQUEST_ID --scope connected`
+lets the explorer continue through observed traversable doorways. The initial
+360° survey and subsequent pitched sweeps are part of both scopes.
+
+After each forward gait the mapper registers new settled views against the
+existing map using the IMU orientation and LiDAR planes in two independent
+horizontal directions. It can turn for more overlapping views. An acknowledged
+gait can travel a different distance on each cycle. Ranges gathered in transit
+stay in the recording, and the native map receives the new views once their
+position has been established. Pitched and turning scans at each viewpoint
+carry an explicit in-place position prior. The IMU supplies relative heading.
+These pose assumptions and the sparse sensor limit the accuracy of the map.
+
+A completed survey requires several measured walking positions, distributed
+panoramas, pitched returns around the room, and exhaustion of reachable
+frontiers and viewpoint targets. A stall, lost localization, sensor outage,
+unresolved boundary or exhausted motion/time budget leaves a partial map with
+a reason. Unobserved surfaces remain unknown. The native spider world reader
+and map stream show the accumulated 3D occupancy.
+
+Each run keeps `raw.jsonl`, `zero.json`, `trajectory.json`, `status.json` and
+`room.ply` under
+`~/.local/share/biome-spider-vision/surveys/carpet-station/REQUEST_ID/`.
+`replay FILE --output NEW_DIRECTORY` independently reconstructs the admitted
+mobile views and their LiDAR positions from the recorded ranges and attitudes.
+It also supports the earlier stationary recordings. `configure-world` selects
+this world and saves the previous pointer. Reload the spider vision service
+after changing worlds. `calibrate FILE...` fits the LiDAR/IMU mount from
+several tilts and records source hashes and held-out error. `import-origin
+RECORDING ZERO_JSON` publishes the specific recording identified by a witnessed
+carpet zero.
+
+### Navigate the saved space
+
+From the same Mac launcher, `navigate REQUEST_ID --place carpet-mark` returns to
+the carpet origin and original heading. Other named places come from the native
+spider world's place list. `navigate REQUEST_ID --xy X Y` takes metres forward
+and left in the carpet frame. Each trip uses the latest completed walking survey, falling back to a partial
+survey with localized floor, or uses the source specified by `--survey SURVEY_ID`. A partial
+survey can support destinations inside its observed traversable area.
+
+A new trip opens the saved native range frames and takes a fresh 360° panorama.
+It fits position and heading against independently observed surfaces. A matching
+IMU epoch narrows the heading search. After a reboot, the search can recover a
+unique pose from geometry alone. If the owner has returned the spider to the
+original mark facing the original direction, `--from-mark` narrows the search
+to that known starting pose. Ambiguous localization ends the trip before a
+forward gait. The spider plans around obstacles, checks live floor support,
+and registers its displacement against the saved map after each gait.
+
+`status REQUEST_ID` reports the source survey, current phase, last verified
+position and distance to the destination. An `arrived` result includes the
+estimated arrival position and tolerance. `stop REQUEST_ID` also works on a
+navigation trip. Trip observations and trajectory stay in the trip directory.
+Replaying a trip uses the original survey revision to verify its initial pose
+and subsequent positions.

@@ -343,13 +343,15 @@ class SharedCameraRig:
   with self.lock:captured=self.latest;snapshot=copy.deepcopy(self.snapshot)
   if operation=="robot.vision.frame":
    if captured is None:return {"availability":"unavailable","camera_id":"rear","reason":"no_rear_frame"}
+   timing = dict(captured.metadata, receive_decode_monotonic_s=captured.decoded_monotonic)
+   freshness = self.service._freshness({"frame":timing, "session_id":self.service.session_id})
    jpeg=captured.jpeg_bytes
    if jpeg is None:
     import cv2
     ok,encoded=cv2.imencode(".jpg",captured.image)
     if not ok:raise ValueError("rear_jpeg_encode_failed")
     jpeg=encoded.tobytes()
-   return {"availability":"available","camera_id":"rear","map_id":self.service.map_id,
+   return {"availability":"available","camera_id":"rear","map_id":self.service.map_id,"freshness":freshness,
     "frame":{"frame_id":captured.metadata["frame_id"],"metadata":captured.metadata,
      "mime_type":"image/jpeg","encoding":"base64","data":base64.b64encode(jpeg).decode()}}
   if snapshot and time.monotonic()-snapshot.get("capture_host_monotonic_s",snapshot.get("processed_monotonic_s",0))>self.service.config.get("freshness_threshold_s",2.):

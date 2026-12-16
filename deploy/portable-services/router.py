@@ -12,7 +12,7 @@ from biomerte.stream_router import Router, listener_tls
 from biomerte.stream_inspection import add_remote
 from biomerte.service_inspection import add_services
 from biomerte.control_clock import ControlClock
-from portable_common import read_json, stop_event, endpoint
+from portable_common import stop_event, endpoint
 
 class NoOwnerRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, file_pointer, code, message, headers, new_url):
@@ -149,11 +149,12 @@ async def serve(config):
             await clock.close()
 
 def main():
+    from biomerte.configuration_profiles import load_service_config
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="/config/router.json")
     parser.add_argument("--check-config", action="store_true")
     args = parser.parse_args()
-    config = read_json(args.config)
+    config = load_service_config(args.config, "stream-router")
     configure(config)
     if args.check_config:
         print(json.dumps({"state": "configuration_valid", "service": "stream-router",

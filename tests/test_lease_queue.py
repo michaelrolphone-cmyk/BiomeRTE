@@ -43,6 +43,44 @@ class LeaseQueue(unittest.TestCase):
         self.assertEqual(self.acquire('second','c')['id'],granted['id'])
         with self.assertRaises(Fault):self.fence(a)
 
+    def test_reader_slots_leave_the_command_guard_available_under_saturation(self):
+        for cap in ('view', 'control'):
+            self.advertise(cap, capacity=3)
+        self.call('cap.offer', dict(provider='device', resource='port', contract='view:1',
+                  configuration={'write':False, 'guard_layout':'reader_slots'}))
+        one, two, queued = [self.acquire('view', task) for task in ('a', 'b', 'c')]
+        self.assertEqual([one['guard'], two['guard'], queued['state']], ['!slot:port:1', '!slot:port:2', 'queued'])
+        write = self.acquire('control', 'writer')
+        self.assertEqual(write['guard'], 'port')
+        self.assertEqual(self.acquire('control', 'later')['state'], 'queued')
+        self.a = Application(self.home)
+        self.call('cap.release', {'lease':one['id']})
+        self.assertEqual(self.call('cap.lease', {'lease':queued['id']})['guard'], one['guard'])
+        self.assertEqual(self.acquire('control','later')['state'], 'queued')
+        self.call('cap.release', {'lease':write['id']})
+        next_write = self.acquire('control','later')
+        self.assertEqual(next_write['guard'], write['guard'])
+        self.assertGreater(next_write['generation'], write['generation'])
+
+    def test_partition_respects_legacy_fences_and_read_effect_changes(self):
+        self.advertise('view', capacity=3)
+        self.advertise('control', capacity=3)
+        old = self.acquire('control','old')
+        legacy_writer = self.acquire('control','legacy-other-slot')
+        self.call('cap.offer', dict(provider='device', resource='port', contract='view:1',
+                  configuration={'write':False,'guard_layout':'reader_slots'}))
+        self.call('cap.release', {'lease':old['id']})
+        self.assertEqual(self.acquire('control','new')['state'], 'queued')
+        reader = self.acquire('view','reader')
+        self.assertNotEqual(reader['guard'], legacy_writer['guard'])
+        self.fence(reader)
+        self.call('cap.offer', dict(provider='device',resource='port',contract='view:1',
+                                    configuration={'write':True}))
+        with self.assertRaisesRegex(Fault, 'command guard'):
+            self.call('cap.invoke', dict(lease=reader['id'],inputs={},operation='changed-read'))
+        self.call('cap.release', {'lease':legacy_writer['id']})
+        self.assertEqual(self.acquire('control','new')['guard'], 'port')
+
     def test_exclusive_unbounded_and_offline_wait(self):
         self.advertise('thing',state='offline',capacity=0)
         waiters=[self.acquire('thing',str(i)) for i in range(6)]

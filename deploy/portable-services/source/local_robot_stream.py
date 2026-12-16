@@ -1,6 +1,7 @@
 """Site transport for a robot whose private sensor and actuator sockets are on this host."""
 import asyncio
 from contextlib import asynccontextmanager
+from functools import partial
 import json
 import math
 import os
@@ -8,7 +9,7 @@ import stat
 import struct
 import time
 
-from aiohttp import ClientSession, ClientTimeout, UnixConnector
+from aiohttp import ClientConnectionError, ClientPayloadError, ClientSession, ClientTimeout, UnixConnector
 from biomerte.stream_router import frame
 
 MAX_RECORD = 16 * 1024 * 1024
@@ -59,20 +60,29 @@ class LocalRobotStreams:
         return frame(self.envelope(metadata, self.resource), payload)
 
     async def media(self, lane):
-        path = private_endpoint(self.directory, "vision.sock")
         target = "/v1/live/map" if lane == "map" else "/v1/live"
-        async with ClientSession(connector=UnixConnector(path=str(path)),
-                                 timeout=ClientTimeout(total=None)) as session:
-            async with session.get("http://localhost" + target) as response:
-                response.raise_for_status()
-                while True:
-                    size, = struct.unpack("!I", await response.content.readexactly(4))
-                    if not 4 <= size <= MAX_RECORD:
-                        raise ValueError("invalid_robot_frame")
-                    data = await response.content.readexactly(size)
-                    record = await asyncio.to_thread(self.format_media, data, lane)
-                    if record is not None:
-                        yield record
+        delay = .25
+        while True:
+            try:
+                path = private_endpoint(self.directory, "vision.sock")
+                async with ClientSession(connector=UnixConnector(path=str(path)),
+                                         timeout=ClientTimeout(total=None)) as session:
+                    async with session.get("http://localhost" + target) as response:
+                        response.raise_for_status()
+                        while True:
+                            size, = struct.unpack("!I", await response.content.readexactly(4))
+                            if not 4 <= size <= MAX_RECORD:
+                                raise ValueError("invalid_robot_frame")
+                            data = await response.content.readexactly(size)
+                            record = await asyncio.to_thread(self.format_media, data, lane)
+                            if record is not None:
+                                delay = .25
+                                yield record
+            except (FileNotFoundError, ClientConnectionError, ClientPayloadError, asyncio.IncompleteReadError):
+                # Keep the browser subscription and the other lane alive across
+                # a vision service restart. Each new socket must pass the owner checks.
+                await asyncio.sleep(delay)
+                delay = min(5, delay * 2)
 
     @asynccontextmanager
     async def subscribe(self):
@@ -129,7 +139,12 @@ class LocalRobotStreams:
                 value = await reply.json()
                 return web.json_response(value, status=reply.status)
 
-    async def motion_request(self, message):
+    async def bind_motion(self):
+        from bounded_drive_owner import manual_controller_fence
+        fence = await asyncio.to_thread(manual_controller_fence, self.directory / "robot-session.sqlite")
+        return partial(self.motion_request, controller_fence=fence)
+
+    async def motion_request(self, message, *, controller_fence=None):
         tag = message.get("id")
         if not isinstance(tag, str) or not 1 <= len(tag) <= 96:
             raise ValueError("invalid_request_id")
@@ -140,6 +155,8 @@ class LocalRobotStreams:
         if kind == "spider.status" and set(message) == {"robot_id","id","type"}:
             operation, inputs, timeout = "robot.motion.status", {}, 1
         elif kind == "spider.command":
+            if {"controller_fence", "session_id", "generation"} & message.keys():
+                raise ValueError("stream_cannot_assert_session_custody")
             now = self.clock.upper() if self.clock and self.clock.ready else time.time()
             issued, expires = message.get("issued_at_ms", now*1000), message.get("expires_at_ms")
             if not all(type(v) in (int,float) and math.isfinite(v) for v in (issued, expires)):
@@ -150,6 +167,9 @@ class LocalRobotStreams:
             deadline = time.monotonic() + timeout
             operation = "robot.motion.command"
             inputs = {k:v for k,v in message.items() if k not in ("type","id","issued_at_ms","expires_at_ms")}
+            # An emergency stop remains available on both managed and legacy boards.
+            if controller_fence is not None and (inputs.get("mode"), inputs.get("action")) != ("stop", "none"):
+                inputs["controller_fence"] = controller_fence
         else:
             raise ValueError("invalid_motion_request")
         try:

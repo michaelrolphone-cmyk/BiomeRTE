@@ -192,7 +192,8 @@ class HelperRegistrationTests(unittest.IsolatedAsyncioTestCase):
         return value
 
     async def test_registration_is_explicit_and_health_is_unready_until_exact_ack(self):
-        self.assertEqual([dict(type="register", service_id="controller", **self.worker)], self.socket.sent)
+        self.assertEqual([dict(type="register", service_id="controller",
+                               scoped_checkpoint_gc=True, **self.worker)], self.socket.sent)
         self.assertIsNone(self.helper.connection)
         self.socket.ack.set_result(self.ack())
         await asyncio.wait_for(self.monitored.wait(), 1)

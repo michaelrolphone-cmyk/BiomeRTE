@@ -68,6 +68,36 @@ class TerminalReceiptTests(unittest.TestCase):
         result = self.adapter.execute({'operation': 'slow', 'inputs': {'argv': ['/bin/bash', '-c', 'sleep .05; echo done']}}, self.cfg, object())
         self.assertEqual(result['stdout'], 'done\n'); self.assertEqual(result['exit_code'], 0)
 
+    def test_interrupted_terminal_reconciles_only_with_exact_quiescent_failed_runner(self):
+        import hashlib
+        from unittest.mock import Mock
+        operation = 'interrupted'
+        key = hashlib.sha256(operation.encode()).hexdigest()
+        directory = self.root / 'terminal-results' / key
+        runner = self.root / 'command-runners' / key
+        directory.mkdir(parents=True)
+        runner.mkdir(parents=True)
+        saved = dict(operation=operation, retention_version=1, state='running', signature='terminal',
+                     adapter_pid=101, pid=102, pgid=102)
+        (directory / 'receipt.json').write_text(json.dumps(saved))
+        (directory / 'stdout').write_text('partial output')
+        (runner / 'state.json').write_text(json.dumps(dict(operation=operation, adapter_pid=101, signature='runner')))
+        ack = dict(signature='runner', state='failed', result_digest='exact')
+        (runner / 'acknowledged.json').write_text(json.dumps(ack))
+        request = dict(operation=operation, result_digest='exact')
+        absent = Mock(side_effect=ProcessLookupError)
+        with patch.object(self.adapter.os, 'kill', absent), patch.object(self.adapter.os, 'killpg', return_value=None):
+            with self.assertRaisesRegex(RuntimeError, 'Unresolved'):
+                self.adapter.acknowledge_result(request)
+        with patch.object(self.adapter.os, 'kill', absent), patch.object(self.adapter.os, 'killpg', absent):
+            with self.assertRaisesRegex(RuntimeError, 'Unresolved'):
+                self.adapter.acknowledge_result(dict(request, result_digest='other'))
+            self.assertEqual(json.loads((directory / 'receipt.json').read_text()), saved)
+            for _ in range(2):
+                self.assertTrue(self.adapter.acknowledge_result(request)['partial_output_retained'])
+        self.assertEqual((directory / 'stdout').read_text(), 'partial output')
+        self.assertEqual(json.loads((directory / 'receipt.json').read_text())['execution_state'], 'failed')
+
     def test_one_conflicting_receipt_does_not_block_independent_publication(self):
         requests = {op: dict(self.request, operation=op) for op in ('bad', 'good')}
         for request in requests.values(): self.adapter.execute(request, self.cfg, object())

@@ -14,6 +14,25 @@ def metadata(t,boot="rear",offset=100.,jitter=.002):
          "sensor_packet":{"receiver_id":"rear","boot_id":boot}}
 
 class RigGeometryTests(unittest.TestCase):
+ def test_cached_rear_frame_reports_age_since_capture(self):
+  from camera_source import CapturedFrame
+  from vision_service import VisionService
+  service=VisionService.__new__(VisionService)
+  service.session_id="current"
+  service.map_id="map"
+  service._lifecycle_state="running"
+  service.config={"freshness_threshold_s":2.}
+  now=time.monotonic()
+  with tempfile.TemporaryDirectory() as d:
+   service.state_dir=Path(d)
+   rig=SharedCameraRig(service)
+   rig.latest=CapturedFrame(None,{"frame_id":"rear-cached","capture_host_monotonic_interval_s":[now-8,now-7]},
+                            now,1,b"jpeg")
+   result=rig.query("robot.vision.frame",{})
+   self.assertEqual(result["frame"]["frame_id"],"rear-cached")
+   self.assertFalse(result["freshness"]["is_fresh"])
+   self.assertGreaterEqual(result["freshness"]["capture_age_upper_s"],8.)
+
  def test_camera_selector_contracts_are_versioned_and_rig_configuration_is_mutating(self):
   from biome_provider import CONTRACTS,MUTATING_CONTRACTS
   for name in ("robot.vision.frame","robot.vision.snapshot","robot.vision.geometry"):

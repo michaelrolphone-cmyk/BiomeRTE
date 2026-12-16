@@ -13,7 +13,7 @@ from .checkpoint_peer import endpoint
 from .managed_execution import hands_out_work, read_only, resource_key
 from .store import Fault
 
-WORKER_OPERATIONS = frozenset(("provider.poll", "cap.fenced", "provider.claim", "provider.result"))
+WORKER_OPERATIONS = frozenset(("provider.poll", "cap.fenced", "provider.claim", "provider.result", "provider.stream_window.pulse"))
 
 
 def listener(config):

@@ -67,6 +67,50 @@ class AuthorityTests(unittest.TestCase):
                               generation=row["generation"]),"ack-"+lease)
             self.authority.call(env,preparing=True)
 
+    def test_resource_status_requires_exact_scope_and_the_normal_read_permission(self):
+        operation = "cap.resource.status"
+        with self.assertRaisesRegex(Fault, "Permission denied"):
+            self.authority.call(self.envelope(operation, {"resource": self.resource}), preparing=False)
+        def grant(tx):
+            peer = tx.need("peers", self.actor)
+            peer["scopes"].append(operation)
+            tx.put("peers", self.actor, peer)
+        self.app.stores["site"].execute(grant)
+        for args in ({}, {"resource": "outside"}):
+            with self.subTest(args=args), self.assertRaises(Fault) as denied:
+                self.authority.call(self.envelope(operation, args), preparing=False)
+            self.assertEqual(denied.exception.status, 403)
+        response = self.authority.call(self.envelope(operation, {"resource": self.resource}), preparing=False)
+        self.assertEqual(response["resource"], self.resource)
+        self.assertEqual([(row["provider"], row["state"]) for row in response["providers"]],
+                         [(self.actor, "ready")])
+        with self.assertRaisesRegex(Fault, "preparing"):
+            self.authority.call(self.envelope(operation, {"resource": self.resource}), preparing=True)
+
+    def test_scoped_consumer_sees_resource_occupancy_without_recovery_details(self):
+        key = os.path.join(self.tmp.name, "consumer.key")
+        pub = generate(key)
+        actor = fingerprint(pub)
+        op = "cap.resource.status"
+        def grant(scopes):
+            self.app.stores["site"].execute(lambda tx: tx.put("peers", actor,
+                dict(id=actor, key=pub, enabled=True, scopes=scopes)))
+        def signed(resource):
+            body = dict(site="site-one", realm="site", operation=op, arguments={"resource": resource},
+                        id="consumer-read", controller=self.app.node)
+            return dict(body, auth=dict(actor=actor, signature=sign(key, body)))
+        grant([op])
+        with self.assertRaisesRegex(Fault, "resource observation grant"):
+            self.authority.call(signed(self.resource), preparing=False)
+        grant([op, "resource:" + self.resource])
+        with self.assertRaisesRegex(Fault, "outside logical service"):
+            self.authority.call(signed("foreign"), preparing=False)
+        result = self.authority.call(signed(self.resource), preparing=False)
+        self.assertEqual(result["state"], "free")
+        self.assertFalse(result["owners_visible"])
+        self.assertNotIn("owners", result)
+        self.assertEqual(result["providers"][0]["state"], "ready")
+
     def test_signed_conditional_withdrawal_obeys_exact_logical_contract_scope(self):
         args=dict(provider=self.actor,resource=self.resource,service=self.offer['service'],
                   registrations={'relay.test:1':self.offer['registration']})
@@ -141,6 +185,21 @@ class AuthorityTests(unittest.TestCase):
         lease=self.app.stores["site"].execute(
             lambda tx:tx.need("leases",marker["leases"][self.resource]),read_only=True)
         self.assertEqual(lease["generation"],185)
+
+    def test_discovery_requires_scoped_peer_and_excludes_builtin_rows(self):
+        with self.assertRaises(Fault):
+            self.authority.call(self.envelope("cap.discover", {}), False)
+        def grant_discovery(tx):
+            peer = tx.need("peers", self.actor)
+            tx.put("peers", self.actor, dict(peer, scopes=peer["scopes"] + ["cap.discover"]))
+        self.app.stores["site"].execute(grant_discovery)
+        catalog = self.authority.call(self.envelope("cap.discover", {}), False)
+        self.assertEqual([item["id"] for item in catalog["contracts"]], ["relay.test:1"])
+        self.assertEqual([item["id"] for item in catalog["offers"]], [self.offer["id"]])
+        with self.assertRaises(Fault):
+            self.authority.call(self.envelope("cap.discover", {"contract":"core.echo:1"}), False)
+        with self.assertRaises(Fault):
+            self.authority.call(self.envelope("cap.discover", {}), True)
 
     def test_multiple_capacity_resource_is_rejected(self):
         self.app.stores["site"].execute(lambda tx:tx.put("_capacity",self.resource,2))

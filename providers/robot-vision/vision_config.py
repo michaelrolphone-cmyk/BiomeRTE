@@ -93,12 +93,34 @@ def sensor_transport(config):
     return config
 
 
+def spider_state(state):
+    marker = state / "robot-instance.json"
+    if marker.is_file():
+        return json.loads(marker.read_text()) == {"robot_id": "spider", "model": "lafvin-spider"}
+    return state.name == "biome-spider-vision"
+
+
+def spider_defaults(state):
+    listener = state / "sensor-push.json"
+    receiver = json.loads(listener.read_text()).get("receiver_id") if listener.exists() else None
+    if not isinstance(receiver, str) or not receiver or receiver in ("rear-c40f3104291c", "spider-actuator"):
+        raise ValueError("an enrolled Spider C3 sensor receiver is required")
+    return {"robot": {"id": "spider", "model": "lafvin-spider"},
+            "mapping": {"backends": ["lidar"], "sensor_source": {
+                "source_id": receiver, "module": "esp32-c3", "capture_transport": "websocket_push"}}}
+
+
 def load_config(state_dir, config_path=None):
     state_dir = Path(state_dir)
     path = Path(config_path) if config_path else state_dir / "config.json"
     if not path.exists():
-        atomic_json(path, DEFAULT_CONFIG)
-    value = sensor_transport(json.loads(path.read_text()))
+        atomic_json(path, spider_defaults(state_dir) if spider_state(state_dir) else DEFAULT_CONFIG)
+    value = json.loads(path.read_text())
+    if value.get("robot") == {"id": "spider", "model": "lafvin-spider"} and "camera" not in value:
+        mapping = value.setdefault("mapping", {})
+        if "sensor_source" not in mapping:
+            mapping.update(spider_defaults(state_dir)["mapping"])
+    value = sensor_transport(value)
     camera = value.get("camera")
     if not isinstance(camera, dict) or not (camera.get("url") or camera.get("capture_transport") == "websocket_push"):
         raise ValueError("camera.url is required for pull capture")

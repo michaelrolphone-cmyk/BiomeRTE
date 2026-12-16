@@ -61,27 +61,6 @@ adapter.main(["serve", "--state", str(state)])
 
 
 class ProviderRuntimeTests(unittest.TestCase):
-    def test_restricted_execute_process_loads_core_for_previously_learned_worker_route(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            gateway = root / "gateway"
-            gateway.mkdir()
-            (gateway / "mac_provider.py").write_text("")
-            cfg, unused = self.config(root, REPO, gateway_state=str(gateway))
-            state = Path(cfg["state"])
-            (state / "provider").mkdir()
-            (state / "provider/worker-route.json").write_text(json.dumps({
-                "scope": [cfg["site"], cfg["provider"]],
-                "endpoint": {"url": "https://127.0.0.1:8888/v1/provider", "cert_sha256": "00" * 32},
-            }))
-            result = subprocess.run([sys.executable, str(PROVIDER / "biome_provider.py"), "execute",
-                                     "--state", str(state), "--contract", "robot.session.control:1"],
-                                    input='{"inputs":{"action":"open"}}', text=True, capture_output=True,
-                                    cwd=state, env={k:v for k,v in os.environ.items() if k != "PYTHONPATH"},
-                                    timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["result"]["error"]["code"], "missing_session_fence")
-
     def config(self, root, repo, **overrides):
         state = root / "state"
         state.mkdir()
@@ -160,6 +139,9 @@ class ProviderRuntimeTests(unittest.TestCase):
         self.assertEqual(cfg, original)
         self.assertIsNot(selected, cfg)
         self.assertEqual(selected, dict(original, repo=str(REPO)))
+        prior_adapter = REPO.parent / "vision-other" / "providers/robot-vision/biome_provider.py"
+        selected = adapter.runtime_config(dict(original, adapter_path=str(prior_adapter)))
+        self.assertEqual(selected["adapter_path"], str(PROVIDER / "biome_provider.py"))
 
 
 if __name__ == "__main__":

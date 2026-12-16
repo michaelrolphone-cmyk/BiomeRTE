@@ -442,6 +442,24 @@ class VisionServiceTests(unittest.TestCase):
             datetime.fromisoformat(delayed["freshness"]["valid_until_mac_utc"]),
             datetime.fromisoformat(delayed["freshness"]["assessed_at_mac_utc"]))
 
+    def test_audited_frame_and_snapshot_expire_at_capture_even_after_recent_decode(self):
+        service = self.make_service()
+        frame = self.frame(service, "buffered")
+        frame.metadata["capture_host_monotonic_interval_s"] = [
+            frame.decoded_monotonic - 12, frame.decoded_monotonic - 11]
+        with patch.object(service.lidar, "observe_visual"):
+            self.process(service, frame)
+        for operation in ("robot.vision.snapshot", "robot.vision.frame"):
+            result = service.query(operation)
+            freshness = result.get("snapshot", result)["freshness"]
+            self.assertLess(freshness["receive_decode_age_s"], self.config["freshness_threshold_s"])
+            self.assertGreaterEqual(freshness["capture_age_lower_s"], 11)
+            self.assertGreaterEqual(freshness["capture_age_s"], 12)
+            self.assertEqual(freshness["capture_age_s"], freshness["capture_age_upper_s"])
+            self.assertFalse(freshness["is_fresh"])
+            self.assertLess(datetime.fromisoformat(freshness["valid_until_mac_utc"]),
+                            datetime.fromisoformat(freshness["assessed_at_mac_utc"]))
+
     def test_map_create_preserves_authoritative_units_calibration_and_estimator_metadata(self):
         service = self.make_service()
         active = service.map_id

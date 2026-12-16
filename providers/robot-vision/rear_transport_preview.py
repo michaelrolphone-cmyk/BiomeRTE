@@ -76,7 +76,7 @@ async def messages_with_idle_recovery(socket, idle_seconds):
             return
         except asyncio.TimeoutError as error:
             socket.transport.abort()
-            raise ConnectionError("rear device stopped providing messages") from error
+            raise ConnectionError("sensor device stopped providing messages") from error
         finally:
             await fragments.aclose()
 

@@ -35,8 +35,8 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
         self.helper.archive = None
         self.helper.config = dict(authority_kind="controller",
             service_id="controller", worker_id="mac", replica_workers=["mac"],
-            request_timeout_s=15, authority_home=str(pathlib.Path(self.directory.name) / "authority"),
-            private_dir=str(pathlib.Path(self.directory.name) / "identity"))
+            request_timeout_s=15, authority_home="/isolated/authority",
+            private_dir="/isolated/identity")
         self.worker = dict(worker_id="mac", worker_incarnation="boot1")
         self.helper.connection = self.worker
         self.helper.replication = "degraded"
@@ -50,22 +50,28 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def assert_health_while_checkpoint_locked(self, operation):
         """Probe actual health while a real CheckpointStore mutex is contended."""
+        # First use initializes the file store under this mutex. Warm reads
+        # can use its immutable handle while the enclosing store stays locked.
+        self.store._chunks = None
         loop = asyncio.get_running_loop()
-        locked, lookup_started = threading.Event(), threading.Event()
+        locked, contending = threading.Event(), threading.Event()
         outcome = {}
-        original = CheckpointStore.chunks
+        mutex = self.store.lock
 
-        def observed_lookup(store):
-            if store is self.store:
-                lookup_started.set()
-            return original.fget(store)
+        class ObservedLock:
+            def __enter__(self):
+                contending.set()
+                return mutex.__enter__()
+
+            def __exit__(self, *exc):
+                return mutex.__exit__(*exc)
 
         def publisher():
             # Publication/pruning use this same real checkpoint-store lock.
-            with self.store.lock:
+            with mutex:
                 locked.set()
-                if not lookup_started.wait(3):
-                    outcome["error"] = "chunk lookup did not start"
+                if not contending.wait(3):
+                    outcome["error"] = "operation did not attempt the checkpoint mutex"
                     return
                 probe = asyncio.run_coroutine_threadsafe(self.helper.health(None), loop)
                 try:
@@ -80,7 +86,7 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
         publisher_thread.start()
         self.assertTrue(await asyncio.to_thread(locked.wait, 3))
         try:
-            with patch.object(CheckpointStore, "chunks", property(observed_lookup)):
+            with patch.object(self.store, "lock", ObservedLock()):
                 result = await operation()
         finally:
             await asyncio.to_thread(publisher_thread.join, 4)
@@ -97,7 +103,7 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.helper.validate.await_count, 2)
 
     async def test_remote_get_put_and_missing_keep_http_health_responsive(self):
-        for operation in ("get", "put", "missing"):
+        for operation in ("get", "put", "put_many", "missing"):
             with self.subTest(operation=operation):
                 message = dict(type="checkpoint.chunk." + operation,
                     id="request-" + operation, service_id="controller",
@@ -105,6 +111,9 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
                     boot_epoch="epoch", binding=BINDING)
                 if operation == "missing":
                     message["digests"] = [self.block["digest"]]
+                elif operation == "put_many":
+                    message["blocks"] = [dict(digest=self.block["digest"],
+                        data=base64.b64encode(self.raw).decode("ascii"))]
                 else:
                     message["chunk"] = {"digest": self.block["digest"]}
                     if operation == "put":
@@ -116,6 +125,8 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(base64.b64decode(result["result"]["data"]), self.raw)
                 elif operation == "put":
                     self.assertTrue(result["result"]["durable"])
+                elif operation == "put_many":
+                    self.assertEqual(result["result"]["receipts"], [self.block])
                 else:
                     self.assertEqual(result["result"], {"missing": []})
 
@@ -180,7 +191,7 @@ class CheckpointHelperEventLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, expected)
         restore.assert_called_once()
         self.assertEqual(restore.call_args.args[:4],
-            (self.helper.config["authority_home"], self.helper.config["private_dir"], packet, self.helper.config))
+            ("/isolated/authority", "/isolated/identity", packet, self.helper.config))
         self.helper.fetch_chunks.assert_awaited_once()
 
 

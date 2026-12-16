@@ -57,6 +57,20 @@ def publication_fields(packet):
     return fields
 
 
+def capture_timing_fields(frame, published):
+    """Bound the camera capture age on the same host clock as this record."""
+    interval = frame.get("capture_host_monotonic_interval_s")
+    if (not isinstance(interval, (tuple, list)) or len(interval) != 2
+            or not all(type(value) in (int, float) and math.isfinite(value)
+                       for value in interval)
+            or not 0 <= interval[0] <= interval[1] <= published):
+        return {}
+    low, high = interval
+    return {"capture_host_monotonic_interval_s": [low, high],
+            "capture_age_lower_s": max(0., published - high),
+            "capture_age_upper_s": max(0., published - low)}
+
+
 def sensor_age_ms(capture_us,observed_uptime_ms):
     if type(observed_uptime_ms) is not int or not 0<=observed_uptime_ms<=UINT32:
         return None

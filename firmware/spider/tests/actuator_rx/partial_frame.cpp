@@ -76,4 +76,33 @@ int main() {
     client.attach(&pair.tcp);
     pair.write(std::string("\x81\x02OK",4)); client.loop();
     assert(client.received.back().bytes=="OK");
+
+    // New receiver challenges prove the previous clock response was accepted.
+    const auto timeout = spider::ActuatorReceiveClient::peerClockTimeoutMs;
+    for (unsigned i=0; i<3; ++i) {
+        timeOffsetMs += timeout - 100;
+        client.observedPeerClock(std::to_string(i).c_str());
+        client.loop();
+        assert(client.connected());
+    }
+    // The transport still claims connected and there is no partial frame.
+    // No application command or servo transition is sent to recover the link.
+    const auto incoming = client.received.size(), outgoing = client.sent.size();
+    timeOffsetMs += timeout / 2;
+    client.observedPeerClock("2");
+    timeOffsetMs += timeout / 2 + 1;
+    client.loop();
+    assert(pair.tcp.aborted && !client.connected());
+    assert(client.received.size()==incoming && client.sent.size()==outgoing);
+    client.attach(&pair.tcp);
+    pair.write(std::string("\x81\x03NEW",5)); client.loop();
+    assert(client.connected() && client.received.back().bytes=="NEW");
+    // An accepted TCP connection can also go silent during the WS upgrade.
+    Pair handshake;
+    spider::ActuatorReceiveClient upgrading;
+    upgrading.attach(&handshake.tcp, WSC_HEADER);
+    upgrading.loop();
+    timeOffsetMs += timeout + 1;
+    upgrading.loop();
+    assert(handshake.tcp.aborted && upgrading.received.empty() && upgrading.sent.empty());
 }

@@ -3,6 +3,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from .store import Fault
+from .process_config import lower_config
 
 B = '{http://www.omg.org/spec/BPMN/20100524/MODEL}'
 X = '{urn:biomerte:v1}'
@@ -40,7 +41,7 @@ def compile_xml(xml):
             continue
         supported_children = {B + 'incoming', B + 'outgoing', B + 'documentation'}
         if tag == 'intermediateCatchEvent':
-            supported_children.update([B + 'timerEventDefinition', B + 'messageEventDefinition'])
+            supported_children.update([B + 'timerEventDefinition', B + 'messageEventDefinition', B + 'signalEventDefinition'])
         if any(child.tag not in supported_children for child in e):
             raise Fault('Unsupported nested BPMN behavior at ' + key)
         flows = outgoing.get(key, [])
@@ -91,17 +92,53 @@ def compile_xml(xml):
             n.update(type='call', process=e.get('calledElement'),
                      args=json.loads(e.get(X + 'args', '{}')))
         elif tag == 'intermediateCatchEvent':
-            timer = e.find(B + 'timerEventDefinition/' + B + 'timeDuration')
-            if timer is not None:
-                m = re.match(r'^PT(\d+(?:\.\d+)?)([HMS])$', timer.text or '')
-                if not m:
-                    raise Fault('Supported durations: PTnH, PTnM, PTnS')
-                n.update(type='timer', seconds=float(m.group(1)) * \
-                         {'H': 3600, 'M': 60, 'S': 1}[m.group(2)])
+            timers = e.findall(B + 'timerEventDefinition')
+            signals = e.findall(B + 'signalEventDefinition')
+            if signals:
+                if e.get(X + 'dueTimerFirst') == 'true':
+                    n['due_timer_first'] = True
+                # A BPMN multiple catch proceeds when any one declared event occurs.
+                if (len(signals) != 1 or e.get('parallelMultiple') == 'true' or
+                        e.find(B + 'messageEventDefinition') is not None or not signals[0].get(X + 'topics')):
+                    raise Fault('Use one topic-bound signal and optional alternative timers')
+                n.update(type='signal', topics=json.loads(signals[0].get(X + 'topics')))
+                if e.get(X + 'after'):
+                    n['after'] = json.loads(e.get(X + 'after'))
+            for timer in timers:
+                duration = timer.find(B + 'timeDuration')
+                date = timer.find(B + 'timeDate')
+                if len(timer) != 1:
+                    raise Fault('A timer requires one duration or date')
+                if duration is not None:
+                    dynamic = duration.get(X + 'seconds')
+                    if 'seconds' in n:
+                        raise Fault('Use one timer duration')
+                    if dynamic is not None:
+                        if (duration.text or '').strip():
+                            raise Fault('Choose a literal duration or a seconds expression')
+                        try:
+                            n['seconds'] = json.loads(dynamic)
+                        except ValueError:
+                            raise Fault('Invalid JSON timer duration expression') from None
+                    else:
+                        m = re.fullmatch(r'PT(\d+(?:\.\d+)?)([HMS])', duration.text or '')
+                        if not m:
+                            raise Fault('Use one duration of PTnH, PTnM or PTnS')
+                        n['seconds'] = float(m.group(1)) * {'H': 3600, 'M': 60, 'S': 1}[m.group(2)]
+                    if duration.get(X + 'from'):
+                        n['from'] = json.loads(duration.get(X + 'from'))
+                elif date is not None and signals and 'until' not in n:
+                    n['until'] = json.loads(date.text or 'null')
+                else:
+                    raise Fault('Unsupported timer definition')
+            if not signals and timers and 'seconds' in n:
+                if len(timers) != 1 or 'from' in n or e.find(B + 'messageEventDefinition') is not None:
+                    raise Fault('Unsupported timer combination')
+                n['type'] = 'timer'
             elif e.find(B + 'messageEventDefinition') is not None:
                 n.update(type='message', name=e.get('name', key),
                          outputs=json.loads(e.get(X + 'outputs', '{}')))
-            else:
+            elif not signals:
                 raise Fault('Unsupported catch event')
         elif tag == 'exclusiveGateway':
             if len(flows) == 1:
@@ -140,5 +177,11 @@ def compile_xml(xml):
         nodes[key] = n
     if len(starts) != 1:
         raise Fault('Exactly one start event is supported')
-    return {'start': starts[0], 'nodes': nodes, 'inputs': json.loads(p.get(X + 'inputs', '{}')),
-            'outputs': json.loads(p.get(X + 'outputs', '{}'))}
+    graph = {'start': starts[0], 'nodes': nodes, 'inputs': json.loads(p.get(X + 'inputs', '{}')),
+             'outputs': json.loads(p.get(X + 'outputs', '{}'))}
+    if X + 'config' in p.attrib:
+        try:
+            graph['config'] = json.loads(p.get(X + 'config'))
+        except ValueError:
+            raise Fault('Invalid JSON configuration declaration') from None
+    return lower_config(graph)

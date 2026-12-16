@@ -1,0 +1,25 @@
+services:
+  configuration:
+    image: ${BIOME_CONFIG_IMAGE:?Set BIOME_CONFIG_IMAGE to the prepared immutable image ID or digest}
+    pull_policy: never
+    container_name: biomerte-configuration
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ${BIOME_CONFIG_HOME:?Set BIOME_CONFIG_HOME to the private bootstrap directory}/runtime:/config:ro
+      - configuration-data:/state
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    ports:
+      - "${BIOME_CONFIG_BIND:-127.0.0.1}:8788:8788"
+    logging:
+      options:
+        max-size: 4m
+        max-file: "3"
+volumes:
+  configuration-data:
+    name: biomerte-configuration-data

@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from sensor_profile import sonar_range_m
 from rover_wire import CAPABILITY, SCHEMAS
 
 
@@ -55,11 +56,12 @@ class SensorInventory:
         sonar = (packet.get("ultrasonic") or {}).get("ultrasonic") or {}
         for sample in sonar.get("sensors") or []:
             role = sample.get("id") or sample.get("sensor") or sample.get("position")
-            if isinstance(role, str):
+            age = sample.get("age_ms")
+            if isinstance(role, str) and type(age) in (int, float) and math.isfinite(age) and age >= 0:
                 add("ultrasonic", role, "sensor_packet.ultrasonic.ultrasonic.sensors",
                     (packet_id[0], sample.get("sequence", packet_id[1])),
-                    received - (sample.get("age_ms") or 0) / 1000,
-                    status="error" if sample.get("valid") is False else "online")
+                    received - age / 1000,
+                    status="online" if sonar_range_m(sample) is not None else "error")
         if packet.get("ftm"):
             add("tof", camera, "sensor_packet.ftm",
                 (packet_id[0], packet["ftm"].get("report_id", packet_id[1])), received)

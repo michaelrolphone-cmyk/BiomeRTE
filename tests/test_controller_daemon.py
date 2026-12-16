@@ -173,14 +173,25 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.app.call("cap.offer", {"provider": "board", "contract": "job:1", "resource": "two", "capacity": 1}, "offer2")
         messages = [self.signed("cap.acquire", {"contract": "job:1", "resource": resource,
                         "task": str(i), "enqueue": False}) for i, resource in enumerate(("one", "one", "two"))]
-        entered, allow = asyncio.Event(), asyncio.Event()
+        entered, allow, both_waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
         async def publish():
             entered.set()
             await allow.wait()
-        self.config["publish_debounce_s"] = .08
+        # Start the witness once both independent commits have reached it. A
+        # slow filesystem can otherwise separate the two by an entire debounce.
+        pending_sequences = set()
+        wait_for_witness = self.daemon.execution.wait_for
+        async def wait_for(sequence):
+            pending_sequences.add(sequence)
+            if len(pending_sequences) == 2:
+                both_waiting.set()
+            return await wait_for_witness(sequence)
+        self.config["witness_wait_s"] = 2
+        self.daemon.execution.wait_for = wait_for
         self.daemon.publish.side_effect = publish
-        await self.start_publisher()
         requests = [asyncio.create_task(self.daemon.dispatch(m)) for m in messages]
+        await asyncio.wait_for(both_waiting.wait(), 2)
+        await self.start_publisher()
         await asyncio.wait_for(entered.wait(), 2)
         self.assertFalse(requests[0].done())
         self.assertEqual((await requests[1])["status"], 409)
@@ -203,45 +214,6 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((202, reply["result"]), (replay["status"], replay["result"]))
         self.assertEqual(0, self.daemon.execution.published)
 
-    async def test_witness_preempts_idle_delay_but_later_commits_wait_for_their_own_publication(self):
-        execution = self.daemon.execution
-        self.config.update(publish_debounce_s=.45, witness_wait_s=2)
-        starts = []
-        first_started, second_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        async def publish():
-            starts.append(time.monotonic())
-            if len(starts) == 1:
-                first_started.set()
-                await release.wait()
-            else:
-                second_started.set()
-        self.daemon.publish.side_effect = publish
-        await self.start_publisher()
-        execution.dirty()
-        await asyncio.sleep(.08)
-        self.assertFalse(first_started.is_set())
-        group = [execution.dirty(witnessed=True) for _ in range(20)]
-        await asyncio.wait_for(first_started.wait(), .29)
-        later = execution.dirty(witnessed=True)
-        release.set()
-        self.assertTrue(await execution.wait_for(group[-1]))
-        self.assertLess(execution.published, later)
-        await asyncio.wait_for(second_started.wait(), 1)
-        self.assertTrue(await execution.wait_for(later))
-        self.assertGreaterEqual(starts[1] - starts[0], .44)
-        self.assertEqual(len(starts), 2)
-
-    async def test_includes_commits_finished_while_waiting_for_snapshot_lock(self):
-        execution = self.daemon.execution
-        await self.start_publisher()
-        async with self.daemon.lock:
-            execution.dirty(witnessed=True)
-            await asyncio.sleep(.04)
-            latest = execution.dirty(witnessed=True)
-        self.assertTrue(await execution.wait_for(latest))
-        await asyncio.sleep(.04)
-        self.assertEqual(self.daemon.publish.await_count, 1)
-
     async def test_pending_witness_returns_committed_lease_original_id_and_recovery(self):
         self.config["witness_wait_s"] = .02
         msg = self.signed("cap.acquire", {"task": "sample", "contract": "core.echo:1"})
@@ -258,38 +230,46 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         release = self.signed("cap.release", dict(lease=first["result"]["id"], generation=1))
         self.assertEqual((await self.daemon.dispatch(release))["result"]["generation"], 2)
 
-    async def test_witness_timing_tracks_pending_and_confirmed_receipt_without_envelope(self):
-        from biomerte.store import digest
-        from biomerte.witness_timing import TRACE_LIMIT, WitnessTiming, mark
-        msg = self.signed("cap.acquire", {"task":"private-load-name", "contract":"core.echo:1"})
-        expected = digest(["admin", msg["envelope"]["id"]])
-        self.config["witness_wait_s"] = .02
-        pending = await self.daemon.dispatch(msg)
-        self.assertEqual(pending['status'], 202)
-        await self.start_publisher()
-        await self.daemon.execution.wait_for(self.daemon.execution.sequence)
-        replay = await self.daemon.dispatch(msg)
-        self.assertEqual(replay['status'], 200)
-        diag = self.daemon.execution.witness_timing.snapshot()
-        wait, confirmed = diag['waits'][-2:]
-        self.assertEqual((wait['receipt_key'], confirmed['receipt_key']), (expected, expected))
-        self.assertEqual((wait['outcome'], confirmed['outcome']), ('timeout', 'confirmed'))
-        self.assertGreater(wait['required_seq'], wait['published_at_finish'])
-        self.assertGreaterEqual(confirmed['published_at_finish'], wait['required_seq'])
-        self.assertLessEqual(wait['writer_entered_ms'], wait['wait_started_ms'])
-        self.assertLessEqual(wait['wait_started_ms'], wait['ended_ms'])
-        self.assertTrue(any(w['snapshot_floor_seq'] >= wait['required_seq'] and w['outcome']=='confirmed'
-                            for w in diag['windows']))
-        for secret in ("private-load-name", msg['envelope']['auth']['signature'], self.actor):
-            self.assertNotIn(secret, str(diag))
-        isolated = WitnessTiming()
-        for i in range(TRACE_LIMIT + 3):
-            with isolated.window(checkpoint_sequence=i):
-                mark('snapshot')
-        recent = isolated.snapshot()['windows']
-        self.assertEqual((len(recent), recent[0]['checkpoint_sequence']), (TRACE_LIMIT, 3))
-        self.assertIn('snapshot', recent[-1]['stages_ms'])
-        self.assertLess(len(json.dumps(diag)), 4096)
+    async def test_registration_ack_and_recovery_read_wait_for_witness(self):
+        self.config["witness_wait_s"] = .025
+        definition = dict(name="sensor.sample", inputs={}, outputs={})
+        contract = "sensor.sample:1"
+        self.app.call("cap.define", definition, "define-test-sensor", "site")
+        scope = dict(provider=self.actor, resource="rover", service="vision")
+        read = self.signed("cap.registrations", dict(scope, contracts=[contract]))
+        unrelated = self.signed("cap.registrations", dict(scope, contracts=["sensor.other:1"]))
+
+        async def witnessed(operation, arguments, state):
+            message = self.signed(operation, arguments)
+            for request in (message, message, read):
+                pending = await self.daemon.dispatch(request)
+                self.assertEqual(pending["status"], 503, pending)
+                self.assertNotIn("result", pending)
+            self.assertEqual((await self.daemon.dispatch(unrelated))["status"], 200)
+            local = self.app.call("cap.registrations", read["envelope"]["arguments"],
+                                  "inspect-local", "site")["registrations"][0]
+            self.assertEqual(local["state"], state)
+            task = await self.start_publisher()
+            self.config["witness_wait_s"] = 1
+            confirmed = await self.daemon.dispatch(message)
+            self.assertEqual(confirmed["status"], 200, confirmed)
+            self.assertEqual((await self.daemon.dispatch(read))["result"]["registrations"][0], local)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.config["witness_wait_s"] = .025
+            return local, confirmed["result"]
+
+        first, response = await witnessed("cap.offer", dict(scope, contract=contract), "ready")
+        self.assertEqual(first["registration"], response["registration"])
+        second, _ = await witnessed("cap.withdraw", dict(scope, registrations={
+            contract:first["registration"]}), "offline")
+        self.assertEqual(second["withdrawn_from"], first["registration"])
+        entry = dict(definition=definition, offer=dict(contract=contract),
+                     expected_registration=second["registration"])
+        third, response = await witnessed("cap.publish", dict(scope, offers=[entry],
+                                           publication_id="restart"), "ready")
+        self.assertEqual(third["registration"], response["offers"][0]["registration"])
+        self.assertEqual(third["published_by"], "restart")
 
     async def test_queued_write_rechecks_grant_and_commit_rolls_back_on_revocation(self):
         entered, proceed = threading.Event(), threading.Event()
@@ -433,6 +413,102 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         call("cap.release", lease=lease["id"])
         self.assertGreaterEqual((await self.daemon.dispatch(req))["status"], 400)
 
+    async def test_drive_poll_retries_held_grant_but_observes_release(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        self.app.config.update(stream_router_secret="x" * 64, stream_gateway_url="wss://router.test/stream")
+        self.config["witness_wait_s"] = .015
+        scope = dict(contract="device.outputs.stream:1", resource="drive")
+        call("cap.define", name="device.outputs.stream", inputs={}, outputs={})
+        call("cap.offer", provider="board", capacity=2, **scope,
+             configuration={"lease_class": "persistent", "stream": {"enabled": True}})
+        lease = call("cap.acquire", task="dashboard", **scope)
+        call("cap.fenced", provider="board", lease=lease["id"], generation=lease["generation"])
+        session = call("stream.open", lease=lease["id"])["id"]
+        poll = self.signed("provider.poll", dict(provider="board", limit=1))
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"][0]["id"], session)
+        joining = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="guest", **scope)))
+        self.assertEqual(joining["status"], 202)
+        self.assertEqual((await self.daemon.dispatch(poll))["status"], 503)
+        self.config["witness_wait_s"] = .5
+        publisher = await self.start_publisher()
+        execution = self.daemon.execution
+        self.assertTrue(await execution.wait_for(execution.sequence))
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"][0]["id"], session)
+        call("stream.close", session=session, lease=lease["id"])
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"][0]["id"], session)
+        call("stream.close", session=session, lease=joining["result"]["id"])
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"], [])
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+
+    async def test_stream_handouts_ignore_unrelated_sensor_fence_on_same_robot(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        self.app.config.update(stream_router_secret="x" * 64, stream_gateway_url="wss://router.test/stream")
+        self.config["witness_wait_s"] = .015
+        for contract in ("camera", "sensor"):
+            call("cap.define", name=contract, inputs={}, outputs={})
+            call("cap.offer", contract=contract + ":1", provider="board", resource="robot", capacity=2,
+                 configuration={"lease_class": "persistent", "stream": {"enabled": contract == "camera"}})
+        camera_scope = dict(contract="camera:1", resource="robot")
+        camera = call("cap.acquire", task="dashboard", **camera_scope)
+        call("cap.fenced", provider="board", lease=camera["id"], generation=camera["generation"])
+        member = call("cap.acquire", task="dashboard-2", **camera_scope)
+        stream = call("stream.open", lease=member["id"])
+        session = stream["id"]
+        attach = self.signed("stream.attach", dict(session=session, role="server", lease=member["id"]))
+        resume = self.signed("stream.resume", dict(task="dashboard-2", **camera_scope))
+        inspect = dict(type="inspect", id="inspect", session=session, binding=B, authority=self.app.node)
+        poll = self.signed("provider.poll", dict(provider="board"))
+        scoped_poll = self.signed("provider.poll", dict(provider="board", lease=camera["id"],
+                                                        generation=camera["generation"]))
+        pending = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="sensor-task",
+                                                       contract="sensor:1", resource="robot")))
+        self.assertEqual(pending["status"], 202)
+        self.assertNotEqual(camera["guard"], pending["result"]["guard"])
+        for request in (attach, resume, inspect, self.signed("stream.inspect", dict(session=session))):
+            reply = await self.daemon.dispatch(request)
+            self.assertEqual(reply["status"], 200, request.get("type"))
+            grant = reply.get("result") or reply["grant"]
+            self.assertEqual((grant["id"], grant["generation"], grant["epoch"]),
+                             (session, camera["generation"], stream["epoch"]))
+        for request in (poll, scoped_poll):
+            self.assertEqual([s["id"] for s in (await self.daemon.dispatch(request))["result"]["streams"]], [session])
+
+        # A new subscriber modifies this stream's authoritative consumer set.
+        joining = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="another", **camera_scope)))
+        self.assertEqual(joining["status"], 202)
+        self.assertEqual((await self.daemon.dispatch(attach))["status"], 503)
+        self.assertEqual((await self.daemon.dispatch(inspect))["status"], 503)
+        self.assertEqual((await self.daemon.dispatch(poll))["result"]["streams"], [])
+        self.config["witness_wait_s"] = .5
+        publisher = await self.start_publisher()
+        execution = self.daemon.execution
+        self.assertTrue(await execution.wait_for(execution.sequence))
+        self.assertIn(joining["result"]["id"], (await self.daemon.dispatch(inspect))["grant"]["consumers"])
+        self.assertEqual((await self.daemon.dispatch(attach))["status"], 200)
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+
+        # A pending change to the original signing peer blocks its credential.
+        # Revoke the grant while that attachment is waiting for its checkpoint.
+        change = self.signed("peer.trust", dict(public_key=self.public, label="console", scopes=[]))
+        self.assertEqual((await self.daemon.dispatch(change))["status"], 200)
+        waiting = asyncio.Event()
+        wait = execution.wait_for
+        async def observe_wait(version):
+            waiting.set()
+            return await wait(version)
+        with patch.object(execution, "wait_for", observe_wait):
+            retry = asyncio.create_task(self.daemon.dispatch(attach))
+            await asyncio.wait_for(waiting.wait(), 1)
+            self.assertEqual((await self.daemon.dispatch(self.signed("stream.revoke", dict(session=session))))["status"], 200)
+            await self.start_publisher()
+            self.assertEqual((await retry)["status"], 409)
+
     async def test_queued_deadline_does_not_interrupt_running_commit(self):
         active, release = threading.Event(), threading.Event()
         def slow():
@@ -462,6 +538,74 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.daemon.dispatch(message))["result"]["result"], {"v": 7})
             put(dict(action, state="succeeded", result_expired=True))
             self.assertEqual((await self.daemon.dispatch(message))["status"], 410)
+
+    async def test_executor_result_and_status_cannot_acknowledge_an_unwitnessed_completion(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+
+        call("cap.define", name="docker.cli", inputs={}, outputs={"exit_code": "int"})
+        call("cap.offer", contract="docker.cli:1", resource="pi", provider="docker")
+        lease = call("cap.acquire", contract="docker.cli:1", resource="pi", task="test")
+        call("cap.fenced", provider="docker", lease=lease["id"], generation=lease["generation"])
+        call("cap.invoke", operation="ps", inputs={}, lease=lease["id"], release_after_result=False)
+        call("provider.claim", provider="docker", operation="ps", generation=lease["generation"])
+        message = self.signed("provider.result", dict(provider="docker", operation="ps",
+            state="succeeded", generation=lease["generation"], result={"exit_code": 0}))
+        self.config["witness_wait_s"] = .025
+        for pending in (message, self.signed("cap.status", dict(operation="ps")),
+                        self.signed("cap.status", dict(operation="ps", recovery=True)), message):
+            reply = await self.daemon.dispatch(pending)
+            self.assertEqual(reply["status"], 503, reply)
+            self.assertNotIn("result", reply)
+        await self.start_publisher()
+        self.assertTrue(await self.daemon.execution.wait_for(self.daemon.execution.sequence))
+        for confirmed in (message, self.signed("cap.status", dict(operation="ps"))):
+            reply = await self.daemon.dispatch(confirmed)
+            self.assertEqual(reply["status"], 200, reply)
+            self.assertEqual(reply["result"]["result"], {"exit_code": 0})
+
+    async def test_claim_handout_restores_claimed_action_and_accepts_exact_finished_result(self):
+        from biomerte.service_daemon import restore_state
+        from biomerte.store import digest
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        call('cap.define', name='host.terminal.run', inputs={}, outputs={'exit_code':'int'})
+        call('cap.offer', contract='host.terminal.run:1', provider='worker', resource='mac',
+             configuration={'execution_custody':True})
+        lease = call('cap.acquire', task='uptime', contract='host.terminal.run:1', resource='mac')
+        call('cap.fenced', provider='worker', lease=lease['id'], generation=lease['generation'])
+        call('cap.invoke', lease=lease['id'], operation='uptime', inputs={})
+        args = dict(provider='worker', operation='uptime', generation=lease['generation'])
+        claim = self.signed('provider.claim', args)
+        self.config['witness_wait_s'] = .025
+        for pending in (claim, claim, self.signed('provider.claim', args)):
+            reply = await self.daemon.dispatch(pending)
+            self.assertEqual(503, reply['status'], reply)
+            self.assertNotIn('result', reply)
+        captured = {}
+        async def publish():
+            captured['state'] = self.authority.snapshot()
+            captured['blocks'] = {entry['digest']:self.authority.snapshot_chunk(entry['digest'])
+                                  for entry in captured['state']['shards']}
+        self.daemon.publish = publish
+        await self.start_publisher()
+        self.assertTrue(await self.daemon.execution.wait_for(self.daemon.execution.sequence))
+        reply = await self.daemon.dispatch(claim)
+        self.assertEqual((200,'claimed'), (reply['status'], reply['result']['state']))
+        with tempfile.TemporaryDirectory() as directory:
+            restore_state(directory, self.tmp.name, {'payload':{'state':captured['state']}},
+                          self.config, captured['blocks'].__getitem__)
+            restored = Application(directory, controller_runtime=self.config)
+            try:
+                signature = digest(['host.terminal.run:1', {}, 'mac', lease['generation'], lease['id']])
+                restored.call('provider.custody', dict(args, observation={'signature':signature, 'state':'finished'}), 'finished')
+                result = restored.call('provider.result', dict(args, state='succeeded', result={'exit_code':0}), 'done')
+                self.assertEqual(('succeeded', {'exit_code':0}), (result['state'],result['result']))
+            finally:
+                for store in restored.stores.values():
+                    store.close()
 
     async def test_witnessed_replay_rejects_different_args_under_same_request_id(self):
         await self.start_publisher()
@@ -496,6 +640,7 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
         rover = call("cap.acquire", task="work1", contract="job:1", resource="rover")
         call("cap.fenced", provider="board", lease=rover["id"], generation=rover["generation"])
         call("cap.invoke", lease=rover["id"], operation="rover-job", inputs={})
+        call("provider.claim", provider="board", operation="rover-job", generation=rover["generation"])
         self.config["witness_wait_s"] = .01
         pending = await self.daemon.dispatch(self.signed("cap.acquire", dict(task="work2",
                                                    contract="job:1", resource="spider")))
@@ -515,6 +660,46 @@ class ControllerDaemonTests(unittest.IsolatedAsyncioTestCase):
             if poll["result"]["fences"]:
                 break
         self.assertEqual([f["id"] for f in poll["result"]["fences"]], [pending["result"]["id"]])
+
+    async def test_sibling_slot_does_not_hide_witnessed_action_or_its_claim(self):
+        from uuid import uuid4
+        def call(op, **args):
+            return self.app.call(op, args, uuid4().hex)
+        call('cap.define', name='job', inputs={}, outputs={})
+        call('cap.offer', provider='board', resource='robot', contract='job:1', capacity=2)
+        lease = call('cap.acquire', task='first', resource='robot', contract='job:1')
+        call('cap.fenced', provider='board', lease=lease['id'], generation=lease['generation'])
+        call('cap.invoke', lease=lease['id'], operation='working-job', inputs={})
+        args = dict(provider='board', operation='working-job', generation=lease['generation'])
+        claim = self.signed('provider.claim', args)
+        publisher = await self.start_publisher()
+        self.assertEqual(200, (await self.daemon.dispatch(claim))['status'])
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+        self.config['witness_wait_s'] = .02
+        other = await self.daemon.dispatch(self.signed('cap.acquire', dict(
+            task='second', resource='robot', contract='job:1')))
+        self.assertEqual(202, other['status'])
+        poll = await self.daemon.dispatch(self.signed('provider.poll', dict(provider='board')))
+        self.assertEqual([], poll['result']['fences'])
+        self.assertEqual(['working-job'], [a['id'] for a in poll['result']['actions']])
+        self.assertEqual(200, (await self.daemon.dispatch(claim))['status'])
+
+    async def test_poll_exposes_witnessed_fence_while_another_slot_is_publishing(self):
+        self.app.call("cap.define", dict(name="job", inputs={}, outputs={}), "define-job")
+        self.app.call("cap.offer", dict(contract="job:1", provider="board", resource="robot", capacity=2), "offer-job")
+        self.config["witness_wait_s"] = .05
+        first = self.signed("cap.acquire", dict(task="first", contract="job:1", resource="robot"))
+        second = self.signed("cap.acquire", dict(task="second", contract="job:1", resource="robot"))
+        publisher = await self.start_publisher()
+        grant = await self.daemon.dispatch(first)
+        self.assertEqual(grant["status"], 200)
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
+        other = await self.daemon.dispatch(second)
+        self.assertEqual(other["status"], 202)
+        poll = await self.daemon.dispatch(self.signed("provider.poll", dict(provider="board")))
+        self.assertEqual([f["id"] for f in poll["result"]["fences"]], [grant["result"]["id"]])
 
     async def test_aliased_operators_only_list_their_own_signatures(self):
         from biomerte.api import Context

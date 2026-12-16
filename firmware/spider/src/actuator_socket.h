@@ -12,7 +12,7 @@
 #elif __has_include("site_config.h")
 #include "site_config.h"
 #else
-#include "site_config.example.h"
+#include "actuator_config.example.h"
 #endif
 
 #ifndef SPIDER_ACTUATOR_ID

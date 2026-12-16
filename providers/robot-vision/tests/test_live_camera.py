@@ -278,6 +278,8 @@ class LiveCameraTests(unittest.TestCase):
                                     backend_factory=BackendFactory())
             try:
                 captured = frame(1)
+                interval = [captured.decoded_monotonic - .25, captured.decoded_monotonic - .125]
+                captured.metadata["capture_host_monotonic_interval_s"] = interval
                 metadata = service._raw_live_metadata(captured, {})
                 class Response(io.BytesIO):
                     status = 200
@@ -318,6 +320,9 @@ class LiveCameraTests(unittest.TestCase):
                 self.assertEqual(meta['frame_id'], captured.metadata['frame_id'])
                 self.assertEqual(meta['processed_monotonic'], captured.decoded_monotonic)
                 self.assertEqual(meta['processing_state'], 'pending')
+                self.assertEqual(meta['capture_host_monotonic_interval_s'], interval)
+                self.assertEqual(meta['capture_age_upper_s'], .25)
+                self.assertEqual(meta['capture_age_lower_s'], .125)
             finally:
                 service.close()
 

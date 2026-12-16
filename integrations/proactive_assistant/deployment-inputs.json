@@ -37,7 +37,7 @@
     "linux-basic@1",
     "esp-idf@2"
   ],
-  "gitlab_url": "https://Micahels-Mac-mini.local:8443",
+  "gitlab_url": "https://github.com",
   "systems": null,
   "protected_components": [
     "authorization",

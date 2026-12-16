@@ -24,7 +24,7 @@ function nativeAuthority(env,authority){
  try{nodes=JSON.parse(env.CONTROLLER_NODE_MAP)}catch{throw fail('Invalid native controller map')}
  return nodes&&Object.hasOwn(nodes,authority);
 }
-function declaredScope(env,kind,identity){
+export function declaredServiceScope(env,kind,identity){
  if(!env.SERVICE_AUTHORITY_DECLARATIONS)return null;
  let rows;
  try{rows=JSON.parse(env.SERVICE_AUTHORITY_DECLARATIONS)}catch{throw fail('Invalid logical scope declarations')}
@@ -34,7 +34,10 @@ function declaredScope(env,kind,identity){
   if(!row||typeof row.service_id!=='string'||!row.service_id||!hash(row.authority)||
      !Array.isArray(row.providers)||row.providers.some(value=>!hash(value))||
      nativeAuthority(env,row.authority))throw fail('Invalid logical scope declarations');
-  for(const key of ['authority:'+row.authority,...row.providers.map(value=>'provider:'+value)]){
+  if(row.resources!==undefined&&(!Array.isArray(row.resources)||row.resources.some(value=>typeof value!=='string'||!value)))
+   throw fail('Invalid logical resource declarations');
+  for(const key of ['authority:'+row.authority,...row.providers.map(value=>'provider:'+value),
+                    ...(row.resources??[]).map(value=>'resource:'+value)]){
    const prior=identities.get(key);
    if(prior&&(prior.service_id!==row.service_id||prior.authority!==row.authority))
     throw fail('Ambiguous logical scope declaration');
@@ -63,7 +66,7 @@ export async function logicalServiceCall(env,selector,raw){
   if(envelope.site!==config.site)return reply({error:'Wrong controller site'},403);
   await schema(env.DB);
   let retained=await env.DB.prepare('SELECT service_id,authority FROM logical_service_scopes WHERE site=? AND kind=? AND identity=?').bind(config.site,kind,identity).first();
-  const declared=declaredScope(env,kind,identity);
+  const declared=declaredServiceScope(env,kind,identity);
   if(declared&&retained&&(retained.service_id!==declared.service_id||retained.authority!==declared.authority))
    throw fail('Logical service scope changed; reconcile its existing authority',409);
   if(declared&&!retained){

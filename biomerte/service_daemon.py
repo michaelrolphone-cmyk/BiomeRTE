@@ -3,7 +3,6 @@ import argparse
 import asyncio
 import base64
 import contextlib
-from functools import cached_property
 import hmac
 import json
 import logging
@@ -15,13 +14,14 @@ import ssl
 import time
 import tempfile
 from collections import Counter
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 from .runtime_metrics import metrics
-from . import checkpoint_peer, fresh_reads
+from . import checkpoint_delta, checkpoint_peer, fresh_reads
+from .completion_receipts import terminal_outcome
 from .checkpoint_archive import CheckpointArchive, CustodyPending
-from .witness_timing import WitnessTiming, epoch_ms, mark as witness_mark
 from .app import Application
 from .store import Store, Fault
 from .service_checkpoint import (
@@ -30,18 +30,18 @@ from .service_checkpoint import (
     select_current)
 from .service_authority import ScopedAuthority
 from .controller_authority import ControllerAuthority
-from .controller_restore import materialize, reset_restore_projections
-from .controller_standby import AutomaticStandby
-from .controller_seed_seal import open_handoff
-from .controller_prestage import authority_files, claim_seed, preparing_home, record_validated_seed, verify_replayed_prepare
+from .controller_restore import materialize
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
                                 UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest)
-from .managed_execution import ManagedExecution, hands_out_work, read_only, resource_key
+from .managed_execution import REGISTRATION_WRITES, ManagedExecution, hands_out_work, read_only, resource_key
 from .docker_services import container_name
 
 LOG = logging.getLogger("biomerte.service")
 MAX_BODY = 32 * 1024 * 1024
 CATCHUP_PUSH_BUDGET_S = 1.5
+CATCHUP_LARGE_PROBE_S = 60
+# Leave time in the authority's 15s local RPC for an exact archive seal and CAS.
+ACTIVE_PEER_TRANSFER_BUDGET_S = 4
 class StageTimes:
     """Measure completed stages using fixed labels and a monotonic clock."""
     def __init__(self):
@@ -55,6 +55,7 @@ class StageTimes:
 
     def report(self, activity, count=1):
         total = time.monotonic() - self.start
+        metrics.durability_operation(activity, total)
         if total >= 2.0:
             LOG.warning("Managed runtime stages activity=%s count=%d seconds=%.3f %s",
                         activity, count, total, " ".join(
@@ -233,26 +234,6 @@ async def local_rpc(session, url, token, body, timeout=15, ca_file=None):
         return await response.json()
 
 
-async def prepare_disk(function, *args):
-    """Finish an in-flight filesystem operation before releasing the preparation lock."""
-    task = asyncio.create_task(asyncio.to_thread(function, *args))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        # Cancelling to_thread's awaiter cannot stop the underlying OS thread.
-        # A repeated deadline/cancellation must not let a newer grant race it.
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-            except Exception:
-                break
-        if not task.cancelled():
-            task.exception()
-        raise
-
-
 def restore_state(home, private_dir, packet, config, chunk_reader=None):
     state = packet["payload"]["state"]
     if state.get("authority") != config["authority_id"] or state.get("site") != config["site"]:
@@ -268,20 +249,23 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
             raise CheckpointError("Canonical scoped records required")
     directory = pathlib.Path(home)
     directory.mkdir(parents=True,exist_ok=True,mode=0o700)
-    marker = directory / "controller-authority.json"
-    if controller:
-        expected_marker = authority_files(directory, private_dir, config, create_links=True, require_marker=False)
-    else:
-        for name in ("node.json","node.key"):
-            target = directory/name
-            expected = str(pathlib.Path(private_dir)/name)
-            if target.is_symlink():
-                if os.readlink(target) != expected:
-                    raise CheckpointError("Unexpected service private material link")
-            elif target.exists():
-                raise CheckpointError("Service private material must use its read-only binding")
-            else:
-                target.symlink_to(expected)
+    for name in ("node.json","node.key"):
+        target = directory/name
+        expected = str(pathlib.Path(private_dir)/name)
+        if target.is_symlink():
+            if os.readlink(target) != expected:
+                raise CheckpointError("Unexpected service private material link")
+        elif target.exists():
+            raise CheckpointError("Service private material must use its read-only binding")
+        else:
+            target.symlink_to(expected)
+    marker = directory/"controller-authority.json"
+    expected_marker = {"format":1, "mode":"managed-authority", "site":config["site"],
+        "service_id":config["service_id"], "authority_id":config["authority_id"],
+        "controller_aliases":config.get("controller_aliases", [])}
+    if controller and marker.exists():
+        if marker.is_symlink() or json.loads(marker.read_text()) != expected_marker:
+            raise CheckpointError("Controller authority marker differs from prepared identity")
     # The runner calls prepare before child creation. The helper owns this replace.
     rollback_journal = controller and config.get("site_rollback_journal") is True
     store = Store(str(directory), "site", rollback_journal=rollback_journal, restore_target=controller)
@@ -319,7 +303,19 @@ def restore_state(home, private_dir, packet, config, chunk_reader=None):
                     if empty and db.execute("SELECT 1 FROM records LIMIT 1").fetchone() is not None:
                         raise CheckpointError("Controller restore target changed before transaction")
                     materialize(db, state, chunk_reader, canonical(expected_marker).decode("utf-8"), empty)
-                    reset_restore_projections(db, not empty)
+                    if not empty:
+                        db.execute("INSERT INTO record_lifecycle SELECT kind,id,'@dirty','',NULL,0 "
+                                   "FROM records AS r WHERE NOT EXISTS(SELECT 1 FROM record_lifecycle AS m "
+                                   "WHERE m.kind=r.kind AND m.id=r.id)")
+                        # Full replacement previously dirtied all lifecycle
+                        # metadata. Preserve its fallback-expiry/default behavior
+                        # without rewriting unchanged canonical record bodies.
+                        db.execute("UPDATE record_lifecycle SET state='@dirty',lease='',expires_at=NULL,delivery=0 "
+                                   "WHERE (state IS NOT '@dirty' OR lease IS NOT '' OR expires_at IS NOT NULL "
+                                   "OR delivery IS NOT 0) AND EXISTS("
+                                   "SELECT 1 FROM records WHERE records.kind=record_lifecycle.kind "
+                                   "AND records.id=record_lifecycle.id)")
+                    db.execute("UPDATE position SET seq=0,hash='' WHERE id=1")
                     db.commit()
                     if empty and not rollback_journal:
                         # Bulk data is now durable in the main database. Return
@@ -388,22 +384,29 @@ class CheckpointHelper:
             secret(config["checkpoint_key_file"]).encode(),
             rollback_journal=config.get("site_rollback_journal") is True)
         self.archive = CheckpointArchive.configured(self)
+        self.standby = None
+        if config.get("authority_kind") == "controller" and config.get("controller_standby_root"):
+            from .controller_standby import AutomaticStandby
+            self.standby = AutomaticStandby(self)
         self.archive_recoverable = None
         self.archive_gc = None
         self.unsettled_root = False
         self.lock = asyncio.Lock()
-        self.standby = AutomaticStandby(self) if config.get("authority_kind") == "controller" and config.get("controller_standby_root") else None
         self.connection = None
         self.registered_epoch = None
         self.lan_peers = {}
         self.catching_up = set()
         self.push_bases = {}
+        self.join_probes = {}
         self.catchup_progress = dict(phase="idle", completed=0, failures=0)
         self.membership_dirty = False
+        self.publication_membership = None
         self.replication = "unobserved"
         self.health_proof = None
+        self.receipt_delta_peers = {}
         self.replica_blocks = {}
         self.witness_reference_epoch = None
+        self.catchup_reference_epoch = None
         self.confirmed_controller_checkpoint = None
         self.controller_checkpoint_refresh_at = 0
         if self.store.head() is None and config.get("bootstrap_packet"):
@@ -504,6 +507,11 @@ class CheckpointHelper:
         peers = [row for worker, row in workers.items() if worker != self.config["worker_id"]]
         if self.config.get("authority_kind") != "controller" or not peers:
             return workers
+        identities = frozenset(self.replica_key(b, peer) for peer in peers)
+        cached = getattr(self, "publication_membership", None)
+        if (not refresh and not getattr(self, "membership_dirty", False) and cached and cached[0] == identities
+                and time.monotonic() < cached[1]):
+            return cached[2]
         # A successful commit still needs every candidate's exact durable ACK.
         # A stale warm identity therefore fails closed into fresh link discovery.
         if (not refresh and not getattr(self, "membership_dirty", False)
@@ -527,20 +535,25 @@ class CheckpointHelper:
                 except (CheckpointError, ChunkError):
                     # Recover correctly by asking for the actual missing digests.
                     self.replica_blocks.pop(key, None)
-            return {worker: row for worker, row in linked.items()
-                    if (worker, row["worker_incarnation"]) not in self.catching_up
-                    or (worker, row["worker_incarnation"]) in self.push_bases}
-        if not refresh and any(self.replica_key(b, target) not in self.replica_blocks
-                               for worker, target in linked.items() if worker != self.config["worker_id"]):
+            linked = {worker: row for worker, row in linked.items()
+                      if (worker, row["worker_incarnation"]) not in self.catching_up
+                      or (worker, row["worker_incarnation"]) in self.push_bases}
+        elif not refresh and any(self.replica_key(b, target) not in self.replica_blocks
+                                 for worker, target in linked.items() if worker != self.config["worker_id"]):
             observed, linked = await self.status(observation)
-        if not refresh:
+            # Registration is not evidence of usable custody after the exact
+            # helper's status probe failed. Its next contact can restore it.
+            responsive = {row["worker_id"] for row in observed["workers"]
+                          if row.get("status") == 200 and (row.get("result") or {}).get("durable") is True}
+            linked = {worker: row for worker, row in linked.items()
+                      if worker == self.config["worker_id"] or worker in responsive}
             await self.seed_verified_blocks(b, observed, linked)
+        self.publication_membership = (identities, time.monotonic() + 10, linked)
         return linked
 
     async def _chunk_call(self, operation, *args):
-        # Resolving the chunks property takes the checkpoint-store mutex.
-        # Move that lookup into the worker too, so pruning or fsync cannot
-        # block HTTP health and grant handling on the event loop.
+        # Lazy initialization takes the checkpoint-store mutex. Keep both
+        # that lookup and disk I/O off the event loop that serves health.
         return await asyncio.to_thread(
             lambda: getattr(self.store.chunks, operation)(*args))
 
@@ -582,30 +595,69 @@ class CheckpointHelper:
         await self.validate(b)
         return {"receipts": receipts}
 
-    async def store_batch(self, blocks, *, peer=False):
+    async def store_batch(self, blocks, *, peer=False, copy_binding=None):
         if not isinstance(blocks, list) or not 1 <= len(blocks) <= UPLOAD_BATCH_BLOCKS:
             raise CheckpointError("Bounded nonempty checkpoint block batch required")
         # Account for per-block base64 padding without decoding an oversized batch.
         size = 0
         seen = set()
         for block in blocks:
-            if not isinstance(block, dict) or not isinstance(block.get("data"), str):
+            if not isinstance(block, dict):
                 raise CheckpointError("Encoded controller block required")
             digest = valid_digest(block.get("digest"))
-            data = block["data"]
-            if not data or len(data) % 4 or len(data) > ((BLOCK_BYTES + 2) // 3) * 4:
-                raise CheckpointError("Invalid checkpoint block size")
-            padding = 2 if data.endswith("==") else int(data.endswith("="))
-            size += len(data) // 4 * 3 - padding
+            if peer and "copy_v1" in block:
+                length = block.get("bytes")
+                if type(length) is not int or not 0 < length <= BLOCK_BYTES:
+                    raise CheckpointError("Invalid expanded checkpoint block size")
+                size += length
+            else:
+                data = block.get("data")
+                if (not isinstance(data, str) or not data or len(data) % 4 or
+                        len(data) > ((BLOCK_BYTES + 2) // 3) * 4):
+                    raise CheckpointError("Invalid checkpoint block size")
+                padding = 2 if data.endswith("==") else int(data.endswith("="))
+                size += len(data) // 4 * 3 - padding
             if digest in seen or size > UPLOAD_BATCH_BYTES:
                 raise CheckpointError("Duplicate or oversized checkpoint block batch")
             seen.add(digest)
-        return await asyncio.to_thread(lambda: [self.store_block(block, peer=peer) for block in blocks])
+        def persist():
+            decoded = {}
+            base_keys = {}
+            read_base = lru_cache(maxsize=8)(self.store.chunks.get)
+            def expand_copy(block):
+                base = block.get("basis")
+                prefix = block.get("receipt_prefix")
+                if not copy_binding or not isinstance(base, dict) or not isinstance(prefix, str):
+                    raise CheckpointError("Receipt copy lacks a current signed basis")
+                identity = (base.get("service_id"), base.get("sequence"), base.get("digest"), prefix)
+                if identity not in base_keys:
+                    buckets = self.store.receipt_buckets(base, copy_binding)
+                    base_keys[identity] = {b["digest"] for b in buckets.get(prefix, {}).get("blocks", [])}
+                permitted = base_keys[identity]
+                def read(key):
+                    if key not in permitted:
+                        raise CheckpointError("Receipt copy basis has expired")
+                    return read_base(key)
+                return checkpoint_delta.expand(block, read)
+            try:
+                for block in blocks:
+                    decoded[block["digest"]] = (expand_copy(block) if peer and "copy_v1" in block
+                                                else base64.b64decode(block["data"], validate=True))
+            except (CheckpointError, ChunkError):
+                raise
+            except (ValueError, TypeError):
+                raise CheckpointError("Invalid controller block encoding")
+            if peer:
+                return self.store.stage_peer_blocks(decoded)
+            with self.store.lock:
+                return self.store.chunks.put_many(decoded)
+        return await asyncio.to_thread(persist)
 
     async def replicate_chunks(self, b, packet, targets):
         refs = state_blocks(packet["payload"]["state"])
         if refs is not None:
-            results = await asyncio.gather(*(checkpoint_peer.replicate(self, target, b, refs, metrics)
+            receipts = {s["prefix"]: s for s in packet["payload"]["state"]["shards"] if s["kind"] == "_receipt"}
+            results = await asyncio.gather(*(checkpoint_peer.replicate(self, target, b, refs, metrics, receipts, checkpoint_ref(packet))
                                               for target in targets), return_exceptions=True)
             for result in results:
                 if isinstance(result, BaseException):
@@ -626,7 +678,12 @@ class CheckpointHelper:
             raise web.HTTPConflict()
         kind = "checkpoint.get" if op == "get" else "checkpoint.chunk." + op.removeprefix("chunk-").replace("-", "_")
         result = await self.worker_reply(dict(body, type=kind, boot_epoch=epoch, **worker), worker, epoch)
-        return web.json_response(result, status=result["status"])
+        response = web.json_response(result, status=result["status"])
+        if op in ("get", "chunk-get", "chunk-get-many"):
+            # Catch-up pulls return a full manifest and base64-encoded SQLite
+            # shards. Negotiate compression with the peer on that direction too.
+            response.enable_compression()
+        return response
 
     async def fetch_chunks(self, b, packet, source):
         await checkpoint_peer.pull_blocks(self, b, packet, source, legacy_restore=True)
@@ -651,16 +708,71 @@ class CheckpointHelper:
             self.replication = "degraded"
             raise CustodyPending()
 
-    @cached_property
-    def witness_timing(self):
-        return WitnessTiming()
+    def defer_join_probe(self, binding, target, base, sizes):
+        worker = target["worker_id"]
+        key = self.replica_key(binding, target)
+        previous, due, failed_sequence = self.join_probes.get(worker, (None, 0, None))
+        now = time.monotonic()
+        failed = previous == key and failed_sequence is not None
+        if failed and now < due and base["sequence"] <= failed_sequence:
+            # A newer owner root alone cannot establish peer progress.
+            return True
+        known = self.replica_blocks.get(key)
+        # An unknown baseline still receives the normal discovery probe.
+        changed = sizes.keys() - known if known is not None else ()
+        if len(changed) <= UPLOAD_BATCH_BLOCKS and sum(sizes[k] for k in changed) <= UPLOAD_BATCH_BYTES:
+            if failed:
+                del self.join_probes[worker]
+            return False
+        # A newer verified peer base may still require many batches. The
+        # independent pull stays active. Reassess certified one-batch deltas
+        # immediately, without extending the existing periodic probe deadline.
+        if previous == key and now < due:
+            return True
+        # Periodically check a large delta for blocks already staged by the
+        # independent pull, even before the next complete root is acknowledged.
+        self.join_probes[worker] = key, now + CATCHUP_LARGE_PROBE_S, None
+        return previous != key
+
+    async def custody_targets(self, b, packet, targets, joining, reaffirm):
+        selected = targets
+        if targets and joining and getattr(self, "archive", None):
+            sizes = state_blocks(packet["payload"]["state"]) or {}
+            selected = []
+            for target in targets:
+                base = joining.get((target["worker_id"], target["worker_incarnation"]))
+                if base is None or not self.defer_join_probe(b, target, base, sizes):
+                    selected.append(target)
+        try:
+            await self.ensure_remote_custody(b, packet, selected, reaffirm)
+        except CustodyPending:
+            if targets and not selected:
+                # The archive is unavailable. Only a real peer ACK can admit
+                # this root, with normal grant, transfer and witness checks.
+                return targets
+            raise
+        return selected
+
+    def witness_publication(self, body, packet, b, *, require_all):
+        if (require_all or body["targets"] or self.config.get("authority_kind") != "controller"
+                or self.witness_reference_epoch != b["boot_epoch"]):
+            return body
+        ref = checkpoint_ref(packet)
+        lagging = getattr(self, "catching_up", ())
+        if lagging and (getattr(self, "catchup_reference_epoch", None) != b["boot_epoch"]
+                        or getattr(self, "archive_recoverable", None) != (b, ref)):
+            return body
+        payload = packet["payload"]
+        publication = dict(body, checkpoint=ref, witness_reference={
+            "scope_digest": payload["scope_digest"], "previous_digest": payload["previous_digest"]})
+        if lagging:
+            # Each peer independently fetches the signed packet and all of its
+            # bytes. Only a sealed archive of this exact root can stand in now.
+            publication["catchup_reference"] = dict(archived=ref, workers=[
+                dict(worker_id=worker, worker_incarnation=incarnation) for worker, incarnation in sorted(lagging)])
+        return publication
 
     async def publish_packet(self,b,packet,workers=None,require_all=False,*,reaffirm=None):
-        ref = checkpoint_ref(packet)
-        with self.witness_timing.window(checkpoint_sequence=ref["sequence"]):
-            return await self._publish_packet(b,packet,workers,require_all,reaffirm=reaffirm)
-
-    async def _publish_packet(self,b,packet,workers,require_all,*,reaffirm):
         await self.validate(b)
         controller = self.config.get("authority_kind") == "controller"
         if workers is None:
@@ -678,31 +790,53 @@ class CheckpointHelper:
             raise Fault("Witness restart requires every configured replica",503)
         body={"binding":b,"local_durable":True,
               "checkpoint":dict(checkpoint_ref(packet),package=packet),"targets":targets}
-        async def replicate(publication, recipients):
+        chunks_ready = False
+        async def replicate(publication, recipients, *, transfer_budget=None):
+            nonlocal chunks_ready
             if recipients:
-                await self.replicate_chunks(b, packet, recipients)
-            witness_mark("peer_blocks")
-            result = await self.transport.request("/api/service-checkpoints/replicate", publication)
-            witness_mark("remote_witness")
-            return result
+                with metrics.checkpoint_stage("replicate_chunks"):
+                    await asyncio.wait_for(self.replicate_chunks(b, packet, recipients), transfer_budget)
+                chunks_ready = True
+            with metrics.checkpoint_stage("replicate_request"):
+                return await self.transport.request("/api/service-checkpoints/replicate", publication)
 
-        witness_mark("membership")
         acknowledged_targets = targets
+        attempted_reference = False
+        archive_probe = None
+        transfer_budget = None
+        # Capture the scheduled retry before custody_targets advances its
+        # deadline. Fresh, unknown and normally responsive peers go first alone.
+        due_peer = None
+        if len(targets) == 1 and joining and getattr(self, "archive", None):
+            peer = targets[0]
+            probe = self.join_probes.get(peer["worker_id"])
+            if ((peer["worker_id"], peer["worker_incarnation"]) in joining and probe
+                    and probe[0] == self.replica_key(b, peer) and time.monotonic() >= probe[1]):
+                due_peer = peer
         try:
-            await self.ensure_remote_custody(b, packet, targets, reaffirm)
-            witness_mark("independent_custody")
-            publication = body
-            if (controller and not targets and not require_all and not getattr(self, "catching_up", ())
-                    and self.witness_reference_epoch == b["boot_epoch"]):
-                payload = packet["payload"]
-                publication = dict(body, checkpoint=checkpoint_ref(packet),
-                    witness_reference={"scope_digest": payload["scope_digest"],
-                                       "previous_digest": payload["previous_digest"]})
+            with metrics.checkpoint_stage("ensure_remote_custody"):
+                targets = await self.custody_targets(b, packet, targets, joining, reaffirm)
+            acknowledged_targets = targets
+            body["targets"] = targets
+            publication = self.witness_publication(body, packet, b, require_all=require_all)
+            attempted_reference = "witness_reference" in publication
             joining_peer = any((t["worker_id"], t["worker_incarnation"]) in joining for t in targets)
             # Bound both the block transfer and the remote root receipt for a
             # speculative rejoin. A timeout alone never certifies byte custody.
             timeout = CATCHUP_PUSH_BUDGET_S if joining_peer else None
-            reply = await asyncio.wait_for(replicate(publication, targets), timeout)
+            if due_peer and targets == [due_peer]:
+                # Keep one witness CAS. Stage the exact fallback in parallel with
+                # this periodic rejoin attempt, which previously cost its entire
+                # transfer budget before independent archive custody could start.
+                archive_probe = asyncio.create_task(self.ensure_remote_custody(b, packet, [], reaffirm))
+            # A registered replica can stall before it has received the bytes.
+            # Bound only that transfer. Once the witness request starts it may
+            # already have committed, even if its reply takes longer.
+            if (controller and not require_all and len(targets) == 1 and not joining_peer
+                    and getattr(self, "archive", None)
+                    and self.config.get("replication_policy", "available-peers") == "available-peers"):
+                transfer_budget = ACTIVE_PEER_TRANSFER_BUDGET_S
+            reply = await asyncio.wait_for(replicate(publication, targets, transfer_budget=transfer_budget), timeout)
             self.replication="complete" if len(targets)+1==len(self.config["replica_workers"]) else "degraded"
         except CustodyPending:
             raise
@@ -715,15 +849,48 @@ class CheckpointHelper:
                     raise CheckpointError("Unsupported controller replication policy")
                 # Refresh exact identities. Retry regular members. A peer that
                 # is still catching up may use independent custody for this root.
+                # Do not repeat a timed-out transfer to the same incarnation
+                # before trying independent archive custody for this exact root.
+                failed_peer = targets[0] if len(targets) == 1 and (
+                        isinstance(failure, (OSError, asyncio.TimeoutError))
+                        or getattr(failure, "status", 0) in (502, 503, 504, 507)) else None
+                if failed_peer and not chunks_ready:
+                    base = joining.get((failed_peer["worker_id"], failed_peer["worker_incarnation"]))
+                    if base is not None:
+                        self.join_probes[failed_peer["worker_id"]] = (
+                            self.replica_key(b, failed_peer), time.monotonic() + CATCHUP_LARGE_PROBE_S, base["sequence"])
                 current_workers = await self.publication_workers(b, refresh=True)
-                full_peer = targets[0] if len(targets) == 1 and getattr(failure, "status", 0) == 507 else None
                 acknowledged_targets = [row for worker,row in current_workers.items()
-                                        if worker != self.config["worker_id"] and row != full_peer and not (
+                                        if worker != self.config["worker_id"] and row != failed_peer and not (
                                             (worker, row["worker_incarnation"]) in joining and
                                             (worker, row["worker_incarnation"]) in self.catching_up)]
-                await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
-                witness_mark("fallback_custody")
-                reply = await replicate(dict(body, targets=acknowledged_targets), acknowledged_targets)
+                try:
+                    with metrics.checkpoint_stage("ensure_remote_custody"):
+                        if archive_probe is not None and not acknowledged_targets:
+                            await archive_probe
+                        else:
+                            await self.ensure_remote_custody(b, packet, acknowledged_targets, reaffirm)
+                except CustodyPending:
+                    if (transfer_budget is None or chunks_ready or acknowledged_targets
+                            or not isinstance(failure, asyncio.TimeoutError)
+                            or current_workers.get(failed_peer["worker_id"]) != failed_peer):
+                        raise
+                    # No archive proof. The same still-registered peer may be the
+                    # only independent copy. Require its verified transfer and ACK.
+                    await self.validate(b)
+                    acknowledged_targets = [failed_peer]
+                finally:
+                    cached = getattr(self, "publication_membership", None)
+                    if failed_peer and cached and failed_peer not in acknowledged_targets:
+                        self.publication_membership = (cached[0], cached[1],
+                            {worker: row for worker, row in cached[2].items() if row != failed_peer})
+                publication = dict(body, targets=acknowledged_targets)
+                if not attempted_reference and getattr(self, "catching_up", ()):
+                    publication = self.witness_publication(publication, packet, b, require_all=False)
+                # If metadata-only admission was rejected or its reply was lost,
+                # use the same signed packet after refreshing membership. Never
+                # advance locally on an ambiguous coordinator response.
+                reply = await replicate(publication, acknowledged_targets)
                 self.replication = ("complete" if len(acknowledged_targets) + 1 ==
                     len(self.config["replica_workers"]) else "degraded")
             else:
@@ -732,6 +899,10 @@ class CheckpointHelper:
                                                    dict(body,targets=[]))
                 self.replication="degraded"
                 acknowledged_targets = []
+        finally:
+            if archive_probe is not None:
+                archive_probe.cancel()
+                await asyncio.gather(archive_probe, return_exceptions=True)
         await self.validate(b)
         reference = checkpoint_ref(packet)
         if (reply.get("binding")!=b or not same_ref(reply.get("head"),reference)
@@ -771,10 +942,11 @@ class CheckpointHelper:
                                     lagging=bool(getattr(self, "catching_up", ())))
         else:
             await asyncio.to_thread(self.store.published, reference)
-        witness_mark("local_retention")
         if controller:
             self.witness_reference_epoch = (b["boot_epoch"]
                 if reply.get("owner_only_witness_reference") is True else None)
+            self.catchup_reference_epoch = (b["boot_epoch"]
+                if reply.get("archived_catchup_reference") is True else None)
             if archived:
                 self.replication = "archived"
                 if (self.archive_gc is None or self.archive_gc.done()) and time.monotonic() >= self.archive.collect_at:
@@ -789,84 +961,153 @@ class CheckpointHelper:
             self.controller_checkpoint_refresh_at = time.monotonic() + 60
         return reply
 
-    async def prepare(self,request):
-        standby=getattr(self,"standby",None)
+    async def prepare(self, request):
+        standby = getattr(self, 'standby', None)
         if standby:
-            # A stale retry must not terminate current passive maintenance.
-            await self.validate(binding(request.get("binding")))
+            await self.validate(binding(request.get('binding')))
             async with standby.preparation():
-                return await self._prepare(request,standby)
-        return await self._prepare(request,None)
+                return await self._prepare(request, standby)
+        if self.config.get("authority_kind") == "controller":
+            await self.validate(binding(request.get("binding")))
+            if await asyncio.to_thread(prepared_seed_marker, self.config["authority_home"]):
+                return await self._prepare(request, None)
+        return await self._prepare_without_standby(request)
 
-    async def _prepare(self,request,standby):
-        b=binding(request.get("binding"))
+    async def _prepare_without_standby(self, request):
+        b = binding(request.get('binding'))
+        await self.validate(b)
         async with self.lock:
-            await self.validate(b)
-            prior=await asyncio.to_thread(self.store.receipt,request)
-            phase=await asyncio.to_thread(self.store.phase)
-            if prior and phase and phase["binding"]==b:
-                if standby:
-                    await prepare_disk(standby.replay,b,phase["checkpoint"])
-                elif self.config.get("authority_kind") == "controller":
-                    await asyncio.to_thread(verify_replayed_prepare, self.config["authority_home"], b, phase["checkpoint"])
+            prior = await asyncio.to_thread(self.store.receipt, request)
+            phase = await asyncio.to_thread(self.store.phase)
+            if prior and phase and (phase['binding'] == b):
                 await self.validate(b)
                 return prior
-            observed,workers=await self.status()
-            head=observed.get("head")
-            heads={}
-            for row in observed.get("workers",[]):
-                if row.get("status")!=200 or row.get("result",{}).get("durable") is not True:
+            observed, workers = await self.status()
+            head = observed.get('head')
+            heads = {}
+            for row in observed.get('workers', []):
+                if row.get('status') != 200 or row.get('result', {}).get('durable') is not True:
                     continue
-                ref=row.get("checkpoint")
-                retained=row.get("result",{}).get("retained",[])
+                ref = row.get('checkpoint')
+                retained = row.get('result', {}).get('retained', [])
                 if head:
-                    ref=next((v for v in [ref]+retained if same_ref(v,head)),ref)
+                    ref = next((v for v in [ref] + retained if same_ref(v, head)), ref)
                 if ref:
-                    heads[row["worker_id"]]=ref
-            own=await asyncio.to_thread(self.store.head)
+                    heads[row['worker_id']] = ref
+            own = await asyncio.to_thread(self.store.head)
             if own:
                 try:
                     local_packet = await asyncio.to_thread(self.store.packet)
-                    await asyncio.to_thread(self.store.require_chunks, local_packet["payload"]["state"])
+                    await asyncio.to_thread(self.store.require_chunks, local_packet['payload']['state'])
                 except CheckpointError:
                     own = None
             if own:
                 if head:
-                    local_refs=await asyncio.to_thread(self.store.retained)
-                    own=next((v for v in local_refs if same_ref(v,head)),own)
-                heads[self.config["worker_id"]]=own
-            if (head and head.get("boot_epoch") == b["boot_epoch"] and self.archive and not any(same_ref(ref, head) for ref in heads.values())):
-                heads[self.config["worker_id"]] = await self.archive.restore(b, head)
-            selected=select_current(self.config["service_id"],head,heads,
-                                    self.config["replica_workers"],b["boot_epoch"])
-            ref=selected["head"]
+                    local_refs = await asyncio.to_thread(self.store.retained)
+                    own = next((v for v in local_refs if same_ref(v, head)), own)
+                heads[self.config['worker_id']] = own
+            if head and head.get('boot_epoch') == b['boot_epoch'] and self.archive and (not any((same_ref(ref, head) for ref in heads.values()))):
+                heads[self.config['worker_id']] = await self.archive.restore(b, head)
+            selected = select_current(self.config['service_id'], head, heads, self.config['replica_workers'], b['boot_epoch'])
+            ref = selected['head']
             try:
                 try:
-                    packet=await asyncio.to_thread(self.store.get,ref)
+                    packet = await asyncio.to_thread(self.store.get, ref)
                 except CheckpointError:
-                    source=workers.get(selected["source"])
+                    source = workers.get(selected['source'])
                     if source is None:
-                        raise Fault("Current checkpoint source is unavailable",503)
-                    reply=await self.transport.request("/api/service-checkpoints/get",{
-                        "service_id":self.config["service_id"],"worker":source,"checkpoint":ref})
-                    if not same_ref(reply.get("checkpoint"),ref) or reply.get("status")!=200:
-                        raise Fault("Checkpoint reply does not match selected witness",503)
-                    packet=reply["result"]["package"]
-                await self.fetch_chunks(b, packet, workers.get(selected["source"]))
-                await asyncio.to_thread(self.store.retain,packet)
+                        raise Fault('Current checkpoint source is unavailable', 503)
+                    reply = await self.transport.request('/api/service-checkpoints/get', {'service_id': self.config['service_id'], 'worker': source, 'checkpoint': ref})
+                    if not same_ref(reply.get('checkpoint'), ref) or reply.get('status') != 200:
+                        raise Fault('Checkpoint reply does not match selected witness', 503)
+                    packet = reply['result']['package']
+                await self.fetch_chunks(b, packet, workers.get(selected['source']))
+                await asyncio.to_thread(self.store.retain, packet)
             except (Fault, CheckpointError, ChunkError, ClientError, OSError, asyncio.TimeoutError):
-                # A peer can disconnect between its custody receipt and the download.
-                if not self.archive or not head or not same_ref(head, ref):
+                if not self.archive or not head or (not same_ref(head, ref)):
                     raise
                 await self.archive.restore(b, head)
                 packet = await asyncio.to_thread(self.store.get, ref)
             await self.validate(b)
-            target, routing = (await asyncio.to_thread(standby.choose,b,ref,packet) if standby else (self.config,None))
+            await asyncio.to_thread(lambda: restore_state(self.config['authority_home'], self.config['private_dir'], packet, self.config, self.store.chunks.get))
+            await self.validate(b)
+            await asyncio.to_thread(self.store.select_witnessed, ref)
+            if self.config.get('authority_kind') == 'controller':
+                await self.seed_verified_blocks(b, observed, workers)
+                if not selected['reestablish']:
+                    responsive = {row['worker_id'] for row in observed['workers'] if row.get('status') == 200 and (row.get('result') or {}).get('durable') is True}
+                    workers = {worker: target for worker, target in workers.items() if worker == self.config['worker_id'] or worker in responsive}
+            await self.publish_packet(b, packet, workers, require_all=selected['reestablish'], reaffirm=ref if head and same_ref(head, ref) else None)
+            await self.validate(b)
+            return await asyncio.to_thread(self.store.prepare, request, ref)
+
+    async def _prepare(self, request, standby):
+        b = binding(request.get('binding'))
+        async with self.lock:
+            await self.validate(b)
+            prior = await asyncio.to_thread(self.store.receipt, request)
+            phase = await asyncio.to_thread(self.store.phase)
+            if prior and phase and (phase['binding'] == b):
+                if standby:
+                    await prepare_disk(standby.replay, b, phase['checkpoint'])
+                elif self.config.get('authority_kind') == 'controller':
+                    await asyncio.to_thread(verify_replayed_prepare, self.config['authority_home'], b, phase['checkpoint'])
+                await self.validate(b)
+                return prior
+            observed, workers = await self.status()
+            head = observed.get('head')
+            heads = {}
+            for row in observed.get('workers', []):
+                if row.get('status') != 200 or row.get('result', {}).get('durable') is not True:
+                    continue
+                ref = row.get('checkpoint')
+                retained = row.get('result', {}).get('retained', [])
+                if head:
+                    ref = next((v for v in [ref] + retained if same_ref(v, head)), ref)
+                if ref:
+                    heads[row['worker_id']] = ref
+            own = await asyncio.to_thread(self.store.head)
+            if own:
+                try:
+                    local_packet = await asyncio.to_thread(self.store.packet)
+                    await asyncio.to_thread(self.store.require_chunks, local_packet['payload']['state'])
+                except CheckpointError:
+                    own = None
+            if own:
+                if head:
+                    local_refs = await asyncio.to_thread(self.store.retained)
+                    own = next((v for v in local_refs if same_ref(v, head)), own)
+                heads[self.config['worker_id']] = own
+            if head and head.get('boot_epoch') == b['boot_epoch'] and self.archive and (not any((same_ref(ref, head) for ref in heads.values()))):
+                heads[self.config['worker_id']] = await self.archive.restore(b, head)
+            selected = select_current(self.config['service_id'], head, heads, self.config['replica_workers'], b['boot_epoch'])
+            ref = selected['head']
+            try:
+                try:
+                    packet = await asyncio.to_thread(self.store.get, ref)
+                except CheckpointError:
+                    source = workers.get(selected['source'])
+                    if source is None:
+                        raise Fault('Current checkpoint source is unavailable', 503)
+                    reply = await self.transport.request('/api/service-checkpoints/get', {'service_id': self.config['service_id'], 'worker': source, 'checkpoint': ref})
+                    if not same_ref(reply.get('checkpoint'), ref) or reply.get('status') != 200:
+                        raise Fault('Checkpoint reply does not match selected witness', 503)
+                    packet = reply['result']['package']
+                await self.fetch_chunks(b, packet, workers.get(selected['source']))
+                await asyncio.to_thread(self.store.retain, packet)
+            except (Fault, CheckpointError, ChunkError, ClientError, OSError, asyncio.TimeoutError):
+                if not self.archive or not head or (not same_ref(head, ref)):
+                    raise
+                await self.archive.restore(b, head)
+                packet = await asyncio.to_thread(self.store.get, ref)
+            await self.validate(b)
+            target, routing = await asyncio.to_thread(standby.choose, b, ref, packet) if standby else (self.config, None)
             held = contextlib.ExitStack()
-            home = target["authority_home"]
+            home = target['authority_home']
             try:
                 directory_fd = await prepare_disk(held.enter_context, preparing_home(home)) if standby else None
-                seeded = target.get("authority_kind") == "controller" and await prepare_disk(claim_seed, home, directory_fd)
+                seeded = target.get('authority_kind') == 'controller' and await prepare_disk(claim_seed, home, directory_fd)
+
                 def open_sealed():
                     locked = open_handoff(target, packet, self.store.chunks.get)
                     if locked:
@@ -874,28 +1115,28 @@ class CheckpointHelper:
                     return locked
                 locked = await prepare_disk(open_sealed) if seeded else None
                 if not locked:
-                    await prepare_disk(lambda: restore_state(
-                        target["authority_home"], target["private_dir"],
-                        packet, target, self.store.chunks.get))
+                    await prepare_disk(lambda: restore_state(target['authority_home'], target['private_dir'], packet, target, self.store.chunks.get))
                 await self.validate(b)
-                await prepare_disk(self.store.select_witnessed,ref)
-                if self.config.get("authority_kind") == "controller":
+                await prepare_disk(self.store.select_witnessed, ref)
+                if self.config.get('authority_kind') == 'controller':
                     await self.seed_verified_blocks(b, observed, workers)
+                    if not selected['reestablish']:
+                        responsive = {row['worker_id'] for row in observed['workers'] if row.get('status') == 200 and (row.get('result') or {}).get('durable') is True}
+                        workers = {worker: target for worker, target in workers.items() if worker == self.config['worker_id'] or worker in responsive}
                 if locked:
                     await prepare_disk(locked.check)
-                await self.publish_packet(b,packet,workers,require_all=selected["reestablish"],
-                                          reaffirm=ref if head and same_ref(head, ref) else None)
+                await self.publish_packet(b, packet, workers, require_all=selected['reestablish'], reaffirm=ref if head and same_ref(head, ref) else None)
                 await self.validate(b)
                 if locked:
                     await prepare_disk(locked.check)
                 if seeded:
-                    await prepare_disk(record_validated_seed, target["authority_home"], b, ref["digest"], directory_fd)
+                    await prepare_disk(record_validated_seed, target['authority_home'], b, ref['digest'], directory_fd)
                     await self.validate(b)
                 if standby:
-                    await prepare_disk(standby.intent,routing)
-                response=await prepare_disk(self.store.prepare,request,ref)
+                    await prepare_disk(standby.intent, routing)
+                response = await prepare_disk(self.store.prepare, request, ref)
                 if standby:
-                    await prepare_disk(standby.finish,routing)
+                    await prepare_disk(standby.finish, routing)
                 return response
             finally:
                 await prepare_disk(held.close)
@@ -956,7 +1197,8 @@ class CheckpointHelper:
                     if (payload.get("previous_digest") != base["digest"] or payload.get("state") != state
                             or payload.get("binding") != b):
                         await asyncio.to_thread(self.store.select_witnessed, base)
-            packet=await asyncio.to_thread(self.store.advance,state,b)
+            with metrics.checkpoint_stage("local_checkpoint"):
+                packet=await asyncio.to_thread(self.store.advance,state,b)
             ref = checkpoint_ref(packet)
             workers = None
             if self.confirmed_controller_checkpoint == (b, ref):
@@ -1120,10 +1362,13 @@ class CheckpointHelper:
                         raise CheckpointError("Invalid bounded block upload")
                     reply["result"] = await asyncio.to_thread(self.store_block, block, peer=True)
                 elif message["type"] == "checkpoint.chunk.put_many":
-                    reply["result"] = {"receipts": await self.store_batch(message.get("blocks"), peer=True)}
+                    reply["result"] = {"receipts": await self.store_batch(message.get("blocks"), peer=True, copy_binding=b)}
                 elif message["type"] == "checkpoint.chunk.get_many":
                     reply["result"] = {"blocks": await asyncio.to_thread(
-                        checkpoint_peer.read_batch, self, message.get("blocks"))}
+                        checkpoint_peer.read_batch, self, message.get("blocks"),
+                        binding=b if all(b.get(k) == v for k, v in worker.items()) else None,
+                        reference=message.get("offered_checkpoint"), session=worker,
+                        receipt_basis=message.get("receipt_basis"))}
                 elif message["type"] == "checkpoint.chunk.get":
                     key = valid_digest(message.get("chunk", {}).get("digest"))
                     raw = await self._chunk_call("get", key)
@@ -1168,6 +1413,9 @@ class CheckpointHelper:
                 reply["result"]["retained"]=await asyncio.to_thread(self.store.retained)
             else:
                 raise Fault("Unknown helper operation",400)
+            if message.get("receipt_copy_v1") is True and message["type"] in (
+                    "checkpoint.get", "checkpoint.chunk.missing", "checkpoint.chunk.put_many"):
+                reply["result"]["receipt_copy_v1"] = True
         except (CheckpointError,ChunkError,Fault,KeyError,TypeError,ValueError) as error:
             reply.update(status=getattr(error,"status",409),error=str(error),result={})
         except (asyncio.TimeoutError,OSError):
@@ -1209,7 +1457,8 @@ class CheckpointHelper:
                     heartbeat=15,compress=15,max_msg_size=MAX_BODY) as ws:
                     await ws.send_json(dict(type="register",
                         service_id=self.config["service_id"], **checkpoint_peer.advertisement(self.config),
-                        **({"membership_updates": True, "pull_catchup": True} if self.config.get("authority_kind") == "controller" else {}), **worker))
+                        **({"membership_updates": True, "pull_catchup": True} if self.config.get("authority_kind") == "controller"
+                           else {"scoped_checkpoint_gc": True}), **worker))
                     registered=await ws.receive_json(timeout=self.config.get("request_timeout_s",15))
                     if (not isinstance(registered,dict) or registered.get("type")!="registered" or
                             registered.get("protocol")!=PROTOCOL or
@@ -1355,6 +1604,7 @@ class AuthorityDaemon:
         self.connected=False
         self.events=None
         self.confirmed_controller_publication = None
+        self.confirmed_scoped_publication = None
         self.read_only_checkpoint = None
         self.controller_publication_refresh_at = 0
         self.execution = ManagedExecution(self) if controller else None
@@ -1393,7 +1643,8 @@ class AuthorityDaemon:
             # even when snapshot construction already consumed the dirty list.
             self.confirmed_controller_publication = None
             metrics.publish_attempt()
-            result = await publish_controller(self)
+            with metrics.checkpoint_stage("publish_controller"):
+                result = await publish_controller(self)
             # This snapshot came from the exact transaction that constructed
             # the root. Tell the router only after its durable publication.
             for publisher in getattr(self.authority, "stream_publishers", {}).values():
@@ -1403,7 +1654,20 @@ class AuthorityDaemon:
             self.controller_publication_refresh_at = time.monotonic() + 60
             return result
         state, streams = await asyncio.to_thread(self.authority.publication_snapshot)
-        result = await self.helper("publish", state=state)
+        # Scoped snapshots are independent complete record sets. The signed
+        # helper receipt is reusable only for that exact state and grant. A
+        # periodic refresh still brings an idle, rejoining replica up to date.
+        confirmed = self.confirmed_scoped_publication
+        if (confirmed and confirmed["binding"] == self.binding and confirmed["state"] == state
+                and time.monotonic() < confirmed["refresh_at"]):
+            result = confirmed["receipt"]
+        else:
+            # A timed-out publish may have advanced the witness. Invalidate
+            # before awaiting it, even if a later mutation restores old values.
+            self.confirmed_scoped_publication = None
+            result = await self.helper("publish", state=state)
+            self.confirmed_scoped_publication = dict(binding=dict(self.binding), state=state,
+                refresh_at=time.monotonic() + 60, receipt=result)
         for publisher in self.authority.stream_publishers.values():
             publisher.published(streams)
         return result
@@ -1514,6 +1778,9 @@ class AuthorityDaemon:
             # for its durability fence. Snapshot-only diagnostics stay available.
             if passive and message.get("type") == "call" and message["envelope"].get("operation") == "cap.status":
                 result = await execution.status_read(message["envelope"])
+            elif envelope.get("operation") == "cap.registrations":
+                # Providers can persist these revisions as recovery evidence.
+                result = await execution.handout(self.apply_controller_request, message, deadline)
             elif passive:
                 result = await execution.read(self.apply_controller_request, message)
             else:
@@ -1521,14 +1788,20 @@ class AuthorityDaemon:
         elif self.authority_request_band(message) == "event_management":
             result = await asyncio.shield(self.event_operation(lambda: self.apply_controller_request(message)))
         else:
-            writer_entered_ms = epoch_ms()
             result, sequence, witnessed = await execution.write(resource_key(message),
                 lambda: self.apply_controller_request(message), message=message, deadline=deadline)
             if hands_out_work(message):
-                if not await execution.wait_for(execution.required_witness(execution.scope_keys(message, result))):
+                keys = (execution.action_keys(message, result) if envelope.get("operation") == "provider.claim"
+                        and result.get("state") == "claimed" else execution.scope_keys(message, result))
+                if not await execution.wait_for(execution.required_witness(keys)):
                     raise Fault("Witnessed work is pending", 503)
-            elif witnessed and not await execution.wait_for_write(sequence, envelope, writer_entered_ms):
+            elif witnessed and not terminal_outcome(result) and not await execution.wait_for(sequence):
+                if envelope.get("operation") in REGISTRATION_WRITES:
+                    # Native clients consume a successful result as a CAS receipt.
+                    raise Fault("Offer registration is awaiting its durable checkpoint", 503)
                 reply.update(status=202, durability="durability_pending")
+        if terminal_outcome(result):
+            await execution.confirm_completion(result["id"])
         if not passive:
             self.require_effect()
         reply[field] = result
@@ -1701,7 +1974,7 @@ class AuthorityDaemon:
     def authority_request_band(message):
         envelope = message.get("envelope") or {}
         operation = envelope.get("operation", "")
-        if operation in ('cap.read', 'cap.read_many'):
+        if operation == 'cap.read':
             return 'fresh_consumer'
         if operation == 'provider.read.wait':
             return 'fresh_provider_wait'
@@ -1726,7 +1999,7 @@ class AuthorityDaemon:
         if operation == "cap.submit":
             return "submission"
         if operation in ("provider.claim", "provider.result", "provider.reconcile",
-                         "provider.custody", "cap.heartbeat", "agent.progress"):
+                         "provider.custody", "cap.heartbeat", "agent.progress", "provider.stream_window.pulse"):
             return "provider_progress"
         if operation == "stream.open":
             return "stream_open"
@@ -1888,16 +2161,9 @@ async def serve(config,role):
                     request.headers.get("Authorization", ""), "Bearer " + instance.token):
                 raise web.HTTPUnauthorized()
             values = metrics.snapshot()
-            if request.query.get("witness") == "1":
-                if role == "helper":
-                    values["checkpoint_witness_timing"] = instance.witness_timing.snapshot()
-                elif instance.execution is not None:
-                    execution = instance.execution
-                    values["checkpoint_witness_timing"] = dict(execution.witness_timing.snapshot(),
-                                                              current_seq=execution.sequence, published_seq=execution.published)
             if role == "helper":
                 values["checkpoint_catchup"] = dict(instance.catchup_progress)
-                if instance.standby:
+                if instance.standby is not None:
                     values["checkpoint_standby"] = dict(instance.standby.status)
                 values["checkpoint_storage"] = await asyncio.to_thread(instance.store.staging_status)
             return web.json_response(dict(role=role, **values),
@@ -1959,7 +2225,7 @@ async def serve(config,role):
                     tasks.append(asyncio.create_task(instance.event_loop()))
             elif config.get("authority_kind") == "controller":
                 tasks.append(asyncio.create_task(instance.watch_checkpoint_health()))
-                if instance.standby:
+                if instance.standby is not None:
                     tasks.append(asyncio.create_task(instance.standby.loop()))
                 if instance.archive and config.get("checkpoint_archive_seed") is True:
                     tasks.append(asyncio.create_task(instance.archive.seed_loop()))
@@ -1994,3 +2260,34 @@ def main():
 
 if __name__=="__main__":
     main()
+
+from .controller_standby import AutomaticStandby
+from .controller_seed_seal import open_handoff
+from .controller_prestage import claim_seed, preparing_home, record_validated_seed, verify_replayed_prepare
+async def prepare_disk(function, *args):
+    """Finish an in-flight filesystem operation before releasing the preparation lock."""
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
+
+
+def prepared_seed_marker(home):
+    import stat
+    try:
+        record = (pathlib.Path(home) / "controller-standby.json").lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1:
+        raise CheckpointError("Private standby marker must be a regular private file")
+    return True

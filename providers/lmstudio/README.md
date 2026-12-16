@@ -23,6 +23,17 @@ support. The consolidated controller preserves that filter together with HA,
 without changing default ChatGPT/Grok routing. Its regression test checks both
 the named LM Studio receiver and the default ChatGPT receiver.
 
+A headless Mac can instead use a dedicated signed site peer. Enroll its public
+key with `peer.trust`, granting only `delegation.target:lmstudio`,
+`delegation.worker.feed`, `delegation.worker.get`, `delegation.worker.claim` and
+`delegation.worker.complete`. Keep the private RSA key in the agent's
+mode-0600 `delegation-key.pem`. Set `delegation-peer.json` to an object with the
+site ID in `site`, the enrolled fingerprint in `actor`, and the HTTPS managed
+runtime call URL in `url`. The installed Mac terminal runtime must support that
+signed route. Restart the agent. It resumes its SQLite feed cursor, checks the
+current invitation and renews its claim during inference. Revoking the peer
+disables this route.
+
 For coding, LM Studio's OpenAI-compatible tool-calling endpoint chooses tools.
 The adapter executes them through the local MCP server. The official filesystem
 server provides reads, searches, edits, writes, directory operations, and moves.
@@ -104,11 +115,20 @@ The ownership review on 2026-11-04 stopped after a 9,961-token prompt filled
 its 16,384-token loaded window (server n_tokens=16383, truncated=1), despite
 max_tokens=-1. Output-token limits and the model's loaded context are separate.
 
-Text-only requests now run through context_recovery.py and context_memory.py.
+By default, text-only requests run through context_recovery.py and context_memory.py.
 The existing shared ModelRuntime admission covers discovery, memory measurement,
 model resize, prediction and verification, preserving LLM/image serialization.
 The requested task model is preserved and different-model replies are rejected.
 Installations without the optional coordinator keep standalone loading behavior.
+
+A BPMN activity requesting a structured, text-only workflow reply can set
+`context.direct_inference` to `{"reasoning":"off"}`. It may supply a positive
+`max_output_tokens` alongside `reasoning` for that activity. This uses stateless
+native LM Studio chat on the same admitted model with no integrations. The
+adapter checks a single final JSON object against the workflow's closed, flat
+schema. Supported property types are string, integer, number, boolean and
+null. The receipt records the actual model and native token counts, including
+confirmation of zero reasoning tokens.
 
 On macOS every admitted request chooses **32K or 64K** from fresh RAM and memory
 pressure measurements, never from the previous request's remembered capacity.

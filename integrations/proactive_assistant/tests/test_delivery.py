@@ -6,6 +6,7 @@ from biomerte import assistant_support as a,process,providers,authorization
 from biomerte.api import Context
 from biomerte.store import Fault,digest
 from biomerte.assistant_routing import select
+from configuration_fixture import ConfigurationFixture
 
 CFG={'observation_policy':{'mode':'events_only'},'operator_approved':True,'context_bytes':1000000,'model':'qwen3.5-9b','model_aliases':['qwen3.5-9b'],'protocol_contracts':['agent.lmstudio.delegate:1','human.decision:1'],'required_contracts':['human.decision:1'],'resources':{'workspace':'workspace.mac.test','git':'git.mac.test'},'controller_home':'/isolated/test/home','python_executable':'python3','container_runner_path':'/isolated/runner.py','workspace_template':'linux-basic@1','workspace_templates':['linux-basic@1','esp-idf@2'],'gitlab_url':'https://git.example:8443','systems':[{'id':'builtin.echo','dependencies':[]}],'protected_components':['authorization','governance','execution','supervision'],'trusted_verifier_revision':'known-good','trusted_verifier_component':'verifier'}
 class Delivery(unittest.TestCase):
@@ -17,6 +18,7 @@ class Delivery(unittest.TestCase):
  def execute(self,fn):return self.tx.execute(fn)
  def frame(self):return {'context':{},'evidence_refs':[],'findings':[],'goal':{'description':'test','criteria':[{'path':'x','operator':'eq','expected':1}]},'_runtime':copy.deepcopy(self.ctx.workflow),'harm_status':'none'}
  def install(self):
+  self.config_fixture=ConfigurationFixture(self.app)
   for name in json.loads((R/'import-order.json').read_text()):
    graph=json.loads((R/'compiled'/(name.split('.')[-1]+'.json')).read_text());self.app.call('process.publish',{'name':name,'graph':graph},'publish-'+name)
  def r(self):
@@ -31,8 +33,8 @@ class Delivery(unittest.TestCase):
  def grant(self,tx,p,id='grant'):
   row={'id':id,'state':'active','proposal_revision':p['revision'],'proposal_digest':digest(p),'allowed_actions':[p['action']],'proposal':p,'scope':'single','request_id':'request','response_id':'response','decision_id':'decision'}
   tx.put('authorization_requests','request',{'id':'request','proposal_digest':digest(p)});tx.put('authorization_grants',id,row);return row
- def test_all_50_import_through_native_engine(self):
-  self.install();self.assertEqual(len(self.execute(lambda tx:tx.rows('definitions'))),50)
+ def test_all_definitions_import_through_native_engine(self):
+  self.install();self.assertEqual({row['id'] for row in self.execute(lambda tx:tx.rows('definitions'))},set(json.loads((R/'import-order.json').read_text())) | {'bpmn.config.validate.v1'})
  def test_gate_implementations_cover_every_business_gateway(self):
   f=self.frame();f.update(responsibility_snapshot={},definition={},wake={},admission={})
   def check(tx):
@@ -88,6 +90,24 @@ class Delivery(unittest.TestCase):
   self.execute(run)
  def test_unknown_receipt_is_unresolved_and_never_reissued(self):
   result=self.execute(lambda tx:a.action_status(tx,self.ctx,'missing'));self.assertEqual(result[0],'unresolved');self.assertFalse(self.execute(lambda tx:tx.rows('_submissions')))
+ def test_missing_history_does_not_redispatch_a_recorded_effect(self):
+  from unittest.mock import patch
+  action = {'contract': 'agent.lmstudio.delegate:1', 'resource': 'test', 'inputs': {}}
+  def dispatch(frame):
+   return self.execute(lambda tx: a.capability(tx, self.ctx, frame, 'test', action, protocol=True))
+  with patch.object(providers, 'submit') as submit:
+   pending = dispatch(self.frame())
+   self.assertTrue(pending['frame']['_operations']['test']['submitted'])
+   resumed = dispatch(copy.deepcopy(pending['frame']))
+   self.assertEqual(resumed['disposition'], 'unresolved')
+   self.assertEqual(resumed['continuation']['operation'], pending['continuation']['operation'])
+   legacy = copy.deepcopy(pending['frame'])
+   del legacy['_operations']['test']['submitted']
+   self.ctx.assistant_wait = pending['continuation']
+   recovered = dispatch(legacy)
+   self.assertEqual(recovered['disposition'], 'unresolved')
+   self.assertTrue(recovered['frame']['_operations']['test']['submitted'])
+   submit.assert_called_once()
  def test_harm_survives_child_outcome_mapping(self):
   f=self.frame();c=a.outcome(dict(f,harm_status='detected'),'deferred','recovery_deferred');r=self.execute(lambda tx:a.child(tx,self.ctx,'verification','recover',c,f));self.assertEqual(r['harm_status'],'detected');self.assertEqual(r['frame']['harm_status'],'detected');self.assertEqual(r['disposition'],'deferred')
  def test_reject_preserved_separately_from_defer(self):

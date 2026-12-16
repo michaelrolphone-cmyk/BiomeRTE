@@ -13,7 +13,8 @@ repo = here.parents[1]
 
 def bundle():
     files = {p.name: p.read_bytes() for p in (here / 'mac_provider.py', here / 'terminal_adapter.py',
-                                               here / 'terminal_receipt_recovery.py',
+                                               here / 'terminal_receipt_recovery.py', here / 'delegated_stream_runner.py',
+                                               here.parent / 'robot-vision/worker_transport.py',
                                                here / 'persistent_transport.py',
                                                here.parent / 'pi-terminal/terminal.py',
                                                here.parent / 'pi-terminal/terminal_limits.py')}

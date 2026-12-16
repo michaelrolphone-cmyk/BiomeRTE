@@ -37,9 +37,10 @@ async function schema(db){
  }
  try{await pending}catch(e){initialized.delete(db);throw e}
 }
-async function lease(db,witness){
- return db.prepare('SELECT *, '+nowSQL+' AS server_now FROM service_witness_leases WHERE witness=?').bind(witness).first();
+function leaseStatement(db,witness){
+ return db.prepare('SELECT *, '+nowSQL+' AS server_now FROM service_witness_leases WHERE witness=?').bind(witness);
 }
+const lease=(db,witness)=>leaseStatement(db,witness).first();
 function owner(value){
  exact(value,['boot_id','epoch']);
  if(!identity(value.boot_id)||value.boot_id.length<16||!Number.isSafeInteger(value.epoch)||value.epoch<1)
@@ -93,7 +94,7 @@ export async function durableWitness(req,env){
     .bind(value.lease_s,witness,who.epoch,who.boot_id,value.lease_s).run();
    return response({protocol,lease:current(await lease(db,witness),who)});
   }
-  current(await lease(db,witness),who);
+  if(operation!=='commit')current(await lease(db,witness),who);
   if(operation==='heads'){
    if(value.service_id!==undefined){
     if(!identity(value.service_id))throw error('Service identity required');
@@ -108,7 +109,6 @@ export async function durableWitness(req,env){
    if(!identity(value.service_id)||!hash(value.scope_digest))throw error('Service and fixed checkpoint scope required');
    const candidate=ref(value.checkpoint),expected=value.expected===null?null:ref(value.expected);
    if(value.previous_digest!==''&&!hash(value.previous_digest))throw error('Exact parent digest required');
-   current(await lease(db,witness),who,true);
    const grant=[witness,who.epoch,who.boot_id];
    // The two conditional mutations form one atomic D1 batch. Exact retries
    // succeed; a different history cannot overwrite a later durable reference.
@@ -119,10 +119,13 @@ export async function durableWitness(req,env){
    const insert=db.prepare('INSERT OR IGNORE INTO service_witness_heads(witness,service_id,scope_digest,sequence,digest,committed_epoch) SELECT ?,?,?,?,?,? WHERE ? IS NULL AND '+leaseSQL)
     .bind(witness,value.service_id,value.scope_digest,candidate.sequence,candidate.digest,who.epoch,
           expected?.sequence??null,...grant);
-   await db.batch([update,insert]);
-   current(await lease(db,witness),who,true);
-   const head=await db.prepare('SELECT service_id,scope_digest,sequence,digest,committed_epoch FROM service_witness_heads WHERE witness=? AND service_id=?').bind(witness,value.service_id).first();
-   if(!head||head.scope_digest!==value.scope_digest||head.sequence!==candidate.sequence||head.digest!==candidate.digest)
+   // Both writes check ownership, expiry and quarantine inside their SQL. Read
+   // the resulting lease and head in the same serialized D1 transaction.
+   const readHead=db.prepare('SELECT service_id,scope_digest,sequence,digest,committed_epoch FROM service_witness_heads WHERE witness=? AND service_id=?').bind(witness,value.service_id);
+   const [, , observedLease, observedHead]=await db.batch([update,insert,leaseStatement(db,witness),readHead]);
+   current(observedLease.results[0],who,true);
+   const head=observedHead.results[0];
+   if(!head||head.committed_epoch!==who.epoch||head.scope_digest!==value.scope_digest||head.sequence!==candidate.sequence||head.digest!==candidate.digest)
     return response({protocol,error:'Checkpoint compare-and-swap conflict',head:head??null},409);
    return response({protocol,head,durable:true});
   }

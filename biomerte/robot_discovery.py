@@ -9,6 +9,7 @@ DESCRIPTOR = 'robot.descriptor:1'
 SESSION = 'robot.session.control:1'
 # Providers republish their cached descriptor every 15 seconds.
 MAX_DESCRIPTOR_AGE_S = 45
+MAX_BATTERY_AGE_S = 5
 
 
 def finite(value):
@@ -82,9 +83,14 @@ def robot_rows(tx, ctx, requirements, goal):
                    all(isinstance(r, list) and len(r) == 4 and all(finite(v) for v in r) for r in pose))
         world = descriptor['localized_in'] if located else None
         battery = descriptor.get('battery')
+        sampled = descriptor.get('battery_observed_at')
+        if descriptor.get('robot_id') != robot or not finite(sampled) or not 0 < sampled <= now:
+            sampled = None
+        battery_fresh = fresh and sampled is not None and now - sampled < MAX_BATTERY_AGE_S
         row.update(localized_in=world, pose=pose if located else None,
                    covariance=descriptor.get('covariance') if located else None,
-                   battery=battery if fresh and finite(battery) and 0 <= battery <= 100 else None)
+                   battery_observed_at=sampled,
+                   battery=battery if battery_fresh and finite(battery) and 0 <= battery <= 100 else None)
         if not fresh:
             row.update(power='unknown', docked='unknown')
         row['distance_m'] = (math.hypot(goal['x_m'] - pose[0][3], goal['y_m'] - pose[1][3])

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -35,10 +36,17 @@ def post(url, path, body, ca=None, token=None, timeout=30):
 
 
 class Remote:
-    def __init__(self, url, site, node, key, ca=None, token=None, realm='site', controller=None):
+    def __init__(self, url, site, node, key, ca=None, token=None, realm='site', controller=None, actor=None):
         self.url, self.site, self.node, self.key = url, site, node, key
         self.ca, self.token, self.realm = ca, token, realm
         self.controller = controller
+        self.actor = actor or node  # A scoped signing key may represent a stable provider identity.
+        self.call_path = '/v1/call'
+        endpoint = urlparse(url)
+        if re.fullmatch(r'/api/controller-runtimes/[0-9a-f]{64}/call', endpoint.path):
+            if endpoint.scheme != 'https' or token or realm != 'site' or endpoint.query or endpoint.fragment:
+                raise Fault('Managed provider calls require a signed site envelope over HTTPS')
+            self.call_path = ''
 
     def call(self, name, args, rid=None):
         payload = {'id': rid or uid(), 'operation': name, 'realm': self.realm,
@@ -46,8 +54,8 @@ class Remote:
         if self.controller is not None:
             payload['controller'] = self.controller
         if not self.token:
-            payload['auth'] = {'actor': self.node, 'signature': sign(self.key, payload)}
-        return post(self.url, '/v1/call', payload, self.ca, self.token)
+            payload['auth'] = {'actor': self.actor, 'signature': sign(self.key, payload)}
+        return post(self.url, self.call_path, payload, self.ca, self.token)
 
 
 READING = {"reason": "read-only adapter result is pending"}
@@ -87,6 +95,9 @@ class Worker:
                               'CREATE TABLE IF NOT EXISTS result_debug(seq INTEGER PRIMARY KEY AUTOINCREMENT,'
                               'id TEXT UNIQUE,state TEXT,result TEXT,bytes INTEGER);'
                               'CREATE TABLE IF NOT EXISTS result_cleanup(id TEXT PRIMARY KEY,argv TEXT,payload TEXT);'
+                              'CREATE TABLE IF NOT EXISTS result_retry(id TEXT,phase TEXT,delay INTEGER,due REAL,reason TEXT,PRIMARY KEY(id,phase));'
+                              'CREATE TRIGGER IF NOT EXISTS forget_cleanup_retry AFTER DELETE ON result_cleanup BEGIN '
+                              "DELETE FROM result_retry WHERE id=OLD.id AND phase='cleanup'; END;"
                               'CREATE TABLE IF NOT EXISTS reconciliations '
                               '(id TEXT PRIMARY KEY,previous_result TEXT,state TEXT,result TEXT,observed REAL);'
                               'CREATE TABLE IF NOT EXISTS reconciliation_retention_eligible '
@@ -97,6 +108,8 @@ class Worker:
         # Bound health inventory to uncertain rows; never scan completed history.
         self.db.execute("CREATE INDEX IF NOT EXISTS worker_uncertain_health ON actions(id,resource) WHERE state='uncertain'")
         self._initialize_result_recovery()
+        self.db.execute("CREATE TRIGGER IF NOT EXISTS forget_recovery_retry AFTER DELETE ON result_recovery_pending "
+                        "BEGIN DELETE FROM result_retry WHERE id=OLD.id AND phase='recovery'; END")
         self.remote, self.offers, self.timeout = remote, offers, timeout
         self.physical = {x['resource'] for x in offers}
         # Pair this durable enforcement store with one authority namespace.
@@ -112,6 +125,10 @@ class Worker:
     def _initialize_result_recovery(self):
         # Disposable pending projection: never scan acknowledged history on a poll.
         # DDL stays inside executescript BEGIN for Python 3.4 compatibility.
+        present = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='result_recovery_schema'").fetchone()
+        if present and self.db.execute('SELECT 1 FROM result_recovery_schema WHERE version=1').fetchone():
+            return
         self.db.executescript("""BEGIN IMMEDIATE;
             CREATE TABLE IF NOT EXISTS result_recovery_pending(id TEXT PRIMARY KEY,signature TEXT);
             CREATE TABLE IF NOT EXISTS result_recovery_schema(version INTEGER PRIMARY KEY);
@@ -317,19 +334,22 @@ class Worker:
 
     def accept_controller_fence(self, guard, value):
         """Persist the highest authenticated authority grant before physical work."""
+        query = 'SELECT service,epoch,generation FROM controller_grants WHERE resource=?'
+        previous = self.db.execute(query, (guard,)).fetchone()
+        if value is None and previous is None:
+            return
+        if (not isinstance(value, dict) or type(value.get('grant_generation')) is not int or
+                value['grant_generation'] < 1 or not isinstance(value.get('boot_epoch'), str)
+                or not value['boot_epoch'] or not isinstance(value.get('service_id'), str)
+                or not value['service_id']):
+            raise Fault('Missing managed controller fence', 409)
+        service, epoch, generation = value['service_id'], value['boot_epoch'], value['grant_generation']
+        if previous == (service, epoch, generation):
+            return
         self.db.execute('BEGIN IMMEDIATE')
         try:
-            previous = self.db.execute('SELECT service,epoch,generation FROM controller_grants '
-                                       'WHERE resource=?', (guard,)).fetchone()
-            if value is None and previous is None:
-                self.db.commit()
-                return
-            if (not isinstance(value, dict) or type(value.get('grant_generation')) is not int or
-                    value['grant_generation'] < 1 or not isinstance(value.get('boot_epoch'), str)
-                    or not value['boot_epoch'] or not isinstance(value.get('service_id'), str)
-                    or not value['service_id']):
-                raise Fault('Missing managed controller fence', 409)
-            service, epoch, generation = value['service_id'], value['boot_epoch'], value['grant_generation']
+            # A concurrent slot can advance the grant after the first read.
+            previous = self.db.execute(query, (guard,)).fetchone()
             if previous:
                 old_service, old_epoch, old_generation = previous
                 if service != old_service:
@@ -385,10 +405,10 @@ class Worker:
                          'activation': a['id'], 'success': ret == 0, 'evidence': info})
 
     def perform(self, a):
-        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         from . import supervised_commands
         if supervised_commands.resume(self, a):
             return
+        self.accept_controller_fence(a.get('guard', a['resource']), a.get('controller_fence'))
         args = {'provider': self.remote.node, 'operation': a['id'], 'generation': a['generation']}
         guard = a.get('guard', a['resource'])
         reading = bool(parallel_reads(self.offers, a))
@@ -458,6 +478,8 @@ class Worker:
                                         start_new_session=adapter.get('configuration', {}).get('lease_class') == 'long_command')
                 try:
                     request = {'operation': a['id'], 'inputs': a['inputs']}
+                    if a['contract'] == 'robot.camera.light.set:1':
+                        request.update(lease=a['lease'], request_actor=claimed.get('request_actor'))
                     if a['contract'] == 'robot.motion.command:1' and claimed.get('controller_fence') is not None:
                         request['controller_fence'] = claimed['controller_fence']
                     if a['contract'] == 'robot.session.control:1':
@@ -497,14 +519,27 @@ class Worker:
             self.db.execute('UPDATE actions SET state=?,result=? WHERE id=?',
                             (state, encode(out), a['id']))
         args.update(state=state, result=out)
-        acknowledged = self.remote.call('provider.result', args)
+        if claimed.get('compact_result_ack') == 1 and state in ('succeeded', 'failed'):
+            # All retries for this original execution share the same signed request.
+            # An old claim without the capability continues to use the original wire form.
+            request_id = 'provider-result-v1-' + digest([self.remote.node, a['id'], sig])
+            try:
+                acknowledged = self.remote.call('provider.result', dict(args, ack_identity=sig), request_id)
+            except Exception as error:
+                # A rolled-back authority may reject a newly negotiated argument
+                # before dispatch. Never convert an ambiguous outcome to a fresh ID.
+                if getattr(error, 'status', None) != 400 or 'Unknown argument: ack_identity' not in str(error):
+                    raise
+                acknowledged = self.remote.call('provider.result', args, request_id + '-legacy')
+        else:
+            acknowledged = self.remote.call('provider.result', args)
         if (state in ('succeeded', 'failed') and isinstance(acknowledged, dict) and
                 all(acknowledged.get(k) == v for k, v in (
                     ('id', a['id']), ('provider', self.remote.node),
                     ('generation', a['generation']), ('state', state))) and
                 (acknowledged.get('result') == out or
-                 (acknowledged.get('result_expired') is True and
-                  acknowledged.get('identity_digest') == sig and
+                 ((acknowledged.get('result_expired') is True or acknowledged.get('compact_result_ack') == 1)
+                  and acknowledged.get('identity_digest') == sig and
                   acknowledged.get('result_digest') == digest(out)))):
             adapter = next((o for o in self.offers if o['contract'] == a['contract']
                             and o['resource'] == a['resource']), {})
@@ -563,8 +598,17 @@ class Worker:
                 return False
             row = self.db.execute('SELECT signature,state,result FROM actions WHERE id=?',
                                   (operation,)).fetchone()
-            if row != (signature, state, body) or state not in ('succeeded', 'failed'):
-                raise Fault('Local result changed before acknowledgement', 409)
+            if not row or row[0] != signature or state not in ('succeeded', 'failed'):
+                raise Fault('Acknowledgement identity mismatch', 409)
+            if self.db.execute('SELECT 1 FROM result_acknowledged WHERE id=?', (operation,)).fetchone():
+                # A concurrent maintenance worker already retired this result.
+                self.db.commit()
+                return False
+            if row != (signature, state, body):
+                # A newer local result must get its own exact authority proof.
+                # Its pending index entry was maintained by the update trigger.
+                self.db.commit()
+                return False
             if size <= RESULT_DEBUG_BYTES:
                 self.db.execute('INSERT OR REPLACE INTO result_debug(seq,id,state,result,bytes) VALUES(?,?,?,?,?)',
                                 (legacy['debug_seq'] if legacy else None, operation, state, body, size))
@@ -586,20 +630,44 @@ class Worker:
             self.db.rollback()
             raise
 
+    def defer_result_retry(self, operation, phase, error):
+        """Back off a single receipt without blocking unrelated operations."""
+        import logging
+        table = 'result_cleanup' if phase == 'cleanup' else 'result_recovery_pending'
+        reason = (type(error).__name__, getattr(error, 'status', None))
+        reason = encode(reason)
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            if not self.db.execute('SELECT 1 FROM ' + table + ' WHERE id=?', (operation,)).fetchone():
+                self.db.commit()
+                return
+            old = self.db.execute('SELECT delay,reason FROM result_retry WHERE id=? AND phase=?',
+                                  (operation, phase)).fetchone()
+            delay = min(900, old[0] * 2) if old else 15
+            self.db.execute('INSERT OR REPLACE INTO result_retry VALUES(?,?,?,?,?)',
+                            (operation, phase, delay, time.time() + delay, reason))
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        if not old or old[1] != reason:
+            logging.warning('Result %s deferred for %s (%s)', phase, operation, reason)
+
     def cleanup_results(self, operation=None, stopping=None):
         """Retry acknowledged, idempotent adapter cleanup without replaying effects."""
-        import logging
         query = ('SELECT c.id,c.argv,c.payload FROM result_cleanup c '
                  'CROSS JOIN result_retention_eligible e ON e.id=c.id '
-                 'CROSS JOIN actions a ON a.id=e.id AND a.signature=e.signature')
+                 'CROSS JOIN actions a ON a.id=e.id AND a.signature=e.signature '
+                 "WHERE NOT EXISTS (SELECT 1 FROM result_retry r WHERE r.id=c.id AND r.phase='cleanup' AND r.due>?)")
+        now = time.time()
         if operation:
-            rows = self.db.execute(query + ' WHERE c.id=?', (operation,)).fetchall()
+            rows = self.db.execute(query + ' AND c.id=?', (now, operation)).fetchall()
         else:
-            page = query + ' WHERE c.id>? ORDER BY c.id LIMIT 8'
+            page = query + ' AND c.id>? ORDER BY c.id LIMIT 8'
             after = getattr(self, '_result_cleanup_after', '')
-            rows = self.db.execute(page, (after,)).fetchall()
+            rows = self.db.execute(page, (now, after)).fetchall()
             if not rows and after:
-                rows = self.db.execute(page, ('',)).fetchall()
+                rows = self.db.execute(page, (now, '')).fetchall()
         for identifier, argv, payload in rows:
             if stopping is not None and stopping.is_set():
                 return
@@ -620,21 +688,21 @@ class Worker:
                 self.db.execute('DELETE FROM result_cleanup WHERE id=? AND argv=? AND payload=?',
                                 (identifier, argv, payload))
             except (Fault, OSError, ValueError) as error:
-                if operation:
-                    raise
-                logging.warning('Acknowledged result cleanup pending: %s', type(error).__name__)
+                self.defer_result_retry(identifier, 'cleanup', error)
 
     def recover_result_acknowledgements(self, limit=8, *, cleanup=True, stopping=None):
         """Confirm bounded new terminal receipts whose delivery ACK was lost."""
-        import logging
         after = getattr(self, '_result_recovery_after', '')
         query = ("SELECT a.id,a.signature,a.state,a.result FROM result_recovery_pending p "
                  "CROSS JOIN actions a ON a.id=p.id AND a.signature=p.signature "
-                 "WHERE p.id>? AND NOT EXISTS (SELECT 1 FROM supervised_pending s WHERE s.id=p.id) ORDER BY p.id LIMIT ?")
+                 "WHERE p.id>? AND NOT EXISTS (SELECT 1 FROM supervised_pending s WHERE s.id=p.id) "
+                 "AND NOT EXISTS (SELECT 1 FROM result_retry r WHERE r.id=p.id AND r.phase='recovery' AND r.due>?) "
+                 "ORDER BY p.id LIMIT ?")
         limit = max(0, min(8, limit))
-        rows = self.db.execute(query, (after, limit)).fetchall()
+        now = time.time()
+        rows = self.db.execute(query, (after, now, limit)).fetchall()
         if not rows and after:
-            rows = self.db.execute(query, ('', limit)).fetchall()
+            rows = self.db.execute(query, ('', now, limit)).fetchall()
         for operation, signature, state, body in rows:
             if stopping is not None and stopping.is_set():
                 return
@@ -645,14 +713,14 @@ class Worker:
                     return
                 if (action.get('id') != operation or action.get('provider') != self.remote.node or
                         action.get('state') != state):
-                    continue
+                    raise Fault('Authority has no matching terminal acknowledgement', 409)
                 expired = action.get('result_expired') is True
                 identity = (action.get('identity_digest') if expired else
                             digest([action[k] for k in ('contract', 'inputs', 'resource', 'generation', 'lease')]))
                 result = json.loads(body)
                 confirmed = action.get('result_digest') if expired else digest(action.get('result'))
                 if identity != signature or confirmed != digest(result):
-                    continue
+                    raise Fault('Authority acknowledgement differs from retained result', 409)
                 adapter = next((o for o in self.offers if o['contract'] == action.get('contract')
                                 and o['resource'] == action.get('resource')), {})
                 retired = self.retire_result(operation, signature, state, result,
@@ -661,7 +729,7 @@ class Worker:
                     self.cleanup_results(operation)
             except Exception as error:
                 # A failing receipt must not starve other receipts or execution.
-                logging.warning('Result acknowledgement recovery pending: %s', type(error).__name__)
+                self.defer_result_retry(operation, 'recovery', error)
 
     def once(self, pool=None, *, reconcile_receipts=True, receipt_maintenance=None):
         import logging
@@ -682,13 +750,32 @@ class Worker:
         queue = self.remote.call('provider.poll', dict(self.lease_binding, provider=self.remote.node))
         if callable(getattr(self, 'fresh_sample_handler', None)):
             self.fresh_sample_handler(queue)
-        for name in ('fences', 'actions', 'activations', 'streams'):
-            for item in queue.get(name, []):
-                guard = item.get('guard', item.get('resource'))
-                if guard:
-                    self.accept_controller_fence(guard, queue.get('controller_fence'))
-                    if 'controller_fence' in queue:
-                        item['controller_fence'] = queue['controller_fence']
+        from .supervised_commands import pending
+        previous_wait = self.db.execute('PRAGMA busy_timeout').fetchone()[0]
+        if previous_wait > 250:
+            self.db.execute('PRAGMA busy_timeout=250')
+        try:
+            for name in ('fences', 'actions', 'activations', 'streams'):
+                for item in queue.get(name, []):
+                    guard = item.get('guard', item.get('resource'))
+                    if guard:
+                        self.accept_controller_fence(guard, queue.get('controller_fence'))
+                        if 'controller_fence' in queue:
+                            item['controller_fence'] = queue['controller_fence']
+            recovering = pending(self)
+        except sqlite3.OperationalError as error:
+            # These reads and grant writes precede dispatch. Return to the
+            # normal poll/backoff with custody unchanged and no adapter launch.
+            code = getattr(error, 'sqlite_errorcode', None)
+            busy = ((code & 255) in (5, 6) if code is not None else
+                    str(error).split(':', 1)[0] in ('database is locked', 'database table is locked',
+                                                   'database schema is locked'))
+            if not busy:
+                raise
+            raise Fault('Worker ledger busy before admission', 503) from error
+        finally:
+            if previous_wait > 250:
+                self.db.execute('PRAGMA busy_timeout=%d' % previous_wait)
         try:
             from .worker_expiry import expire
             page=expire(self,after=getattr(self,'_whole_expiry_after',''),
@@ -714,8 +801,6 @@ class Worker:
                 failure('activation', a, error)
         if callable(getattr(self, 'stream_handler', None)):
             self.stream_handler(queue.get('streams', []))
-        from .supervised_commands import pending
-        recovering = pending(self)
         if self.lease_binding:
             recovering = [a for a in recovering if all(a.get(k) == v for k, v in self.lease_binding.items())]
         recovery_ids = {a['id'] for a in recovering}

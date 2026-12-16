@@ -4,6 +4,9 @@ import hashlib
 import os
 import tempfile
 import unittest
+import sqlite3
+import sys
+from unittest.mock import patch
 
 import runpy
 adapter = runpy.run_path(os.path.join(os.path.dirname(__file__), '..', 'providers',
@@ -11,6 +14,26 @@ adapter = runpy.run_path(os.path.join(os.path.dirname(__file__), '..', 'provider
 
 
 class TerminalTests(unittest.TestCase):
+    def test_recovered_command_without_upload_and_cached_result_window(self):
+        source = os.path.dirname(adapter['__file__'])
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, 'path', [source] + sys.path):
+            from terminal_retention import initialize
+            manifest = os.path.join(directory, 'manifest.json')
+            acknowledge = adapter['acknowledge_result']
+            with sqlite3.connect(os.path.join(directory, 'terminal.sqlite')) as db:
+                initialize(db)
+                db.execute('INSERT INTO terminal_retention_eligible VALUES(?)', ('recovered',))
+                db.execute('CREATE TABLE jobs(id PRIMARY KEY, body, result)')
+                db.execute("INSERT INTO terminal_uploads VALUES('uploaded','{}','correct','','',0,0)")
+            self.assertTrue(acknowledge(manifest, {'operation': 'recovered', 'result_digest': 'observed'})['acknowledged'])
+            self.assertTrue(acknowledge(manifest, {'operation': 'recovered', 'expire': True})['acknowledged_adapter_window'])
+            with self.assertRaises(RuntimeError):
+                acknowledge(manifest, {'operation': 'uploaded', 'expire': True})
+            with self.assertRaises(RuntimeError):
+                acknowledge(manifest, {'operation': 'uploaded', 'result_digest': 'wrong'})
+            self.assertTrue(acknowledge(manifest, {'operation': 'uploaded', 'result_digest': 'correct'})['acknowledged'])
+            self.assertTrue(acknowledge(manifest, {'operation': 'uploaded', 'expire': True})['acknowledged_adapter_window'])
+
     def test_digest_pin_and_bounds(self):
         with tempfile.NamedTemporaryFile() as shell:
             profile = {'executable': os.path.realpath(shell.name),

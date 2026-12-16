@@ -18,9 +18,8 @@ def configuration(value, builtin=False):
     if 'max_concurrent_reads' in value and (type(value['max_concurrent_reads']) is not int or
             not 1 <= value['max_concurrent_reads'] <= 64):
         raise Fault('Invalid maximum concurrent reads')
-    read_contract = value.get('write') is False or value.get('effect_class') == 'read'
     for name, default, maximum in (
-            ('fence_ttl_seconds', 15 if read_contract else 120, 900), ('watch_ttl_seconds', 120, 900),
+            ('fence_ttl_seconds', 120, 900), ('watch_ttl_seconds', 120, 900),
             ('heartbeat_interval_seconds', 60, 300), ('missed_heartbeats_limit', 3, 10)):
         n = value.setdefault(name, default)
         if isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n) or not 0 < n <= maximum:
@@ -175,7 +174,8 @@ def abandon(tx, ctx, lease, reason, now):
         observe(tx, action['id'], 'abandoned', action['result'])
         tx.emit('operation.abandoned', {'id': action['id'], 'reason': reason})
         settled(tx, action, now)
-    lease.update(state='released', generation=guard['generation'], released_at=now, expires_at=now + 300)
+    lease.update(state='released', generation=guard['generation'], released_at=now,
+                 release_reason=reason, expires_at=now + 300)
     tx.put('leases', lease['id'], lease)
     operation = tx.get('_submission_leases', lease['id'])
     if operation:
@@ -261,8 +261,11 @@ def sweep(tx, ctx, now):
     # ordinary recovery path. Deletion batches catch up after missed ticks.
     for action in tx.matching('actions', TERMINAL, delivery=True)[:64]:
         settled(tx, action, now)
-    referenced = {t.get('action') for run in tx.matching('runs', ('running',))
-                  for t in run.get('tokens', [])}
+    # Native capability calls and assistant continuations both own their original operation.
+    referenced = {operation for run in tx.matching('runs', ('running',))
+                  for token in run.get('tokens', [])
+                  for operation in (token.get('action'), (token.get('assistant_wait') or {}).get('operation'))
+                  if operation}
     protected_leases = {a['lease'] for key in referenced if key
                         for a in [tx.get('actions', key)] if a}
     for key in tx.expired_keys('destinations', now):

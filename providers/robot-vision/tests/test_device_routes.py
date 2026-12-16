@@ -33,6 +33,18 @@ class RegistryTests(unittest.TestCase):
    r.observe("cam","192.168.1.31")
    self.assertEqual(client._connection()[0],"http://192.168.1.31")
 
+ def test_push_camera_commands_wait_for_its_authenticated_ingress(self):
+  from camera_telemetry import CameraHTTPClient,CameraHTTPError
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/"routes.db"
+   client=CameraHTTPClient(dict(capture_transport="websocket_push",device_id="front",route_registry=str(path)))
+   routes=DeviceRoutes(path);routes.observe("other","192.168.1.9")
+   with self.assertRaises(CameraHTTPError):client._connection()
+   routes.observe("front","192.168.1.66")
+   self.assertEqual(client._connection()[0],"http://192.168.1.66")
+   routes.observe("front","192.168.1.77")
+   self.assertEqual(client._connection()[0],"http://192.168.1.77")
+
  def test_neighbor_discovery_requires_exact_mac_and_unambiguous_route(self):
   from device_routes import refresh_neighbors
   with tempfile.TemporaryDirectory() as d:

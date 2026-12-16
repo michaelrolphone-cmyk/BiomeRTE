@@ -44,6 +44,7 @@ class MotionEvents:
         self.active = None
         self.control_connected = False
         self.control_known = False
+        self.battery = None
         self.last_control = None
         self.last_observed = None
         self.last_pickup_at = None
@@ -60,7 +61,16 @@ class MotionEvents:
     def control(self, value, received=None):
         now = time.monotonic() if received is None else received
         with self.lock:
+            if value.get('type') == 'state':
+                # The authenticated bridge already checked the fitted output resource and fence.
+                payload = value.get('battery')
+                if isinstance(payload, dict):
+                    self.battery = dict(payload)
+                elif self.battery:
+                    self.battery = dict(self.battery, percent=None, valid_until=None)
             if value.get('type') == 'gap' or (value.get('type') == 'state' and not value.get('ready')):
+                if self.battery:
+                    self.battery = dict(self.battery, percent=None, valid_until=None)
                 self.control_connected = False
                 self.control_known = False
                 if self.active: self.active['uncertain'] = True

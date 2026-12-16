@@ -8,11 +8,14 @@ import json
 import os
 import pathlib
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from biomerte.checkpoint_chunks import (
@@ -42,6 +45,35 @@ class Blocks(unittest.TestCase):
         self.path = os.path.join(self.directory.name, "checkpoint.sqlite")
         self.store = CheckpointStore(self.path, "controller", "scope", b"k" * 32)
         self.addCleanup(self.store.close)
+
+    def test_inventory_allows_peer_reads_and_rechecks_concurrent_gc_before_its_barrier(self):
+        chunks = self.store.chunks
+        lost, reuploaded, last = [chunks.put(raw)["digest"] for raw in (b"first", b"again", b"last")]
+        reached, resume = threading.Event(), threading.Event()
+        has = chunks.has
+        def paused(key, size=None):
+            if key == last:
+                reached.set()
+                self.assertTrue(resume.wait(5))
+            return has(key, size)
+        def inventory_on_store():
+            with self.store.lock:
+                return self.store.chunks.missing([lost, reuploaded, last])
+        def query_on_store():
+            return self.store.chunks.missing([lost])
+        with patch.object(chunks, "has", paused), ThreadPoolExecutor(max_workers=2) as pool:
+            inventory = pool.submit(inventory_on_store)
+            try:
+                self.assertTrue(reached.wait(2))
+                # All three bytesets still exist, and the full inventory has
+                # already seen the two that concurrent staging GC will evict.
+                self.assertEqual([], pool.submit(query_on_store).result(2))
+                self.assertEqual(b"first", pool.submit(chunks.get, lost).result(2))
+                self.assertEqual(2, chunks.prune({last}, staging_budget=0))
+                chunks.put(b"again")
+            finally:
+                resume.set()
+            self.assertEqual([lost], inventory.result(2))
 
     def test_unmapped_checkpoint_store_reopens_the_same_witness(self):
         path = os.path.join(self.directory.name, "unmapped-checkpoint.sqlite")
@@ -97,6 +129,106 @@ class Blocks(unittest.TestCase):
         packet = self.store.bootstrap(root([desc]), {"source_receipt": "fixture"})
         self.assertEqual(self.store.head(), checkpoint_ref(packet))
 
+    @staticmethod
+    def batch(count=8):
+        return {hashlib.sha256(raw).hexdigest(): raw for raw in (bytes([i])*100 for i in range(count))}
+
+    def test_peer_batch_syncs_all_writing_descriptors_before_first_rename_and_directory_barrier(self):
+        chunks, blocks = self.store.chunks, self.batch()
+        directory = pathlib.Path(chunks.directory)
+        first_wave = threading.Barrier(4, timeout=5)
+        sync_lock = threading.Lock()
+        running = peak = started = finished = directory_syncs = 0
+        real_sync, real_replace = os.fsync, os.replace
+
+        def sync(fd):
+            nonlocal running, peak, started, finished, directory_syncs
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                self.assertEqual(set(blocks), set(os.listdir(directory)))
+                directory_syncs += 1
+                return real_sync(fd)
+            with sync_lock:
+                ordinal = started
+                started += 1
+                running += 1
+                peak = max(peak, running)
+            self.assertEqual(len(blocks), len(list(directory.glob(".upload-*"))))
+            self.assertTrue(set(blocks).isdisjoint(os.listdir(directory)))
+            if ordinal < 4:
+                first_wave.wait()
+            real_sync(fd)
+            with sync_lock:
+                running -= 1
+                finished += 1
+
+        def rename(src, dst):
+            self.assertEqual(len(blocks), finished)
+            real_replace(src, dst)
+
+        with patch("os.fsync", side_effect=sync), patch("os.replace", side_effect=rename):
+            receipts = self.store.stage_peer_blocks(blocks)
+        self.assertEqual((4, 1), (peak, directory_syncs))
+        self.assertEqual([dict(digest=k, bytes=len(v), durable=True) for k, v in blocks.items()], receipts)
+        self.assertEqual(blocks, {k: (directory/k).read_bytes() for k in blocks})
+
+    def test_file_sync_failure_cleans_unpublished_batch_and_retry_accounts_once(self):
+        chunks, blocks = self.store.chunks, self.batch()
+        block_size = os.statvfs(chunks.directory).f_frsize
+        with patch("os.fsync", side_effect=OSError("file fsync")), patch("os.replace") as rename:
+            with self.assertRaisesRegex(OSError, "file fsync"):
+                self.store.stage_peer_blocks(blocks)
+            rename.assert_not_called()
+        self.assertFalse(os.listdir(chunks.directory))
+        self.assertEqual(len(blocks), len(self.store.stage_peer_blocks(blocks)))
+        self.assertEqual(len(blocks) * block_size, self.store._staged_bytes)
+
+    def test_partial_rename_retry_reuses_previously_synced_file_and_recounts_quota(self):
+        chunks, blocks = self.store.chunks, self.batch(3)
+        directory = pathlib.Path(chunks.directory)
+        keys = list(blocks)
+        real_replace = os.replace
+
+        def rename(src, dst):
+            if os.path.basename(dst) == keys[1]:
+                raise OSError("rename interrupted")
+            real_replace(src, dst)
+
+        with patch("os.replace", side_effect=rename):
+            with self.assertRaisesRegex(OSError, "rename interrupted"):
+                self.store.stage_peer_blocks(blocks)
+        self.assertEqual([keys[0]], os.listdir(directory))
+        self.assertEqual(blocks[keys[0]], (directory/keys[0]).read_bytes())
+        inode = (directory/keys[0]).stat().st_ino
+        self.store.stage_peer_blocks(blocks)
+        self.assertEqual(inode, (directory/keys[0]).stat().st_ino)
+        self.assertEqual(set(blocks), set(os.listdir(directory)))
+        self.assertEqual(sum((directory/k).stat().st_blocks*512 for k in keys), self.store._staged_bytes)
+
+    def test_failed_directory_sync_fences_retries_for_all_present_batch(self):
+        chunks, blocks = self.store.chunks, self.batch()
+        with patch.object(chunks, "_sync_directory", side_effect=OSError("directory fsync")):
+            for _ in range(2):
+                with self.assertRaisesRegex(OSError, "directory fsync"):
+                    self.store.stage_peer_blocks(blocks)
+        self.assertEqual(set(blocks), set(os.listdir(chunks.directory)))
+        with patch("os.replace") as rename, patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual(len(blocks), len(self.store.stage_peer_blocks(blocks)))
+            rename.assert_not_called()
+            sync.assert_called_once_with()
+
+    def test_peer_batch_reserves_rounded_space_before_opening_files(self):
+        blocks = self.batch(3)
+        chunks = self.store.chunks
+        unit = os.statvfs(chunks.directory).f_frsize
+        with patch("biomerte.service_checkpoint.REPLICA_STAGING_BYTES", 2*unit):
+            with self.assertRaisesRegex(ReplicaStorageFull, "staging budget"):
+                self.store.stage_peer_blocks(blocks)
+        full = types.SimpleNamespace(f_bavail=2, f_frsize=unit)
+        with patch("os.statvfs", return_value=full), patch("biomerte.service_checkpoint.REPLICA_FREE_BYTES", 0):
+            with self.assertRaisesRegex(ReplicaStorageFull, "filesystem reserve"):
+                self.store.stage_peer_blocks(blocks)
+        self.assertFalse(os.listdir(chunks.directory))
+
     def test_one_directory_barrier_covers_all_present_digests_in_a_query(self):
         chunks = self.store.chunks
         keys = [chunks.put(str(i).encode())["digest"] for i in range(16)]
@@ -106,6 +238,54 @@ class Blocks(unittest.TestCase):
             sync.assert_not_called()
             self.assertEqual(chunks.missing([*keys, missing]), [missing])
             sync.assert_called_once_with()
+
+    def test_only_an_unchanged_verified_name_reuses_a_completed_directory_barrier(self):
+        chunks, raw = self.store.chunks, b"original immutable data"
+        key = chunks.put(raw)["digest"]
+        path = pathlib.Path(chunks.directory) / key
+        # An independently observed later filesystem ctime makes this identity
+        # reusable. Wall-clock passage alone cannot disambiguate a coarse tick.
+        other = chunks.put(b"later directory entry")["digest"]
+        metadata = path.stat()
+        chunks.latest_ctime_ns[metadata.st_dev] = max(chunks.latest_ctime_ns[metadata.st_dev],
+                                                       metadata.st_ctime_ns + 1)
+        with patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual([], chunks.missing([key]))
+            sync.assert_called_once_with()
+            self.assertEqual([], chunks.missing([key]))
+            self.assertTrue(chunks.put(raw)["durable"])
+            sync.assert_called_once_with()
+        with patch.object(ChunkStore, "_sync_directory", side_effect=OSError("failed barrier")):
+            with self.assertRaisesRegex(OSError, "failed barrier"):
+                ChunkStore(chunks.directory).missing([key])
+            replacement = path.with_name(".replacement")
+            replacement.write_bytes(raw)
+            os.replace(replacement, path)
+            for confirm in (lambda: chunks.missing([key]), lambda: chunks.put(raw)):
+                with self.assertRaisesRegex(OSError, "failed barrier"):
+                    confirm()
+        self.assertEqual([], chunks.missing([key]))
+        chunks.prune({other}, staging_budget=0)
+        self.assertEqual([key], chunks.missing([key]))
+
+    def test_ambiguous_file_tick_and_changed_directory_cannot_certify_a_future_barrier(self):
+        chunks, raw = self.store.chunks, b"only observed ctime"
+        key = chunks.put(raw)["digest"]
+        with patch.object(chunks, "_sync_directory", wraps=chunks._sync_directory) as sync:
+            self.assertEqual([], chunks.missing([key]))
+            self.assertTrue(chunks.put(raw)["durable"])
+            self.assertEqual(2, sync.call_count)
+        sync_directory = chunks._sync_directory
+        def changed_after_sync():
+            before = sync_directory()
+            (pathlib.Path(chunks.directory) / ".unrelated").touch()
+            return before
+        with patch.object(chunks, "_sync_directory", side_effect=changed_after_sync):
+            with self.assertRaisesRegex(ChunkError, "directory changed"):
+                chunks.missing([key])
+        with patch.object(chunks, "_sync_directory", side_effect=OSError("failed retry")):
+            with self.assertRaisesRegex(OSError, "failed retry"):
+                chunks.missing([key])
 
     def test_same_length_corruption_is_detected_after_verified_upload(self):
         desc = shard(self.store.chunks)
@@ -231,6 +411,51 @@ class Blocks(unittest.TestCase):
             with self.assertRaises(CheckpointError):
                 self.store.transfer_packet(last, switched)
 
+    def test_slow_pull_renews_only_new_verified_members_of_an_exact_live_offer(self):
+        from biomerte.checkpoint_peer import read_batch
+        session = dict(worker_id=B["worker_id"], worker_incarnation=B["worker_incarnation"])
+        helper = types.SimpleNamespace(store=self.store, connection=session, registered_epoch=B["boot_epoch"])
+        with patch("biomerte.service_checkpoint.time.monotonic", return_value=100) as clock, \
+                patch("biomerte.service_checkpoint.TRANSFER_PROGRESS_LIMIT_SECONDS", 220):
+            shards = [shard(self.store.chunks, "value" + str(i), kind="kind" + str(i)) for i in range(4)]
+            base = self.store.bootstrap(root(shards), {"source_receipt": "test"})
+            ref = checkpoint_ref(base)
+            self.store.published(ref, transfer_binding=B)
+            newer = self.store.advance(root(shards[:2]), B)
+            second = checkpoint_ref(newer)
+            self.store.published(second, transfer_binding=B, lagging=True)
+            self.store.transfer_packet(ref, B)
+            self.store.transfer_packet(second, B)
+            blocks = [s["blocks"][0] for s in shards]
+            entry = self.store._transfer_roots[ref["digest"]]
+            clock.return_value = 180
+            # Two requested roots share this block. A legacy read with no
+            # exact reference cannot refresh either grant indiscriminately.
+            read_batch(helper, [blocks[0]], binding=B, session=session)
+            read_batch(helper, [blocks[0]], binding=dict(B, grant_token="other"), session=session, reference=ref)
+            read_batch(helper, [blocks[0]], binding=B, session=session, reference=dict(ref, sequence=999))
+            read_batch(helper, [blocks[0]], binding=B, session=dict(session), reference=ref)
+            with self.assertRaises(CheckpointError):
+                read_batch(helper, [dict(blocks[0], bytes=3)], binding=B, session=session, reference=ref)
+            self.assertEqual(190, entry["until"])
+            # Only the first root contains the next exact page, including
+            # when an older relay forwards just the validated descriptors.
+            read_batch(helper, [blocks[2]], binding=B, session=session)
+            self.assertEqual(270, entry["until"])
+            self.assertEqual(190, self.store._transfer_roots[second["digest"]]["until"])
+            clock.return_value = 215
+            read_batch(helper, [blocks[2]], binding=B, session=session, reference=ref)
+            self.assertEqual({blocks[2]["digest"]}, entry["delivered"])
+            self.assertEqual(270, entry["until"])
+            clock.return_value = 250
+            read_batch(helper, [blocks[3]], binding=B, session=session, reference=ref)
+            self.assertEqual(320, entry["until"])  # absolute lifetime still wins
+            clock.return_value = 321
+            read_batch(helper, [blocks[1]], binding=B, session=session, reference=ref)
+            self.assertNotIn(blocks[1]["digest"], entry["delivered"])
+            with self.assertRaises(CheckpointError):
+                self.store.transfer_packet(ref, B)
+
     def test_failed_pull_gc_preserves_all_durable_roots_and_recent_partial_uploads(self):
         old = shard(self.store.chunks)
         self.store.bootstrap(root([old]), {"source_receipt": "test"})
@@ -298,6 +523,97 @@ class Blocks(unittest.TestCase):
         self.store.require_chunks(self.store.get(fallback)["payload"]["state"])
         self.store.retain_witnessed_offer(latest)
         self.assertEqual([checkpoint_ref(latest)], self.store.retained())
+
+    def test_full_peer_wal_receipt_recovers_after_process_exit_before_publication(self):
+        raw = canonical([["artifacts", "artifact-1", "original contents"]])
+        packet = self.store.bootstrap(root([shard(self.store.chunks, "original contents")]),
+                                      {"source_receipt": "source"})
+        packet = self.store._sign(dict(packet["payload"], binding=B, sequence=1))
+        ref = checkpoint_ref(packet)
+        replica = os.path.join(self.directory.name, "replica.sqlite")
+        writer = """
+import json, os, sys
+from biomerte.service_checkpoint import CheckpointStore
+path, raw, packet = json.load(sys.stdin)
+store = CheckpointStore(path, "controller", "scope", b"k" * 32)
+store.chunks.put(raw.encode())
+store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+store.db.execute("PRAGMA wal_autocheckpoint=1")
+seen = []
+store.db.set_trace_callback(seen.append)
+store.retain(packet, peer=True)
+assert "PRAGMA wal_autocheckpoint=0" in seen
+assert store.db.execute("PRAGMA wal_autocheckpoint").fetchone() == (1,)
+assert store.db.execute("PRAGMA synchronous").fetchone() == (2,)
+os._exit(0)  # No SQLite connection close or published() checkpoint.
+"""
+        subprocess.run([sys.executable, "-c", writer],
+                       input=json.dumps([replica, raw.decode(), packet]), text=True, check=True)
+        self.assertGreater(os.stat(replica + "-wal").st_size, 0)
+        with sqlite3.connect(f"file:{replica}?immutable=1", uri=True) as main_file:
+            self.assertIsNone(main_file.execute("SELECT digest FROM packets").fetchone())
+        with contextlib.closing(CheckpointStore(replica, "controller", "scope", b"k"*32)) as reopened:
+            self.assertEqual(ref, reopened.head())
+            self.assertEqual(packet, reopened.get(ref))
+            reopened.verify(reopened.get(ref))
+            self.assertEqual(raw, reopened.chunks.get(hashlib.sha256(raw).hexdigest()))
+            reopened.published(ref)
+            self.assertEqual(0, os.stat(replica + "-wal").st_size)
+
+    def test_deferred_peer_wal_respects_size_mode_and_failed_commit(self):
+        db = self.store.db
+        self.assertEqual(0, self.store._peer_checkpoint_pages(2 * 1024 * 1024 + 1))
+        with patch("biomerte.service_checkpoint.PEER_WAL_START_BYTES", 0):
+            self.assertEqual(0, self.store._peer_checkpoint_pages(100))
+        with contextlib.closing(CheckpointStore(os.path.join(self.directory.name, "rollback.sqlite"),
+                                 "controller", "scope", b"k"*32, rollback_journal=True)) as rollback:
+            self.assertEqual(0, rollback._peer_checkpoint_pages(100))
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "source"})
+        packet = self.store._sign(dict(base["payload"], sequence=1, binding=B))
+        db.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            CREATE TRIGGER fail_peer_commit AFTER INSERT ON lineage
+            BEGIN INSERT INTO child VALUES (1); END;
+            PRAGMA wal_checkpoint(TRUNCATE);
+            PRAGMA wal_autocheckpoint=7;
+        """)
+        traced = []
+        db.set_trace_callback(traced.append)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.retain(packet, peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.assertEqual((7,), db.execute("PRAGMA wal_autocheckpoint").fetchone())
+        self.assertEqual(checkpoint_ref(base), self.store.head())
+        self.assertEqual([checkpoint_ref(base)], self.store.retained())
+        db.execute("DROP TRIGGER fail_peer_commit")
+        self.assertEqual(checkpoint_ref(packet), self.store.retain(packet, peer=True))
+
+    def test_unpublished_roots_revert_to_normal_wal_scheduling_and_trim_reenables_it(self):
+        db = self.store.db
+        base = self.store.bootstrap(root([shard(self.store.chunks)]), {"source_receipt": "source"})
+        state = dict(base["payload"]["state"], description="m" * (512 * 1024))
+        def version(sequence):
+            return self.store._sign(dict(base["payload"], sequence=sequence, binding=B, state=state))
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        traced = []
+        db.set_trace_callback(traced.append)
+        first, second, third = map(version, (1, 2, 3))
+        self.store.retain(first, peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.assertGreater(os.stat(self.path + "-wal").st_size, 512 * 1024)
+        traced.clear()
+        self.store.retain(second, peer=True)
+        self.store.retain(third, peer=True)
+        with self.assertRaises(ReplicaStorageFull):
+            self.store.retain(version(4), peer=True)
+        self.assertNotIn("PRAGMA wal_autocheckpoint=0", traced)
+        self.store.published(checkpoint_ref(third))
+        self.assertEqual(0, os.stat(self.path + "-wal").st_size)
+        traced.clear()
+        self.store.retain(version(4), peer=True)
+        self.assertIn("PRAGMA wal_autocheckpoint=0", traced)
 
     def test_damaged_fallback_preserves_older_valid_roots_and_cancelled_pins_cannot_bypass_quota(self):
         import threading
@@ -834,7 +1150,7 @@ class Publisher(unittest.IsolatedAsyncioTestCase):
         from biomerte.service_daemon import CheckpointHelper
         from unittest.mock import AsyncMock
         helper = CheckpointHelper.__new__(CheckpointHelper)
-        helper.store = types.SimpleNamespace(chunks=self.blocks)
+        helper.store = types.SimpleNamespace(chunks=self.blocks, lock=threading.RLock())
         helper.validate = AsyncMock()
         self.daemon.checkpoint_bulk_upload = True
         pages = []
@@ -938,7 +1254,7 @@ class Publisher(unittest.IsolatedAsyncioTestCase):
         from biomerte.store import Fault
         from unittest.mock import AsyncMock
         helper = CheckpointHelper.__new__(CheckpointHelper)
-        helper.store = types.SimpleNamespace(chunks=self.blocks)
+        helper.store = types.SimpleNamespace(chunks=self.blocks, lock=threading.RLock())
         helper.validate = AsyncMock(side_effect=[None, Fault("binding superseded", 409)])
         self.daemon.checkpoint_bulk_upload = True
         self.add("first", "data")

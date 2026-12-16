@@ -68,11 +68,27 @@ def bno_snapshot(service):
     if raw is None:
         return None
     elapsed = time.monotonic() - interval[0]
-    age = elapsed + (packet["capture_monotonic_us"] - raw["observed_monotonic_us"]) / 1e6
+    device_age = (packet["capture_monotonic_us"] - raw["observed_monotonic_us"]) / 1e6
+    age = elapsed + device_age
     valid = elapsed >= 0 and age <= .15
-    return {"receiver_id": raw["receiver_id"], "boot_id": raw["boot_id"], "sequence":packet.get("stream_sequence"),
+    heading = {}
+    room = getattr(service, "shared_room", None)
+    if valid and room is not None and room.reference is not None:
+        # The map and the sensor API use the same surveyed reference and
+        # cross-boot calibration checks.
+        orientation = room.orientation(tick)
+        if orientation and orientation.get("valid"):
+            heading = {"survey_heading": {
+                "heading_deg": orientation["body_attitude"]["yaw_deg"] % 360,
+                "reference": "survey_relative_body", "world_id": orientation["world_id"],
+                "reset_id": orientation["reset_id"], "effective_age_ms": age * 1000,
+                "accuracy_rad": raw.get("accuracy_rad"), "accuracy": raw.get("accuracy")}}
+    return {**heading, "receiver_id": raw["receiver_id"], "boot_id": raw["boot_id"], "sequence":packet.get("stream_sequence"),
             "received_monotonic": interval[1], "request_duration_s": interval[1]-interval[0],
             "sensors": {"attitude": {"valid":valid,"effective_age_ms":age*1000,
+                        "capture_sample_age_ms":device_age*1000,
+                        "capture_to_query_upper_ms":elapsed*1000,
+                        "clock_interval_width_ms":(interval[1]-interval[0])*1000,
                         "data":raw,"reason":None if valid else "stale"}}, "fresh":valid,
             "telemetry":{"bno085":packet.get("bno") or packet.get("bno085")}}
 
@@ -85,6 +101,9 @@ def status(service):
     addition = {"sample_fresh": attitude.get("valid") is True,
                 "heading_quality": row.get("heading_quality"),
                 "attitude_report": row.get("report"), "accuracy_rad": row.get("accuracy_rad")}
+    if "survey_heading" in snapshot:
+        addition.update(heading_available=True, heading_reference="survey_relative_body",
+                        survey_heading=snapshot["survey_heading"])
     return {**addition, "pipeline": "enabled" if service.ahrs.enabled else "disabled",
             "alignment": "aligned" if R is not None else "unmeasured",
             "R_body_imu": None if R is None else R.tolist(),

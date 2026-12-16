@@ -45,6 +45,22 @@ class ControllerDestinationTests(unittest.TestCase):
         wire['controller']=peer.node
         with self.assertRaises(Fault):verify(peer.config['public_key'],auth['signature'],wire)
 
+    def test_worker_uses_signed_managed_route_for_existing_provider(self):
+        peer = self.peer()
+        url = 'https://gateway.example/api/controller-runtimes/' + self.a.node + '/call'
+        remote = Remote(url, self.a.site, peer.node, peer.key)
+        with patch('biomerte.worker.post') as post:
+            remote.call('provider.poll', {'provider': peer.node}, 'same-request')
+        origin, path, wire, ca, bearer = post.call_args[0]
+        self.assertEqual(origin + path, url)
+        self.assertIsNone(bearer)
+        auth = wire.pop('auth')
+        self.assertEqual(auth['actor'], peer.node)
+        verify(peer.config['public_key'], auth['signature'], wire)
+        for kwargs in ({'realm': 'local'}, {'token': 'operator'}):
+            with self.assertRaises(Fault):
+                Remote(url, self.a.site, peer.node, peer.key, **kwargs)
+
 
 class DispatchRoutingTests(unittest.TestCase):
     def test_internal_routing_fields_are_not_forwarded_to_mcp(self):

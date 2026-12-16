@@ -244,7 +244,7 @@
               1
             ]
           },
-          "to": "lifecycle__select"
+          "to": "lifecycle__backlog"
         }
       ],
       "default": "lifecycle__yield"
@@ -1052,7 +1052,7 @@
               "completed"
             ]
           },
-          "to": "lifecycle__select"
+          "to": "lifecycle__backlog"
         },
         {
           "when": {
@@ -1456,10 +1456,11 @@
         },
         "frame": {
           "$": "frame"
-        }
+        },
+        "workflow_idle": true
       },
       "operation": "assistant.fault",
-      "next": "fault_end",
+      "next": "idle_coverage",
       "save": "result"
     },
     "fault_end": {
@@ -1467,6 +1468,72 @@
       "result": {
         "$": "result"
       }
+    },
+    "idle_coverage": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "result.frame.managed_idle"
+              },
+              true
+            ]
+          },
+          "to": "wait_for_work"
+        }
+      ],
+      "default": "fault_end"
+    },
+    "wait_for_work": {
+      "type": "call",
+      "process": "assistant.idle_wait",
+      "args": {
+        "responsibility_id": {
+          "$": "result.frame.responsibility_id"
+        },
+        "cycle_id": {
+          "$": "result.frame.cycle_id"
+        },
+        "coverage": {
+          "$": "result.frame.finalization_receipt.coverage"
+        }
+      },
+      "next": "fault_end"
+    },
+    "lifecycle__backlog": {
+      "type": "service",
+      "args": {
+        "logical_process": "planning",
+        "gateway": "fit",
+        "frame": {
+          "$": "frame"
+        }
+      },
+      "operation": "assistant.route",
+      "next": "lifecycle__backlog_select",
+      "save": "backlog",
+      "on_error": "fault_capture"
+    },
+    "lifecycle__backlog_select": {
+      "type": "choose",
+      "cases": [
+        {
+          "when": {
+            "op": "eq",
+            "args": [
+              {
+                "$": "backlog.index"
+              },
+              0
+            ]
+          },
+          "to": "lifecycle__select"
+        }
+      ],
+      "default": "lifecycle__summary"
     }
   },
   "inputs": {

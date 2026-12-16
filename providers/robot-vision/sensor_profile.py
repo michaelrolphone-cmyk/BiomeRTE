@@ -1,6 +1,15 @@
 """Resolve physical instrument identities to profile roles at the ingress boundary."""
 
 
+def sonar_range_m(row):
+    """A reported HC-SR04 echo in its physical measuring interval, in metres."""
+    distance = row.get("distance_m")
+    if (row.get("valid") is True and row.get("status") == "ok" and
+            type(distance) in (int, float) and .02 <= distance <= 4):
+        return distance
+    return None
+
+
 def sensors(rig, kind):
     return [row for row in rig["sensors"] if row["type"] == kind]
 
@@ -68,6 +77,8 @@ def requirement(operation):
     if operation == "robot.vision.project_ground:2":
         return "fixed_floor_contact"
     operation = operation.split(":")[0]
+    if operation.startswith("robot.gimbal."):
+        return "gimbal"
     if operation.startswith("robot.tof."):
         return "ftm"
     if operation.startswith("robot.radio.") or operation == "robot.map.radio.read":
@@ -80,9 +91,13 @@ def requirement(operation):
         return "imu"
     if operation == "robot.sonar.snapshot":
         return "sonar"
+    if operation == "robot.lidar.snapshot":
+        return "lidar"
     if operation.startswith("robot.motion.") and operation in ("robot.motion.command", "robot.motion.status"):
         return "spider_command.v1"
-    if operation in ("robot.vision.frame", "robot.vision.detections", "robot.vision.project_ground",
+    if operation in ("robot.vision.frame", "robot.vision.snapshot", "robot.vision.geometry",
+                     "robot.vision.rig.status", "robot.vision.rig.configure",
+                     "robot.vision.detections", "robot.vision.project_ground",
                      "robot.vision.calibration", "robot.video.import.read", "robot.video.import.write"):
         return "camera"
     return None
@@ -103,13 +118,12 @@ def profile_streams(model):
 
 def bind_receivers(model, camera, ingress):
     cameras = sensors(model["rig"], "camera")
-    if not cameras:
-        return
-    primary = cameras[0]["hardware"]
+    primary = cameras[0]["hardware"] if cameras else {}
     for row in model["rig"]["sensors"]:
         hw = row["hardware"]
         receiver = None
-        if row is cameras[0] or hw.get("board") and hw["board"] == primary.get("board"):
+        if hw.get("board") == "sensor" or (cameras and row is cameras[0]) or (
+                hw.get("board") and hw["board"] == primary.get("board")):
             receiver = ingress.get("receiver_id") or camera.get("source_id")
         elif hw.get("board") == "actuator":
             receiver = ingress.get("actuator_receiver_id")

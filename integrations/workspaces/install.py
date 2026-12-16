@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import json,os,pathlib,plistlib,shutil,subprocess,sys
 src=pathlib.Path(__file__).resolve().parent;root=pathlib.Path.home()/'.local/share/biome-workspaces';root.mkdir(parents=True,exist_ok=True);root.chmod(0o700)
-for name in ('manager.py','provider.py','schemas.json'):shutil.copy2(src/name,root/name)
+for name in ('github_transport.py','github_provider.py','workflow_client.py','manager.py','provider.py','schemas.json'):shutil.copy2(src/name,root/name)
 shutil.copy2(src/'agent_tools.py',root/'workspace_agent_tools.py')
+from install_github import install as install_github
+install_github()
 shutil.copytree(src.parent.parent/'biomerte',root/'runtime/biomerte',dirs_exist_ok=True)
 sys.path.insert(0,str(root));import manager
 for t in json.loads((src/'templates.json').read_text()):manager.template_publish({'template':t})

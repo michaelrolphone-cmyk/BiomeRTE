@@ -34,7 +34,7 @@ class RearFragmentRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 except ConnectionClosed:
                     pass
                 self.assertEqual(await asyncio.wait_for(outcome, 2),
-                                 "rear device stopped providing messages")
+                                 "sensor device stopped providing messages")
         self.assertEqual(received, [bytes(range(7)), "clock-reply"])
 
     async def test_clean_disconnect_between_messages(self):

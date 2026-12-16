@@ -64,6 +64,8 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(report['cluster'], app.call('cluster.status', {}))
                 self.assertEqual(report['health'], {'realms': {'site': 'ready'},
                     'consumer_health': app.call('system.progress', {})})
+                self.assertEqual(report['health']['consumer_health']['state'], 'ok')
+                self.assertEqual(report['health']['consumer_health']['outstanding'], [])
                 for denied in ('system.info', 'system.progress', 'cluster.status'):
                     ctx = SimpleNamespace(allowed=lambda name: name != denied)
                     with self.assertRaises(Fault) as error:

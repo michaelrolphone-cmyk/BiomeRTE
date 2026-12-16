@@ -53,6 +53,7 @@ The Work tab shows plan hierarchy, readiness and acceptance. Processes shows def
 
 Inputs may also be read from `@file.json`. Durable mutations have request IDs. Reuse an ID with the same arguments after a lost response. Reuse with different arguments is rejected. Scheduled work, human answers and callbacks are dispatched by the process runner. Its background loop advances only runnable BPMN-compatible instances and their subscriptions. The local realm has its own worker thread so a partitioned site backend does not stall local work.
 
+* [Configuration service](docs/configuration-service.md) covers public capability reads, namespace-scoped protected access and importing existing settings.
 * [Current source and deployment provenance](docs/source-reconciliation.md) records the integrated `main` baseline and qualified Mac startup repair.
 * [LM Studio coding service](providers/lmstudio/README.md) provides filesystem tools and durable terminal commands to the local coding agent.
 * [Pi Docker CLI](providers/pi-docker/README.md) exposes a single argument-vector passthrough to Docker.

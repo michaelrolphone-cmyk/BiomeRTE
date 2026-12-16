@@ -38,6 +38,10 @@ def contract_definitions():
     specs = [
         ("robot.descriptor", {}, "Declared sensors and locomotion, observed readiness and localized world."),
         ("robot.odometry", {}, "Latest body-frame motion delta, covariance, source and continuity epoch."),
+        ("robot.gimbal.status", {}, "Read the front pan/tilt target, settling state and scan status."),
+        ("robot.gimbal.set", {"pan_deg":field("int", True),"tilt_deg":field("int", True)},
+         "Aim the front head in body degrees, positive left and up. Pan ±60, tilt ±30."),
+        ("robot.gimbal.scan", {"enabled":field("bool", True)}, "Start or stop the front head raster scan."),
         ("robot.ahrs.align", {"stationary_up_imu":field("list",True),"left_turn_axis_imu":field("list",True),
             "forward_axis_imu":field("list"),"provenance":field("str",True)}, "Refine the IMU mount from stationary gravity, left-turn axis and surveyed body-forward direction."),
         ("robot.video.import.read", {"request": field("obj", True)}, "List recorded-video imports and available calibrations, or inspect a specific job."),
@@ -55,6 +59,7 @@ def contract_definitions():
             "action": field("str", True), "angles_deg": field("list"), "duration_ms": field("int"),
             "stance_mask": field("int"), "offsets_deg": field("list")}, "Queue a short-lived signed command for the named spider robot."),
         ("robot.sonar.snapshot", {}, "Latest four fused body-mounted sonar ranges in meters with per-reading age, validity, freshness, sensor poses and polling update rate."),
+        ("robot.lidar.snapshot", {}, "Latest raw optical range grid per installed LiDAR head, with capture age, receiver identity and qualified zone count."),
         ("robot.metric.status", {}, "Available metric geometry, sonar units and separately scoped native-map scale attachment and provenance."),
         ("robot.vision.snapshot", {"snapshot_id": field("str"), "include_frame": field("bool")},
          "One coherent retained frame, pose and map revision; image bytes are opt-in."),
@@ -181,7 +186,7 @@ CONTRACTS = {item["name"] + ":" + str(item["version"]): item for item in contrac
 
 MUTATING_CONTRACTS = frozenset({
     "robot.video.import.write:1", "robot.motion.command:1", "robot.session.control:1",
-    "robot.vision.rig.configure:1",
+    "robot.vision.rig.configure:1", "robot.gimbal.set:1", "robot.gimbal.scan:1",
     "robot.camera.exposure.set:1",
     "robot.map.create:1", "robot.map.open:1", "robot.map.checkpoint:1",
     "robot.camera.light.set:1", "robot.ahrs.calibrate:1", "robot.ahrs.align:1",
@@ -458,6 +463,11 @@ def execute(action, cfg, remote, client=None):
         operation == "robot.vision.snapshot" and inputs.get("include_frame") is True)
     client = client or VisionClient(cfg["socket"], cfg.get("query_timeout_seconds"))
     response = client.query(operation, inputs)
+    if operation == "robot.camera.light.set":
+        # The worker stores this receipt with the action. Caller-supplied
+        # light inputs cannot populate the controller identity field.
+        response = dict(response, request_audit={"operation": action.get("operation"),
+                        "lease": action.get("lease"), "request_actor": action.get("request_actor")})
     return {"result": externalize_frame(response, remote, requested)}
 
 
@@ -547,20 +557,33 @@ def offer(cfg, contract, state):
             usage["before"] += " Read the gait, pose, calibration and joint commands on the Spider resource."
         if contract == "robot.vision.project_ground:1":
             usage["before"] = "Use confirmed_floor_contact only for a known floor pixel and a qualified current camera-to-floor pose."
-    read_only = contract.split(":")[0] in {
-        "robot.vision.status", "robot.ahrs.status", "robot.ahrs.snapshot", "robot.sonar.snapshot",
-        "robot.metric.status", "robot.odometry", "robot.body.model", "robot.control.model",
-        "robot.motion.status", "robot.tof.status", "robot.radio.status", "robot.world.status",
-        "robot.vision.schemas", "robot.vision.metadata", "robot.vision.rig.status"}
+    # Opt in each read implementation. Configuration, calibration and navigation
+    # can have effects even when some inputs to those contracts only inspect state.
+    read_only = CONTRACTS[contract]["name"] in {
+        "robot.descriptor", "robot.body.model", "robot.control.model", "robot.odometry",
+        "robot.gimbal.status", "robot.motion.status", "robot.metric.status", "robot.sonar.snapshot", "robot.lidar.snapshot",
+        "robot.ahrs.status", "robot.ahrs.snapshot", "robot.tof.status", "robot.tof.localize",
+        "robot.radio.status", "robot.radio.localize", "robot.camera.light.status",
+        "robot.camera.exposure.status", "robot.vision.schemas", "robot.vision.rig.status",
+        "robot.vision.status", "robot.vision.metadata", "robot.vision.snapshot",
+        "robot.vision.frame", "robot.vision.detections", "robot.vision.geometry",
+        "robot.vision.project_ground", "robot.map.snapshot", "robot.map.read",
+        "robot.map.changes", "robot.map.obstacles", "robot.map.radio.read",
+        "robot.map.metric.read", "robot.map.scale.status", "robot.world.status",
+        "robot.world.read", "robot.world.places.list", "robot.video.import.read",
+    }
     value = dict(provider=cfg["provider"], contract=contract, resource=cfg["resource"],
-                 service="robot-vision", capacity=cfg["slots"], state=state, usage=usage)
+                 service="robot-vision", capacity=cfg["slots"] + 1, state=state, usage=usage)
     if read_only:
         value["configuration"] = {"write": False}
-    if cfg.get('fresh_sensor_reads') is True and contract in ('robot.vision.status:1', 'robot.ahrs.status:1'):
-        value["configuration"]["fresh_samples"] = True
+    if cfg.get('fresh_sensor_reads') is True:
+        from fresh_observation import CONTRACTS as fresh_contracts
+        if contract in fresh_contracts:
+            value["configuration"]["fresh_samples"] = True
     if contract == "robot.descriptor:1":
         value["configuration"] = {"robot_id": cfg.get("robot_id", "rover"), "model": cfg.get("model", "rover"),
                                   "robot_descriptor": cfg.get("robot_descriptor", {}), "write": False}
+    value.setdefault("configuration", {})["guard_layout"] = "reader_slots"
     return value
 
 
@@ -634,6 +657,13 @@ def runtime_config(cfg):
             and all((repo / relative).is_file() for relative in (
                 "biomerte/__init__.py", "biomerte/worker.py", "biomerte/stream_router.py"))):
         selected["repo"] = str(repo)
+        if cfg.get("adapter_path"):
+            adapter = Path(cfg["adapter_path"]).resolve()
+            # Older native manifests pinned the stock command subprocess to
+            # a sibling release, independently of the launchd provider script.
+            if (len(adapter.parents) >= 4 and adapter.parents[3] == repo.parent
+                    and adapter.relative_to(adapter.parents[2]) == source.relative_to(repo)):
+                selected["adapter_path"] = str(source)
     return selected
 
 
@@ -643,10 +673,6 @@ def load_config(state):
     if Path(cfg["state"]).resolve() != state:
         raise RuntimeError("Provider manifest belongs to another state directory.")
     cfg = runtime_config(cfg)
-    # Worker launches each action as a fresh interpreter with a restricted
-    # environment. Use the selected core before opening its cached signed route.
-    if cfg["repo"] not in sys.path:
-        sys.path.insert(0, cfg["repo"])
     # A copied adapter keeps its own immutable contract files. Its remaining
     # provider helpers belong to the release explicitly selected by the manifest.
     provider_helpers = str(Path(cfg["repo"]) / "providers/robot-vision")
@@ -675,9 +701,9 @@ def stream_offer(cfg, status):
                  set(live.get("lanes", [])) >= {"vision", "map"})
     identity = {key: cfg[key] for key in ("robot_id", "model") if key in cfg}
     return dict(provider=cfg["provider"], contract="robot.vision.stream:1",
-                resource=cfg["resource"], service="robot-vision", capacity=cfg["slots"],
+                resource=cfg["resource"], service="robot-vision", capacity=cfg["slots"] + 1,
                 state="ready" if available else "offline",
-                configuration={**identity, "lease_class": "persistent", "stream_only": True,
+                configuration={**identity, "guard_layout": "reader_slots", "lease_class": "persistent", "stream_only": True,
                     "stream": {"enabled": True, "direction": "provider_to_server",
                         "delivery": "supersedable", "lanes": ["vision", "map"],
                         "policies": {"vision": "supersedable", "map": "ordered"},
@@ -695,7 +721,8 @@ def stream_profile(cfg, status):
 
 def stream_offers(cfg, status):
     profile = stream_profile(cfg, status)
-    result = []
+    # The primary vision/map lease also carries sensor ticks on robots with no camera.
+    result = [] if profile["camera_roles"] else [stream_offer(cfg, status)]
     for index, role in enumerate(profile["camera_roles"]):
         value = stream_offer(cfg, status)
         if index:
@@ -901,15 +928,36 @@ def serve(cfg):
         registry = worker_state / "registered-contracts.json"
         advertised, registered = {}, set()
         registrations = read_registrations(registry, cfg)
-        defined = set(registrations)
+        # Old camera offers have been withdrawn during the C3 handoff. Forget
+        # their local revisions so an offline advertisement cannot recreate them.
+        from sensor_profile import requirement
+        retired_optics = set()
+        if cfg.get("model") == "lafvin-spider" and not stream_profile(cfg, {})["camera_roles"]:
+            retired_optics = {name for name in CONTRACTS
+                              if requirement(name) in ("camera", "camera_light", "camera_exposure")}
+            if retired_optics.intersection(registrations):
+                registrations = {name: rev for name, rev in registrations.items() if name not in retired_optics}
+                write_registered(registry, cfg, registrations, registrations)
         pending_withdrawals = worker_state / "query-withdrawals"
+        from robot_profiles import model_definition
+        identity = {"robot_id": cfg.get("robot_id","rover"), "model": cfg.get("model","rover")}
+        replacement = identity["robot_id"] == "rover" and bool(model_definition(Path(cfg["state"]), identity).get("gimbal"))
+        if replacement:
+            retired_opts = {"sonar", "imu", "radio", "ftm", "fixed_floor_contact"}
+            retired = {name: revision for name,revision in registrations.items() if requirement(name) in retired_opts}
+            if retired:
+                withdraw_registered_queries(remote, cfg, retired, pending_withdrawals)
+                registrations = {name: revision for name,revision in registrations.items() if name not in retired}
+                write_registered(registry, cfg, registrations, registrations)
+        defined = set(registrations)
         from query_publication import QueryPublications
         fast_queries = QueryPublications(remote, cfg, CONTRACTS, offer, write_registry_json, retry_diagnostic)
         def retire_query_revisions(revisions):
             withdraw_registered_queries(remote, cfg, revisions, pending_withdrawals)
 
         def remember_query(name, state, revision):
-            fast_queries.remember_descriptor(name, revision)
+            if name in retired_optics:
+                return
             if name not in defined or (revision is not None and registrations.get(name) != revision):
                 updated = registrations.copy()
                 if revision is not None:
@@ -922,8 +970,11 @@ def serve(cfg):
         stopping = threading.Event()
         fresh = None
         if cfg.get('fresh_sensor_reads') is True:
+            from fresh_observation import CONTRACTS as fresh_contracts
             from fresh_provider import ProviderSamples
-            fresh = ProviderSamples(remote, client, cfg['resource'])
+            local_profile = {"robot_id": cfg.get("robot_id", "rover"), "model": cfg.get("model", "rover"),
+                             "capabilities": sorted(fresh_contracts)}
+            fresh = ProviderSamples(remote, client, cfg['resource'], supported_contracts(local_profile, cfg))
             worker.fresh_sample_handler = fresh.update
 
         def stop(_sig, _frame):
@@ -952,6 +1003,7 @@ def serve(cfg):
             while not stopping.is_set():
                 phase = "native health"
                 try:
+                    endpoint_gone = False
                     try:
                         status = client.query("robot.vision.status", {"provider_only": True})
                         ready = supported_contracts(status, cfg)
@@ -969,6 +1021,7 @@ def serve(cfg):
                             # Retain the acquisition while the native service drains its checkpoint.
                             raise
                         if missing or error.code == "unsafe_socket":
+                            endpoint_gone = True
                             status = {}
                             ready = set()
                         else:
@@ -993,6 +1046,8 @@ def serve(cfg):
                         phase = "stream offer"
                         if not (status.get("state") == "stopping" and vision_service_has_custody(cfg["state"])):
                             for value in stream_offers(cfg, status):
+                                if endpoint_gone:
+                                    stream_offline_confirmation.add(value["resource"])
                                 publish_stream_offer(remote, value, stream_offers_published, stream_offline_confirmation)
                     except Exception as error:
                         print("Vision advertisement retry:", phase, retry_diagnostic(error), file=sys.stderr, flush=True)
@@ -1003,6 +1058,8 @@ def serve(cfg):
                         for page in pending_withdrawals.glob("*.json"):
                             entry = json.loads(page.read_text())
                             held.update(entry.get("arguments",entry).get("registrations",{}))
+                    # Only withdraw previously registered queries. FTM-only receivers
+                    # have no RSSI implementation to enroll as an offline offer.
                     states = {name: "ready" if name in ready else "offline" for name in (ready | defined) - held}
                     result = fast_queries.reconcile(states, registrations, advertised, remember_query, stopping,
                                                     retire_query_revisions)
@@ -1012,14 +1069,13 @@ def serve(cfg):
                                                         skip=held | fast_queries.pending_names())
                     retry = retry or result
                     phase = "query and relay registry"
-                    for spec in relay_definitions:
+                    for spec in ([] if replacement else relay_definitions):
                         if stopping.is_set():return
                         define_once(spec)
                     if stopping.is_set():return
-                    # Withdraw stale RSSI offers on FTM-only installations.
                     profile = stream_profile(cfg, status)
-                    if (profile.get("motion_stream") and "rear" not in profile["camera_roles"] and
-                            "spider.rear" not in retired_withdrawn):
+                    if ((replacement or profile.get("motion_stream")) and "rear" not in profile["camera_roles"] and
+                            "rear" not in retired_withdrawn):
                         prior = stream_offer(cfg, {})
                         prior["resource"] += ".rear"
                         prior["configuration"]["camera_id"] = "rear"
@@ -1034,12 +1090,7 @@ def serve(cfg):
                                 remote.call("cap.withdraw", {"provider":cfg["provider"], "resource":prior["resource"],
                                     "service":"robot-vision", "registrations":{prior["contract"]:entry["registration"]}})
                             write_registry_json(marker, {"resource":prior["resource"]})
-                        retired_withdrawn.add("spider.rear")
-                    retired_withdrawn.difference_update(ready)
-                    for retired in ({"robot.radio.status:1","robot.radio.localize:1","robot.map.radio.read:1"} if "radio" in status.get("profile_features", ["radio"]) else set()) - ready - retired_withdrawn:
-                        remote.call("cap.offer",dict(provider=cfg["provider"],contract=retired,
-                            resource=cfg["resource"],service="robot-vision",capacity=cfg["slots"],state="offline"))
-                        retired_withdrawn.add(retired)
+                        retired_withdrawn.add("rear")
                     stopping.wait(5 if retry else cfg.get("health_seconds", 10))
                 except Exception as exc:
                     print("Vision advertisement retry:", phase, retry_diagnostic(exc), file=sys.stderr, flush=True)

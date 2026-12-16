@@ -101,7 +101,7 @@ class RearFragmentConsumptionTests(unittest.IsolatedAsyncioTestCase):
                 sending = asyncio.create_task(socket.send(fragments()))
                 try:
                     message, aborted = await asyncio.wait_for(outcome, 2)
-                    self.assertEqual(message, "rear device stopped providing messages")
+                    self.assertEqual(message, "sensor device stopped providing messages")
                     self.assertTrue(aborted)
                     await asyncio.wait_for(socket.wait_closed(), 2)
                 finally:

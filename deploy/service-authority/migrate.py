@@ -163,7 +163,7 @@ def inventory(source, scope, consumers):
             if item is not None:
                 add(kind, key, item)
     for resource in resources:
-        for kind in ("guards", "_fence_generations", "_capacity", "_enforcers"):
+        for kind in ("guards", "_fence_generations", "_capacity", "_guard_layout", "_enforcers"):
             value = source.get(kind, resource)
             if value is not None:
                 add(kind, resource, value)

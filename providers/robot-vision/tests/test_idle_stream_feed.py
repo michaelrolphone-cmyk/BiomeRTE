@@ -7,10 +7,35 @@ import threading
 import time
 import unittest
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
-from leased_streams import LocalConnection, VisionStreams, exact
+from leased_streams import LiveFeed, LocalConnection, VisionStreams, exact
 
 
 class IdleFeedTests(unittest.TestCase):
+    def test_service_eof_discards_partial_record_and_reconnects_locally(self):
+        from io import BytesIO
+        import struct
+        from unittest.mock import patch
+        class Body(BytesIO):
+            status = 200
+        class Local:
+            def __init__(self, data):
+                self.body = Body(data)
+            def request(self, method, path):
+                assert (method, path) == ('GET', '/v1/live/map')
+            def getresponse(self):
+                return self.body
+            def abort(self):
+                self.body.close()
+        record = b'new record'
+        with patch('leased_streams.LocalConnection', side_effect=[
+                Local(b'\x00\x00\x00\x09old'), Local(struct.pack('!I', len(record)) + record)]) as factory:
+            feed = LiveFeed('vision.sock', 'map')
+            try:
+                self.assertEqual(record, feed.read())
+                self.assertEqual(2, factory.call_count)
+            finally:
+                feed.abort()
+
     def test_idle_http_body_has_no_command_timeout_and_shutdown_interrupts_it(self):
         with tempfile.TemporaryDirectory() as directory:
             path=str(pathlib.Path(directory)/'feed.sock')

@@ -22,14 +22,13 @@ def members(tx, anchor):
     return [l for l in values if l['state'] in ('bound', 'fencing', 'held')
             and not l.get('shared_owner_released')]
 
-def join(tx, ctx, request, offer):
+def existing_anchor(tx, offer):
     if not enabled(offer):
         return None
-    anchors = [l for l in tx.matching('leases', ('bound', 'fencing'))
-               if l.get('offer') == offer['id'] and not l.get('shared_parent')]
-    if not anchors:
-        return None
-    anchor = anchors[0]
+    return next((lease for lease in tx.matching('leases', ('bound', 'fencing'))
+                 if lease.get('offer') == offer['id'] and not lease.get('shared_parent')), None)
+
+def join(tx, ctx, request, offer, anchor):
     value = dict(request, offer=offer['id'], provider=anchor['provider'],
                  resource=anchor['resource'], generation=anchor['generation'],
                  guard=anchor['guard'], state='bound', shared_parent=anchor['id'],

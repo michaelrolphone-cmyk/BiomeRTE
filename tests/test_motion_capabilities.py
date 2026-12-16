@@ -1,5 +1,7 @@
 import copy
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sqlite3
@@ -27,8 +29,8 @@ class NativeMotionTests(unittest.TestCase):
 
     def save(self):
         self.db.execute("INSERT OR REPLACE INTO model VALUES(1,?,?)",(json.dumps(self.model.export()),time.time()))
-        self.db.execute("INSERT INTO events(kind,payload,received_monotonic) VALUES('vision',?,?)",
-            (json.dumps({"frame":{"capture_host_monotonic_interval_s":[time.monotonic()-.1,time.monotonic()]}}),time.monotonic()))
+        self.db.execute("INSERT INTO events(kind,payload,received_monotonic,recorded_utc) VALUES('vision',?,?,?)",
+            (json.dumps({"frame":{"capture_host_monotonic_interval_s":[time.monotonic()-.1,time.monotonic()]}}),time.monotonic(),time.time()))
         self.db.commit()
 
     def test_generic_contracts_have_no_host_placement_requirement(self):
@@ -80,6 +82,13 @@ class NativeMotionTests(unittest.TestCase):
             provider.ModelBackend(Path(self.directory.name)/"missing.sqlite").query("robot.motion.model:1",{})
         self.assertEqual(error.exception.code,"model_unavailable")
 
+    def test_prior_boot_capture_cannot_become_fresh_when_uptime_repeats(self):
+        self.db.execute("UPDATE events SET recorded_utc=?", (time.time()-time.monotonic()-60,))
+        self.db.commit()
+        freshness = self.backend.read()[1]
+        self.assertIsNone(freshness["capture_age_s"])
+        self.assertFalse(freshness["live_state_available"])
+
     def test_native_inverse_has_revision_guard_and_no_invented_timings(self):
         before=self.db.execute("SELECT payload FROM model").fetchone()[0]
         result=self.backend.query("robot.motion.plan:1",{"target":{"distance_m":.3,"yaw_deg":20}})
@@ -116,6 +125,29 @@ class NativeMotionTests(unittest.TestCase):
         self.assertIn("model_snapshot_sha256",result)
 
 class RunnerRegistrationTests(unittest.TestCase):
+    def test_registration_and_poll_backoff_reset_after_recovery(self):
+        outcomes = iter([ConnectionError()] * 8 + [None, RuntimeError()])
+        waits = []
+        class StopAfterCalls:
+            def is_set(self):
+                return len(waits) == 10
+
+            def wait(self, delay):
+                waits.append(delay)
+
+        def poll():
+            error = next(outcomes)
+            if error is not None:
+                raise error
+
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            provider.retry_loop(StopAfterCalls(), poll, "provider", .1)
+        self.assertEqual(waits, [1., 2., 4., 8., 16., 32., 60., 60., .1, 1.])
+        self.assertEqual(log.getvalue().count("ConnectionError"), 1)
+        self.assertEqual(log.getvalue().count("RuntimeError"), 1)
+        self.assertEqual(log.getvalue().count("resumed"), 1)
+
     def test_motion_handlers_use_existing_durable_runner(self):
         from biomerte import supervised_commands
         previous=supervised_commands.CONTRACTS

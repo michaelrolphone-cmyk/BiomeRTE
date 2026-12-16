@@ -64,54 +64,6 @@ def _rows(shard, raw):
         yield key, value
 
 
-
-def protect_canonical_writes(db):
-    # Imported schemas may have legacy triggers. Restore alone may change
-    # canonical records, including while derived projections are refreshed.
-    writes = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
-    def authorize(action, table, column, database, origin):
-        if origin and database == "main" and action in writes and table.lower() == "records":
-            return sqlite3.SQLITE_DENY
-        return sqlite3.SQLITE_OK
-    db.set_authorizer(authorize)
-
-
-def restore_record(db, kind, key, encoded, *, empty=False):
-    value = encoded.decode("utf-8")
-    check = "SELECT typeof(value)='text' AND CAST(value AS BLOB)=? FROM records WHERE kind=? AND id=?"
-    exists = None if empty else db.execute(check, (encoded, kind, key)).fetchone()
-    if exists == (1,):
-        return
-    if exists is None:
-        db.execute("INSERT INTO records VALUES(?,?,?)", (kind, key, value))
-    else:
-        db.execute("UPDATE records SET value=? WHERE kind=? AND id=?", (value, kind, key))
-    if db.execute(check, (encoded, kind, key)).fetchone() != (1,):
-        raise CheckpointError("Controller database did not materialize its signed row")
-
-
-def delete_obsolete(db, count_sql, delete_sql):
-    expected = db.execute(count_sql).fetchone()[0]
-    if db.execute(delete_sql).rowcount != expected:
-        raise CheckpointError("Controller database retained an obsolete canonical row")
-
-
-def reset_restore_projections(db, populated):
-    if populated:
-        db.execute("INSERT INTO record_lifecycle SELECT kind,id,'@dirty','',NULL,0 "
-                   "FROM records AS r WHERE NOT EXISTS(SELECT 1 FROM record_lifecycle AS m "
-                   "WHERE m.kind=r.kind AND m.id=r.id)")
-        # Full replacement previously dirtied all lifecycle
-        # metadata. Preserve its fallback-expiry/default behavior
-        # without rewriting unchanged canonical record bodies.
-        db.execute("UPDATE record_lifecycle SET state='@dirty',lease='',expires_at=NULL,delivery=0 "
-                   "WHERE (state IS NOT '@dirty' OR lease IS NOT '' OR expires_at IS NOT NULL "
-                   "OR delivery IS NOT 0) AND EXISTS("
-                   "SELECT 1 FROM records WHERE records.kind=record_lifecycle.kind "
-                   "AND records.id=record_lifecycle.id)")
-    db.execute("UPDATE position SET seq=0,hash='' WHERE id=1")
-
-
 def materialize(db, state, read_chunk, scope, empty):
     """Only skip row reconstruction if both the verified shard and SQL bytes match."""
     protect_canonical_writes(db)
@@ -142,3 +94,47 @@ def materialize(db, state, read_chunk, scope, empty):
     encoded = canonical(sorted(manifest)).decode()
     db.execute("INSERT OR REPLACE INTO controller_restore_base VALUES(1,?,?,?)",
                (scope, encoded, hashlib.sha256(encoded.encode()).hexdigest()))
+
+
+def protect_canonical_writes(db):
+    # Imported schemas may have legacy triggers. Restore alone may change
+    # canonical records, including while derived projections are refreshed.
+    writes = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}
+    def authorize(action, table, column, database, origin):
+        if origin and database == "main" and action in writes and table.lower() == "records":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+    db.set_authorizer(authorize)
+
+def restore_record(db, kind, key, encoded, *, empty=False):
+    value = encoded.decode("utf-8")
+    check = "SELECT typeof(value)='text' AND CAST(value AS BLOB)=? FROM records WHERE kind=? AND id=?"
+    exists = None if empty else db.execute(check, (encoded, kind, key)).fetchone()
+    if exists == (1,):
+        return
+    if exists is None:
+        db.execute("INSERT INTO records VALUES(?,?,?)", (kind, key, value))
+    else:
+        db.execute("UPDATE records SET value=? WHERE kind=? AND id=?", (value, kind, key))
+    if db.execute(check, (encoded, kind, key)).fetchone() != (1,):
+        raise CheckpointError("Controller database did not materialize its signed row")
+
+def delete_obsolete(db, count_sql, delete_sql):
+    expected = db.execute(count_sql).fetchone()[0]
+    if db.execute(delete_sql).rowcount != expected:
+        raise CheckpointError("Controller database retained an obsolete canonical row")
+
+def reset_restore_projections(db, populated):
+    if populated:
+        db.execute("INSERT INTO record_lifecycle SELECT kind,id,'@dirty','',NULL,0 "
+                   "FROM records AS r WHERE NOT EXISTS(SELECT 1 FROM record_lifecycle AS m "
+                   "WHERE m.kind=r.kind AND m.id=r.id)")
+        # Full replacement previously dirtied all lifecycle
+        # metadata. Preserve its fallback-expiry/default behavior
+        # without rewriting unchanged canonical record bodies.
+        db.execute("UPDATE record_lifecycle SET state='@dirty',lease='',expires_at=NULL,delivery=0 "
+                   "WHERE (state IS NOT '@dirty' OR lease IS NOT '' OR expires_at IS NOT NULL "
+                   "OR delivery IS NOT 0) AND EXISTS("
+                   "SELECT 1 FROM records WHERE records.kind=record_lifecycle.kind "
+                   "AND records.id=record_lifecycle.id)")
+    db.execute("UPDATE position SET seq=0,hash='' WHERE id=1")

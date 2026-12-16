@@ -7,7 +7,7 @@ from .store import Fault
 
 
 PROVIDER_OPERATIONS = frozenset((
-    'provider.read.wait', 'provider.read.sample', 'provider.auth_status', 'provider.poll', 'provider.claim', 'provider.result',
+    'provider.stream_window.pulse', 'provider.read.wait', 'provider.read.sample', 'provider.auth_status', 'provider.poll', 'provider.claim', 'provider.result',
     'provider.custody', 'provider.reconcile', 'cap.offer', 'cap.fenced',
     'cap.configured', 'cap.heartbeat', 'cap.command.state', 'cap.status',
     'cap.registrations', 'cap.publish', 'cap.withdraw', 'cap.define',

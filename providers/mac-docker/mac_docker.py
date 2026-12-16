@@ -173,7 +173,8 @@ if __name__ == '__main__':
         cfg = json.loads((STATE / 'manifest.json').read_text())
         if sys.argv[1] == 'execute':
             request = json.load(sys.stdin)
-            json.dump(execute(cfg, request['inputs'], Remote(cfg), request.get('progress_path')), sys.stdout)
+            json.dump(execute(cfg, request['inputs'], Remote(cfg), request.get('progress_path'),
+                              deliver_retained_output=request.get('deliver_retained_output') is True), sys.stdout)
         elif sys.argv[1] == 'serve':
             serve(cfg)
         else:

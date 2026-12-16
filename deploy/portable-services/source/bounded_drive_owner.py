@@ -6,12 +6,24 @@ import math
 import os
 import secrets
 from pathlib import Path
+from biomerte.output_battery import OutputBattery
 import sqlite3
 import time
 
 
 CONTRACT = "device.outputs.stream:1"
 SOCKET = "leased-drive.sock"
+
+
+def manual_controller_fence(custody):
+    """Snapshot the placement recorded by this robot's authenticated provider."""
+    if not custody.is_file():
+        return None
+    with closing(sqlite3.connect(custody.as_uri()+"?mode=ro", uri=True, timeout=.02)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='placement'").fetchone():
+            return None
+        high = db.execute('SELECT fence FROM placement WHERE slot=1').fetchone()
+    return json.loads(high[0]) if high else None
 
 
 class DriveOwner:
@@ -29,7 +41,13 @@ class DriveOwner:
         self.path = self.directory / SOCKET
         self.custody = self.directory / "robot-session.sqlite"
         self.prepared = self.pending = None
+        self.output_battery = getattr(rover, 'output_battery', None)
+        if self.output_battery is None or self.output_battery.robot_id != robot_id:
+            self.output_battery = rover.output_battery = OutputBattery(rover, robot_id, resource)
         self.rover.drive_owner = self
+
+    def battery_status(self, max_age=5):
+        return self.output_battery.battery_status(max_age)
 
     def detach(self):
         self.prepared = None
@@ -90,13 +108,8 @@ class DriveOwner:
     def manual_binding(self):
         # Capture once per authenticated operator socket. Never upgrade an attached
         # browser to a replacement controller placement just because it sends again.
-        if not self.custody.is_file():
-            return None
-        with closing(sqlite3.connect(self.custody.as_uri()+"?mode=ro", uri=True, timeout=.02)) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='placement'").fetchone():
-                return None
-            high = db.execute('SELECT fence FROM placement WHERE slot=1').fetchone()
-        return [None, 0, json.loads(high[0])] if high else None
+        fence = manual_controller_fence(self.custody)
+        return [None, 0, fence] if fence is not None else None
 
     def check_owner(self, owner):
         if not self.custody.is_file():
@@ -132,8 +145,8 @@ class DriveOwner:
         if data.get("robot_id") != self.robot_id or data.get("resource") != self.resource:
             raise ValueError("drive_resource_mismatch")
         if data.get("operation") == "status":
-            power = getattr(self.rover, "drive_battery", None)
-            motion = {"battery_percent": power[1]} if power and time.monotonic()-power[0] <= 1. else {}
+            level = self.battery_status(max_age=1)['percent']
+            motion = {"battery_percent": level} if level is not None else {}
             binding = self.manual_binding()
             return dict(command_route_ready=self.rover.control_ready and self.rover.require_provider_ready,
                         availability="available", resource=self.resource, motion=motion,

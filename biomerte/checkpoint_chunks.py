@@ -10,6 +10,9 @@ import re
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from pathlib import Path
 
 BLOCK_BYTES = 256 * 1024
 UPLOAD_BATCH_BYTES = 4 * BLOCK_BYTES
@@ -96,7 +99,10 @@ class ChunkStore:
         os.chmod(self.directory, 0o700)
         self.lock = threading.RLock()
         self.verified = {}
+        self.durable_names = {}
+        self.durable_directory = None
         self.latest_ctime_ns = {}
+        self.inventories = {}
 
     def _path(self, key):
         return os.path.join(self.directory, valid_digest(key))
@@ -105,6 +111,7 @@ class ChunkStore:
         fd = os.open(self.directory, os.O_RDONLY)
         try:
             os.fsync(fd)
+            return self._identity(os.fstat(fd))
         finally:
             os.close(fd)
 
@@ -112,24 +119,48 @@ class ChunkStore:
     def _identity(st):
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
+    def _forget(self, key):
+        self.verified.pop(key, None)
+        self.durable_names.pop(key, None)
+
+    def _confirm_names(self, keys):
+        """Under the chunk lock, prove these exact verified names survived a directory barrier."""
+        before = self._identity(os.stat(self.directory))
+        if before == self.durable_directory and all(
+                key in self.verified and self.durable_names.get(key) == self.verified[key] for key in keys):
+            return
+        self.durable_directory = None  # A failed barrier cannot enable a retry to skip it.
+        synced = self._sync_directory()
+        if synced != before or self._identity(os.stat(self.directory)) != before:
+            raise ChunkError("Chunk directory changed during durability barrier")
+        for key in keys:
+            identity = self.verified.get(key)
+            if identity is not None and self.durable_names.get(key) != identity:
+                if self._identity(os.stat(self._path(key), follow_symlinks=False)) != identity:
+                    raise ChunkError("Verified block changed during durability barrier")
+                self.durable_names[key] = identity
+        self.durable_directory = before
+
     def has(self, key, size=None):
         with self.lock:
             path = self._path(key)
             try:
                 st = os.stat(path, follow_symlinks=False)
                 if not __import__("stat").S_ISREG(st.st_mode):
+                    self._forget(key)
                     return False
                 if not 0 < st.st_size <= BLOCK_BYTES or (size is not None and st.st_size != size):
+                    self._forget(key)
                     return False
                 identity = self._identity(st)
                 latest = max(st.st_ctime_ns, self.latest_ctime_ns.get(st.st_dev, st.st_ctime_ns))
                 self.latest_ctime_ns[st.st_dev] = latest
                 if self.verified.get(key) == identity:
                     return True
+                self._forget(key)
                 with open(path, "rb") as source:
                     raw = source.read(BLOCK_BYTES + 1)
                 if len(raw) != st.st_size or hashlib.sha256(raw).hexdigest() != key:
-                    self.verified.pop(key, None)
                     return False
                 # A concurrent external rewrite is not a verification receipt.
                 if self._identity(os.stat(path, follow_symlinks=False)) != identity:
@@ -141,33 +172,62 @@ class ChunkStore:
                     self.verified[key] = identity
                 return True
             except FileNotFoundError:
-                self.verified.pop(key, None)
+                self._forget(key)
                 return False
 
     def put(self, raw, expected_digest=None):
         if not isinstance(raw, bytes) or not 0 < len(raw) <= BLOCK_BYTES:
             raise ChunkError("Block must contain 1..262144 bytes")
-        key = hashlib.sha256(raw).hexdigest()
-        if expected_digest is not None and key != valid_digest(expected_digest):
-            raise ChunkError("Block digest mismatch")
-        with self.lock:
-            if not self.has(key, len(raw)):
-                fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=self.directory)
-                try:
-                    with os.fdopen(fd, "wb") as output:
-                        output.write(raw)
-                        output.flush()
-                        os.fsync(output.fileno())
-                    os.replace(temporary, self._path(key))
-                finally:
-                    if os.path.exists(temporary):
-                        os.unlink(temporary)
-            # A previous writer may have failed or stopped between rename and
-            # directory fsync. Existing bytes alone cannot acknowledge that entry.
-            self._sync_directory()
-            if not self.has(key, len(raw)):
-                raise ChunkError("Stored block did not verify")
-        return {"digest": key, "bytes": len(raw), "durable": True}
+        key = expected_digest if expected_digest is not None else hashlib.sha256(raw).hexdigest()
+        return self.put_many({key: raw})[0]
+
+    def put_many(self, blocks, *, reserve=None):
+        """Flush all new file contents before publishing any name in this bounded batch."""
+        if not 0 < len(blocks) <= UPLOAD_BATCH_BLOCKS:
+            raise ChunkError("Bounded nonempty checkpoint block batch required")
+        size = 0
+        for key, raw in blocks.items():
+            if not isinstance(raw, bytes) or not 0 < len(raw) <= BLOCK_BYTES:
+                raise ChunkError("Block must contain 1..262144 bytes")
+            if hashlib.sha256(raw).hexdigest() != valid_digest(key):
+                raise ChunkError("Block digest mismatch")
+            size += len(raw)
+        if size > UPLOAD_BATCH_BYTES:
+            raise ChunkError("Oversized checkpoint block batch")
+
+        with self.lock, ExitStack() as cleanup:
+            if reserve is not None:
+                reserve(blocks)
+            staged = {}
+            with ExitStack() as files:
+                descriptors = []
+                for key, raw in blocks.items():
+                    if self.has(key, len(raw)):
+                        continue
+                    fd, name = tempfile.mkstemp(prefix=".upload-", dir=self.directory)
+                    staged[key] = name
+                    cleanup.callback(Path(name).unlink, missing_ok=True)
+                    output = files.enter_context(os.fdopen(fd, "wb"))
+                    output.write(raw)
+                    output.flush()
+                    descriptors.append(output.fileno())
+                if len(descriptors) == 1:
+                    os.fsync(descriptors[0])
+                elif descriptors:
+                    # Keep the original writing descriptors open until every
+                    # fsync finishes, including on the first writeback error.
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        list(pool.map(os.fsync, descriptors))
+            if staged:
+                self.durable_directory = None
+            for key, name in staged.items():
+                self._forget(key)
+                os.replace(name, self._path(key))
+            for key, raw in blocks.items():
+                if not self.has(key, len(raw)):
+                    raise ChunkError("Stored block did not verify")
+            self._confirm_names(blocks)
+        return [{"digest": key, "bytes": len(raw), "durable": True} for key, raw in blocks.items()]
 
     def get(self, key):
         with self.lock:
@@ -176,7 +236,7 @@ class ChunkStore:
             with open(self._path(key), "rb") as source:
                 raw = source.read(BLOCK_BYTES + 1)
             if len(raw) > BLOCK_BYTES or hashlib.sha256(raw).hexdigest() != key:
-                self.verified.pop(key, None)
+                self._forget(key)
                 raise ChunkError("Controller block corruption")
             return raw
 
@@ -184,13 +244,26 @@ class ChunkStore:
         if not isinstance(digests, (list, tuple, dict)):
             raise ChunkError("Explicit block digest list required")
         sizes = digests if isinstance(digests, dict) else dict.fromkeys(digests)
+        removed = set()
+        scan = object()
         with self.lock:
-            absent = [key for key, size in sizes.items() if not self.has(key, size)]
-            if len(absent) < len(sizes):
-                # A reopened helper can discover renamed blocks from a failed
-                # writer. One barrier covers all positive observations on this page.
-                self._sync_directory()
-            return absent
+            self.inventories[scan] = sizes, removed
+        try:
+            # Each verified file holds the lock separately so an unrelated
+            # peer read can finish during a full historical inventory.
+            absent = {key for key, size in sizes.items() if not self.has(key, size)}
+            with self.lock:
+                for key in removed:
+                    if self.has(key, sizes[key]):
+                        absent.discard(key)
+                    else:
+                        absent.add(key)
+                if len(absent) < len(sizes):
+                    self._confirm_names(sizes.keys() - absent)
+                return [key for key in sizes if key in absent]
+        finally:
+            with self.lock:
+                del self.inventories[scan]
 
     def require(self, state):
         refs = state_blocks(state)
@@ -207,6 +280,12 @@ class ChunkStore:
     def prune(self, keep, grace_s=600, *, staging_budget=None):
         """Published roots protect their blocks; recent partial uploads get grace."""
         keep = set(keep)
+        def unlink(path, name):
+            os.unlink(path)
+            self._forget(name)
+            for wanted, removed in self.inventories.values():
+                if name in wanted:
+                    removed.add(name)
         with self.lock:
             removed, cutoff, recent = 0, time.time() - grace_s, []
             for name in os.listdir(self.directory):
@@ -219,8 +298,7 @@ class ChunkStore:
                     if status.st_mtime >= cutoff:
                         recent.append((status.st_mtime, name, status.st_blocks * 512, partial))
                         continue
-                    os.unlink(path)
-                    self.verified.pop(name, None)
+                    unlink(path, name)
                     removed += 1
                 except FileNotFoundError:
                     pass
@@ -233,8 +311,7 @@ class ChunkStore:
                     if partial:
                         continue  # A live writer may have this temporary file open.
                     try:
-                        os.unlink(self._path(name))
-                        self.verified.pop(name, None)
+                        unlink(self._path(name), name)
                         removed += 1
                     except FileNotFoundError:
                         pass

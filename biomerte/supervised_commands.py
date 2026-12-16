@@ -10,6 +10,8 @@ CONTRACTS = ('host.terminal.run:1', 'docker.cli:1')
 
 
 def initialize(worker):
+    if getattr(worker, '_supervised_schema_db', None) is worker.db:
+        return
     worker.db.execute('CREATE TABLE IF NOT EXISTS supervised_pending '
                       '(id TEXT PRIMARY KEY, signature TEXT, action TEXT, adapter TEXT, schema TEXT)')
     worker.db.execute('CREATE TABLE IF NOT EXISTS supervised_delivery '
@@ -19,6 +21,7 @@ def initialize(worker):
                       'BEGIN INSERT OR IGNORE INTO supervised_expiry SELECT OLD.id '
                       'WHERE EXISTS(SELECT 1 FROM supervised_delivery WHERE id=OLD.id); '
                       'DELETE FROM supervised_delivery WHERE id=OLD.id; END')
+    worker._supervised_schema_db = worker.db
 
 
 def pending(worker):
@@ -58,8 +61,13 @@ def resume(worker, action):
                        action['generation'], action['lease']])
     if row[0] != expected:
         raise Fault('Runner recovery identity conflict', 409)
+    saved = json.loads(row[1])
+    verify_delivery = False
     current = worker.db.execute('SELECT state FROM actions WHERE id=?', (action['id'],)).fetchone()
     if current and current[0] == 'uncertain':
+        # Reattaching may launch a runner that never started. A terminal
+        # outbox only delivers its immutable result across an epoch change.
+        worker.accept_controller_fence(action.get('guard', action['resource']), action.get('controller_fence'))
         try:
             authority = worker.remote.call('cap.status', {'operation': action['id'], 'recovery': True})
         except Exception:
@@ -74,7 +82,14 @@ def resume(worker, action):
                                  else digest(authority['result']))
                 worker.db.execute('INSERT OR REPLACE INTO supervised_delivery VALUES(?,?,?,?)',
                                   (action['id'], row[0], authority['state'], result_digest))
-    finish(worker, json.loads(row[1]), json.loads(row[2]), json.loads(row[3]), row[0])
+    elif current and current[0] in ('succeeded', 'failed'):
+        guard = saved.get('guard', saved['resource'])
+        accepted = worker.db.execute('SELECT service,epoch,generation FROM controller_grants WHERE resource=?',
+                                     (guard,)).fetchone()
+        original = saved.get('controller_fence') or {}
+        verify_delivery = accepted is not None and accepted != tuple(
+            original.get(key) for key in ('service_id', 'boot_epoch', 'grant_generation'))
+    finish(worker, saved, json.loads(row[2]), json.loads(row[3]), row[0], verify_delivery=verify_delivery)
     return True
 
 
@@ -90,11 +105,21 @@ def publication_id(signature, name, arguments):
     return 'supervised-' + digest([signature, name, arguments])
 
 
-def finish(worker, action, adapter, schema, signature):
+def park_missing_receipt(worker, action, signature, directory):
+    parked = dict(action, delivery_unresolved=dict(state='authoritative_receipt_missing',
+                  observed_at=time.time(), acknowledged=False, replay_allowed=False,
+                  recovery_path=directory, next_action='Reconcile original executor evidence; retained output is not acknowledged'))
+    worker.db.execute('UPDATE supervised_pending SET action=? WHERE id=? AND signature=?',
+                      (encode(parked), action['id'], signature))
+
+
+def finish(worker, action, adapter, schema, signature, *, verify_delivery=False):
     root = os.path.join(os.path.dirname(worker.path), 'command-runners')
     directory = runner.location(root, action['id'])
     request = {'operation': action['id'], 'inputs': action['inputs'],
                'progress_path': os.path.join(directory, 'progress.json')}
+    if action['contract'] == 'docker.cli:1':
+        request['deliver_retained_output'] = True
     local = worker.db.execute('SELECT signature,state,result FROM actions WHERE id=?',
                               (action['id'],)).fetchone()
     if not local or local[0] != signature:
@@ -109,6 +134,23 @@ def finish(worker, action, adapter, schema, signature):
         cleanup(worker, action, adapter, signature)
         return
     state, out = local[1], json.loads(local[2])
+    if verify_delivery:
+        # A restored claimed action could accept a result immediately using
+        # only provider, operation and generation. Match the original command
+        # identity before submitting any result across controller handoff.
+        if state not in ('succeeded', 'failed'):
+            raise Fault('Terminal execution receipt required for redelivery', 409)
+        receipt = worker.remote.call('cap.status', {'operation': action['id'], 'recovery': True})
+        if (receipt.get('id') == action['id'] and receipt.get('state') == 'missing_unknown'
+                and receipt.get('acknowledged') is False):
+            park_missing_receipt(worker, action, signature, directory)
+            return
+        fields = ('contract', 'inputs', 'resource', 'generation', 'lease')
+        identity = (receipt.get('identity_digest') if receipt.get('result_expired') is True
+                    else digest([receipt.get(key) for key in fields]))
+        if (identity != signature or receipt.get('id') != action['id']
+                or receipt.get('provider') != worker.remote.node or receipt.get('generation') != action['generation']):
+            raise Fault('Restored controller operation differs from runner identity', 409)
     if state == 'uncertain':
         observation = runner.ensure(root, action['id'], signature, adapter['argv'], request, worker.timeout)
         next_report = 0
@@ -191,13 +233,23 @@ def finish(worker, action, adapter, schema, signature):
         acknowledged = worker.remote.call('cap.status', {'operation': action['id'], 'recovery': True})
         if (isinstance(acknowledged, dict) and acknowledged.get('id') == action['id'] and
                 acknowledged.get('state') == 'missing_unknown' and acknowledged.get('acknowledged') is False):
-            parked = dict(action, delivery_unresolved=dict(state='authoritative_receipt_missing',
-                          observed_at=time.time(), acknowledged=False, replay_allowed=False,
-                          recovery_path=directory, next_action='Reconcile original executor evidence; retained output is not acknowledged'))
-            worker.db.execute('UPDATE supervised_pending SET action=? WHERE id=? AND signature=?',
-                              (encode(parked), action['id'], signature))
+            park_missing_receipt(worker, action, signature, directory)
             return
-        if not isinstance(acknowledged, dict) or acknowledged.get('result_expired') is not True:
+        if (state in ('succeeded', 'failed') and isinstance(acknowledged, dict)
+                and acknowledged.get('state') == 'queued'):
+            # A restored authority can retain the operation but lose its claim.
+            # Re-establish the existing binding before publishing the completed
+            # local result. This path never enters the runner.
+            fields = ('id', 'contract', 'inputs', 'resource', 'generation', 'lease')
+            if (acknowledged.get('provider') != worker.remote.node or
+                    any(acknowledged.get(k) != action[k] for k in fields)):
+                raise Fault('Restored controller operation differs from runner identity', 409)
+            claim = worker.remote.call('provider.claim', {k: args[k] for k in ('provider', 'operation', 'generation')})
+            if (claim.get('state') != 'claimed' or claim.get('provider') != worker.remote.node
+                    or any(claim.get(k) != action[k] for k in fields)):
+                raise Fault('Restored controller claim differs from runner identity', 409)
+            acknowledged = worker.remote.call('provider.result', args)
+        elif not isinstance(acknowledged, dict) or acknowledged.get('result_expired') is not True:
             raise
     exact = isinstance(acknowledged, dict) and all(acknowledged.get(k) == v for k, v in (
         ('id', action['id']), ('provider', worker.remote.node), ('generation', action['generation'])))

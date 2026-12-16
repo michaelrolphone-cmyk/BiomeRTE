@@ -21,7 +21,8 @@ def _source(packet):
 
 def acceleration_vector(packet):
     value = packet.get("bno") or packet.get("bno085") or {}
-    row = value.get("acceleration_m_s2") or value.get("acceleration") or value.get("accelerometer")
+    row = (value.get("accel_ms2") or value.get("acceleration_m_s2") or
+           value.get("acceleration") or value.get("accelerometer"))
     if not isinstance(row, dict) or row.get("valid") is not True:
         return None
     tick, capture = row.get("observed_monotonic_us"), packet.get("capture_monotonic_us")

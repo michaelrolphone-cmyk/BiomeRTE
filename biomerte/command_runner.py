@@ -75,8 +75,14 @@ def inspect(directory):
 def ensure(root, operation, signature, argv, request, timeout=None):
     directory = location(root, operation)
     os.makedirs(directory, mode=0o700, exist_ok=True)
+    # Persist delivery preferences outside the execution identity. Reattaching
+    # after a worker upgrade or rollback keeps the original runner's choice.
+    request = dict(request)
+    deliver_retained_output = request.pop('deliver_retained_output', False)
     spec = dict(operation=operation, signature=signature, argv=argv, request=request,
                 timeout=timeout, cwd=os.getcwd(), environment=dict(os.environ))
+    if deliver_retained_output:
+        spec['deliver_retained_output'] = True
     # A separate preparation lock does not interfere with the lifetime custody lock.
     with open(os.path.join(directory, 'prepare.lock'), 'a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -134,8 +140,11 @@ def run(directory, custody_fd=None):
         process = None
         started = time.monotonic()
         try:
+            adapter_input = spec['request']
+            if spec.get('deliver_retained_output'):
+                adapter_input = dict(adapter_input, deliver_retained_output=True)
             with open(os.path.join(directory, 'input.json'), 'wb') as inp:
-                inp.write(json.dumps(spec['request']).encode())
+                inp.write(json.dumps(adapter_input).encode())
             with open(os.path.join(directory, 'input.json'), 'rb') as inp, \
                     open(os.path.join(directory, 'stdout'), 'wb') as out, \
                     open(os.path.join(directory, 'stderr'), 'wb') as err:

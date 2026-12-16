@@ -86,27 +86,6 @@ class BulkQueries(unittest.TestCase):
         return (publisher or self.p).reconcile(self.states,self.revs,self.advertised,self.remember,self.stop,
                                                lambda revs:None)
 
-    def test_restored_own_descriptor_revision_is_refreshed_and_foreign_revision_preserved(self):
-        name = "robot.descriptor:1"
-        self.defs[name] = dict(name="robot.descriptor",version=1,inputs={},outputs={})
-        self.states = {name: "ready"}
-        self.revs[name] = "latest-local"
-        self.p.descriptor_receipts.parent.mkdir(parents=True, exist_ok=True)
-        self.p.remember_descriptor(name,"older-confirmed")
-        self.p.remember_descriptor(name,"latest-local")
-        self.remote.rows[name] = dict(status="found", registration="older-confirmed", state="ready")
-        self.assertFalse(self.update(self.publisher()))
-        published = [args["offers"] for op,args,_ in self.remote.calls if op == "cap.publish"]
-        self.assertEqual(published[0][0]["expected_registration"], "older-confirmed")
-        self.assertEqual(published[0][0]["offer"]["contract"], name)
-        self.assertEqual(self.remote.rows[name]["registration"], self.revs[name])
-        self.advertised.clear()
-        self.remote.calls.clear()
-        self.remote.rows[name] = dict(status="found", registration="another-publisher", state="ready")
-        self.assertFalse(self.update(self.publisher()))
-        self.assertEqual(self.remote.rows[name]["registration"], "another-publisher")
-        self.assertNotIn("cap.publish", [op for op,_,_ in self.remote.calls])
-
     def test_47_known_offline_queries_restore_in_three_pages_and_warm_ticks_do_no_registry_io(self):
         self.assertFalse(self.update())
         self.assertEqual(self.states,self.advertised)
@@ -144,6 +123,95 @@ class BulkQueries(unittest.TestCase):
         self.assertIsNone(self.revs[b])
         self.assertEqual(self.advertised,{a:'ready',b:'ready'})
 
+    def test_live_provider_restores_from_an_older_offline_controller_checkpoint(self):
+        healthy, absent = list(self.states)[:2]
+        self.states = {healthy: "ready", absent: "offline"}
+        for name in self.states:
+            self.revs[name] = "newer-local-revision"
+            self.remote.rows[name] = dict(status="found", registration="checkpoint-revision",
+                                          state="offline", withdrawn_from="older-publication")
+        self.update()
+        self.assertEqual(self.advertised, self.states)
+        self.assertEqual(self.remote.rows[healthy]["state"], "ready")
+        self.assertEqual(self.remote.rows[absent]["registration"], "checkpoint-revision")
+        entries = [entry for op, args, _ in self.remote.calls if op == "cap.publish"
+                   for entry in args["offers"]]
+        self.assertEqual([(e["offer"]["contract"], e["expected_registration"]) for e in entries],
+                         [(healthy, "checkpoint-revision")])
+
+    def test_running_provider_recovers_rolled_back_withdrawal_without_changing_successor_or_deleted_offer(self):
+        self.assertFalse(self.update())
+        names = sorted(self.states)
+        deleted, successor, rolled_back = names[0], names[1], names[-1]
+        del self.remote.rows[deleted]
+        self.remote.rows[successor]["registration"] = "new-owner"
+        self.remote.rows[rolled_back].update(state="offline", registration="old-withdrawal")
+        self.remote.calls.clear()
+        for _ in range(3):
+            self.p.verify_after = 0
+            self.assertFalse(self.update())
+        scans = [args["contracts"] for op, args, _ in self.remote.calls if op == "cap.registrations"]
+        self.assertEqual([len(page) for page in scans], [16, 16, 15])
+        self.assertNotIn(deleted, self.remote.rows)
+        self.assertEqual(self.remote.rows[successor]["registration"], "new-owner")
+        self.assertEqual(self.remote.rows[rolled_back]["state"], "ready")
+        writes = [entry for op, args, _ in self.remote.calls if op == "cap.publish" for entry in args["offers"]]
+        self.assertEqual([(entry["offer"]["contract"], entry["expected_registration"]) for entry in writes],
+                         [(rolled_back, "old-withdrawal")])
+
+    def test_descriptor_rollback_recovers_only_this_installations_publication(self):
+        descriptor = "robot.descriptor:1"
+        self.defs[descriptor] = dict(name="robot.descriptor", version=1, inputs={}, outputs={})
+        self.states = {descriptor: "ready"}
+        self.assertFalse(self.update())
+        original = self.remote.rows[descriptor].copy()
+        self.assertEqual(original["state"], "ready")
+
+        # A subsequent publication is remembered locally, but the authority
+        # restores the earlier row. A restarted publisher uses the on-disk key.
+        self.revs[descriptor] = "newer-local-revision"
+        restarted = self.publisher()
+        restarted.verify_after = 0
+        self.remote.calls.clear()
+        self.assertFalse(self.update(restarted))
+        writes = [args for op, args, _ in self.remote.calls if op == "cap.publish"]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0]["offers"][0]["expected_registration"], original["registration"])
+        self.assertEqual(self.revs[descriptor], original["registration"])
+
+        # A second publisher using the same authority and resource has its own
+        # installation key. Its ready row stays in control across refreshes.
+        with tempfile.TemporaryDirectory() as other_state:
+            self.cfg["state"] = other_state
+            successor = self.publisher()
+            successor.directory.mkdir(parents=True)
+            successor_id = successor.publication_id([{"offer": {"contract": descriptor}}])
+        for proof in (successor_id, original["published_by"][:-1] + "x", "vision-query-legacy"):
+            self.remote.rows[descriptor].update(registration="successor", published_by=proof)
+            self.advertised.clear()
+            self.remote.calls.clear()
+            self.assertFalse(self.update(restarted))
+            self.assertFalse(any(op in ("cap.offer", "cap.publish") for op, _, _ in self.remote.calls))
+            self.assertEqual(self.remote.rows[descriptor]["registration"], "successor")
+
+    def test_persisted_offline_descriptor_replayed_after_recovery_keeps_ownership(self):
+        name = "robot.descriptor:1"
+        self.defs[name] = dict(name="robot.descriptor", version=1, inputs={}, outputs={})
+        self.p.directory.mkdir(parents=True)
+        plan_id = "vision-query-legacy"
+        entry = self.p.make_entry(name, "offline", None)
+        plan = dict(id=plan_id, absent=[name],
+                    arguments=dict(self.p.scope, offers=[entry], publication_id=plan_id))
+        path = self.p.directory / (plan_id + ".json")
+        path.write_text(json.dumps(plan))
+        self.states = {name: "ready"}
+        self.assertFalse(self.update())
+        row = self.remote.rows[name]
+        self.assertEqual(row["state"], "ready")
+        restarted = self.publisher()
+        self.assertTrue(restarted.own_descriptor(name, row))
+        self.assertEqual(restarted.changed_publication_id(name, plan_id), row["published_by"])
+
     def test_stop_fences_a_pending_restore_even_if_the_old_offline_row_is_still_visible(self):
         self.states=dict(list(self.states.items())[:2]);self.remote.fail_before=True
         self.assertTrue(self.update())
@@ -169,6 +237,31 @@ class BulkQueries(unittest.TestCase):
             self.assertEqual(self.p.pending_names(), {broken})
         self.assertEqual(sum(op == 'cap.publish' for op, _, _ in self.remote.calls), 1)
         self.assertEqual(sum(op == 'cap.offer' for op, _, _ in self.remote.calls), 1)
+
+    def test_new_unenrolled_contract_does_not_block_enrolled_siblings(self):
+        first, denied, last = sorted(self.states)[:3]
+        self.states = dict.fromkeys((first, denied, last), 'ready')
+        original = self.remote.call
+        denied_requests = []
+        class ScopeDenied(RuntimeError):
+            status = 403
+        def scoped(operation, args, rid=None):
+            if operation == 'cap.registrations' and denied in args['contracts']:
+                denied_requests.append(args['contracts'])
+                raise ScopeDenied('Offer or resource outside provider grant')
+            return original(operation, args, rid)
+        self.remote.call = scoped
+        self.assertFalse(self.update())
+        self.assertEqual(self.advertised, {first:'ready', last:'ready'})
+        self.assertEqual(self.remote.rows[denied]['state'], 'offline')
+        requests = len(denied_requests)
+        self.assertFalse(self.update())
+        self.assertEqual(len(denied_requests), requests)
+        self.remote.call = original
+        self.p.denied_until[denied] = 0
+        self.assertFalse(self.update())
+        self.assertEqual(self.advertised, self.states)
+        self.assertNotIn(denied, self.p.denied_until)
 
     def test_explicit_legacy_protocol_falls_back_once(self):
         original=self.remote.call

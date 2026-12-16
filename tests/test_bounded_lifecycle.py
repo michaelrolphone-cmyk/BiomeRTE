@@ -135,6 +135,64 @@ class BoundedLifecycle(unittest.TestCase):
         self.app.tick('site')
         self.assertEqual('released', self.call('cap.lease', lease=lease['id'])['state'])
 
+    def test_read_renewals_extend_only_live_idle_clock(self):
+        self.offer(write=False, watch_ttl_seconds=20)
+        lease = self.acquire()
+        args = dict(lease=lease['id'], generation=lease['generation'])
+        self.call('cap.fenced', provider='test', **args)
+        for step in (12, 15, 19):
+            self.now += step
+            self.app.tick('site')
+            renewed = self.call('cap.renew', **args)
+            self.assertEqual(('bound', args['generation'], lease['guard']),
+                             (renewed['state'], renewed['generation'], renewed['guard']))
+            self.assertEqual([], self.call('provider.poll', provider='test')['fences'])
+        # The idle deadline applies even before the next maintenance tick.
+        self.now += 20
+        with self.assertRaisesRegex(Fault, 'expired'):
+            self.call('cap.renew', **args)
+        self.app.tick('site')
+        self.assertEqual('released', self.call('cap.lease', lease=lease['id'])['state'])
+
+    def test_changed_registration_and_legacy_read_require_new_provider_ack(self):
+        self.offer(write=False)
+        lease = self.acquire()
+        args = dict(lease=lease['id'], generation=lease['generation'])
+        self.call('cap.fenced', provider='test', **args)
+        for change in ('changed', 'legacy'):
+            if change == 'changed':
+                self.offer(write=False, host='new-host')
+            else:
+                def legacy(tx):
+                    row = tx.need('leases', lease['id'])
+                    row.pop('read_registration')
+                    tx.put('leases', row['id'], row)
+                self.app.stores['site'].execute(legacy)
+            fenced = self.call('cap.renew', **args)
+            self.assertEqual('fencing', fenced['state'])
+            self.assertGreater(fenced['generation'], args['generation'])
+            with self.assertRaisesRegex(Fault, 'Superseded'):
+                self.call('cap.renew', **args)
+            args['generation'] = fenced['generation']
+            with self.assertRaisesRegex(Fault, 'unavailable'):
+                self.call('cap.renew', **args)
+            self.call('cap.fenced', provider='test', **args)
+            self.assertEqual(args['generation'], self.call('cap.renew', **args)['generation'])
+        self.call('cap.offer', provider='test', contract='sample:1', resource='slot', state='offline')
+        with self.assertRaisesRegex(Fault, 'unavailable'):
+            self.call('cap.renew', **args)
+
+    def test_reader_renewal_does_not_extend_running_provider_command_watch(self):
+        lease, action = self.action(write=False, watch_ttl_seconds=20)
+        self.now += 15
+        args = dict(lease=lease['id'], generation=lease['generation'])
+        self.assertEqual(args['generation'], self.call('cap.renew', **args)['generation'])
+        self.now += 6
+        self.app.tick('site')
+        self.assertEqual('abandoned', self.call('cap.status', operation=action['id'])['state'])
+        with self.assertRaises(Fault):
+            self.call('cap.renew', **args)
+
     def test_unfenced_command_retains_full_fence_interval(self):
         self.offer(watch_ttl_seconds=10, fence_ttl_seconds=60)
         lease = self.acquire()
@@ -183,6 +241,36 @@ class BoundedLifecycle(unittest.TestCase):
             with self.assertRaises(Fault) as e:
                 self.call(op, **args)
             self.assertEqual(409, e.exception.status)
+
+    def test_assistant_wait_keeps_abandoned_submission_until_workflow_finishes(self):
+        from biomerte.api import Context
+        from biomerte.lifecycle import RETENTION, sweep
+        from biomerte.providers import recover_reservations
+
+        self.offer(watch_ttl_seconds=20)
+        request = dict(contract='sample:1', inputs={}, resource='slot', operation='assistant-push')
+        action = self.call('cap.submit', **request)
+        binding = dict(provider='test', lease=action['lease'], generation=action['generation'])
+        self.call('cap.fenced', **binding)
+        self.call('provider.claim', provider='test', operation=action['id'], generation=action['generation'])
+        run = {'id': 'workflow', 'state': 'running', 'tokens': [{'assistant_wait': {'operation': action['id']}}]}
+        store = self.app.stores['site']
+        store.execute(lambda tx: tx.put('runs', run['id'], run))
+        self.now += 21
+        store.execute(lambda tx: recover_reservations(tx, Context(self.app)))
+        abandoned = self.call('cap.status', operation=action['id'])
+        self.assertEqual(abandoned['state'], 'abandoned')
+        self.now += RETENTION + 1
+        self.app = Application(self.tmp.name)
+        store = self.app.stores['site']
+        store.execute(lambda tx: sweep(tx, Context(self.app), self.now))
+        retained = self.call('cap.submit', **request)
+        self.assertEqual(retained, abandoned)
+        self.assertEqual(self.call('cap.lease', lease=action['lease'])['state'], 'released')
+        store.execute(lambda tx: tx.put('runs', run['id'], dict(run, state='completed')))
+        store.execute(lambda tx: sweep(tx, Context(self.app), self.now))
+        self.assertIsNone(store.execute(lambda tx: tx.get('actions', action['id'])))
+        self.assertIsNone(store.execute(lambda tx: tx.get('_submissions', action['id'])))
 
     def test_persistent_has_no_watch_or_heartbeat_requirement(self):
         lease, action = self.action('persistent')
@@ -299,3 +387,6 @@ class BoundedLifecycle(unittest.TestCase):
         self.app.tick('site')
         self.assertEqual('abandoned',self.call('cap.status',operation='one')['state'])
         self.assertEqual('provider_offline',self.call('cap.status',operation='one')['result']['reason'])
+        released = self.call('cap.lease',lease=lease['id'])
+        self.assertEqual(('released','provider_offline'),
+                         (released['state'],released['release_reason']))

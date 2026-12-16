@@ -5,7 +5,7 @@
     "name": "source"
   },
   "source_request": {
-    "url": "https://Micahels-Mac-mini.local:8443/team/project.git",
+    "url": "https://github.com/team/project.git",
     "project": "team/project",
     "base_commit": "<full resolved commit SHA>",
     "branch": "biome/task-identifier"
@@ -21,14 +21,15 @@
     ]
   },
   "git_mcp_request": {
-    "tool": "save_merge_request",
-    "schema_digest": "8f366e3305b89b9592262d498eea8bbb34b9a66a0925a5ee84b3130cf003f91e",
+    "tool": "create_pull_request",
+    "schema_digest": "3353f20b6d72b4687cb2d88a7f2412fb0c7d7ae5b7acef5f5fc10f26959729b4",
     "arguments": {
-      "project_id": "team/project",
-      "source_branch": "biome/task-identifier",
-      "target_branch": "main",
-      "title": "Draft: reviewed workflow change",
-      "description": "Exact source, tests and final review are retained in the workflow evidence."
+      "project": "team/project",
+      "head": "biome/task-identifier",
+      "base": "main",
+      "title": "Reviewed workflow change",
+      "body": "The workflow retains the tested commit and final review.",
+      "draft": true
     }
   }
 }

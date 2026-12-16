@@ -6,10 +6,26 @@ never commands, and unavailable axes remain null rather than zero.
 """
 import copy
 import math
+import json
+from pathlib import Path
 import time
 
 TIMES = (.15, .5, 1.5, 5.)
 N = 18
+
+DIFFERENTIAL_CHASSIS = "rover-c3-gimbal-v1"
+
+def active_observation_store(database, config_path=None):
+    """Select the matching vehicle's observations for both the writer and readers."""
+    config_path = config_path or Path.home()/".local/share/biome-robot-vision/config.json"
+    try:
+        revision = json.loads(Path(config_path).read_text()).get("hardware_revision")
+    except FileNotFoundError:
+        revision = None
+    database = Path(database)
+    if revision == DIFFERENTIAL_CHASSIS:
+        database = database.with_name(database.stem + "-" + revision + database.suffix)
+    return database, revision
 
 def number(v):
     return type(v) in (int, float) and math.isfinite(v)
@@ -75,8 +91,9 @@ class Regression:
         return copy.deepcopy(self.__dict__)
 
 class MotionModel:
-    def __init__(self, saved=None):
+    def __init__(self, saved=None, hardware_revision=None):
         saved = saved or {}
+        self.hardware_revision = saved.get("hardware_revision", hardware_revision)
         self.angular = Regression(saved.get("angular"))
         self.metric = Regression(saved.get("metric"))
         self.state = dict(steering_memory=[0.]*4, steering_latch=0.,steering_known=False,
@@ -91,8 +108,7 @@ class MotionModel:
         self.rejected = {}
         self.last_observation = None
 
-    @staticmethod
-    def advance(state, mask, dt):
+    def advance(self, state, mask, dt):
         drive, steer = controls(mask)
         old_drive = state["drive"]
         if drive:
@@ -106,9 +122,12 @@ class MotionModel:
         # No instantaneous wheel straightening on release. At rest the traces
         # are held; with drive/coast they approach the requested steering.
         rolling = drive != 0 or abs(state.get("speed_m_s") or 0.) > .01
-        if rolling and steer:
+        if self.hardware_revision == DIFFERENTIAL_CHASSIS:
+            state["steering_latch"] = steer
+            state["steering_memory"] = [float(steer)] * len(TIMES)
+        elif rolling and steer:
             state["steering_latch"]=steer+(state.get("steering_latch",0.)-steer)*math.exp(-dt/.5)
-        if rolling:
+        if rolling and self.hardware_revision != DIFFERENTIAL_CHASSIS:
             state["steering_memory"] = [
                 steer+(z-steer)*math.exp(-dt/tau)
                 for z,tau in zip(state["steering_memory"],TIMES)]
@@ -238,7 +257,7 @@ class MotionModel:
             executes_motion=False)
 
     def export(self):
-        return dict(schema=1,revision=self.revision,state=copy.deepcopy(self.state),
+        return dict(schema=1,hardware_revision=self.hardware_revision,revision=self.revision,state=copy.deepcopy(self.state),
                     angular=self.angular.export(),metric=self.metric.export())
 
     def status(self):
@@ -249,4 +268,6 @@ class MotionModel:
             drift_events=dict(angular=self.angular.drift_events,metric=self.metric.drift_events),
             residual_rms=dict(angular_deg_s=math.sqrt(self.angular.error2),speed_m_s=math.sqrt(self.metric.error2)),
             domains=dict(angular=self.angular.domains,metric=self.metric.domains),
-            steering_representation="persistent_steering_latch_and_transient_memory_not_measured_wheel_angle")
+            hardware_revision=self.hardware_revision,
+            steering_representation=("differential_wheel_command" if self.hardware_revision == DIFFERENTIAL_CHASSIS
+                                     else "persistent_steering_latch_and_transient_memory_not_measured_wheel_angle"))

@@ -1,0 +1,106 @@
+{
+  "revision": 3,
+  "camera": {
+    "role": "front",
+    "wire_role": "rear",
+    "T_robot_camera": null,
+    "mounting_qualification": "add_on_mount_unmeasured"
+  },
+  "sensor_ids": {
+    "camera_roles": [
+      "front"
+    ],
+    "lidar": [
+      "front"
+    ],
+    "imu": [
+      "bno085"
+    ]
+  },
+  "lidar_mounts": {
+    "front": {
+      "direction": "forward",
+      "wire_id": "rear",
+      "nominal_axis_body": [
+        1,
+        0,
+        0
+      ],
+      "ingress_camera_id": "front",
+      "projection_camera_id": "front",
+      "T_robot_sensor": null
+    }
+  },
+  "features": [
+    "camera_light",
+    "camera_exposure"
+  ],
+  "rig": {
+    "schema": "robot.sensor-rig/2",
+    "sensors": [
+      {
+        "id": "camera.front",
+        "type": "camera",
+        "facing": "front",
+        "hardware": {
+          "board": "rear",
+          "bus": "DVP",
+          "wire_ids": [
+            "rear"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "lidar.front",
+        "type": "lidar",
+        "facing": "front",
+        "hardware": {
+          "board": "rear",
+          "bus": "i2c",
+          "model": "VL53L5CX",
+          "wire_ids": [
+            "rear",
+            "spider-tof-1"
+          ],
+          "address_7bit": 43,
+          "mux_channel": 1,
+          "mux_address_7bit": 41
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "ultrasonic.front",
+        "type": "sonar",
+        "facing": "front",
+        "hardware": {
+          "board": "actuator",
+          "bus": "gpio",
+          "wire_ids": [
+            "front",
+            "rear"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "owner_reported_forward_unmeasured"
+      },
+      {
+        "id": "bno085.front",
+        "type": "imu",
+        "facing": "front",
+        "hardware": {
+          "board": "rear",
+          "bus": "spi",
+          "wire_ids": [
+            "bno085",
+            "bno"
+          ]
+        },
+        "T_robot_sensor": null,
+        "qualification": "mount_axes_unmeasured"
+      }
+    ]
+  }
+}

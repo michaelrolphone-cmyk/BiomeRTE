@@ -52,6 +52,7 @@ class ControllerStreamPublicationTests(unittest.IsolatedAsyncioTestCase):
             authority = ScopedAuthority(app, config, B)
             daemon = AuthorityDaemon.__new__(AuthorityDaemon)
             daemon.app, daemon.config, daemon.authority, daemon.binding = app, config, authority, B
+            daemon.confirmed_scoped_publication = None
             authority.stream_publishers = stream_publishers(daemon)
             publisher = authority.stream_publishers[app.node]
             daemon.helper = AsyncMock(return_value={"witness":"confirmed"})
