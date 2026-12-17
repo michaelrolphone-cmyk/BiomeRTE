@@ -477,6 +477,15 @@ class Watcher:
                            rejected_release=candidate, last_error=error.code,
                            next_retry_at=0)
                 return False
+            # Preserve established repair handling for an already armed recovery.
+            # Do not arm a fresh transaction if its rollback release is unsafe.
+            if self.state.get('pending') is None:
+                try:
+                    self._guard(previous)
+                except DeployError as error:
+                    self._save(phase='idle', last_error='rollback_preflight_' + error.code,
+                               next_retry_at=time.time() + self.config['retry_seconds'])
+                    return False
             self._save(phase='activating',
                        pending={'candidate': candidate, 'previous': previous})
             try:

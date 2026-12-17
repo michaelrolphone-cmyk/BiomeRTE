@@ -125,6 +125,29 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(self.worker.restarts, [])
         self.assertEqual(self.worker.state['rejected_commit'], A)
 
+    def test_fresh_activation_defers_when_last_known_good_is_unsafe(self):
+        candidate = self.worker._stage(A)
+        previous = self.worker.state['last_good']
+        pointer = os.readlink(self.worker.current_link)
+
+        def custody(release):
+            if release == previous:
+                raise watcher.DeployError('fixture_rollback_custody_denied', permanent=True)
+
+        with mock.patch.object(self.worker, '_guard', side_effect=custody), \
+             mock.patch.object(self.worker, '_save', wraps=self.worker._save) as save_state, \
+             mock.patch.object(watcher, 'atomic_link', wraps=watcher.atomic_link) as link:
+            self.assertFalse(self.worker._activate(candidate))
+        link.assert_not_called()
+        self.assertTrue(all('pending' not in call.kwargs for call in save_state.call_args_list))
+        self.assertIsNone(self.worker.state['pending'])
+        self.assertEqual(self.worker.state['last_good'], previous)
+        self.assertEqual(os.readlink(self.worker.current_link), pointer)
+        self.assertEqual(self.worker.restarts, [])
+        self.assertIsNone(self.worker.state['rejected_commit'])
+        self.assertEqual(self.worker.state['last_error'], 'rollback_preflight_fixture_rollback_custody_denied')
+        self.assertGreater(self.worker.state['next_retry_at'], 0)
+
     def test_real_activation_interruption_before_guard_and_after_pointer(self):
         class PowerLoss(BaseException):
             pass
