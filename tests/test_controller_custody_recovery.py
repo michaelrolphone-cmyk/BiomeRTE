@@ -85,6 +85,26 @@ class CustodyRecoveryTests(unittest.TestCase):
         custody.site_readiness(self.home, invoke)
         invoke.assert_called_once_with('site', 'system.discovery', {'section': 'guide'})
 
+    def test_fresh_activation_requires_real_rollback_custody_and_can_retry(self):
+        candidate = {'path': self.new, 'commit': A}
+        self.freeze()
+        self.assertEqual(self.worker._guard(candidate), self.marker)
+        self.assertFalse(self.worker._activate(candidate))
+        self.assertEqual(self.worker.state['last_error'],
+                         'rollback_preflight_custody_release_incompatible')
+        self.assertIsNone(self.worker.state['pending'])
+        self.assertIsNone(self.worker.state['rejected_commit'])
+        self.assertEqual(self.worker.restarts, [])
+        self.assertEqual(os.path.realpath(self.worker.current_link), self.old)
+
+        # Repair of the authority-compatible fallback permits the same
+        # candidate. A fallback failure must not quarantine a valid source.
+        self.make_release(self.old, True)
+        self.assertTrue(self.worker._activate(candidate))
+        self.assertEqual(self.worker.restarts, [A])
+        self.assertEqual(self.worker.state['last_good'], candidate)
+        self.assertIsNone(self.worker.state['pending'])
+
     def test_rollback_rejects_old_lkg_before_pointer_or_restart(self):
         self.pending()
         self.freeze()
@@ -130,10 +150,18 @@ class CustodyRecoveryTests(unittest.TestCase):
         self.select(self.new)
         self.worker._save(current=compatible, last_good=compatible)
         self.freeze()
-        self.worker._activate({'path': self.old, 'commit': B})
-        self.assertEqual(self.worker.restarts, [A])
+        with mock.patch.object(self.worker, '_save', wraps=self.worker._save) as save:
+            self.assertFalse(self.worker._activate({'path': self.old, 'commit': B}))
+        self.assertTrue(save.call_args_list)
+        self.assertTrue(all('pending' not in call.kwargs for call in save.call_args_list))
+        self.assertEqual(self.worker.restarts, [])
         self.assertEqual(os.path.realpath(self.worker.current_link), self.new)
+        self.assertEqual(self.worker.state['current'], compatible)
+        self.assertEqual(self.worker.state['last_good'], compatible)
+        self.assertEqual(self.worker.state['phase'], 'idle')
+        self.assertIsNone(self.worker.state['pending'])
         self.assertEqual(self.worker.state['rejected_commit'], B)
+        self.assertEqual(self.worker.state['last_error'], 'custody_release_incompatible')
 
     def test_preflight_rejects_before_importing_old_candidate(self):
         self.freeze()
