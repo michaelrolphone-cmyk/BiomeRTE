@@ -125,6 +125,41 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(self.worker.restarts, [])
         self.assertEqual(self.worker.state['rejected_commit'], A)
 
+    def test_real_activation_interruption_before_guard_and_after_pointer(self):
+        class PowerLoss(BaseException):
+            pass
+        candidate = self.worker._stage(A)
+        with open(self.worker.state_path, 'rb') as stream:
+            before = stream.read()
+        with mock.patch.object(self.worker, '_guard', side_effect=PowerLoss):
+            with self.assertRaises(PowerLoss):
+                self.worker._activate(candidate)
+        cold = Harness(dict(self.config, enabled=False))
+        cold.tick()
+        self.assertEqual((cold.restarts, cold.polls), ([], 0))
+        self.assertIsNone(cold.state['pending'])
+        self.assertEqual(os.path.realpath(cold.current_link), self.original)
+        with open(cold.state_path, 'rb') as stream:
+            self.assertEqual(stream.read(), before)
+
+        link = watcher.atomic_link
+
+        def link_then_lose_power(path, target):
+            link(path, target)
+            raise PowerLoss
+
+        with mock.patch.object(watcher, 'atomic_link', side_effect=link_then_lose_power):
+            with self.assertRaises(PowerLoss):
+                cold._activate(candidate)
+        self.assertEqual(cold.restarts, [])
+        self.assertEqual(os.path.realpath(cold.current_link), candidate['path'])
+        recovered = Harness(dict(self.config, enabled=False))
+        self.assertEqual(recovered.state['pending']['candidate'], candidate)
+        recovered.tick()
+        self.assertEqual((recovered.restarts, recovered.polls), ([None], 0))
+        self.assertIsNone(recovered.state['pending'])
+        self.assertEqual(os.path.realpath(recovered.current_link), self.original)
+
     def test_failed_start_rolls_back_and_next_branch_patch_recovers(self):
         self.worker.bad.add(A)
         self.worker.tick()
