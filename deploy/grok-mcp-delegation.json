@@ -1,0 +1,18 @@
+{
+  "name": "agent.grok.delegate",
+  "inputs": {"context": "obj", "request": "str"},
+  "outputs": {"result": "obj"},
+  "steps": [
+    {
+      "type": "delegate",
+      "name": "Grok MCP operator route. Use delegation.get, delegation.claim for claims and renewals, and delegation.complete. Keep the same claimant and claim proof.",
+      "to": "grok",
+      "claim_route": "operator",
+      "request": {"$": "input.request"},
+      "context": {"$": "input.context"},
+      "outputs": {"result": "obj"},
+      "save": "answer"
+    }
+  ],
+  "result": {"result": {"$": "answer.result"}}
+}

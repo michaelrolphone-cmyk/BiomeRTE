@@ -49,9 +49,10 @@ class GrokReceivers(unittest.TestCase):
     def call(self,name,args,realm='site'):
         return self.app.call(name,args,uid(),realm)
 
-    def start(self,target,realm='site'):
+    def start(self,target,realm='site',**routing):
         name='delegate-'+target
-        self.call('routine.publish',dict(name=name,inputs={},outputs={'answer':'str'},steps=[{'type':'delegate','to':target,'request':'Return the mode','outputs':{'answer':'str'},'save':'out'}],result={'$':'out'}),realm)
+        step = dict(type='delegate',to=target,request='Return the mode',outputs={'answer':'str'},save='out',**routing)
+        self.call('routine.publish',dict(name=name,inputs={},outputs={'answer':'str'},steps=[step],result={'$':'out'}),realm)
         run=self.call('process.start',{'name':name,'inputs':{}},realm)['id']
         self.app.tick(realm)
         return run
@@ -116,6 +117,21 @@ class GrokReceivers(unittest.TestCase):
             self.assertEqual(self.call('delegation.get', {'id': claim['id']})['claimant'], claim['claimant'])
         for claim in claims:
             self.call('delegation.complete', dict(claim, result={'answer': 'observed'}))
+
+    def test_worker_addressed_callback_names_the_enrolled_actor_and_read_operation(self):
+        from biomerte.identity import generate
+        key = self.path + '.worker.pem'
+        scopes = ['delegation.target:grok'] + ['delegation.worker.' + verb
+                                               for verb in ('get', 'feed', 'claim', 'complete')]
+        actor = self.call('peer.trust', dict(public_key=generate(key), label='Native Grok', scopes=scopes))['id']
+        self.register()
+        run = self.start('grok', claim_route='worker', worker_actor=actor)
+        self.st.deliver()
+        event = self.messages[0][2]
+        self.assertEqual(event['data']['run_id'], run)
+        self.assertEqual(event['data']['worker_actor'], actor)
+        self.assertEqual(event['next_call'], {'operation':'delegation.worker.get','realm':'site',
+            'arguments':{'id':event['data']['delegation_id']}})
 
     def test_retry_rotation_lifecycle_and_auth(self):
         self.register()
