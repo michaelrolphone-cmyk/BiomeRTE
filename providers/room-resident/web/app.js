@@ -779,6 +779,33 @@ async function watchOwner(){
     await wait(Math.max(5,(active?55:300)-(performance.now()-start)));
   }
 }
+// Only couple a camera frame to Android if the display is facing the
+// camera and large enough to see. Otherwise actually render the dark glass
+// before encoding, so a screen update cannot invalidate the entire room.
+function observerDisplay(screen,glass,camera,w,h,view,paint){
+  function readable(){
+    if(!view||!screen.material.map)return false;
+    for(let a=screen;a;a=a.parent)if(!a.visible)return false;
+    camera.updateWorldMatrix(true,false);
+    const {width,height}=screen.geometry.parameters;
+    const project=(x,y)=>screen.localToWorld(new T.Vector3(x*width,y*height,0)).project(camera);
+    const p=project(-.5,-.5),q=project(.5,-.5),r=project(-.5,.5),t=project(.5,.5);
+    const pts=[p,q,r,t];
+    if(pts.some(v=>!(v.z>=-1&&v.z<=1)))return false;
+    for(const axis of ['x','y']){
+      if(pts.every(v=>v[axis]<-1)||pts.every(v=>v[axis]>1))return false;
+    }
+    // Signed projected pixel area also excludes the back of the handset.
+    return ((t.x-p.x)*(r.y-q.y)-(t.y-p.y)*(r.x-q.x))*w*h/8>=40*80;
+  }
+  const original=screen.material;
+  const live=readable();
+  try{
+    if(!live)screen.material=glass;
+    paint();
+    return live?view:'';
+  }finally{screen.material=original}
+}
 async function mount(){
   const canvas=$('#view');
   if(source)canvas.dataset.lite='1';
@@ -834,6 +861,7 @@ async function mount(){
   }
   resize();
   if(!source)new ResizeObserver(resize).observe(canvas);
+  const glass=new T.MeshBasicMaterial({color:0x101116,toneMapped:false});
   const tex=new T.Texture();tex.colorSpace=T.SRGBColorSpace;tex.minFilter=T.LinearFilter;
   updateTexture=img=>{
     const mat=body.screen.material;
@@ -934,6 +962,7 @@ async function mount(){
     renderer.setViewport(0,0,canvas.width/d,canvas.height/d);
     renderer.setScissorTest(false);renderer.clear();
     renderer.setViewport((canvas.width-w)/2/d,(canvas.height-h)/2/d,w/d,h/d);
+    if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,()=>renderer.render(scene,c));
     renderer.render(scene,c);
   }
   async function capture(which){
@@ -975,14 +1004,14 @@ async function mount(){
     observerBusy=true;
     try{
       if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
-      const view=screenView||'',revision=s.roomRevision,garment=renderedOutfit(s);
+      const revision=s.roomRevision,garment=renderedOutfit(s);
       const aspect=T.MathUtils.clamp(demand.aspect||1,.45,2.5);
       const w=Math.round(900*Math.min(aspect,1)),h=Math.round(900/Math.max(aspect,1));
       if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
-      draw(demand.lens,demand);
+      const view=draw(demand.lens,demand);
       const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.86));
       if(!frame||s.observer?.id!==demand.id||s.roomRevision!==revision||renderedOutfit(s)!==garment||
-          (screenView||'')!==view||(view&&!canShow()))return;
+          (view&&(screenView!==view||!canShow())))return;
       await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(1800),
         headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
           'X-Observer-Outfit':garment,

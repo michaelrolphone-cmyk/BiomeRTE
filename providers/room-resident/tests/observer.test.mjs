@@ -77,3 +77,32 @@ test('lost phone texture authority, sensitivity, and room revision invalidate im
     assert.equal(p.img.hidden,true);
   }
 });
+
+// Project normalized test planes with both orientations and varying coverage.
+test('only an actually textured frame carries Android authority',()=>{
+  class Vector3 {constructor(x,y,z){Object.assign(this,{x,y,z})}project(){return this}}
+  const display=vm.runInNewContext(src.slice(src.indexOf('function observerDisplay('),
+    src.indexOf('async function mount('))+';observerDisplay',{T:{Vector3}});
+  const material={map:{}},glass={},camera={updateWorldMatrix(){}};
+  function shot(scale,dx,live,reverse=false,view='v1'){
+    const screen={visible:true,material,geometry:{parameters:{width:1,height:2}},
+      localToWorld(p){p.x=p.x*scale*(reverse?-1:1)+dx;p.y*=scale;return p}};
+    const draw=()=>assert.equal(screen.material,live?material:glass);
+    assert.equal(display(screen,glass,camera,500,900,view,draw),live?'v1':'');
+    assert.equal(screen.material,material);
+    assert.throws(()=>display(screen,glass,camera,500,900,view,()=>{throw Error('paint')}),/paint/);
+    assert.equal(screen.material,material);
+  }
+  shot(.02,0,false);
+  shot(.45,0,true);
+  shot(.45,0,false,true);
+  shot(.45,2,false);
+  shot(.45,0,false,false,'');
+});
+test('a room shot with dark glass survives handset refresh and privacy changes',async()=>{
+  const p=player();await p.feed('jpg');const first=p.img.src;
+  p.ctx.s.handset={view:'next',sensitive:true};p.ctx.s.screen=false;
+  p.ctx.refreshRig();await p.feed('wait');
+  assert.equal(p.img.src,first);
+  assert.equal(p.img.hidden,false);
+});
