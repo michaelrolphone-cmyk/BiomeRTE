@@ -9,6 +9,7 @@ import maskB from './tex16/mask2.png';
 
 export const roomOralContact=roomRigidJaw;
 export const roomPortrait28=roomRigidJaw && !!noseProfile?.length;
+export const roomPortrait29=roomPortrait28 && !!chinProfile;
 const controls=roomArc24?[...channels,...lipFields.map(k=>[k,k])]:channels;
 export const roomLipControls=roomArc24?lipFields:[];
 // Secondary contractions accompany the standard actions unless a user
@@ -138,6 +139,7 @@ export async function createRoomFace({model,sim,list}){
   if(roomPortrait28)softenNose(face.objects[0]);
   if(roomRigidJaw)bindSkin(face,sim,list,model);
   const skin=face.objects[0];
+  const chin=roomPortrait29?bindChin(skin,chinProfile):null;
   skin.o.userData.system='Surface';
   skin.mat.name='Silk face.png';
   for(const {o,mat} of face.objects)if(!mat.name)mat.name=o.name;
@@ -167,11 +169,13 @@ export async function createRoomFace({model,sim,list}){
       dirty=true;
     }
     if(dirty)paint.refresh();
+    chin?.restore();
     contact?.restore();
     face.render(values,true);
     lips?.(values,true);
     mandible?.(values);
     contact?.apply(values,pads);
+    chin?.apply(values);
     eyes?.(values);
   }
   show();
