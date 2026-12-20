@@ -88,3 +88,54 @@ class ObserverContinuity(unittest.TestCase):
             r.accept_observer(self.key,self.rev,'',b'jpeg')
             r.world.s['roomRevision']='next'
             self.assertIsNone(self.poll()[1].get('X-Observer'))
+
+    def test_camera_load_has_a_bounded_head_start_over_studio(self):
+        r=self.r
+        with patch.object(server,'time',wraps=time) as clock:
+            clock.monotonic.return_value=40
+            r.world.frame_seen=None
+            self.assertTrue(r.wait_for_camera(20))
+            r.world.frame_seen=21
+            r.observer_until=45
+            self.assertTrue(r.wait_for_camera(20))
+            r.observer_frame=(40,'base','',b'jpeg')
+            self.assertFalse(r.wait_for_camera(20))
+            r.observer_frame=None
+            clock.monotonic.return_value=46
+            self.assertFalse(r.wait_for_camera(20))
+            r.world.frame_seen=None
+            clock.monotonic.return_value=171
+            self.assertFalse(r.wait_for_camera(20))
+
+    def test_shutdown_while_cold_and_warm_stall_detection(self):
+        r=self.r
+        r.world.frame_seen=3
+        self.assertFalse(r.restart_camera(10,90))
+        self.assertTrue(r.restart_camera(10,161))
+        r.world.frame_seen=34
+        self.assertFalse(r.restart_camera(10,90))
+        self.assertTrue(r.restart_camera(10,100))
+        r.world.frame_seen=None
+        r.stop.set()
+        with patch.object(server.studio,'worker') as worker:
+            r.develop_offline()
+            worker.assert_not_called()
+
+    def test_slow_links_retain_no_jpeg_or_phone_pixels(self):
+        r=self.r
+        with patch.object(server,'time',wraps=time) as clock:
+            for view in ('','a'*64):
+                clock.monotonic.return_value=50
+                r.observe(self.cmd,wait=True)
+                generation=r.observer['id']
+                r.screen,r.screen_view,r.screen_at=b'screen',view,time.time()
+                with patch.object(r.world.device,'current',return_value=dict(sensitive=False,view=view)):
+                    r.accept_observer(generation,self.rev,view,b'jpeg')
+                    for t in (55,60,66,71):
+                        clock.monotonic.return_value=t
+                        self.assertIsNone(r.observe(self.cmd,wait=True))
+                        self.assertEqual(r.observer['id'],generation)
+                        self.assertIsNone(r.observer_frame)
+                        self.assertEqual(bool(r.observer_context),t<=(58 if view else 70))
+                    clock.monotonic.return_value=82
+                    self.assertIsNone(r.observer_demand())

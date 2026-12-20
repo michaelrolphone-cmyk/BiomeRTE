@@ -417,6 +417,11 @@ class Studio:
         scene.world = bpy.data.worlds.new('Interior')
         scene.world.color = (.010, .013, .018)
         cycles = scene.cycles
+        # Large Cycles tiles can monopolize several GiB of unified memory
+        # needed by the live camera. Keep resolution and sampling unchanged.
+        if not video and max(width,height)>2048 and hasattr(cycles,'tile_size') and hasattr(cycles,'use_auto_tile'):
+            cycles.use_auto_tile = True
+            cycles.tile_size = 512
         cycles.samples = samples
         cycles.max_bounces = 6 if video else 8
         cycles.glossy_bounces = 4

@@ -74,6 +74,7 @@ class Resident:
         # the phone camera, model input, shutter records or saved world.
         self.observer=None
         self.observer_until=0
+        self.observer_window=8
         self.observer_frame=None
         # A delivery gap retains only context, never expired pixels.
         self.observer_context=None
@@ -109,7 +110,7 @@ class Resident:
             self.observer=self.observer_frame=self.observer_context=None
         elif self.observer_context:
             at,revision,view=self.observer_context
-            if now-at>8 or not self.observer_safe(revision,view):
+            if now-at>(8 if view else self.observer_window) or not self.observer_safe(revision,view):
                 self.observer_frame=self.observer_context=None
             elif now-at>2:
                 self.observer_frame=None
@@ -177,7 +178,7 @@ class Resident:
         self.fabric.append(dict(cmd,seq=self.fabric_seq))
         self.fabric_until=time.monotonic()+3
 
-    def observe(self,controls):
+    def observe(self,controls,*,wait=False):
         if (controls.keys()!=OBSERVER_LIMITS.keys()|{'lens'} or
                 controls['lens'] not in ('room','follow','eyes','phone')):
             raise ValueError('Invalid observer')
@@ -196,7 +197,11 @@ class Resident:
         else:
             generation=current['id']
         self.observer=dict(controls,id=generation)
-        self.observer_until=time.monotonic()+3
+        # Allow a full remote round trip plus a brief scheduler stall.
+        # The JPEG and interaction timeouts stay independent and short.
+        remote=wait and controls['lens'] in ('room','follow')
+        self.observer_until=time.monotonic()+(10 if remote else 3)
+        self.observer_window=20 if remote else 8
         return self.observer_frame[3] if self.observer_frame else None
 
     def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None):
@@ -227,6 +232,28 @@ class Resident:
             if time.monotonic()>=export_at:
                 with self.world.lock: self.world.vault.export()
                 export_at=time.monotonic()+4
+    def wait_for_camera(self,started):
+        # Avoid two concurrent cold loads of the private rig. Let queued
+        # exports run even if the camera is unavailable for a long time.
+        if time.monotonic()-started>=150:return False
+        with self.world.lock:
+            if self.world.frame_seen is None:return True
+            return (time.monotonic()<self.observer_until and
+                    self.observer_frame is None)
+
+    def develop_offline(self):
+        started=time.monotonic()
+        while self.wait_for_camera(started):
+            if self.stop.wait(1):return
+        if not self.stop.is_set():studio.worker(self.world,self.data,self.stop)
+
+    def restart_camera(self,launched,now):
+        # A large model may need longer on a cold system. Keep the original
+        # watchdog once this browser has reported a frame.
+        last=self.world.frame_seen
+        if not last or last<launched:return now-launched>150
+        return now-last>65
+
     def monitor(self,port):
         exe=os.environ.get('CHROME') or (str(CHROME) if CHROME.exists() else shutil.which('chromium') or shutil.which('google-chrome'))
         if not exe:
@@ -242,7 +269,7 @@ class Resident:
             launched=time.time()
             try:
                 while not self.stop.wait(4) and proc.poll() is None:
-                    if time.time()-max(launched,self.world.frame_seen or 0)>65: break
+                    if self.restart_camera(launched,time.time()):break
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -345,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
                 wait=controls.pop('waitForFrame',False)
                 if type(wait) is not bool: raise ValueError('Invalid wait')
                 with w.lock:
-                    frame=service.observe(controls)
+                    frame=service.observe(controls,wait=wait)
                     generation=service.observer['id']
                     ready=service.observer_ready
                 # Do not hold the world lock while waiting, or reapply a
@@ -561,7 +588,7 @@ def main():
     run(server.serve_forever)
     timer=run(app.clock)
     monitor=None if args.no_render else run(app.monitor,args.port)
-    studio_worker=None if args.no_render else run(studio.worker,app.world,app.data,app.stop)
+    studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
     shortcuts=None if args.no_brain else run(brain.shortcuts,app)
     worker=None if args.no_brain else run(brain.loop,app)

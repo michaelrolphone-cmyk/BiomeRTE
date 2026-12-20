@@ -106,3 +106,25 @@ test('a room shot with dark glass survives handset refresh and privacy changes',
   assert.equal(p.img.src,first);
   assert.equal(p.img.hidden,false);
 });
+
+test('a verified slow link may extend only a screen-free shot, never beyond its limit',async()=>{
+  for(const view of ['','v1']){
+    const p=player();let now=0,delay;
+    p.ctx.performance.now=()=>now;
+    p.ctx.setTimeout=(fn,ms)=>{delay=ms;return fn};
+    await p.feed('jpg','a',view);
+    assert.equal(delay,8000);
+    now=5200;delay=undefined;
+    await p.feed('wait','a',view);
+    assert.equal(p.status.textContent,'Updating…');
+    assert.equal(delay,view?undefined:8000);
+    delay=undefined;
+    await p.feed('error');
+    assert.equal(delay,undefined);
+    if(!view){
+      now=18000;
+      await p.feed('wait','a');
+      assert.equal(delay,2000);
+    }
+  }
+});

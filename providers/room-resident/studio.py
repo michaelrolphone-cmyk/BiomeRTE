@@ -136,7 +136,12 @@ def capture_models(models,digest):
 @contextlib.contextmanager
 def child(argv,log):
     proc=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True)
-    try:yield proc
+    try:
+        # Give the interactive renderer precedence over studio export.
+        if hasattr(os,'setpriority') and hasattr(os,'PRIO_PROCESS'):
+            with contextlib.suppress(OSError):
+                os.setpriority(os.PRIO_PROCESS,proc.pid, max(10,os.getpriority(os.PRIO_PROCESS,proc.pid)))
+        yield proc
     finally:
         if proc.poll() is None:
             with contextlib.suppress(ProcessLookupError):os.killpg(proc.pid,signal.SIGTERM)

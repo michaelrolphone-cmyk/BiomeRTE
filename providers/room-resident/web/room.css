@@ -46,6 +46,7 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 @media(max-width:420px){nav{gap:1px}nav button{padding:6px clamp(5px,2.1vw,9px)}.caption{overflow:hidden}.caption span{overflow:hidden;text-overflow:ellipsis}}
 
 /* Keep the controller usable on narrow screens and during model loading. */
+#observer:not([hidden])~#world-status{inset:54px 12px auto auto;margin:0;padding:4px 10px;border-radius:14px;background:#231f22d9;color:#fff;font-size:12px}
 #world-status{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--quiet);pointer-events:none}
 #memory,#notes,.note-tools,.phone-status,.tabs{min-width:0}
 #phone-progress{display:flex;align-items:center;gap:8px;color:var(--quiet);font-size:13px}

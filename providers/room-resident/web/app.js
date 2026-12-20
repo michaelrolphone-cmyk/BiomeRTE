@@ -611,7 +611,7 @@ async function observeRoom(){
   let yaw=0,pitch=0,zoom=1,frame,epoch=0;
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
-  let generation,texture,revision,deadline;
+  let generation,texture,revision,deadline,shownAt;
   function clearFrame(){
     clearTimeout(deadline);
     generation=texture=revision=undefined;
@@ -633,10 +633,18 @@ async function observeRoom(){
   // A slow JPEG is not a disconnect. Keep the current camera on screen
   // while suspending picking. Never hold it through a privacy change.
   refreshRig=()=>{if(frame&&!safe())waiting()};
-  function gap(id,view){
+  function gap(id,view,acknowledged=false){
     if(!frame)return;
     if(!generation||id!==generation||view!==texture||!safe())return waiting();
     fit.frameGap();
+    const age=performance.now()-shownAt;
+    if(age>4000)sceneStatus('Updating…');
+    // Only the server can extend a safe, screen-free shot. A network
+    // failure never extends the deadline and an old frame cannot be picked.
+    if(acknowledged&&!texture&&movable()&&age<20000){
+      clearTimeout(deadline);
+      deadline=setTimeout(waiting,Math.min(8000,20000-age));
+    }
   }
   waiting();
   for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
@@ -699,7 +707,7 @@ async function observeRoom(){
         }
         const old=frame;
         frame=next;next=undefined;
-        generation=id;texture=view;revision=requestedRevision;
+        generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
         clearTimeout(deadline);
         deadline=setTimeout(waiting,8000);
         image.src=frame;image.hidden=false;
@@ -707,7 +715,7 @@ async function observeRoom(){
           decoded.naturalWidth/decoded.naturalHeight,requestedPose);
         if(old)URL.revokeObjectURL(old);
         sceneStatus('');
-      }else if((await r.json()).waiting&&ticket===epoch)gap(id,view);
+      }else if((await r.json()).waiting&&ticket===epoch)gap(id,view,true);
     }catch(error){
       if(ticket===epoch){
         if(frame&&!texture&&!/^HTTP 40[13]$/.test(error.message))gap(generation,texture);
