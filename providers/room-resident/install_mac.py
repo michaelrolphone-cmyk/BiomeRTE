@@ -1,10 +1,15 @@
-"""Install a dedicated per-user LaunchAgent and allow asynchronous shutdown."""
+"""Install the resident and verify the browser assets through each active listener."""
+import http.client
 import os
 from pathlib import Path
 import plistlib
+import re
+import ssl
 import subprocess
 import sys
 import time
+
+import lan
 
 ROOT = Path(__file__).resolve().parent
 BASE = Path.home()/'.local/share/biome-room'
@@ -34,6 +39,67 @@ def load_agent(user, agent):
     raise RuntimeError('Unable to load resident LaunchAgent. '+reason)
 
 
+def verify_assets(connect, attempts=30):
+    # Static files change on disk immediately. Each Python process keeps its
+    # own routing table in memory, so a successful GET / alone proves little.
+    expected = {path: (ROOT/'web'/(path[1:] or 'index.html')).read_bytes()
+                for path in sorted(lan.PUBLIC)}
+    for attempt in range(attempts):
+        conn = connect()
+        try:
+            for path, body in expected.items():
+                conn.request('GET', path)
+                response = conn.getresponse()
+                if response.status != 200 or response.read() != body:
+                    raise OSError(f'{path} returned HTTP {response.status} or stale content')
+                if path.endswith('.js') and response.headers.get_content_type() not in (
+                        'application/javascript', 'text/javascript'):
+                    raise OSError(f'{path} is not served as JavaScript')
+            return
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt + 1 == attempts:
+                raise RuntimeError(f'Room browser check failed on {conn.host}: {exc}') from exc
+            time.sleep(1)
+        finally:
+            conn.close()
+
+
+def restart(target):
+    # The old server may keep answering for several seconds while draining.
+    def pid():
+        result = launch('print', target, check=False)
+        match = re.search(rb'(?m)^\s*pid = (\d+)$', result.stdout)
+        return match[1] if match else None
+
+    old = pid()
+    if old:
+        launch('kill', 'SIGTERM', target)
+    for _ in range(45):
+        current = pid()
+        if current and current != old:
+            return
+        time.sleep(1)
+    raise RuntimeError(f'No replacement process started for {target}')
+
+
+def refresh_browser(user):
+    verify_assets(lambda: http.client.HTTPConnection(*lan.UPSTREAM, timeout=3))
+    target = user + '/' + lan.LABEL
+    if launch('print', target, check=False).returncode:
+        return  # Wi-Fi access is optional. Never enable it during an update.
+    plist = Path.home()/'Library/LaunchAgents'/(lan.LABEL+'.plist')
+    args = plistlib.loads(plist.read_bytes())['ProgramArguments']
+    address, _, pin = lan.discover()
+    if args[1:] != [str(ROOT/'lan.py'), '--pin', pin]:
+        raise RuntimeError('Room Wi-Fi listener has a different source or network pin. '
+                           'Review the existing installation before restarting it.')
+    # Keep the existing network pin, TLS identity, browser pairing and phone.
+    restart(target)
+    context = ssl.create_default_context(cafile=str(lan.DATA/'lan/room.crt'))
+    verify_assets(lambda: http.client.HTTPSConnection(str(address.ip), lan.PORT,
+                                                      timeout=4, context=context))
+
+
 def main():
     if sys.platform != 'darwin':
         raise SystemExit('macOS LaunchAgent only')
@@ -52,8 +118,12 @@ def main():
     if not (ROOT/'node_modules/three/build/three.module.js').is_file():
         subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=ROOT, check=True)
     # Validate imports before touching an already running process.
+    import server
     from biome_cycle import Cycle
     from biomerte.app import Application
+    for path in lan.PUBLIC:
+        if not (ROOT/'web'/(path[1:] or 'index.html')).is_file():
+            raise RuntimeError(f'Missing Room browser asset {path}')
     config = dict(
         Label=NAME, ProgramArguments=[sys.executable, '-B', '-u', str(ROOT/'server.py')],
         WorkingDirectory=str(ROOT), EnvironmentVariables=dict(
@@ -64,7 +134,8 @@ def main():
         raise RuntimeError('Existing LaunchAgent has a different label')
     if exists and agent.is_file() and plistlib.loads(agent.read_bytes()) == config:
         # Let the existing KeepAlive agent drain its renderer and restart.
-        launch('kill', 'SIGTERM', user+'/'+NAME)
+        restart(user+'/'+NAME)
+        refresh_browser(user)
         return
     if exists:
         launch('bootout', user+'/'+NAME)
@@ -72,6 +143,7 @@ def main():
     tmp.write_bytes(plistlib.dumps(config))
     tmp.replace(agent)
     load_agent(user, agent)
+    refresh_browser(user)
 
 
 if __name__ == '__main__':

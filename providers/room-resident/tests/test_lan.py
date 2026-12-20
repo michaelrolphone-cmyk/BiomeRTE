@@ -3,6 +3,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import re
 from pathlib import Path
 import ssl
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import lan
+import install_mac
 import server
 
 
@@ -139,6 +141,32 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.call('/api/thread', Origin='https://example.invalid'), (403, b''))
         self.assertEqual(self.call('/api/thread', body=b'x'*16385), (413, b''))
         self.assertFalse(self.proxy.verify_request(None, ('192.168.1.2', 5678)))
+
+    def test_browser_imports_through_both_listeners(self):
+        def loopback():
+            return http.client.HTTPConnection(*self.local.server_address, timeout=5)
+
+        def wifi():
+            return http.client.HTTPSConnection(*self.proxy.server_address, timeout=5,
+                                               context=self.context)
+
+        # Catch new relative imports omitted from both static route tables.
+        for path in lan.PUBLIC:
+            if path.endswith('.js'):
+                js = (server.HERE/'web'/path[1:]).read_text()
+                for module in re.findall(r"""\b(?:from|import)\s*['"]\./([^'"]+)['"]""", js):
+                    self.assertIn('/'+module, lan.PUBLIC)
+        install_mac.verify_assets(loopback, attempts=1)
+        install_mac.verify_assets(wifi, attempts=1)
+        # Reproduce a previous LAN process serving the new HTML and app.js
+        # while still rejecting a module required before login.
+        route = lan.owner_route
+        with patch.object(lan, 'owner_route', side_effect=lambda verb, path:
+                          None if path == '/gallery.js' else route(verb, path)):
+            self.assertEqual(self.call('/', role=None)[0], 200)
+            with self.assertRaisesRegex(RuntimeError, 'gallery.js.*404'):
+                install_mac.verify_assets(wifi, attempts=1)
+        install_mac.verify_assets(wifi, attempts=1)
 
     def test_certificate_reuse_and_private_permissions(self):
         before = hashlib.sha256(self.cert.read_bytes()).digest()

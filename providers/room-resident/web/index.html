@@ -6,9 +6,15 @@
 <title>The room · Biome</title>
 <link rel="stylesheet" href="/room.css">
 <script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
-<script type="module" src="/app.js"></script>
 </head>
 <body>
+<main id="load-error" hidden role="alert" style="margin:20vh auto;width:min(84vw,320px)">
+  <i class="mark"></i>
+  <h1>The room couldn’t load</h1>
+  <p style="margin:16px 0">A file is unavailable. Wait a moment and try again.</p>
+  <button class="selected" onclick="location.reload()">Reload room</button>
+</main>
+<script type="module" src="/app.js" onerror="document.getElementById('load-error').hidden=false"></script>
 <main id="login" hidden><form id="unlock" method="post"><i class="mark"></i><h1>The room</h1><label>Pairing code or private access key<input type="password" name="key" required autocomplete="current-password"></label><button>Open</button><small id="error"></small></form></main>
 <main id="home" hidden>
 <header><i class="mark"></i><h1>The room</h1><span id="time"></span><button id="pause">Pause</button></header>

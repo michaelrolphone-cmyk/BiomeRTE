@@ -102,6 +102,13 @@ For a foreground run without the LaunchAgents, use `python3 server.py`. The opti
 
 ## Pair one owner browser on home Wi-Fi
 
+After updating the Room files, run `python3 install_mac.py` from the installed checkout.
+It waits for the new resident process and checks the browser files over loopback.
+If the Wi-Fi service is already installed and active on the same pinned network, the
+installer also reloads it and checks those files over HTTPS. The phone and existing
+pairing stay in place. A successful request for the HTML alone can miss a failed
+JavaScript import.
+
 On the trusted network run the following on the Mac.
 
 ```sh
