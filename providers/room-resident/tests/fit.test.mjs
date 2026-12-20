@@ -1,7 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {fabricPoint,fabricReplay,gestureQueue,renderedOutfit,matchesPose,saveLook,loadLook,mountFit} from '../web/fit.js';
+import {fabricPoint,fabricReplay,gestureQueue,renderedOutfit,matchesPose,saveLook,loadLook,mountFit,pinchSteps} from '../web/fit.js';
+
+test('a slow observer still solves approach, pinch, lift and release in order',()=>{
+  const prev={outfit:'Short',clock:30,actionId:'wait',progress:.92};
+  const end={outfit:'Short',clock:32.5,actionId:'tug',action:'adjust',progress:1,fitDelta:[20,0]};
+  const steps=pinchSteps(prev,end);
+  assert.equal(steps.length,15);
+  assert.ok(steps.some(s=>s.progress>=.27&&s.progress<.38));
+  assert.ok(steps.some(s=>s.progress>.66&&s.progress<.79));
+  for(const [i,s] of steps.entries()){
+    assert.equal(s.actionId,'tug');
+    assert.ok(s.clock>(steps[i-1]??prev).clock&&s.clock<end.clock);
+    assert.equal(s.clock,30+2.5*s.progress);
+  }
+  for(const change of [{paused:true},{outfit:'Pink'},{fitDelta:null},{clock:29}]){
+    assert.deepEqual(pinchSteps(prev,{...end,...change}),[]);
+  }
+  assert.deepEqual(pinchSteps(end,{...end,clock:33}),[]);
+});
 
 const styleState={expressionNames:['Rest','Joy'],expression:'Joy',expressionStrength:.85,
   faceChannels:{gazeX:-.25},makeup:'custom',makeupLayers:{lips:{color:'#ba3636',amount:.55}},

@@ -17,6 +17,8 @@ OUTFITS = list(WARDROBE)
 def adjustments(outfit):
     """Only list grips supported by the garment currently being worn."""
     choices = ['hem', 'smooth']
+    if outfit in ('Pink', 'Berry', 'Stripe', 'Ivory', 'Short', 'Swim'):
+        choices.extend(('left_strap', 'right_strap'))
     if outfit != 'Swim':
         choices.append('waist')
     if outfit == 'Blush':

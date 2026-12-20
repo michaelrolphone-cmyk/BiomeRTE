@@ -5,10 +5,128 @@ const vec=(...args)=>new T.Vector3(...args);
 const smooth=(a,b,t)=>T.MathUtils.smoothstep(t,a,b);
 const on=(a,b,c,d,t)=>smooth(a,b,t)*(1-smooth(c,d,t));
 
+// Sew the pattern into material coordinates once. The skin and the jersey
+// share edge vertices, so only the opaque jersey material samples this UV set.
+function laceCoordinates(g,labels,jersey){
+  const {position:p,bindingSeam}=g.attributes;
+  if(!bindingSeam||labels?.length!==3||labels[0][0]!=='Torso foundation'||
+      labels[0][2]!==65*85||!labels.slice(1).every(([name,,n])=>name.startsWith('Pelvic foundation.')&&n===2242)||
+      p.count!==65*85+2*2242)return null;
+  const uv=new T.BufferAttribute(new Float32Array(p.count*2),2);
+  const point=i=>vec().fromBufferAttribute(p,i);
+  const near=(v,edge)=>{
+    let d=Infinity;
+    for(const b of edge)d=Math.min(d,b.distanceToSquared(v));
+    return Math.sqrt(d);
+  };
+  const set=(i,around,distance)=>uv.setXY(i,around,
+    T.MathUtils.clamp(.11+.88*distance/.024,.02,.96));
+  // The duplicated back seam closes after 24 repeats. Follow the cut
+  // neckline as it curves from the front to the lower back.
+  const chest=labels[0][2],width=84;
+  const loops=Array.from({length:width},()=>[]);
+  for(let i=0;i<chest;i++)if(bindingSeam.getX(i))loops[(i%85)%width].push(p.getY(i));
+  if(loops.some(edge=>!edge.length))return null;
+  // Follow the cut in material space. Interpolating the binding height
+  // removes stair steps at diagonal cuts, even under close-up lighting.
+  const heights=loops.map(edge=>[Math.min(...edge),Math.max(...edge)]);
+  const curve=heights.map(([lo,hi],i)=>{
+    const l=heights[(i+width-1)%width],r=heights[(i+1)%width];
+    return [(l[0]+lo*2+r[0])/4,(l[1]+hi*2+r[1])/4];
+  });
+  const dye=new T.Color(),ivory=new T.Color(jersey);
+  const rim=g.attributes.edgeSample.clone();
+  for(let i=0;i<chest;i++){
+    const col=i%85,[lo,hi]=curve[col%width],y=p.getY(i);
+    const d=Math.min(y-lo,hi-y);
+    set(i,24*col/width,d-.0038);
+    // Extend a narrow, opaque selvedge across the triangle boundary.
+    // Only the adjacent rim samples it. Never remove a jersey triangle.
+    const f=smooth(-.0048,-.001,d);
+    if(f>0){
+      dye.fromBufferAttribute(rim,i).lerp(ivory,f);
+      rim.setXYZ(i,dye.r,dye.g,dye.b);
+    }
+  }
+  g.setAttribute('color',rim);
+  let start=chest;
+  for(const [,,count] of labels.slice(1)){
+    const leg=Array.from({length:80},(_,j)=>point(start+j));
+    const center=leg.reduce((v,q)=>v.add(q),vec()).divideScalar(leg.length);
+    const top=p.getY(start+count-1);
+    for(let i=start;i<start+count;i++){
+      const q=point(i),waist=top-q.y,opening=near(q,leg);
+      // Mirror a symmetric repeat along the back of each opening. This
+      // avoids a UV wrap across the triangles of the closed leg loop.
+      const angle=opening<waist?
+        8*Math.atan2(Math.abs(q.x-center.x),q.z-center.z):
+        14*Math.atan2(Math.abs(q.x),q.z);
+      set(i,angle/Math.PI,Math.max(0,Math.min(waist,opening)));
+    }
+    start+=count;
+  }
+  return uv;
+}
+
+// One repeat of scalloped cord, picots, embroidered petals and diamond net.
+// The net is stitched over solid fabric. No alpha holes or extra geometry.
+function laceTile(canvas){
+  canvas.width=canvas.height=512;
+  const ctx=canvas.getContext('2d',{alpha:false});
+  ctx.fillStyle='#ffffff';ctx.fillRect(0,0,512,512);
+  ctx.translate(0,51);ctx.scale(1,.88);
+  ctx.lineJoin=ctx.lineCap='round';
+  const ink='#926a70',thread='#fff8e9';
+  function cord(width,color,highlight=0){
+    ctx.lineWidth=width;ctx.strokeStyle=color;ctx.stroke();
+    if(highlight){ctx.lineWidth=highlight;ctx.strokeStyle=thread;ctx.stroke()}
+  }
+  function loop(x,y,rx,ry,angle=0){
+    ctx.beginPath();ctx.ellipse(x,y,rx,ry,angle,0,2*Math.PI);
+  }
+  function arch(y){
+    ctx.beginPath();ctx.moveTo(0,y);ctx.bezierCurveTo(64,y+222,448,y+222,512,y);
+  }
+  ctx.save();
+  arch(163);ctx.lineTo(512,0);ctx.lineTo(0,0);ctx.closePath();ctx.clip();
+  ctx.fillStyle='#e1c1bb';ctx.fillRect(0,0,512,350);
+  ctx.beginPath();
+  for(let x=-512;x<=1024;x+=32){
+    ctx.moveTo(x,0);ctx.lineTo(x+320,400);ctx.moveTo(x,0);ctx.lineTo(x-320,400);
+  }
+  cord(4,'#fff0df');
+  ctx.restore();
+  arch(127);cord(12,ink,6);
+  arch(163);cord(18,ink,9);
+  for(let i=0;i<19;i++){
+    const t=(i+.5)/19,u=1-t;
+    const x=3*u*u*t*64+3*u*t*t*448+512*t*t*t,y=163+666*u*t;
+    loop(x,y+12,9,15,Math.atan2(666*(1-2*t),192+1920*u*t));
+    cord(7,'#ab8081',3);
+  }
+  for(const x of [0,512]){
+    loop(x,95,54,47);cord(17,ink,9);
+    loop(x,95,24,21);cord(12,ink,5);
+  }
+  for(const side of [-1,1]){
+    loop(256+side*138,137,54,21,side*-.72);cord(14,ink,7);
+    loop(256+side*110,208,37,14,-side*.59);cord(11,ink,5);
+  }
+  for(let i=0;i<8;i++){
+    const a=i*Math.PI/4;
+    loop(256+55*Math.cos(a),161+55*Math.sin(a),44,18,a);
+    cord(16,ink,9);
+  }
+  loop(256,161,22,22);ctx.fillStyle=thread;ctx.fill();cord(9,ink);
+  ctx.beginPath();ctx.moveTo(0,21);ctx.lineTo(512,21);cord(44,'#bc9290',24);
+  ctx.setLineDash([13,7]);cord(5,ink);ctx.setLineDash([]);
+  return canvas;
+}
+
 export function prepareLining(kit,list){
   if(!kit.applyLining)return;
   kit.applyLining(list);
-  for(const {o,k} of list){
+  for(const {o,k,labels} of list){
     if(k!=='Foundation')continue;
     const g=o.geometry;
     kit.splitBase(g);
@@ -20,14 +138,18 @@ export function prepareLining(kit,list){
       m.transparent=false;m.opacity=1;m.alphaTest=0;m.side=T.DoubleSide;
       m.map=null;
     }
-    rim.name='Shoulder and waist';rim.color.set(0xffffff);rim.vertexColors=true;rim.roughness=.69;
+    rim.name='Shoulder and waist';rim.color.set(0xffffff);rim.vertexColors=true;rim.roughness=.81;
     base.name='Ivory jersey';base.color.set(kit.jersey);base.vertexColors=false;base.roughness=.81;
-    base.onBeforeCompile=shader=>{
-      shader.vertexShader='attribute float bindingSeam; varying float edge;\n'+shader.vertexShader
-        .replace('#include <begin_vertex>','#include <begin_vertex>\n edge=bindingSeam;');
-      shader.fragmentShader='varying float edge;\n'+shader.fragmentShader
-        .replace('#include <color_fragment>','#include <color_fragment>\n diffuseColor.rgb*=1.-.13*edge+.04*sin(edge*16.)*edge;');
-    };
+    const uv=laceCoordinates(g,labels,kit.jersey);
+    if(uv){
+      g.setAttribute('uv',uv);
+      if(typeof document!=='undefined'){
+        const tile=new T.CanvasTexture(laceTile(document.createElement('canvas')));
+        tile.name='Scalloped ivory lace';tile.wrapS=T.RepeatWrapping;
+        tile.flipY=false;tile.colorSpace=T.SRGBColorSpace;tile.anisotropy=4;
+        base.map=tile;base.bumpMap=tile;base.bumpScale=.00032;
+      }
+    }
     o.material=[rim,base];
   }
 }
@@ -163,12 +285,183 @@ function pull(sim,target,t){
   j.Head.quaternion.multiply(new T.Quaternion().setFromAxisAngle(vec(1,0,0),.33*weight));
 }
 
-function gesture(kit,sim,state,t){
+// Mean seam positions in the adjacent joint frame, in 2.4 mm solver units.
+// Measured on Tempo at frame 540 after 35 gravity steps at 30 Hz, then
+// refined on the Room rig after 120 idle ticks with and without a phone. The flat
+// sewing pattern is a poor zero: for instance, the Berry hem hangs ~46 mm
+// below its unweighted cut. These references never move any cloth.
+const neutral={
+  //                   hem (chest)   waist (hips)   strap (chest y, |x|)   cuff
+  Pink:   {hem:-45,waist:21,strap:[103,38],leg:-164},
+  Short:  {hem:-45,waist:22,strap:[103,38]},
+  Ivory:  {hem:-52,waist:20,strap:[92,53],leg:-166},
+  Berry:  {hem:-60,waist:18,strap:[91,53],leg:-161},
+  Stripe: {hem:-58,waist:20,strap:[91,52],leg:-165},
+  Swim:   {strap:[109,18]},
+  Blush:  {hem:-60,waist:30,sleeve:-105},
+  Studio: {hem:-83,waist:32},
+  Sport:  {hem:-83,waist:33}
+};
+
+// Follow the same material samples regardless of folding, tilt, or which
+// side of the body they end up on. Strap identity comes from the pattern.
+function seamMap(sim,outfit,pieces){
+  const ref=neutral[outfit],regions=[];
+  if(!ref)return regions;
+  for(const it of sim.list){
+    const {source,labels}=it;
+    if(!it.cloth||!pieces.includes(it.k)||!source||!labels)continue;
+    let start=0;
+    for(const [label,,count] of labels){
+      const first=start;
+      start+=count;
+      const side=label.endsWith('.L')?'L':label.endsWith('.R')?'R':source[first*3]>0?'L':'R';
+      const prefix=side==='L'?'left_':'right_';
+      let target,joint,y,x=0;
+      if(/^(Strap|Shoulder tape)/.test(label)&&ref.strap){
+        target=prefix+'strap';joint='Chest';[y,x]=ref.strap;
+      }else if(/^(Elastic waist|Waistband|Band)$/.test(label)){
+        target='waist';joint='Pelvis';y=ref.waist;
+      }else if(/^(Bound edge|Turned hem|Hem channel|Studio jersey)$/.test(label)){
+        target='hem';joint='Chest';y=ref.hem;
+      }else if(label.startsWith('Wrist binding')){
+        target=prefix+'cuff';joint='Forearm'+side;y=ref.sleeve;
+      }else if(label==='Cuff'||label.startsWith('Trouser hem')){
+        target=prefix+'trouser_cuff';joint='Shin'+side;y=ref.leg;
+      }
+      if(!Number.isFinite(y)||!sim.joints?.[joint])continue;
+      const ids=[];
+      for(let i=first;i<start;i++){
+        const h=source[i*3+1]/unit;
+        if(x&&h<545||target==='hem'&&h>(label==='Studio jersey'?380:470))continue;
+        ids.push(i*3);
+      }
+      if(ids.length){
+        const n=Math.min(96,ids.length);
+        const samples=Array.from({length:n},(_,i)=>ids[Math.floor((i+.5)*ids.length/n)]);
+        regions.push({it,target,joint,y,x,side,samples,points:samples.map(()=>vec())});
+      }
+    }
+  }
+  return regions;
+}
+
+function measure(sim,regions){
+  const offsets={},seams=new Map(),inverse=new T.Matrix4();
+  for(const region of regions){
+    const {it,target,joint,y,x,side,samples,points}=region;
+    if(!it.o.visible||!it.freeWorld)continue;
+    const bone=sim.joints[joint];
+    inverse.copy(bone.matrixWorld).invert();
+    const mean=vec();
+    for(let i=0;i<samples.length;i++){
+      points[i].fromArray(it.freeWorld,samples[i]).multiplyScalar(unit).applyMatrix4(inverse);
+      mean.add(points[i]);
+    }
+    mean.divideScalar(points.length);
+    const up=Math.round(1000*(mean.y-y*unit));
+    const outward=x?Math.round(1000*((side==='L'?1:-1)*mean.x-x*unit)):0;
+    if(![up,outward].every(Number.isFinite))continue;
+    offsets[target]=[up||0,outward||0];
+    seams.set(target,{joint,points,mean,side});
+  }
+  return {offsets,seams};
+}
+
+// Pick an exposed point on the measured fold. Track it during approach
+// only. Following it after capture would accumulate the requested travel
+// once per frame and hide misses from the resident.
+function contactPoint(seam,hand,strap,shorts){
+  const sign=hand==='L'?1:-1;
+  const aim=seam.mean.clone();
+  if(seam.joint==='Chest'||seam.joint==='Pelvis'){
+    // Grip the upper side of the elastic casing, where a lift also carries
+    // the back panel. The nearest sample stays on the actual slipped band.
+    if(shorts){aim.x=sign*.24;aim.y+=.04}
+    else if(!strap)aim.x=sign*.084;
+    aim.z+=.10;
+    if(strap)aim.y-=.025;
+  }else{
+    aim.x+=sign*.032;aim.z+=.055;
+  }
+  let nearest,dist=Infinity;
+  for(const p of seam.points){
+    const d=p.distanceToSquared(aim);
+    if(d<dist){nearest=p;dist=d}
+  }
+  return nearest.clone();
+}
+
+function correct(kit,sim,state,t,plan){
+  const {target,fitDelta,fitHand,phoneHeld}=state;
+  const {side,joint}=plan.seam;
+  const strap=target.endsWith('_strap'),leg=target.endsWith('_trouser_cuff');
+  const sleeve=!leg&&target.endsWith('_cuff');
+  const opposite=side==='L'?'R':'L';
+  const requested=fitHand??(strap?opposite:leg?side:sleeve?opposite:'both');
+  if((phoneHeld&&(requested!=='R'||leg||sleeve))||(leg&&requested!==side)||
+      (sleeve&&requested!==opposite)||(strap&&requested==='both'))return;
+  const hands=requested==='both'&&!strap?['L','R']:[requested];
+  const delta=fitDelta??[6,-8];
+  if(!Array.isArray(delta)||delta.length!==2||!delta.every(Number.isFinite))return;
+  const shorts=target==='waist'&&state.outfit==='Short';
+  const weight=on(.01,leg?.285:.15,leg?.73:.85,.99,t);
+  const grip=shorts?on(.18,.26,.8,.88,t):on(.235,.32,.68,.77,t);
+  const lift=shorts?smooth(.39,.61,t):smooth(.36,.64,t),j=sim.joints;
+  const close=shorts?.27:.29,release=shorts?.8:.71;
+  if(leg){
+    // Use the kit's planted-foot crouch, stopping before the long cuff pull.
+    kit.poseReach(sim,1.2*on(0,.29,.71,1,t),side,'pants');
+  }else if(sleeve){
+    const s=side==='L'?1:-1;
+    const offer=j.Pelvis.getWorldPosition(vec()).add(vec(-s*.05,.13,.29));
+    reach(j,side,offer,vec(s,-.8,-.5),vec(-s,.21,.17),on(0,.2,.8,1,t),0);
+  }
+  const base=j[joint],frame=base.getWorldQuaternion(new T.Quaternion());
+  // The elastic casing stretches locally before the rest of the band
+  // follows. Allow extra finger travel for that stretch on an upward tug.
+  const up=T.MathUtils.clamp(delta[0],-32,32)*(shorts&&delta[0]>0?.002:.001);
+  const out=strap?T.MathUtils.clamp(delta[1],-32,32)*.001*(side==='L'?1:-1):0;
+  for(const hand of hands){
+    if(hand!=='L'&&hand!=='R')continue;
+    const sign=hand==='L'?1:-1;
+    if(t<close||!plan[hand])plan[hand]=contactPoint(plan.seam,hand,strap,shorts);
+    const local=plan[hand].clone().add(vec(out*lift,up*lift,.004+(shorts?.012:.005)*Math.sin(Math.PI*lift)));
+    const goal=local.applyQuaternion(frame).add(base.getWorldPosition(vec()));
+    if(!leg){
+      // Clear the torso on the way up and on withdrawal. Interpolating arm
+      // rotations straight to a cross-body pinch can sweep through the shirt.
+      const chest=j.Chest;
+      const free=vec(sign*.19,strap?.015:-.12,sleeve?.35:.205)
+        .applyQuaternion(chest.getWorldQuaternion(new T.Quaternion())).add(chest.getWorldPosition(vec()));
+      goal.lerp(free,1-(shorts?on(.045,.24,.8,.96,t):on(.065,.29,.71,.935,t)));
+    }
+    const direction=strap?vec(-sign*.7,.65,-.36):leg?vec(-sign*.14,-1,-.28):vec(-sign*.56,-.79,-.31);
+    const pole=strap?vec(sign*.6,-1,.52):vec(sign,-.4,leg?.4:-.58);
+    if(sleeve)direction.set(-sign*.7,-.6,-.3);
+    else if(!leg){direction.applyQuaternion(frame);pole.applyQuaternion(frame)}
+    reach(j,hand,goal,pole,direction,weight,grip);
+    const edits=sim.joints.digitEdits;
+    for(const finger of ['Index','Middle','Ring','Little']){
+      edits[finger+hand].splice(0,3,24*grip,46*grip,27*grip);
+    }
+    edits['Thumb'+hand].splice(0,2,32*grip,17*grip);
+    sim.contact15.intent[hand]=t>=close&&t<release?lift:null;
+  }
+  if(!leg)j.Head.quaternion.multiply(new T.Quaternion().setFromAxisAngle(vec(1,0,0),(strap?.12:.27)*weight));
+}
+
+function gesture(kit,sim,state,t,plan){
   const c=sim.contact15;
   c.intent={L:null,R:null};
   c.reaching=state.action==='adjust'||state.action==='change';
-  if(!c.reaching||state.phoneHeld)return;
+  if(!c.reaching)return;
   const {action,target}=state;
+  if(action==='adjust'&&(state.fitDelta||target?.endsWith('_strap'))){
+    if(plan?.seam&&!plan.cancelled)correct(kit,sim,state,t,plan);
+    return;
+  }
+  if(state.phoneHeld)return;
   if(action==='adjust'&&['waist','left_cuff','right_cuff'].includes(target)){
     pull(sim,target,t);
     return;
@@ -190,6 +483,8 @@ export function garmentControls(kit,sim){
   const c=sim.contact15;
   if(!c||!kit.dragPlane)return null;
   let grip=null,outfit='',changing=false,previous=0,settleUntil=0;
+  let previousTension=null,tunedShorts=null;
+  let measured=null,plan=null,regions=null,settling=0;
   const transit=new Map();
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   function release(){
@@ -205,6 +500,10 @@ export function garmentControls(kit,sim){
       return kit.wardrobe[key];
     },
     get held(){return !!(grip&&c.pointer)},
+    fit(){
+      if(!measured||!measured.seams.size||changing||settling)return null;
+      return {offsets:measured.offsets,held:!!(grip&&c.pointer)};
+    },
     input(command,camera,occluders){
       if(!command||command.id==null)return false;
       const {id,x,y,phase}=command;
@@ -219,6 +518,7 @@ export function garmentControls(kit,sim){
       if(phase==='start'){
         if(grip||Math.abs(x)>1||Math.abs(y)>1)return false;
         grip=pick(kit,sim,outfit,command,camera,occluders);
+        if(grip&&plan)plan.cancelled=true;
         return !!grip;
       }
       if(phase!=='move'||!grip||!c.pointer)return false;
@@ -233,20 +533,59 @@ export function garmentControls(kit,sim){
     stepTime(elapsed,reset){
       const now=performance.now(),wall=(now-previous)*.001;
       previous=now;
-      if(reset){release();transit.clear();return 1/30}
+      if(reset){release();transit.clear();measured=null;plan=null;settling=7;return 1/30}
       if(!elapsed&&(grip||now<settleUntil))elapsed=wall;
-      return T.MathUtils.clamp(elapsed,1/240,1/15);
+      // Long render gaps must not turn gravity into a single large impulse.
+      return T.MathUtils.clamp(elapsed,1/240,1/30);
     },
     prepare(state,key,t){
+      // The loose shorts rely on the casing alone for support. Give it
+      // firmer hoop tension without pinning the garment to the pelvis.
+      if(outfit!==key&&Number.isFinite(sim.weave?.tension)){
+        if(key==='Short'){
+          previousTension=sim.weave.tension;
+          sim.weave.tension=1.75;
+        }else if(previousTension!==null){
+          sim.weave.tension=previousTension;
+          previousTension=null;
+        }
+      }
+      if(outfit!==key||state.action==='change'){
+        measured=null;regions=null;plan=null;
+        // The loose trouser hems can start 6 cm above the ankle before
+        // gravity seats them. Count actual solves, independent of frame rate.
+        settling=7;
+      }
       outfit=key;
       changing=state.action==='change';
       if(changing||grip&&!c.pointer)release();
-      gesture(kit,sim,state,t);
+      if(state.action==='adjust'&&(state.fitDelta||state.target?.endsWith('_strap'))){
+        if(!plan||plan.id!==state.actionId||plan.target!==state.target){
+          plan={id:state.actionId,target:state.target,cancelled:!!grip};
+        }
+        plan.seam=measured?.seams.get(state.target);
+      }else plan=null;
+      gesture(kit,sim,state,t,plan);
     },
     finish(state,t,dt){
+      // Silk assembles a garment lazily on its first solve. Fit the elastic
+      // return and dry friction to this pair without changing the shared
+      // fabric table, its current vertices or the user's grip.
+      if(outfit==='Short'){
+        const shorts=sim.weave?.stretch?.groups?.find(c=>c.key==='Shorts')?.g;
+        if(shorts?.mat&&shorts!==tunedShorts){
+          shorts.mat={...shorts.mat,mu:.75,band:.895};
+          tunedShorts=shorts;
+        }
+      }
       if(changing&&state.target!==state.outfit)
         transfer(kit,sim,transit,state,t,dt,separate(state));
       else transit.clear();
+      if(!changing&&kit.wardrobe[outfit]){
+        regions??=seamMap(sim,outfit,kit.wardrobe[outfit]);
+        measured=measure(sim,regions);
+        if(settling)settling--;
+      }
     }
   };
 }

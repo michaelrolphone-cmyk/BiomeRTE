@@ -515,6 +515,7 @@ export function buildBody(scene) {
   return {root,phone,screen,eyes,update,loadModel,loadPortrait,
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
+    clothingFit(){return rig?.fabric?.fit()??null},
     fabric(command,camera,occluders=[]){
       return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
     }};
@@ -844,7 +845,11 @@ async function bindPortrait(gltf,physics,kit){
       for(const name of ['Middle','Ring','Little'])setDigit(name+side,weight,45,62,30,0);
     }
     const coat=outfit==='Blush',elapsed=time-previousTime;
-    const reset=(change&&!continuing)||elapsed<0||elapsed>(fabric?1.5:.3);
+    // A slow live renderer can take longer than a playback seek threshold.
+    // Bound its integration step below, preserving the current drape even
+    // if every frame takes longer than 1.5 seconds.
+    const reset=(change&&!continuing)||elapsed<0||
+      (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
     const dt=fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15));
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint

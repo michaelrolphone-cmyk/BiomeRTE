@@ -11,6 +11,7 @@ from copy import deepcopy
 from datetime import datetime
 
 import performance
+import comfort
 import grasp
 import repertoire
 import room_paths
@@ -32,7 +33,7 @@ PLACES = {
 }
 # Inflated footprint includes a 24 cm radius on each side.
 BED = (-3, -.78, -2.5, .08)
-DURATION = dict(memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
+DURATION = dict(prefer_fit=.4,memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
                 adjust=3.6, express=.5,
                 close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
@@ -95,6 +96,7 @@ def _physical(s,online=True,render=True):
     a['style_room'] = ['custom', 'original']
     if s.get('silk'):
         a['express'] = [*EXPRESSIONS, 'custom']
+        a['prefer_fit'] = comfort.regions(s['outfit'])
     if s.get('priorStyle'): a['style_room'].append('previous')
     if s['posture']=='lying': return a
     layout=places(s)
@@ -354,7 +356,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     for key in ('faceChannels','makeupLayers','makeupStrokes'):
@@ -380,6 +382,8 @@ def sample(s,now):
         result.update({k+'Target':deepcopy(v) for k,v in a['lookTarget'].items()})
     elapsed=max(0,now-a['start'])
     result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
+    if 'fitDelta' in a:
+        result.update(fitDelta=a['fitDelta'].copy(),fitHand=a['fitHand'])
     if a['action'] in roll.CAPTURES:
         result.update(lens=a['target'] or 'rear',captureKind=a['action'],
                       progress=min(1,elapsed/DURATION['photo']),
@@ -412,6 +416,9 @@ def reduce_motion(s,now):
     if 'grasp' in a:
         if not grasp.finish(s,a['grasp']): return k+' failed'
     if 'repertoire' in a: s['repertoire']=a['repertoire']
+    if k=='prefer_fit':
+        s.setdefault('fitPreferences',{}).setdefault(s['outfit'],{})[t]=a['fitGoal']
+        return 'Preferred fit saved for '+t
     if k=='memory': return 'memory '+a.get('noteResult',t)
     if k in ('sit','stand','lie'):
         s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
@@ -484,6 +491,13 @@ class World:
                     adapt(phase['before'])
                     m=phase['motion']
                     if m['action']=='change': m['target']=mapping.get(m['target'],m['target'])
+        self.fit=comfort.Fit()
+        # Never replay a partially executed grip against a reinitialized mesh.
+        if a and 'fitDelta' in a:
+            self.s['lastOutcome']=dict(id=a['id'],action='adjust',ok=False)
+            self.s['activity']=None
+            self.fit.release(now)
+            a=None
         self.vault=vault.Vault(self.db,path)
         if a and a['action']=='phone' and not self.s.get('phoneTask'):
             # Retain an outstanding pre-upgrade decision. Never reissue it.
@@ -530,6 +544,11 @@ class World:
 
     def choices(self,now):
         a=affordances(self.s,self.online(now),self.fresh(now))
+        if 'prefer_fit' in a:
+            if self.fit.fresh(self.s,now) and not self.fit.held and now>=self.fit.rest_until:
+                a['prefer_fit']=list(self.fit.offsets)
+            else:
+                del a['prefer_fit']
         ui=self.device.current(now)
         t=self.s.get('phoneTask') or {}
         held=t.get('status') in ('blocked','waiting','cancelled') and t.get('request',0)>=self.s['readThrough']
@@ -604,6 +623,8 @@ class World:
             if s['activity'] or s['paused']: raise ValueError('busy')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
+            if a['action']=='prefer_fit':
+                a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
             if a['action']=='text':
                 last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
                 if last and last[0]=='resident' and last[1]==a['text'] and now-last[2]<3600:
@@ -650,8 +671,50 @@ class World:
             self.persist()
             return a['id']
 
+    def comfort_turn(self,now,cycle):
+        # No model call, walking to the vanity or change of task intent.
+        # A micro-adjustment occupies one ordinary choose/effect pair.
+        with self.lock,self.db:
+            s=self.s
+            plan=self.fit.plan(s,now)
+            if (not plan or self.device.manual or self.device.await_next
+                    or self.latest()>s['readThrough'] or (s.get('phoneTask') or {}).get('proof')
+                    or s['last']=='read' and not s['activity']):
+                return False
+            if s['activity']:  # plan only permits a quiet wait
+                self.finish(now)
+            if not cycle.ready(self): return False
+            uid=uuid.uuid4().hex
+            a=dict(id=uid,action='adjust',start=now,duration=2.5,poses=[],issued=False,
+                   text='',attach=False,through=0,**plan)
+            s['lastStarted']=dict(id=uid,action='adjust')
+            s['activity']=a
+            self.fit.since.clear()
+            self.persist()
+        cycle.record(a)
+        return True
+
     def finish(self,now,error=None):
         s=self.s
+        a=s['activity']
+        if 'fitDelta' in a:
+            ok=self.fit.settle(s,a,now,bool(error))
+            s['lastOutcome']=dict(id=a['id'],action='adjust',ok=ok)
+            s['activity']=None
+            # Keep the foreground result and personal memories intact.
+            self.persist()
+            return
+        if a['action']=='change':
+            self.fit=comfort.Fit()
+        elif a['action']=='prefer_fit':
+            self.fit.for_wear.pop(a['target'],None)
+            self.fit.cooldown.pop(a['target'],None)
+            self.fit.misses.pop(a['target'],None)
+            self.fit.release(now)
+        elif a['action']=='adjust':
+            self.fit.release(now)
+            # A deliberate sleeve roll or cuff pull should stay in place.
+            self.fit.expect_adjustment(s,a,now)
         if error:
             s['last']=s['activity']['action']+' failed — '+error
         else:
@@ -708,7 +771,12 @@ class World:
             resting=a and a['action']=='sleep'
             s['energy']=min(1,max(0,s['energy']+dt*(1/27000 if resting else -1/63000)))
             if a and now>=a['start']+a['duration']:
-                if a['action'] not in PHONE: self.finish(now)
+                if 'fitDelta' in a:
+                    # Hold the released pose briefly for a matching solver sample.
+                    if ((self.fit.at is not None and self.fit.at>=a['start']+a['duration'])
+                            or now>=a['start']+a['duration']+2.8):
+                        self.finish(now)
+                elif a['action'] not in PHONE: self.finish(now)
                 elif a['action']=='phone':
                     timeout=300 if a['target']=='install' else 45
                     if a.get('approval') and not a['issued']:
@@ -737,7 +805,8 @@ class World:
                     raise ValueError('Wait for Android to finish')
                 self.device.complete('Manual control ended')
             if paused:
-                if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
+                if a and ('fitDelta' in a or a['action'] in PHONE): self.finish(now,'paused before acknowledgement')
+                self.fit.release(now)
                 tasks.interrupt(self.s.get('phoneTask'),now)
                 self.s['pauseTime']=now
             else:
@@ -947,7 +1016,9 @@ class World:
     def observe(self,now):
         with self.lock:
             p=self.snapshot(now)
-            if p['silk']: p['graspSkills']=deepcopy(self.s['graspSkills'])
+            if p['silk']:
+                p['graspSkills']=deepcopy(self.s['graspSkills'])
+                p['clothingFit']=self.fit.observe(self.s,now)
             p.pop('movements',None)
             p.pop('motionTrack',None)
             p.pop('grip',None)

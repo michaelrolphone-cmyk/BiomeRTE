@@ -160,11 +160,15 @@ class Resident:
                 raise ValueError('Expired clothing pick')
             self.drop_fabric()
             self.fabric_look=self.look()
+            a=self.world.s['activity']
+            if a and 'fitDelta' in a:
+                with self.world.db: self.world.finish(time.time(),'Viewer took the fabric')
         elif not start or cmd['id']!=start['id'] or self.fabric[-1]['phase']=='end':
             raise ValueError('Expired clothing grip')
         elif cmd['phase']=='move':
             del self.fabric[1:]
         self.fabric_seq+=1
+        self.world.fit.release(time.time())
         self.fabric.append(dict(cmd,seq=self.fabric_seq))
         self.fabric_until=time.monotonic()+3
 
@@ -397,6 +401,14 @@ class Handler(BaseHTTPRequestHandler):
                     service.eye_revision=revision
                 else:
                     a=w.s['activity']
+                    # Only the revision-matched renderer owns cloth feedback.
+                    # A bad reading must never lose a shutter.
+                    fit=self.headers.get('X-Clothing-Fit','')
+                    if fit and len(fit)<=1024 and len(self.headers.get_all('X-Clothing-Fit'))==1:
+                        try:
+                            w.fit.report(w.s,json.loads(fit),time.time())
+                        except (ValueError,OverflowError,RecursionError):
+                            pass
                     # Freeze the phone JPEG paired to the issued shutter until
                     # the native Android app returns its durable receipt.
                     if a and a['action'] in roll.CAPTURES and a['issued'] and w.frame_action==a['id']:

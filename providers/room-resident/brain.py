@@ -93,6 +93,7 @@ def _articulate(body,headers,decision,error):
     retry=dict(body,temperature=.12)
     context=dict(pose=decision['target'],goal=decision.get('intent',''),
                  recentOwnerText=last,currentPlan=decision.get('joints'),correction=str(error))
+    if 'clothingFit' in observed: context['clothingFit']=observed['clothingFit']
     retry['messages']=[dict(role='system',content=(
         'You are the pose controller. Return ONLY an edits array inside a JSON object. '
         'The previous plan may be incomplete. Cover every requested joint and side. '
@@ -281,10 +282,10 @@ def choose(config,observation,eyes=None,photo=None,screen=None):
     if token.is_file(): headers['Authorization']='Bearer '+token.read_text().strip()
     if focused:
         # An active Android step needs one current device view. Avoid spending
-        # a turn decoding the unrelated eye camera, clothing and prior photo.
+        # a turn decoding unrelated camera images. Retain body awareness.
         eyes=photo=None
         observation={k:v for k,v in observation.items() if k in (
-            'android','available','intent','last','phoneTask','conversation','previousError','memories','waitingForReply')}
+            'android','available','intent','last','phoneTask','clothingFit','conversation','previousError','memories','waitingForReply')}
         observation['conversation']=observation.get('conversation',[])[-5:]
         observation['memories']=observation.get('memories',[])[:4]
         observation['available']={k:v for k,v in observation['available'].items()
@@ -313,6 +314,11 @@ def choose(config,observation,eyes=None,photo=None,screen=None):
     if 'style_room' in actions:
         schema['properties']['room'] = {'type': 'array', 'items': ROOM_SCHEMA}
     guide=SYSTEM
+    if 'prefer_fit' in actions:
+        schema['properties']['fitSetting']={'type':'string','enum':['current','neutral','higher','lower','inward','outward']}
+        guide+="""
+clothingFit is private touch feedback for what you are wearing. Each millimetres entry compares at and prefer as [up, outward] from resting fit. Outward applies to straps. Cuff height follows the limb. Your hands automatically correct persistent shifts. Continue your day without narrating these or repeating them. To choose a more comfortable fit, use prefer_fit, target the exact region, and set fitSetting to current to remember this position for this outfit, neutral for its original fit, higher or lower, or inward or outward for a strap. Never infer a slip from an unavailable reading.
+"""
     if 'photo' in actions:
         guide+="""
 Use action photo with target front for a selfie. Use target rear for the view in front of you or a mirror photo. To record a silent movie, choose action video, target front or rear and seconds from 1 to 30. Example {"action":"video","target":"front","seconds":4,"intent":"Record a selfie clip","text":""}. Both use your Room camera directly, no need to open another app. Only one capture per request. The preview is immediate. The high quality version renders separately. latestMedia describes the latest successful shutter. A text with attach true shares the latest capture in the private thread, including a video when ready. Do not retake it while the high quality render is pending or claim it has finished until status is ready."""
@@ -383,6 +389,7 @@ Example {"action":"apply","target":"custom","intent":"Try a soft rose lip","text
                         dict(role='system',content=prompt),
                         dict(role='user',content=json.dumps({'request':objective['requestText'],
                             'persona':str(config['personality'])[:1000],
+                            'clothingFit':observation.get('clothingFit'),
                             'previousRejected':bool(objective['profile'].get('draft'))}))],
                         response_format={'type':'json_schema','json_schema':{'name':'profile_value','schema':spec}},
                         max_tokens=96,temperature=.55,stream=False,reasoning_effort='none'),headers)
@@ -484,8 +491,26 @@ def routine_turn(service,now):
     service.brain.update(status='ready',lastTurn=now)
 
 
+def comfort_turn(service,now):
+    """Check even during quiet waits and between phone gestures."""
+    w=service.world
+    if (not w.s.get('silk') or not service.cycle or
+            (service.fabric and service.fabric[-1]['phase']!='end')):
+        return False
+    if w.comfort_turn(now,service.cycle):
+        service.epoch+=1
+        return True
+    return False
+
+
 def shortcuts(service):
     while not service.stop.wait(.25):
+        # A solver or cycle error here must never block an Android routine.
+        try:
+            with service.world.lock:
+                if comfort_turn(service,time.time()): continue
+        except Exception as exc:
+            print('Clothing adjustment deferred',type(exc).__name__,flush=True)
         try:
             with service.world.lock:routine_turn(service,time.time())
         except Exception as exc:
@@ -515,6 +540,7 @@ def loop(service):
             now=time.time()
             with world.lock:
                 if world.s['paused'] or world.s['activity'] or quick_work(world,now): continue
+                if comfort_turn(service,now): continue
                 if (epoch==service.epoch and now<next_turn and
                         world.latest()==seen and online==world.online(now)): continue
                 if world.device.await_next and world.device.current(now): continue

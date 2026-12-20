@@ -264,6 +264,16 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
       const foundation=parts.find(item=>item.k==='Foundation').o;
       assert.equal(foundation.material.length,2);
       assert.ok(foundation.material.every(m=>!m.transparent&&m.opacity===1));
+      const {uv,position}=foundation.geometry.attributes;
+      assert.equal(uv.count,position.count);
+      assert.ok(uv.array.every(Number.isFinite));
+      // Both the chest and each separate leg panel carry an edge and an opaque centre.
+      for(const [start,end] of [[0,5525],[5525,7767],[7767,10009]]){
+        const v=Array.from({length:end-start},(_,i)=>uv.getY(start+i));
+        assert.ok(Math.min(...v)<.15&&Math.max(...v)>.9);
+      }
+      assert.equal(uv.getX(84)-uv.getX(0),24);
+      assert.equal(new Set(foundation.geometry.userData.sourceTriangles).size,foundation.geometry.index.count/3);
       const state={x:-.6,z:.3,yaw:.62,outfit:'Blush'};
       for(let n=0;n<5;n++)render(state);
       const camera=new PerspectiveCamera(39,1,.02,20);

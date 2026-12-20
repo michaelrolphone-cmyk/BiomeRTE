@@ -5,7 +5,7 @@ import { buildBedroom } from './bedroom.js';
 import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
-import { mountFit, fabricReplay, renderedOutfit } from './fit.js';
+import { mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit;
 
 const $=s=>document.querySelector(s);
@@ -884,6 +884,13 @@ async function mount(){
     void api('/api/fabric',{method:'PUT',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(message)}).catch(()=>{});
   });
+  function advance(){
+    if(s.fitDelta&&!body.fabricHeld){
+      for(const step of pinchSteps(drawn,s))body.update(step,step.clock);
+    }
+    body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
+    room.update(s,s.clock);setLens(phone,body,s);drawn=s;
+  }
   function draw(which,demand){
     const c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
     const aspect=canvas.width/canvas.height;
@@ -892,8 +899,7 @@ async function mount(){
     if(c===eye){c.aspect=aspect;c.updateProjectionMatrix()}
     orbit.update();
     if(drawn!==s||(!source&&(body.fabricHeld||performance.now()<clothUntil))){
-      body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
-      room.update(s,s.clock);setLens(phone,body,s);drawn=s;
+      advance();
     }
     if(demand)observerPose(demand,aspect);else if(c===close)track();
     if(demand&&['room','follow'].includes(which)){
@@ -912,8 +918,13 @@ async function mount(){
     const revision=s.roomRevision;
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;
+    const headers={'X-Room-Revision':revision,'X-Action':action,'X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')};
+    if(which==='phone'&&s.silk&&!s.paused){
+      const reading=body.clothingFit?.();
+      if(reading)headers['X-Clothing-Fit']=JSON.stringify({...reading,clock,outfit:s.outfit,actionId:s.actionId});
+    }
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
-    await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers:{'X-Room-Revision':revision,'X-Action':action,'X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')}});
+    await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
   }
   function observerPose(demand,aspect){
     if(demand.lens!=='room'&&demand.lens!=='follow')return;
@@ -977,6 +988,13 @@ async function mount(){
     if(observing)return;
     sceneStatus('');
     fit.local(fabric);
+    // A desktop preview has its own cloth. For hands-on fitting use the
+    // resident's solver so she can feel a drag after the tab closes.
+    for(const id of ['#fabric-toggle','#fit-now']){
+      $(id).addEventListener('click',()=>{
+        if(s.silk&&s.rendering&&!observing)void observeRoom();
+      },{capture:true});
+    }
     refreshRig=dress;
     dress();
     requestAnimationFrame(display);
@@ -986,6 +1004,8 @@ async function mount(){
     const start=performance.now();
     try{
       await nextState();dress();
+      // Keep contact physics advancing between JPEGs, even without an observer.
+      if(s.silk&&!s.paused&&drawn!==s)advance();
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       if(start-lastPhone>=(active?240:850)||lastRevision!==s.roomRevision||
           (s.shutter&&s.actionId!==lastShutter)){
@@ -1005,7 +1025,8 @@ async function mount(){
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const cadence=active?240:850;
     const next=s.observer ? start+Math.ceil(cadence/(active?2:8)) : lastPhone+cadence;
-    await wait(Math.max(5,next-performance.now()));
+    const physics=s.silk&&!s.paused?start+(s.fitDelta||s.action==='adjust'||s.fabric?50:active?85:180):Infinity;
+    await wait(Math.max(5,Math.min(physics,next)-performance.now()));
   }
 }
 start();

@@ -81,6 +81,25 @@ export function fabricReplay(apply,report){
 
 export const renderedOutfit=s=>s.action==='change'&&s.progress>=.55?s.target:s.outfit;
 
+// Slow JPEG encoding can skip an entire finger closure. Advance the
+// contact solver through intermediate states without drawing extra images.
+export function pinchSteps(previous,current){
+  if(!current.fitDelta||!previous||current.paused||current.action!=='adjust'||
+      current.outfit!==previous.outfit||current.clock<=previous.clock)return [];
+  const before=current.actionId===previous.actionId?previous.progress:0;
+  const span=current.progress-before;
+  if(!(span>0))return [];
+  // At most sixteen substeps per reach. Keep those aligned to the same
+  // phase grid so slow encoders cannot fall further behind on every frame.
+  const first=Math.floor(before*16)+1,last=Math.ceil(current.progress*16);
+  const seconds=Math.min(current.clock-previous.clock,span*2.5);
+  return Array.from({length:last-first},(_,i)=>{
+    const progress=(first+i)/16;
+    const left=(current.progress-progress)/span;
+    return {...current,progress,clock:current.clock-seconds*left};
+  });
+}
+
 // A previous JPEG may still be on screen while the observer resizes, pans
 // or zooms. Compare numbers since the proxy can re-encode the JSON header.
 export function matchesPose(header,requested){
