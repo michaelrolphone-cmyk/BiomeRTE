@@ -121,6 +121,16 @@ class WorldTest(unittest.TestCase):
         self.w.ack(payload,self.now+1)
         self.assertEqual([m['text'] for m in self.w.thread()],['New text','Second','Héllo 🌱'])
         with self.assertRaises(ValueError): self.w.ack(dict(id=uid,ok=False),self.now+2)
+    def test_followup_respects_actual_reply(self):
+        self.hold()
+        sent=self.act('text',text='How are you?')
+        self.w.ack(dict(id=sent,text='How are you?',ok=True),self.now)
+        self.assertNotIn('text',self.w.snapshot(self.now)['available'])
+        self.w.inbox('Good morning','morning-001',self.now)
+        self.w.ack(dict(id=self.act('read'),ok=True),self.now)
+        self.assertIn('text',self.w.snapshot(self.now)['available'])
+        self.assertNotIn('read',self.w.snapshot(self.now)['available'])
+
     def test_lens_identity_and_timeout(self):
         self.hold()
         self.w.frame_seen=self.now

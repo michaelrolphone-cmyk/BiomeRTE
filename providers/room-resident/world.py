@@ -95,11 +95,6 @@ def motion(s,decision,now,online=True,render=True):
     if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
     arg=decision.get('target','') if legal[k] else ''
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
-    if k=='look' and s['posture']=='standing':
-        x,z,h=PLACES[arg]
-        if math.hypot(x-s['x'],z-s['z'])>.12:
-            h=math.atan2(x-s['x'],z-s['z'])
-        if abs(angle(h-s['yaw']))<.025: raise ValueError('already facing that way')
     dur=DURATION.get(k,0)
     poses=[]
     x,z,h=s['x'],s['z'],s['yaw']
@@ -186,6 +181,7 @@ class World:
         row=self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
         self.s=json.loads(row[0]) if row else initial(now)
         self.phone_seen=self.frame_seen=None
+        self.followup_seconds=4*3600
         self.frame_action=None
         self.last_save=now
         self.persist()
@@ -210,11 +206,13 @@ class World:
     def choices(self,now):
         a=affordances(self.s,self.online(now),self.fresh(now))
         if 'text' in a:
-            # Avoid a notification storm, while allowing multi-part replies.
-            sent=self.db.execute("SELECT count(*) FROM messages WHERE sender='resident' AND stamp>? AND id>?",
-                                 (now-300,self.latest())).fetchone()[0]
-            if sent>=3: a.pop('text')
+            # Conversation is turn-based. Let the other person reply before
+            # a new spontaneous check-in. Incoming messages lift this immediately.
+            last=self.db.execute('SELECT sender,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
+            if last and last[0]=='resident' and now-last[1]<self.followup_seconds:
+                a.pop('text')
             if self.latest()>self.s['readThrough']: a.pop('text',None)
+            else: a.pop('read',None)
         return a
 
     def begin(self,d,now):
@@ -373,6 +371,7 @@ class World:
                            for t,n in sorted(older+list(map(tuple,notes[:8])))]
             here=min(PLACES,key=lambda n:math.hypot(PLACES[n][0]-p['x'],PLACES[n][1]-p['z']))
             p['near']=here
+            p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])
             p['phoneLocation']='in hand' if p['phoneHeld'] else 'on vanity'
             p['photoReady']=bool(p.pop('photoId'))
             p['notification']='Unopened owner text. Hold the phone and read.' if p['unread'] else 'No unread texts'
