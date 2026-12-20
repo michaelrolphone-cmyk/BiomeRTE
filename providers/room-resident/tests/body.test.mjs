@@ -134,3 +134,11 @@ test('retarget skin from measured joints and keep the active model after a faile
   await b.loadModel(fixture(true),{head:'Unmapped'});
   assert.notEqual(b.root.getObjectByName('Fixture'),active);
 });
+
+test('gaze follows the display and the tapping hand clears the view after a swipe',()=>{
+  for(const action of ['read','photo'])for(const progress of [.55,1]){
+    update({phoneHeld:true,action,progress},3.7);
+    assert.ok(eyes.worldToLocal(point(screen)).normalize().z<-.985);
+    assert.equal(get('RightPointer').visible,progress<1);
+  }
+});

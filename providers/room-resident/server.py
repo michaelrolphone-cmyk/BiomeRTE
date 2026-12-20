@@ -117,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
         auth=self.headers.get('Authorization','')
-        role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth,'Bearer '+key)),None)
+        role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)
         if not role: return self.reply(401,{'error':'sign in'})
         now=time.time()
         if get and p=='/api/screen.png' and role in ('renderer','owner'):

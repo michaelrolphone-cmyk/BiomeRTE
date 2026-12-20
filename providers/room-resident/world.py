@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import threading
 import time
@@ -56,6 +57,11 @@ def initial(t):
 def affordances(s,online=True,render=True):
     a={'wait':[], 'look':list(PLACES)} if s['posture']!='lying' else {'sleep':[],'sit':[]}
     if s['posture']=='lying': return a
+    def turn(name):
+        x,z,h=PLACES[name]
+        if math.hypot(x-s['x'],z-s['z'])>.1: h=math.atan2(x-s['x'],z-s['z'])
+        return abs(angle(h-s['yaw']))>.025
+    a['look']=[name for name in PLACES if turn(name)]
     if s['phoneHeld'] and online:
         a.update(read=[],text=[])
         if render: a['photo']=[]
@@ -63,10 +69,10 @@ def affordances(s,online=True,render=True):
         a['stand']=[]
         if not s['phoneHeld']: a['lie']=[]
         return a
-    a['walk']=list(PLACES)
     def at(name):
         x,z,h=PLACES[name]
         return math.hypot(s['x']-x,s['z']-z)<.07 and abs(angle(s['yaw']-h))<.12
+    a['walk']=[name for name in PLACES if not at(name)]
     if at('vanity'):
         a['put_down' if s['phoneHeld'] else 'pick_up']=[]
         a['switch_lamp']=[]
@@ -89,6 +95,11 @@ def motion(s,decision,now,online=True,render=True):
     if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
     arg=decision.get('target','') if legal[k] else ''
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
+    if k=='look' and s['posture']=='standing':
+        x,z,h=PLACES[arg]
+        if math.hypot(x-s['x'],z-s['z'])>.12:
+            h=math.atan2(x-s['x'],z-s['z'])
+        if abs(angle(h-s['yaw']))<.025: raise ValueError('already facing that way')
     dur=DURATION.get(k,0)
     poses=[]
     x,z,h=s['x'],s['z'],s['yaw']
@@ -196,11 +207,28 @@ class World:
         self.db.execute('INSERT INTO journal(stamp,note) VALUES(?,?)',(now,note))
         self.db.execute('DELETE FROM journal WHERE id <= (SELECT max(id)-384 FROM journal)')
 
+    def choices(self,now):
+        a=affordances(self.s,self.online(now),self.fresh(now))
+        if 'text' in a:
+            # Avoid a notification storm, while allowing multi-part replies.
+            sent=self.db.execute("SELECT count(*) FROM messages WHERE sender='resident' AND stamp>? AND id>?",
+                                 (now-300,self.latest())).fetchone()[0]
+            if sent>=3: a.pop('text')
+            if self.latest()>self.s['readThrough']: a.pop('text',None)
+        return a
+
     def begin(self,d,now):
         with self.lock,self.db:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
             a=motion(s,d,now,self.online(now),self.fresh(now))
+            if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
+            if a['action']=='text':
+                last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
+                if last and last[0]=='resident' and last[1]==a['text'] and now-last[2]<3600:
+                    raise ValueError('already sent that message')
+            if a['action']=='text' and d.get('attach') and not s['photoId']:
+                raise ValueError('take a photo before attaching one')
             s['turns']+=1
             s['activity']=a
             s["lastStarted"]={"id":a["id"],"action":a["action"]}
@@ -209,6 +237,7 @@ class World:
                 if not isinstance(v,str) or not v.strip(): continue
                 if key=='intent': s[key]=v[:n]
                 else:
+                    if self.db.execute('SELECT 1 FROM memories WHERE note=? LIMIT 1',(v[:n],)).fetchone(): continue
                     self.db.execute('INSERT INTO memories(stamp,note) VALUES(?,?)',(now,v[:n]))
                     self.db.execute('DELETE FROM memories WHERE id <= (SELECT max(id)-2048 FROM memories)')
             self.persist()
@@ -318,7 +347,7 @@ class World:
             s=self.s
             p=sample(s,s['pauseTime'] if s['paused'] else now)
             p.update(online=self.online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
-                     available=affordances(s,self.online(now),self.fresh(now)) if not s['activity'] else {})
+                     available=self.choices(now) if not s['activity'] else {})
             return p
 
     def observe(self,now):
@@ -333,5 +362,19 @@ class World:
             p['localTime']=datetime.fromtimestamp(now).astimezone().isoformat(timespec='minutes')
             p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
             p['conversation']=self.thread(True)[-16:]
-            p['memories']=[r[0] for r in self.db.execute('SELECT note FROM memories ORDER BY id DESC LIMIT 12')][::-1]
+            # Recall older notes by shared terms as well as recent events.
+            notes=self.db.execute('SELECT stamp,note FROM memories ORDER BY id DESC LIMIT 2048').fetchall()
+            def terms(text):
+                return set(re.findall(r'\w{4,}',text.casefold()))-{'that','this','with','from','what','about','have','will','they','into','your'}
+            words=terms(p['intent']+' '+' '.join(item['text'] for item in p['conversation'][-3:]))
+            ranked=sorted(((len(words & terms(note)),-i,(t,note)) for i,(t,note) in enumerate(notes[8:])),reverse=True)
+            older=[v for score,i,v in ranked[:4] if score>0]
+            p['memories']=[dict(when=datetime.fromtimestamp(t).isoformat(timespec='minutes'),note=n)
+                           for t,n in sorted(older+list(map(tuple,notes[:8])))]
+            here=min(PLACES,key=lambda n:math.hypot(PLACES[n][0]-p['x'],PLACES[n][1]-p['z']))
+            p['near']=here
+            p['phoneLocation']='in hand' if p['phoneHeld'] else 'on vanity'
+            p['photoReady']=bool(p.pop('photoId'))
+            p['notification']='Unopened owner text. Hold the phone and read.' if p['unread'] else 'No unread texts'
+            p['phoneService']='available' if p['online'] else 'offline, cannot text or read now'
             return p

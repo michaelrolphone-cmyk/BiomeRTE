@@ -6,7 +6,7 @@ import { buildBody } from './body.js';
 const $=s=>document.querySelector(s);
 const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
 const role=source?'render':'owner';
-let key=hash.get(role)||sessionStorage.getItem(role)||'';
+let key=hash.get(role)||sessionStorage.getItem(role)||(!source&&localStorage.getItem('paired'))||'';
 if(location.hash)history.replaceState(null,'','/');
 async function api(path,opts={}){
   const result=await fetch(path,{...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
@@ -24,9 +24,16 @@ function showLogin(error=''){
 }
 async function start(){
   if(!key)return showLogin();
-  try{s=await (await api('/api/state')).json()}catch{return showLogin('Could not open this room.')}
+  try{
+    if(!source&&/^[a-f0-9]{16}$/i.test(key)){
+      const r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:key.toLowerCase()})});
+      if(!r.ok)return showLogin('This code is invalid, expired or already used.');
+      key=(await r.json()).key;localStorage.setItem('paired',key);
+    }
+    s=await (await api('/api/state')).json();
+  }catch{return showLogin('Could not open this room.')}
   $('#login').hidden=true;
-  sessionStorage.setItem(role,key);
+  sessionStorage.setItem(role,key);$('#unlock').reset();
   if(!source){$('#home').hidden=false;controls()}
   await mount();
 }
@@ -87,7 +94,7 @@ async function mount(){
   const canvas=$('#view');
   if(source)canvas.dataset.lite='1';
   const renderer=new T.WebGLRenderer({canvas,antialias:!source,alpha:false,preserveDrawingBuffer:source});
-  const scene=new T.Scene();
+  const scene=new T.Scene();scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer),body=buildBody(scene);
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
@@ -101,7 +108,7 @@ async function mount(){
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w||!h)return;
     cam.aspect=w/h;
-    cam.position.set(-.67,2.88,Math.max(5.45,6.45/cam.aspect));
+    cam.position.set(-.67,2.88,Math.max(5.95,7.12/cam.aspect));
     cam.updateProjectionMatrix();orbit.update();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.6));renderer.setSize(w,h,false);
   }
@@ -177,7 +184,13 @@ async function mount(){
         await capture('phone');
         if(start-lastEye>1800){await capture('eyes');lastEye=start}
       }else if(start-lastUI>650){info();await thread();lastUI=start}
-    }catch(e){console.warn(e);await wait(1250)}
+    }catch(e){
+      if(!source&&e.message==='HTTP 401'){
+        localStorage.removeItem('paired');sessionStorage.removeItem(role);location.reload();return;
+      }
+      if(!source){$('#action').textContent='Reconnecting';$('#detail').textContent='Last known view'}
+      console.warn(e);await wait(1250)
+    }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     await wait(Math.max(5,(source?(active?240:850):(active?55:300))-(performance.now()-start)));
   }

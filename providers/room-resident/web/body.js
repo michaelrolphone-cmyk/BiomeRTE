@@ -254,6 +254,7 @@ export function buildBody(scene) {
     const face=cosmetic?envelope(.25,.44,.63,.80):0;
     const held=pickup?1-nearTable:(state.phoneHeld?1:0);
     const read=(a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'?phase(.01,.30):0;
+    const tap=a==='text'?read:a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
     const look=a==='look'?envelope():0, wave=sin(2*PI*t);
     const choice=change&&Object.hasOwn(outfits,target)?target:state.outfit;
     const garment=({rose:1.24,sage:1.53,indigo:1.80})[choice]||1.53;
@@ -274,8 +275,8 @@ export function buildBody(scene) {
     setPose(torso,pelvis,trunk);
     const at=(x,y,z)=>offset(pelvis,trunk,x,y,z);
     const neck=dims?at(...dims.neck.toArray()):at(0,.574,.008);
-    const gaze=.56*read+.095*held+.32*bend+.11*photo+(change?-.16*envelope():0);
-    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting+.20*look*wave+.122*pose-.07*held,.085*pose));
+    const gaze=.60*read+.095*held+.32*bend+.17*photo+(change?-.16*envelope():0);
+    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting+.20*look*wave+.122*pose+.10*held,.085*pose));
     setPose(head,neck,headQ);
     setPose(eyes,offset(neck,headQ,0,.093,dims ? .113 : .138),headQ.clone().multiply(rot(0,PI)));
     blink.scale.y=a==='sleep' ? .04 : 1-.95*Math.pow(max(0,cos(1.37*time)),185);
@@ -317,7 +318,7 @@ export function buildBody(scene) {
       const cycle=(stride+(s>0 ? .5 : 0))%1, swing=max(0,2*cycle-1);
       // During stance the foot travels backward by the distance the root
       // advances. During swing the toe arcs over the floor to the next plant.
-      const step=walk*(cycle<.5?.23-.92*cycle:lerp(-.23,.23,smooth(0,1,swing)));
+      const step=walk*(cycle<.5 ? .23-.92*cycle : lerp(-.23,.23,smooth(0,1,swing)));
       const lift=.088*walk*sin(PI*swing);
       const movingFoot=sin(4*PI*t)*s;
       const sidestep=side+s*.12*sin(PI*t*4)*Math.abs(side);
@@ -356,12 +357,12 @@ export function buildBody(scene) {
           const d=V(.18,-.81,.39).lerp(V(.37,.89,-.33),face).normalize();
           intent(product.clone().addScaledVector(d,-.088),d,touch);
         }
-        if(read||photo){
+        if(tap){
           const txt=a==='text', taps=txt?time*19:time*4.1;
-          const pixel=offset(carry,phone.quaternion,.021*sin(taps*.43),txt?-.045+.011*cos(taps*.81):-.034*sin(taps),
+          const pixel=offset(carry,phone.quaternion,.021*sin(taps*.43),txt?-.045+.011*cos(taps*.81):photo?-.053:-.03+.067*phase(.31,.5),
             .014+.019*(1+cos(taps))*.5);
-          const d=V(-.77,-.43,-.43).normalize().applyQuaternion(phone.quaternion);
-          intent(pixel.addScaledVector(d,dims?-.129:-.15),d,read+photo);
+          const d=V(-.64,.30,-.71).normalize().applyQuaternion(phone.quaternion);
+          intent(pixel.addScaledVector(d,dims?-.129:-.15),d,tap);
         }
       }
       intent(at(s*.106,.30,.215),V(-s*.59,.67,-.12),dress);
@@ -370,10 +371,10 @@ export function buildBody(scene) {
       if(fingers.lengthSq()<1e-6)fingers.set(0,-1,0);
       const handQ=align(fingers.normalize(),palm);
       setPose(hand,handAt,handQ); setPose(index,handAt,handQ);
-      index.visible=(s===-1&&read+photo>.55)||(s===(state.phoneHeld?-1:1)&&switching&&envelope()>.55);
+      index.visible=(s===-1&&tap>.55)||(s===(state.phoneHeld?-1:1)&&switching&&envelope()>.55);
       hand.visible=!index.visible&&!(s===1&&grip.visible);
     }
-    rig?.apply(body,makeup,phone,gripMix*held);
+    rig?.apply(body,makeup,phone,gripMix*held,tap);
     root.updateMatrixWorld(true);
   }
 
@@ -413,6 +414,41 @@ function releaseSkin(model){
   }
 }
 
+// The Turn skin has single-piece hands. Generate one additive curl per hand
+// in bind space, leaving the typing index extended. Angle increases along
+// each finger, maintaining arc length instead of shrinking the fingertips.
+function fingerShape(mesh,wrist,left) {
+  if(!mesh)return ()=>{};
+  const g=mesh.geometry, positions=g.attributes.position;
+  const attrs=g.morphAttributes;
+  if(attrs.position&&!g.morphTargetsRelative)return ()=>{};
+  const delta=new T.BufferAttribute(new Float32Array(positions.count*3),3);
+  const unbind=mesh.matrixWorld.clone().invert();
+  for(let i=0;i<positions.count;i++){
+    const rest=V().fromBufferAttribute(positions,i);
+    const p=rest.clone().applyMatrix4(mesh.matrixWorld).sub(wrist);
+    const travel=-p.y, start=left ? .089 : .076;
+    if(left&&p.z>.031){
+      const wrap=smooth(.031,.042,p.z)*smooth(.033,.069,travel);
+      p.x-=.017*wrap; p.y+=.009*wrap; p.z+=.026*wrap;
+    }
+    else if(travel>start&&(left||p.z<.014)){
+      const dir=left?-1:1,radius=left ? .029 : .024;
+      const angle=(travel-start)/radius, r=radius-dir*p.x;
+      p.x=dir*(radius-r*cos(angle));
+      p.y=-start-r*sin(angle);
+    }else continue;
+    p.add(wrist).applyMatrix4(unbind).sub(rest);
+    delta.setXYZ(i,p.x,p.y,p.z);
+  }
+  g.morphTargetsRelative=true;
+  delta.name=left?'Grip':'Point';
+  const slot=(attrs.position??=[]).push(delta)-1;
+  if(attrs.normal)attrs.normal.push(new T.BufferAttribute(new Float32Array(positions.count*3),3));
+  mesh.updateMorphTargets();
+  return amount=>{mesh.morphTargetInfluences[slot]=amount};
+}
+
 // Bind the 29-joint Turn rig, Mixamo-style humanoids, or an explicitly mapped
 // Y-up +Z-forward GLB in metres. The user's private skin stays external.
 function bindSkin(model,map) {
@@ -446,6 +482,9 @@ function bindSkin(model,map) {
       skin:parts.find(m=>normal(m.name)==='skin'+suffix.toLowerCase()),
     };
   });
+  for(const [i,r] of sides.entries()){
+    r.curl=fingerShape(parts.find(m=>normal(m.name)===(i?'surfacehandl':'surfacehandr')),r.hand.position,i===1);
+  }
   const ref=sides[1], len=(a,b)=>a.position.distanceTo(b.position);
   const metrics={
     height:hips.position.y-.006, ankle:ref.foot.position.y+.001,
@@ -482,7 +521,7 @@ function bindSkin(model,map) {
     pose(ref,turn);
     return turn;
   }
-  function apply(body,makeup,phone,hold) {
+  function apply(body,makeup,phone,hold,tap) {
     const parent=model.parent;
     parent.updateWorldMatrix(true,false);
     const base=parent.quaternion.clone();
@@ -517,6 +556,7 @@ function bindSkin(model,map) {
         handQ.premultiply(Q().setFromUnitVectors(pointer,fingers));
       }
       pose(r.hand,handQ);
+      r.curl(l.s===1?hold:tap);
       if(r.elbow)set(r.elbow,upper.clone().slerp(lower,.5));
       const knee=thigh.clone().slerp(shin,.5);
       if(r.knee)set(r.knee,knee);
