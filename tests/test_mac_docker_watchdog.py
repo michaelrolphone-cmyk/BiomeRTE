@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deploy import mac_docker_watchdog as wd
+# The controller authority installer also exports a top-level "deploy" module.
+_spec = importlib.util.spec_from_file_location(
+    "mac_docker_watchdog", Path(__file__).resolve().parents[1] / "deploy" / "mac_docker_watchdog.py")
+wd = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(wd)
 
 
 class DockerWatchdogTest(unittest.TestCase):
