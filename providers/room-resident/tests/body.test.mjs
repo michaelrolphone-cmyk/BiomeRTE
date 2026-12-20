@@ -180,9 +180,12 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
     globalThis.createImageBitmap??=async()=>({width:1,height:1});
     const gltf=await new GLTFLoader().parseAsync(bytes(12,m),'');
     const body=buildBody(new Scene());
-    let sim;
+    let sim,waistGap;
     class MeasuredRig extends kit.Mechanics{
-      constructor(...args){super(...args);sim=this}
+      constructor(...args){
+        super(...args);sim=this;
+        waistGap=this.fabric?.sheets?.find(s=>s.label==='Band')?.gap;
+      }
     }
     await body.loadPortrait(gltf,bytes(m,p),{...kit,Mechanics:MeasuredRig});
     const model=gltf.scene,parts=kit.parts(model);
@@ -283,6 +286,12 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
     }
     if(kit.dragPlane){
       assert.ok(body.fabricReady);
+      if(waistGap){
+        const fitted=sim.fabric.sheets.find(s=>s.label==='Band').gap;
+        assert.notEqual(fitted,waistGap);
+        assert.ok(fitted.some((v,i)=>v>waistGap[i]+4));
+        assert.ok(fitted.every((v,i)=>waistGap[i]<0?v===waistGap[i]:v>=waistGap[i]+1.99));
+      }
       const foundation=parts.find(item=>item.k==='Foundation').o;
       assert.equal(foundation.material.length,2);
       assert.ok(foundation.material.every(m=>!m.transparent&&m.opacity===1));

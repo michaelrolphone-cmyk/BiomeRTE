@@ -804,20 +804,24 @@ function fitPelvis(list,fabric){
   // over the curved seat, especially where the shorts fold when sitting.
   // Negative gaps mark unbound cloth. Keep the shared pack data untouched.
   for(const sheet of fabric?.sheets??[]){
-    if(!fitted.includes(sheet.label))continue;
+    const casing=sheet.label==='Band';
+    if(!casing&&!fitted.includes(sheet.label))continue;
     // Lengthen the swimsuit's lower panels and their leg bindings together.
     // The third entry of each spring is its relaxed length.
     if(sheet.label==='Swim'&&sheet.part.startsWith('Pants.')){
       sheet.edges=sheet.edges.slice();
       for(let i=2;i<sheet.edges.length;i+=3)sheet.edges[i]*=1.14;
     }
-    const ease=sheet.label==='Shorts' ? 2.85 : 1.75; // 2.4 mm per contact unit
+    const ease=casing||sheet.label==='Shorts' ? 2.85 : 1.75; // 2.4 mm per contact unit
     sheet.gap=sheet.gap.slice();
     for(const {it,begin,count,i} of sheet.blocks){
       for(let j=0;j<count;j++){
         if(sheet.gap[i+j]<0)continue;
         const {y,z}=p.fromArray(it.source,3*(begin+j));
-        sheet.gap[i+j]+=ease*smooth(.65,.72,y)*(1-smooth(.845,.93,y))*smooth(.01,.06,-z);
+        // The elastic wraps the shorts. It needs the same rear clearance
+        // as the panels plus room for the fabric gathered underneath.
+        const rear=ease*smooth(.01,.06,-z);
+        sheet.gap[i+j]+=casing ? 2+rear : rear*smooth(.65,.72,y)*(1-smooth(.845,.93,y));
       }
     }
   }
