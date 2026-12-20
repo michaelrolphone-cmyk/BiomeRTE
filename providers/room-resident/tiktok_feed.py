@@ -57,19 +57,6 @@ def parse(text, current=''):
 
     return _browse_request(cmd)
 
-
-def targets_children(text):
-    # This applies to people discovery / engagement, not unrelated requests
-    # such as "watch 12 cooking videos" or normal Room conversation.
-    text = unicodedata.normalize('NFKC', text).casefold()
-    return bool(re.search(
-        r'\b(?:kids?|children|child|pre[- ]?teens?|tweens?|minors?|underage|schoolchildren|'
-        r'boys?|girls?|teenagers?|teens?|under (?:1[0-8]|[1-9])|'
-        r'(?:ages?|aged|between|from) (?:1[0-7]|[1-9])(?:\b|[-–])|'
-        r'(?:1[0-7]|[1-9])[- ]?(?:years?[- ]?old|y/?o)|'
-        r'(?:1[0-7]|[1-9])\s*[-–]\s*(?:1[0-7]|[1-9]))\b', text))
-
-
 def topic_matches(nodes, topic):
     """Count a caption match without retaining screen text or author identities."""
     if not topic:
@@ -80,7 +67,7 @@ def topic_matches(nodes, topic):
             continue
         label = _label(node)
         if (label.startswith(('original sound','search','profile','posted by','creator','follow'))
-                or targets_children(label) or node.get('clickable') and '#' not in label):
+                or node.get('clickable') and '#' not in label):
             continue
         caption = re.sub(r'@[\w.]+|https?://\S+', '', label)
         words.update(re.findall(r'[^\W_]+', caption))
@@ -93,7 +80,7 @@ def topic_matches(nodes, topic):
 
 def valid_topic(value):
     return (isinstance(value, str) and 0 < len(value.strip()) <= 100
-            and value.isprintable() and not targets_children(value)
+            and value.isprintable()
             and '@' not in value and any(c.isalnum() for c in value))
 
 
