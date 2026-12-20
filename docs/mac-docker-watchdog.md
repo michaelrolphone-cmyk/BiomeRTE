@@ -1,0 +1,67 @@
+# Recover a Docker Desktop engine on the enrolled Mac
+
+The Mac can keep its native controller and bridge connected while Docker Desktop
+returns HTTP 500 on both `/_ping` and `/version`. In that state the Docker
+supervisor cannot advertise `site-controller-runtime` to a new coordinator.
+This independent user LaunchAgent probes the local Unix socket. It needs no
+gateway credentials, hosted API calls or Pi connection.
+
+## Install and inspect
+
+Run from the reviewed BiomeRTE checkout as the logged-in Mac user.
+
+```sh
+"$HOME/miniconda3/bin/python3" -S deploy/mac_docker_watchdog.py --install
+"$HOME/miniconda3/bin/python3" -S deploy/mac_docker_watchdog.py --check
+launchctl print "gui/$(id -u)/org.biomerte.docker-watchdog"
+cat ~/.local/share/biomerte-docker-watchdog/status.json
+```
+
+The installer pins the worker ID from
+`~/.local/share/biomerte-docker-services/config/runner.json`. It saves a
+content-addressed script under `~/.local/share/biomerte-docker-watchdog/releases`
+and retains earlier plists and configurations under `backups`. Re-running the
+installer with the same release preserves the loaded job. The agent runs at
+login and every 30 seconds. It needs the user's GUI session. `--check` reads
+current health and the last scheduled observation. `--once` performs a normal
+scheduled pass and can initiate recovery.
+
+## When recovery runs
+
+- An engine restart needs Docker Desktop's running session, `desktop-linux`,
+  the expected local socket and the Mac provider's Desktop configuration.
+  Both probes must fail with transport or server errors for at least two
+  minutes. A new session, long sampling gap, pause, custom engine, inconclusive
+  response or recovery on the immediate recheck cancels the attempt.
+- A graceful Desktop restart can temporarily interrupt **all** containers on
+  this Mac. The watchdog records its intent and retry time before calling
+  Docker. It never forces a quit. If its own restart stalls during shutdown
+  and leaves the engine stopped, it may make one start request after 150
+  seconds and within eight minutes. It requires a matching stop transition
+  or an expired restart command, plus two stopped observations with both
+  socket requests refused. A different session cancels that handoff.
+- With healthy engine probes, it may start only a crashed
+  `biomerte-service-runner` by exact container ID after repeated observations.
+  It verifies the exact name, worker label, restart policy and Docker crash
+  events. Missing events, a deliberate stop or a disabled restart policy
+  prevent that action. It never starts children, issues grants or edits
+  checkpoints.
+- Retry delays start at ten minutes and double to one hour. A later successful
+  observation verifies the local engine and supervisor. Separately check
+  `controller.runtime_status` for an active owner, checkpoint status for the
+  current head, and a successful site `system.health` read to confirm API recovery.
+
+## Maintenance and rollback
+
+Create `~/.local/share/biomerte-docker-watchdog/paused` before planned Docker
+maintenance. Remove the marker to resume. The native controller's recovery pause
+and disabled settings are also honored. To unload this guard, use
+`launchctl bootout "gui/$(id -u)/org.biomerte.docker-watchdog"`. To restore
+a prior release, copy the earlier plist from its backup directory into
+`~/Library/LaunchAgents/` and run
+`launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.biomerte.docker-watchdog.plist"`.
+
+Run the isolated tests with
+`python3 -S -m unittest discover -s tests -p 'test_mac_docker_watchdog.py' -v`.
+They use simulated Docker and launchd responses, including a running Desktop
+with HTTP 500 on both endpoints. They do not restart a production engine.
