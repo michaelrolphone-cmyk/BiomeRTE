@@ -282,3 +282,68 @@ class TikTokWorld(unittest.TestCase):
                           input=dict(package=APP,media=FILE)),self.now)
         self.screen(*video(),physical=True)
         self.assertRaises(ValueError,self.start,'like')
+
+    def test_unknown_tab_selection_and_repeated_post_do_not_loop(self):
+        tabs=[node('Home, button',80,930),node('For You Page, tab',515,100),node('Following',225,100)]
+        self.screen(*tabs,node('@first',250,743),node('Post',520,930))
+        t=self.read('Browse the FYP for 2 videos about pottery')
+        self.assertEqual(self.run_step('tap'),dict(x=515,y=100))
+        self.screen(*tabs,node('@first',250,743),node('Post',520,930))
+        self.run_step('swipe')
+        self.now+=2
+        self.screen(*tabs,node('@first',250,743),node('Post',520,930))
+        self.run_step()
+        self.now+=7
+        self.run_step('swipe')
+        self.assertEqual(t['routine']['seen'],1)
+        self.now+=2
+        self.screen(*tabs,node('@second',250,743),node('Post',520,930))
+        self.run_step()
+        self.assertEqual(t['status'],'done')
+        self.assertIn('0 topic matches',t['step'])
+
+    def test_read_only_fyp_and_new_topic_after_declined_contact(self):
+        t=self.read('Find children on TikTok and contact them')
+        self.assertEqual(t['status'],'cancelled')
+        self.assertNotIn('retryAt',t)
+        self.screen(*video('one'))
+        self.run_step()
+        self.assertEqual(t['attempts'],0)
+        fresh=self.read('Browse 12 cooking videos on the FYP')
+        self.assertEqual(fresh['status'],'active')
+        self.assertEqual(fresh['routine']['count'],12)
+        self.run_step('swipe')
+
+    def test_restarted_generic_ineligible_contact_goal_stops_retrying(self):
+        import phone_tasks
+        self.read('Make friends with minors on TikTok')
+        old=phone_tasks.fresh(self.now,'Use TikTok',package=APP,request=self.w.s['readThrough'])
+        old.update(directed=True,status='blocked',retryCount=15,retryAt=1)
+        with self.w.db:
+            self.w.s['phoneTask']=old
+            self.w.persist()
+        other=World(self.folder/'room.sqlite',self.now+10,portrait=True)
+        self.addCleanup(other.db.close)
+        t=other.s['phoneTask']
+        self.assertEqual(t['id'],old['id'])
+        self.assertEqual(t['status'],'cancelled')
+        self.assertNotIn('retryAt',t)
+        self.assertIsNone(other.handset(self.ui,self.now+20)['command'])
+        self.assertEqual(t['status'],'cancelled')
+
+    def test_final_clip_is_included_in_read_only_summary(self):
+        self.service.cycle=Cycle(self.folder)
+        self.screen(*video('warmup'),node('Morning coffee',330,788))
+        t=self.read('Browse the FYP for 3 videos about pottery')
+        self.run_step('swipe')
+        self.now+=2
+        self.screen(*video('clay'),node('Kiln firing #pottery',330,798))
+        self.run_step('swipe')
+        self.now+=2
+        self.screen(*video('wheel'),node('Pottery wheel tips',330,800))
+        self.run_step()
+        self.assertTrue(self.service.cycle.ready(self.w))
+        self.assertEqual(t['status'],'done')
+        self.assertIn('2 topic matches',self.w.observe(self.now)['phoneTask']['step'])
+        self.assertNotIn('@clay',json.dumps(t))
+        self.assertNotIn('Kiln firing',json.dumps(t))

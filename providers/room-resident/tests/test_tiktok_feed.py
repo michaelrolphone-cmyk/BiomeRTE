@@ -163,3 +163,73 @@ class Feed(unittest.TestCase):
         self.assertEqual(plan['target'],'open')
         self.assertEqual(plan['input'], dict(package=r['package']))
         self.assertIsNone(recovery(dict(r,**plan['after']),ui,2))
+
+    def test_recovery_skips_unidentified_player_without_creating_a_match(self):
+        r=parse('Browse the FYP')
+        ui=screen(n('Home',65,940),n('For You',530,111,selected=True),n('Like'),n('Post',500,925))
+        for _ in range(3):
+            self.assertIn('wait',step(r,ui))
+            skip=recovery(r,ui,1)
+            self.assertEqual(skip['target'],'swipe')
+            r.update(skip['after'])
+            self.assertFalse(r.get('seen'))
+        self.assertIsNone(recovery(r,ui,1))
+        self.assertIsNone(recovery(parse('Browse the FYP'),dict(ui,sensitive=True),1))
+        self.assertIsNone(recovery(parse('Browse the FYP'),screen(*ui['nodes'],n('Post',500,501)),1))
+
+    def test_feed_swipe_rebind_rejects_changed_selection(self):
+        ui=dict(feed(n('10')),surface='8'*64)
+        ui['nodes'][1]['label']='For You Page, tab, selected'
+        d=step(parse('Browse the FYP'),ui)
+        swipe=dict(android.plan(ui,dict(d,view=ui['view'])),target='swipe')
+        ui=dict(ui,view='b'*64)
+        ui['nodes'][-1]['label']='12'
+        self.assertTrue(android.rebind(swipe,ui))
+        ui['view']='f'*64
+        ui['nodes'][2]['selected']=True
+        self.assertFalse(android.rebind(swipe,ui))
+
+    def test_plain_and_topical_feed_requests(self):
+        for msg, count, topic in [
+                ('Browse the FYP', 5, ''),
+                ('Scroll through your For You page', 5, ''),
+                ('Find pottery videos on my FYP', 5, 'pottery'),
+                ('Watch 3 TikTok clips about baking', 3, 'baking'),
+                ('Browse my FYP for 8 videos about street art', 8, 'street art')]:
+            r = parse(msg)
+            self.assertEqual((r['tab'], r['count'], r.get('topic', '')), ('For You', count, topic), msg)
+        for msg in ['search TikTok for cats', 'go to next video on TikTok',
+                    'browse 45 videos on the FYP', 'browse the FYP and follow @anyone',
+                    'open TikTok and edit profile', 'browse FYP for @someone']:
+            self.assertIsNone(parse(msg), msg)
+
+    def test_count_caption_matches_without_storing_content(self):
+        r = parse('Browse my FYP for 3 videos about street art')
+        r = advance(r, feed(n('An afternoon of #StreetArt', 210, 785)), 'swipe')
+        self.assertEqual(r['matches'], 1)
+        self.assertNotIn('afternoon', json.dumps(r))
+        r = advance(r, feed(n('Quiet morning', 210, 790), creator='@streetart'), 'swipe')
+        self.assertEqual(r['matches'], 1)
+        last = step(r, feed(n('The street art festival', 210, 782), creator='@last'))
+        self.assertIn('2 topic matches', last['done'])
+        self.assertNotIn('festival', json.dumps(last))
+
+    def test_follow_receipt_needs_relationship_not_navigation_or_stats(self):
+        r = dict(kind='follow', handle='@exact', acted=True)
+        def profile(label, handle='@exact'):
+            return screen(n(handle,500,202), n('Followers',510,300), n('Likes',660,300),
+                          n('Following',320,300), n(label,500,422))
+        for ui in [profile('Following, 12'), profile('Following, tab'), profile('Following','@other'),
+                   profile('Follow')]:
+            result = step(r,ui)
+            self.assertNotIn('done', result)
+            self.assertNotIn('target', result)
+        self.assertEqual(step(r,profile('Requested @exact'))['done'], 'Follow request pending')
+        self.assertEqual(step(r,profile('Following'))['done'], 'Following creator')
+
+    def test_two_selected_tabs_are_not_a_verified_feed(self):
+        ui = feed()
+        ui['nodes'][2]['selected']=True
+        r = parse('Browse the FYP')
+        self.assertIn('wait',step(r,ui))
+        self.assertIsNone(recovery(r,ui,1))

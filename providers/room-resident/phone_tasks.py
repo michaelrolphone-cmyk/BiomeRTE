@@ -15,7 +15,7 @@ TASK_SCHEMA = {'type':'object','additionalProperties':False,'properties':{
     'feed':{'type':'string','enum':['For You','Following']},
     'videos':{'type':'integer','minimum':1,'maximum':30}}}
 GUIDE = """
-When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. It cannot like, follow or post.
+When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. It cannot like, follow or post. A caption match is only a topic signal. Never infer a creator's age or identity from it. Do not seek out or engage children for social contact. Do not retry a cancelled goal.
 Use task.goal to describe the whole phone objective in a few words on the first phone action.
 Use task.kind "open" or "install" ONLY if that alone would satisfy the request, and task.package
 for its exact Android package when known. Otherwise use "use". Keep the goal through interruptions.
@@ -524,6 +524,22 @@ def interrupt(t,now):
             block(t,now,'Interrupted. Inspect the TikTok screen before resuming.')
 
 
+def targeted_contact(message, in_tiktok=False):
+    """A people-targeting request is not a failed gesture to retry."""
+    text=' '.join(message.casefold().split())
+    if not (in_tiktok or re.search(r'\b(?:tik[ -]?tok|fyp)\b',text)):
+        return False
+    return (tiktok.feed.targets_children(text) and
+            bool(re.search(r'\b(?:find|identify|seek|look for|search|meet|befriend|friends?|'
+                           r'profiles?|follow|contact|message|reach out|dm|like|chat|connect)\b',text)))
+
+
+def decline_contact(t,now):
+    update(t,now,'cancelled','Cannot target children for social contact')
+    for key in ('retryAt','proof','waitSince'):
+        t.pop(key,None)
+
+
 def request(s,message,now,ui=None,*,db=None,anchor=None):
     """Recognize explicit phone work only after a read. This grants no permission.
 
@@ -532,6 +548,12 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
     """
     text=message.casefold().strip()
     t=s.get('phoneTask')
+    here=(anchor or ui or {}).get('package')
+    context=here in nav.TIKTOK or (t or {}).get('package') in nav.TIKTOK
+    if targeted_contact(text,context):
+        t=s['phoneTask']=fresh(now,'TikTok',request=s['readThrough'])
+        decline_contact(t,now)
+        return True
     if t and t['status'] in ('blocked','active','waiting'):
         if re.search(r'^(?:please )?(?:stop|never mind|nevermind|cancel)(?:[.! ]|$)',text):
             update(t,now,'cancelled','Cancelled by owner')

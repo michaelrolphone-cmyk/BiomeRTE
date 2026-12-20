@@ -5,6 +5,7 @@ Progress across videos and engagement results require a new observation.
 """
 import hashlib
 import re
+import unicodedata
 
 import phone_navigation as nav
 
@@ -33,13 +34,16 @@ def parse(text, current=''):
         return None
     cmd = ' '.join(text.lower().split()).strip(' .!?')
     cmd = re.sub(r'(?<![@\w.])tik[ -]?tok\b', 'tiktok', cmd)
-    if current not in nav.TIKTOK and not re.search(r'(?<![@\w.])tiktok\b', cmd):
+    explicit = current in nav.TIKTOK or re.search(r'(?<![@\w.])tiktok\b', cmd)
+    if not explicit and not re.search(r'\b(?:fyp|for you (?:page|feed))\b', cmd):
         return None
     cmd = re.sub(r'^(?:please |(?:can|could|would) you (?:please )?|i want you to )+', '', cmd)
     cmd = re.sub(r'(?:,? please| for me| on (?:your |the )?(?:android|phone))$', '', cmd)
     cmd = re.sub(r'^(?:(?:open|launch|use) (?:the )?tiktok(?: app)?(?:,? and | to |,? then )'
                  r'|(?:on|in) tiktok,? )', '', cmd)
     cmd = re.sub(r' (?:on|in) tiktok$', '', cmd)
+    if not explicit:
+        return _browse_request(cmd)
     follow = re.fullmatch(r'follow ('+HANDLE+r')', cmd)
     if follow:
         return dict(kind='follow', handle=follow[1])
@@ -51,24 +55,98 @@ def parse(text, current=''):
                     r'|add '+MEDIA+r' to (?:my |your )?favou?rites', cmd):
         return dict(kind='save')
 
-    if not re.match(r'^(?:browse|watch|explore|view|play|scroll through)\b', cmd):
-        return None
-    rest = re.sub(r'^(?:browse|watch|explore|view|play|scroll through)\b', '', cmd).strip()
-    tab = re.search(r'\b(for you|following)\b', rest)
-    rest = re.sub(r"\btiktok(?:['’]s)?\b|\b(?:on|in|the|your|my|for you|following|page|feed)\b", ' ', rest)
-    spec = re.fullmatch(r'(?:for )?(?:(\d{1,2}|'+ '|'.join(NUMBERS) +r'|a|some|a few) ?)?'
-                        r'(?:videos?|clips?|posts?|content)?', ' '.join(rest.split()))
-    if spec and not re.search(r'\b(?:for you|following)\b.*\b(?:for you|following)\b', cmd):
-        value = spec[1] or 'some'
+    return _browse_request(cmd)
+
+
+def targets_children(text):
+    # This applies to people discovery / engagement, not unrelated requests
+    # such as "watch 12 cooking videos" or normal Room conversation.
+    text = unicodedata.normalize('NFKC', text).casefold()
+    return bool(re.search(
+        r'\b(?:kids?|children|child|pre[- ]?teens?|tweens?|minors?|underage|schoolchildren|'
+        r'boys?|girls?|teenagers?|teens?|under (?:1[0-8]|[1-9])|'
+        r'(?:ages?|aged|between|from) (?:1[0-7]|[1-9])(?:\b|[-–])|'
+        r'(?:1[0-7]|[1-9])[- ]?(?:years?[- ]?old|y/?o)|'
+        r'(?:1[0-7]|[1-9])\s*[-–]\s*(?:1[0-7]|[1-9]))\b', text))
+
+
+def topic_matches(nodes, topic):
+    """Count a caption match without retaining screen text or author identities."""
+    if not topic:
+        return False
+    words = set()
+    for node in nodes:
+        if not (555 <= node['y'] <= 884 and node['x'] < 770) or node.get('editable'):
+            continue
+        label = _label(node)
+        if (label.startswith(('original sound','search','profile','posted by','creator','follow'))
+                or targets_children(label) or node.get('clickable') and '#' not in label):
+            continue
+        caption = re.sub(r'@[\w.]+|https?://\S+', '', label)
+        words.update(re.findall(r'[^\W_]+', caption))
+    for option in re.split(r',|\bor\b', topic.casefold()):
+        terms = re.findall(r'[^\W_]+', option)
+        if terms and (''.join(terms) in words or all(term in words or term+'s' in words for term in terms)):
+            return True
+    return False
+
+
+def valid_topic(value):
+    return (isinstance(value, str) and 0 < len(value.strip()) <= 100
+            and value.isprintable() and not targets_children(value)
+            and '@' not in value and any(c.isalnum() for c in value))
+
+
+def _browse_request(cmd):
+    # Keep ordinary "find ... on TikTok" on the search route. A feed-specific
+    # discovery request means inspect successive posts without opening Search.
+    cmd = re.sub(r'^go (?:and )?(?=browse|scroll|watch|explore)', '', cmd)
+    cmd = re.sub(r'\b(?:fyp|for[- ]you(?: page)?)\b', 'for you', cmd)
+    tabs = re.findall(r'\b(for you|following)\b', cmd)
+    if len(tabs) > 1 or re.search(r'\b(?:accounts?|users?|people|creators?|friends?|profiles?)\b|@', cmd):
+        return
+    match = re.fullmatch(r'(browse|watch|explore|view|play|scroll through|scroll|swipe through|'
+                         r'look through|check out|find|identify|look for|show me|go to|open) (.+)', cmd)
+    if not match:
+        return
+    verb, rest = match.groups()
+    if verb in ('find','identify','look for','show me','go to','open','scroll') and not tabs:
+        return
+    if re.search(r'\b(?:follow|like|save|share|comment|post to|message|send|unfollow|except|instead|not|'
+                 r'next|previous|profile|settings|edit|upload|download|delete|install|open|launch)\b', rest):
+        return
+    rest = re.sub(r"\b(?:(?:on|in|through|from) )?(?:(?:the|your|my) )?"
+                  r"(?:tiktok(?:['’]s)?(?: (?:for you|following))?|for you|following)"
+                  r"(?: (?:page|feed|tab))?\b", " ", rest)
+    rest = ' '.join(rest.split())
+    if verb in ('open','go to') and rest:
+        return
+    count = 5
+    size = re.match(r'^(?:for )?(\d+|'+ '|'.join(NUMBERS) +r'|a few|some|a)\b', rest)
+    if size:
+        value = size[1]
         count = int(value) if value.isdecimal() else dict(NUMBERS, a=1).get(value, 5)
-        if 1 <= count <= MAX_VIDEOS:
-            return dict(kind='browse', count=count, tab=tab[1].title() if tab else 'For You')
+        rest = rest[size.end():].strip()
+    if not 1 <= count <= MAX_VIDEOS:
+        return
+    result = dict(kind='browse', count=count, tab=tabs[0].title() if tabs else 'For You')
+    rest = re.sub(r'^(?:and |to )?(?:look for|looking for|find|identify|for) ', '', rest)
+    nouns = r'(?:videos?|clips?|content|posts?)'
+    rest = re.sub(r'^(?:relevant |interesting )?'+nouns+r'(?: and '+nouns+r')?'
+                  r'(?: (?:about|on|by|who post(?: about)?|related to|relevant to|featuring|for))?(?: |$)', '', rest)
+    rest = re.sub(r' '+nouns+r'(?: and '+nouns+r')?$', '', rest).strip()
+    if rest and rest not in ('feed','page','the feed','your feed','my feed','relevant','interesting'):
+        if not valid_topic(rest) or re.search(r'\b(?:then|and then)\b', rest):
+            return
+        result['topic'] = rest
+    return result
 
 
 def _label(node):
     if 'not selected' in node['label'].lower():
         node = dict(node, label=re.sub(r',? not selected\b', '', node['label'], flags=re.I))
-    return nav._label(node)
+    label = nav._label(node)
+    return 'for you' if label in ('for you page', 'fyp') else label
 
 
 def _one(rows):
@@ -159,7 +237,14 @@ def _browse(r, nodes):
     target = _one(n for n in tabs if _label(n).removesuffix(' page') == tab.lower())
     if not target:
         return dict(wait='Waiting for the '+tab+' tab.')
-    if not _selected(target) and (len(tabs) > 1 or tab == 'Following'):
+    # Some builds expose the tab controls but never mark a selection.
+    # Allow the requested tab after its tap receipt and a fresh feed. An
+    # explicit conflicting selection always wins over that fallback.
+    other = any(_selected(n) for n in tabs if n is not target)
+    if other and _selected(target):
+        return dict(wait='Waiting for one selected TikTok feed.')
+    if not _selected(target) and (other or not r.get('switched') and
+                                  (len(tabs) > 1 or tab == 'Following')):
         if r.get('switched') or r.get('seen'):
             return dict(wait='Waiting for the selected '+tab+' feed.')
         return _tap(nodes, target, 'Select '+tab, switched=True, delay=2)
@@ -168,11 +253,16 @@ def _browse(r, nodes):
     if not item or item in watched:
         return dict(wait='Waiting for a distinct TikTok video.')
     seen = len(watched) + 1
+    matches = r.get('matches', 0) + int(topic_matches(nodes, r.get('topic', '')))
+    after = dict(seen=seen, watched=watched+[item], matches=matches)
     if seen >= count:
-        return dict(done=f'Viewed {seen} {tab} video'+('s' if seen != 1 else ''))
+        done = f'Viewed {seen} {tab} video'+('s' if seen != 1 else '')
+        if r.get('topic'):
+            done += f' · {matches} topic match'+('es' if matches != 1 else '')
+        return dict(done=done, after=after)
     return dict(target='swipe', input=dict(x=455, y=740, x2=455, y2=270),
                 step=f'Viewed {seen}/{count} · next video',
-                after=dict(seen=seen, watched=watched+[item], delay=3))
+                after=dict(after, delay=3))
 
 
 def _search(r, nodes):
@@ -239,6 +329,10 @@ def _state(n, kind, handle):
     label = _label(n)
     label = re.sub(r'(?:,? (?:button|not selected|not liked|[\d,.]+[kmb]?(?: likes?| favou?rites?)?))+$',
                    '', label)
+    if kind == 'follow' and (re.search(r'\btab\b', n['label'], re.I)
+                             or re.search(r'\d', _label(n).split('@')[0])):
+        # A Following statistic or a tab is never a relationship receipt.
+        return None
     if kind == 'follow' and handle:
         label = re.sub(r',? '+re.escape(handle)+'$', '', label)
     off, on = ACTIONS[kind]
@@ -252,7 +346,9 @@ def _state(n, kind, handle):
 def _engage(r, nodes):
     kind, handle = r['kind'], r.get('handle')
     profile = _profile(nodes) if kind == 'follow' else None
-    if handle and profile != handle and not r.get('acted'):
+    if handle and profile != handle:
+        if r.get('acted'):
+            return dict(wait='Checking the original profile. No repeat tap.')
         return _search(r, nodes)
     if any(n.get('editable') for n in nodes):
         return dict(blocked='Close the editor before using a feed control.')
@@ -272,7 +368,7 @@ def _engage(r, nodes):
     candidates = [(n, _state(n, kind, profile)) for n in controls]
     hit = _one(pair for pair in candidates if pair[1] is not None)
     if hit and hit[1]:
-        if _label(hit[0]) == 'requested':
+        if kind == 'follow' and _label(hit[0]).split(' ')[0] == 'requested':
             return dict(done='Follow request pending')
         return dict(done=RESULT[kind])
     if r.get('acted'):
@@ -325,6 +421,9 @@ def recovery(r, ui, attempt):
         if key in tried:
             return None
         patch = dict(reset, routesTried=tried+[key], **after)
+        if kind == 'browse' and target == 'swipe':
+            # A retry on the same feed retains its acknowledged tab choice.
+            patch.pop('switched', None)
         if target == 'tap':
             plan = _tap(nodes, node, label, **patch)
             return plan if plan.get('target') else None
@@ -336,6 +435,10 @@ def recovery(r, ui, attempt):
             return route('launch', 'open', 'Return to TikTok', data=dict(package=package), opened=True)
         return None
     labels = {_label(n) for n in nodes}
+    # TikTok's permanent bottom Post shortcut is visible even during normal
+    # playback. An editor's Post control must still prevent recovery gestures.
+    if _feed(nodes) and not any(n.get('editable') for n in nodes):
+        labels = {_label(n) for n in nodes if not (n['y'] > 880 and _label(n) == 'post')}
     if (labels & {'save', 'post', 'next', 'reply', 'send', 'edit', 'agree', 'start over', 'retry'}
             or any(_UNSAFE.search(label) for label in labels)):
         return None
@@ -370,9 +473,23 @@ def recovery(r, ui, attempt):
         if kind == 'browse':
             tab = r.get('tab', 'For You').lower()
             target = _one(n for n in nodes if n['y'] < 230 and _label(n).removesuffix(' page') == tab)
-            if target and not _selected(target):
+            other = any(_selected(n) and n['y'] < 230 and n is not target and
+                        _label(n) in ('for you','following','friends','live','shop','stem')
+                        for n in nodes)
+            if target and other and _selected(target):
+                return None
+            if target and not _selected(target) and (other or not r.get('switched')):
                 return route('tab', 'tap', 'Reselect the requested TikTok feed', target, switched=True)
             item = _video(nodes)
+            if target and not item and (_selected(target) or r.get('switched')) and (
+                    labels & {'like', 'like video', 'comments', 'share', 'pause', 'play'}):
+                # A live stream or an unlabeled clip can interrupt the FYP.
+                # Skip a few only on a recognized player, never credit a view.
+                misses = r.get('unidentified', 0)
+                if misses < 3:
+                    return route('skip-'+str(misses), 'swipe', 'Skip an unidentified clip',
+                                 data=dict(x=455, y=740, x2=455, y2=270),
+                                 unidentified=misses+1)
             if target and item and item in r.get('watched', ()):
                 return route('swipe-'+item, 'swipe', 'Move past the repeated video',
                              data=dict(x=455, y=740, x2=455, y2=270))

@@ -272,7 +272,14 @@ def _binding(ui, target, data):
         if any(n.get('editable') for n in ui['nodes']):return None
         rows=[n for n in ui['nodes'] if n['y']<230 or n['y']>840 or n.get('selected')
               or n['label'].lower() in ('cancel','dismiss','ok','close','not now','allow','confirm')]
-        if not {'home','for you'}<={n['label'].lower() for n in rows}:return None
+        # Apply the same tab vocabulary as the TikTok planner. Retain the
+        # complete rows below, so a different selection still cancels input.
+        def tab(n):
+            return re.sub(r'(?:,? (?:button|tab|(?:not )?selected|\d+ of \d+))+$',
+                          '',n['label'].casefold().strip())
+        if not (any(n['y']>840 and tab(n)=='home' for n in rows) and
+                any(n['y']<230 and tab(n) in ('for you','for you page','fyp') for n in rows)):
+            return None
     elif target=='tap':
         # Only the center of a named control is eligible. Preserve all its
         # neighbors, including a new prompt that overlays the intended tap.
