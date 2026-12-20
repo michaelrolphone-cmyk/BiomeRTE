@@ -611,18 +611,32 @@ async function observeRoom(){
   let yaw=0,pitch=0,zoom=1,frame,epoch=0;
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
-  function clearFrame(waitingForImage=false){
-    if(waitingForImage)fit.frameGap();
-    else fit.stream(null);
+  let generation,texture,revision,deadline;
+  function clearFrame(){
+    clearTimeout(deadline);
+    generation=texture=revision=undefined;
+    fit.stream(null);
     epoch++;
     image.hidden=true;
     image.removeAttribute('src');
     if(frame)URL.revokeObjectURL(frame);
     frame=undefined;
   }
-  function waiting(waitingForImage=false){
-    clearFrame(waitingForImage);
+  function waiting(){
+    clearFrame();
     sceneStatus('Connecting to the Mac’s live view…');
+  }
+  function safe(){
+    return !document.hidden && revision===s.roomRevision &&
+      (!texture || (canShow() && s.handset?.view===texture));
+  }
+  // A slow JPEG is not a disconnect. Keep the current camera on screen
+  // while suspending picking. Never hold it through a privacy change.
+  refreshRig=()=>{if(frame&&!safe())waiting()};
+  function gap(id,view){
+    if(!frame)return;
+    if(!generation||id!==generation||view!==texture||!safe())return waiting();
+    fit.frameGap();
   }
   waiting();
   for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
@@ -666,28 +680,39 @@ async function observeRoom(){
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
     if(document.hidden){await wait(300);continue}
-    const ticket=epoch,start=performance.now();
+    const ticket=epoch,start=performance.now(),requestedRevision=s.roomRevision;
     const aspect=displayAspect();
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({lens,yaw,pitch,zoom,aspect})});
+        body:JSON.stringify({lens,yaw,pitch,zoom,aspect,waitForFrame:true})});
       if(ticket!==epoch)continue;
+      const id=r.headers.get('X-Observer'),view=r.headers.get('X-View')||'';
       if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
         next=URL.createObjectURL(await r.blob());
         const decoded=new Image();decoded.src=next;
         await decoded.decode();
         if(ticket!==epoch)continue;
+        if(requestedRevision!==s.roomRevision||document.hidden||
+           (view&&(!canShow()||s.handset?.view!==view))){
+          waiting();continue;
+        }
         const old=frame;
         frame=next;next=undefined;
+        generation=id;texture=view;revision=requestedRevision;
+        clearTimeout(deadline);
+        deadline=setTimeout(waiting,8000);
         image.src=frame;image.hidden=false;
-        fit.stream(r.headers.get('X-Observer'),r.headers.get('X-Observer-Pose'),
+        fit.stream(id,r.headers.get('X-Observer-Pose'),
           decoded.naturalWidth/decoded.naturalHeight,requestedPose);
         if(old)URL.revokeObjectURL(old);
         sceneStatus('');
-      }else if(frame)waiting(true);
-    }catch{
-      if(ticket===epoch){clearFrame();sceneStatus('Reconnecting to the Mac’s live view…')}
+      }else if((await r.json()).waiting&&ticket===epoch)gap(id,view);
+    }catch(error){
+      if(ticket===epoch){
+        if(frame&&!texture&&!/^HTTP 40[13]$/.test(error.message))gap(generation,texture);
+        else{clearFrame();sceneStatus('Reconnecting to the Mac’s live view…')}
+      }
       await wait(650);
     }finally{if(next)URL.revokeObjectURL(next)}
     await wait(Math.max(10,100-(performance.now()-start)));
@@ -1007,16 +1032,25 @@ async function mount(){
       // Keep contact physics advancing between JPEGs, even without an observer.
       if(s.silk&&!s.paused&&drawn!==s)advance();
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
-      if(start-lastPhone>=(active?240:850)||lastRevision!==s.roomRevision||
-          (s.shutter&&s.actionId!==lastShutter)){
+      const changed=lastRevision!==s.roomRevision;
+      const shutter=s.shutter&&s.actionId!==lastShutter;
+      const eyeDue=start-lastEye>1800||changed;
+      const phoneDue=start-lastPhone>=(active?240:850)||changed||shutter;
+      replay.expire(s.observer?.id,performance.now());
+      // Start the visible snapshot before background captures. If both
+      // internal cameras are behind, alternate them between viewer frames.
+      // Shutters and scene changes always receive their original priority.
+      if(s.observer&&!shutter&&!changed)void observe(s.observer);
+      const split=s.observer&&!shutter&&!changed&&phoneDue&&eyeDue;
+      const phoneFirst=lastPhone<=lastEye;
+      if(phoneDue&&(!split||phoneFirst)){
         await capture('phone');lastPhone=start;
         if(s.shutter)lastShutter=s.actionId;
       }
-      if(start-lastEye>1800 || lastRevision!==s.roomRevision){
+      if(eyeDue&&(!split||!phoneFirst)){
         await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
       }
-      replay.expire(s.observer?.id,performance.now());
-      if(s.observer)void observe(s.observer);
+      if(s.observer&&(shutter||changed))void observe(s.observer);
     }catch(e){
       replay.release();
       clearScreen();

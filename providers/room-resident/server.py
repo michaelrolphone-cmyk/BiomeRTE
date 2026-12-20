@@ -75,6 +75,9 @@ class Resident:
         self.observer=None
         self.observer_until=0
         self.observer_frame=None
+        # A delivery gap retains only context, never expired pixels.
+        self.observer_context=None
+        self.observer_ready=threading.Event()
         self.observer_pose=None
         self.observer_outfit=None
         # One owner, one live grasp. Keep a start, the latest destination
@@ -103,10 +106,12 @@ class Resident:
     def observer_demand(self):
         now=time.monotonic()
         if now>=self.observer_until:
-            self.observer=self.observer_frame=None
-        elif self.observer_frame:
-            at,revision,view,_=self.observer_frame
-            if now-at>2 or not self.observer_safe(revision,view):
+            self.observer=self.observer_frame=self.observer_context=None
+        elif self.observer_context:
+            at,revision,view=self.observer_context
+            if now-at>8 or not self.observer_safe(revision,view):
+                self.observer_frame=self.observer_context=None
+            elif now-at>2:
                 self.observer_frame=None
         if self.fabric and (not self.observer or now>=self.fabric_until
                 or camera_pose(self.observer)!=json.loads(self.fabric[0]['pose'])
@@ -184,7 +189,9 @@ class Resident:
         # Retain the generation while steering, but never cross camera lenses.
         if not current or current['lens']!=controls['lens']:
             self.drop_fabric()
-            self.observer_frame=None
+            self.observer_frame=self.observer_context=None
+            self.observer_ready.set()
+            self.observer_ready=threading.Event()
             generation=secrets.token_hex(16)
         else:
             generation=current['id']
@@ -206,7 +213,10 @@ class Resident:
             pose=json.dumps(values,separators=(',',':'))
         self.observer_pose=pose
         self.observer_outfit=outfit
-        self.observer_frame=(time.monotonic(),revision,view,frame)
+        self.observer_context=(time.monotonic(),revision,view)
+        self.observer_frame=(*self.observer_context,frame)
+        self.observer_ready.set()
+        self.observer_ready=threading.Event()
 
     def clock(self):
         export_at=0
@@ -332,12 +342,28 @@ class Handler(BaseHTTPRequestHandler):
         if p=='/api/observer':
             if role=='owner' and verb=='POST':
                 controls=self.data()
+                wait=controls.pop('waitForFrame',False)
+                if type(wait) is not bool: raise ValueError('Invalid wait')
                 with w.lock:
                     frame=service.observe(controls)
                     generation=service.observer['id']
+                    ready=service.observer_ready
+                # Do not hold the world lock while waiting, or reapply a
+                # superseded camera control when the render finishes.
+                if wait and not frame:
+                    ready.wait(.65)
+                with w.lock:
+                    current=service.observer_demand()
+                    same=current and current['id']==generation
+                    latest=service.observer_frame if same else None
+                    context=service.observer_context if same else None
                     pose=service.observer_pose
-                if frame: return self.reply(200,frame,'image/jpeg',observer=generation,pose=pose)
-                return self.reply(200,{'waiting':True})
+                # Only an authenticated, still-valid context can authorize
+                # the viewer to keep the last decoded image during a gap.
+                if latest:
+                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose)
+                return self.reply(200,{'waiting':True},view=context[2] if context else None,
+                                  observer=generation if context else None)
             if role=='renderer' and verb=='PUT':
                 view=self.headers.get('X-View','')
                 if (len(self.headers.get_all('X-View',[]))>1 or

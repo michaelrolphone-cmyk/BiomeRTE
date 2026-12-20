@@ -1,0 +1,79 @@
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+
+// Run the viewer loop itself with deterministic HTTP, timer and decode events.
+const src=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
+const loop=src.slice(src.indexOf('function sceneStatus('),src.indexOf('function clearScreen()'));
+function player(){
+  const img={removeAttribute(){this.src=null}}, status={}, view={},camera={dataset:{view:'follow'},classList:{toggle(){}}};
+  let listener,request,timer,seq=0;
+  const revoked=[],gaps=[];
+  const ctx={source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
+    document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
+    $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':{clientWidth:400,clientHeight:680}})[id],
+    fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,
+    performance:{now:()=>0},setTimeout:fn=>{timer=fn},clearTimeout:()=>{timer=null},
+    URL:{createObjectURL:()=>String(++seq),revokeObjectURL:u=>revoked.push(u)},
+    Image:class{async decode(){}},wait:async()=>{},api:(_,opts)=>new Promise((resolve,reject)=>{
+      request={resolve,reject,controls:JSON.parse(opts.body)};
+    })};
+  vm.runInNewContext(loop+';observeRoom()',ctx);
+  async function feed(type,id='cam',texture=''){
+    const headers={'Content-Type':type==='jpg'?'image/jpeg':'application/json','X-Observer':id,'X-View':texture};
+    if(type==='error')request.reject(Error('HTTP 503'));
+    else request.resolve({headers:{get:key=>headers[key]},blob:async()=>({}),json:async()=>({waiting:true})});
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  return {img,ctx,status,feed,camera,revoked,gaps,controls:()=>request.controls,expire:()=>timer(),
+    hide:()=>{ctx.document.hidden=true;listener()}};
+}
+test('normal wait and brief connection gaps keep an authorized image until replacement',async()=>{
+  const p=player();
+  assert.equal(p.controls().waitForFrame,true);
+  await p.feed('jpg');const first=p.img.src;
+  for(const response of ['wait','wait','error','wait']){
+    await p.feed(response);
+    assert.equal(p.img.hidden,false);
+    assert.equal(p.img.src,first);
+    assert.equal(p.status.textContent,'');
+    assert.deepEqual(p.revoked,[]);
+  }
+  assert.equal(p.gaps.length,4);
+  await p.feed('jpg');
+  assert.notEqual(p.img.src,first);
+  assert.deepEqual(p.revoked,[first]);
+  p.expire();
+  assert.equal(p.img.hidden,true);
+});
+test('a different camera or invalidated context cannot retain pixels',async()=>{
+  for(const id of [null,'other']){
+    const p=player();
+    await p.feed('jpg');await p.feed('wait',id);
+    assert.equal(p.img.hidden,true);
+  }
+  const p=player();
+  await p.feed('jpg');p.camera.onclick();
+  assert.equal(p.img.hidden,true);
+  await p.feed('jpg');
+  assert.equal(p.img.hidden,true);
+  assert.equal(p.controls().lens,'follow');
+  await p.feed('jpg','new');
+  assert.equal(p.img.hidden,false);
+  // No spin while hidden. The pending HTTP request stays unresolved.
+  p.hide();
+  assert.equal(p.img.hidden,true);
+});
+test('lost phone texture authority, sensitivity, and room revision invalidate immediately',async()=>{
+  for(const reason of ['sensitive','revision','lost','different']){
+    const p=player();await p.feed('jpg','cam','v1');
+    assert.equal(p.img.hidden,false);
+    if(reason==='sensitive')p.ctx.s.handset.sensitive=true;
+    if(reason==='revision')p.ctx.s.roomRevision='b';
+    if(reason==='lost')await p.feed('error');
+    if(reason==='different')await p.feed('wait','cam','v2');
+    p.ctx.refreshRig();
+    assert.equal(p.img.hidden,true);
+  }
+});
