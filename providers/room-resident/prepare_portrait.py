@@ -129,6 +129,14 @@ def main():
             entry += 'import {bindMandible} from '+json.dumps(str(jaw_module))+'\n'
             oral_module=jaw_module.with_name('oral_contact.js')
             entry += 'import {createOralContact} from '+json.dumps(str(oral_module))+'\n'
+            for module, exports in [('eyes','bindEyes'), ('nose','bindNose,softenNose'), ('skin','bindSkin,bindReplaySkin')]:
+                module_path=jaw_module.with_name(module+'.js')
+                entry += 'import {'+exports+'} from '+json.dumps(str(module_path))+'\n'
+            entry += 'export {bindReplaySkin}\n'
+            if (args.source/'arc28'/'nose.json').is_file():
+                entry += "import noseProfile from './arc28/nose.json'\n"
+            else:
+                entry += 'const noseProfile=null;\n'
             entry += "import jawProfile from './arc26/jaw.json'\n"
         if arc24:
             entry += "export {hairLight} from './shine18.js'\n"

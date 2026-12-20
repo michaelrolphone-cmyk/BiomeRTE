@@ -103,15 +103,32 @@ function details(tongue){
     const grain=seed-Math.floor(seed)-.5;
     const ridge=Math.sin(49*u-3.4*Math.abs(f)+1.1*Math.sin(11*u));
     const seam=bell((f-.021*Math.sin(13*u))/.14);
-    relief[i]=dorsal*(.069*grain+.039*ridge-.115*seam+.074*bell((Math.abs(f)-.38)/.22));
+    relief[i]=dorsal*(.042*grain+.021*ridge-.072*seam+.055*bell((Math.abs(f)-.38)/.22));
     if(color){
-      const value=1+dorsal*(.14*grain+.038*ridge-.088*seam);
-      color.array[3*i]*=.94*value;
-      color.array[3*i+1]*=1.15*value;
-      color.array[3*i+2]*=1.22*value;
+      // The sides and front receive diffuse light from the lower lip.
+      // Retain the painted falloff into the cavity at the tongue root.
+      const rim=ease((u-.56)/.43);
+      const value=(1+.52*rim)*(1+dorsal*(.09*grain+.023*ridge-.054*seam));
+      color.array[3*i]*=1.13*value;
+      color.array[3*i+1]*=1.14*value;
+      color.array[3*i+2]*=1.04*value;
     }
   }
   if(color)color.needsUpdate=true;
+  if(tongue.mat){
+    const mat=tongue.mat,coat=mat.onBeforeCompile;
+    mat.onBeforeCompile=(shader,renderer)=>{
+      coat.call(mat,shader,renderer);
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+        // Approximate subsurface return from the warm surrounding tissue.
+        float front28=smoothstep(.12,.39,diffuseColor.r);
+        outgoingLight=mix(outgoingLight,diffuseColor.rgb*vec3(1.18,.91,.77),.46*front28);
+        #include <opaque_fragment>`);
+    };
+    mat.roughness=.52;
+    mat.customProgramCacheKey=()=>'room-blade-28';
+    mat.needsUpdate=true;
+  }
   return relief;
 }
 
@@ -119,6 +136,45 @@ export function createOralContact(face,sim,list){
   const find=name=>face.objects.find(o=>o.m.name===name);
   const skin=face.objects[0],liner=find('Mouth lining'),tongue=find('Tongue');
   if(!tongue||tongue.pos.array.length!==3*N*M||!liner)return null;
+  // Diffuse bounce on the inner lip peaks where it touches the
+  // blade. It is attenuated at the corners and in the back of the mouth.
+  const returnLight={value:0};
+  if(liner.mat){
+    const mat=liner.mat,coat=mat.onBeforeCompile;
+    mat.customProgramCacheKey=()=>'room-lining-28';
+    mat.onBeforeCompile=(shader,r)=>{
+      coat.call(mat,shader,r);
+      shader.uniforms.return28=returnLight;
+      shader.vertexShader='varying float depth28;\n'+shader.vertexShader.replace(
+        '#include <begin_vertex>','#include <begin_vertex>\ndepth28=position.z;');
+      shader.fragmentShader='varying float depth28; uniform float return28;\n'+
+        shader.fragmentShader.replace('#include <opaque_fragment>',`
+          float soft28=return28*smoothstep(26.,34.,depth28);
+          outgoingLight+=soft28*vec3(.135,.024,.029);
+          #include <opaque_fragment>`);
+    };
+    mat.needsUpdate=true;
+  }
+  // The narrow slit between the upper roll and blade admits much
+  // less light than a smile. Use the local opening at the moving tip.
+  const shade={value:new Float32Array(2)};
+  const enamel=find('Upper teeth').mat;
+  if(enamel){
+    const coat=enamel.onBeforeCompile;
+    enamel.customProgramCacheKey=()=>'room-incisors-28';
+    enamel.onBeforeCompile=(shader,r)=>{
+      coat.call(enamel,shader,r);
+      shader.uniforms.enamel28=shade;
+      shader.vertexShader='varying float edgeX28;\n'+shader.vertexShader.replace(
+        '#include <begin_vertex>','#include <begin_vertex>\nedgeX28=position.x;');
+      shader.fragmentShader='varying float edgeX28; uniform vec2 enamel28;\n'+
+        shader.fragmentShader.replace('#include <opaque_fragment>',`
+          float shadow28=enamel28.y*(1.-smoothstep(3.,9.,abs(edgeX28-enamel28.x)));
+          outgoingLight*=1.-shadow28*vec3(.66,.81,.81);
+          #include <opaque_fragment>`);
+    };
+    enamel.needsUpdate=true;
+  }
   const system=makeLipSolver(skin.m,liner.m),{surface,top,bottom}=system;
   const sample=sim&&list?createFingerPads(face,sim,list):()=>[];
   const upper=edge(find('Upper teeth'),false)(),lower=edge(find('Lower teeth'),true);
@@ -136,6 +192,7 @@ export function createOralContact(face,sim,list){
     const pads=Array.isArray(input)?input:sample();
     const out=unit(v.tongueOut),up=unit(v.tongueUp);
     const side=unit(v.tongueLeft)-unit(v.tongueRight);
+    returnLight.value=shade.value[1]=0;
     if(pads.length||out>0){
       restP.set(p);restM.set(m);
       skinDirty=padResponse(p,surface,pads);
@@ -148,21 +205,31 @@ export function createOralContact(face,sim,list){
       // forward channel is active. Open the passage progressively.
       const pass=ease((space-.24)/1.15)*ease((out-.13)/.13),advance=ease(out/.54);
       const active=advance*pass;
-      const xTip=center+side*(1.85+3.35*out);
+      // A rolling blade spreads toward the active side. With a closed
+      // bite the sides remain inside the dental arcade.
+      const spread=pass*ease((out-.20)/.24)*(1-ease((out-.57)/.35));
+      returnLight.value=active;
+      const xTip=center+side*(1.85+3.35*out+3.5*spread);
       let j=1;
       while(j<39&&p[top[j+1]]<xTip)j++;
       const f=clamp((xTip-p[top[j]])/Math.max(.001,p[top[j+1]]-p[top[j]]));
       const rim=(indices,d)=>mix(p[indices[j]+d],p[indices[j+1]+d],f);
       let high=rim(top,1),low=rim(bottom,1);
       const zLip=rim(bottom,2),zTop=rim(top,2);
-      const reach=1.28*ease((out-.18)/.26)*(1-ease((out-.54)/.42))*pass;
-      const zTip=q[3*N*(M-1)+2]+offset.z+reach;
+      // Approach the moving lower rim. Do not let jaw pitch pull the
+      // leading edge backwards when a vowel opens into a consonant.
+      const neutralTip=q[3*N*(M-1)+2]+offset.z;
+      const reach=pass*ease((out-.13)/.28)*(1-ease((out-.54)/.42))*
+        clamp(zLip+1.76+.51*up-neutralTip,0,4.15);
+      const zTip=neutralTip+reach;
+      shade.value[0]=xTip;
+      shade.value[1]=spread*(1-ease((high-low-3.4)/2.0));
       const free=ease((zTip-zLip+1.45)/2.85)*active;
       // The blade bears on one or both rolls according to the available
       // opening. A lifted tip shifts the load toward the upper roll.
-      const width=4.45-.85*out;
-      const thickness=1.48+.56*out;
-      const yTarget=mix(low+.97,high-1.08,up);
+      const width=4.45-.85*out+.55*spread;
+      const thickness=1.48+.56*out-.16*spread;
+      const yTarget=mix(low+.97,high-1.08,up)-spread*.17;
       const down=free*clamp((low-yTarget+thickness)*.69,0,.89);
       const rise=free*clamp((yTarget+thickness-high)*.56,0,.72);
       if(down||rise){
@@ -184,7 +251,7 @@ export function createOralContact(face,sim,list){
         // Compress the forward axis about the tongue root. Scaling by
         // longitudinal distance preserves ring order during bite closure.
         const origin=q[2]+offset.z;
-        const dz=reach*blade-Math.max(0,zTip-lo.back+.64)*(1-pass)*
+        const dz=reach*(.56*blade+.44*tip)-Math.max(0,zTip-lo.back+.64)*(1-pass)*
           clamp((z0-origin)/Math.max(.25,zTip-origin));
         const z=z0+dz;
         const front=ease((z-lo.back+4.2)/4.2)*active;
@@ -203,14 +270,28 @@ export function createOralContact(face,sim,list){
           ry=mix(ry,Math.min(ry,Math.max(.025,(ceiling-floor)*.475)),bound);
           cy=mix(cy,clamp(cy,floor+ry,Math.max(floor+ry,ceiling-ry)),bound);
           cy+=release*tip*(1.62*up-1.32*(1-up));
+          cy-=spread*release*tip*(.37+.68*(1-up));
         }
+        const axis=(q[i]+q[i+N*1.5])*.5;
+        // Redistribute compression over a broad, flattened blade rather
+        // than pinching only the central point at the lip margin.
+        const roll=spread*tip;
+        const support=ease((z-lo.z-.06)/1.7)*roll;
+        const droop=support*ease((z-zLip+.85)/2.2);
+        const sheet=1-.14*support*(1-up);
+        cy+=.26*support-droop*(.21-.10*up);
+        ry*=sheet;
+        const splay=roll*(.14-.10*up);
         for(let l=0;l<N;l++){
           const h=i+3*l,d=Math.cos(l*2*Math.PI/N);
-          q[h]+=side*(1-out)*blade*1.85;
+          const dx=q[h]-axis;
+          q[h]+=side*((1-out)*blade*1.85+3.5*roll)+dx*splay;
           const dy=q[h+1]+offset.y-mid;
           q[h+1]=cy-offset.y+dy*(ry/radius)+relief[k*N+l]*Math.min(1,ry)+
-            .14*side*d*tip*Math.min(1,ry);
-          q[h+2]+=dz;
+            (.14*side*d*tip+roll*dx*(.068*side-.019))*Math.min(1,ry);
+          // Incline the leading edge and narrow its profile on the
+          // retracted side. Vanishing radius at the pole keeps it closed.
+          q[h+2]+=dz+roll*(.11*side*dx-.021*dx*dx);
           // A raised or bent tip changes the depth of individual points
           // around a ring. Reserve clearance at the actual point depth,
           // including on the oblique sections between two sampled poses.

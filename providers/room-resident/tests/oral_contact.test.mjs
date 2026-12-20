@@ -93,3 +93,17 @@ test('Tip lift, lateral bend, lip transfer and finger contact survive replay and
   assert.deepEqual(evaluate(pressed,[]),tongue);
   assert.deepEqual(evaluate({},0.1),base);
 });
+
+test('A moving tongue flattens and fans at the lips without dragging the root',()=>{
+  const solve=actor();
+  const at=(side,up)=>solve({tongueOut:.5,tongueLeft:Math.max(0,side),
+    tongueRight:Math.max(0,-side),tongueUp:up},[])[2];
+  const a=at(-.5,0),b=at(.5,0),high=at(-.5,.95);
+  assert.deepEqual(a.slice(0,132),b.slice(0,132));
+  assert.deepEqual(a.slice(0,132),high.slice(0,132));
+  const ring=48*132;
+  assert.ok(b[ring]-a[ring]>4);
+  assert.ok(a[ring]-a[ring+66]>high[ring]-high[ring+66]);
+  assert.ok(high[ring+34]>a[ring+34]);
+  assert.deepEqual(at(-.5,0),a);
+});

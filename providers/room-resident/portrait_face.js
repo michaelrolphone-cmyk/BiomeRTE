@@ -8,6 +8,7 @@ import maskA from './tex16/mask1.png';
 import maskB from './tex16/mask2.png';
 
 export const roomOralContact=roomRigidJaw;
+export const roomPortrait28=roomRigidJaw && !!noseProfile?.length;
 const controls=roomArc24?[...channels,...lipFields.map(k=>[k,k])]:channels;
 export const roomLipControls=roomArc24?lipFields:[];
 // Secondary contractions accompany the standard actions unless a user
@@ -129,9 +130,13 @@ export async function createRoomFace({model,sim,list}){
   // Headless geometry tests have no image decoder or 2D canvas.
   if(typeof document==='undefined')return;
   const face=await loadFace(model,sim,list);
+  if(roomPortrait28)bindNose(face,noseProfile);
   const lips=roomArc24?bindLipRig(face,drive,displace):null;
   const mandible=roomRigidJaw?bindMandible(face,jawProfile,drive):null;
   const contact=roomOralContact?createOralContact(face,sim,list):null;
+  const eyes=roomRigidJaw?bindEyes(face):null;
+  if(roomPortrait28)softenNose(face.objects[0]);
+  if(roomRigidJaw)bindSkin(face,sim,list,model);
   const skin=face.objects[0];
   skin.o.userData.system='Surface';
   skin.mat.name='Silk face.png';
@@ -167,6 +172,7 @@ export async function createRoomFace({model,sim,list}){
     lips?.(values,true);
     mandible?.(values);
     contact?.apply(values,pads);
+    eyes?.(values);
   }
   show();
   return {show,apply,root:face.root};
