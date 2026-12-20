@@ -118,6 +118,26 @@ class Tasks(unittest.TestCase):
         w.db.close()
         self.assertEqual(self.start(26).snapshot(26)['phoneTask']['status'],'blocked')
 
+    def test_google_play_welcome_is_not_a_search_result(self):
+        w=self.w
+        uid=w.begin(dict(action='phone',target='store',view=V,input=dict(text='News'),
+                         task=dict(goal='Install news',kind='install',package=APP)),1)
+        self.assertEqual(w.handset(VIEW,3)['command']['id'],uid)
+        w.ack(dict(id=uid,ok=True),4)
+        login=dict(VIEW,view='b'*64,nodes=[dict(label='Sign in',x=500,y=700)])
+        self.assertIsNone(w.handset(login,5)['command'])
+        t=w.s['phoneTask']
+        self.assertEqual(t['status'],'blocked')
+        self.assertIn('Room-Play-Sign-In.command',t['reason'])
+        self.assertNotIn('phone',w.choices(5))
+        self.assertNotIn('phoneApproval',w.snapshot(5))
+        self.assertIsNone(w.handset(VIEW,6)['command'])
+        self.assertEqual(t['status'],'blocked')
+        w.phone_goal(dict(id=t['id'],action='resume'),7)
+        self.assertIn('phone',w.choices(7))
+        self.assertFalse(tasks.play_signin(android.observation(dict(login,package=APP))))
+        self.assertFalse(tasks.play_signin(android.observation(dict(login,nodes=[dict(label='Sign in tools',x=2,y=2)]))))
+
     def test_signin_and_switch_never_authorize_a_gesture(self):
         t=tasks.fresh(1,'Search Play')
         t['device']='play'

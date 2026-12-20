@@ -144,6 +144,13 @@ def failure(t,now,reason):
     if t['errors']>=3: block(t,now,reason)
     else: update(t,now,'active','Look again and try another approach',reason)
 
+def play_signin(ui):
+    # An unpaired Play Store can accept a search intent and return its public
+    # welcome page. There is no credential field on this first screen.
+    if ui['package'] != android.PLAY: return False
+    return any(re.fullmatch(r'(?:sign[ -]?in|log[ -]?in)(?: to (?:google )?play(?: store)?)?',
+                            n['label'].strip(),re.I) for n in ui['nodes'])
+
 def inspect(t,ui,now):
     """Return True only when durable progress changes. Never dispatch from a poll."""
     if not t or t['status'] not in ('active','blocked'):return False
@@ -153,6 +160,12 @@ def inspect(t,ui,now):
         return True
     if ui.get('blocked')=='unavailable':return False
     pkg=t['package']
+    if play_signin(ui):
+        if t['status']=='blocked':return False
+        where=('Open Room-Play-Sign-In.command on the Mac desktop, sign in, and close the emulator.'
+               if ui.get('device')=='play' else 'Sign in to Google Play directly on your device.')
+        block(t,now,where+' Then resume this task.')
+        return True
     if t['status']=='blocked':
         if (not t.get('blockedView') or ui['sensitive'] or ui['package']==android.ROOM
                 or fingerprint(ui)==t['blockedView']):return False
