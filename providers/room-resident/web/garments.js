@@ -5,6 +5,8 @@ const vec=(...args)=>new T.Vector3(...args);
 const smooth=(a,b,t)=>T.MathUtils.smoothstep(t,a,b);
 const on=(a,b,c,d,t)=>smooth(a,b,t)*(1-smooth(c,d,t));
 
+const laceScale=1/3, seamV=.11;
+
 // Extend the lace onto adjacent skin. Retain the skin weights and the
 // solver's final positions so the real surface shows through each opening.
 function edging(parent,material,name,coordinates,end){
@@ -14,7 +16,8 @@ function edging(parent,material,name,coordinates,end){
     if(!remap.has(i)){
       remap.set(i,ids.length);
       ids.push(i);
-      uv.push(coordinates[2*i],T.MathUtils.clamp(.11+.87*coordinates[2*i+1],.002,.997));
+      // Repeat smaller scallops along the edge at the same aspect ratio.
+      uv.push(coordinates[2*i]/laceScale,T.MathUtils.clamp(seamV+.87*coordinates[2*i+1],.002,.997));
     }
     return remap.get(i);
   };
@@ -124,11 +127,16 @@ function fitLace(list,foundation,labels){
 
 // Transparent between the twisted cords, picots, eyelets and net threads.
 // The same alpha-tested texture is exported by the photo and video studio.
-function laceTile(canvas){
-  canvas.width=canvas.height=512;
+export function laceTile(canvas){
+  // Narrow the motif around the seam inside the texture. Shrinking the
+  // clamped vertex UV range instead would stretch it across coarse rows.
+  // Transparent padding keeps full thread detail in both renderers.
+  canvas.width=512;
+  canvas.height=Math.round(canvas.width/laceScale);
   const ctx=canvas.getContext('2d');
-  ctx.clearRect(0,0,512,512);
-  ctx.translate(0,31);ctx.scale(1,1.12);
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.translate(0,seamV*(canvas.height-canvas.width)+31);
+  ctx.scale(1,1.12);
   ctx.lineJoin=ctx.lineCap='round';
   const ink='#dfcbb8',thread='#fffdf5';
   function cord(width,color,highlight=0){
