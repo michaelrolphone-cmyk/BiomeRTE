@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:b="urn:biomerte:v1" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" targetNamespace="urn:biome:spider-mission:1">
+  <process id="spider.mission.worker" name="Spider mission and mapping worker" isExecutable="true" b:inputs='{"event":"obj"}'>
+    <documentation>One durable turn per wake. No wake subscription is installed by importing this definition. Only the separately granted activation revision can admit a turn. A lost or duplicate wake reconciles against the same turn.</documentation>
+    <startEvent id="start"/>
+    <serviceTask id="authority" name="Read the owner's activation record" b:operation="knowledge.get" b:args='{"key":"spider.mission.activation"}' b:save="authority" b:onError="end"/>
+    <exclusiveGateway id="single" name="One authority revision?" default="ambiguous"/>
+    <exclusiveGateway id="enabled" name="Enabled for this wake?" default="off" b:onError="end"/>
+    <serviceTask id="admit" name="Claim this turn and read the spider mission queue" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"admit","data":{"event":{"$":"input.event"},"grant":{"$":"authority.revisions.0.rev"}}}' b:save="claim" b:onError="queue_retry"/>
+    <exclusiveGateway id="owns_turn" name="Owns the current turn?" default="duplicate"/>
+    <task id="initial_evidence" name="Retain the turn identity for recovery" b:set='{"outcome":{"state":"uncertain","evidence":{"turn":{"$":"claim.result.turn"}}}}'/>
+    <exclusiveGateway id="queue" name="Eligible queued mission?" default="idle"/>
+    <task id="mission" name="Use the queued goal and acceptance criteria" b:set='{"objective":{"$":"claim.result.mission"}}'/>
+    <task id="explore" name="Explore frontiers and revisit uncertain map regions" b:set='{"objective":{"mode":"mapping","goal":"Improve the persistent map: select a reachable frontier, or revisit a poorly observed region or a loop-closure candidate.","criteria":[]}}'/>
+    <callActivity id="turn" name="Observe, plan and verify one action" calledElement="spider.mission.turn" b:args='{"turn":{"$":"claim.result.turn"},"objective":{"$":"objective"},"grant":{"$":"authority.revisions.0.rev"},"world":{"$":"authority.revisions.0.body.world_id"},"bounds":{"$":"authority.revisions.0.body.bounds"}}' b:save="outcome" b:onError="uncertain"/>
+    <exclusiveGateway id="verified" name="Unresolved physical effect?" default="settle_ok"/>
+    <exclusiveGateway id="mission_result" name="Does a queued mission have new evidence?" default="not_a_mission_result" b:onError="uncertain"/>
+    <serviceTask id="criteria" name="Resolve each mission criterion to an observed evidence reference" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"criteria","data":{"turn":{"$":"claim.result.turn"},"grant":{"$":"authority.revisions.0.rev"},"outcome":{"$":"outcome"}}}' b:save="proof" b:onError="uncertain"/>
+    <exclusiveGateway id="criteria_met" name="Every criterion verified for this revision?" default="incomplete" b:onError="uncertain"/>
+    <serviceTask id="complete" name="Complete this Rhizome mission with its observed evidence" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"complete","data":{"turn":{"$":"claim.result.turn"},"grant":{"$":"authority.revisions.0.rev"},"outcome":{"$":"outcome"},"witnessed":{"$":"proof.result.witnessed"}}}' b:onError="uncertain"/>
+    <serviceTask id="settle" name="Record turn progress and reserve the next wake" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"settle","data":{"turn":{"$":"claim.result.turn"},"objective":{"$":"objective"},"outcome":{"$":"outcome"},"grant":{"$":"authority.revisions.0.rev"}}}' b:save="settled" b:onError="uncertain"/>
+    <exclusiveGateway id="next" name="Arm a successor turn?" default="held"/>
+    <exclusiveGateway id="pace" name="Wait for recovery?" default="normal"/>
+    <intermediateCatchEvent id="recovery" name="Wait for readiness or a mission change">
+      <signalEventDefinition b:topics='["user.spider.mission.changed","user.spider.mission.control"]'/>
+      <timerEventDefinition><timeDuration>PT30S</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <intermediateCatchEvent id="cadence" name="Next observation or task change">
+      <signalEventDefinition b:topics='["user.spider.mission.changed","user.spider.mission.control"]'/>
+      <timerEventDefinition><timeDuration>PT2S</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <serviceTask id="wake" name="Publish the single reserved successor" b:operation="bus.publish" b:args='{"topic":"user.spider.mission.turn","payload":{"$":"settled.result.successor"}}'/>
+    <serviceTask id="uncertain" name="Park the turn for original-effect reconciliation" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"quarantine","data":{"turn":{"$":"claim.result.turn"},"outcome":{"$":"outcome"},"grant":{"$":"authority.revisions.0.rev"}}}'/>
+    <intermediateCatchEvent id="queue_retry" name="Retry the same unread queue after a delay">
+      <timerEventDefinition><timeDuration>PT30S</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <intermediateCatchEvent id="await_receipt" name="Wait for an original receipt or a control change">
+      <signalEventDefinition b:topics='["user.spider.mission.receipt","user.spider.mission.control"]'/>
+      <timerEventDefinition><timeDuration>PT30S</timeDuration></timerEventDefinition>
+    </intermediateCatchEvent>
+    <serviceTask id="reconcile" name="Read the original effect and verify stopped before reserving any successor" b:contract="robot.mission.queue:1" b:resource="spider.mission.queue" b:leaseScope="activity" b:args='{"action":"reconcile","data":{"turn":{"$":"claim.result.turn"},"grant":{"$":"authority.revisions.0.rev"}}}' b:save="resolution" b:onError="await_receipt"/>
+    <exclusiveGateway id="resolved" name="Original effect resolved?" default="still_uncertain" b:onError="await_receipt"/>
+    <task id="resume" name="Use the single reconciled successor" b:set='{"settled":{"result":{"successor":{"$":"resolution.result.successor"}}}}'/>
+    <endEvent id="end"/>
+    <sequenceFlow id="s0" sourceRef="start" targetRef="authority"/>
+    <sequenceFlow id="s1" sourceRef="authority" targetRef="single"/>
+    <sequenceFlow id="one" sourceRef="single" targetRef="enabled"><conditionExpression>{"op":"eq","args":[{"op":"len","args":[{"$":"authority.heads"}]},1]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="ambiguous" sourceRef="single" targetRef="end"/>
+    <sequenceFlow id="on" sourceRef="enabled" targetRef="admit"><conditionExpression>{"op":"and","args":[{"op":"eq","args":[{"$":"authority.revisions.0.body.enabled"},true]},{"op":"eq","args":[{"$":"authority.revisions.0.rev"},{"$":"input.event.payload.grant"}]}]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="off" sourceRef="enabled" targetRef="end"/>
+    <sequenceFlow id="s2" sourceRef="admit" targetRef="owns_turn"/>
+    <sequenceFlow id="claimed" sourceRef="owns_turn" targetRef="initial_evidence"><conditionExpression>{"op":"eq","args":[{"$":"claim.result.admitted"},true]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="initial_queue" sourceRef="initial_evidence" targetRef="queue"/>
+    <sequenceFlow id="duplicate" sourceRef="owns_turn" targetRef="end"/>
+    <sequenceFlow id="task_found" sourceRef="queue" targetRef="mission"><conditionExpression>{"op":"eq","args":[{"$":"claim.result.mode"},"mission"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="idle" sourceRef="queue" targetRef="mode_known"/>
+    <exclusiveGateway id="mode_known" name="Queue read confirmed empty?" default="queue_unknown"/>
+    <sequenceFlow id="empty" sourceRef="mode_known" targetRef="explore"><conditionExpression>{"op":"eq","args":[{"$":"claim.result.mode"},"mapping"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="queue_unknown" sourceRef="mode_known" targetRef="uncertain"/>
+    <sequenceFlow id="m" sourceRef="mission" targetRef="turn"/>
+    <sequenceFlow id="e" sourceRef="explore" targetRef="turn"/>
+    <sequenceFlow id="s3" sourceRef="turn" targetRef="verified"/>
+    <sequenceFlow id="unknown_effect" sourceRef="verified" targetRef="uncertain"><conditionExpression>{"op":"eq","args":[{"$":"outcome.state"},"uncertain"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="settle_ok" sourceRef="verified" targetRef="mission_result"/>
+    <sequenceFlow id="has_result" sourceRef="mission_result" targetRef="criteria"><conditionExpression>{"op":"and","args":[{"op":"eq","args":[{"$":"objective.mode"},"mission"]},{"op":"eq","args":[{"$":"outcome.state"},"observed"]}]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="not_a_mission_result" sourceRef="mission_result" targetRef="settle"/>
+    <sequenceFlow id="check_criteria" sourceRef="criteria" targetRef="criteria_met"/>
+    <sequenceFlow id="proven" sourceRef="criteria_met" targetRef="complete"><conditionExpression>{"op":"eq","args":[{"$":"proof.result.met"},true]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="incomplete" sourceRef="criteria_met" targetRef="settle"/>
+    <sequenceFlow id="completed" sourceRef="complete" targetRef="settle"/>
+    <sequenceFlow id="s4" sourceRef="settle" targetRef="next"/>
+    <sequenceFlow id="scheduled" sourceRef="next" targetRef="pace"><conditionExpression>{"op":"eq","args":[{"$":"settled.result.continue"},true]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="held" sourceRef="next" targetRef="end"/>
+    <sequenceFlow id="recover" sourceRef="pace" targetRef="recovery"><conditionExpression>{"op":"eq","args":[{"$":"outcome.state"},"hold"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="normal" sourceRef="pace" targetRef="cadence"/>
+    <sequenceFlow id="r" sourceRef="recovery" targetRef="wake"/>
+    <sequenceFlow id="c" sourceRef="cadence" targetRef="wake"/>
+    <sequenceFlow id="w" sourceRef="wake" targetRef="end"/>
+    <sequenceFlow id="retry_queue" sourceRef="queue_retry" targetRef="authority"/>
+    <sequenceFlow id="u" sourceRef="uncertain" targetRef="await_receipt"/>
+    <sequenceFlow id="receipt_due" sourceRef="await_receipt" targetRef="reconcile"/>
+    <sequenceFlow id="checked_receipt" sourceRef="reconcile" targetRef="resolved"/>
+    <sequenceFlow id="matching_receipt" sourceRef="resolved" targetRef="resume"><conditionExpression>{"op":"eq","args":[{"$":"resolution.result.state"},"resolved"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="retired" sourceRef="resolved" targetRef="end"><conditionExpression>{"op":"eq","args":[{"$":"resolution.result.state"},"retired"]}</conditionExpression></sequenceFlow>
+    <sequenceFlow id="still_uncertain" sourceRef="resolved" targetRef="await_receipt"/>
+    <sequenceFlow id="resumed" sourceRef="resume" targetRef="wake"/>
+    <sequenceFlow id="unsettled" sourceRef="next" targetRef="await_receipt"><conditionExpression>{"op":"eq","args":[{"$":"settled.result.state"},"quarantined"]}</conditionExpression></sequenceFlow>
+  </process>
+  <bpmndi:BPMNDiagram id="diagram"><bpmndi:BPMNPlane id="plane" bpmnElement="spider.mission.worker">
+    <bpmndi:BPMNShape id="di_start" bpmnElement="start"><dc:Bounds x="706.0" y="30.0" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_authority" bpmnElement="authority"><dc:Bounds x="676.1" y="145.7" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_single" bpmnElement="single"><dc:Bounds x="696.4" y="274.4" width="170.0" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_enabled" bpmnElement="enabled"><dc:Bounds x="549.6" y="426.5" width="190.5" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_admit" bpmnElement="admit"><dc:Bounds x="539.6" y="578.6" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_owns_turn" bpmnElement="owns_turn"><dc:Bounds x="542.5" y="707.3" width="204.9" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_initial_evidence" bpmnElement="initial_evidence"><dc:Bounds x="491.5" y="859.4" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_queue" bpmnElement="queue"><dc:Bounds x="502.6" y="988.1" width="188.5" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_mission" bpmnElement="mission"><dc:Bounds x="491.5" y="1292.3" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_explore" bpmnElement="explore"><dc:Bounds x="234.1" y="1292.3" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_turn" bpmnElement="turn"><dc:Bounds x="314.7" y="1421.0" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_verified" bpmnElement="verified"><dc:Bounds x="301.2" y="1549.7" width="237.6" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_mission_result" bpmnElement="mission_result"><dc:Bounds x="366.6" y="1701.8" width="242.0" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_criteria" bpmnElement="criteria"><dc:Bounds x="382.3" y="1853.9" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_criteria_met" bpmnElement="criteria_met"><dc:Bounds x="382.7" y="1982.6" width="209.7" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_complete" bpmnElement="complete"><dc:Bounds x="378.4" y="2134.7" width="223.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_settle" bpmnElement="settle"><dc:Bounds x="384.9" y="2263.4" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_next" bpmnElement="next"><dc:Bounds x="390.8" y="2392.1" width="198.7" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_pace" bpmnElement="pace"><dc:Bounds x="388.7" y="2788.6" width="203.0" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_recovery" bpmnElement="recovery"><dc:Bounds x="455.1" y="2947.2" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_cadence" bpmnElement="cadence"><dc:Bounds x="553.9" y="2947.2" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_wake" bpmnElement="wake"><dc:Bounds x="384.9" y="3069.4" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_uncertain" bpmnElement="uncertain"><dc:Bounds x="105.4" y="1713.5" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_queue_retry" bpmnElement="queue_retry"><dc:Bounds x="804.8" y="30.0" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_await_receipt" bpmnElement="await_receipt"><dc:Bounds x="277.0" y="2544.2" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_reconcile" bpmnElement="reconcile"><dc:Bounds x="108.0" y="2659.9" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_resolved" bpmnElement="resolved"><dc:Bounds x="140.8" y="2788.6" width="176.2" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_resume" bpmnElement="resume"><dc:Bounds x="197.7" y="2940.7" width="210.6" height="65.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_end" bpmnElement="end"><dc:Bounds x="561.7" y="3198.1" width="52.0" height="52.0"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNShape id="di_mode_known" bpmnElement="mode_known"><dc:Bounds x="211.4" y="1140.2" width="256.1" height="88.4"/></bpmndi:BPMNShape>
+    <bpmndi:BPMNEdge id="di_s0" bpmnElement="s0"><di:waypoint x="741.5" y="80.3"/><di:waypoint x="747.7" y="95.3"/><di:waypoint x="755.8" y="115.0"/><di:waypoint x="763.2" y="132.8"/><di:waypoint x="768.4" y="145.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_s1" bpmnElement="s1"><di:waypoint x="781.4" y="210.8"/><di:waypoint x="781.4" y="225.5"/><di:waypoint x="781.4" y="243.7"/><di:waypoint x="781.4" y="260.8"/><di:waypoint x="781.4" y="274.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_one" bpmnElement="one"><di:waypoint x="754.8" y="349.0"/><di:waypoint x="733.8" y="372.0"/><di:waypoint x="704.4" y="404.3"/><di:waypoint x="681.2" y="429.6"/><di:waypoint x="672.4" y="439.2"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_ambiguous" bpmnElement="ambiguous"><di:waypoint x="792.8" y="357.2"/><di:waypoint x="816.7" y="435.5"/><di:waypoint x="869.8" y="609.8"/><di:waypoint x="869.8" y="2974.5"/><di:waypoint x="725.5" y="3134.4"/><di:waypoint x="661.3" y="3175.6"/><di:waypoint x="620.5" y="3201.7"/><di:waypoint x="609.2" y="3209.0"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_on" bpmnElement="on"><di:waypoint x="644.9" y="515.2"/><di:waypoint x="644.9" y="531.2"/><di:waypoint x="644.9" y="549.1"/><di:waypoint x="644.9" y="565.1"/><di:waypoint x="644.9" y="578.5"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_off" bpmnElement="off"><di:waypoint x="597.7" y="493.3"/><di:waypoint x="453.7" y="558.5"/><di:waypoint x="30.0" y="750.2"/><di:waypoint x="30.0" y="2974.5"/><di:waypoint x="256.2" y="3134.4"/><di:waypoint x="463.0" y="3189.5"/><di:waypoint x="549.9" y="3212.7"/><di:waypoint x="562.8" y="3216.2"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_s2" bpmnElement="s2"><di:waypoint x="644.9" y="643.7"/><di:waypoint x="644.9" y="658.4"/><di:waypoint x="644.9" y="676.6"/><di:waypoint x="644.9" y="693.6"/><di:waypoint x="644.9" y="707.0"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_claimed" bpmnElement="claimed"><di:waypoint x="631.9" y="790.1"/><di:waypoint x="625.8" y="807.5"/><di:waypoint x="618.5" y="828.5"/><di:waypoint x="612.1" y="846.7"/><di:waypoint x="607.7" y="859.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_duplicate" bpmnElement="duplicate"><di:waypoint x="669.5" y="785.3"/><di:waypoint x="693.2" y="816.8"/><di:waypoint x="725.5" y="859.4"/><di:waypoint x="773.6" y="1031.0"/><di:waypoint x="773.6" y="2974.5"/><di:waypoint x="668.3" y="3134.4"/><di:waypoint x="637.2" y="3168.5"/><di:waypoint x="613.7" y="3194.3"/><di:waypoint x="604.8" y="3204.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_initial_queue" bpmnElement="initial_queue"><di:waypoint x="596.8" y="924.5"/><di:waypoint x="596.8" y="939.2"/><di:waypoint x="596.8" y="957.4"/><di:waypoint x="596.8" y="974.5"/><di:waypoint x="596.8" y="987.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_task_found" bpmnElement="task_found"><di:waypoint x="596.8" y="1077.0"/><di:waypoint x="596.8" y="1131.4"/><di:waypoint x="596.8" y="1223.9"/><di:waypoint x="596.8" y="1278.8"/><di:waypoint x="596.8" y="1291.9"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_idle" bpmnElement="idle"><di:waypoint x="555.4" y="1057.7"/><di:waypoint x="512.7" y="1082.5"/><di:waypoint x="445.7" y="1121.4"/><di:waypoint x="397.7" y="1149.3"/><di:waypoint x="385.9" y="1156.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_m" bpmnElement="m"><di:waypoint x="552.6" y="1357.6"/><di:waypoint x="529.1" y="1374.3"/><di:waypoint x="500.0" y="1395.1"/><di:waypoint x="475.0" y="1412.9"/><di:waypoint x="464.2" y="1420.6"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_e" bpmnElement="e"><di:waypoint x="359.7" y="1358.0"/><di:waypoint x="369.7" y="1373.5"/><di:waypoint x="381.9" y="1392.7"/><di:waypoint x="392.7" y="1409.6"/><di:waypoint x="399.9" y="1420.9"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_s3" bpmnElement="s3"><di:waypoint x="420.0" y="1486.1"/><di:waypoint x="420.0" y="1500.8"/><di:waypoint x="420.0" y="1519.0"/><di:waypoint x="420.0" y="1536.0"/><di:waypoint x="420.0" y="1549.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_settle_ok" bpmnElement="settle_ok"><di:waypoint x="436.7" y="1632.1"/><di:waypoint x="445.3" y="1651.2"/><di:waypoint x="455.9" y="1674.6"/><di:waypoint x="465.3" y="1695.3"/><di:waypoint x="470.8" y="1707.7"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_unknown_effect" bpmnElement="unknown_effect"><di:waypoint x="380.1" y="1623.7"/><di:waypoint x="347.6" y="1646.9"/><di:waypoint x="301.2" y="1680.1"/><di:waypoint x="265.2" y="1705.8"/><di:waypoint x="254.4" y="1713.5"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_has_result" bpmnElement="has_result"><di:waypoint x="487.6" y="1790.5"/><di:waypoint x="487.6" y="1806.5"/><di:waypoint x="487.6" y="1824.4"/><di:waypoint x="487.6" y="1840.4"/><di:waypoint x="487.6" y="1853.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_not_a_mission_result" bpmnElement="not_a_mission_result"><di:waypoint x="523.8" y="1777.3"/><di:waypoint x="561.9" y="1808.8"/><di:waypoint x="616.3" y="1853.9"/><di:waypoint x="625.4" y="2134.7"/><di:waypoint x="625.4" y="2199.7"/><di:waypoint x="583.0" y="2229.5"/><di:waypoint x="545.7" y="2255.6"/><di:waypoint x="534.8" y="2263.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_check_criteria" bpmnElement="check_criteria"><di:waypoint x="487.6" y="1919.0"/><di:waypoint x="487.6" y="1933.7"/><di:waypoint x="487.6" y="1951.9"/><di:waypoint x="487.6" y="1969.0"/><di:waypoint x="487.6" y="1982.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_proven" bpmnElement="proven"><di:waypoint x="488.4" y="2070.9"/><di:waypoint x="488.7" y="2087.0"/><di:waypoint x="489.1" y="2105.3"/><di:waypoint x="489.4" y="2121.4"/><di:waypoint x="489.6" y="2134.5"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_incomplete" bpmnElement="incomplete"><di:waypoint x="452.4" y="2056.4"/><di:waypoint x="413.1" y="2088.0"/><di:waypoint x="355.0" y="2134.7"/><di:waypoint x="355.0" y="2199.7"/><di:waypoint x="397.4" y="2229.5"/><di:waypoint x="434.7" y="2255.6"/><di:waypoint x="445.6" y="2263.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_completed" bpmnElement="completed"><di:waypoint x="490.2" y="2200.3"/><di:waypoint x="490.2" y="2215.4"/><di:waypoint x="490.2" y="2233.6"/><di:waypoint x="490.2" y="2250.0"/><di:waypoint x="490.2" y="2263.2"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_s4" bpmnElement="s4"><di:waypoint x="490.2" y="2328.5"/><di:waypoint x="490.2" y="2343.3"/><di:waypoint x="490.2" y="2361.4"/><di:waypoint x="490.2" y="2378.5"/><di:waypoint x="490.2" y="2391.8"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_scheduled" bpmnElement="scheduled"><di:waypoint x="490.2" y="2480.5"/><di:waypoint x="490.2" y="2551.9"/><di:waypoint x="490.2" y="2695.3"/><di:waypoint x="490.2" y="2774.9"/><di:waypoint x="490.2" y="2788.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_unsettled" bpmnElement="unsettled"><di:waypoint x="452.8" y="2463.9"/><di:waypoint x="418.2" y="2488.1"/><di:waypoint x="367.5" y="2523.7"/><di:waypoint x="334.8" y="2546.6"/><di:waypoint x="324.1" y="2554.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_held" bpmnElement="held"><di:waypoint x="514.3" y="2470.2"/><di:waypoint x="564.8" y="2538.7"/><di:waypoint x="677.4" y="2691.1"/><di:waypoint x="677.4" y="2974.5"/><di:waypoint x="625.4" y="3118.5"/><di:waypoint x="600.6" y="3187.2"/><di:waypoint x="596.1" y="3199.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_recover" bpmnElement="recover"><di:waypoint x="487.4" y="2875.8"/><di:waypoint x="486.2" y="2894.4"/><di:waypoint x="484.8" y="2916.1"/><di:waypoint x="483.6" y="2934.1"/><di:waypoint x="482.7" y="2947.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_normal" bpmnElement="normal"><di:waypoint x="512.1" y="2867.8"/><di:waypoint x="526.4" y="2889.7"/><di:waypoint x="544.9" y="2918.1"/><di:waypoint x="559.0" y="2939.7"/><di:waypoint x="566.3" y="2951.0"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_r" bpmnElement="r"><di:waypoint x="482.9" y="2999.4"/><di:waypoint x="484.1" y="3015.5"/><di:waypoint x="485.6" y="3036.8"/><di:waypoint x="487.0" y="3055.8"/><di:waypoint x="487.9" y="3069.0"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_c" bpmnElement="c"><di:waypoint x="565.1" y="2995.3"/><di:waypoint x="552.9" y="3012.5"/><di:waypoint x="535.2" y="3037.4"/><di:waypoint x="520.1" y="3058.6"/><di:waypoint x="512.4" y="3069.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_w" bpmnElement="w"><di:waypoint x="515.8" y="3134.6"/><di:waypoint x="530.5" y="3152.6"/><di:waypoint x="548.8" y="3175.1"/><di:waypoint x="563.3" y="3192.8"/><di:waypoint x="571.7" y="3203.2"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_u" bpmnElement="u"><di:waypoint x="210.7" y="1778.6"/><di:waypoint x="210.7" y="1851.4"/><di:waypoint x="210.7" y="2025.5"/><di:waypoint x="210.7" y="2297.2"/><di:waypoint x="265.5" y="2458.5"/><di:waypoint x="290.6" y="2532.5"/><di:waypoint x="295.0" y="2545.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_retry_queue" bpmnElement="retry_queue"><di:waypoint x="821.3" y="80.3"/><di:waypoint x="815.1" y="95.3"/><di:waypoint x="807.0" y="115.0"/><di:waypoint x="799.6" y="132.8"/><di:waypoint x="794.4" y="145.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_receipt_due" bpmnElement="receipt_due"><di:waypoint x="287.8" y="2591.8"/><di:waypoint x="276.1" y="2607.4"/><di:waypoint x="259.5" y="2629.6"/><di:waypoint x="244.9" y="2649.0"/><di:waypoint x="237.1" y="2659.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_checked_receipt" bpmnElement="checked_receipt"><di:waypoint x="216.8" y="2725.0"/><di:waypoint x="218.6" y="2740.4"/><di:waypoint x="220.7" y="2759.5"/><di:waypoint x="222.8" y="2777.2"/><di:waypoint x="224.2" y="2790.4"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_still_uncertain" bpmnElement="still_uncertain"><di:waypoint x="258.6" y="2803.5"/><di:waypoint x="292.1" y="2771.9"/><di:waypoint x="342.0" y="2724.9"/><di:waypoint x="342.0" y="2659.9"/><di:waypoint x="329.3" y="2631.0"/><di:waypoint x="318.4" y="2606.3"/><di:waypoint x="313.0" y="2594.3"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_matching_receipt" bpmnElement="matching_receipt"><di:waypoint x="247.2" y="2868.2"/><di:waypoint x="257.1" y="2886.5"/><di:waypoint x="269.4" y="2909.3"/><di:waypoint x="279.9" y="2928.9"/><di:waypoint x="286.2" y="2940.6"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_retired" bpmnElement="retired"><di:waypoint x="211.3" y="2868.4"/><di:waypoint x="195.4" y="2899.6"/><di:waypoint x="174.3" y="2940.7"/><di:waypoint x="174.3" y="3005.7"/><di:waypoint x="361.5" y="3134.4"/><di:waypoint x="487.8" y="3183.8"/><di:waypoint x="551.7" y="3208.7"/><di:waypoint x="563.9" y="3213.5"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_resumed" bpmnElement="resumed"><di:waypoint x="349.8" y="3006.0"/><di:waypoint x="374.8" y="3022.8"/><di:waypoint x="405.8" y="3043.8"/><di:waypoint x="432.3" y="3061.6"/><di:waypoint x="443.4" y="3069.1"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_empty" bpmnElement="empty"><di:waypoint x="339.4" y="1228.9"/><di:waypoint x="339.4" y="1244.9"/><di:waypoint x="339.4" y="1262.8"/><di:waypoint x="339.4" y="1278.8"/><di:waypoint x="339.4" y="1292.2"/></bpmndi:BPMNEdge>
+    <bpmndi:BPMNEdge id="di_queue_unknown" bpmnElement="queue_unknown"><di:waypoint x="302.5" y="1216.2"/><di:waypoint x="264.5" y="1247.7"/><di:waypoint x="210.7" y="1292.3"/><di:waypoint x="210.7" y="1585.7"/><di:waypoint x="210.7" y="1700.0"/><di:waypoint x="210.7" y="1713.2"/></bpmndi:BPMNEdge>
+  </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+</definitions>
