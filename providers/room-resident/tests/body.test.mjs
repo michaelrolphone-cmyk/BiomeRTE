@@ -13,12 +13,32 @@ const near=(a,b,tol=1e-6)=>assert.ok(a.distanceTo(b)<tol,a.toArray()+' versus '+
 const desk={x:.12,z:-1.54,yaw:Math.PI};
 const bed={x:-.70,z:-.95,yaw:Math.PI/2};
 
-test('Portrait pelvis has a rounded seat and a separate, tapered abdominal profile',()=>{
+test('Portrait keeps the authored hip span and eases the leg transition without a local peak',()=>{
   const at=(x,y,z)=>contourPelvis(new Vector3(x,y,z));
-  const seat=at(.055,.782,-.075),center=at(0,.782,-.083);
-  assert.ok(seat.z<center.z-.008&&seat.z>-.135);
-  assert.ok(seat.z<at(.055,.856,-.079).z-.02);
-  assert.ok(seat.z<at(.055,.728,-.073).z-.02);
+  // Samples of the original cross section, in millimetres. Include both
+  // edges of the transition so a relocated bump also fails this test.
+  const section=[[0,83],[20,82],[40,80],[55,76],[80,68],[100,58],[120,42],[138,0]];
+  const profile=section.map(([x,d])=>-at(x/1000,.782,-d/1000).z);
+  assert.ok(profile[3]>.087&&profile[3]<.096);
+  assert.ok(Math.max(...profile.slice(0,4))-Math.min(...profile.slice(0,4))<.006);
+  assert.ok(profile.slice(4).every((v,i)=>v<profile[i+3]));
+  for(const [x,d] of section){
+    const z=(0-d)/1000;
+    let prev=at(x/1000,.65,z);
+    for(let i=651;i<=910;i++){
+      const p=at(x/1000,i/1000,z);
+      assert.equal(p.x,x/1000);
+      assert.equal(p.y,i/1000);
+      assert.ok(z-p.z>=0&&z-p.z<=.016001);
+      assert.ok(Math.abs(p.z-prev.z)<.00025,'sharp vertical change at '+i+' mm');
+      prev=p;
+    }
+    assert.equal(prev.z,z);
+  }
+});
+
+test('Portrait keeps the tapered abdomen and both sides continuous at the limits',()=>{
+  const at=(x,y,z)=>contourPelvis(new Vector3(x,y,z));
   const abdomen=at(0,.87,.084);
   assert.ok(abdomen.z>.087&&abdomen.z<.095);
   assert.ok(at(0,.75,.067).z<at(0,.79,.084).z);
@@ -289,8 +309,9 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
       if(waistGap){
         const fitted=sim.fabric.sheets.find(s=>s.label==='Band').gap;
         assert.notEqual(fitted,waistGap);
-        assert.ok(fitted.some((v,i)=>v>waistGap[i]+4));
-        assert.ok(fitted.every((v,i)=>waistGap[i]<0?v===waistGap[i]:v>=waistGap[i]+1.99));
+        assert.ok(fitted.some((v,i)=>v>waistGap[i]+2.9));
+        assert.ok(fitted.every((v,i)=>waistGap[i]<0?v===waistGap[i]:
+          v>=waistGap[i]+1.99&&v<=waistGap[i]+3.01));
       }
       const foundation=parts.find(item=>item.k==='Foundation').o;
       assert.equal(foundation.material.length,2);
@@ -328,7 +349,15 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
         }
         if(progress===0){
           const hip=joint('Pelvis');
-          for(const i of [6618,8860])assert.ok(vertex(foundation,i).x<hip.x-.11);
+          for(const i of [6618,8860]){
+            const depth=hip.x-vertex(foundation,i).x;
+            assert.ok(depth>.085&&depth<.098,'side profile '+depth);
+          }
+          // Cover every row so a protrusion between the two probes is caught.
+          let peak=0;
+          for(let i=5525;i<foundation.geometry.attributes.position.count;i++)
+            peak=Math.max(peak,hip.x-vertex(foundation,i).x);
+          assert.ok(peak>.089&&peak<.1,'maximum standing depth '+peak);
         }
         for(const band of bands.filter(b=>b.parent.name.startsWith('Covered'))){
           const {uv}=band.geometry.attributes;

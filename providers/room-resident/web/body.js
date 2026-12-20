@@ -751,24 +751,16 @@ export function contourPelvis(p){
   const {x,y,z}=p;
   if(y<=.62||y>=1)return p;
   const fade=smooth(.62,.69,y)*(1-smooth(.94,1,y));
-  const hip=bell((y-.782)/.084);
-  // Round off the horizontal ridge where two leg rings become one hip ring.
-  const join=bell((y-.778)/.013)*smooth(.02,.077,Math.abs(x));
-  p.z+=Math.sign(z)*smooth(0,.041,Math.abs(z))*.0028*join*fade;
-  p.x+=fade*x*(.06*hip-.033*bell((y-.919)/.067));
   if(z<0){
-    // Paired volumes blend into a common sacral plane and round under
-    // into the hamstrings more quickly than they taper into the waist.
-    const seat=bell((x-.06)/.048)+bell((x+.06)/.048);
-    const height=bell((y-.782)/(y<.782 ? .052 : .066));
-    const lumbar=bell((y-.936)/.05)*bell(x/.1);
-    // Ease the back of the gusset into the lower seat.
-    const base=.082+.16*(y-.78)-2.4*x*x-11*max(0,.777-y)**2;
-    const blend=smooth(.72,.75,y)*smooth(.04,.065,-z)*(1-smooth(.78,.812,y))*bell(x/.039);
-    p.z-=blend*(base+z)*.88;
-    p.y+=fade*.003*bell((y-.72)/.031)*bell(x/.09)*smooth(0,.063,-z);
-    p.z-=fade*smooth(0,.07,-z)*(height*(.008+.036*seat)-.006*lumbar);
+    // Preserve the authored width, height and curved cross sections. Ease
+    // the transition between the two leg loops and the single torso loop
+    // over a broad span. The correction fades at the sides and is <=16 mm.
+    const span=smooth(.655,.766,y)*(1-smooth(.766,.902,y));
+    const depth=.006+.010*smooth(0,.067,Math.abs(x));
+    p.z-=span*depth*smooth(0,.084,-z);
   }else{
+    const join=bell((y-.778)/.013)*smooth(.02,.077,Math.abs(x));
+    p.z+=smooth(0,.041,z)*.0028*join*fade;
     // Lower abdomen, sloping hip folds and the two upper thigh planes.
     const abdomen=.006*bell((y-.877)/.071)*bell(x/.094);
     const fold=.0048*bell((y-.722-.69*Math.hypot(x,.014))/.026)*smooth(.003,.042,Math.abs(x));
@@ -809,8 +801,8 @@ function fitPelvis(list,fabric){
     g.computeBoundingSphere();
     if(g.boundingBox)g.computeBoundingBox();
   }
-  // These patterns have precomputed contact normals. Allow more clearance
-  // over the curved seat, especially where the shorts fold when sitting.
+  // The packed contact normals predate the small change in depth. Keep the
+  // fitted layers close and allow the folded shorts a little more room.
   // Negative gaps mark unbound cloth. Keep the shared pack data untouched.
   for(const sheet of fabric?.sheets??[]){
     const casing=sheet.label==='Band';
@@ -819,9 +811,9 @@ function fitPelvis(list,fabric){
     // The third entry of each spring is its relaxed length.
     if(sheet.label==='Swim'&&sheet.part.startsWith('Pants.')){
       sheet.edges=sheet.edges.slice();
-      for(let i=2;i<sheet.edges.length;i+=3)sheet.edges[i]*=1.14;
+      for(let i=2;i<sheet.edges.length;i+=3)sheet.edges[i]*=1.05;
     }
-    const ease=casing||sheet.label==='Shorts' ? 2.85 : 1.75; // 2.4 mm per contact unit
+    const ease=casing||sheet.label==='Shorts' ? 1 : .6; // 2.4 mm per contact unit
     sheet.gap=sheet.gap.slice();
     for(const {it,begin,count,i} of sheet.blocks){
       for(let j=0;j<count;j++){
