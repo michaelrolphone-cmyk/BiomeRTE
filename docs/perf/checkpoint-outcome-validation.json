@@ -1,0 +1,45 @@
+{
+  "baseline": "51460f6615d58a97ef99df70a264a5aaac71e804",
+  "python": "3.12.16",
+  "iterations_per_sample": 100000,
+  "samples": 7,
+  "baseline_microseconds_per_stage": {
+    "median": 3.2,
+    "min": 3.138,
+    "max": 3.54
+  },
+  "corrected_microseconds_per_stage": {
+    "median": 3.885,
+    "min": 3.795,
+    "max": 4.487
+  },
+  "max_stage_rows": 11,
+  "histogram_bins": 924,
+  "snapshot_json_bytes_all_stages_observed": 11239,
+  "source_sha256": {
+    "biomerte/runtime_metrics.py": "a3c28ad930fba1fc7ae0c9e7fe8904449dfdad2c71573e832e60014a919cf0b3",
+    "biomerte/service_daemon.py": "5ac3577af9889672a43f30853dbc37f7a558c0ca44a61c84b2d2b28eb5549a44",
+    "tests/test_runtime_metrics.py": "9bd8b4b61bbdbbbbfd48f0ed2113df5dd3b3cc86eab801c4432dd1b48efd4275",
+    "tests/test_checkpoint_publication_metrics.py": "f17e0a80e0aa9952c5cdda830db49b06c1909c356383c19ed5dc3bb7bacbad7b"
+  },
+  "service_ast_identical_after_removing_metric_scopes": true,
+  "format": "checkpoint-outcome-validation/1",
+  "validation_date": "2026-12-02 America/Boise",
+  "branch": "fix/checkpoint-outcome-diagnostics",
+  "gateway_fixture": "65985af2321e5761815192dead1f6b3498617d8a",
+  "command": "GATEWAY_SOURCE=/path/to/gateway-fixture python3 -m unittest tests.test_runtime_metrics tests.test_checkpoint_publication_metrics tests.test_service_daemon tests.test_checkpoint_archive tests.test_checkpoint_helper_event_loop tests.test_service_checkpoint tests.test_supervised_publication tests.test_checkpoint_chunks tests.test_checkpoint_pull_window -v",
+  "local_tests": {
+    "total": 158,
+    "new_regression_tests": 22,
+    "duration_s": 34.883,
+    "exit_code": 0,
+    "result": "OK"
+  },
+  "independent_review": {
+    "blocking_findings": 0,
+    "new_tests_passed": 22,
+    "duration_s": 0.699
+  },
+  "benchmark_scope": "Local executor, sequential empty scopes; median of seven samples of100000 observations each. Not a production or device benchmark.",
+  "production_actions": []
+}

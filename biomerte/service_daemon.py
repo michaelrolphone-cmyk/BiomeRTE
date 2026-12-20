@@ -695,7 +695,10 @@ class CheckpointHelper:
         if archive:
             archive.seed_candidate = None
             try:
-                await archive.seal(b, packet)
+                # Observe the actual seal before custody errors are translated
+                # or recovered through a peer, including speculative probes.
+                with metrics.checkpoint_stage("archive_seal"):
+                    await archive.seal(b, packet)
             except (Fault, ClientError, OSError, ValueError, KeyError, asyncio.TimeoutError):
                 self.replication = "degraded"
                 raise CustodyPending() from None
@@ -772,10 +775,11 @@ class CheckpointHelper:
         await self.validate(b)
         controller = self.config.get("authority_kind") == "controller"
         if workers is None:
-            if require_all and controller:
-                _, workers = await self.status()
-            else:
-                workers = await self.publication_workers(b)
+            with metrics.checkpoint_stage("publication_membership"):
+                if require_all and controller:
+                    _, workers = await self.status()
+                else:
+                    workers = await self.publication_workers(b)
         joining = getattr(self, "push_bases", {}) if controller and not require_all else {}
         if controller and not require_all and getattr(self, "catching_up", ()):
             workers = {worker: row for worker, row in workers.items()
@@ -832,7 +836,10 @@ class CheckpointHelper:
                     and getattr(self, "archive", None)
                     and self.config.get("replication_policy", "available-peers") == "available-peers"):
                 transfer_budget = ACTIVE_PEER_TRANSFER_BUDGET_S
-            reply = await asyncio.wait_for(replicate(publication, targets, transfer_budget=transfer_budget), timeout)
+            # An expired join budget cancels the inner stage. Keep the outer
+            # timeout distinct from caller cancellation without changing it.
+            with metrics.checkpoint_stage("replicate_attempt"):
+                reply = await asyncio.wait_for(replicate(publication, targets, transfer_budget=transfer_budget), timeout)
             self.replication="complete" if len(targets)+1==len(self.config["replica_workers"]) else "degraded"
         except CustodyPending:
             raise
@@ -855,7 +862,8 @@ class CheckpointHelper:
                     if base is not None:
                         self.join_probes[failed_peer["worker_id"]] = (
                             self.replica_key(b, failed_peer), time.monotonic() + CATCHUP_LARGE_PROBE_S, base["sequence"])
-                current_workers = await self.publication_workers(b, refresh=True)
+                with metrics.checkpoint_stage("membership_refresh"):
+                    current_workers = await self.publication_workers(b, refresh=True)
                 acknowledged_targets = [row for worker,row in current_workers.items()
                                         if worker != self.config["worker_id"] and row != failed_peer and not (
                                             (worker, row["worker_incarnation"]) in joining and
@@ -886,53 +894,58 @@ class CheckpointHelper:
                 # If metadata-only admission was rejected or its reply was lost,
                 # use the same signed packet after refreshing membership. Never
                 # advance locally on an ambiguous coordinator response.
-                reply = await replicate(publication, acknowledged_targets)
+                with metrics.checkpoint_stage("replicate_attempt"):
+                    reply = await replicate(publication, acknowledged_targets)
                 self.replication = ("complete" if len(acknowledged_targets) + 1 ==
                     len(self.config["replica_workers"]) else "degraded")
             else:
                 # Retrying this immutable physical snapshot cannot replay a command.
-                reply=await self.transport.request("/api/service-checkpoints/replicate",
-                                                   dict(body,targets=[]))
+                with metrics.checkpoint_stage("replicate_attempt"), metrics.checkpoint_stage("replicate_request"):
+                    reply=await self.transport.request("/api/service-checkpoints/replicate",
+                                                       dict(body,targets=[]))
                 self.replication="degraded"
                 acknowledged_targets = []
         finally:
             if archive_probe is not None:
                 archive_probe.cancel()
                 await asyncio.gather(archive_probe, return_exceptions=True)
-        await self.validate(b)
-        reference = checkpoint_ref(packet)
-        if (reply.get("binding")!=b or not same_ref(reply.get("head"),reference)
-                or not same_ref(reply.get("checkpoint"), reference)
-                or reply["head"].get("boot_epoch")!=b["boot_epoch"]):
-            raise Fault("Witness did not acknowledge this exact durable checkpoint",503)
-        acknowledgements = reply.get("acknowledgements", [])
-        expected = {(target["worker_id"], target["worker_incarnation"])
-                    for target in acknowledged_targets}
-        actual = set()
-        for acknowledgement in acknowledgements:
-            key = (acknowledgement.get("worker_id"), acknowledgement.get("worker_incarnation"))
-            if (key in actual or acknowledgement.get("durable") is not True or
-                    not same_ref(acknowledgement.get("checkpoint"), reference)):
-                raise Fault("Witness returned an invalid durable replica acknowledgement", 503)
-            actual.add(key)
-        if actual != expected:
-            raise Fault("Witness acknowledgement set differs from requested replicas", 503)
-        if getattr(self, "catching_up", ()) and not require_all:
-            self.catching_up.difference_update(actual)
-            for identity in actual:
-                self.push_bases.pop(identity, None)
-            if self.catching_up:
-                self.replication = "catching_up"
-        if not acknowledged_targets and not getattr(self, "catching_up", ()):
-            self.replica_blocks.clear()
-        refs = state_blocks(packet["payload"]["state"]) if acknowledged_targets else None
-        if refs is not None:
-            self.replica_blocks = {self.replica_key(b, target): set(refs)
-                                   for target in acknowledged_targets}
-        archived = (not acknowledged_targets and getattr(self, "archive_recoverable", None)
-                    == (b, reference))
-        if archived and reply.get("owner_only_witness_reference") is not True:
-            raise CustodyPending()
+        # A transport reply is not a durable publication. Record acceptance
+        # separately, retaining the exact existing checks and their ordering.
+        with metrics.checkpoint_stage("witness_validation"):
+            await self.validate(b)
+            reference = checkpoint_ref(packet)
+            if (reply.get("binding")!=b or not same_ref(reply.get("head"),reference)
+                    or not same_ref(reply.get("checkpoint"), reference)
+                    or reply["head"].get("boot_epoch")!=b["boot_epoch"]):
+                raise Fault("Witness did not acknowledge this exact durable checkpoint",503)
+            acknowledgements = reply.get("acknowledgements", [])
+            expected = {(target["worker_id"], target["worker_incarnation"])
+                        for target in acknowledged_targets}
+            actual = set()
+            for acknowledgement in acknowledgements:
+                key = (acknowledgement.get("worker_id"), acknowledgement.get("worker_incarnation"))
+                if (key in actual or acknowledgement.get("durable") is not True or
+                        not same_ref(acknowledgement.get("checkpoint"), reference)):
+                    raise Fault("Witness returned an invalid durable replica acknowledgement", 503)
+                actual.add(key)
+            if actual != expected:
+                raise Fault("Witness acknowledgement set differs from requested replicas", 503)
+            if getattr(self, "catching_up", ()) and not require_all:
+                self.catching_up.difference_update(actual)
+                for identity in actual:
+                    self.push_bases.pop(identity, None)
+                if self.catching_up:
+                    self.replication = "catching_up"
+            if not acknowledged_targets and not getattr(self, "catching_up", ()):
+                self.replica_blocks.clear()
+            refs = state_blocks(packet["payload"]["state"]) if acknowledged_targets else None
+            if refs is not None:
+                self.replica_blocks = {self.replica_key(b, target): set(refs)
+                                       for target in acknowledged_targets}
+            archived = (not acknowledged_targets and getattr(self, "archive_recoverable", None)
+                        == (b, reference))
+            if archived and reply.get("owner_only_witness_reference") is not True:
+                raise CustodyPending()
         if controller:
             await asyncio.to_thread(self.store.published, reference, transfer_binding=b,
                                     lagging=bool(getattr(self, "catching_up", ())))
