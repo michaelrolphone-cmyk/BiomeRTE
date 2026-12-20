@@ -264,15 +264,35 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
       const foundation=parts.find(item=>item.k==='Foundation').o;
       assert.equal(foundation.material.length,2);
       assert.ok(foundation.material.every(m=>!m.transparent&&m.opacity===1));
-      const {uv,position}=foundation.geometry.attributes;
-      assert.equal(uv.count,position.count);
-      assert.ok(uv.array.every(Number.isFinite));
-      // Both the chest and each separate leg panel carry an edge and an opaque centre.
-      for(const [start,end] of [[0,5525],[5525,7767],[7767,10009]]){
-        const v=Array.from({length:end-start},(_,i)=>uv.getY(start+i));
-        assert.ok(Math.min(...v)<.15&&Math.max(...v)>.9);
+      assert.equal(foundation.material[1].map,null);
+      const bands=[];
+      model.traverse(o=>{if(o.userData.system==='Lace')bands.push(o)});
+      assert.equal(bands.length,4);
+      assert.deepEqual(new Set(bands.map(o=>o.parent.name)),new Set(['Surface','Foundation','CoveredL','CoveredR']));
+      for(const band of bands){
+        const {uv,position}=band.geometry.attributes;
+        assert.equal(uv.count,position.count);
+        assert.ok(uv.array.every(Number.isFinite)&&position.array.every(Number.isFinite));
+        assert.equal(band.skeleton,band.parent.skeleton);
+        assert.equal(band.morphTargetInfluences,band.parent.morphTargetInfluences);
+        assert.ok(band.material.alphaTest>0);
+        const v=Array.from({length:uv.count},(_,i)=>uv.getY(i));
+        assert.ok(Math.min(...v)<.12&&Math.max(...v)>.9);
       }
-      assert.equal(uv.getX(84)-uv.getX(0),24);
+      // Flex the knees and compare against the actual moving thigh seam.
+      // The textile should stand just above the skin through the bend.
+      for(const progress of [.1,.5,.96]){
+        render({...bed,action:'sit',posture:'standing',progress});
+        for(const band of bands.filter(b=>b.parent.name.startsWith('Covered'))){
+          const {uv}=band.geometry.attributes;
+          const i=Array.from({length:uv.count},(_,i)=>i).find(i=>
+            Math.abs(uv.getY(i)-.11)<.0001&&uv.getX(i)===0);
+          const trim=band.localToWorld(band.getVertexPosition(i,new Vector3()));
+          const seam=band.parent.localToWorld(band.parent.getVertexPosition(1520,new Vector3()));
+          const gap=trim.distanceTo(seam);
+          assert.ok(gap>.0002&&gap<.0012,'lace offset from skin '+gap);
+        }
+      }
       assert.equal(new Set(foundation.geometry.userData.sourceTriangles).size,foundation.geometry.index.count/3);
       const state={x:-.6,z:.3,yaw:.62,outfit:'Blush'};
       for(let n=0;n<5;n++)render(state);

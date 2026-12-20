@@ -5,78 +5,132 @@ const vec=(...args)=>new T.Vector3(...args);
 const smooth=(a,b,t)=>T.MathUtils.smoothstep(t,a,b);
 const on=(a,b,c,d,t)=>smooth(a,b,t)*(1-smooth(c,d,t));
 
-// Sew the pattern into material coordinates once. The skin and the jersey
-// share edge vertices, so only the opaque jersey material samples this UV set.
-function laceCoordinates(g,labels,jersey){
-  const {position:p,bindingSeam}=g.attributes;
-  if(!bindingSeam||labels?.length!==3||labels[0][0]!=='Torso foundation'||
-      labels[0][2]!==65*85||!labels.slice(1).every(([name,,n])=>name.startsWith('Pelvic foundation.')&&n===2242)||
-      p.count!==65*85+2*2242)return null;
-  const uv=new T.BufferAttribute(new Float32Array(p.count*2),2);
-  const point=i=>vec().fromBufferAttribute(p,i);
-  const near=(v,edge)=>{
-    let d=Infinity;
-    for(const b of edge)d=Math.min(d,b.distanceToSquared(v));
-    return Math.sqrt(d);
+// Extend the lace onto adjacent skin. Retain the skin weights and the
+// solver's final positions so the real surface shows through each opening.
+function edging(parent,material,name,coordinates,end){
+  const source=parent.geometry,idx=source.index.array;
+  const ids=[],uv=[],triangles=[],remap=new Map();
+  const at=i=>{
+    if(!remap.has(i)){
+      remap.set(i,ids.length);
+      ids.push(i);
+      uv.push(coordinates[2*i],T.MathUtils.clamp(.11+.87*coordinates[2*i+1],.002,.997));
+    }
+    return remap.get(i);
   };
-  const set=(i,around,distance)=>uv.setXY(i,around,
-    T.MathUtils.clamp(.11+.88*distance/.024,.02,.96));
-  // The duplicated back seam closes after 24 repeats. Follow the cut
-  // neckline as it curves from the front to the lower back.
-  const chest=labels[0][2],width=84;
-  const loops=Array.from({length:width},()=>[]);
-  for(let i=0;i<chest;i++)if(bindingSeam.getX(i))loops[(i%85)%width].push(p.getY(i));
-  if(loops.some(edge=>!edge.length))return null;
-  // Follow the cut in material space. Interpolating the binding height
-  // removes stair steps at diagonal cuts, even under close-up lighting.
-  const heights=loops.map(edge=>[Math.min(...edge),Math.max(...edge)]);
-  const curve=heights.map(([lo,hi],i)=>{
-    const l=heights[(i+width-1)%width],r=heights[(i+1)%width];
-    return [(l[0]+lo*2+r[0])/4,(l[1]+hi*2+r[1])/4];
-  });
-  const dye=new T.Color(),ivory=new T.Color(jersey);
-  const rim=g.attributes.edgeSample.clone();
-  for(let i=0;i<chest;i++){
-    const col=i%85,[lo,hi]=curve[col%width],y=p.getY(i);
-    const d=Math.min(y-lo,hi-y);
-    set(i,24*col/width,d-.0038);
-    // Extend a narrow, opaque selvedge across the triangle boundary.
-    // Only the adjacent rim samples it. Never remove a jersey triangle.
-    const f=smooth(-.0048,-.001,d);
-    if(f>0){
-      dye.fromBufferAttribute(rim,i).lerp(ivory,f);
-      rim.setXYZ(i,dye.r,dye.g,dye.b);
-    }
+  for(let j=0;j<end;j+=3){
+    const a=idx[j],b=idx[j+1],c=idx[j+2];
+    if(2*Math.max(a,b,c)>=coordinates.length||
+       Math.max(coordinates[a*2+1],coordinates[b*2+1],coordinates[c*2+1])<-.1)continue;
+    if(Math.min(coordinates[a*2+1],coordinates[b*2+1],coordinates[c*2+1])>1)continue;
+    triangles.push(at(a),at(b),at(c));
   }
-  g.setAttribute('color',rim);
-  let start=chest;
-  for(const [,,count] of labels.slice(1)){
-    const leg=Array.from({length:80},(_,j)=>point(start+j));
-    const center=leg.reduce((v,q)=>v.add(q),vec()).divideScalar(leg.length);
-    const top=p.getY(start+count-1);
-    for(let i=start;i<start+count;i++){
-      const q=point(i),waist=top-q.y,opening=near(q,leg);
-      // Mirror a symmetric repeat along the back of each opening. This
-      // avoids a UV wrap across the triangles of the closed leg loop.
-      const angle=opening<waist?
-        8*Math.atan2(Math.abs(q.x-center.x),q.z-center.z):
-        14*Math.atan2(Math.abs(q.x),q.z);
-      set(i,angle/Math.PI,Math.max(0,Math.min(waist,opening)));
-    }
-    start+=count;
+  if(!triangles.length)return;
+  const g=new T.BufferGeometry();
+  g.setIndex(triangles);
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  const positions=new T.Float32BufferAttribute(new Float32Array(ids.length*3),3).setUsage(T.DynamicDrawUsage);
+  const normals=new T.Float32BufferAttribute(new Float32Array(ids.length*3),3).setUsage(T.DynamicDrawUsage);
+  g.setAttribute('position',positions);g.setAttribute('normal',normals);
+  // The upper legs also have shape keys driven by knee flexion.
+  g.morphTargetsRelative=source.morphTargetsRelative;
+  for(const k of ['position','normal']){
+    if(source.morphAttributes[k])g.morphAttributes[k]=source.morphAttributes[k].map(from=>{
+      const to=new T.Float32BufferAttribute(new Float32Array(ids.length*3),3);
+      ids.forEach((id,i)=>to.setXYZ(i,from.getX(id),from.getY(id),from.getZ(id)));
+      return to;
+    });
   }
-  return uv;
+  const lace=parent.isSkinnedMesh?new T.SkinnedMesh(g,material):new T.Mesh(g,material);
+  if(parent.morphTargetInfluences)lace.morphTargetInfluences=parent.morphTargetInfluences;
+  if(parent.isSkinnedMesh){
+    for(const k of ['skinIndex','skinWeight']){
+      const from=source.attributes[k],to=k==='skinIndex'?
+        new T.Uint16BufferAttribute(new Uint16Array(ids.length*4),4):
+        new T.Float32BufferAttribute(new Float32Array(ids.length*4),4);
+      ids.forEach((id,i)=>to.setXYZW(i,from.getX(id),from.getY(id),from.getZ(id),from.getW(id)));
+      g.setAttribute(k,to);
+    }
+    lace.bindMode=parent.bindMode;
+    lace.bind(parent.skeleton,parent.bindMatrix);
+  }
+  lace.name=name;
+  lace.userData.system='Lace';
+  lace.frustumCulled=false;
+  lace.castShadow=lace.receiveShadow=true;
+  lace.raycast=()=>{};
+  parent.add(lace);
+  const {position,normal}=source.attributes;
+  const p=vec(),n=vec();
+  function follow(){
+    for(let i=0;i<ids.length;i++){
+      n.fromBufferAttribute(normal,ids[i]).normalize();
+      p.fromBufferAttribute(position,ids[i]).addScaledVector(n,.00065);
+      positions.setXYZ(i,p.x,p.y,p.z);
+      normals.setXYZ(i,n.x,n.y,n.z);
+    }
+    positions.needsUpdate=normals.needsUpdate=true;
+  }
+  follow();
+  return follow;
 }
 
-// One repeat of scalloped cord, picots, embroidered petals and diamond net.
-// The net is stitched over solid fabric. No alpha holes or extra geometry.
+function fitLace(list,foundation,labels){
+  const g=foundation.geometry,{position:p,bindingSeam}=g.attributes;
+  const surface=list.find(it=>it.k==='Surface'&&it.labels?.[0]?.[0]==='Midriff')?.o;
+  const legs=['L','R'].map(side=>list.find(it=>it.k==='Covered'+side)?.o);
+  // Older kits have different skin loops. Leave their solid base intact.
+  if(!bindingSeam||labels?.[0]?.[0]!=='Torso foundation'||labels[0][2]!==65*85||
+      p.count!==10009||surface?.geometry.attributes.position.count!==17680||
+      legs.some(o=>o?.geometry.attributes.position.count!==1600))return;
+  const loops=Array.from({length:84},()=>[]);
+  for(let i=0;i<5525;i++)if(bindingSeam.getX(i))loops[i%85%84].push(p.getY(i));
+  if(loops.some(row=>!row.length))return;
+  const heights=loops.map(ys=>[Math.min(...ys),Math.max(...ys)]);
+  const curve=heights.map(([lo,hi],i)=>{
+    const l=heights[(i+83)%84],r=heights[(i+1)%84];
+    return [(l[0]+2*lo+r[0])/4,(l[1]+2*hi+r[1])/4];
+  });
+  const torso=new Float32Array(5525*2);
+  for(let i=0;i<5525;i++){
+    const col=i%85,[lo,hi]=curve[col%84],y=p.getY(i);
+    torso[2*i]=16*col/84;
+    const distance=Math.max(lo-y,y-hi)+.00055;
+    torso[2*i+1]=distance/.027;
+  }
+  const material=new T.MeshStandardMaterial({name:'Ivory openwork lace',side:T.DoubleSide,
+    alphaTest:.28,roughness:.78});
+  if(typeof document!=='undefined'){
+    const tile=new T.CanvasTexture(laceTile(document.createElement('canvas')));
+    tile.name='Lace thread and open mesh';tile.wrapS=T.RepeatWrapping;
+    tile.flipY=false;tile.colorSpace=T.SRGBColorSpace;tile.anisotropy=4;
+    material.map=tile;material.bumpMap=tile;material.bumpScale=.00028;
+  }else material.visible=false;
+  const bands=[edging(foundation,material,'Neckline and underband',torso,g.index.count)];
+  for(const parent of [surface,...legs]){
+    const leg=parent!==surface,width=leg?80:85;
+    const geo=parent.geometry,pos=geo.attributes.position;
+    const uv=new Float32Array(pos.count*2);
+    for(let i=0;i<pos.count;i++){
+      const col=i%width;
+      // Mirror at the closed leg seam. The waist has a duplicate back column.
+      uv[i*2]=leg?10*Math.min(col,80-col)/80:18*col/84;
+      uv[i*2+1]=leg?(pos.getY(1520+col)-pos.getY(i))/.026:(pos.getY(i)-pos.getY(col))/.029;
+    }
+    bands.push(edging(parent,material,leg?parent.name+' leg opening':'Waist',uv,leg?geo.index.count:17304*3));
+  }
+  return ()=>{for(const follow of bands)follow?.()};
+}
+
+// Transparent between the twisted cords, picots, eyelets and net threads.
+// The same alpha-tested texture is exported by the photo and video studio.
 function laceTile(canvas){
   canvas.width=canvas.height=512;
-  const ctx=canvas.getContext('2d',{alpha:false});
-  ctx.fillStyle='#ffffff';ctx.fillRect(0,0,512,512);
-  ctx.translate(0,51);ctx.scale(1,.88);
+  const ctx=canvas.getContext('2d');
+  ctx.clearRect(0,0,512,512);
+  ctx.translate(0,31);ctx.scale(1,1.12);
   ctx.lineJoin=ctx.lineCap='round';
-  const ink='#926a70',thread='#fff8e9';
+  const ink='#dfcbb8',thread='#fffdf5';
   function cord(width,color,highlight=0){
     ctx.lineWidth=width;ctx.strokeStyle=color;ctx.stroke();
     if(highlight){ctx.lineWidth=highlight;ctx.strokeStyle=thread;ctx.stroke()}
@@ -89,12 +143,11 @@ function laceTile(canvas){
   }
   ctx.save();
   arch(163);ctx.lineTo(512,0);ctx.lineTo(0,0);ctx.closePath();ctx.clip();
-  ctx.fillStyle='#e1c1bb';ctx.fillRect(0,0,512,350);
   ctx.beginPath();
-  for(let x=-512;x<=1024;x+=32){
+  for(let x=-512;x<=1024;x+=64){
     ctx.moveTo(x,0);ctx.lineTo(x+320,400);ctx.moveTo(x,0);ctx.lineTo(x-320,400);
   }
-  cord(4,'#fff0df');
+  cord(6,'#fff9ee');
   ctx.restore();
   arch(127);cord(12,ink,6);
   arch(163);cord(18,ink,9);
@@ -102,7 +155,7 @@ function laceTile(canvas){
     const t=(i+.5)/19,u=1-t;
     const x=3*u*u*t*64+3*u*t*t*448+512*t*t*t,y=163+666*u*t;
     loop(x,y+12,9,15,Math.atan2(666*(1-2*t),192+1920*u*t));
-    cord(7,'#ab8081',3);
+    cord(8,ink,4);
   }
   for(const x of [0,512]){
     loop(x,95,54,47);cord(17,ink,9);
@@ -118,7 +171,7 @@ function laceTile(canvas){
     cord(16,ink,9);
   }
   loop(256,161,22,22);ctx.fillStyle=thread;ctx.fill();cord(9,ink);
-  ctx.beginPath();ctx.moveTo(0,21);ctx.lineTo(512,21);cord(44,'#bc9290',24);
+  ctx.beginPath();ctx.moveTo(0,21);ctx.lineTo(512,21);cord(60,ink,40);
   ctx.setLineDash([13,7]);cord(5,ink);ctx.setLineDash([]);
   return canvas;
 }
@@ -138,19 +191,10 @@ export function prepareLining(kit,list){
       m.transparent=false;m.opacity=1;m.alphaTest=0;m.side=T.DoubleSide;
       m.map=null;
     }
-    rim.name='Shoulder and waist';rim.color.set(0xffffff);rim.vertexColors=true;rim.roughness=.81;
+    rim.name='Shoulder and waist';rim.color.set(0xffffff);rim.vertexColors=true;rim.roughness=.69;
     base.name='Ivory jersey';base.color.set(kit.jersey);base.vertexColors=false;base.roughness=.81;
-    const uv=laceCoordinates(g,labels,kit.jersey);
-    if(uv){
-      g.setAttribute('uv',uv);
-      if(typeof document!=='undefined'){
-        const tile=new T.CanvasTexture(laceTile(document.createElement('canvas')));
-        tile.name='Scalloped ivory lace';tile.wrapS=T.RepeatWrapping;
-        tile.flipY=false;tile.colorSpace=T.SRGBColorSpace;tile.anisotropy=4;
-        base.map=tile;base.bumpMap=tile;base.bumpScale=.00032;
-      }
-    }
     o.material=[rim,base];
+    return fitLace(list,o,labels);
   }
 }
 

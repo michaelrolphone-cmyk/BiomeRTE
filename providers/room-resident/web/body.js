@@ -751,7 +751,7 @@ async function bindPortrait(gltf,physics,kit){
     if(!systems.has(key))throw Error('Missing Portrait mesh '+key);
   }
   const skin=bindSkin(model,{},true);
-  prepareLining(kit,list);
+  const followLace=prepareLining(kit,list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
   const joints=sim.joints,face=sim.lip;
   if(!face?.morphTargetInfluences)throw Error('Missing Portrait expression mesh');
@@ -875,6 +875,7 @@ async function bindPortrait(gltf,physics,kit){
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
       sim.deform(true,coat);
+      followLace?.();
       facial?.apply(state,time);
       fabric?.finish(state,t,dt);
     }finally{
