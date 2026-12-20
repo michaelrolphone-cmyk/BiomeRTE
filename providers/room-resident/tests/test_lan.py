@@ -1,4 +1,5 @@
 """Exercise the owner HTTPS boundary with disposable credentials and a real room server."""
+from contextlib import closing
 import hashlib
 import http.client
 import ipaddress
@@ -8,6 +9,7 @@ from pathlib import Path
 import ssl
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -104,6 +106,130 @@ class ProxyTests(unittest.TestCase):
             return response.status, response.read()
         finally:
             conn.close()
+
+    def local_request(self, method, path, role, body=None, **headers):
+        headers['Authorization']='Bearer '+self.resident.keys[role]
+        with closing(http.client.HTTPConnection(*self.local.server_address,timeout=5)) as conn:
+            conn.request(method,path,body,headers)
+            response=conn.getresponse()
+            return response.status,response.read()
+
+    def test_observer_is_owner_demand_and_loopback_renderer_only(self):
+        route='/api/observer'
+        controls=dict(lens='room',yaw=0,pitch=0,zoom=1,aspect=1.5)
+        body=json.dumps(controls)
+        for role in (None,'phone','renderer'):
+            self.assertEqual(self.call(route,role,body)[0],401)
+        for role in ('phone','renderer'):
+            self.assertEqual(self.local_request('POST',route,role,body)[0],403)
+        for role in ('phone','owner'):
+            self.assertEqual(self.local_request('PUT',route,role,b'image')[0],403)
+        self.assertIsNone(lan.owner_route('PUT',route))
+        self.assertEqual(self.call(route)[0],404)
+        self.assertEqual(self.call(route,body=body,Origin='https://foreign.invalid')[0],403)
+        for bad in ({},{'lens':'room'},dict(controls,id='forged'),dict(controls,lens='private'),
+                    dict(controls,yaw=True),dict(controls,pitch='1'),dict(controls,aspect=None),
+                    dict(controls,zoom=float('nan')),dict(controls,yaw=float('inf')),
+                    dict(controls,yaw=-3.143),dict(controls,pitch=1.501),dict(controls,zoom=3.01),
+                    dict(controls,aspect=.44),dict(controls,aspect=2.51)):
+            self.assertEqual(self.call(route,body=json.dumps(bad))[0],409)
+
+    def test_observer_steering_expiry_and_revision(self):
+        resident=self.resident
+        route='/api/observer'
+        controls=dict(lens='room',yaw=0,pitch=0,zoom=1,aspect=1.5)
+        image=b'\xff\xd8observer\xff\xd9'
+        def demand():
+            return json.loads(self.local_request('GET','/api/state','renderer')[1]).get('observer')
+        def upload(key,revision='base',jpeg=image):
+            return self.local_request('PUT',route,'renderer',jpeg,
+                **{'X-Observer':key,'X-View':'','X-Room-Revision':revision})[0]
+        with patch.multiple(resident,observer=None,observer_until=0,observer_frame=None), \
+             patch.object(server,'time',wraps=time) as clock, \
+             closing(http.client.HTTPSConnection(*self.proxy.server_address,timeout=5,context=self.context)) as conn:
+            def poll(expected=None):
+                conn.request('POST',route,json.dumps(controls),{'Authorization':'Bearer '+resident.keys['owner']})
+                response=conn.getresponse()
+                data=response.read()
+                self.assertEqual(response.status,200)
+                self.assertFalse(response.will_close)
+                self.assertEqual(response.getheader('Content-Type'),'image/jpeg' if expected else 'application/json')
+                self.assertEqual(response.getheader('Cache-Control'),'no-store')
+                if expected:self.assertEqual(data,expected)
+                else:self.assertEqual(json.loads(data),{'waiting':True})
+            clock.monotonic.return_value=10
+            self.assertIsNone(demand())
+            poll()
+            connection=conn.sock
+            first=demand()
+            key=first.pop('id')
+            self.assertEqual(first,controls)
+            self.assertNotIn('observer',json.loads(self.call('/api/state')[1]))
+            self.assertNotIn('observer',resident.world.s)
+            controls.update(yaw=-3.142,pitch=1.5,zoom=.4,aspect=2.5)
+            poll()
+            self.assertEqual(demand(),dict(controls,id=key))
+            self.assertEqual(upload(key,jpeg=b'bad'),409)
+            self.assertEqual(upload(key,'previous'),409)
+            self.assertEqual(upload(key),200)
+            controls.update(yaw=3.142,pitch=-1.5,zoom=3,aspect=.45)
+            clock.monotonic.return_value=12
+            poll(image)
+            self.assertIs(connection,conn.sock)
+            clock.monotonic.return_value=12.01
+            poll()
+            self.assertEqual(upload(key),200)
+            with patch.dict(resident.world.s,roomRevision='next'):
+                poll()
+                self.assertEqual(upload(key),409)
+                self.assertEqual(upload(key,'next'),200)
+                poll(image)
+            for lens in ('follow','phone','eyes','room'):
+                controls['lens']=lens
+                poll()
+                self.assertEqual(upload(key),409)
+                key=demand()['id']
+                self.assertEqual(upload(key),200)
+                poll(image)
+            clock.monotonic.return_value=15.02
+            self.assertIsNone(demand())
+            self.assertIsNone(resident.observer_frame)
+            self.assertEqual(upload(key),409)
+            poll()
+            self.assertNotEqual(key,demand()['id'])
+            self.assertIsNone(resident.frame)
+            self.assertIsNone(resident.eye)
+
+    def test_observer_rechecks_phone_texture_on_upload_and_delivery(self):
+        resident=self.resident
+        view='e'*64
+        controls=json.dumps(dict(lens='room',yaw=0,pitch=0,zoom=1,aspect=1))
+        route='/api/observer'
+        image=b'\xff\xd8observer\xff\xd9'
+        def poll():return self.call(route,body=controls)[1]
+        def upload(texture):
+            return self.local_request('PUT',route,'renderer',image,
+                **{'X-Observer':resident.observer['id'],'X-Room-Revision':'base','X-View':texture})[0]
+        with patch.multiple(resident,observer=None,observer_until=0,observer_frame=None,
+                            screen=b'screen',screen_view=view,screen_at=time.time()), \
+             patch.object(resident.world.device,'current') as current:
+            self.assertEqual(json.loads(poll()),{'waiting':True})
+            for invalid in (None,dict(view=view,sensitive=True),dict(view='d'*64,sensitive=False)):
+                current.return_value=dict(view=view,sensitive=False)
+                self.assertEqual(upload('invalid'),409)
+                self.assertEqual(upload('d'*64),409)
+                self.assertEqual(upload(view),200)
+                self.assertEqual(poll(),image)
+                current.return_value=invalid
+                self.assertEqual(json.loads(poll()),{'waiting':True})
+                self.assertEqual(upload(view),409)
+                self.assertEqual(upload(''),200)  # the Android texture was omitted
+                self.assertEqual(poll(),image)
+            current.return_value=dict(view=view,sensitive=False)
+            self.assertEqual(upload(view),200)
+            resident.screen_at-=13
+            self.assertEqual(json.loads(poll()),{'waiting':True})
+            self.assertEqual(upload(view),409)
 
     def test_one_time_pair(self):
         token = lan.invite(self.data)

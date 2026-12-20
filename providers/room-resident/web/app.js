@@ -45,10 +45,17 @@ async function start(){
     watchOwner();
   }
   screen();
+  // Use the Mac's existing live renderer on Android. This path needs neither
+  // WebGL nor the private model, decompressor or Web Crypto on the handset.
+  if(!source && (navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent)
+      || !window.WebGL2RenderingContext || !window.crypto?.subtle || !window.DecompressionStream)){
+    return observeRoom();
+  }
+  if(!source)$('#view').addEventListener('webglcontextlost',observeRoom,{once:true});
   try{await mount()}
   catch(e){
     console.error(e);
-    if(!source)sceneStatus('3D view unavailable. Reload to try again.');
+    if(!source)observeRoom();
   }
 }
 function controls(){
@@ -499,6 +506,95 @@ function sceneStatus(message){
   $('#world-status').hidden=!message;
   $('#world-status').textContent=message;
 }
+let observing=false;
+async function observeRoom(){
+  if(source||observing)return;
+  observing=true;
+  refreshRig=updateTexture=undefined;
+  rig='Mac · Live';
+  const image=$('#observer'),world=$('#world');
+  $('#view').hidden=true;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const fingers=new Map();
+  let yaw=0,pitch=0,zoom=1,frame,epoch=0;
+  function clearFrame(){
+    epoch++;
+    image.hidden=true;
+    image.removeAttribute('src');
+    if(frame)URL.revokeObjectURL(frame);
+    frame=undefined;
+  }
+  function waiting(){
+    clearFrame();
+    sceneStatus('Connecting to the Mac’s live view…');
+  }
+  waiting();
+  for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
+    lens=b.dataset.view;
+    yaw=pitch=0;zoom=1;fingers.clear();
+    for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
+    waiting();
+  };
+  const movable=()=>lens==='room'||lens==='follow';
+  function distance(){
+    const [a,b]=fingers.values();
+    return Math.max(1,Math.hypot(a.x-b.x,a.y-b.y));
+  }
+  image.onpointerdown=e=>{
+    if(!movable()||fingers.size>=2)return;
+    image.setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  };
+  image.onpointermove=e=>{
+    const last=fingers.get(e.pointerId);
+    if(!last)return;
+    const before=fingers.size===2?distance():0;
+    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(before)zoom=clamp(zoom*distance()/before,.4,3);
+    else{
+      yaw-=(e.clientX-last.x)*Math.PI*2/image.clientWidth;
+      yaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));
+      pitch=clamp(pitch+(e.clientY-last.y)*Math.PI/image.clientHeight,-1.5,1.5);
+    }
+  };
+  image.onpointerup=image.onpointercancel=image.onlostpointercapture=e=>fingers.delete(e.pointerId);
+  image.onwheel=e=>{
+    if(!movable())return;
+    e.preventDefault();
+    zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.4,3);
+  };
+  document.addEventListener('visibilitychange',()=>{
+    fingers.clear();
+    if(document.hidden)clearFrame();else waiting();
+  });
+  // Keep one request in flight. Switching cameras discards late frames.
+  while(true){
+    if(document.hidden){await wait(300);continue}
+    const ticket=epoch,start=performance.now();
+    const aspect=clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
+    let next;
+    try{
+      const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({lens,yaw,pitch,zoom,aspect})});
+      if(ticket!==epoch)continue;
+      if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
+        next=URL.createObjectURL(await r.blob());
+        const decoded=new Image();decoded.src=next;
+        await decoded.decode();
+        if(ticket!==epoch)continue;
+        const old=frame;
+        frame=next;next=undefined;
+        image.src=frame;image.hidden=false;
+        if(old)URL.revokeObjectURL(old);
+        sceneStatus('');
+      }else if(frame)waiting();
+    }catch{
+      if(ticket===epoch){clearFrame();sceneStatus('Reconnecting to the Mac’s live view…')}
+      await wait(650);
+    }finally{if(next)URL.revokeObjectURL(next)}
+    await wait(Math.max(10,100-(performance.now()-start)));
+  }
+}
 function clearScreen(){
   if(screenUrl)URL.revokeObjectURL(screenUrl);
   screenUrl=screenView=undefined;
@@ -511,7 +607,7 @@ const canShow=()=>s.screen&&!s.handset?.sensitive;
 async function screen(){
   while(true){
     let u;
-    if(canShow())try{
+    if(canShow()&&(!observing||tab==='display'))try{
       const view=s.handset?.view;
       const r=await api('/api/screen.png'),id=r.headers.get('X-View')||view;
       u=URL.createObjectURL(await r.blob());
@@ -669,7 +765,7 @@ async function mount(){
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
   };
   let drawn;
-  function draw(which){
+  function draw(which,demand){
     const c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
     const aspect=canvas.width/canvas.height;
     const w=which==='phone'?Math.min(canvas.width,canvas.height*9/16):canvas.width;
@@ -680,7 +776,7 @@ async function mount(){
       body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
       room.update(s,s.clock);setLens(phone,body,s);drawn=s;
     }
-    if(c===close)track();
+    if(demand)observerPose(demand,aspect);else if(c===close)track();
     const d=renderer.getPixelRatio();
     renderer.setViewport(0,0,canvas.width/d,canvas.height/d);
     renderer.setScissorTest(false);renderer.clear();
@@ -688,6 +784,8 @@ async function mount(){
     renderer.render(scene,c);
   }
   async function capture(which){
+    // Observer frames share the WebGL context, never the phone's framing.
+    if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
     draw(which);
     const revision=s.roomRevision;
     const action=s.shutter?s.actionId:'';
@@ -695,23 +793,64 @@ async function mount(){
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers:{'X-Room-Revision':revision,'X-Action':action,'X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')}});
   }
-  let lastRevision,lastEye=-1e4,lastFrame=0;
+  function observerPose(demand,aspect){
+    if(demand.lens!=='room'&&demand.lens!=='follow')return;
+    const face=demand.lens==='follow',c=face?close:cam,control=face?follow:orbit;
+    // Offsets are absolute relative to the current, animated subject.
+    // Rebuild the starting orbit so holding a drag does not accumulate spin.
+    if(face){centerFollow=true;track()}
+    else c.position.set(-.67,2.88,Math.max(5.95,7.12/aspect));
+    const delta=c.position.clone().sub(control.target);
+    const polar=new T.Spherical().setFromVector3(delta);
+    const clamp=T.MathUtils.clamp;
+    polar.theta+=demand.yaw||0;
+    polar.phi=clamp(polar.phi-(demand.pitch||0),control.minPolarAngle,control.maxPolarAngle);
+    polar.makeSafe();
+    polar.radius=clamp(Math.min(control.maxDistance,polar.radius)/(demand.zoom||1),
+      control.minDistance,control.maxDistance);
+    c.position.copy(control.target).add(delta.setFromSpherical(polar));
+    c.lookAt(control.target);c.aspect=aspect;c.updateProjectionMatrix();
+  }
+  let observerBusy=false;
+  async function observe(demand){
+    if(observerBusy||!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
+    observerBusy=true;
+    try{
+      if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
+      const view=screenView||'',revision=s.roomRevision;
+      const aspect=T.MathUtils.clamp(demand.aspect||1,.45,2.5);
+      const w=Math.round(900*Math.min(aspect,1)),h=Math.round(900/Math.max(aspect,1));
+      if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
+      draw(demand.lens,demand);
+      const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.86));
+      if(!frame||s.observer?.id!==demand.id||s.roomRevision!==revision||
+          (screenView||'')!==view||(view&&!canShow()))return;
+      await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(1800),
+        headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view}});
+    }catch(e){
+      // Expired demands and owner disconnects must never stall a shutter.
+      if(!['HTTP 409','HTTP 404'].includes(e.message))console.warn(e);
+    }finally{observerBusy=false}
+  }
+  let lastRevision,lastEye=-1e4,lastFrame=0,lastPhone=-1e4,lastShutter;
   function display(t){
+    if(observing)return;
     requestAnimationFrame(display);
     if(!canvas.clientHeight)return;
     if(t-lastFrame<(s.actionId?30:90))return;
-    lastFrame=t;draw(lens);
+    lastFrame=t;
+    try{draw(lens)}catch(e){console.error(e);observeRoom()}
   }
   while(s.portraitDigest&&!portrait){
     try{await loadPortrait()}
     catch(e){
       console.error(e);
       if(source){setTimeout(()=>location.reload(),12000);return}
-      sceneStatus('3D view unavailable · retrying');
-      await wait(12000);
+      return observeRoom();
     }
   }
   if(!source){
+    if(observing)return;
     sceneStatus('');
     refreshRig=dress;
     dress();
@@ -722,16 +861,24 @@ async function mount(){
     const start=performance.now();
     try{
       await nextState();dress();
-      await capture('phone');
+      const active=s.actionId&&!['sleep','wait'].includes(s.action);
+      if(start-lastPhone>=(active?240:850)||lastRevision!==s.roomRevision||
+          (s.shutter&&s.actionId!==lastShutter)){
+        await capture('phone');lastPhone=start;
+        if(s.shutter)lastShutter=s.actionId;
+      }
       if(start-lastEye>1800 || lastRevision!==s.roomRevision){
         await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
       }
+      if(s.observer)void observe(s.observer);
     }catch(e){
       clearScreen();
       console.warn(e);await wait(1250);
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
-    await wait(Math.max(5,(active?240:850)-(performance.now()-start)));
+    const cadence=active?240:850;
+    const next=s.observer ? start+Math.ceil(cadence/(active?2:8)) : lastPhone+cadence;
+    await wait(Math.max(5,next-performance.now()));
   }
 }
 start();

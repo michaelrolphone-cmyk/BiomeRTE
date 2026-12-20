@@ -27,6 +27,7 @@ from world import World, OUTFITS
 HERE=Path(__file__).resolve().parent
 DEFAULT=Path.home()/'.local/share/biome-room/data'
 CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+OBSERVER_LIMITS={'yaw':(-3.142,3.142),'pitch':(-1.5,1.5),'zoom':(.4,3),'aspect':(.45,2.5)}
 
 def token(data,name):
     path=data/(name+'.token')
@@ -63,6 +64,11 @@ class Resident:
         self.screen_view=None
         self.screen_at=self.eye_at=0
         self.eye_revision=None
+        # Observer pixels belong only to the current owner view, never to
+        # the phone camera, model input, shutter records or saved world.
+        self.observer=None
+        self.observer_until=0
+        self.observer_frame=None
         self.brain={'status':'off'}
         self.rig='waiting'
         self.cycle=None
@@ -73,10 +79,54 @@ class Resident:
                 return self.screen
         return None
 
+    # The caller holds world.lock. A blank view means the renderer used no
+    # Android texture. A textured frame must still match the current safe UI.
+    def observer_safe(self,revision,view):
+        return revision==self.world.s['roomRevision'] and (
+            not view or (view==self.screen_view and self.display(time.time()) is not None))
+
+    def observer_demand(self):
+        now=time.monotonic()
+        if now>=self.observer_until:
+            self.observer=self.observer_frame=None
+        elif self.observer_frame:
+            at,revision,view,_=self.observer_frame
+            if now-at>2 or not self.observer_safe(revision,view):
+                self.observer_frame=None
+        return self.observer
+
+    def observe(self,controls):
+        if (controls.keys()!=OBSERVER_LIMITS.keys()|{'lens'} or
+                controls['lens'] not in ('room','follow','eyes','phone')):
+            raise ValueError('Invalid observer')
+        for key,(low,high) in OBSERVER_LIMITS.items():
+            if type(controls[key]) not in (int,float) or not low<=controls[key]<=high:
+                raise ValueError('Invalid observer control')
+        current=self.observer_demand()
+        # A drag changes the requested pose faster than a JPEG can arrive.
+        # Retain the generation while steering, but never cross camera lenses.
+        if not current or current['lens']!=controls['lens']:
+            self.observer_frame=None
+            generation=secrets.token_hex(16)
+        else:
+            generation=current['id']
+        self.observer=dict(controls,id=generation)
+        self.observer_until=time.monotonic()+3
+        return self.observer_frame[3] if self.observer_frame else None
+
+    def accept_observer(self,generation,revision,view,frame):
+        current=self.observer_demand()
+        if (not current or current['id']!=generation or
+                not self.observer_safe(revision,view)):
+            raise ValueError('Expired observer frame')
+        self.observer_frame=(time.monotonic(),revision,view,frame)
+
     def clock(self):
         export_at=0
         while not self.stop.wait(.05):
             self.world.tick(time.time())
+            if self.observer:
+                with self.world.lock: self.observer_demand()
             if time.monotonic()>=export_at:
                 with self.world.lock: self.world.vault.export()
                 export_at=time.monotonic()+4
@@ -180,6 +230,25 @@ class Handler(BaseHTTPRequestHandler):
         role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)
         if not role: return self.reply(401,{'error':'sign in'})
         now=time.time()
+        if p=='/api/observer':
+            if role=='owner' and verb=='POST':
+                controls=self.data()
+                with w.lock: frame=service.observe(controls)
+                if frame: return self.reply(200,frame,'image/jpeg')
+                return self.reply(200,{'waiting':True})
+            if role=='renderer' and verb=='PUT':
+                view=self.headers.get('X-View','')
+                if (len(self.headers.get_all('X-View',[]))>1 or
+                        any(len(self.headers.get_all(k,[]))!=1 for k in ('X-Observer','X-Room-Revision')) or
+                        (view and not re.fullmatch('[0-9a-f]{64}',view))):
+                    raise ValueError('Invalid observer frame headers')
+                frame=self.body(1500000)
+                if not frame.startswith(b'\xff\xd8') or not frame.endswith(b'\xff\xd9'):
+                    raise ValueError('JPEG required')
+                with w.lock:
+                    service.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],view,frame)
+                return self.reply()
+            return self.reply(403,{'error':'not allowed'})
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
             with w.lock:
                 screen,view=service.display(now),service.screen_view
@@ -198,6 +267,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.file(service.data/'models',p[7:])
             if get and p=='/api/state':
                 state=w.snapshot(now)
+                if role=='renderer':
+                    with w.lock:
+                        demand=service.observer_demand()
+                        if demand: state['observer']=demand
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
                 state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])

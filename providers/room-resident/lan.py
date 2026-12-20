@@ -39,7 +39,8 @@ UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css','/gallery.js','/optics.js'}
 GET = {'/api/play-terms', '/model/portrait.gz', '/api/state', '/api/thread', '/api/screen.png'}
-POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval'}
+POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval',
+        '/api/observer'}
 
 
 def local_interface(ip, mask):
