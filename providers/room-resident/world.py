@@ -526,6 +526,17 @@ class World:
         previous=self.s.get('phoneTask') or {}
         if previous.get('status')=='waiting' or pending and previous.get('id')==pending.get('goalId'):
             tasks.block(previous,now,'Replanning from the current screen.')
+        # A reattributed kickoff cannot keep an inherited authorization.
+        # Preserve issued Android receipts and unrelated owner work.
+        if (previous.get('directed') and not previous.get('viewer')
+                and previous.get('status') in ('active','blocked','waiting')
+                and self.db.execute("SELECT 1 FROM messages WHERE id=? AND sender='coach'",
+                                    (previous.get('request'),)).fetchone()):
+            tasks.update(previous,now,'cancelled','Coaching message reattributed')
+            previous.pop('proof',None)
+            if a and a.get('ownerRequest')==previous['request'] and not a.get('issued'):
+                self.s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=False)
+                self.s['activity']=a=None
         self.device=android.Handset()
         # An old generic TikTok objective can be in a retry loop from before
         # the task classifier existed. Check its own acknowledged request only.

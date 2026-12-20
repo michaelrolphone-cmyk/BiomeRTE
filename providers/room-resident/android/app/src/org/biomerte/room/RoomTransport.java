@@ -63,6 +63,7 @@ final class RoomTransport {
         c.setUseCaches(false);
         c.setRequestMethod(method);
         c.setRequestProperty("Authorization", bearer);
+        if (path.equals("phone")) c.setRequestProperty("X-Room-Participants", "1");
         try {
             if (body != null) {
                 c.setDoOutput(true);

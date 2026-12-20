@@ -87,6 +87,15 @@ class GroupChat(unittest.TestCase):
             self.assertFalse(self.w.observe(self.now)['unread'])
             self.assertEqual([m['id'] for m in self.w.coach_thread()],[key])
 
+    def test_legacy_coach_request_no_longer_directs_phone_after_upgrade(self):
+        key=self.post('Open Calculator','owner','sophia-coaching-kickoff-20261220-v1')
+        self.ack(self.issue())
+        self.assertEqual(self.w.s['phoneTask']['request'],key)
+        self.w.db.close()
+        self.w=World(self.path,self.now)
+        self.assertEqual(self.w.s['phoneTask']['status'],'cancelled')
+        self.assertEqual(self.w.phone_instruction(self.w.s['phoneTask']),'')
+
     def test_inflight_owner_gesture_and_anchor_survive_coach_input(self):
         self.w.inbox_context={'id':1,'package':'test'}
         self.w.s['activity']={'action':'phone','ownerRequest':1,'issued':False}
@@ -104,12 +113,12 @@ class CoachAPI(unittest.TestCase):
             thread=threading.Thread(target=srv.serve_forever,daemon=True)
             thread.start()
             port=srv.server_port
-            def call(role,path='/api/thread',body=None):
+            def call(role,path='/api/thread',body=None,**headers):
                 c=HTTPConnection('127.0.0.1',port,timeout=8)
                 try:
                     c.request('GET' if body is None else 'POST',path,
                               None if body is None else json.dumps(body),
-                              {'Authorization':'Bearer '+service.keys[role]})
+                              {'Authorization':'Bearer '+service.keys[role],**headers})
                     r=c.getresponse()
                     return r.status,json.loads(r.read())
                 finally:c.close()
@@ -134,6 +143,14 @@ class CoachAPI(unittest.TestCase):
                 self.assertEqual(call('coach','/api/coach/thread',dict(id='wrongrole',text='x',sender='owner'))[0],409)
                 self.assertEqual(call('owner','/api/thread',dict(id='wrongrole',text='x',sender='coach'))[0],409)
                 self.assertEqual(len(service.world.thread()),4)
+                legacy=call('phone','/api/phone')[1]
+                native=call('phone','/api/phone',**{'X-Room-Participants':'1'})[1]
+                self.assertEqual(legacy['ownerName'],'The Room')
+                self.assertEqual(legacy['messages'][1]['text'],'Routine Coach\nPractice')
+                self.assertEqual(legacy['messages'][-1]['text'],'Owner\nGood morning')
+                self.assertEqual(native['messages'][1]['text'],'Practice')
+                self.assertEqual(native['messages'][1]['from'],'coach')
+                self.assertEqual(service.world.thread()[1]['text'],'Practice')
             finally:
                 srv.shutdown()
                 srv.server_close()

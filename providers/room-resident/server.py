@@ -508,7 +508,16 @@ class Handler(BaseHTTPRequestHandler):
         if role=='phone':
             if verb=='POST' and p=='/api/handset':
                 return self.reply(200,w.handset(json.loads(self.body(65536)),time.time()))
-            if get and p=='/api/phone': return self.reply(200,w.phone(now))
+            if get and p=='/api/phone':
+                payload=w.phone(now)
+                if self.headers.get('X-Room-Participants')!='1':
+                    # Pre-group Android versions draw only a single contact
+                    # and the text. Label their display copy, never storage.
+                    payload['ownerName']='The Room'
+                    for row in payload['messages']:
+                        label={'owner':'Owner','coach':'Routine Coach'}.get(row['from'])
+                        if label:row['text']=label+'\n'+row['text']
+                return self.reply(200,payload)
             if verb=='POST' and p=='/api/ack':
                 w.ack(self.data(),time.time())
                 return self.reply()
