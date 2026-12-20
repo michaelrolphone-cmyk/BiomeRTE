@@ -1,9 +1,22 @@
 """Short-lived sensory observations from the resident's authenticated rig."""
+import json
+from pathlib import Path
+import select
+import subprocess
+import time
 
 ZONES = ('leftFront', 'rightFront', 'leftBack', 'rightBack')
 
 
-def receive(world, data, now):
+def standby_needed(world, now):
+    if world.s['paused'] or world.fit.held:
+        return False
+    if world.fit.motion:
+        return getattr(world, 'fit_source', None) == 'standby'
+    return now - getattr(world, 'renderer_fit_at', -10) > 1.5
+
+
+def receive(world, data, now, source='renderer'):
     """Called with the world lock. A missing hair sample must not discard cloth."""
     s = world.s
     action = s['activity'] or {}
@@ -16,8 +29,20 @@ def receive(world, data, now):
     lag = s['clock'] + max(0., now - s['time']) - clock
     if not -.05 <= lag <= 1.5:
         return False
+    prior = getattr(world, 'fit_source', None)
+    if source == 'standby' and not standby_needed(world, now):
+        return False
+    # A second solver must never supply the post-release evidence for the
+    # first solver's grip. Viewer input cancels the reach before this point.
+    if world.fit.motion and prior and prior != source:
+        return False
     cloth = world.fit.report(s, data, now)
     if cloth:
+        if source == 'renderer':
+            world.renderer_fit_at = world.fit.at
+        if prior and prior != source:
+            world.fit.release(now)
+        world.fit_source = source
         world.fit_samples = getattr(world, 'fit_samples', 0) + 1
     sample = data.get('hair')
     if (not isinstance(sample, dict) or sample.get('style') != s.get('hair')
@@ -52,4 +77,84 @@ def diagnostics(world, now):
     """Owner-only. No thought text, images or phone data."""
     return dict(world.appearance(now), fitSamples=getattr(world, 'fit_samples', 0),
                 hairSamples=getattr(world, 'hair_samples', 0),
+                source=getattr(world, 'fit_source', None),
                 recent=world.fit.history[-12:])
+
+
+def geometry(world, now):
+    """Pass only pose and wardrobe inputs to the local solver."""
+    from world import sample
+    state = sample(world.s, now)
+    keys = ('silk clock roomRevision outfit hair makeup action actionId target progress '
+            'x z yaw distance posture objects platform phoneHeld step walkSegment moving '
+            'grip touch lens captureKind joints motionTrack sequence paused').split()
+    pose = {k: state[k] for k in keys if k in state}
+    if world.fit.motion:
+        pose['fitMotion'] = world.fit.sample(now)
+    return pose
+
+
+def _read(proc, stop, timeout):
+    end = time.monotonic() + timeout
+    while not stop.is_set() and time.monotonic() < end:
+        if select.select([proc.stdout], [], [], .25)[0]:
+            line = proc.stdout.readline(4096)
+            if not line.endswith(b'\n'):
+                raise OSError('solver ended')
+            return json.loads(line)
+    raise TimeoutError('solver timeout')
+
+
+def standby(service):
+    """Solve the enrolled mesh locally if the graphics process stalls.
+
+    Keep one request in flight. Never wait for Node while holding the world
+    lock. A healthy browser takes priority and an unused child exits.
+    """
+    world, stop = service.world, service.stop
+    cmd = ['node', str(Path(__file__).with_name('appearance_rig.mjs')),
+           str((service.data/'models/portrait.gz').resolve()), service.portrait]
+    def needed():
+        return (not (service.fabric and service.fabric[-1]['phase'] != 'end')
+                and standby_needed(world, time.time()))
+    while not stop.wait(.15):
+        with world.lock:
+            if not needed():
+                continue
+        try:
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as proc:
+                try:
+                    if _read(proc, stop, 65) != {'ready': True}:
+                        raise ValueError('solver failed to start')
+                    last = time.monotonic()
+                    while not stop.is_set():
+                        start = time.monotonic()
+                        with world.lock:
+                            pose = geometry(world, time.time()) if needed() else None
+                        if pose is None:
+                            if start - last > 45:
+                                break
+                            stop.wait(.15)
+                            continue
+                        last = start
+                        proc.stdin.write(json.dumps(pose, separators=(',', ':')).encode()+b'\n')
+                        proc.stdin.flush()
+                        data = _read(proc, stop, 8)
+                        with world.lock:
+                            if needed():
+                                receive(world, data, time.time(), 'standby')
+                            warm = not world.fit.fresh(world.s, time.time())
+                        interval = .08 if warm or pose.get('fitMotion') else .14 if pose['moving'] else .28
+                        stop.wait(max(.01, interval - (time.monotonic() - start)))
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(2)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if not stop.is_set():
+                print('Room standby solver retry', type(exc).__name__, flush=True)
+                stop.wait(4)

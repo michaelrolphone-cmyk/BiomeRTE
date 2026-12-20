@@ -8,8 +8,9 @@ import {fileURLToPath} from 'node:url';
 import {gunzipSync} from 'node:zlib';
 import {performTrack, supportHeights, massCenter} from './web/motion.js';
 
-export async function loadRig(path){
-  const pack=gunzipSync(readFileSync(path));
+export async function loadRig(source){
+  // The runtime passes the same bytes it checked against the enrolled digest.
+  const pack=gunzipSync(Buffer.isBuffer(source)?source:readFileSync(source));
   const m=12+pack.readUInt32LE(0),p=m+pack.readUInt32LE(4);
   const src=pack.toString('utf8',p).replaceAll('"three"',JSON.stringify(import.meta.resolve('three')));
   const kit=await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64'));

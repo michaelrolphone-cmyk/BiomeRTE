@@ -215,8 +215,24 @@ class Resident(LiveView):
         self.fabric_hit=None
         self.fabric_look=None
         self.brain={'status':'off'}
+        self.sensing=False
         self.rig='waiting'
         self.cycle=None
+    def sense_ready(self):
+        if not self.sensing:return
+        w=self.world
+        # Allow the enrolled model to warm up once. During normal operation
+        # never wait on a camera, and never block another activity or input.
+        end=time.monotonic()+(3 if getattr(w,'fit_samples',0) else 14)
+        while not self.stop.is_set():
+            with w.lock:
+                now=time.time()
+                if w.s['paused'] or (w.fit.fresh(w.s,now) and
+                        appearance.hair(w,now)['status']=='measured'):
+                    return
+            if time.monotonic()>=end:return
+            self.stop.wait(.08)
+
     def display(self,now):
         ui=self.world.device.current(now)
         if self.screen and now-self.screen_at<12:
@@ -244,6 +260,9 @@ class Resident(LiveView):
         self.fabric=[]
         self.fabric_hit=None
         self.fabric_until=0
+        if self.world.fit.held:
+            self.world.fit.held=False
+            self.world.fit.release(time.time())
 
     def handle_fabric(self,cmd,report=False):
         self.cameras()
@@ -579,7 +598,9 @@ class Handler(BaseHTTPRequestHandler):
                     fit=self.headers.get('X-Clothing-Fit','')
                     if fit and len(fit)<=1024 and len(self.headers.get_all('X-Clothing-Fit'))==1:
                         try:
-                            w.fit.report(w.s,json.loads(fit),time.time())
+                            sample=json.loads(fit)
+                            if isinstance(sample,dict):
+                                appearance.receive(w,dict(sample,revision=revision),time.time())
                         except (ValueError,OverflowError,RecursionError):
                             pass
                     # Freeze the phone JPEG paired to the issued shutter until
@@ -730,6 +751,8 @@ def main():
         return thread
     run(server.serve_forever)
     timer=run(app.clock)
+    app.sensing=app.silk and not args.no_render
+    sensors=run(appearance.standby,app) if app.sensing else None
     monitor=None if args.no_render else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
@@ -737,10 +760,11 @@ def main():
     worker=None if args.no_brain else run(brain.loop,app)
     try:
         while not app.stop.wait(1):
-            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker)):raise RuntimeError('worker stopped')
+            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors)):raise RuntimeError('worker stopped')
     except KeyboardInterrupt: pass
     finally:
         app.stop.set()
+        if sensors:sensors.join(3)
         if studio_worker:studio_worker.join(9)
         if monitor: monitor.join(9)
         server.shutdown()
