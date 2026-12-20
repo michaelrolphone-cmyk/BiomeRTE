@@ -65,3 +65,39 @@ Run the isolated tests with
 `python3 -S -m unittest discover -s tests -p 'test_mac_docker_watchdog.py' -v`.
 They use simulated Docker and launchd responses, including a running Desktop
 with HTTP 500 on both endpoints. They do not restart a production engine.
+
+## Recover a Mac terminal worker stuck in Python startup
+
+The terminal has a separate launchd job and an exclusive worker lock. On the
+enrolled Mac, a package search path into Documents blocked Python during
+`init_import_site`. The process stayed alive without taking its lock. This
+can leave a terminal reservation waiting even while the hosted API is ready.
+
+Use the terminal recovery agent only with the enrolled, standard-library
+adapter. The existing `~/.local/share/biome-mac-terminal/terminal-manifest.json`
+must contain the single `host.terminal.run:1` offer. Back up that file before
+changing it. For the adapter's `argv` and `acknowledge_argv`, insert `-S`
+between the absolute Miniconda Python executable and the absolute
+`terminal_adapter.py` path. Preserve the trailing `--acknowledge` on the
+latter. Keep the identity, command ledger, executable profile and in-flight
+command records intact. A running worker loads the new settings at its next
+start. No system-wide package changes are required.
+
+```sh
+"$HOME/miniconda3/bin/python3" -BS deploy/mac_terminal_recovery.py --check
+"$HOME/miniconda3/bin/python3" -BS deploy/mac_terminal_recovery.py --install
+cat ~/.local/share/biomerte-terminal-recovery/status.json
+```
+
+Every 30 seconds, the agent checks the existing system job, enrollment,
+last successful poll and worker lock. Only a running daemon, a poll older
+than two minutes, and an idle lock permit a fallback. The original worker
+takes the same lock before using its ledger. A healthy worker yields
+`worker_active`. Verify a fresh terminal command and its original result ID.
+Do not replay commands whose outcome is uncertain.
+
+Create `~/.local/share/biomerte-terminal-recovery/paused` before servicing
+the primary job. This prevents new launches. Before unloading an active
+fallback, check command custody and allow active work to finish. To remove
+the agent, boot out `gui/$(id -u)/org.biomerte.mac-terminal-recovery` with
+`launchctl` and move its LaunchAgent plist out of ~/Library/LaunchAgents.
