@@ -226,6 +226,12 @@ Use the complete reviewed Arc 24 export as the source for `prepare_portrait.py`.
 
 The rig derives its mouth boundary from the private mesh. The live view, mirror and studio share the same surface displacement and inner mouth lining. Presets recruit secondary movements automatically. Sparse overrides are absolute values from zero to one. The muscles use a geometric approximation with a limited closing distance. A high jaw opening or extended tongue can prevent a full seal.
 
+#### Rigid jaw in private portrait kits
+
+A kit with `arc26/jaw.json` uses its own pivot, opening angle, forward slide, side travel, yaw and clearance. Supply the matching mouth geometry with unweighted lower teeth and gums. The upper row follows the skull. The lower row shares one rigid transform. Older kits keep their authored jaw displacement. Jaw opening, left and right travel, lip controls, and the saved expression format stay compatible.
+
+Run `node --test tests/jaw_motion.test.mjs` to check the joint and run the full suite with `PORTRAIT_PACK` set to the trusted release. Keep the measured profile and meshes in private model storage.
+
 ### Install a private Portrait release
 
 Build only from reviewed source. The bundle contains executable rig code along with the exterior mesh, textures, physics field and animation. Keep it outside the checkout. The source needs its own exporter dependencies and esbuild. In the trusted Portrait directory, run `python3 restore.py`, `python3 refine.py` and `python3 export.py`. Then from this provider run the following with the source directory in `PORTRAIT_SOURCE`.

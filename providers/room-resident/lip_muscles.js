@@ -264,7 +264,7 @@ function oralAppearance(face,skin,system){
     for(let i=0;i<base.length;i++)
       enamel.array[i]=Math.min(.91,base[i]*(.55+gain[i%3]));
     o.g.setAttribute('roomEnamel',enamel);
-    return {attr,base,gain};
+    return {attr,base,gain,lower:o.m.articulated===true};
   });
   return (base,x,p)=>{
     const press=base.press,upper=unit(x,'rollUpper'),lower=unit(x,'rollLower');
@@ -275,8 +275,9 @@ function oralAppearance(face,skin,system){
     const gap=p[system.top[20]+1]-p[system.bottom[20]+1];
     const open=smooth((gap-.45)/3.2);
     const lift=clamp(.55*(base.smileL+base.smileR)+base.upperLip*.55);
-    for(const {attr,base:colors,gain} of teeth){
-      const light=.025+open*(.20+.84*lift);
+    for(const {attr,base:colors,gain,lower} of teeth){
+      const exposure=lower ? .36+.37*base.lowerLip+.14*lift : .20+.84*lift;
+      const light=.025+open*exposure;
       for(let i=0;i<colors.length;i++)
         attr.array[i]=Math.min(.91,colors[i]*(.55+light*gain[i%3]));
       attr.needsUpdate=true;

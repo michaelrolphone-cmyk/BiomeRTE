@@ -129,6 +129,7 @@ export async function createRoomFace({model,sim,list}){
   if(typeof document==='undefined')return;
   const face=await loadFace(model,sim,list);
   const lips=roomArc24?bindLipRig(face,drive,displace):null;
+  const mandible=roomRigidJaw?bindMandible(face,jawProfile,drive):null;
   const skin=face.objects[0];
   skin.o.userData.system='Surface';
   skin.mat.name='Silk face.png';
@@ -161,6 +162,7 @@ export async function createRoomFace({model,sim,list}){
     if(dirty)paint.refresh();
     face.render(values,true);
     lips?.(values,true);
+    mandible?.(values);
   }
   show();
   return {show,apply,root:face.root};

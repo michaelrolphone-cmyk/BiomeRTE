@@ -122,6 +122,12 @@ def main():
         # light. Older grooms still bind their own one-argument shader.
         arc24 = (args.source/'arc24'/'fibres.js').is_file()
         entry += 'const roomArc24='+json.dumps(arc24)+';\n'
+        jaw=arc24 and (args.source/'arc26'/'jaw.json').is_file()
+        entry+='export const roomRigidJaw='+json.dumps(jaw)+';\n'
+        if jaw:
+            jaw_module=Path(__file__).resolve().with_name('jaw_motion.js')
+            entry += 'import {bindMandible} from '+json.dumps(str(jaw_module))+'\n'
+            entry += "import jawProfile from './arc26/jaw.json'\n"
         if arc24:
             entry += "export {hairLight} from './shine18.js'\n"
             entry += "export {surfaceFibres} from './arc24/fibres.js'\n"
