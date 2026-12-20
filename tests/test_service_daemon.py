@@ -368,6 +368,33 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([peer], await choose())  # Verified newer base with one block outstanding.
             self.assertNotIn("pi", helper.join_probes)
 
+    async def test_missing_join_receipt_reaches_deadline_without_granting_custody(self):
+        from biomerte.checkpoint_archive import CustodyPending
+        helper = CheckpointHelper.__new__(CheckpointHelper)
+        helper.config = dict(authority_kind="controller", worker_id="mac", replica_workers=["mac", "pi"])
+        peer = {"worker_id": "pi", "worker_incarnation": "one"}
+        workers = {"pi": peer}
+        helper.validate = AsyncMock()
+        helper.push_bases = {("pi", "one"): {"sequence": 1}}
+        helper.archive = None
+        helper.replica_blocks = {}
+        helper.replicate_chunks = AsyncMock()
+        helper.publication_workers = AsyncMock(return_value=workers)
+        helper.ensure_remote_custody = AsyncMock(side_effect=[None, CustodyPending()])
+        helper.store = Mock()
+        packet = dict(digest="a" * 64, payload=dict(service_id="controller", sequence=2))
+        requested = asyncio.Event()
+        async def no_receipt(path, body):
+            self.assertEqual(body["targets"], [peer])
+            requested.set()
+            await asyncio.Event().wait()
+        helper.transport = Mock(request=no_receipt)
+        with patch("biomerte.service_daemon.CATCHUP_PUSH_BUDGET_S", .05):
+            with self.assertRaises(CustodyPending):
+                await asyncio.wait_for(helper.publish_packet({"boot_epoch": "one"}, packet, workers), 2)
+        self.assertTrue(requested.is_set())
+        helper.store.published.assert_not_called()
+
     async def test_periodic_join_probe_and_exact_archive_custody_overlap(self):
         from biomerte.checkpoint_archive import CustodyPending
         from biomerte.checkpoint_chunks import BLOCK_BYTES, STATE_FORMAT, describe_shard
@@ -1169,12 +1196,16 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
             ref = checkpoint_ref(pending)
             archive = primary.archive
             normal_request = primary.transport.request
+            # Stall the receipt after the blocks arrived. Artificially shortening
+            # the whole TLS transfer budget could instead time out a block upload,
+            # which correctly defers the next join probe for this incarnation.
+            stalled_receipts = []
             async def stall_join(path, body=None, **kw):
                 if path.endswith("/replicate") and body.get("targets"):
-                    await asyncio.Event().wait()
+                    stalled_receipts.append(body["checkpoint"]["digest"])
+                    raise asyncio.TimeoutError("simulated missing root receipt")
                 return await normal_request(path, body, **kw)
-            with patch.object(primary.transport, "request", side_effect=stall_join), \
-                    patch("biomerte.service_daemon.CATCHUP_PUSH_BUDGET_S", .05):
+            with patch.object(primary.transport, "request", side_effect=stall_join):
                 primary.archive = None
                 with self.assertRaises(CustodyPending):
                     await primary.publish_packet(self.binding, pending, targets)
@@ -1185,6 +1216,7 @@ class DaemonIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(archived(ref))
                 self.assertTrue(same_ref(self.workers.head(SERVICE), ref))
                 self.assertNotEqual(ref, link.get("retained_head"))
+            self.assertEqual(stalled_receipts, [ref["digest"], ref["digest"]])
             newest = await asyncio.to_thread(next_packet, 15)
             result = await primary.publish_packet(self.binding, newest, targets)
             ref = checkpoint_ref(newest)
