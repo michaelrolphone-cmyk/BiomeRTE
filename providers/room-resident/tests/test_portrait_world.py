@@ -174,3 +174,30 @@ class PortraitWorld(unittest.TestCase):
                 self.assertEqual(first['properties']['joints'],performance.JOINT_SCHEMA)
                 self.assertEqual(second['required'],['edits'])
                 self.assertNotIn('action',second['properties'])
+
+    def test_model_correction_respects_stops_without_losing_other_joints(self):
+        choice=dict(action='pose',target='custom',text='',intent='move my left hand')
+        edits=[dict(joint='MiddleL',angles=[90,14,-70,-17]),dict(joint='HandL',angles=[3,2.5,-4])]
+        with patch.object(brain,'SHARE',self.base), patch.object(brain,'_complete',
+                side_effect=[choice,{'edits':edits}]) as calls:
+            d=brain.choose(brain.read_config(self.base),self.w.observe(10))
+        self.assertEqual(calls.call_count,2)
+        self.assertEqual(d['joints'],{'MiddleL':[68,14,-46,-14],'HandL':[3,2.5,-4]})
+        self.assertEqual(d['limitedAxes'],['MiddleL knuckle','MiddleL tip','MiddleL spread'])
+        self.assertEqual(edits[0]['angles'][0],90)
+        self.w.begin(d,10)
+        self.w.tick(90)
+        self.assertIn('joint limits applied',self.w.s['last'])
+        self.assertEqual(self.w.s['turns'],1)
+        with self.assertRaises(ValueError):
+            performance.plan_pose(dict(choice,joints={'MiddleL':[90,14,-70,-17]}))
+
+    def test_angle_correction_never_converts_invalid_commands_into_motion(self):
+        body={'messages':[{},dict(content='{}')]}
+        choice=dict(action='pose',target='custom')
+        finger=dict(joint='MiddleL',angles=[10,10,10,0])
+        bad=[[dict(finger,angles=[v,0,0,0])] for v in (True,None,'12',float('nan'),float('inf'))]
+        bad.extend([[finger,finger],[dict(finger,angles=[5])],[dict(finger,joint='other')]])
+        for edits in bad:
+            with patch.object(brain,'_complete',return_value={'edits':edits}),self.assertRaises(ValueError):
+                brain._articulate(body,{},choice,'repair')

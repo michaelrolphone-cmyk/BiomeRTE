@@ -396,6 +396,8 @@ class World:
                 tasks.valid_result(s['phoneTask'],d,self.device.current(now))
             note=self.vault.apply(d,now)
             if note: a['noteResult']=note
+            if a['action']=='pose' and d.get('limitedAxes'):
+                a['limitedPose']=True
             tasks.begin(s,d,a,self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
@@ -412,6 +414,8 @@ class World:
             s['last']=s['activity']['action']+' failed — '+error
         else:
             s['last']=reduce_motion(s,now)
+            if s['activity'].get('limitedPose'):
+                s['last']+=' (joint limits applied)'
             if s['activity']['action'] in ('style_room', 'switch_lamp'):
                 s['roomRevision'] = s['activity']['id']
                 self.frame_seen = self.frame_action = None

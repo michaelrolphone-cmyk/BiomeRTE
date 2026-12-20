@@ -2,6 +2,7 @@
 import base64
 from contextlib import nullcontext
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -102,13 +103,31 @@ def _articulate(body,headers,decision,error):
         retry['response_format']={'type':'json_schema','json_schema':{'name':'articulation','schema':schema}}
     response=_complete(retry,headers)
     joints={}
+    limited=[]
     changes=response.get('edits')
     if not isinstance(changes,list) or not changes: raise ValueError('Missing articulation')
     for edit in changes:
         if not isinstance(edit,dict) or not isinstance(edit.get('joint'),str) or edit['joint'] in joints:
             raise ValueError('Use each joint once')
-        joints[edit['joint']]=edit.get('angles')
+        key=edit['joint']
+        values=edit.get('angles')
+        axes=performance.AXES.get(key)
+        if not axes or not isinstance(values,list) or len(values)!=len(axes):
+            raise ValueError('Use the exact joint name and its listed angles')
+        # After a model correction, saturate each finite motor demand at
+        # its own stop. A bad knuckle angle must not restart the whole turn.
+        # Keep plan_pose strict for the controller and all direct callers.
+        joints[key]=[]
+        for value,(axis,lo,hi) in zip(values,axes):
+            if type(value) not in (float,int) or (type(value) is float and not math.isfinite(value)):
+                raise ValueError('Use finite numeric angles')
+            applied=max(lo,min(hi,value))
+            if applied!=value:
+                limited.append(key+' '+axis)
+            joints[key].append(applied)
     result=dict(decision,joints=joints)
+    if limited:
+        result['limitedAxes']=limited
     performance.plan_pose(result)
     return result
 
