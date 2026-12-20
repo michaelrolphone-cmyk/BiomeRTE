@@ -133,6 +133,14 @@ The server certificate is self-signed. Verify its SHA-256 fingerprint through a 
 
 **Take control** freezes the resident and cancels unacknowledged phone commands. The conversation remains available. **Room**, **Her view** and **Phone lens** show the same world from different cameras. The **Android** panel shows the actual guest screen. A phone resting face-up on the vanity can show only the tabletop through its rear lens.
 
+## Away from home
+
+Open the owner-private Room Site and sign in with the owning ChatGPT account. The Site is already paired to the Mac. Local Wi-Fi pairing remains independent. The Site sends signed requests to the same BiomeRTE stream gateway used by Rover. The Room has separate credentials and a dedicated HTTP path. Its receiver accepts only the existing owner and static routes. The owner key stays on the Mac.
+
+The signed request verifier is in `away.py`. The receiver runs as the `org.biomerte.room-away` LaunchAgent in `~/.local/share/biome-room/away`. The private directory contains `config.json` (gateway HTTPS origin, scoped link credential and separate signing key), the receiver and the gateway's `biomerte/room_transport.py` and `biomerte/rover_transport.py` from BiomeRTE-Heorku-Gateway-Stream f21b8e4. Keep the configuration and log files on the host. Use a Python environment with aiohttp 3.12 or later in the 3.x series. The receiver uses the current deployment's LAN allowlist and does not start a listener.
+
+To disable remote access without stopping the resident or home viewer, unload the Room receiver with `launchctl bootout gui/$(id -u)/org.biomerte.room-away` and remove its LaunchAgent plist. To recover an existing installation after an interruption, use `launchctl kickstart -k gui/$(id -u)/org.biomerte.room-away`. Verify that a signed owner request loads the thread and that the observer returns JPEG data with the camera metadata. Leave the Site restricted to its owner.
+
 ## State and rig
 
 The Mac installation keeps private data in `~/.local/share/biome-room/data`. The SQLite database contains state, memories, messages, camera previews and render settings. Finished originals and posters live in `Gallery` under that directory. The camera roll displays the newest 24 captures and keeps older renders on disk. Shared media remains linked from the conversation. An unshared photo without a render job is replaced on recapture. The live camera feed stays in memory. The private controller keeps two runs and bounded wait and event histories. Back up the data directory while stopped. Treat the entire directory, guest volume, browser profile and signing material as private.
