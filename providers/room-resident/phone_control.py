@@ -50,8 +50,13 @@ def observation(data):
         if not isinstance(data.get('nodes', []), list): raise ValueError('Expected UI controls')
         for n in data.get('nodes', [])[:48]:
             if not isinstance(n, dict) or not isinstance(n.get('label'), str): continue
-            nodes.append(dict(label=n['label'][:100], x=coordinate(n.get('x')), y=coordinate(n.get('y')),
-                              editable=bool(n.get('editable')), focused=bool(n.get('focused'))))
+            node=dict(label=n['label'][:100], x=coordinate(n.get('x')), y=coordinate(n.get('y')),
+                      editable=bool(n.get('editable')), focused=bool(n.get('focused')))
+            for flag in ('selected','checked','clickable'):
+                if type(n.get(flag)) is bool: node[flag]=n[flag]
+            if node['editable'] and isinstance(n.get('hint'),str): node['hint']=n['hint'][:100]
+            if node['editable'] and type(n.get('textUnits')) is int: node['textUnits']=n['textUnits']
+            nodes.append(node)
     surface = data.get('surface')
     if not isinstance(surface,str) or not re.fullmatch('[a-f0-9]{64}',surface):
         surface=None
@@ -60,6 +65,7 @@ def observation(data):
     blocked=data.get('blocked')
     if blocked not in ('authentication','private','unavailable') or not sensitive: blocked=''
     return dict(package=name, view=view, surface=surface, device=device, blocked=blocked,
+                canReplace=data.get('canReplace') is True and device=='play' and not data.get('physical'),
                 apps=packages(data.get('apps', [])),
                 catalog=packages(data.get('catalog', [])), nodes=nodes, sensitive=sensitive,
                 internet=data.get('internet') is True, physical=data.get('physical') is True)
@@ -70,6 +76,8 @@ def targets(ui):
     menu = ['back','home','recent','open']
     if not ui['sensitive'] and ui['package'] != ROOM:
         menu.extend([*TOUCH,'type','delete','enter'])
+        if ui.get('canReplace') and sum(n['editable'] and n['focused'] for n in ui['nodes'])==1:
+            menu.append('replace')
     if ui['internet']:
         menu.append('browse')
         if PLAY in ui['apps']: menu.append('store')
@@ -82,7 +90,7 @@ def clean_input(target, data, ui):
     if target in TOUCH:
         return {k:coordinate(data.get(k)) for k in (COORDS if target=='swipe' else COORDS[:2])}
     if target in KEYS: return {}
-    if target == 'type':
+    if target in ('type','replace'):
         value = data.get('text')
         if not isinstance(value,str) or not re.fullmatch('[ -~]{1,256}',value) or '%s' in value:
             raise ValueError('Use 1–256 printable ASCII characters without %s')
@@ -113,12 +121,31 @@ def clean_input(target, data, ui):
     return dict(package=package)
 
 
+def control(ui,target,data):
+    """Identify the actual input recipient, excluding adjacent controls."""
+    if target=='enter':
+        hits=[n for n in ui['nodes'] if n.get('focused') and n.get('editable')]
+    elif target in ('tap','hold'):
+        hits=[n for n in ui['nodes'] if n['x']==data['x'] and n['y']==data['y']]
+    else: return None
+    return hits[0] if len(hits)==1 else None
+
+
 def approval(ui, target, data):
     if target in ('open','browse','home','recent','back','store','swipe','install'): return ''
     if ui['physical'] or ui['sensitive'] or ui['package'] in ('com.android.settings','com.android.permissioncontroller',
             'com.google.android.permissioncontroller','com.android.packageinstaller','com.google.android.packageinstaller'):
         return 'Review '+target+' in '+ui['package']
     if target in ('tap','hold','enter'):
+        hit=control(ui,target,data)
+        if hit and hit['label'] not in ('','Button','Text field'):
+            if CONFIRM.search(hit['label']):
+                return 'Review '+target+' on “'+hit['label'][:65]+'” in '+ui['package']
+            if target!='enter':return ''
+        # Enter in an arbitrary text field can send a message. An unrelated
+        # screen label cannot identify that field as a purchase or a post.
+        if target=='enter':
+            return 'Review keyboard submission in '+ui['package']
         identified=False
         for n in ui['nodes']:
             if target != 'enter' and (abs(n['x']-data['x'])>145 or abs(n['y']-data['y'])>48): continue
@@ -132,6 +159,89 @@ def approval(ui, target, data):
     return ''
 
 
+# Only an already-read owner instruction for this live objective can
+# authorize a step. Never take authority from model input, memory or Web UI.
+EFFECTS = (
+    (r'publish|post',r'post|publish'),
+    (r'upload',r'upload|post|publish'),
+    (r'comment|reply',r'comment|reply'),
+    (r'follow',r'follow'), (r'like',r'like'),
+    (r'send|share|message',r'send|share|message|reply'),
+    (r'uninstall',r'uninstall|remove'), (r'install',r'install|download'),
+    (r'allow|grant|permission|enable|authorize',r'allow|grant|enable|authorize|permissions?'),
+    (r'sign[ -]?up|register|create account',r'sign[ -]?up|register|create (?:an? )?account'),
+    (r'sign[ -]?in|log[ -]?in',r'sign[ -]?in|log[ -]?in'),
+    (r'call',r'call|dial'), (r'delete|erase',r'delete|erase'),
+)
+PERMISSION_APPS=('com.android.permissioncontroller','com.google.android.permissioncontroller')
+
+
+def permission_needed(prompt,request):
+    # A request to set a username does not need contacts, location or camera.
+    for resource,purpose in (
+        (r'contacts?',r'contacts?'), (r'notifications?',r'notifications?'),
+        (r'location',r'location|directions|nearby'),
+        (r'camera|take pictures',r'camera|record|film|take (?:a )?(?:photo|video|selfie)'),
+        (r'microphone|record audio',r'microphone|record|film|voice'),
+        (r'photos?|media|videos?',r'upload|post|gallery|profile (?:photo|picture)|select (?:a )?(?:photo|video)')):
+        if re.search(r'\b(?:'+resource+r')\b',prompt):
+            return bool(re.search(r'\b(?:'+purpose+r')\b',request))
+    return False
+
+
+def instructed(ui,action,task,message):
+    if (not task or not task.get('directed') or task['status']!='active' or not message
+            or ui['sensitive'] or ui['physical'] or ui.get('blocked')
+            or task.get('device') not in (None,'',ui['device'])): return False
+    target=action['target']
+    hit=control(ui,target,action['input'])
+    label=hit['label'].strip().casefold() if hit else ''
+    text=' '.join(message.casefold().split())
+    if re.search(r"\b(?:don't|don’t|do not|never|stop|cancel|avoid|without|except)\b",text):
+        return False
+    package=ui['package']
+    if task['package'] and package!=task['package'] and not (
+        (package==PLAY and task['kind']=='install') or package in PERMISSION_APPS):
+        return False
+    if package in PERMISSION_APPS:
+        if not hit:return False
+        if label.replace('’',"'") in ("don't allow",'deny','not now','skip','cancel'):return True
+        return (permission_needed(' '.join(n['label'] for n in ui['nodes']).lower(),text)
+                and label in ('only this time','while using the app','while using this app',
+                              'select photos','select photos and videos','allow'))
+    if target=='enter':
+        if not hit:return False
+        if task.get('mode')=='search':
+            return (hit['y']<280 and task.get('queryProof')==hashlib.sha256(
+                ' '.join(hit['label'].casefold().split()).encode()).hexdigest() and
+                any(h.startswith(('type · ','replace · ')) for h in task.get('history',())))
+        if 'search' in hit.get('hint','').casefold():
+            return bool(re.search(r'\b(search|find|look up)\b',text))
+        return bool(re.search(r'\b(send|reply|message|enter|submit|search|comment)\b',text))
+    if target not in ('tap','hold'):return True
+    # Avoid matching the word "like" in the content of a nearby feed item.
+    # Keep the user in control of unrelated effects and financial screens.
+    if not hit:
+        candidates=[n for n in ui['nodes'] if abs(n['x']-action['input']['x'])<=145
+                    and abs(n['y']-action['input']['y'])<=48 and CONFIRM.search(n['label'])]
+        if len(candidates)>1:return False
+        if candidates:label=candidates[0]['label'].casefold()
+    if re.search(r'\b(?:buy|order|pay|checkout|purchase|transfer|subscribe|trial|rent|factory reset|redeem)\b|[$£€¥₹]\s*\d',label):
+        return False
+    if label in ('following','followers','likes','messages','posts','edit profile','change username'):
+        return True
+    for pattern,permission in EFFECTS:
+        if re.search(r'\b(?:'+pattern+r')\b',label):
+            if task.get('mode') in ('search','tab','feed','swipe','home','back'):return False
+            return bool(re.search(r'(?:^|[,.;] |\b(?:please|and|then|to|you|can you|on tiktok) )'
+                                  r'(?:'+permission+r')\b',text))
+    if re.search(r'\b(?:confirm|agree|accept|approve)\b',label):
+        return bool(task.get('mode')=='profile_setup' and task.get('profile',{}).get('submitted')
+                    and any('username' in n['label'].casefold() for n in ui['nodes'])
+                    or re.search(r'\b(?:confirm|agree|accept|approve)\b',text))
+    return True
+
+
 def _binding(ui, target, data):
     """Hash just enough context to recognize a still-valid target.
 
@@ -143,6 +253,13 @@ def _binding(ui, target, data):
     if target in ('open','home','recent','store','browse'):
         # These operations address a package or the system, not a point.
         rows=[]
+    elif target=='swipe' and ui['package'] in ('com.zhiliaoapp.musically','com.ss.android.ugc.trill'):
+        # On the same active video feed a counter or caption can change
+        # mid-gesture. A keyboard, popup or different tab invalidates it.
+        if any(n.get('editable') for n in ui['nodes']):return None
+        rows=[n for n in ui['nodes'] if n['y']<230 or n['y']>840 or n.get('selected')
+              or n['label'].lower() in ('cancel','dismiss','ok','close','not now','allow','confirm')]
+        if not {'home','for you'}<={n['label'].lower() for n in rows}:return None
     elif target=='tap':
         # Only the center of a named control is eligible. Preserve all its
         # neighbors, including a new prompt that overlays the intended tap.

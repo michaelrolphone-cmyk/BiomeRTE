@@ -400,6 +400,12 @@ class World:
             else: a.pop('read',None)
         return a
 
+    def phone_instruction(self,t):
+        """Only an acknowledged owner message can direct emulator controls."""
+        if not t or not 0<t.get('request',0)<=self.s['readThrough']:return ''
+        row=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(t['request'],)).fetchone()
+        return row[0] if row else ''
+
     def begin(self,d,now):
         with self.lock,self.db:
             s=self.s
@@ -414,7 +420,19 @@ class World:
                 raise ValueError('take a photo before attaching one')
             if a['action']=='phone_result':
                 tasks.valid_result(s['phoneTask'],d,self.device.current(now))
-            note=self.vault.apply(d,now)
+            if a['action']=='phone':
+                task=s.get('phoneTask')
+                if self.latest()>s['readThrough']:raise ValueError('Read the new phone instruction first')
+                if task and task.get('directed') and task['status']=='active':
+                    ui=self.device.current(now)
+                    if a['approval'] and android.instructed(ui,a,task,self.phone_instruction(task)):
+                        a['approval']=''
+                    if not a['approval']:
+                        a['duration']=.4 if a['target'] in ('tap','back','home','open','enter') else .7
+                        a['ownerRequest']=task['request']
+            # An incidental note from a model cannot derail a phone command.
+            # Phone outcomes are recorded from the receipt in tasks.learn.
+            note=None if a['action'] in ('phone','phone_result') else self.vault.apply(d,now)
             if note: a['noteResult']=note
             if a['action']=='pose' and d.get('limitedAxes'):
                 a['limitedPose']=True
@@ -445,7 +463,8 @@ class World:
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
         if a['action']=='read' and not error:
             incoming=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(s['readThrough'],)).fetchone()
-            if incoming and tasks.request(s,incoming[0],now): tasks.learn(s.get('phoneTask'),self.vault,now)
+            if incoming and tasks.request(s,incoming[0],now,self.device.current(now)):
+                tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):
             tasks.learn(s.get('phoneTask'),self.vault,now)
         if not error and a['action'] in ('change','dance','hair','style_room','pose'):
@@ -516,7 +535,13 @@ class World:
                 if self.s.get('pendingReview'): self._drop_review(now,'Manual control. Check the phone before resuming.')
                 if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
                 self.s['pauseTime']=now
-            elif a: a['start']+=now-self.s['pauseTime']
+            else:
+                elapsed=max(0,now-self.s['pauseTime'])
+                if a:a['start']+=elapsed
+                t=self.s.get('phoneTask') or {}
+                if t.get('status')=='active':
+                    t['updated']=min(now,t['updated']+elapsed)
+                    if t.get('proof'):t['proof']['at']=min(now,t['proof']['at']+elapsed)
             self.s['paused']=paused
             self.persist()
 
@@ -533,6 +558,8 @@ class World:
             a=self.s['activity']
             if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
             if a and a.get('approval'): self.finish(now,'New message while awaiting approval')
+            elif a and a.get('ownerRequest') and not a['issued']:
+                self.finish(now,'Owner interrupted before dispatch')
             if self.s.get('pendingReview'): self._drop_review(now,'Incoming message interrupted review. Check Android first.')
             return i
 
@@ -562,7 +589,6 @@ class World:
                 if t['status']!='blocked' or self.s.get('pendingReview'):
                     raise ValueError('Review the current step')
                 tasks.resume(t,now)
-                t['request']=self.s['readThrough']
             else:
                 self.s.pop('pendingReview',None)
                 tasks.update(t,now,'cancelled','Cancelled by owner')
@@ -639,6 +665,22 @@ class World:
             if pending and dev.ui.get('blocked')!='unavailable' and pending['view']!=dev.ui['view']:
                 self._drop_review(now,'Screen changed before approval. Check the new screen.')
             t=self.s.get('phoneTask')
+            stale=(t and t['status']=='blocked' and
+                   t.get('reason')=='No recent progress. Check the phone and resume when ready.')
+            if (t and (t.get('status')=='active' or stale) and 'directed' not in t and not a
+                    and t.get('request')==self.s['readThrough']==self.latest() and not self.s['paused']
+                    and not t.get('proof') and not pending and not dev.ui['sensitive']):
+                # Upgrade an in-flight legacy objective from its original
+                # read receipt. Never restore a declined, issued or parked tap.
+                trial=dict(self.s,phoneTask=None)
+                if tasks.request(trial,self.phone_instruction(t),now,dev.ui):
+                    route=trial.get('phoneTask') or {}
+                    if stale and route.get('mode')=='profile_setup' and t.get('device')==dev.ui['device']:
+                        tasks.resume(t,now)
+                    for key in ('directed','mode','kind','goal','package','profile','queryProof','tab','reverse','navigation'):
+                        if key in route and route[key]: t[key]=route[key]
+                t.setdefault('directed',False)
+                self.persist()
             if (not self.s['paused'] and (not a or a['action'] not in PHONE|{'phone_result'})
                     and tasks.inspect(t,dev.ui,now)):
                 tasks.learn(t,self.vault,now)
@@ -748,8 +790,9 @@ class World:
                 p['phoneTask']['recent']=task.get('history',[])
                 p['phoneTask']['checking']=bool(task.get('proof'))
                 if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
-                    row=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(task['request'],)).fetchone()
-                    if row:p['phoneTask']['requestText']=row[0]
+                    p['phoneTask']['requestText']=self.phone_instruction(task)
+                    for key in ('mode','directed','profile','tab','reverse','navigation'):
+                        if key in task:p['phoneTask'][key]=json.loads(json.dumps(task[key]))
             # Index only authored notes and milestones. The incoming message
             # becomes a query only after Android acknowledges the read.
             words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from']=='owner']

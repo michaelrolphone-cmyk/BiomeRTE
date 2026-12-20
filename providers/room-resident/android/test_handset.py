@@ -109,6 +109,108 @@ class AndroidInput(unittest.TestCase):
         secret=xml.replace(b'</hierarchy>',b'<node password="true"/></hierarchy>')
         self.assertEqual(handset.hierarchy(secret,720,1280),([],True))
 
+    def test_controls_keep_focus_accessible_names_and_state(self):
+        boxes = b"".join(b'<node clickable="true" resource-id="x%d" bounds="[0,0][34,20]"/>'
+                         % n for n in range(60))
+        xml = b'<hierarchy>'+boxes+b"""
+            <node text="   " content-desc="Profile" selected="true" clickable="true"
+                bounds="[100,1150][200,1200]"/>
+            <node text="Visible" checkable="true" checked="false" bounds="[60,60][160,90]"/>
+            <node text="Other" checked="true" bounds="[10,300][90,400]"/>
+            <node text="Alice" bounds="[40,400][650,550]"/>
+            <node class="android.widget.EditText" text="Alice" content-desc="Name"
+                focused="true" bounds="[40,400][650,550]"/>
+            <node editable="true" resource-id="example:id/x47c" bounds="[0,60][80,90]"/>
+            </hierarchy>"""
+        rows, private = handset.hierarchy(xml, 720, 1280)
+        self.assertFalse(private)
+        self.assertTrue(rows[0]["focused"])
+        named = {r["label"]:r for r in rows}
+        self.assertEqual(named["Alice"]["hint"], "Name")
+        self.assertEqual(sum(r["label"]=="Alice" for r in rows), 1)
+        self.assertTrue(named["Profile"]["clickable"])
+        self.assertTrue(named["Profile"]["selected"])
+        self.assertFalse(named["Visible"]["checked"])
+        self.assertNotIn("checked", named["Other"])
+        self.assertIn("Text field", named)
+        for secret in (b'hint="Password"', b'hint-text="Passcode"', b'content-desc="Verification code"'):
+            self.assertEqual(handset.hierarchy(xml.replace(b'content-desc="Name"', secret),
+                                               720, 1280), ([], True))
+
+    def test_replace_capability_requires_play_and_caches_version(self):
+        class Phone:
+            count = 0
+            mode = 'play'
+            physical = False
+
+            def adb(self, *args, **kw):
+                if args == ('shell', 'getprop', 'ro.build.version.sdk'):
+                    self.count += 1
+                    return b'35\n'
+                return adb(*args, **kw)
+
+        p = Phone()
+        for _ in range(2):
+            self.assertTrue(handset.observation(p.adb, ACTIVITY, PNG)["canReplace"])
+        self.assertEqual(p.count, 1)
+        p.physical = True
+        self.assertFalse(handset.observation(p.adb, ACTIVITY, PNG)["canReplace"])
+        self.assertNotIn("canReplace", handset.observation(p.adb, "com.google.android.gms/.Login", None))
+        self.assertFalse(state()["canReplace"])
+
+    def test_replace_verifies_selected_span_and_never_deletes_or_appends(self):
+        s = dict(state(), device="play", physical=False, canReplace=True)
+        text = "O'Neil & Co. $3"
+        cmd = command("replace", text=text)
+        xml = UI
+        select = b""
+        offsets = b"0 6\n"
+        writes = []
+
+        def device(*args, stdin=None, **kw):
+            if args[:3] == ("shell", "input", "keycombination"):
+                self.assertEqual(args[3:], ("KEYCODE_CTRL_LEFT", "KEYCODE_A"))
+                return select
+            if args[:2] == ("exec-out", "uiautomator"):
+                return xml
+            if args == ("shell", "sh"):
+                if stdin.startswith(b"dumpsys input_method | sed "):
+                    return offsets
+                writes.append(shlex.split(stdin.decode()))
+                return b""
+            return adb(*args, **kw)
+
+        handset.perform(device, cmd, s)
+        self.assertEqual(writes, [["input", "text", text]])
+        writes.clear()
+        for offsets in (b"", b"0 5", b"3 6", b"6 6", b"0 6\n0 6\n"):
+            with self.subTest(offsets=offsets), self.assertRaises(handset.Declined):
+                handset.perform(device, cmd, s)
+        offsets = b"0 6\n"
+        for xml in (UI.replace(b"Search", b"Change"), UI.replace(b"Search", b"Password"),
+                    UI.replace(b'focused="true"', b'focused="false"')):
+            with self.assertRaises(handset.Declined):
+                handset.perform(device, cmd, s)
+        xml = UI
+        select = b"Unknown command: keycombination"
+        with self.assertRaises(handset.Declined):
+            handset.perform(device, cmd, s)
+        self.assertEqual(writes, [])
+
+    def test_invalid_replacement_does_not_even_select(self):
+        device = Mock()
+        cmd = command("replace", text="New name")
+        s = dict(state(), device="play", physical=False, canReplace=True)
+        for invalid in (dict(s,device='physical'), dict(s,physical=True), dict(s,sensitive=True),
+                        dict(s,canReplace=False), dict(s,nodes=s["nodes"]*2), dict(s,nodes=[]),
+                        dict(s,view="b"*64), dict(s,nodes=[dict(s["nodes"][0], textUnits=0)])):
+            with self.assertRaises(handset.Declined):
+                handset.perform(device, cmd, invalid)
+        for value in ("", "foo\nbar", "%s", "x"*257, 23):
+            with self.assertRaises(handset.Declined):
+                handset.perform(device, command("replace", text=value), s)
+        device.assert_not_called()
+
     def test_dispatch_in_screen_pixels_and_literal_text(self):
         def action(target, **args):
             device = Mock(return_value=b"priority=0 isDefault=false\ncom.example.browser/.Launcher.Green\n")

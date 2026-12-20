@@ -62,7 +62,7 @@ def hierarchy(xml, width, height):
     if start < 0 or end <= start:
         raise Declined("Android UI hierarchy unavailable")
     root = ET.fromstring(xml[start:end+len(b"</hierarchy>")])
-    rows, seen = [], set()
+    rows = {}
     for node in root.iter("node"):
         a = node.attrib
         ident = a.get("resource-id", "").split("/")[-1]
@@ -70,17 +70,21 @@ def hierarchy(xml, width, height):
             continue
         if a.get("package") == "com.android.systemui" and STATUS.search(ident):
             continue
-        text = (a.get("text") or a.get("content-desc") or "").strip()
-        label = text or ident
-        detail = ' '.join([ident.replace('_', ' '), a.get("content-desc", ""), label])
+        raw = a.get("text", "")
+        description = a.get("content-desc", "").strip()
+        hint = a.get("hint", "").strip() or a.get("hint-text", "").strip()
+        text = raw.strip() or description or hint
+        detail = ' '.join([ident.replace('_', ' '), description, a.get("hint", ""),
+                           a.get("hint-text", ""), raw])
         if (a.get("password") == "true" or SECRET.search(detail) or AUTH.search(detail)
                 or authentication(a.get("package", ""))):
             return [], True
         if a.get("enabled") == "false" or a.get("visible-to-user") == "false":
             continue
         edit = a.get("editable") == "true" or a.get("class", "").endswith("EditText")
-        if not label and (edit or a.get("clickable") == "true"):
-            label = "Text field" if edit else "Button"
+        clickable = a.get("clickable") == "true"
+        focused = a.get("focused") == "true"
+        label = text or ("Text field" if edit else ident or ("Button" if clickable else ""))
         bounds = re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", a.get("bounds", ""))
         if not label or not bounds:
             continue
@@ -90,13 +94,45 @@ def hierarchy(xml, width, height):
             continue
         x, y = round(500 * (l+r) / width), round(500 * (t+b) / height)
         label = " ".join(label.split())[:100]
-        if (x, y, label) not in seen:
-            # Prefer actionable controls over internal layout identifiers.
-            rank=0 if edit or a.get("clickable") == "true" else 1 if text else 2
-            rows.append((rank,dict(label=label, x=x, y=y, editable=edit, focused=a.get("focused") == "true")))
-            seen.add((x, y, label))
-    rows.sort(key=lambda pair:(pair[0], pair[1]["y"], pair[1]["x"], pair[1]["label"]))
-    return [row for _,row in rows[:48]], False
+        row = dict(label=label, x=x, y=y, editable=edit, focused=focused)
+        if clickable:
+            row["clickable"] = True
+        if a.get("selected") == "true":
+            row["selected"] = True
+        if a.get("checkable") == "true" and a.get("checked") in ("true", "false"):
+            row["checked"] = a["checked"] == "true"
+        if edit:
+            for value in (hint, description):
+                value = " ".join(value.split())[:100]
+                if value and value != label:
+                    row["hint"] = value
+                    break
+            # Android selection offsets count UTF-16 code units. Never infer
+            # a full selection from a shortened label or a placeholder.
+            if focused and raw != label:
+                row["textUnits"] = len(raw.encode("utf-16-le")) // 2
+        # Duplicate layout nodes sometimes precede the real field or button.
+        rank = (0 if edit and focused else 1 if edit else 2 if text and clickable
+                else 3 if text else 4 if clickable else 5)
+        key = (x, y, label)
+        if key not in rows or rank < rows[key][0]:
+            rows[key] = (rank, row)
+    ordered = sorted(rows.values(), key=lambda p:(p[0], p[1]["y"], p[1]["x"], p[1]["label"]))
+    return [row for _,row in ordered[:48]], False
+
+
+def supports_replace(adb):
+    # Handset.poll adds the device tag *after* the observation. Probe the
+    # enrolled Play bridge once per connection, never an arbitrary USB device.
+    phone = getattr(adb, "__self__", None)
+    if getattr(phone, "mode", None) != "play" or phone.physical:
+        return False
+    if not hasattr(phone, "_can_replace"):
+        try:
+            phone._can_replace = int(adb("shell", "getprop", "ro.build.version.sdk")) >= 35
+        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
+            return False
+    return phone._can_replace
 
 
 def observation(adb, component, png):
@@ -122,6 +158,7 @@ def observation(adb, component, png):
     surface = hashlib.sha256(json.dumps([component, width, height]).encode()).hexdigest()
     stamp = json.dumps([surface, nodes, sensitive, blocked], separators=(",", ":"))
     return dict(package=package, width=width, height=height, nodes=nodes, sensitive=sensitive,
+                canReplace=not sensitive and package != APP and supports_replace(adb),
                 surface=surface, blocked=blocked,
                 view=hashlib.sha256(stamp.encode()).hexdigest())
 
@@ -160,6 +197,36 @@ def validate(cmd, state):
         raise Declined("Private or unavailable screen, owner input needed")
 
 
+def select_field(adb, state, field):
+    """Select existing text without deleting it. Verify before inserting anything."""
+    if (state.get("device") != "play" or state.get("physical") or not state.get("canReplace")
+            or state.get("package") == APP):
+        raise Declined("Replacement unavailable on this phone")
+    size = field.get("textUnits", len(field["label"].encode("utf-16-le")) // 2)
+    if not size:
+        raise Declined("Use type for an empty field")
+    component = focus(adb)
+    if (component.partition("/")[0] != state["package"] or authentication(component)
+            or hashlib.sha256(json.dumps([component, state["width"], state["height"]]).encode()).hexdigest()
+            != state["surface"]):
+        raise Declined("Android foreground changed")
+    if adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A").strip():
+        raise Declined("Android did not accept select all")
+    # A successful key event does not establish that the app honored Ctrl+A.
+    # Recheck privacy and the focused field, then extract just the two numeric
+    # selection offsets on-device. Never transfer a raw input-method dump.
+    xml = adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
+    nodes, private = hierarchy(xml, state["width"], state["height"])
+    if private or [n for n in nodes if n["editable"] and n["focused"]] != [field]:
+        raise Declined("The selected field changed")
+    offsets = adb("shell", "sh", stdin=(
+        b"dumpsys input_method | sed -nE "
+        b"'s/^[[:space:]]*mCursorSelStart=([0-9]+) mCursorSelEnd=([0-9]+).*/\\1 \\2/p'\n"))
+    if (not re.fullmatch(rb"[0-9]+ [0-9]+", offsets.strip())
+            or sorted(map(int, offsets.split())) != [0, size] or focus(adb) != component):
+        raise Declined("Could not verify full field selection")
+
+
 def perform(adb, cmd, state):
     """Dispatch fixed verbs. Reject stale views and any unknown verb before input."""
     validate(cmd, state)
@@ -174,12 +241,17 @@ def perform(adb, cmd, state):
         else:
             end = position(args, "2", state) if target == "swipe" else start
             argv = ["input", "swipe", *start, *end, "400" if target == "swipe" else "850"]
-    elif target == "type":
+    elif target in ("type", "replace"):
         text = args.get("text")
         if not isinstance(text, str) or not re.fullmatch(r"[ -~]{1,256}", text) or "%s" in text:
             raise Declined("Keyboard requires 1-256 printable ASCII characters without %s")
-        if not any(row["editable"] and row["focused"] for row in state["nodes"]):
+        fields = [row for row in state["nodes"] if row["editable"] and row["focused"]]
+        if len(fields) != 1:
             raise Declined("Tap an editable field first")
+        if target == "replace":
+            if set(args) != {"text"}:
+                raise Declined("Supply only the replacement text")
+            select_field(adb, state, fields[0])
         argv = ["input", "text", text]
     elif target == "open":
         name = args.get("package")
