@@ -74,5 +74,5 @@
   "bench_drawer_3": {"name":"Right bench drawer","center":[-2.642,0.218,0.549],"size":[0.556,0.31,0.63],"mass":1.45,"support":"bench","grip":0.032},
   "closet_drawer_1": {"name":"Left wardrobe drawer","center":[1.525,0.28,-2.09],"size":[0.849,0.247,0.611],"mass":1.9,"support":"closet","grip":0.026},
   "closet_drawer_2": {"name":"Right wardrobe drawer","center":[2.395,0.28,-2.09],"size":[0.849,0.247,0.611],"mass":1.9,"support":"closet","grip":0.026},
-  "ladder": {"name":"Folding stepladder","center":[2.38,0.5,-1.313],"size":[0.38,1,0.42],"mass":3.4,"grip":0.032}
+  "ladder": {"name":"Folding stepladder","center":[2.38,0.5,-1.485],"size":[0.38,1,0.42],"mass":3.4,"grip":0.032}
 }

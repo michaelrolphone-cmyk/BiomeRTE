@@ -128,14 +128,19 @@ def stance(s, key, center=None):
         candidate = (u+.115, v+.12, math.atan2(x-u-.115, z-v-.12))
         if reachable(s,key,candidate,p):
             return candidate
-    if key in ('closet_plant','bin_1','bin_2','string_lights') and p[1] > 1.95:
+    if key=='string_lights' and p[1]>1.95:
+        # Stand below the middle of the strand to use both hands.
+        u, _, v, _ = pose(s,'vanity')
+        return (u,v+.13,PI)
+    if key in ('closet_plant','bin_1','bin_2') and p[1] > 1.95:
         u, _, v, _ = pose(s,'ladder')
-        candidate = (u,v-.15,math.atan2(x-u,z-v+.15))
+        # Align the feet on the upper tread before reaching over the rim.
+        # Standing at its centre put the thumb outside the plant's pot.
+        u += _clamp(x-u,-.122,.122)
+        v -= .094
+        candidate = (u,v,math.atan2(x-u,z-v))
         if reachable(s,key,candidate,p):
             return candidate
-        if key == 'string_lights':
-            u, _, v, _ = pose(s,'vanity')
-            return (u,v+.13,PI)
     if key in ('phone', 'brush') and 'vanity' in OBJECTS:
         v = pose(s, 'vanity')
         c = OBJECTS['vanity']['center']
@@ -145,8 +150,10 @@ def stance(s, key, center=None):
     w, h, d = _size(key, p[3])
     options = []
     for a, b in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-        u = x+a*(.36+w/2)
-        v = z+b*(.36+d/2)
+        # A long, low edge requires a closer stance for the squat.
+        gap = .28 if max(w,d)>1 and p[1]+h*.38<.32 else .36
+        u = x+a*(gap+w/2)
+        v = z+b*(gap+d/2)
         options.append((u, v, math.atan2(-a, -b)))
     def score(body):
         u, v, _ = body
@@ -185,6 +192,13 @@ def _fits(s, key, p, exclude):
         if dx < ow*.5 and dz < od*.5 and abs(bottom-top) < .015:
             grounded = True
         elif bottom < top-.005 and y+h/2 > q[1]-oh/2+.005 and other != 'rug' and key != 'rug':
+            # An overhanging decoration can already overlap the coarse
+            # bounds of a cabinet. Permit a slide that reduces this overlap.
+            old = pose(s,key)
+            if (heavy(key) and old[1]==y and old[3]==yaw and
+                    dx>=abs(old[0]-q[0]) and dz>=abs(old[2]-q[2]) and
+                    (dx>abs(old[0]-q[0]) or dz>abs(old[2]-q[2]))):
+                continue
             return False
     return grounded
 

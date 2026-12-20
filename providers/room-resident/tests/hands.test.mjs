@@ -60,8 +60,25 @@ for key,mode,points in [('phone','pick',[.42,.61,.93]),('brush','apply',[.14,.4,
         state=dict(progress=t,action='pick_up' if mode=='pick' else mode)
         grasp.sample(state,a,t)
         out.append(state)
+# Verify the actual world-planned approach, carry and release poses for
+# every object. Both hands and the step height matter on high shelves.
+import tempfile,world
+from pathlib import Path
+with tempfile.TemporaryDirectory() as d:
+    w=world.World(Path(d)/'room.sqlite',0,silk=True)
+    for key in grasp.OBJECTS:
+        state=dict(w.s,outfit='Berry' if key=='outfit_pink' else 'Pink')
+        activity=world.motion(state,dict(action='move_object',target=key),0)
+        assert not activity.get('failure'), (key,activity.get('failure'))
+        step=activity['phases'][-1]['motion']
+        for dt in (.72,step['duration']*.49,step['duration']-1.01):
+            snap=world.sample(dict(state,activity=activity),step['start']+dt)
+            assert snap['grip']['contact'],key
+            out.append({k:snap[k] for k in ('action','target','x','z','yaw','moving','platform',
+                       'progress','distance','objects','outfit','grip')})
+    w.db.close()
 print(json.dumps(out))
-`],{cwd:new URL('../',import.meta.url)}));
+`],{cwd:new URL('../',import.meta.url),maxBuffer:4*1024*1024}));
   const pack=gunzipSync(readFileSync(process.env.PORTRAIT_PACK));
   const m=12+pack.readUInt32LE(0),p=m+pack.readUInt32LE(4);
   const source=pack.toString('utf8',p).replaceAll('"three"',JSON.stringify(import.meta.resolve('three')));
@@ -87,7 +104,7 @@ print(json.dumps(out))
         assert.ok(error<.012,f.grip.id+' pad error '+error);
       }
     }
-    if(f.grip.id==='brush'&&f.progress>.25){
+    if(f.action==='apply'&&f.progress>.25){
       const [x,y,z,yaw,pitch]=f.objects.brush;
       const tip=v(0,.1,0).applyEuler(new Euler(pitch,yaw,0,'YXZ')).add(v(x,y,z));
       const local=sim.joints.Head.worldToLocal(tip);
