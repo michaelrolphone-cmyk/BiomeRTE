@@ -577,18 +577,26 @@ async function thread(){
   const n=++threadRequest;
   const items=await (await api('/api/thread')).json();
   if(n!==threadRequest)return;
-  const digest=JSON.stringify(items.map(m=>[m.id,m.quality]));if(digest===latestThread)return;
+  const digest=JSON.stringify(items.map(m=>[m.id,m.from,m.text,m.quality]));if(digest===latestThread)return;
   latestThread=digest;
   const pane=$('#conversation');
   for(const img of pane.querySelectorAll('img')) URL.revokeObjectURL(img.src);
   pane.replaceChildren();
   for(const m of items){
-    const msg=document.createElement('div');msg.className='bubble'+(m.from==='owner'?' mine':'');
-    msg.textContent=m.text;
+    const msg=document.createElement('div'),sender=document.createElement('strong');
+    msg.className='bubble';
+    sender.className='sender';
+    switch(m.from){
+      case 'owner': msg.classList.add('mine');sender.textContent='You';break;
+      case 'coach': msg.classList.add('coach');sender.textContent='Routine Coach';break;
+      case 'resident': sender.textContent='Sophia';break;
+      default: sender.textContent='Unknown sender';
+    }
+    msg.append(sender,m.text);
     const when=document.createElement('time');when.textContent=stamp(m.time);msg.append(when);
     pane.append(msg);
     if(m.photo){
-      const img=document.createElement('img');img.alt='Photo from her phone';msg.prepend(img);
+      const img=document.createElement('img');img.alt='Shared photo';sender.after(img);
       if(m.mediaId)gallery.link(img,m.mediaId,m.kind);
       url('/api/image/'+m.id).then(src=>{
         if(img.isConnected)img.src=src;

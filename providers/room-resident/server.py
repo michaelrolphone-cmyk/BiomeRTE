@@ -22,7 +22,7 @@ from browser_page import owner_page
 import camera_roll as roll
 import studio
 from play_setup import Setup
-from world import World, OUTFITS
+from world import World, OUTFITS, COACH_PREFIXES
 
 HERE=Path(__file__).resolve().parent
 DEFAULT=Path.home()/'.local/share/biome-room/data'
@@ -46,7 +46,7 @@ class Resident:
     def __init__(self,data):
         self.data=data
         data.mkdir(exist_ok=True,parents=True,mode=0o700)
-        self.keys={k:token(data,k) for k in ('owner','phone','renderer')}
+        self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
         model=data/'models'/'portrait.gz'
@@ -344,6 +344,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Cache-Control','private, no-store')
             self.end_headers()
             shutil.copyfileobj(src,self.wfile)
+    def post_message(self,w,role,now):
+        obj=self.data()
+        if set(obj)!={'id','text'}:raise ValueError('Use only id and text')
+        # The original coaching client used the owner endpoint and a
+        # dedicated delivery namespace. A retry must retain its true source.
+        nonce=obj['id']
+        if role=='owner' and isinstance(nonce,str) and nonce.startswith(COACH_PREFIXES):
+            role='coach'
+        uid=w.inbox(obj['text'],nonce,now,sender=role)
+        return self.reply(200,dict(id=uid,sender=role))
+
     def route(self):
         self.connection.settimeout(10)
         service=self.server.resident
@@ -362,6 +373,16 @@ class Handler(BaseHTTPRequestHandler):
         role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)
         if not role: return self.reply(401,{'error':'sign in'})
         now=time.time()
+        # Resolve the credential before any camera, model or owner routes.
+        # The coach sees shared text only, starting at its first contribution.
+        if role=='coach':
+            if p!='/api/coach/thread':return self.reply(403,{'error':'chat only'})
+            if get:
+                with w.lock: thread=w.coach_thread()
+                return self.reply(200,thread)
+            if verb=='POST':
+                return self.post_message(w,'coach',now)
+            return self.reply(403,{'error':'not allowed'})
         if p=='/api/fabric':
             if (role,verb) not in (('owner','POST'),('renderer','PUT')):
                 return self.reply(403,{'error':'not allowed'})
@@ -551,8 +572,7 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock: thread=roll.thread(w.db,w.thread())
                 return self.reply(200,thread)
             if verb=='POST' and p=='/api/thread':
-                obj=self.data()
-                return self.reply(200,dict(id=w.inbox(obj.get('text'),obj.get('id'),now)))
+                return self.post_message(w,'owner',now)
             if verb=='POST' and p=='/api/phone-control':
                 w.manual(self.data(),time.time())
                 return self.reply()

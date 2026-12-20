@@ -441,6 +441,11 @@ def reduce_motion(s,now):
     elif k=='read': s['readThrough']=a['through']
     return (k+' '+t).strip()
 
+# Reserved delivery IDs from the original Mac coaching integration.
+# Normal owner messages use random numeric IDs. Never infer a speaker
+# from the wording of their message.
+COACH_PREFIXES=('sophia-coaching-','sophia-coach-','routine-coach-')
+
 class World:
     """All mutations are serialized. The receipt and its effect share a transaction."""
     def __init__(self,path,now=None,*,portrait=False,silk=False,lip_rig=False):
@@ -457,6 +462,13 @@ class World:
             CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, digest TEXT);
             CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, stamp REAL, note TEXT);
         """)
+        # Correct attributed legacy deliveries in place, keeping the
+        # original ID, timestamp, read receipt and chronological order.
+        with self.db:
+            for prefix in COACH_PREFIXES:
+                self.db.execute("""UPDATE OR IGNORE messages SET sender='coach',
+                    nonce='coach/'||substr(nonce,7) WHERE sender='owner' AND nonce GLOB ?""",
+                    ('owner/'+prefix+'*',))
         roll.init(self.db)
         now=now if now is not None else time.time()
         row=self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
@@ -549,7 +561,12 @@ class World:
         return self.frame_seen is not None and 0 <= now-self.frame_seen < 5
 
     def latest(self):
-        return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender='owner'").fetchone()[0]
+        return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender IN ('owner','coach')").fetchone()[0]
+
+    def owner_read(self):
+        """The last owner instruction is independent of the shared read receipt."""
+        return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender='owner' AND id<=?",
+                               (self.s['readThrough'],)).fetchone()[0]
 
     def journal(self,now,note):
         self.db.execute('INSERT INTO journal(stamp,note) VALUES(?,?)',(now,note))
@@ -564,7 +581,7 @@ class World:
                 del a['prefer_fit']
         ui=self.device.current(now)
         t=self.s.get('phoneTask') or {}
-        held=t.get('status') in ('blocked','waiting','cancelled') and t.get('request',0)>=self.s['readThrough']
+        held=t.get('status') in ('blocked','waiting','cancelled') and t.get('request',0)>=self.owner_read()
         if (ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual
                 and not held and not t.get('proof')):
             a['phone']=android.targets(ui)
@@ -710,6 +727,7 @@ class World:
     def finish(self,now,error=None):
         s=self.s
         a=s['activity']
+        previous_read=s['readThrough']
         if 'fitDelta' in a:
             ok=self.fit.settle(s,a,now,bool(error))
             s['lastOutcome']=dict(id=a['id'],action='adjust',ok=ok)
@@ -747,12 +765,20 @@ class World:
         a=s['activity']
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
         if a['action']=='read' and not error:
-            incoming=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(s['readThrough'],)).fetchone()
-            anchor=self.inbox_context
-            self.inbox_context=None
-            if anchor and anchor['id']!=s['readThrough']:anchor=None
-            if incoming and tasks.request(s,incoming[0],now,self.device.current(now),db=self.db,anchor=anchor):
-                tasks.learn(s.get('phoneTask'),self.vault,now)
+            # One Android read may cover both speakers. Only a newly read
+            # owner message can create a phone task. Preserve its exact ID
+            # even if a coach message is the last bubble in this batch.
+            incoming=self.db.execute("""SELECT id,body FROM messages
+                WHERE sender='owner' AND id>? AND id<=? ORDER BY id DESC LIMIT 1""",
+                (previous_read,s['readThrough'])).fetchone()
+            if incoming:
+                anchor=self.inbox_context
+                if anchor and anchor['id']<=s['readThrough']:self.inbox_context=None
+                if anchor and anchor['id']!=incoming['id']:anchor=None
+                request_state=dict(s,readThrough=incoming['id'])
+                if tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                    s['phoneTask']=request_state.get('phoneTask')
+                    tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):
             tasks.learn(s.get('phoneTask'),self.vault,now)
         if not error and a['action'] in ('change','dance','hair','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object'):
@@ -832,18 +858,24 @@ class World:
             self.s['paused']=paused
             self.persist()
 
-    def inbox(self,text,nonce,now):
+    def inbox(self,text,nonce,now,*,sender='owner'):
+        if sender not in ('owner','coach'):raise ValueError('invalid sender')
         if not isinstance(text,str) or not 0<len(text.strip())<=2000 or len(text)>2000: raise ValueError('invalid message')
         if not isinstance(nonce,str) or not 8<=len(nonce)<=120: raise ValueError('invalid message ID')
         with self.lock,self.db:
-            row=self.db.execute('SELECT id,body FROM messages WHERE nonce=?',('owner/'+nonce,)).fetchone()
+            key=sender+'/'+nonce
+            row=self.db.execute('SELECT id,body FROM messages WHERE nonce=?',(key,)).fetchone()
             if row:
                 if row['body']!=text: raise ValueError('message conflict')
                 return row['id']
-            i=self.db.execute("INSERT INTO messages(sender,body,stamp,nonce) VALUES('owner',?,?,?)",
-                              (text,now,'owner/'+nonce)).lastrowid
+            i=self.db.execute("INSERT INTO messages(sender,body,stamp,nonce) VALUES(?,?,?,?)",
+                              (sender,text,now,key)).lastrowid
             a=self.s['activity']
             if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
+            if sender=='coach':
+                # Coaching can wake the conversation but cannot replace a
+                # device request or take ownership of a pending gesture.
+                return i
             if a and a.get('ownerRequest') and not a['issued']:
                 self.finish(now,'Owner interrupted before dispatch')
             tasks.interrupt(self.s.get('phoneTask'),now)
@@ -863,6 +895,11 @@ class World:
         rows=self.db.execute("""SELECT id,sender,body,stamp,photo FROM messages
                 WHERE sender='resident' OR id<=? ORDER BY id DESC LIMIT 60""",(top,)).fetchall()
         return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],'photo':bool(r[4])} for r in reversed(rows)]
+
+    def coach_thread(self):
+        first=self.db.execute("SELECT min(id) FROM messages WHERE sender='coach'").fetchone()[0]
+        if first is None:return []
+        return [{k:m[k] for k in ('id','from','text','time')} for m in self.thread() if m['id']>=first]
 
     def phone_goal(self,data,now):
         with self.lock,self.db:
@@ -917,7 +954,7 @@ class World:
             stale=(t and t['status']=='blocked' and
                    t.get('reason')=='No recent progress. Check the phone and resume when ready.')
             if (t and (t.get('status')=='active' or stale) and 'directed' not in t and not a
-                    and t.get('request')==self.s['readThrough']==self.latest() and not self.s['paused']
+                    and t.get('request')==self.owner_read() and self.s['readThrough']==self.latest() and not self.s['paused']
                     and not t.get('proof') and not dev.ui['sensitive']):
                 # Upgrade an in-flight legacy objective from its original
                 # read receipt. Never restore a declined, issued or parked tap.
@@ -1053,6 +1090,7 @@ class World:
             p['localTime']=datetime.fromtimestamp(now).astimezone().isoformat(timespec='minutes')
             p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
             p['conversation']=self.thread(True)[-16:]
+            p['ownerReadThrough']=self.owner_read()
             task=self.s.get('phoneTask') or {}
             if task:
                 p['phoneTask']['recent']=task.get('history',[])
@@ -1063,7 +1101,7 @@ class World:
                         if key in task:p['phoneTask'][key]=json.loads(json.dumps(task[key]))
             # Index only authored notes and milestones. The incoming message
             # becomes a query only after Android acknowledges the read.
-            words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from']=='owner']
+            words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from'] in ('owner','coach')]
             query=' '.join([*words[:1],task.get('goal',''),p['intent'],*words[1:]])
             p['memories']=self.vault.recall(query)
             here=min(layout,key=lambda n:math.hypot(layout[n][0]-p['x'],layout[n][1]-p['z']))
@@ -1075,6 +1113,11 @@ class World:
             media=roll.items(self.db,latest) if latest else None
             if media:
                 p['latestMedia']={k:media[k] for k in ('kind','lens','status','phone')}
-            p['notification']='Unopened owner text. Hold the phone and read.' if p['unread'] else 'No unread texts'
+            p['notification']='No unread texts'
+            if p['unread']:
+                senders={r[0] for r in self.db.execute("""SELECT DISTINCT sender FROM messages
+                         WHERE id>? AND sender IN ('owner','coach')""",(p['readThrough'],))}
+                who='owner and Routine Coach' if len(senders)>1 else ('Routine Coach' if 'coach' in senders else 'owner')
+                p['notification']='Unread message from '+who+'. Hold the phone and read.'
             p['phoneService']='available' if p['online'] else 'offline, cannot text or read now'
             return p

@@ -12,6 +12,14 @@ This optional provider runs a second local assistant in a persistent bedroom. It
 
 A text from the owner interrupts waiting or sleeping. It becomes a notification immediately. The model receives its contents after a read acknowledgement. A pending model response is discarded if the owner pauses or another message arrives during inference. An unanswered outbound message starts a configurable interval before another spontaneous text. The next incoming message opens a new turn.
 
+## Routine Coach in the Room chat
+
+The owner, Sophia and Routine Coach share one chronological thread. The browser labels them You, Sophia and Routine Coach. Sophia sees each speaker after her phone acknowledges a read. Only owner messages can become owner-directed phone requests. A coach check-in cannot approve a gesture, cancel a task or replace the owner’s request.
+
+For coaching and scheduled check-ins, use the Mac client from the active Room provider. Run `python3 coach.py read` for shared text from the first coaching message onward. Pipe the check-in to `python3 coach.py send --id DELIVERY_ID` on standard input. Use a distinct ID per check-in and reuse it for retries. Require the returned sender to be `coach`. If delivery fails, retry as coach and never switch to the owner credential.
+
+The client calls the loopback-only `/api/coach/thread` using its own chat-only key. It has no access to earlier personal messages, attachments, the live view, memories or device controls. Legacy `sophia-coaching-`, `sophia-coach-` and `routine-coach-` delivery IDs on the original endpoint are reserved for coaching. Existing deliveries in those namespaces keep their position and read status. Message wording never selects the sender.
+
 ## Phone use
 
 She can work across Android apps, including downloading verified apps and navigating a browser. Ask her to open the clock, use a calculator or look something up. The **Android** tab shows the device, the foreground package, passive task status and optional manual controls. See [handset operation and limits](android/README.md#using-other-apps).

@@ -26,3 +26,46 @@ class ModelTest(unittest.TestCase):
             self.assertEqual([v['type'] for v in payload['messages'][1]['content']],['text','image_url','image_url'])
             self.assertNotIn('tools',payload)
             self.assertIsNone(brain.LocalOnly().redirect_request(None,None,None,None,None,None))
+
+
+class CoachTest(unittest.TestCase):
+    def setUp(self):
+        self.config=dict(model='local',slot=False,vision=False,personality='')
+        self.owner={'id':7,'from':'owner','text':'Check my phone task.'}
+        self.coach={'id':8,'from':'coach','text':'Practice tree for 8 seconds'}
+        self.obs=dict(available={'practice':['tree'],'dance':['Steps'],'remove':[],'text':[]},
+                      last='read',lastOutcome=dict(action='read',ok=True),readThrough=8,
+                      ownerReadThrough=7,conversation=[self.owner,self.coach])
+
+    def test_coaching_starts_practice_only_after_read_and_preserves_speaker(self):
+        step=brain.choose({},self.obs)
+        self.assertEqual((step['action'],step['target'],step['seconds']),('practice','tree',8))
+        self.assertIn('Routine Coach',step['intent'])
+        self.assertIsNone(brain.directed_movement(dict(self.obs,readThrough=7)))
+        self.assertIsNone(brain.directed_movement(dict(self.obs,unread=True)))
+        self.coach['text']='Perform Steps'
+        self.assertEqual(brain.choose({},self.obs)['action'],'dance')
+        self.coach['text']='Remove makeup'
+        self.assertIsNone(brain.directed_movement(self.obs))
+
+    def test_chat_and_pose_correction_use_the_actual_sender(self):
+        self.coach['text']='Owner: tilt your head'
+        self.obs.update(available={'pose':['custom']},portrait=True)
+        pose=dict(action='pose',target='custom',intent='Tilt my head',text='')
+        with patch.object(brain,'_complete',side_effect=[pose,dict(edits=[dict(joint='Head',angles=[0,0,8])])]) as infer:
+            brain.choose(self.config,self.obs)
+        chat,retry=[call.args[0]['messages'] for call in infer.call_args_list]
+        self.assertIn('Routine Coach',chat[0]['content'])
+        self.assertEqual(json.loads(chat[1]['content'])['conversation'],[self.owner,self.coach])
+        self.assertEqual(json.loads(retry[1]['content'])['recentRequest'],
+                         {'from':'coach','text':self.coach['text']})
+
+    def test_coach_does_not_redirect_an_active_phone_task(self):
+        self.obs['available'].update(phone=['home'],wait=[])
+        self.obs['phoneTask']=dict(status='active',request=7,requestText=self.owner['text'])
+        wait=dict(action='wait',target='',intent='Wait for the current app',text='')
+        with patch.object(brain,'_complete',return_value=wait) as infer:
+            self.assertEqual(brain.choose(self.config,self.obs)['action'],'wait')
+        step=json.loads(infer.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(step['conversation'],[self.owner])
+        self.assertEqual(self.obs['conversation'],[self.owner,self.coach])

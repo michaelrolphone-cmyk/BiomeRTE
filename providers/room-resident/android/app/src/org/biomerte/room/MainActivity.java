@@ -13,10 +13,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import org.json.*;
 
-/** Native, single-correspondent handset. Network I/O never runs on the UI thread. */
+/** Private Room conversation. Network I/O never runs on the UI thread. */
 public final class MainActivity extends Activity {
     private static final int PAPER = 0xfff9f7f2, INK = 0xff243631, PINE = 0xff285c4d,
-            FAINT = 0xff687971, SAND = 0xffeedbca, WHITE = 0xffffffff;
+            FAINT = 0xff687971, SAND = 0xffeedbca, MINT = 0xffd7eee6, WHITE = 0xffffffff;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile int epoch;
@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
     private ScrollView feed;
     private LinearLayout bubbles;
     private EditText composer;
-    private TextView status, send, contact, monogram;
+    private TextView status, send;
     private ImageView viewfinder, attachment;
     private final LruCache<String, Bitmap> photos = new LruCache<>(8);
     private String submitted;
@@ -103,15 +103,8 @@ public final class MainActivity extends Activity {
                 String signature = messages.toString();
                 JSONObject command = data.optJSONObject("command");
                 onscreen(gen, () -> {
-                    String name = data.optString("ownerName", "Home").trim();
-                    if (name.isEmpty()) name = "Home";
-                    if (!name.contentEquals(contact.getText())) {
-                        contact.setText(name);
-                        monogram.setText(name.substring(0, name.offsetByCodePoints(0, 1)));
-                        send.setContentDescription("Send to " + name);
-                    }
                     if (command == null) clearAction();
-                    status.setText("Private thread");
+                    status.setText("Owner · Routine Coach · You");
                     if (signature.equals(visibleMessages)) return false;
                     render(messages);
                     visibleMessages = signature;
@@ -284,7 +277,7 @@ public final class MainActivity extends Activity {
         LinearLayout title = new LinearLayout(this);
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setPadding(dp(18), dp(13), dp(18), dp(13));
-        TextView initial = monogram = label("H", 22, INK);
+        TextView initial = label("R", 22, INK);
         initial.setTypeface(Typeface.SERIF);
         initial.setGravity(Gravity.CENTER);
         initial.setBackground(shape(SAND, 24));
@@ -292,7 +285,7 @@ public final class MainActivity extends Activity {
         LinearLayout names = new LinearLayout(this);
         names.setOrientation(LinearLayout.VERTICAL);
         names.setPadding(dp(13), 0, 0, 0);
-        TextView name = contact = label("Home", 19, INK);
+        TextView name = label("The Room", 19, INK);
         name.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         names.addView(name);
         status = label("Connecting…", 13, FAINT);
@@ -332,7 +325,7 @@ public final class MainActivity extends Activity {
         composer = new EditText(this);
         composer.setTextSize(16);
         composer.setTextColor(INK);
-        composer.setHint("Message");
+        composer.setHint("Message the room");
         composer.setHintTextColor(FAINT);
         composer.setMaxLines(4);
         composer.setMinHeight(dp(48));
@@ -343,7 +336,7 @@ public final class MainActivity extends Activity {
         composer.setLongClickable(false);
         bottom.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
         send = label("↑", 23, WHITE);
-        send.setContentDescription("Send to Home");
+        send.setContentDescription("Send to the room");
         send.setBackground(shape(PINE, 24));
         send.setGravity(Gravity.CENTER);
         send.setOnClickListener(v -> submitted = composer.getText().toString());
@@ -357,17 +350,25 @@ public final class MainActivity extends Activity {
     private void render(JSONArray messages) throws JSONException {
         bubbles.removeAllViews();
         if (messages.length() == 0) {
-            TextView blank = label("Your conversation with Home", 15, FAINT);
+            TextView blank = label("No messages yet", 15, FAINT);
             blank.setGravity(Gravity.CENTER);
             bubbles.addView(blank, -1, dp(80));
         }
         for (int i = 0; i < messages.length(); i++) {
             JSONObject m = messages.getJSONObject(i);
-            boolean mine = "resident".equals(m.getString("from"));
+            String sender = m.optString("from", "");
+            boolean mine = "resident".equals(sender);
+            boolean coach = "coach".equals(sender);
             LinearLayout group = new LinearLayout(this);
             group.setOrientation(LinearLayout.VERTICAL);
-            group.setBackground(shape(mine ? PINE : WHITE, 18));
+            group.setBackground(shape(mine ? PINE : coach ? MINT : WHITE, 18));
             group.setPadding(dp(14), dp(10), dp(14), dp(10));
+            String author = mine ? "You" : coach ? "Routine Coach" :
+                    "owner".equals(sender) ? "Owner" : "Unknown sender";
+            TextView byline = label(author, 13, mine ? WHITE : PINE);
+            byline.setTypeface(Typeface.DEFAULT_BOLD);
+            byline.setPadding(0, 0, 0, dp(4));
+            group.addView(byline, -2, -2);
             boolean photo = m.optBoolean("photo");
             if (photo) {
                 String key = m.getString("id");
