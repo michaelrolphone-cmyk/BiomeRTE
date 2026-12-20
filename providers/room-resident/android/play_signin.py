@@ -54,7 +54,7 @@ def await_idle(a):
             raise RuntimeError("Another phone is connected. Its service was left untouched.")
         if type(state.get("paused")) is not bool:
             raise RuntimeError("Cannot determine whether the room is paused.")
-        if not ui.get("busy") and state.get("action") not in ("read", "text", "photo", "phone"):
+        if not ui.get("busy") and state.get("action") not in ("read", "text", "photo", "video", "phone"):
             return state["paused"]
         time.sleep(1)
     raise RuntimeError("Android has a pending operation. Check the Android tab before signing in.")

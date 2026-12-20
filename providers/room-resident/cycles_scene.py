@@ -1,0 +1,454 @@
+"""Build a private Cycles scene directly from the live renderer's triangle stream.
+
+Runs inside a dedicated background Blender process. World coordinates stay in
+the room's Y-up basis. Both Three cameras and Blender cameras look along -Z,
+with local +Y up. No position, room color or joint values are inferred from RGB.
+"""
+
+import json
+import math
+from pathlib import Path
+import struct
+import tempfile
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+
+
+def _matrix(values):
+    a = np.asarray(values, dtype=np.float32).reshape(4, 4).T
+    if not np.isfinite(a).all() or not np.allclose(a[3], (0, 0, 0, 1)):
+        raise ValueError("Invalid transform")
+    return Matrix(a.tolist())
+
+
+def _block(data, location):
+    start, length = location
+    if (type(start) is not int or type(length) is not int or start < 0
+            or length <= 0 or start + length > len(data)):
+        raise ValueError("Invalid frame buffer range")
+    return data[start:start + length]
+
+
+def _array(data, location, width=3, indices=False):
+    array = np.frombuffer(_block(data, location), dtype='<i4' if indices else '<f4')
+    if not indices and not np.isfinite(array).all():
+        raise ValueError("Nonfinite vertex data")
+    return np.require(array.reshape(-1, width), requirements=['C', 'A'])
+
+
+def _textures(specs, data, folder):
+    images = {}
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        for i, spec in enumerate(specs):
+            raw = bytes(_block(data, spec['data']))
+            if (not raw.startswith(b'\x89PNG\r\n\x1a\n') or len(raw) < 24
+                    or max(struct.unpack_from('>II', raw, 16)) > 8192):
+                raise ValueError("Invalid PNG texture")
+            # Blender needs a path hint for encoded image data. Pack a copy
+            # immediately so later frames need no prior frame's files.
+            name = Path(tmp) / ('tex%d.png' % i)
+            name.write_bytes(raw)
+            image = bpy.data.images.load(str(name), check_existing=False)
+            image.pack()
+            image.colorspace_settings.name = 'sRGB'
+            images[spec['id']] = (image, spec['flipY'])
+    return images
+
+
+def _moisture(mesh, uv):
+    """Interpolated clearcoat on the actual lid and lip outlines of Portrait."""
+    # Only this facial topology has the landmark layout. Other meshes keep
+    # their authored base textures without any landmark assumptions.
+    if len(uv) not in (7257, 13882):
+        return False
+    values = np.zeros(len(uv), np.float32)
+    x, y = uv.T
+    for indices, weight in [
+        ([33,246,161,160,159,158,157,173,133,155,154,153,145,144,163,7], .64),
+        ([362,398,384,385,386,387,388,466,263,249,390,373,374,380,381,382], .64),
+        ([61,185,40,39,37,0,267,269,270,409,291,375,321,405,314,17,84,181,91,146], .18),
+    ]:
+        inside = np.zeros(len(uv), bool)
+        x0, y0 = uv[indices[-1]]
+        for i in indices:
+            x1, y1 = uv[i]
+            if y1 != y0:
+                inside ^= ((y0 > y) != (y1 > y)) & (x < (x1-x0)*(y-y0)/(y1-y0)+x0)
+            x0, y0 = x1, y1
+        values[inside] = weight
+    attr = mesh.attributes.new('wetness', 'FLOAT', 'POINT')
+    attr.data.foreach_set('value', values)
+    return True
+
+
+def _material(spec, mesh, images, wet):
+    m = spec['material']
+    label = m['name'] or spec['name']
+    mat = bpy.data.materials.new(label)
+    mat.use_nodes = True
+    tree = mat.node_tree
+    new, link = tree.nodes.new, tree.links.new
+    shader = tree.nodes.get('Principled BSDF')
+    inputs = shader.inputs
+
+    def assign(name, value):
+        inputs[name].default_value = value
+
+    if m['mirror']:
+        assign('Metallic', 1)
+        assign('Base Color', (.945, .958, .97, 1))
+        assign('Roughness', .012)
+        return mat
+
+    color = (*m['color'], 1)
+    assign('Metallic', m['metalness'])
+    assign('Roughness', m['roughness'])
+    assign('Alpha', m['opacity'])
+    assign('Base Color', color)
+    # Multiply in linear space. Three's vertex color includes the editable
+    # room tints, ambient occlusion and makeup from the current pose.
+    base = None
+    if 'color' in spec:
+        vertex = new('ShaderNodeVertexColor')
+        vertex.layer_name = 'filmColor'
+        base = vertex.outputs['Color']
+    texture = None
+    if m['map'] is not None:
+        texture = new('ShaderNodeTexImage')
+        texture.image = images[m['map']][0]
+        texture.interpolation = 'Linear'
+        if base is None:
+            base = texture.outputs['Color']
+        else:
+            mult = new('ShaderNodeMixRGB')
+            mult.blend_type = 'MULTIPLY'
+            mult.inputs[0].default_value = 1
+            link(base, mult.inputs[1])
+            link(texture.outputs['Color'], mult.inputs[2])
+            base = mult.outputs[0]
+    if base and any(x != 1 for x in m['color']):
+        mult = new('ShaderNodeMixRGB')
+        mult.blend_type = 'MULTIPLY'
+        mult.inputs[0].default_value = 1
+        mult.inputs[2].default_value = color
+        link(base, mult.inputs[1])
+        base = mult.outputs[0]
+
+    if m['unlit']:
+        # Window planes: the sky is a luminous backdrop, the night sky's
+        # transparent texels must reveal the landscape behind it.
+        assign('Base Color', (0, 0, 0, 1))
+        assign('Specular IOR Level', 0)
+        assign('Emission Color', color)
+        assign('Emission Strength', 2 if texture else .6)
+        if base:
+            link(base, inputs['Emission Color'])
+        if texture:
+            opacity = new('ShaderNodeMath')
+            opacity.operation = 'MULTIPLY'
+            opacity.inputs[1].default_value = m['opacity']
+            link(texture.outputs['Alpha'], opacity.inputs[0])
+            link(opacity.outputs[0], inputs['Alpha'])
+        return mat
+
+    if base:
+        link(base, inputs['Base Color'])
+    if max(m['emissive']) > 0:
+        assign('Emission Color', (*m['emissive'], 1))
+        assign('Emission Strength', 1)
+    if not m['character'] or 'Android handset' in spec['name']:
+        return mat
+
+    layer = label.lower()
+    if layer.startswith('hair'):
+        assign('Roughness', .43)
+        assign('Anisotropic', .32)
+        assign('Sheen Weight', .12)
+        assign('Sheen Roughness', .56)
+        return mat
+    if layer.startswith(('surface', 'skin', 'covered', 'arms', 'foundation')):
+        assign('Roughness', .51)
+        assign('IOR', 1.42)
+        assign('Subsurface Weight', .18)
+        assign('Subsurface Radius', (1., .49, .27))
+        assign('Subsurface Scale', .0016)
+        # Diffusion on the narrow facial patch avoids random walks into
+        # unrelated shell layers where the character mesh is open.
+        shader.subsurface_method = 'BURLEY'
+        if wet:
+            mask = new('ShaderNodeAttribute')
+            mask.attribute_name = 'wetness'
+            link(mask.outputs['Fac'], inputs['Coat Weight'])
+            assign('Coat Roughness', .16)
+            assign('Coat IOR', 1.36)
+        scale, strength, depth = 380., .14, .000035
+    else:
+        assign('Sheen Weight', .24)
+        assign('Sheen Roughness', .68)
+        scale, strength, depth = 265., .23, .00011
+    # Anchor the finish in rest coordinates to prevent texture swimming.
+    coord = new('ShaderNodeTexCoord')
+    noise = new('ShaderNodeTexNoise')
+    noise.inputs['Scale'].default_value = scale
+    noise.inputs['Detail'].default_value = 1.8
+    if mesh.uv_layers:
+        link(coord.outputs['UV'], noise.inputs['Vector'])
+    else:
+        anchor = new('ShaderNodeAttribute')
+        anchor.attribute_name = 'filmRest'
+        link(anchor.outputs['Vector'], noise.inputs['Vector'])
+    bump = new('ShaderNodeBump')
+    bump.inputs['Strength'].default_value = strength
+    bump.inputs['Distance'].default_value = depth
+    link(noise.outputs['Fac'], bump.inputs['Height'])
+    link(bump.outputs['Normal'], inputs['Normal'])
+    return mat
+
+
+def _mesh(spec, data, images, xyz):
+    mesh = bpy.data.meshes.new(spec['name'] or 'Part')
+    indices = (_array(data, spec['index'], indices=True).ravel() if 'index' in spec
+               else np.arange(len(xyz), dtype=np.int32))
+    if len(indices) % 3 or indices.min() < 0 or indices.max() >= len(xyz):
+        raise ValueError("Invalid triangle references")
+    mesh.vertices.add(len(xyz))
+    mesh.vertices.foreach_set('co', xyz.ravel())
+    mesh.loops.add(len(indices))
+    mesh.loops.foreach_set('vertex_index', indices)
+    mesh.polygons.add(len(indices)//3)
+    mesh.polygons.foreach_set('loop_start', np.arange(0, len(indices), 3, dtype=np.int32))
+    mesh.polygons.foreach_set('use_smooth', np.ones(len(indices)//3, dtype=bool))
+    mesh.update(calc_edges=True)
+
+    if 'color' in spec:
+        colors = _array(data, spec['color'])
+        rgba = np.ones((len(xyz), 4), np.float32)
+        rgba[:, :3] = colors
+        attr = mesh.color_attributes.new(name='filmColor', type='FLOAT_COLOR', domain='POINT')
+        attr.data.foreach_set('color', rgba.ravel())
+    wet = False
+    m = spec['material']
+    if m['map'] is not None:
+        uv = _array(data, spec['uv'], width=2).copy()
+        if 'face.png' in m['name']:
+            wet = _moisture(mesh, uv)
+        if not images[m['map']][1]:
+            uv[:, 1] = 1 - uv[:, 1]
+        layer = mesh.uv_layers.new(name='UVMap', do_init=False)
+        layer.uv.foreach_set('vector', uv[indices].ravel())
+    elif m['character']:
+        attr = mesh.attributes.new('filmRest', 'FLOAT_VECTOR', 'POINT')
+        attr.data.foreach_set('vector', xyz.ravel())
+    mesh.materials.append(_material(spec, mesh, images, wet))
+    return mesh
+
+
+def _configure_devices(scene, device):
+    if device.upper() not in ('AUTO', 'METAL', 'CPU'):
+        raise ValueError("Expected AUTO, METAL or CPU")
+    if device.upper() != 'CPU':
+        preferences = bpy.context.preferences.addons['cycles'].preferences
+        if 'METAL' in {kind[0] for kind in preferences.get_device_types(bpy.context)}:
+            preferences.compute_device_type = 'METAL'
+            preferences.refresh_devices()
+            for adapter in preferences.devices:
+                adapter.use = adapter.type == 'METAL'
+            if any(d.use and d.type == 'METAL' for d in preferences.devices):
+                scene.cycles.device = 'GPU'
+                return 'METAL'
+        if device.upper() == 'METAL':
+            raise RuntimeError("No Metal device available")
+    scene.cycles.device = 'CPU'
+    return 'CPU'
+
+
+def _filter_without_oidn(scene):
+    """An edge-guided fallback for Blender 4 distributions built without OIDN."""
+    layer = scene.view_layers[0]
+    layer.use_pass_normal = True
+    layer.use_pass_diffuse_color = True
+    scene.use_nodes = True
+    tree = scene.node_tree
+    new, link = tree.nodes.new, tree.links.new
+    source = tree.nodes['Render Layers']
+    source.scene = scene
+    guide = new('CompositorNodeMixRGB')
+    guide.blend_type = 'ADD'
+    guide.inputs[0].default_value = .16
+    link(source.outputs['DiffCol'], guide.inputs[1])
+    link(source.outputs['Normal'], guide.inputs[2])
+    # The front surface of a mirror has constant normal and reflectance.
+    # Include a small contribution from the reflection in the guide.
+    blurred = new('CompositorNodeBlur')
+    blurred.filter_type = 'GAUSS'
+    blurred.size_x = blurred.size_y = 3
+    link(source.outputs['Image'], blurred.inputs[0])
+    reflect = new('CompositorNodeMixRGB')
+    reflect.blend_type = 'ADD'
+    reflect.inputs[0].default_value = .12
+    link(guide.outputs[0], reflect.inputs[1])
+    link(blurred.outputs[0], reflect.inputs[2])
+    denoise = new('CompositorNodeBilateralblur')
+    denoise.sigma_space = 1.55
+    denoise.sigma_color = .135
+    denoise.iterations = 1
+    link(source.outputs['Image'], denoise.inputs[0])
+    link(reflect.outputs[0], denoise.inputs[1])
+    link(denoise.outputs[0], tree.nodes['Composite'].inputs[0])
+
+
+class Studio:
+    """One scene and one persistent BVH per job, with in-place frame updates."""
+
+    def __init__(self, width, height, samples, device, video=False):
+        if not bpy.app.background:
+            raise RuntimeError("Launch the studio in an independent background process")
+        self.scene = scene = bpy.data.scenes.new('Resident studio')
+        scene.render.engine = 'CYCLES'
+        self.device = _configure_devices(scene, device)
+        scene.render.resolution_x = width
+        scene.render.resolution_y = height
+        scene.render.resolution_percentage = 100
+        scene.render.image_settings.file_format = 'JPEG'
+        scene.render.image_settings.color_mode = 'RGB'
+        scene.render.image_settings.quality = 97
+        scene.render.use_file_extension = False
+        scene.render.use_persistent_data = video
+        scene.view_settings.view_transform = 'AgX'
+        scene.view_settings.look = 'AgX - Medium High Contrast'
+        scene.view_settings.exposure = .05
+        scene.view_settings.use_white_balance = True
+        scene.view_settings.white_balance_temperature = 4600
+        scene.view_settings.white_balance_tint = -7
+        scene.world = bpy.data.worlds.new('Interior')
+        scene.world.color = (.010, .013, .018)
+        cycles = scene.cycles
+        cycles.samples = samples
+        cycles.max_bounces = 6 if video else 8
+        cycles.glossy_bounces = 4
+        cycles.diffuse_bounces = 3 if video else 4
+        cycles.transmission_bounces = 3
+        cycles.caustics_reflective = cycles.caustics_refractive = False
+        cycles.sample_clamp_direct = 7
+        cycles.sample_clamp_indirect = 2.6
+        cycles.use_animated_seed = False
+        cycles.seed = 117
+        cycles.use_adaptive_sampling = samples >= 16
+        cycles.adaptive_threshold = .037 if video else .019
+        cycles.adaptive_min_samples = min(samples, 8 if video else 16)
+        # Some distributor builds lack OIDN even with Cycles enabled.
+        import _cycles
+        cycles.use_denoising = bool(getattr(_cycles, 'with_openimagedenoise', True))
+        if cycles.use_denoising:
+            cycles.denoiser = 'OPENIMAGEDENOISE'
+            cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+            cycles.denoising_prefilter = 'ACCURATE'
+            cycles.denoising_quality = 'HIGH'
+        elif (4, 3) <= bpy.app.version[:2] < (4, 5):
+            _filter_without_oidn(scene)
+        print('Cycles device', self.device, 'OIDN', cycles.use_denoising, flush=True)
+        self.objects = {}
+        self.camera = self._add('Handset', bpy.data.cameras.new('Handset'))
+        scene.camera = self.camera
+        self.number = -1
+
+    def _add(self, name, data):
+        obj = bpy.data.objects.new(name or 'Part', data)
+        self.scene.collection.objects.link(obj)
+        return obj
+
+    def _light(self, spec):
+        # The window is a painted single-sided plane against a solid wall.
+        # A rectangular emitter just inside the glazing supplies daylight
+        # through its aperture without allowing sunlight through other walls.
+        name = spec['name']
+        energy = spec['intensity']
+        pos = spec['position']
+        if spec['type'] == 'PointLight':
+            light = bpy.data.lights.new(name, 'POINT')
+            light.energy = energy * 4 * math.pi
+            light.shadow_soft_size = {'ceiling': .30, 'vanity': .27}.get(name, .11)
+            obj = self._add(name, light)
+            obj.location = pos
+        else:
+            light = bpy.data.lights.new(name or 'Bounce', 'AREA')
+            light.shape = 'RECTANGLE'
+            if name == 'window':
+                pos, target = (-2.81, 1.72, 1.22), (0, 1.32, .55)
+                light.size, light.size_y, light.energy = 1.88, 1.62, 42 * energy
+            elif spec['type'] == 'HemisphereLight':
+                pos, target = (0, 2.87, 0), (0, 0, 0)
+                light.size, light.size_y, light.energy = 4, 3.7, 15 * energy
+            else:
+                pos, target = (1., 2.20, 2.30), (0, 1.38, 0)
+                light.size, light.size_y, light.energy = 2.8, 1.9, 40 * energy
+            obj = self._add(name, light)
+            obj.location = pos
+            obj.rotation_euler = (Vector(target)-Vector(pos)).to_track_quat('-Z', 'Y').to_euler()
+        light.color = spec['color']
+        # Imported fixtures supply their own emissive bulb geometry. Hiding
+        # the broad photometric proxies from glossy rays prevents a false
+        # lamp or rectangular softbox covering the face in mirror captures.
+        obj.visible_glossy = False
+
+    def _view(self, view):
+        self.camera.matrix_world = _matrix(view['matrix'])
+        lens = self.camera.data
+        lens.sensor_fit = 'VERTICAL'
+        lens.sensor_height = 36
+        lens.lens = 18 / math.tan(math.radians(view['fov']) / 2)
+        lens.clip_start = view['near']
+        lens.clip_end = view['far']
+        lens.dof.use_dof = True
+        lens.dof.focus_distance = view['focus']
+        lens.dof.aperture_fstop = 8 if view['focus'] < .6 else 4.5
+        lens.dof.aperture_blades = 9
+
+    def apply_frame(self, path, index):
+        """Apply a keyframe or a delta, including when resuming an existing clip."""
+        path = Path(path)
+        with path.open('rb') as frame:
+            size, = struct.unpack('<I', frame.read(4))
+            if not 1 <= size <= 4 << 20:
+                raise ValueError("Invalid scene header")
+            doc = json.loads(frame.read(size))
+            if doc['index'] != index or index != self.number + 1:
+                raise ValueError("Out-of-order scene frame")
+            data = memoryview(frame.read())
+        if index == 0:
+            images = _textures(doc['textures'], data, path.parent)
+            for spec in doc['lights']:
+                self._light(spec)
+        self._view(doc['camera'])
+        for spec in doc['meshes']:
+            key = spec['id']
+            xyz = _array(data, spec['position']) if 'position' in spec else None
+            if index == 0:
+                if key in self.objects or xyz is None:
+                    raise ValueError("Missing or duplicated mesh")
+                mesh = _mesh(spec, data, images, xyz)
+                self.objects[key] = self._add(spec['name'], mesh)
+            obj = self.objects[key]
+            obj.matrix_world = _matrix(spec['matrix'])
+            if xyz is not None:
+                mesh = obj.data
+                if len(mesh.vertices) != len(xyz):
+                    raise ValueError("Topology changed during recording")
+                if index:
+                    mesh.vertices.foreach_set('co', xyz.ravel())
+                    mesh.update()
+                if 'normal' in spec:
+                    normals = _array(data, spec['normal'])
+                    if len(normals) != len(xyz):
+                        raise ValueError("Invalid normals")
+                    mesh.normals_split_custom_set_from_vertices(normals)
+        self.number = index
+
+    def render(self, path, output, index):
+        self.apply_frame(path, index)
+        self.scene.render.filepath = str(Path(output).resolve())
+        result = bpy.ops.render.render(write_still=True, scene=self.scene.name)
+        if 'FINISHED' not in result:
+            raise RuntimeError("Cycles failed to write the frame")

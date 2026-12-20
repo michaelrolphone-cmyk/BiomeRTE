@@ -37,7 +37,7 @@ LABEL = 'org.biomerte.room-lan'
 PORT = 18766
 UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
-PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css'}
+PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css','/gallery.js','/optics.js'}
 GET = {'/api/play-terms', '/model/portrait.gz', '/api/state', '/api/thread', '/api/screen.png'}
 POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval'}
 
@@ -174,6 +174,8 @@ def paired(data, value):
 def owner_route(verb, path):
     """An explicit allowlist. A new loopback route always starts private."""
     if verb == 'GET':
+        if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master))?)?',path):
+            return 'owner'
         if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
             return 'static'
         if re.fullmatch(r'/api/memory(?:\?q=(?:[a-zA-Z0-9_.~+!*()-]|%[0-9a-fA-F]{2}){0,480})?',path):
@@ -181,7 +183,7 @@ def owner_route(verb, path):
         if path in GET or re.fullmatch(r'/api/image/[1-9][0-9]{0,18}|/model/(rose|sage|indigo)\.glb', path):
             return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'
-    if verb == 'POST' and path in POST:
+    if verb == 'POST' and (path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/retry',path)):
         return 'owner'
     return None
 
@@ -259,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(result)
             return
-        if self.path=='/model/portrait.gz':
+        if self.path=='/model/portrait.gz' or self.path.endswith('/master'):
             self.connection.settimeout(90)
         upstream = http.client.HTTPConnection(*UPSTREAM, timeout=10)
         started = False

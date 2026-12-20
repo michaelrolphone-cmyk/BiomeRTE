@@ -23,6 +23,7 @@
 <div class="tabs">
   <button class="selected" data-tab="thread" aria-pressed="true">Messages</button>
   <button data-tab="display" aria-pressed="false">Android<span id="approval-dot" hidden aria-label="Needs attention"></span></button>
+  <button data-tab="roll" aria-pressed="false">Gallery</button>
   <button data-tab="memory" aria-pressed="false">Memory</button>
   <button data-tab="info" aria-pressed="false">Activity</button>
 </div>
@@ -79,6 +80,23 @@
   </form>
 </div>
 </section>
+<section id="roll" aria-labelledby="roll-title" hidden>
+  <div id="roll-head">
+    <h2 id="roll-title">Camera roll</h2>
+    <button id="roll-refresh" aria-label="Refresh camera roll">↻</button>
+  </div>
+  <p id="roll-status" role="status"></p>
+  <div id="roll-empty" hidden>
+    <svg width="56" height="56" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <rect x="9" y="15" width="31" height="34" rx="5" transform="rotate(-11 24 32)"/>
+      <rect x="17" y="7" width="32" height="37" rx="5" fill="#282326"/>
+      <path d="m17 34 8-9q2-2 4 0l4 4 5-6q2-2 4 0l7 8"/><circle cx="27" cy="17" r="3.4"/>
+    </svg>
+    <p>Her photos and videos will appear here.</p>
+    <small>Ask her for a selfie in Messages.</small>
+  </div>
+  <div id="roll-grid"></div>
+</section>
 <section id="memory" aria-label="Her private memory" hidden>
   <div class="note-header">
     <div class="note-tools">
@@ -94,6 +112,34 @@
 </aside>
 </div>
 </main>
+<dialog id="media-dialog" aria-labelledby="media-title">
+  <div id="media-top">
+    <div>
+      <h2 id="media-title"></h2>
+      <p id="media-date"></p>
+    </div>
+    <button id="media-zoom" aria-pressed="false" hidden>Actual size</button>
+    <button id="media-close" aria-label="Close viewer" autofocus>×</button>
+  </div>
+  <div id="media-stage">
+    <img id="media-photo" alt="" hidden>
+    <video id="media-video" controls playsinline hidden></video>
+    <p id="media-placeholder"></p>
+  </div>
+  <div id="media-bottom">
+    <div id="media-caption">
+      <div>
+        <p id="media-quality"></p>
+        <p id="media-meta"></p>
+      </div>
+      <a id="media-save" hidden>Download</a>
+      <button id="media-retry" hidden>Retry render</button>
+    </div>
+    <progress id="media-progress" aria-label="Rendering progress" hidden></progress>
+    <p id="media-status" role="status"></p>
+    <button id="media-refresh" hidden>Reload</button>
+  </div>
+</dialog>
 <dialog id="play-dialog" aria-labelledby="play-title">
   <h2 id="play-title">Set up Google Play</h2>
   <p>The Android SDK agreements cover development and testing. Review both agreements before continuing.</p>

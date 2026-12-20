@@ -4,6 +4,7 @@ import hmac
 import hashlib
 import json
 import mimetypes
+import re
 import os
 import secrets
 import shutil
@@ -17,6 +18,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import brain
+import camera_roll as roll
+import studio
 from play_setup import Setup
 from world import World, OUTFITS
 
@@ -112,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         for k,v in [('Content-Type',mime),('Content-Length',str(len(result))),('Cache-Control','no-store'),
                     ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
-                    ('Content-Security-Policy',"default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
+                    ('Content-Security-Policy',"default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
             self.send_header(k,v)
         if view: self.send_header('X-View',view)
         self.end_headers()
@@ -133,6 +136,31 @@ class Handler(BaseHTTPRequestHandler):
         if root.resolve() not in file.parents or not file.is_file():
             return self.reply(404,{'error':'missing file'})
         return self.reply(200,file.read_bytes(),mimetypes.guess_type(name)[0] or 'application/octet-stream')
+    def media(self,w,uid,part,verb):
+        with w.lock:
+            item=roll.items(w.db,uid)
+            if not item:return self.reply(404)
+            if verb=='POST' and part=='retry':
+                if self.data()!={}:raise ValueError('Invalid retry')
+                with w.db:roll.retry(w.db,uid)
+                return self.reply()
+            if verb!='GET':return self.reply(403)
+            if not part:return self.reply(200,item)
+            if part=='preview' and item['status']!='ready':
+                row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
+                return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
+        if part not in ('preview','master') or item['status']!='ready':return self.reply(404)
+        path=roll.path(self.server.resident.data,item,part=='preview')
+        if not path.is_file() or path.is_symlink():return self.reply(404)
+        self.connection.settimeout(120)
+        with path.open('rb') as src:
+            self.send_response(200)
+            self.send_header('Content-Type','video/mp4' if path.suffix=='.mp4' else 'image/jpeg')
+            self.send_header('Content-Length',str(os.fstat(src.fileno()).st_size))
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Cache-Control','private, no-store')
+            self.end_headers()
+            shutil.copyfileobj(src,self.wfile)
     def route(self):
         self.connection.settimeout(10)
         service=self.server.resident
@@ -140,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
         p=urlsplit(self.path).path
         verb=self.command
         get=verb=='GET'
-        if get and p in ('/','/app.js','/body.js','/bedroom.js','/room.css'):
+        if get and p in ('/','/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js'):
             return self.file(HERE/'web',p[1:] or 'index.html')
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
@@ -184,10 +212,24 @@ class Handler(BaseHTTPRequestHandler):
                     service.eye_at=now
                     service.eye_revision=revision
                 else:
+                    a=w.s['activity']
+                    # Freeze the phone JPEG paired to the issued shutter until
+                    # the native Android app returns its durable receipt.
+                    if a and a['action'] in roll.CAPTURES and a['issued'] and w.frame_action==a['id']:
+                        w.frame_seen=now
+                        return self.reply()
                     service.frame=b
                     w.frame_seen=now
-                    a=w.s['activity']
-                    w.frame_action=self.headers.get('X-Action') if a and a['action']=='photo' and now>=a['start']+a['duration'] else None
+                    w.frame_action=w.frame_recipe=None
+                    if (a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
+                            and now>=a['start']+a['duration']):
+                        frame=w.snapshot(now)
+                        clock=float(self.headers.get('X-Shutter-Clock',frame['clock']))
+                        if abs(clock-frame['clock'])<5:
+                            frame['clock']=clock
+                            models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()]
+                            w.frame_recipe=(a['id'],roll.exposure(frame,a,service.portrait,models))
+                            w.frame_action=a['id']
             return self.reply()
         if role=='phone':
             if verb=='POST' and p=='/api/handset':
@@ -216,6 +258,11 @@ class Handler(BaseHTTPRequestHandler):
                 row=w.db.execute('SELECT image FROM photos JOIN messages ON messages.photo=photos.id WHERE messages.id=?',(int(p.split('/')[-1]),)).fetchone()
             return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
         if role=='owner':
+            if get and p=='/api/roll':
+                with w.lock: items=roll.items(w.db)
+                return self.reply(200,items)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|retry))?',p)
+            if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':
                     if service.play.version!=service.play.digest(): raise ValueError('Setup changed')
@@ -236,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                     service.epoch+=1
                 return self.reply()
             if get and p=='/api/thread':
-                with w.lock: thread=w.thread()
+                with w.lock: thread=roll.thread(w.db,w.thread())
                 return self.reply(200,thread)
             if verb=='POST' and p=='/api/thread':
                 obj=self.data()
@@ -290,13 +337,16 @@ def main():
     run(server.serve_forever)
     timer=run(app.clock)
     monitor=None if args.no_render else run(app.monitor,args.port)
+    studio_worker=None if args.no_render else run(studio.worker,app.world,app.data,app.stop)
+    if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
     worker=None if args.no_brain else run(brain.loop,app)
     try:
         while not app.stop.wait(1):
-            if not timer.is_alive() or (worker and not worker.is_alive()): raise RuntimeError('worker stopped')
+            if any(t and not t.is_alive() for t in (timer,worker,studio_worker)):raise RuntimeError('worker stopped')
     except KeyboardInterrupt: pass
     finally:
         app.stop.set()
+        if studio_worker:studio_worker.join(9)
         if monitor: monitor.join(9)
         server.shutdown()
         server.server_close()

@@ -3,6 +3,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildBedroom } from './bedroom.js';
 import { buildBody } from './body.js';
+import { setLens } from './optics.js';
+import { mountGallery } from './gallery.js';
+let gallery;
 
 const $=s=>document.querySelector(s);
 const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
@@ -49,11 +52,13 @@ async function start(){
   }
 }
 function controls(){
+  gallery=mountGallery(api);
   playControls();
   phoneControls();
   memoryControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
+    gallery.setActive(tab==='roll');
     for(const t of document.querySelectorAll('[data-tab]')){
       t.setAttribute('aria-pressed',String(t===b));
       t.classList.toggle('selected',t===b);$('#'+t.dataset.tab).hidden=t!==b;
@@ -422,7 +427,7 @@ async function thread(){
   const n=++threadRequest;
   const items=await (await api('/api/thread')).json();
   if(n!==threadRequest)return;
-  const digest=JSON.stringify(items.map(m=>m.id));if(digest===latestThread)return;
+  const digest=JSON.stringify(items.map(m=>[m.id,m.quality]));if(digest===latestThread)return;
   latestThread=digest;
   const pane=$('#conversation');
   for(const img of pane.querySelectorAll('img')) URL.revokeObjectURL(img.src);
@@ -434,6 +439,7 @@ async function thread(){
     pane.append(msg);
     if(m.photo){
       const img=document.createElement('img');img.alt='Photo from her phone';msg.prepend(img);
+      if(m.mediaId)gallery.link(img,m.mediaId,m.kind);
       url('/api/image/'+m.id).then(src=>{
         if(img.isConnected)img.src=src;
         else URL.revokeObjectURL(src);
@@ -670,7 +676,10 @@ async function mount(){
     const h=which==='phone'?Math.min(canvas.height,canvas.width*16/9):canvas.height;
     if(c===eye){c.aspect=aspect;c.updateProjectionMatrix()}
     orbit.update();
-    if(drawn!==s){body.update(s,s.clock);room.update(s,s.clock);drawn=s}
+    if(drawn!==s){
+      body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
+      room.update(s,s.clock);setLens(phone,body,s);drawn=s;
+    }
     if(c===close)track();
     const d=renderer.getPixelRatio();
     renderer.setViewport(0,0,canvas.width/d,canvas.height/d);
@@ -681,9 +690,10 @@ async function mount(){
   async function capture(which){
     draw(which);
     const revision=s.roomRevision;
-    const action=s.action==='photo'&&s.progress===1?s.actionId:'';
+    const action=s.shutter?s.actionId:'';
+    const clock=s.clock;
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
-    await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers:{'X-Room-Revision':revision,'X-Action':action,'X-Rig':rig.replace('·','-')}});
+    await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers:{'X-Room-Revision':revision,'X-Action':action,'X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')}});
   }
   let lastRevision,lastEye=-1e4,lastFrame=0;
   function display(t){

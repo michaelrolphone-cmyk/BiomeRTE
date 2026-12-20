@@ -6,6 +6,7 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {closetPose} from './bedroom.js';
+import {selfieAim} from './optics.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -281,6 +282,8 @@ export function buildBody(scene) {
     const held=pickup?1-nearTable:(state.phoneHeld?1:0);
     const usingPhone=a==='phone'&&state.phoneHeld;
     const read=(usingPhone||a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'?phase(.01,.30):0;
+    const selfie=state.lens==='front'?photo:0;
+    const recording=state.captureKind==='video'?photo:0;
     const tap=usingPhone?(target==='inspect'?0:envelope(.09,.29,.79,.97)):
       a==='text'?read:a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
     const look=a==='look'?envelope():0, wave=sin(2*PI*t);
@@ -302,10 +305,13 @@ export function buildBody(scene) {
     setPose(torso,pelvis,trunk);
     const at=(x,y,z)=>offset(pelvis,trunk,x,y,z);
     const neck=dims?at(...dims.neck.toArray()):at(0,.574,.008);
-    const gaze=-.14*gesture+(rig?.wardrobe ? .48 : .60)*read+.095*held+.32*bend+.17*photo
+    const gaze=-.14*gesture+(rig?.wardrobe ? .48 : .60)*read+.095*held+.32*bend+.17*photo-(rig?.wardrobe ? .25 : .15)*selfie
       +(change?-.16*envelope():0)+.13*groom;
-    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting*(1-read)+.20*look*wave+.122*pose+.10*held+.26*gesture*(2*t-1),.085*pose));
+    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting*(1-read)*(1-selfie)+.20*look*wave+.122*pose+.10*held+.26*gesture*(2*t-1),.085*pose));
     setPose(head,neck,headQ);
+    // The first-person camera sits out in front of the face to avoid
+    // clipping through the hair. Focus photographs on the eyes themselves.
+    eyes.userData.eyeRelief=rig?.wardrobe ? .040 : dims ? 0 : .022;
     setPose(eyes,offset(neck,headQ,0,.093,dims ? .113 : .138),headQ.clone().multiply(rot(0,PI)));
     blink.scale.y=a==='sleep' ? .04 : 1-.95*Math.pow(max(0,cos(1.37*time)),185);
     const makeup=cosmetic&&t>.54?(a==='remove'?'none':target):state.makeup;
@@ -322,7 +328,15 @@ export function buildBody(scene) {
     const table=local(-.10,.786,-2.04), flat=inv.clone().multiply(rot(-PI/2));
     const routine=at(.121,.214+.009*breath,.267);
     const center=routine.lerp(at(.04,.397,.382),read).lerp(at(.036,.557,.403),photo);
-    const pq=trunk.clone().multiply(rot(-.81+.21*read,PI)).slerp(rot(0,PI+seatLook*.42*sitting),photo);
+    // Leave headroom for the taller bun on the built-in character.
+    if(!dims && selfie)center.addScaledVector(fwd.clone().applyQuaternion(trunk),.045*selfie);
+    if(recording){
+      // A small, continuous handheld drift, solved through both arms below.
+      center.addScaledVector(V(.006*sin(1.9*time),.004*breath,.003*sin(2.5*time)),recording);
+    }
+    const aim=selfie?selfieAim(center,rig?.wardrobe?offset(neck,headQ,0,.057,.103):eyes.position):rot(0,PI+seatLook*.42*sitting);
+    const pq=trunk.clone().multiply(rot(-.81+.21*read,PI)).slerp(aim,photo);
+    if(recording)pq.multiply(rot(.006*breath,.007*sin(1.9*time),.008*sin(2.3*time)));
     const gripMix=pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):held;
     const carry=trajectory(table,center,held,.104);
     setPose(phone,carry,flat.slerp(pq,held));

@@ -1,0 +1,246 @@
+// Offline shutter replay for the private renderer. No WebGL context, Android
+// framebuffer, chat history, or browser storage participates in the export.
+import * as T from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {buildBody} from './body.js';
+import {buildBedroom} from './bedroom.js';
+import {setLens} from './optics.js';
+
+async function loadCast(body,room,job,load) {
+  const digest=job.portraitDigest;
+  if(digest){
+    // Includes executable rig code. Verify the exact release that was in
+    // use at shutter time before expanding or importing any of its contents.
+    const raw=await load('/model/portrait.gz');
+    const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',raw));
+    if(Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('')!==digest)
+      throw Error('Portrait release differs from capture');
+    const stream=new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const pack=await new Response(stream).arrayBuffer();
+    const header=new DataView(pack);
+    const m=12+header.getUint32(0,true),p=m+header.getUint32(4,true);
+    if(p+header.getUint32(8,true)!==pack.byteLength) throw Error('Incomplete Portrait release');
+    const script=URL.createObjectURL(new Blob([pack.slice(p)],{type:'text/javascript'}));
+    try {
+      const [gltf,kit]=await Promise.all([new GLTFLoader().parseAsync(pack.slice(12,m),''),import(script)]);
+      await body.loadPortrait(gltf,pack.slice(m,p),kit);
+      room.usePrivateWardrobe('Portrait');
+    } finally { URL.revokeObjectURL(script) }
+  } else if(job.state.portrait) {
+    throw Error('Missing captured Portrait release');
+  } else if(job.models?.includes(job.state.outfit)) {
+    const name=job.state.outfit;
+    if(!/^[A-Za-z0-9_-]+$/.test(name)) throw Error('Invalid wardrobe key');
+    if(!await body.loadModel(await load('/model/'+name+'.glb'))) throw Error('Missing cast');
+    room.usePrivateWardrobe();
+  }
+}
+
+// One LE length, UTF-8 metadata, then the referenced binary spans. Blob
+// snapshots typed arrays synchronously so the next frame can reuse them.
+class Packet {
+  chunks=[];
+  size=0;
+  put(value){
+    const n=value instanceof Blob?value.size:value.byteLength;
+    const span=[this.size,n];
+    this.chunks.push(value);
+    this.size+=n;
+    return span;
+  }
+  finish(meta){
+    const json=new TextEncoder().encode(JSON.stringify(meta));
+    const head=new DataView(new ArrayBuffer(4));
+    head.setUint32(0,json.byteLength,true);
+    return new Blob([head,json,...this.chunks],{type:'application/octet-stream'});
+  }
+}
+
+// Convert normalized integer and interleaved GLB attributes into linear
+// values. Ignore a fourth color channel, never surplus components in stride.
+function vector(attr,width){
+  if(!attr) return;
+  if(attr.array instanceof Float32Array && !attr.isInterleavedBufferAttribute &&
+      attr.itemSize===width && !attr.normalized) return attr.array;
+  const result=new Float32Array(width*attr.count);
+  for(let i=0,j=0;i<attr.count;i++){
+    result[j++]=attr.getX(i);
+    result[j++]=attr.getY(i);
+    if(width===3)result[j++]=attr.getZ(i);
+  }
+  return result;
+}
+
+function morphed(mesh,key){
+  const g=mesh.geometry, attr=g.attributes[key];
+  if(!attr)return;
+  const base=vector(attr,3);
+  const targets=g.morphAttributes[key] || [];
+  let output=base;
+  for(let j=0;j<targets.length;j++){
+    const w=mesh.morphTargetInfluences[j];
+    if(!w)continue;
+    if(output===base)output=base.slice();
+    const data=vector(targets[j],3);
+    for(let i=0;i<base.length;i++)output[i]+=w*(g.morphTargetsRelative?data[i]:data[i]-base[i]);
+  }
+  return output;
+}
+
+export function bakeVertices(mesh){
+  // Mechanics has already updated the source positions and normals. Apply
+  // face/eyelid morphs, then the same weighted bind-space transforms as the
+  // vertex shader. Keep local coordinates so matrixWorld applies exactly once.
+  const position=morphed(mesh,'position'),normal=morphed(mesh,'normal');
+  if(!mesh.isSkinnedMesh)return {position,normal};
+  const {skinIndex,skinWeight}=mesh.geometry.attributes;
+  const {bones,boneInverses}=mesh.skeleton;
+  const transforms=bones.map((bone,i)=>new T.Matrix4().multiplyMatrices(
+    mesh.bindMatrixInverse,bone.matrixWorld).multiply(boneInverses[i]).multiply(mesh.bindMatrix).elements);
+  const p=new Float32Array(position.length),n=normal && new Float32Array(normal.length);
+  for(let i=0,j=0;i<skinIndex.count;i++,j+=3){
+    const x=position[j],y=position[j+1],z=position[j+2];
+    const a=normal?.[j],b=normal?.[j+1],c=normal?.[j+2];
+    let px=0,py=0,pz=0,nx=0,ny=0,nz=0;
+    for(let k=0;k<4;k++){
+      const w=skinWeight.getComponent(i,k);
+      if(!w)continue;
+      const m=transforms[skinIndex.getComponent(i,k)];
+      px+=w*(m[0]*x+m[4]*y+m[8]*z+m[12]);
+      py+=w*(m[1]*x+m[5]*y+m[9]*z+m[13]);
+      pz+=w*(m[2]*x+m[6]*y+m[10]*z+m[14]);
+      if(n){
+        nx+=w*(m[0]*a+m[4]*b+m[8]*c);
+        ny+=w*(m[1]*a+m[5]*b+m[9]*c);
+        nz+=w*(m[2]*a+m[6]*b+m[10]*c);
+      }
+    }
+    p[j]=px;p[j+1]=py;p[j+2]=pz;
+    if(n){
+      const length=Math.hypot(nx,ny,nz)||1;
+      n[j]=nx/length;n[j+1]=ny/length;n[j+2]=nz/length;
+    }
+  }
+  return {position:p,normal:n};
+}
+
+async function png(image){
+  // Keep the native scan order. The offline importer uses flipY to
+  // distinguish top-origin glTF UVs from the room's canvas coordinates.
+  let canvas=image;
+  if(!image.toBlob){
+    canvas=document.createElement('canvas');
+    canvas.width=image.width;canvas.height=image.height;
+    canvas.getContext('2d').drawImage(image,0,0);
+  }
+  return new Promise((resolve,reject)=>canvas.toBlob(
+    blob=>blob?resolve(blob):reject(Error('Texture encoding failed')),'image/png'));
+}
+
+function inventory(scene,body,room){
+  const parts=[],lights=[];
+  // The walls and ceiling in the cutaway bedroom are deliberately grouped
+  // with the mapped floorboards, outside the directional shadow caster set.
+  const shell=room.root.children.find(g=>g.isGroup && g.children.some(m=>m.material?.name==='Rug'));
+  scene.traverseVisible(o=>{
+    if(o.isLight){lights.push(o);return}
+    if(!o.isMesh || o===body.screen)return;
+    // Omit the painted transparent contact shadow. Rays reproduce the
+    // occlusion directly, including in both mirrors.
+    if(o.parent===room.root && o.material.isMeshBasicMaterial && o.material.transparent)return;
+    const labels=[];
+    let character=false,phone=false;
+    for(let parent=o;parent;parent=parent.parent){
+      if(parent===body.root)character=true;
+      if(parent===body.phone)phone=true;
+      const name=parent===shell?'Architecture':parent.name;
+      if(name)labels.unshift(name);
+      if(parent.userData.system && parent.userData.system!==name)labels.unshift(parent.userData.system);
+    }
+    const groups=Array.isArray(o.material)?o.geometry.groups:[null];
+    for(const group of groups){
+      const mat=group?o.material[group.materialIndex]:o.material;
+      if(!mat.visible || mat.opacity===0)continue;
+      parts.push({id:parts.length,mesh:o,name:labels.join('/'),character:character&&!phone,mat,group,
+        deform:!!(o.isSkinnedMesh||o.morphTargetInfluences)});
+    }
+  });
+  return {parts,lights};
+}
+
+function lightInfo(light){
+  const point=o=>o.getWorldPosition(new T.Vector3()).toArray();
+  return {type:light.type,name:light.name,position:point(light),
+    target:light.target?point(light.target):[0,0,0],
+    color:light.color.toArray(),intensity:light.intensity};
+}
+
+async function encode(index,camera,focus,cast){
+  const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
+  const lights=cast.lights.map(lightInfo);
+  for(const part of cast.parts){
+    const {id,mesh,mat,group,deform}=part;
+    if(index && !deform && part.previous.equals(mesh.matrixWorld))continue;
+    const item={id,name:part.name,matrix:mesh.matrixWorld.toArray()};
+    part.previous=mesh.matrixWorld.clone();
+    meshes.push(item);
+    if(!index||deform){
+      const {position,normal}=bakeVertices(mesh);
+      item.position=packet.put(position);
+      if(normal)item.normal=packet.put(normal);
+    }
+    if(index)continue;
+    const g=mesh.geometry,{uv,color}=g.attributes;
+    if(uv)item.uv=packet.put(vector(uv,2));
+    if(mat.vertexColors && color)item.color=packet.put(vector(color,3));
+    if(group || g.index){
+      const start=group?.start??0,count=group?.count??g.index.count;
+      const indices=new Uint32Array(count);
+      for(let j=0;j<count;j++) indices[j]=g.index?g.index.getX(start+j):start+j;
+      item.index=packet.put(indices);
+    }
+    const texture=mat.map;
+    if(texture && !maps.has(texture)){
+      const key=maps.size;
+      maps.set(texture,key);
+      textures.push({id:key,data:packet.put(await png(texture.image)),flipY:texture.flipY});
+    }
+    item.material={name:mat.name,color:mat.color?.toArray()??[1,1,1],
+      emissive:mat.emissive?.clone().multiplyScalar(mat.emissiveIntensity).toArray()??[0,0,0],
+      roughness:mat.roughness??.75,metalness:mat.metalness??0,opacity:mat.opacity,
+      map:maps.get(texture)??null,mirror:!!mesh.isReflector,unlit:!!mat.isMeshBasicMaterial,
+      character:part.character};
+  }
+  return packet.finish({index,camera:{matrix:camera.matrixWorld.toArray(),fov:camera.fov,
+    near:camera.near,far:camera.far,focus},lights,meshes,textures});
+}
+
+export async function createStudio(job,load){
+  if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
+     !['front','rear'].includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
+  job=structuredClone(job);
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(83,9/16,.012,35);
+  const room=buildBedroom(scene,{shadowMap:{},domElement:{dataset:{}}});
+  const body=buildBody(scene);
+  await loadCast(body,room,job,load);
+  const state={...job.state,action:'photo',progress:1,lens:job.lens,
+    captureKind:job.frames>1||job.state.captureKind==='video'?'video':'photo'};
+  let cast,next=0,busy=false;
+  return {
+    async frame(index){
+      if(busy||index!==next||index>=job.frames)throw Error('Expected sequential studio frames');
+      busy=true;
+      try {
+        state.clock=job.state.clock+index/job.fps;
+        body.update(state,state.clock);
+        room.update(state);
+        scene.updateMatrixWorld(true);
+        const focus=setLens(camera,body,state);
+        cast??=inventory(scene,body,room);
+        const blob=await encode(index,camera,focus,cast);
+        next++;
+        return blob;
+      } finally {busy=false}
+    }
+  };
+}

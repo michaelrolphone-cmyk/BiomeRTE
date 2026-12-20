@@ -10,6 +10,7 @@ import uuid
 from datetime import datetime
 
 import performance
+import camera_roll as roll
 import vault
 import phone_tasks as tasks
 import phone_control as android
@@ -28,7 +29,7 @@ BED = (-3, -.78, -2.5, .08)
 DURATION = dict(memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
                 close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
-NATIVE = {'read', 'text', 'photo'}
+NATIVE = {'read', 'text', *roll.CAPTURES}
 PHONE = NATIVE | {'phone'}
 OUTFITS = ['rose','sage','indigo']
 MAKEUP = ['coral','berry']
@@ -76,7 +77,9 @@ def _physical(s,online=True,render=True):
     a['look']=[name for name in PLACES if turn(name)]
     if s['phoneHeld'] and online:
         a.update(read=[],text=[])
-        if render: a['photo']=[]
+        if render:
+            a['photo']=['rear','front']
+            a['video']=['front','rear']
     if s['posture']=='sitting':
         a['stand']=[]
         if not s['phoneHeld']: a['lie']=[]
@@ -174,6 +177,7 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False):
     k=decision.get('action')
     if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
     arg=decision.get('target','') if legal[k] else ''
+    if k in roll.CAPTURES and arg=='': arg='front' if k=='video' else 'rear'
     style = plan_style(s, decision) if k == 'style_room' else {}
     if style: arg = style['target']
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
@@ -182,7 +186,12 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False):
     dur=DURATION.get(k,0)
     poses=[]
     x,z,h=s['x'],s['z'],s['yaw']
-    if k=='dance':
+    if k=='video':
+        seconds=decision.get('seconds',4)
+        if type(seconds)!=int: raise ValueError('Use a whole number of seconds')
+        style={'seconds':max(1,min(30,seconds))}
+        dur=DURATION['photo']+style['seconds']
+    elif k=='dance':
         dur=performance.DANCES[arg]
     elif k=='pose' and s.get('portrait'):
         style={'joints':performance.plan_pose(decision)}
@@ -252,6 +261,10 @@ def sample(s,now):
         result.update(roomTarget=a['roomTarget'].copy(), lampTarget=a['lampTarget'])
     elapsed=max(0,now-a['start'])
     result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
+    if a['action'] in roll.CAPTURES:
+        result.update(lens=a['target'] or 'rear',captureKind=a['action'],
+                      progress=min(1,elapsed/DURATION['photo']),
+                      shutter=elapsed>=a['duration'])
     for x,z,h,d,m in a['poses']:
         t=min(1,elapsed/d)
         u=t if m else t*t*(3-2*t)
@@ -303,6 +316,7 @@ class World:
             CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, digest TEXT);
             CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, stamp REAL, note TEXT);
         """)
+        roll.init(self.db)
         now=now if now is not None else time.time()
         row=self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
         self.s=json.loads(row[0]) if row else initial(now)
@@ -339,6 +353,7 @@ class World:
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
         self.frame_action=None
+        self.frame_recipe=None
         self.last_save=now
         self.persist()
         self.db.commit()
@@ -469,7 +484,9 @@ class World:
                     elif now > a['start']+a['duration']+timeout:
                         self.finish(now,'Android confirmation timed out. Check the screen.')
                 elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
-                elif not a['issued'] and (a['action']!='photo' or (self.fresh(now) and self.frame_action==a['id'])):
+                elif not a['issued'] and (a['action'] not in roll.CAPTURES or (self.fresh(now) and self.frame_action==a['id'])):
+                    if a['action'] in roll.CAPTURES and self.frame_recipe and self.frame_recipe[0]==a['id']:
+                        a['recipe']=self.frame_recipe[1]
                     a.update(issued=True,through=self.latest())
                     self.persist()
             if now-self.last_save>=5:
@@ -640,6 +657,9 @@ class World:
             self.tick(now)
             a=self.s['activity']
             cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] and a['action'] in NATIVE else None
+            # Android owns the shutter and confirms the recorded interval's
+            # poster. The full video is produced from the room simulation.
+            if cmd and cmd['action']=='video': cmd['action']='photo'
             if cmd and cmd["attach"]: cmd["photoId"]=self.s["photoId"]
             return dict(messages=self.thread(),command=cmd)
 
@@ -663,16 +683,22 @@ class World:
             a=self.s['activity']
             if not a or a['id']!=uid or not a['issued']: raise ValueError('expired command')
             k=a['action']
-            if (image is not None)!=(k=='photo' and data['ok']): raise ValueError('wrong receipt type')
+            if (image is not None)!=(k in roll.CAPTURES and data['ok']): raise ValueError('wrong receipt type')
+            if k=='video' and data['ok'] and (source!='renderer' or not a.get('recipe')):
+                raise ValueError('Video needs a room lens')
             if data['ok']:
                 if k=='text':
                     if data.get('text')!=a['text']: raise ValueError('composer mismatch')
                     self.db.execute("INSERT INTO messages(sender,body,stamp,photo,nonce) VALUES('resident',?,?,?,?)",
                                     (a['text'],now,self.s['photoId'] if a['attach'] else None,uid))
-                elif k=='photo':
+                elif k in roll.CAPTURES:
                     self.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,image,source))
+                    if source=='renderer' and a.get('recipe'):
+                        roll.enqueue(self.db,uid,now,a['recipe'])
                     self.s.update(photoId=uid,photoSource=source)
-                    self.db.execute('DELETE FROM photos WHERE id != ? AND id NOT IN (SELECT photo FROM messages WHERE photo IS NOT NULL)',(uid,))
+                    self.db.execute('''DELETE FROM photos WHERE id != ? AND id NOT IN
+                                     (SELECT photo FROM messages WHERE photo IS NOT NULL)
+                                     AND id NOT IN (SELECT id FROM renders)''',(uid,))
             if k=='phone':
                 self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
@@ -721,7 +747,11 @@ class World:
             p['near']=here
             p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])
             p['phoneLocation']='in hand' if p['phoneHeld'] else 'on vanity'
-            p['photoReady']=bool(p.pop('photoId'))
+            latest=p.pop('photoId')
+            p['photoReady']=bool(latest)
+            media=roll.items(self.db,latest) if latest else None
+            if media:
+                p['latestMedia']={k:media[k] for k in ('kind','lens','status','phone')}
             p['notification']='Unopened owner text. Hold the phone and read.' if p['unread'] else 'No unread texts'
             p['phoneService']='available' if p['online'] else 'offline, cannot text or read now'
             return p

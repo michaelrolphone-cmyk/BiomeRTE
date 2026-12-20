@@ -180,6 +180,9 @@ def choose(config,observation,eyes=None,photo=None,screen=None):
     if 'style_room' in actions:
         schema['properties']['room'] = {'type': 'array', 'items': ROOM_SCHEMA}
     guide=SYSTEM
+    if 'photo' in actions:
+        guide+="""
+Use action photo with target front for a selfie. Use target rear for the view in front of you or a mirror photo. To record a silent movie, choose action video, target front or rear and seconds from 1 to 30. Example {"action":"video","target":"front","seconds":4,"intent":"Record a selfie clip","text":""}. Both use your Room camera directly, no need to open another app. Only one capture per request. The preview is immediate. The high quality version renders separately. latestMedia describes the latest successful shutter. A text with attach true shares the latest capture in the private thread, including a video when ready. Do not retake it while the high quality render is pending or claim it has finished until status is ready."""
     if 'pose' in actions and observation.get('portrait'):
         schema['properties']['joints']=performance.JOINT_SCHEMA
         guide+="""
