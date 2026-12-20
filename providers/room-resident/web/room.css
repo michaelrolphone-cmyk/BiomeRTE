@@ -60,6 +60,13 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 .note-tools input{background:#1e1a1c;border:1px solid var(--line);padding:10px 12px;font-size:16px;flex:1;min-width:0}
 .note-tools button{flex:none;width:40px;height:40px;padding:0;font-size:21px}
 #note-status{margin-top:8px;color:var(--quiet);font-size:13px}
+#note-new{margin-top:8px}
+#note-editor:not([hidden]){display:grid;gap:7px;padding:10px 0 14px}
+#note-editor h2{font-size:18px;margin:0}
+#note-editor input,#note-editor textarea,#note-editor select{box-sizing:border-box;width:100%;min-width:0;color:inherit;background:#1e1a1c;border:1px solid var(--line);border-radius:6px;padding:10px;font:inherit;font-size:16px}
+#note-editor textarea{resize:vertical}
+.note-actions{display:flex;gap:8px;flex-wrap:wrap}
+.note-edit{margin:6px 0}
 #notes article{padding:16px 0 20px;overflow-wrap:anywhere}
 #notes article+article{border-top:1px solid var(--line)}
 #notes h2{font:normal 21px/1.2 Georgia,serif;margin:5px 0 7px;color:#ffe0ba}

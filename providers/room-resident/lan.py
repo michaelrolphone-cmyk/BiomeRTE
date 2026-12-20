@@ -41,7 +41,7 @@ PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css','/gallery.js','
           '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/fit.js','/brush.js'}
 GET = {'/api/play-terms', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
 POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control',
-        '/api/observer','/api/fabric','/api/style'}
+        '/api/observer','/api/fabric','/api/style','/api/memory'}
 
 
 def local_interface(ip, mask):

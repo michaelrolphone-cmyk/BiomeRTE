@@ -279,6 +279,24 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.call('/api/memory?q='+'Z'*121)[0],409)
         self.assertEqual(self.call('/api/phone-goal',body=b'{}')[0],409)
 
+    def test_owner_memory_write_role_and_revision(self):
+        path='/api/memory'
+        body=json.dumps(dict(op='save',title='Owner test note',body='Test memory for revision',kind='fact'))
+        for role in (None,'phone','renderer'):
+            self.assertEqual(self.call(path,role,body)[0],401)
+        for role in ('phone','renderer'):
+            self.assertEqual(self.local_request('POST',path,role,body)[0],403)
+        self.assertEqual(self.call(path,body=body,Origin='https://foreign.invalid')[0],403)
+        self.assertEqual(self.call(path,body=body)[0],200)
+        note=json.loads(self.call(path+'?q=Owner%20test%20note')[1])[0]
+        edit=dict(op='revise',id=note['id'],version=note['version'],title='Owner test note',body='Changed memory body',kind='goal')
+        self.assertEqual(self.call(path,body=json.dumps(edit))[0],200)
+        self.assertEqual(self.call(path,body=json.dumps(edit))[0],409)
+        fresh=json.loads(self.call(path+'?q=Owner%20test%20note')[1])[0]
+        self.assertEqual(fresh['note'],'Changed memory body')
+        self.assertEqual(self.call(path,body=json.dumps(dict(op='archive',id=fresh['id'],version=fresh['version'])))[0],200)
+        self.assertFalse(json.loads(self.call(path+'?q=%23'+str(fresh['id']))[1]))
+
     def test_only_browser_routes(self):
         for path in ['/api/phone', '/api/eye', '/api/lens', '/api/camera.jpg', '/api/ack',
                      '/api/capture/1', '/model/portrait.sha256', '/api/state?query', '/three/../app.js']:

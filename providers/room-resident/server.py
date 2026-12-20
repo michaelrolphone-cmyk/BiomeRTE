@@ -527,8 +527,14 @@ class Handler(BaseHTTPRequestHandler):
                 qs=parse_qs(urlsplit(self.path).query,keep_blank_values=True,max_num_fields=1)
                 term=qs.get('q',[''])[0]
                 if len(term)>120 or set(qs)-{'q'}: raise ValueError('Use a short search')
-                with w.lock: matches=w.vault.search(term)
+                with w.lock: matches=w.vault.owner_search(term)
                 return self.reply(200,matches)
+            if verb=='POST' and p=='/api/memory':
+                edit=self.data(8192)
+                with w.lock,w.db:
+                    result=w.vault.owner_edit(edit,time.time())
+                    service.epoch+=1
+                return self.reply(200,{'result':result})
             if verb=='POST' and p=='/api/phone-goal':
                 decision=self.data()
                 with w.lock:

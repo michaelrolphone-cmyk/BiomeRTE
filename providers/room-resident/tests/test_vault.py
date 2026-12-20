@@ -27,6 +27,32 @@ class NotebookTests(unittest.TestCase):
         with self.db:
             return self.v.apply({'action':'memory','target':op,'note':fields},t)
 
+    def test_owner_edit_conflicts_retirement_and_links(self):
+        self.act('save',title='A goal',body='An old fact')
+        self.act('save',title='Related',body='An independent note',links=[1])
+        old=self.v.owner_search('#1')[0]
+        self.assertNotIn('version',self.v.recall('#1')[0])
+        with self.db:
+            self.v.owner_edit(dict(op='revise',id=1,version=old['version'],title='Corrected',body='A corrected fact',kind='preference'),20)
+        new=self.v.owner_search('#1')[0]
+        self.assertNotEqual(old['version'],new['version'])
+        self.assertEqual(new['backlinks'],[dict(id=2,title='Related')])
+        self.assertEqual(new['kind'],'preference')
+        with self.assertRaises(ValueError),self.db:
+            self.v.owner_edit(dict(op='archive',id=1,version=old['version']),21)
+        with self.db:
+            self.v.apply({'remember':'An old fact'},22)
+        self.assertFalse(self.v.search('old'))
+        with self.db:
+            self.v.owner_edit(dict(op='archive',id=1,version=new['version']),23)
+        self.assertFalse(self.v.search('#1'))
+        self.assertFalse(self.v.search('#2')[0]['links'])
+        with self.db:
+            self.v.owner_edit(dict(op='save',title='New note',body='New useful knowledge',kind='skill'),24)
+        self.assertEqual(self.v.search('useful')[0]['kind'],'skill')
+        with self.assertRaises(ValueError),self.db:
+            self.v.owner_edit(dict(op='save',title='bad',body='https://example.invalid',kind='fact'),25)
+
     def test_linked_notes_export_aliases_and_backlinks(self):
         self.act('save',title='My hikes',body='Plan a trip to the mountains.',kind='goal')
         self.act('save',title='Equipment',kind='project',links=[1],body='Pack a day bag.')

@@ -215,7 +215,27 @@
       <input type="search" id="note-query" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Search her memory" placeholder="Search her memory">
       <button id="note-refresh" aria-label="Refresh notes">↻</button>
     </div>
+    <button id="note-new" type="button">Add memory</button>
     <p id="note-status" role="status"></p>
+    <form id="note-editor" hidden>
+      <h2 id="note-editor-title">Edit memory</h2>
+      <label for="note-title">Title</label>
+      <input id="note-title" maxlength="96" required autocomplete="off">
+      <label for="note-kind">Type</label>
+      <select id="note-kind">
+        <option value="fact">Fact</option><option value="person">Person</option>
+        <option value="preference">Preference</option><option value="project">Project</option>
+        <option value="goal">Goal</option><option value="skill">Skill</option><option value="episode">Episode</option>
+      </select>
+      <label for="note-body">Memory</label>
+      <textarea id="note-body" maxlength="700" rows="4" required></textarea>
+      <p id="note-edit-status" role="status"></p>
+      <div class="note-actions">
+        <button id="note-save" type="submit">Save</button>
+        <button id="note-cancel" type="button">Cancel</button>
+        <button id="note-archive" type="button" hidden>Archive</button>
+      </div>
+    </form>
   </div>
   <div id="notes"></div>
 </section>

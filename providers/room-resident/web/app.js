@@ -199,6 +199,51 @@ function memoryControls(){
     loadNotes(previous.scroll);
   };
   $('#note-refresh').onclick=()=>loadNotes();
+  $('#note-new').onclick=()=>editMemory(null);
+  $('#note-cancel').onclick=()=>closeMemoryEditor();
+  $('#note-editor').onsubmit=e=>{e.preventDefault();void saveMemory(false)};
+  $('#note-archive').onclick=()=>{
+    if(editingMemory&&confirm('Archive this memory? She will no longer recall it.'))void saveMemory(true);
+  };
+}
+let editingMemory=null,memorySaving=false;
+function editMemory(item){
+  if(memorySaving)return;
+  editingMemory=item;
+  $('#note-editor-title').textContent=item?'Edit memory':'Add memory';
+  $('#note-title').value=item?.title||'';
+  $('#note-kind').value=item?.kind||'fact';
+  $('#note-body').value=item?.note||'';
+  $('#note-edit-status').textContent='';
+  $('#note-archive').hidden=!item;
+  $('#note-editor').hidden=false;
+  $('#note-title').focus();
+}
+function closeMemoryEditor(){
+  if(memorySaving)return;
+  editingMemory=null;
+  $('#note-editor').hidden=true;
+}
+async function saveMemory(archive){
+  if(memorySaving||$('#note-editor').hidden)return;
+  const item=editingMemory, fields={title:$('#note-title').value.trim(),body:$('#note-body').value.trim(),kind:$('#note-kind').value};
+  const payload=archive?{op:'archive',id:item.id,version:item.version}:
+    item?{op:'revise',id:item.id,version:item.version,...fields}:{op:'save',...fields};
+  if(!archive&&(!fields.title||!fields.body)){ $('#note-edit-status').textContent='Enter a title and a memory.';return; }
+  memorySaving=true;
+  const buttons=['#note-save','#note-cancel','#note-archive','#note-new'];
+  for(const sel of buttons)$(sel).disabled=true;
+  try{
+    await api('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    memorySaving=false; closeMemoryEditor();
+    if(!item||archive)noteQuery.value='';
+    else noteQuery.value='#'+item.id;
+    await loadNotes();
+  }catch(e){
+    $('#note-edit-status').textContent=e.message==='HTTP 409'?
+      'Memory changed or is invalid. Cancel, refresh and check your text before trying again.':
+      'Could not confirm the change. Refresh before retrying.';
+  }finally{memorySaving=false;for(const sel of buttons)$(sel).disabled=false;}
 }
 function linkedNotes(article,label,items){
   if(!items?.length)return;
@@ -239,6 +284,12 @@ async function loadNotes(scroll=0){
       // All note contents, including wiki text, are inert in the owner view.
       note.textContent=item.note;
       article.append(meta,title,note);
+      if(item.version){
+        const edit=document.createElement('button');
+        edit.type='button';edit.className='note-edit';edit.textContent='Edit';
+        edit.onclick=()=>editMemory(item);
+        article.append(edit);
+      }
       linkedNotes(article,'Links',item.links);
       linkedNotes(article,'Linked from',item.backlinks);
       $('#notes').append(article);

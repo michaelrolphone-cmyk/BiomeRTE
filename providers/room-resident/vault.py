@@ -327,6 +327,35 @@ class Vault:
             rows=self._matches(words,limit)
         return [n for (i,) in rows if limit and (n:=self._get(i))]
 
+    def _owner_version(self,i):
+        row=self.db.execute('SELECT title,kind,body,stamp,auto FROM vault_notes WHERE id=? AND archived=0',(i,)).fetchone()
+        if row is None:
+            raise ValueError('Note no longer exists')
+        return hashlib.sha256(json.dumps(list(row),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+    def owner_search(self,query=''):
+        return [dict(note,version=self._owner_version(note['id'])) for note in self.search(query)]
+
+    def owner_edit(self,edit,now):
+        """Owner-only caller holds the world lock and database transaction."""
+        op=edit.get('op')
+        allowed={'save':{'op','title','body','kind'},
+                 'revise':{'op','id','version','title','body','kind'},
+                 'archive':{'op','id','version'}}
+        if op not in allowed or set(edit)!=allowed[op]:
+            raise ValueError('Invalid memory edit')
+        if op!='save':
+            i=edit['id']
+            if not _valid_id(i) or not isinstance(edit['version'],str) or self._owner_version(i)!=edit['version']:
+                raise ValueError('Note changed; refresh before editing')
+        # Preserve the resident's current recall focus and authored links.
+        note={k:v for k,v in edit.items() if k not in ('op','version')}
+        focus=self._meta('focus')
+        result=self.apply({'action':'memory','target':op,'note':note},now)
+        if focus:
+            self._set('focus',focus)
+        return result
+
     def recall(self,query='',limit=8):
         """Blend explicit lookup results, topic matches, local graph and recent context."""
         limit=max(1,min(int(limit),16))
