@@ -14,7 +14,7 @@ class PlayTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
         self.apk = self.home / "Room local.apk"
         self.apk.write_bytes(b"signed APK")
         self.a = play.parse(["verify", "--data", str(self.home/"data"),

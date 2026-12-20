@@ -13,7 +13,7 @@ class OwnerTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.data = Path(folder.name)/"data"
+        self.data = Path(folder.name).resolve()/"data"
         self.a = play.parse(["run", "--data", str(self.data), "--sdk", str(self.data/"sdk"),
                              "--apk", str(self.data/"room.apk"), "--console-port", "5576"])
         self.cfg = play.agent(self.a)
