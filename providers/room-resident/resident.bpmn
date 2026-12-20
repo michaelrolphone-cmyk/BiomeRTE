@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:bio="urn:biomerte:v1" targetNamespace="urn:biomerte:room">
+  <process id="room.resident" name="Resident decision cycle" isExecutable="true">
+    <documentation>One accepted embodied action at a time. Save only the action identity and outcome. A failed effect is an observation for the next decision. Renew the run at a completed action boundary.</documentation>
+    <startEvent id="start"/>
+    <receiveTask id="choose" name="Observe and choose a legal action"
+                 bio:outputs='{"id":"str","action":"str"}' bio:save="choice"/>
+    <receiveTask id="effect" name="Wait for motion or Android receipt"
+                 bio:outputs='{"id":"str","ok":"bool","renew":"bool"}' bio:save="outcome"/>
+    <exclusiveGateway id="continue" default="next"/>
+    <endEvent id="renew" name="Renew at a settled boundary"/>
+    <sequenceFlow id="begin" sourceRef="start" targetRef="choose"/>
+    <sequenceFlow id="dispatch" sourceRef="choose" targetRef="effect"/>
+    <sequenceFlow id="observe" sourceRef="effect" targetRef="continue"/>
+    <sequenceFlow id="next" sourceRef="continue" targetRef="choose"/>
+    <sequenceFlow id="rotate" sourceRef="continue" targetRef="renew">
+      <conditionExpression>{"$":"outcome.renew"}</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

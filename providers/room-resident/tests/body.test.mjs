@@ -1,0 +1,136 @@
+// No browser, private model files or Android runtime required.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {Scene,Vector3} from 'three';
+import {buildBody} from '../web/body.js';
+
+const {root,phone,screen,eyes,update}=buildBody(new Scene());
+const get=name=>root.getObjectByName(name);
+const point=(node,x=0,y=0,z=0)=>node.localToWorld(new Vector3(x,y,z));
+const near=(a,b,tol=1e-6)=>assert.ok(a.distanceTo(b)<tol,a.toArray()+' versus '+b.toArray());
+const desk={x:.12,z:-1.54,yaw:Math.PI};
+const bed={x:-.70,z:-.95,yaw:Math.PI/2};
+
+test('phone remains on the vanity until grasp and returns after release',()=>{
+  for(const state of [{action:'walk',x:1,z:.12,yaw:.9,progress:.4},
+    {...desk,action:'pick_up',progress:.28},{...desk,action:'put_down',phoneHeld:true,progress:.8}]){
+    update(state);
+    near(point(phone),new Vector3(-.1,.786,-2.04));
+    near(point(phone,0,0,1).sub(point(phone)),new Vector3(0,1,0));
+  }
+  update({...desk,action:'pick_up',progress:1},.7);
+  const end=point(phone);
+  update({...desk,action:'wait',phoneHeld:true},.7);
+  near(point(phone),end);
+  assert.equal(screen.parent,phone);
+});
+
+test('rear camera holds a level aim through the Android acknowledgment',()=>{
+  for(const yaw of [0,-Math.PI,.3,Math.PI/2]){
+    update({yaw,progress:1,action:'photo',phoneHeld:true},6);
+    near(point(phone,0,0,-1).sub(point(phone)),new Vector3(Math.sin(yaw),0,Math.cos(yaw)));
+    assert.ok(point(phone).distanceTo(point(get('LeftHand')))<.11);
+    assert.ok(point(eyes).y>point(phone).y);
+  }
+});
+
+test('support foot plants while the opposite leg clears the floor',()=>{
+  for(const distance of [.06,.12,.18,.23,.35]){
+    update({action:'walk',progress:.5,distance,z:distance});
+    near(point(get('RightFoot')),new Vector3(-.105,.073,.23));
+    assert.ok(point(get('LeftFoot')).y>.09);
+  }
+});
+
+test('sitting stays on the bed during a glance, lying points toward the headboard',()=>{
+  update({...bed,action:'sit',progress:1});
+  const hip=point(get('Trunk'));
+  for(const yaw of [Math.PI/2,.4,-.6]) {
+    update({...bed,posture:'sitting',action:'look',progress:.7,yaw});
+    near(point(get('Trunk')),hip);
+  }
+  update({...bed,posture:'sitting',action:'lie',progress:1});
+  const head=point(get('Head'));
+  assert.ok(head.z<-1.6 && head.y>.56 && Math.abs(head.x+1.87)<.08);
+  update({...bed,posture:'lying',action:'sleep'});
+  near(point(get('Head')),head);
+});
+
+test('makeup prop transfers from the vanity to the hand and back',()=>{
+  const product=get('Lipstick');
+  update({...desk,action:'apply',target:'berry',progress:.25});
+  assert.ok(product.visible);
+  near(point(product),new Vector3(.32,.84,-1.97));
+  update({...desk,action:'apply',target:'berry',progress:.5});
+  assert.ok(point(product).distanceTo(point(get('RightHand')))<.115);
+  assert.ok(point(product,0,.063,0).distanceTo(point(get('Head')))<.137);
+  update({...desk,action:'apply',target:'berry',progress:.80});
+  assert.ok(!product.visible);
+});
+
+test('all action paths keep finite transforms and fixed bone lengths',()=>{
+  const actions=['walk','look','sit','stand','lie','sleep','wait','photo','text','read','pose',
+    'pick_up','put_down','apply','remove','switch_lamp','open_closet','close_closet','change'];
+  for(const action of actions)for(let i=0;i<=20;i++){
+    const pos=['sit','stand','lie','sleep'].includes(action)?bed:
+      ['open_closet','close_closet','change'].includes(action)?{x:1.92,z:-1.4,yaw:Math.PI}:desk;
+    const posture=action==='lie'||action==='stand'?'sitting':action==='sleep'?'lying':'standing';
+    update({...pos,action,posture,target:action==='change'?'rose':'coral',progress:i/20,distance:i*.13,
+      phoneHeld:['photo','text','read','put_down','switch_lamp'].includes(action)},i/2);
+    root.traverse(n=>assert.ok(n.matrixWorld.elements.every(Number.isFinite),action+' '+n.name));
+    for(const side of ['Left','Right']){
+      for(const [a,b,length] of [['Thigh','Shin',.429],['Shin','Foot',.415],['UpperArm','Forearm',.293],['Forearm','Hand',.264]]){
+        const d=point(get(side+a)).distanceTo(point(get(side+b)));
+        assert.ok(Math.abs(d-length)<1e-6,action+' '+side+a+' length '+d);
+      }
+    }
+  }
+});
+
+// One triangle on a deliberately shorter skeleton exercises retargeting and
+// replacement without redistributing a private mesh or any likeness.
+function fixture(removeHead=false) {
+  const nodes=[];
+  function joint(name,translation,parent) {
+    const id=nodes.push({name,translation})-1;
+    if(parent!==undefined)(nodes[parent].children??=[]).push(id);
+    return id;
+  }
+  const hips=joint('Pelvis',[0,.76,0]);
+  joint(removeHead?'Unmapped':'Head',[0,.57,0],hips);
+  for(const [l,sign] of [['L',1],['R',-1]]){
+    const hip=joint('Thigh.'+l,[sign*.08,0,0],hips);
+    const knee=joint('Shin.'+l,[0,-.37,0],hip);
+    joint('Foot.'+l,[0,-.33,0],knee);
+    const arm=joint('UpperArm.'+l,[sign*.144,.43,0],hips);
+    const elbow=joint('Forearm.'+l,[0,-.26,0],arm);
+    joint('Hand.'+l,[0,-.24,0],elbow);
+  }
+  const joints=nodes.map((_,i)=>i);
+  const skin=nodes.push({name:'Fixture',skin:0,mesh:0})-1;
+  const bytes=Buffer.concat([Buffer.from(new Float32Array([0,0,0,.1,0,0,0,.1,0]).buffer),
+    Buffer.alloc(12),Buffer.from(new Float32Array([1,0,0,0,1,0,0,0,1,0,0,0]).buffer)]);
+  const data={asset:{version:'2.0'},scene:0,scenes:[{nodes:[hips,skin]}],nodes,skins:[{joints,skeleton:hips}],
+    meshes:[{primitives:[{attributes:{POSITION:0,JOINTS_0:1,WEIGHTS_0:2}}]}],
+    buffers:[{byteLength:bytes.length,uri:'data:application/octet-stream;base64,'+bytes.toString('base64')}],
+    bufferViews:[{buffer:0,byteOffset:0,byteLength:36},{buffer:0,byteOffset:36,byteLength:12},{buffer:0,byteOffset:48,byteLength:48}],
+    accessors:[{bufferView:0,componentType:5126,count:3,type:'VEC3',min:[0,0,0],max:[.1,.1,0]},
+      {bufferView:1,componentType:5121,count:3,type:'VEC4'},{bufferView:2,componentType:5126,count:3,type:'VEC4'}]};
+  return 'data:model/gltf+json;base64,'+Buffer.from(JSON.stringify(data)).toString('base64');
+}
+test('retarget skin from measured joints and keep the active model after a failed swap',async()=>{
+  globalThis.ProgressEvent??=class extends Event {};
+  const b=buildBody(new Scene());
+  const names=await b.loadModel(fixture());
+  const pos=key=>point(b.root.getObjectByName(names[key]));
+  b.update({x:1,z:-.35,yaw:.4,action:'wait'});
+  assert.ok(Math.abs(pos('RightFoot').y-.061)<1e-5);
+  b.update({x:1,z:-.35,yaw:.4,action:'text',phoneHeld:true,progress:.5});
+  assert.ok(pos('LeftHand').distanceTo(point(b.phone))<.105);
+  assert.ok(Math.abs(pos('LeftArm').distanceTo(pos('LeftForeArm'))-.26)<1e-6);
+  const active=b.root.getObjectByName('Fixture');
+  await assert.rejects(b.loadModel(fixture(true)),/Missing bone head/);
+  assert.equal(b.root.getObjectByName('Fixture'),active);
+  await b.loadModel(fixture(true),{head:'Unmapped'});
+  assert.notEqual(b.root.getObjectByName('Fixture'),active);
+});

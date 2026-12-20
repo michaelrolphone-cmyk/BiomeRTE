@@ -1,0 +1,337 @@
+"""Deterministic meter-scale world, motion planning and durable action receipts."""
+import hashlib
+import json
+import math
+import sqlite3
+import threading
+import time
+import uuid
+from datetime import datetime
+
+# x,z,yaw in metres and radians. Local +Z is forward.
+PI = math.pi
+PLACES = {
+    'vanity': (.12, -1.54, PI), 'closet': (1.92, -1.40, PI),
+    'mirror': (1.54, .48, PI/2), 'bed': (-.70, -.95, PI/2),
+    'window': (-1.90, 1.22, -PI/2), 'rug': (0, .76, -.5),
+    'door': (2.03, 1.85, -2.40), 'foot': (-1.72, .40, PI)
+}
+# Inflated footprint includes a 24 cm radius on each side.
+BED = (-3, -.78, -2.5, .08)
+DURATION = dict(sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
+                close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6,
+                read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
+PHONE = {'read', 'text', 'photo'}
+OUTFITS = ['rose','sage','indigo']
+MAKEUP = ['coral','berry']
+def angle(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+def free(x,z):
+    return -2.08 <= x <= 2.32 and -1.55 <= z <= 2.07 and not (x < BED[1] and z < BED[3])
+
+def clear(a,b):
+    # Clip segment to interior of the forbidden rectangle (open on both axes).
+    lo, hi = 0., 1.
+    for u,v,edge in zip(a,b,(BED[1],BED[3])):
+        if abs(v-u)<1e-8:
+            if u >= edge: return True
+        elif v > u: hi=min(hi,(edge-u)/(v-u))
+        else: lo=max(lo,(edge-u)/(v-u))
+    return lo >= hi
+
+def route(a,b):
+    if not free(*a) or not free(*b): raise ValueError('unreachable point')
+    if clear(a,b): return [b]
+    corner=(-.69,.18)
+    if clear(a,corner) and clear(corner,b): return [corner,b]
+    raise ValueError('blocked path')
+
+def initial(t):
+    return dict(x=.22,z=.54,yaw=.34,distance=0.,posture='standing',phoneHeld=False,
+                closetOpen=False,outfit='rose',makeup='none',lamp=True,energy=.76,
+                activity=None,readThrough=0,time=t,clock=0.,intent='',last='Arrived in the room.',
+                photoId=None,paused=False,turns=0)
+
+def affordances(s,online=True,render=True):
+    a={'wait':[], 'look':list(PLACES)} if s['posture']!='lying' else {'sleep':[],'sit':[]}
+    if s['posture']=='lying': return a
+    if s['phoneHeld'] and online:
+        a.update(read=[],text=[])
+        if render: a['photo']=[]
+    if s['posture']=='sitting':
+        a['stand']=[]
+        if not s['phoneHeld']: a['lie']=[]
+        return a
+    a['walk']=list(PLACES)
+    def at(name):
+        x,z,h=PLACES[name]
+        return math.hypot(s['x']-x,s['z']-z)<.07 and abs(angle(s['yaw']-h))<.12
+    if at('vanity'):
+        a['put_down' if s['phoneHeld'] else 'pick_up']=[]
+        a['switch_lamp']=[]
+        if not s['phoneHeld']:
+            a['apply']=MAKEUP
+            if s['makeup']!='none': a['remove']=[]
+    if at('mirror'): a['pose']=[]
+    if at('bed'): a['sit']=[]
+    if at('closet') and not s['phoneHeld']:
+        if s['closetOpen']:
+            a['close_closet']=[]
+            a['change']=[x for x in OUTFITS if x!=s['outfit']]
+        else: a['open_closet']=[]
+    return a
+
+def motion(s,decision,now,online=True,render=True):
+    legal=affordances(s,online,render)
+    if not isinstance(decision,dict): raise ValueError('expected one JSON object')
+    k=decision.get('action')
+    if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
+    arg=decision.get('target','') if legal[k] else ''
+    if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
+    dur=DURATION.get(k,0)
+    poses=[]
+    x,z,h=s['x'],s['z'],s['yaw']
+    if k=='walk':
+        tx,tz,th=PLACES[arg]
+        for nx,nz in route((x,z),(tx,tz)):
+            d=math.hypot(nx-x,nz-z)
+            if d<.005: continue
+            nh=math.atan2(nx-x,nz-z)
+            poses.append((x,z,nh,max(.06,abs(angle(nh-h))/2.9),0))
+            poses.append((nx,nz,nh,d/.82,d))
+            x,z,h=nx,nz,nh
+        poses.append((x,z,th,max(.18,abs(angle(th-h))/2.9),0))
+        dur=sum(p[3] for p in poses)
+    elif k=='look':
+        tx,tz,th=PLACES[arg]
+        nh=math.atan2(tx-x,tz-z) if math.hypot(tx-x,tz-z)>.1 else th
+        poses.append((x,z,nh,dur,0))
+    elif k in ('sleep','wait'):
+        limit=8*3600 if k=='sleep' else 180
+        seconds=decision.get('seconds',dur)
+        if type(seconds) in (float,int) and math.isfinite(seconds): dur=max(2,min(seconds,limit))
+    msg=decision.get('text','') if k=='text' else ''
+    if k=='text' and (not isinstance(msg,str) or not msg.strip() or len(msg)>1200):
+        raise ValueError('text must contain 1–1200 characters')
+    if k=='text': dur+=min(len(msg)/14,7)
+    return dict(id=uuid.uuid4().hex,action=k,target=arg,text=msg,
+                attach=k=='text' and decision.get('attach') is True and bool(s['photoId']),
+                start=now,duration=dur,poses=poses,issued=False,through=0)
+
+def sample(s,now):
+    a=s['activity']
+    result={k:v for k,v in s.items() if k not in ('activity','time')}
+    dt=datetime.fromtimestamp(now).astimezone()
+    result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
+                  action='wait',target='',progress=0.,actionId='',moving=False)
+    if not a: return result
+    elapsed=max(0,now-a['start'])
+    result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
+    for x,z,h,d,m in a['poses']:
+        t=min(1,elapsed/d)
+        u=t if m else t*t*(3-2*t)
+        result.update(x=result['x']+(x-result['x'])*u,z=result['z']+(z-result['z'])*u,
+                      yaw=angle(result['yaw']+angle(h-result['yaw'])*u),
+                      distance=result['distance']+m*t,moving=bool(m and t<1))
+        elapsed-=d
+        if elapsed<=0: break
+    return result
+
+def reduce_motion(s,now):
+    a=s['activity']
+    k,t=a['action'],a['target']
+    p=sample(s,now)
+    for name in ('x','z','yaw','distance'): s[name]=p[name]
+    if k in ('sit','stand','lie'):
+        s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
+        s['yaw']=PI/2
+    elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
+    elif k=='change': s['outfit']=t
+    elif k=='apply': s['makeup']=t
+    elif k=='remove': s['makeup']='none'
+    elif k=='switch_lamp': s['lamp']=not s['lamp']
+    elif k in ('pick_up','put_down'): s['phoneHeld']=k=='pick_up'
+    elif k=='read': s['readThrough']=a['through']
+    return (k+' '+t).strip()
+
+class World:
+    """All mutations are serialized. The receipt and its effect share a transaction."""
+    def __init__(self,path,now=None):
+        self.lock=threading.RLock()
+        self.db=sqlite3.connect(path,check_same_thread=False)
+        self.db.row_factory=sqlite3.Row
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, data TEXT);
+            CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY, stamp REAL, note TEXT);
+            CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, sender TEXT, body TEXT,
+                stamp REAL, photo TEXT, nonce TEXT UNIQUE);
+            CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY, image BLOB, source TEXT);
+            CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, digest TEXT);
+            CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, stamp REAL, note TEXT);
+        """)
+        now=now if now is not None else time.time()
+        row=self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
+        self.s=json.loads(row[0]) if row else initial(now)
+        self.phone_seen=self.frame_seen=None
+        self.frame_action=None
+        self.last_save=now
+        self.persist()
+        self.db.commit()
+
+    def persist(self):
+        self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(self.s,allow_nan=False),))
+
+    def online(self,now):
+        return self.phone_seen is not None and 0 <= now-self.phone_seen < 12
+
+    def fresh(self,now):
+        return self.frame_seen is not None and 0 <= now-self.frame_seen < 5
+
+    def latest(self):
+        return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender='owner'").fetchone()[0]
+
+    def journal(self,now,note):
+        self.db.execute('INSERT INTO journal(stamp,note) VALUES(?,?)',(now,note))
+        self.db.execute('DELETE FROM journal WHERE id <= (SELECT max(id)-384 FROM journal)')
+
+    def begin(self,d,now):
+        with self.lock,self.db:
+            s=self.s
+            if s['activity'] or s['paused']: raise ValueError('busy')
+            a=motion(s,d,now,self.online(now),self.fresh(now))
+            s['turns']+=1
+            s['activity']=a
+            s["lastStarted"]={"id":a["id"],"action":a["action"]}
+            for key,n in [('intent',220),('remember',350)]:
+                v=d.get(key,'')
+                if not isinstance(v,str) or not v.strip(): continue
+                if key=='intent': s[key]=v[:n]
+                else:
+                    self.db.execute('INSERT INTO memories(stamp,note) VALUES(?,?)',(now,v[:n]))
+                    self.db.execute('DELETE FROM memories WHERE id <= (SELECT max(id)-2048 FROM memories)')
+            self.persist()
+            return a['id']
+
+    def finish(self,now,error=None):
+        s=self.s
+        if error:
+            s['last']=s['activity']['action']+' failed — '+error
+        else: s['last']=reduce_motion(s,now)
+        self.journal(now,s['last'])
+        s['activity']=None
+        self.persist()
+
+    def tick(self,now):
+        with self.lock,self.db:
+            s=self.s
+            dt=max(0,now-s['time'])
+            s['time']=now
+            a=s['activity']
+            if s['paused']: return
+            s['clock']+=dt
+            resting=a and a['action']=='sleep'
+            s['energy']=min(1,max(0,s['energy']+dt*(1/27000 if resting else -1/63000)))
+            if a and now>=a['start']+a['duration']:
+                if a['action'] not in PHONE: self.finish(now)
+                elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
+                elif not a['issued'] and (a['action']!='photo' or (self.fresh(now) and self.frame_action==a['id'])):
+                    a.update(issued=True,through=self.latest())
+                    self.persist()
+            if now-self.last_save>=5:
+                self.persist()
+                self.last_save=now
+
+    def pause(self,paused,now):
+        with self.lock,self.db:
+            self.tick(now)
+            if self.s['paused']==paused: return
+            a=self.s['activity']
+            if paused:
+                if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
+                self.s['pauseTime']=now
+            elif a: a['start']+=now-self.s['pauseTime']
+            self.s['paused']=paused
+            self.persist()
+
+    def inbox(self,text,nonce,now):
+        if not isinstance(text,str) or not 0<len(text.strip())<=2000 or len(text)>2000: raise ValueError('invalid message')
+        if not isinstance(nonce,str) or not 8<=len(nonce)<=120: raise ValueError('invalid message ID')
+        with self.lock,self.db:
+            row=self.db.execute('SELECT id,body FROM messages WHERE nonce=?',('owner/'+nonce,)).fetchone()
+            if row:
+                if row['body']!=text: raise ValueError('message conflict')
+                return row['id']
+            i=self.db.execute("INSERT INTO messages(sender,body,stamp,nonce) VALUES('owner',?,?,?)",
+                              (text,now,'owner/'+nonce)).lastrowid
+            a=self.s['activity']
+            if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
+            return i
+
+    def thread(self,read_only=False):
+        top=self.s['readThrough'] if read_only else 2**62
+        rows=self.db.execute("""SELECT id,sender,body,stamp,photo FROM messages
+                WHERE sender='resident' OR id<=? ORDER BY id DESC LIMIT 60""",(top,)).fetchall()
+        return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],'photo':bool(r[4])} for r in reversed(rows)]
+
+    def phone(self,now):
+        with self.lock:
+            self.phone_seen=now
+            self.tick(now)
+            a=self.s['activity']
+            cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] else None
+            if cmd and cmd["attach"]: cmd["photoId"]=self.s["photoId"]
+            return dict(messages=self.thread(),command=cmd)
+
+    def ack(self,data,now,image=None,source=None):
+        if not isinstance(data,dict) or not isinstance(data.get('id'),str) or type(data.get('ok'))!=bool:
+            raise ValueError('invalid acknowledgement')
+        if image is not None and (not image.startswith(b'\xff\xd8') or not image.endswith(b'\xff\xd9') or source not in ('camera2','renderer')):
+            raise ValueError('invalid camera data')
+        digest=hashlib.sha256(json.dumps([data,source],sort_keys=True).encode()+(image or b'')).hexdigest()
+        uid=data['id']
+        with self.lock,self.db:
+            self.tick(now)
+            old=self.db.execute('SELECT digest FROM receipts WHERE id=?',(uid,)).fetchone()
+            if old:
+                if old[0]!=digest: raise ValueError('receipt conflict')
+                return
+            a=self.s['activity']
+            if not a or a['id']!=uid or not a['issued']: raise ValueError('expired command')
+            k=a['action']
+            if (image is not None)!=(k=='photo' and data['ok']): raise ValueError('wrong receipt type')
+            if data['ok']:
+                if k=='text':
+                    if data.get('text')!=a['text']: raise ValueError('composer mismatch')
+                    self.db.execute("INSERT INTO messages(sender,body,stamp,photo,nonce) VALUES('resident',?,?,?,?)",
+                                    (a['text'],now,self.s['photoId'] if a['attach'] else None,uid))
+                elif k=='photo':
+                    self.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,image,source))
+                    self.s.update(photoId=uid,photoSource=source)
+                    self.db.execute('DELETE FROM photos WHERE id != ? AND id NOT IN (SELECT photo FROM messages WHERE photo IS NOT NULL)',(uid,))
+            self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
+            self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160])
+
+    def snapshot(self,now):
+        with self.lock:
+            s=self.s
+            p=sample(s,s['pauseTime'] if s['paused'] else now)
+            p.update(online=self.online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
+                     available=affordances(s,self.online(now),self.fresh(now)) if not s['activity'] else {})
+            return p
+
+    def observe(self,now):
+        with self.lock:
+            p=self.snapshot(now)
+            visible=[]
+            for name,(x,z,h) in PLACES.items():
+                dx,dz=x-p['x'],z-p['z']
+                if math.hypot(dx,dz)<.2 or abs(angle(math.atan2(dx,dz)-p['yaw']))<.84:
+                    visible.append(name)
+            p['view']=visible
+            p['localTime']=datetime.fromtimestamp(now).astimezone().isoformat(timespec='minutes')
+            p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
+            p['conversation']=self.thread(True)[-16:]
+            p['memories']=[r[0] for r in self.db.execute('SELECT note FROM memories ORDER BY id DESC LIMIT 12')][::-1]
+            return p

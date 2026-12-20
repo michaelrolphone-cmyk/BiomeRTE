@@ -1,0 +1,231 @@
+"""Private resident service. Run as a user, independently of the primary controller."""
+import argparse
+import hmac
+import json
+import mimetypes
+import os
+import secrets
+import shutil
+import signal
+import subprocess
+import threading
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import brain
+from world import World, OUTFITS
+
+HERE=Path(__file__).resolve().parent
+DEFAULT=Path.home()/'.local/share/biome-room/data'
+CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+
+def token(data,name):
+    path=data/(name+'.token')
+    if not path.exists():
+        with path.open('x') as f:
+            path.chmod(0o600)
+            f.write(secrets.token_urlsafe(32))
+    result=path.read_text().strip()
+    if len(result)<24: raise ValueError('invalid '+name+' token')
+    return result
+
+class Resident:
+    def __init__(self,data):
+        self.data=data
+        data.mkdir(exist_ok=True,parents=True,mode=0o700)
+        self.keys={k:token(data,k) for k in ('owner','phone','renderer')}
+        self.world=World(data/'room.sqlite')
+        self.epoch=0
+        self.stop=threading.Event()
+        self.screen=self.frame=self.eye=None
+        self.screen_at=self.eye_at=0
+        self.brain={'status':'off'}
+        self.rig='waiting'
+        self.cycle=None
+    def clock(self):
+        while not self.stop.wait(.05):
+            self.world.tick(time.time())
+    def monitor(self,port):
+        exe=os.environ.get('CHROME') or (str(CHROME) if CHROME.exists() else shutil.which('chromium') or shutil.which('google-chrome'))
+        if not exe:
+            print('Chrome missing. No eye or camera service.',flush=True)
+            return
+        while not self.stop.is_set():
+            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']
+            args=[exe,'--headless=new','--no-first-run','--no-default-browser-check',
+                  '--disable-background-timer-throttling','--disable-renderer-backgrounding',
+                  '--disable-backgrounding-occluded-windows','--disable-sync','--disable-extensions',
+                  '--user-data-dir='+str(self.data/'render-session'),addr]
+            proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            launched=time.time()
+            try:
+                while not self.stop.wait(4) and proc.poll() is None:
+                    if time.time()-max(launched,self.world.frame_seen or 0)>65: break
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try: proc.wait(6)
+                    except subprocess.TimeoutExpired: proc.kill();proc.wait()
+            self.stop.wait(5)
+
+class Server(ThreadingHTTPServer):
+    daemon_threads=True
+    request_queue_size=32
+    def __init__(self,resident,port):
+        self.resident=resident
+        super().__init__(('127.0.0.1',port),Handler)
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def reply(self,status=200,payload=None,mime='application/json'):
+        result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
+        self.send_response(status)
+        for k,v in [('Content-Type',mime),('Content-Length',str(len(result))),('Cache-Control','no-store'),
+                    ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
+                    ('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
+            self.send_header(k,v)
+        self.end_headers()
+        self.wfile.write(result)
+    def body(self,limit=16384):
+        n=int(self.headers.get('Content-Length',-1))
+        if n<1 or n>limit: raise ValueError('body length')
+        raw=self.rfile.read(n)
+        if len(raw)!=n: raise ValueError('incomplete message')
+        return raw
+    def data(self):
+        obj=json.loads(self.body())
+        if type(obj)!=dict: raise ValueError('object required')
+        json.dumps(obj,ensure_ascii=False).encode()
+        return obj
+    def file(self,root,name):
+        file=(root/name).resolve()
+        if root.resolve() not in file.parents or not file.is_file():
+            return self.reply(404,{'error':'missing file'})
+        return self.reply(200,file.read_bytes(),mimetypes.guess_type(name)[0] or 'application/octet-stream')
+    def route(self):
+        self.connection.settimeout(10)
+        service=self.server.resident
+        w=service.world
+        p=urlsplit(self.path).path
+        verb=self.command
+        get=verb=='GET'
+        if get and p in ('/','/app.js','/body.js','/bedroom.js','/room.css'):
+            return self.file(HERE/'web',p[1:] or 'index.html')
+        if get and p.startswith('/three/') and p.endswith('.js'):
+            return self.file(HERE/'node_modules'/'three',p[7:])
+        auth=self.headers.get('Authorization','')
+        role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth,'Bearer '+key)),None)
+        if not role: return self.reply(401,{'error':'sign in'})
+        now=time.time()
+        if get and p=='/api/screen.png' and role in ('renderer','owner'):
+            if service.screen and now-service.screen_at<12:
+                return self.reply(200,service.screen,'image/png')
+            return self.reply(404,{'error':'display asleep'})
+        if get and p=='/api/camera.jpg':
+            if w.fresh(now) and service.frame:
+                return self.reply(200,service.frame,'image/jpeg')
+            return self.reply(503,{'error':'no fresh camera frame'})
+        if role in ('owner','renderer'):
+            if get and p.startswith('/model/') and p[7:] in [x+'.glb' for x in OUTFITS]:
+                return self.file(service.data/'models',p[7:])
+            if get and p=='/api/state':
+                state=w.snapshot(now)
+                state.update(bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=now-service.screen_at<12,
+                             models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
+                return self.reply(200,state)
+        if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
+            b=self.body(1500000)
+            if not b.startswith(b'\xff\xd8') or not b.endswith(b'\xff\xd9'): raise ValueError('JPEG required')
+            with w.lock:
+                service.rig=self.headers.get('X-Rig','stand-in')[:40]
+                if p=='/api/eye':
+                    service.eye=b
+                    service.eye_at=now
+                else:
+                    service.frame=b
+                    w.frame_seen=now
+                    a=w.s['activity']
+                    w.frame_action=self.headers.get('X-Action') if a and a['action']=='photo' and now>=a['start']+a['duration'] else None
+            return self.reply()
+        if role=='phone':
+            if get and p=='/api/phone': return self.reply(200,w.phone(now))
+            if verb=='POST' and p=='/api/ack':
+                w.ack(self.data(),time.time())
+                return self.reply()
+            if verb=='PUT' and p.startswith('/api/capture/'):
+                b=self.body(5500000)
+                w.ack(dict(id=p.split('/')[-1],ok=True),time.time(),b,self.headers.get('X-Camera-Source'))
+                return self.reply()
+            if verb=='PUT' and p=='/api/screen.png':
+                b=self.body(4500000)
+                if not b.startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError('PNG required')
+                service.screen=b
+                service.screen_at=now
+                return self.reply()
+        if role in ('owner','phone') and get and p.startswith('/api/image/'):
+            with w.lock:
+                row=w.db.execute('SELECT image FROM photos JOIN messages ON messages.photo=photos.id WHERE messages.id=?',(int(p.split('/')[-1]),)).fetchone()
+            return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
+        if role=='owner':
+            if get and p=='/api/thread':
+                with w.lock: thread=w.thread()
+                return self.reply(200,thread)
+            if verb=='POST' and p=='/api/thread':
+                obj=self.data()
+                return self.reply(200,dict(id=w.inbox(obj.get('text'),obj.get('id'),now)))
+            if verb=='POST' and p=='/api/pause':
+                paused=self.data().get('paused')
+                if type(paused)!=bool: raise ValueError('boolean required')
+                with w.lock:
+                    service.epoch+=1
+                    w.pause(paused,now)
+                return self.reply()
+        return self.reply(403,{'error':'not allowed'})
+    def do_GET(self):
+        try: self.route()
+        except (ValueError,TypeError,UnicodeError,OverflowError): self.reply(409,{'error':'invalid or expired request'})
+        except (BrokenPipeError,ConnectionResetError,TimeoutError): return
+    do_PUT=do_POST=do_GET
+
+def main():
+    os.umask(0o077)
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--data',type=Path,default=DEFAULT)
+    ap.add_argument('--port',type=int,default=18765)
+    ap.add_argument('--no-render',action='store_true')
+    ap.add_argument('--no-brain',action='store_true')
+    ap.add_argument('--open',action='store_true',help='open owner view in the local browser')
+    args=ap.parse_args()
+    if args.open:
+        import webbrowser
+        webbrowser.open('http://127.0.0.1:%d/#owner='%args.port+token(args.data,'owner'))
+        return
+    app=Resident(args.data)
+    server=Server(app,args.port)
+    if not args.no_brain:
+        from biome_cycle import Cycle
+        app.cycle=Cycle(app.data)
+    signal.signal(signal.SIGTERM,lambda *a:app.stop.set())
+    def run(f,*a):
+        thread=threading.Thread(target=f,args=a,daemon=True)
+        thread.start()
+        return thread
+    run(server.serve_forever)
+    timer=run(app.clock)
+    monitor=None if args.no_render else run(app.monitor,args.port)
+    worker=None if args.no_brain else run(brain.loop,app)
+    try:
+        while not app.stop.wait(1):
+            if not timer.is_alive() or (worker and not worker.is_alive()): raise RuntimeError('worker stopped')
+    except KeyboardInterrupt: pass
+    finally:
+        app.stop.set()
+        if monitor: monitor.join(9)
+        server.shutdown()
+        server.server_close()
+        with app.world.lock,app.world.db: app.world.persist()
+
+if __name__=='__main__': main()
