@@ -15,6 +15,18 @@ MEDIA = r'(?:this|that|the current)(?: one| video| clip| post| tiktok(?: video)?
 CREATOR = r'(?:this|that|the(?: current)?) (?:creator|account|profile|user)'
 
 
+# Recovery can only navigate or decline optional UI. Keep the selected feed,
+# target identity and every observed video across a routing reset.
+_SEARCH_FLAGS = ('openingSearch', 'typed', 'searched', 'users', 'focused', 'openedProfile')
+_DISMISS = {'not now', 'maybe later', 'no thanks', 'dismiss', 'skip', 'close'}
+_OPTIONAL = re.compile(r'\b(?:notifications?|sync contacts|find friends|find your friends|'
+                       r'connect contacts|invite friends|turn on profile views?|personalize your feed)\b')
+_UNSAFE = re.compile(r'^(?:discard|save (?:as |to )?draft|drafts?|continue editing|resume editing|'
+                     r'edit (?:video|photo)|record|add sound|caption|post now|publish|'
+                     r'send message|buy|pay|confirm|delete|verify|log in|sign (?:up|in)|'
+                     r'are you sure|unsaved|password|enter code)\b')
+
+
 def parse(text, current=''):
     """Only a complete, directed sentence can request a state change."""
     if not isinstance(text, str) or len(text) > 500:
@@ -98,6 +110,7 @@ def _video(nodes):
     # subtitles as a swipe result. Use the creator/caption area of the feed.
     labels = sorted({_label(n) for n in nodes if 555 <= n['y'] <= 884 and n['x'] < 770
                      and re.search(r'[^\W\d_]', n['label']) and not n.get('editable')
+                     and _label(n) not in _DISMISS | {'allow'}
                      and not re.fullmatch(r'button|play|pause|comments?|share|save|like|follow|'
                                           r'favorites?|see more|more|less|show (?:more|less)|'
                                           r'[\d,.]+[kmb](?: likes)?|\d+\s*(?:[smhd]|min|sec)(?: ago)?',
@@ -274,9 +287,12 @@ def step(r, ui):
     if not ui or ui.get('sensitive') or ui.get('blocked') or ui.get('package') not in nav.TIKTOK:
         return dict(blocked='TikTok is unavailable or private.')
     nodes = ui.get('nodes', ())
-    if any(_label(n) in ('log in', 'sign up', 'verify', 'allow', 'confirm', 'not now',
-                         'cancel', 'dismiss', 'try again', 'are you sure?') for n in nodes):
-        return dict(blocked='Resolve the TikTok prompt before continuing.')
+    labels = {_label(n) for n in nodes}
+    if (labels & {'log in', 'sign up', 'verify', 'allow', 'confirm', 'not now',
+                  'cancel', 'dismiss', 'try again', 'are you sure?', 'no thanks', 'maybe later'}
+            or (labels & _DISMISS and any(_OPTIONAL.search(label) for label in labels))
+            or (not _feed(nodes) and any(_UNSAFE.search(label) for label in labels))):
+        return dict(blocked='TikTok is showing a prompt or editor.')
     if r.get('kind') == 'browse':
         return _browse(r, nodes)
     if isinstance(r.get('handle'), str):
@@ -286,3 +302,89 @@ def step(r, ui):
              not re.fullmatch(HANDLE, r['handle']))):
         return dict(blocked='Unknown TikTok routine or invalid creator handle.')
     return _engage(r, nodes)
+
+
+def recovery(r, ui, attempt):
+    """Try one reversible action. Only its receipt consumes this recovery route."""
+    kind = r.get('kind')
+    if (not ui or ui.get('device') != 'play' or ui.get('physical') or ui.get('blocked')
+            or ui.get('sensitive') or r.get('acted') or r.get('submitted')
+            or kind not in ('search', 'browse', 'follow', 'like', 'save')):
+        return None
+    package = r.get('package') or ui['package']
+    if package not in nav.TIKTOK:
+        return None
+    reset = dict(delay=min(max(attempt, 1), 3))
+    if kind == 'search' or r.get('handle'):
+        reset.update(dict.fromkeys(_SEARCH_FLAGS, False), searchReset=True)
+    if kind == 'browse':
+        reset.update(home=False, switched=False)
+    tried = r.get('routesTried', [])
+
+    def route(key, target, label, node=None, data=None, **after):
+        if key in tried:
+            return None
+        patch = dict(reset, routesTried=tried+[key], **after)
+        if target == 'tap':
+            plan = _tap(nodes, node, label, **patch)
+            return plan if plan.get('target') else None
+        return dict(target=target, input=data or {}, step=label, after=patch)
+
+    nodes = ui.get('nodes', ())
+    if ui['package'] != package:
+        if ui['package'] in (*nav.LAUNCHERS, nav.android.ROOM) and package in ui.get('apps', ()):
+            return route('launch', 'open', 'Return to TikTok', data=dict(package=package), opened=True)
+        return None
+    labels = {_label(n) for n in nodes}
+    if (labels & {'save', 'post', 'next', 'reply', 'send', 'edit', 'agree', 'start over', 'retry'}
+            or any(_UNSAFE.search(label) for label in labels)):
+        return None
+    fields = [n for n in nodes if n.get('editable')]
+    results = bool(labels & {'no results found', 'search results'} or
+                   'top' in labels and labels & {'users', 'accounts', 'videos'})
+    search = any(n['y'] < 230 and _label(n) in ('search', 'search tiktok') for n in nodes)
+    if fields and not (len(fields) == 1 and fields[0]['y'] < 230 and
+                       (results or search or fields[0].get('hint', '').lower().startswith('search')
+                        or r.get('typed') and _label(fields[0]) == r.get('handle'))):
+        return None
+
+    if labels & _DISMISS:
+        optional = any(_OPTIONAL.search(label) for label in labels)
+        button = _one(n for n in nodes if not n.get('editable') and _label(n) in _DISMISS
+                      and (optional or n.get('clickable') and _label(n) in
+                           ('not now', 'maybe later', 'no thanks', 'dismiss')))
+        if button:
+            # Do not loop on a modal even if captions or counters change behind it.
+            return route('dismiss-'+_label(button), 'tap', 'Skip the optional TikTok prompt', button)
+        return None
+    if labels & {'cancel', 'allow', 'try again', 'ok'}:
+        return None
+
+    if results or fields or (search and not _feed(nodes)):
+        stage = 'results' if results else 'keyboard' if fields and fields[0].get('focused') else 'search'
+        return route(stage, 'back', 'Leave the previous TikTok search')
+    if _profile(nodes) or labels & {'settings and privacy', 'watch history', 'activity center',
+                                    'account information', 'share to', 'recent searches'}:
+        return route('subpage', 'back', 'Return from the TikTok subpage')
+    if _feed(nodes):
+        if kind == 'browse':
+            tab = r.get('tab', 'For You').lower()
+            target = _one(n for n in nodes if n['y'] < 230 and _label(n).removesuffix(' page') == tab)
+            if target and not _selected(target):
+                return route('tab', 'tap', 'Reselect the requested TikTok feed', target, switched=True)
+            item = _video(nodes)
+            if target and item and item in r.get('watched', ()):
+                return route('swipe-'+item, 'swipe', 'Move past the repeated video',
+                             data=dict(x=455, y=740, x2=455, y2=270))
+        if kind == 'search' or r.get('handle'):
+            button = _one(n for n in nodes if n['y'] < 230 and _label(n) in ('search', 'search tiktok'))
+            if button:
+                return route('restartSearch', 'tap', 'Reopen TikTok search', button, openingSearch=True)
+        return None
+    home = _one(n for n in nodes if n['y'] > 780 and _label(n) == 'home')
+    if home and labels & {'inbox', 'profile', 'friends'}:
+        return route('home', 'tap', 'Return to TikTok Home', home, home=True)
+    if not nodes and package in ui.get('apps', ()):
+        return route('launch', 'open', 'Reopen the unresponsive TikTok app',
+                     data=dict(package=package), opened=True)
+    return None

@@ -2,7 +2,7 @@ import unittest
 import json
 
 import phone_control as android
-from tiktok_feed import parse, step, bind, nav
+from tiktok_feed import parse, step, bind, nav, recovery
 
 
 def n(label, x=925, y=455, **flags):
@@ -106,3 +106,60 @@ class Feed(unittest.TestCase):
         r = advance(r,profile('@owl','Follow'),'tap')
         self.assertIn('wait',step(r,profile('@owl','Follow')))
         self.assertIn('done',step(r,profile('@owl','Following')))
+
+    def test_dismiss_only_an_optional_prompt_and_only_once(self):
+        ui = feed(n('Turn on notifications',490,315), n('Not now',494,630), n('Allow',494,570))
+        for kind in ('like', 'follow', 'save', 'search', 'browse'):
+            r = dict(kind=kind, item='pinned')
+            plan = recovery(r, ui, 1)
+            self.assertEqual(plan['target'], 'tap')
+            self.assertEqual(plan['input'], dict(x=494, y=630))
+            resumed = dict(r, **plan['after'])
+            self.assertEqual(resumed['item'], 'pinned')
+            self.assertIsNone(recovery(resumed, ui, 2))
+            self.assertIsNone(recovery(dict(r, acted=True), ui, 1))
+        for ui in [feed(n('Dismiss')), feed(n('Dismiss',clickable=True),n('Follow')),
+                   feed(n('Skip',clickable=True)), feed(n('Confirm'),n('Not now',300,700,clickable=True))]:
+            self.assertIsNone(recovery(dict(kind='like'),ui,1))
+
+    def test_named_creator_recovers_without_losing_identity(self):
+        r = dict(kind='follow', handle='@owl', openedProfile=True, typed=True, searched=True, users=True)
+        profile = screen(n('@other',500,188), n('Followers',510,300), n('Likes',660,300), n('Follow'))
+        plan = recovery(r, profile, 1)
+        self.assertEqual(plan['target'], 'back')
+        r = dict(r, **plan['after'])
+        self.assertTrue(r['searchReset'])
+        self.assertFalse(r['openedProfile'] or r['typed'] or r['searched'] or r['users'])
+        self.assertEqual(r['handle'], '@owl')
+        results = screen(n('No results found'), n('Search',860,75), n('@owl',350,70,editable=True))
+        plan = recovery(r, results, 2)
+        self.assertEqual(plan['target'], 'back')
+        r = dict(r, **plan['after'])
+        self.assertIsNone(recovery(r,results,3))
+        r = advance(r,feed(n('Search',920,90), n('Follow')), 'tap')
+        field = screen(n('Search',390,90,editable=True,focused=True))
+        self.assertEqual(step(r,field)['input'], dict(text='@owl'))
+
+    def test_repeated_video_recovery_does_not_advance_count(self):
+        r = advance(parse('Browse 2 videos on TikTok'), feed(), 'swipe')
+        plan = recovery(r, feed(), 1)
+        self.assertEqual(plan['target'],'swipe')
+        resumed = dict(r, **plan['after'])
+        self.assertEqual(resumed['seen'],1)
+        self.assertEqual(resumed['watched'],r['watched'])
+        self.assertIsNone(recovery(resumed,feed(),2))
+        self.assertIn('done',step(resumed,feed(creator='@dog')))
+
+    def test_app_recovery_never_discards_edits_or_visits_other_apps(self):
+        r = dict(kind='browse', package=nav.TIKTOK[0])
+        for ui in [screen(n('Search',400,90),n('Save as draft')), screen(n('Discard edits')),
+                   screen(n('Search',400,90),n('Your caption',editable=True)),
+                   screen(n('Not now',clickable=True),n('Log in',500,360)),
+                   dict(screen(),sensitive=True), dict(screen(),physical=True),
+                   dict(screen(),package='other.app',apps=list(nav.TIKTOK))]:
+            self.assertIsNone(recovery(r,ui,1))
+        ui = dict(screen(),package=nav.LAUNCHERS[0],apps=list(nav.TIKTOK))
+        plan = recovery(r,ui,1)
+        self.assertEqual(plan['target'],'open')
+        self.assertEqual(plan['input'], dict(package=r['package']))
+        self.assertIsNone(recovery(dict(r,**plan['after']),ui,2))

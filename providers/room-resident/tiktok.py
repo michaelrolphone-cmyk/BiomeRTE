@@ -1,6 +1,7 @@
 """One owner request selects a finite routine. Only its planner can choose the next input."""
 import re
 
+import phone_control as android
 import phone_navigation as nav
 import tiktok_feed as feed
 import tiktok_post as post
@@ -72,7 +73,7 @@ def prepare(r,ui,db):
             kind='photo' if source=='selfie' else source
             row=db.execute("""SELECT id,json_extract(recipe,'$.kind') FROM renders
                 WHERE (?='latest' OR json_extract(recipe,'$.kind')=?)
-                AND (?!='selfie' OR json_extract(recipe,'$.lens')='front')
+                AND (? != 'selfie' OR json_extract(recipe,'$.lens')='front')
                 ORDER BY created DESC,rowid DESC LIMIT 1""",(kind,kind,source)).fetchone()
             if not row:
                 raise ValueError('No matching Room capture. Choose a synced photo or video.')
@@ -98,7 +99,7 @@ def _search(t,r,ui):
     return dict(wait='Waiting for TikTok search controls or results')
 
 
-def plan(t,ui,now):
+def _plan(t,ui,now):
     r=t['routine']
     if t['status']!='active' or t.get('proof') or now<t.get('due',0):
         return None
@@ -108,6 +109,20 @@ def plan(t,ui,now):
         return dict(blocked='Check the private or unavailable screen on the Play phone.')
     if not r.get('package') or r['package'] not in ui['apps']:
         return dict(blocked='TikTok is unavailable on the paired phone.')
+    if ui['package'] in android.PERMISSION_APPS:
+        # Browsing and a scoped share URI don't need broad device access.
+        # Never dismiss a different app's dialog or infer assent from a prompt.
+        prompt=' '.join(n['label'] for n in ui['nodes']).lower()
+        resource=re.search(r'\b(contacts|notifications|location|microphone|camera|photos|videos)\b',prompt)
+        deny=[n for n in ui['nodes'] if nav._label(n).replace('’',"'") in ("don't allow",'deny')]
+        if (resource and re.search(r'\ballow tik[ -]?tok to\b',prompt) and len(deny)==1
+                and not r.get('submitted') and not r.get('acted')):
+            key=resource[1]
+            declined=r.get('declined',[])
+            if key in declined:return dict(wait='Waiting for TikTok to return after the Android prompt')
+            return dict(target='tap',input=dict(x=deny[0]['x'],y=deny[0]['y']),
+                        step='Skip optional TikTok access to '+key,after={'declined':declined+[key]})
+        return dict(blocked='Check the permission prompt on the phone.')
     if t['attempts']>=45:
         return dict(blocked='No verified outcome within the TikTok action limit.')
     if r['kind'] in MEDIA:
@@ -115,12 +130,25 @@ def plan(t,ui,now):
             return dict(blocked='The paired phone has no TikTok editor connection.')
         return post.step(r,ui)
     if ui['package']!=r['package']:
-        if r.get('opened') or t['attempts']:
+        if r.get('opened') or t['attempts']>len(r.get('declined',[])):
             return dict(wait='Waiting for TikTok to return')
         return dict(target='open',input=dict(package=r['package']),step='Open TikTok',after={'opened':True})
     if r['kind']=='search':
         return _search(t,r,ui)
     return feed.step(r,ui)
+
+
+def plan(t,ui,now):
+    step=_plan(t,ui,now)
+    if not step:return
+    r=t['routine']
+    if t.get('verifyOnly') and 'target' in step:
+        return dict(wait='Checking the prior outcome')
+    if 'blocked' in step or 'wait' in step and (now-t.get('waitSince',now)>=6 or
+                                               t.get('retryCount') and not t.get('attempts')):
+        alternate=feed.recovery(r,ui,t.get('retryCount',0)+1)
+        if alternate:return alternate
+    return step
 
 
 def authorize(t,ui,a,now,db):
@@ -129,7 +157,7 @@ def authorize(t,ui,a,now,db):
         raise ValueError('This input does not match the current TikTok step')
     if a['target']=='compose':
         check_media(t['routine'],db)
-    # The active routine and unforgeable checkpoint are created by the host.
+    # Only the host supplies the checkpoint following this action.
     # Preserve exact screen binding on every effect, including caption entry.
     if a['target'] not in ('swipe','open'):
         a.pop('binding',None)

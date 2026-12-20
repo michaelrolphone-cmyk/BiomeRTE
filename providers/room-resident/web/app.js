@@ -81,7 +81,7 @@ function controls(){
   $('#pause').onclick=async()=>{
     try{await api('/api/pause',{method:'POST',body:JSON.stringify({paused:!s.paused})})}
     catch(e){
-      const msg=e.message==='HTTP 409'?'Wait for Android to finish, then resume.':'Check your connection and try again.';
+      const msg=e.message==='HTTP 409'?'Control is changing hands.':'Check your connection and try again.';
       $('#action').textContent=msg;notifyPhone(msg);
     }
   };
@@ -261,29 +261,16 @@ function displayPoint(img){
     inside:e.clientX>=left&&e.clientX<=left+width&&e.clientY>=top&&e.clientY<=top+height});
 }
 let pendingPhone=false,phoneNotice='',noticeTimer;
-let goalVersion='';
-function phoneGoal(){
-  const goal=s.phoneTask,panel=$('#phone-task');
-  const version=JSON.stringify([goal,s.paused,pendingPhone,s.phoneApproval?.id]);
-  if(version===goalVersion)return;
-  goalVersion=version;
-  panel.hidden=!goal;
-  if(!goal){delete panel.dataset.id;return}
-  const needsHelp=['waiting','blocked'].includes(goal.status);
-  const settled=['done','cancelled'].includes(goal.status);
-  const compact=!!(s.paused||s.phoneApproval);
-  if(panel.dataset.id!==String(goal.id)||panel.dataset.status!==goal.status||panel.dataset.compact!==String(compact)){
-    panel.open=!s.phoneApproval&&(needsHelp||(!settled&&!s.paused));
-  }
-  panel.dataset.id=goal.id;panel.dataset.status=goal.status;panel.dataset.compact=compact;
-  $('#goal-status').textContent=human(goal.status);
-  $('#goal-title').textContent=goal.goal;
-  $('#goal-step').textContent=typeof goal.step==='number'?'Step '+goal.step:goal.step||'';
-  $('#goal-reason').textContent=goal.reason||'';
-  $('#goal-time').textContent=[shortDate(goal.updated),goal.attempts?goal.attempts+' action'+(goal.attempts===1?'':'s'):''].filter(Boolean).join(' · ');
-  $('#goal-actions').hidden=settled||!!s.phoneApproval;
-  $('#goal-resume').hidden=!needsHelp;
-  $('#goal-resume').disabled=$('#goal-cancel').disabled=pendingPhone;
+function phoneProgress(){
+  const task=s.phoneTask,line=$('#phone-progress'),label=$('#phone-state'),stop=$('#phone-stop');
+  line.hidden=!task;
+  if(!task)return;
+  const running=['active','retrying','waiting','blocked'].includes(task.status);
+  const step=typeof task.step==='number'?'Step '+task.step:task.step;
+  const message=[human(task.status),task.goal,step].filter(Boolean).join(' · ');
+  if(label.textContent!==message)label.textContent=message;
+  stop.hidden=!running;
+  stop.disabled=pendingPhone;
 }
 function notifyPhone(msg){
   clearTimeout(noticeTimer);
@@ -292,30 +279,19 @@ function notifyPhone(msg){
   refreshPhone();
 }
 function refreshPhone(){
-  const h=s.handset,approval=s.phoneApproval,manual=!!(s.paused&&h);
+  const h=s.handset,manual=!!(s.paused&&h);
   const locked=pendingPhone||h?.busy,inRoom=h?.package==='org.biomerte.room';
-  phoneGoal();
+  phoneProgress();
   refreshPlay();
   refreshTikTok();
-  const needsHelp=['waiting','blocked'].includes(s.phoneTask?.status);
-  $('#approval-dot').hidden=!approval&&!needsHelp;
-  $('#attention').hidden=tab==='display'||(!approval&&!needsHelp);
-  const review=approval?'Android needs your approval':'Phone task needs help';
-  if($('#review-phone').textContent!==review)$('#review-phone').textContent=review;
-  $('#approval').hidden=!approval;
-  $('#request').textContent=approval?.summary||'';
-  $('#allow').disabled=s.paused||pendingPhone;
-  $('#allow').textContent=s.paused?'Resume to allow':'Allow once';
-  $('#decline').disabled=pendingPhone;
   $('#foreground').textContent=h?.package||'Android';
   const play=h?.apps?.includes('com.android.vending');
   $('#device-kind').textContent=h?[h.physical?'Device':h.device==='play'?'Emulator':'Android',play?'Play Store':'',h.internet?'Online':'Local'].filter(Boolean).join(' · '):'Offline';
   $('#manual').hidden=!manual;
   $('#screen').classList.toggle('interactive',!!(manual&&!locked&&!h.sensitive&&!inRoom&&screenView===h.view));
-  $('#disconnected').textContent=h?.sensitive?(h.blocked==='authentication'?'Sign in directly on Android.':h.blocked==='unavailable'?'Android display unavailable.':'Private screen. Continue directly on Android.'):'Waiting for the Android display';
-  $('#phone-result').textContent=phoneNotice||(locked?'Waiting for Android…':manual?
-    h.sensitive?'Use Back or Home to leave this screen.':h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'):h?'Pause to control the phone.':'');
-  if(h?.sensitive&&!manual&&!phoneNotice)$('#phone-result').textContent='';
+  $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':'Private Android screen.'):'Waiting for the Android display';
+  $('#phone-result').textContent=phoneNotice||(!manual?'':locked?'Waiting for Android…':
+    h.sensitive?'Use Back or Home to leave this screen.':h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
   const tools=$('#phone-tools');
   if(!manual||h.sensitive){
     tools.hidden=true;$('#phone-value').value='';
@@ -361,8 +337,7 @@ function tikTokControls(send){
   const packages=['com.zhiliaoapp.musically','com.ss.android.ugc.trill'];
   let waiting,previewUrl,ticket=0;
   function reason(){
-    if(s.paused)return 'Resume the room to run a shortcut.';
-    if(s.phoneApproval||['active','waiting'].includes(s.phoneTask?.status))return 'Finish or cancel the current phone task first.';
+    if(s.paused)return 'You have control.';
     if(pendingPhone||waiting||s.handset?.busy)return 'Waiting for Android…';
     return '';
   }
@@ -496,28 +471,9 @@ function phoneControls(){
     }finally{pendingPhone=false;refreshPhone()}
   }
   tikTokControls(send);
-  function approve(allow){
-    const approval=s.phoneApproval;
-    if(approval&&(!allow||!s.paused))send('phone-approval',{id:approval.id,allow});
-  }
-  $('#review-phone').onclick=()=>{
-    $('[data-tab=display]').click();
-    if(!s.phoneApproval)$('#phone-task').open=true;
-    $('#display').scrollTop=0;
-    (s.phoneApproval?$('#decline'):$('#goal-resume')).focus();
-  };
-  $('#allow').onclick=()=>approve(true);
-  $('#decline').onclick=()=>approve(false);
-  $('#goal-notes').onclick=()=>{
-    if(!s.phoneTask)return;
-    noteHistory.length=0;
-    noteQuery.value=s.phoneTask.goal.slice(0,80);
-    $('[data-tab=memory]').click();
-  };
-  for(const action of ['resume','cancel'])$('#goal-'+action).onclick=async()=>{
+  $('#phone-stop').onclick=()=>{
     const id=s.phoneTask?.id;
-    if(id==null)return;
-    if(await send('phone-goal',{id,action}))notifyPhone(action==='cancel'?'Task cancelled.':s.paused?'Task ready. Resume the room to continue.':'Task resumed.');
+    if(id!=null)send('phone-goal',{id,action:'cancel'});
   };
   function control(target,input={},view=s.handset?.view){
     const h=s.handset;
@@ -593,8 +549,8 @@ async function thread(){
 }
 function info(){
   $('#time').textContent=stamp(Date.now()/1000);
-  $('#pause').textContent=s.paused?'Resume':'Pause';
-  $('#action').textContent=s.paused?'Paused':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
+  $('#pause').textContent=s.paused?'Return control':'Take control';
+  $('#action').textContent=s.paused?'Manual control':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
   $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.objects?.phone?'Phone set down':'Phone on vanity';
   $('#receipt').textContent=!s.online?'Android offline · messages saved':s.unread?'Delivered · unread':'Android connected';
   $('#receipt').classList.toggle('off',!s.online);

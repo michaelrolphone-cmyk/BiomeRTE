@@ -41,7 +41,7 @@ test('TikTok buttons bind the displayed item and lock requests until state catch
   await settle();
   like.onclick({detail:0});
   assert.deepEqual(requests,[{path:'phone-goal',action:'tiktok',view:'snapshot2',routine:{kind:'like'}}]);
-  env.s.phoneTask={id:1,status:'active'};env.refresh();assert.ok(like.disabled);
+  env.s.phoneTask={id:1,status:'active'};env.refresh();assert.ok(!like.disabled);
   env.s.phoneTask.status='done';env.refresh();assert.ok(!like.disabled);
   h.sensitive=true;env.refresh();assert.ok($('#tiktok').hidden);
   h.sensitive=false;h.physical=true;env.refresh();assert.ok($('#tiktok').hidden);
@@ -89,4 +89,36 @@ test('A late gallery preview never replaces the newer selection',async()=>{
   media.value='b'.repeat(32)+'.jpg';await media.onchange();
   resolveFirst('late');await first;
   assert.equal($('#tt-preview').src,'/api/roll/'+'b'.repeat(32)+'/preview');
+});
+
+test('New shortcuts can replace active, waiting, retrying and blocked phone tasks',async()=>{
+  const {env,$,h,requests}=setup();
+  for(const status of ['active','waiting','retrying','blocked']){
+    env.s.phoneTask={id:status,status};
+    const query=$('#tt-query');query.value='yoga';env.refresh();
+    $('#tt-search').click();await settle();
+    assert.deepEqual(requests.at(-1)?.routine,{kind:'search',query:'yoga'});
+    assert.equal(requests.pop().action,'tiktok');
+    assert.equal(requests.length,0);
+  }
+  env.s.phoneTask={id:'fresh',status:'active'};
+  h.busy=true;env.refresh();assert.ok($('#tt-search').disabled);
+  h.busy=false;env.s.paused=true;env.refresh();assert.ok($('#tt-search').disabled);
+});
+
+test('Android task status stays passive with only an optional stop action',()=>{
+  const html=readFileSync(new URL('../web/index.html',import.meta.url),'utf8');
+  assert.doesNotMatch(html,/id="(?:approval|approval-dot|attention|review-phone|goal-resume|phone-task)"/);
+  assert.doesNotMatch(script,/phone-approval|phoneApproval|goal-resume/);
+  const {env,$}=setup();
+  const progress=script.slice(script.indexOf('function phoneProgress(){'),script.indexOf('function notifyPhone('));
+  env.human=String;
+  vm.runInNewContext(progress+';this.paint=phoneProgress',env);
+  env.paint();assert.ok($('#phone-progress').hidden);
+  for(const status of ['active','retrying','blocked','done','cancelled']){
+    env.s.phoneTask={status,goal:'Browse TikTok',step:'Watching'};
+    env.paint();
+    assert.equal($('#phone-stop').hidden,['done','cancelled'].includes(status));
+    assert.ok($('#phone-state').textContent.includes('Browse TikTok'));
+  }
 });

@@ -116,17 +116,14 @@ class AndroidControl(unittest.TestCase):
         self.w.db.execute('DELETE FROM receipts')
         with self.assertRaises(RuntimeError): cycle.ready(self.w)
 
-    def test_approval_is_bound_to_action_and_fresh_view(self):
+    def test_out_of_scope_effect_never_opens_a_review_or_replays(self):
         sensitive=dict(UI,nodes=[dict(label='Publish',x=401,y=701)])
         self.w.handset(sensitive,.5)
-        uid=self.gesture('tap',x=401,y=701)
-        self.assertIn('Publish',self.w.snapshot(4)['phoneApproval']['summary'])
+        self.assertRaises(ValueError,self.gesture,'tap',x=401,y=701)
+        self.assertNotIn('phoneApproval',self.w.snapshot(4))
+        self.assertNotIn('pendingReview',self.w.s)
         self.assertIsNone(self.w.handset(sensitive,5)['command'])
-        self.assertRaises(ValueError,self.w.approve,dict(id='wrong',allow=True),6)
-        self.w.approve(dict(id=uid,allow=True),7)
-        self.assertRaises(ValueError,self.w.approve,dict(id=uid,allow=True),8)
         self.assertIsNone(self.w.handset(dict(sensitive,view='b'*64),9)['command'])
-        self.assertIn('changed',self.w.s['last'])
 
     def test_play_handles_search_listing_and_install_as_distinct_actions(self):
         incoming=dict(UI,device='play',apps=[*APPS,phone_control.PLAY])
@@ -143,11 +140,12 @@ class AndroidControl(unittest.TestCase):
         self.w.handset(listing,5.)
         self.assertEqual(self.w.observe(5)['android']['device'],'play')
         self.assertNotIn('org.example.app',self.w.observe(5)['android']['apps'])
+        self.w.inbox('Install Music and News from Google Play','owner-request-1',5.)
+        self.w.s['readThrough']=self.w.latest()
+        self.w.s['phoneTask'].update(request=self.w.latest(),directed=True,kind='install')
         tap=self.w.begin(dict(action='phone',target='tap',view=listing['view'],
                               input={'x':400,'y':250}),5.)
-        self.assertIn('Install',self.w.snapshot(7.)['phoneApproval']['summary'])
-        self.assertIsNone(self.w.handset(listing,8.)['command'])
-        self.w.approve(dict(id=tap,allow=True),9.)
+        self.assertNotIn('phoneApproval',self.w.snapshot(5.))
         self.assertEqual(self.w.handset(listing,11.)['command']['id'],tap)
         self.w.ack(dict(id=tap,ok=True),12.)
         self.w.handset(listing,14.)

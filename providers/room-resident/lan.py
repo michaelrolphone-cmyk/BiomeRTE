@@ -40,7 +40,7 @@ PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.1
 PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css','/gallery.js','/optics.js',
           '/motion.js','/hands.js','/objects.json','/garments.js','/fit.js','/brush.js'}
 GET = {'/api/play-terms', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
-POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval',
+POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control',
         '/api/observer','/api/fabric','/api/style'}
 
 

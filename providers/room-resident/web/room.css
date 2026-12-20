@@ -13,10 +13,7 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 .tabs{justify-content:space-between;border-bottom:1px solid var(--line);gap:2px;padding:10px 9px}.tabs button{position:relative;background:none;color:var(--quiet);padding:8px 7px}.tabs .selected{background:#ffffff0e;color:#ffe0ba}
 #thread,#display{flex:1}
 #display{padding:12px 16px 16px;gap:10px;overflow:auto;min-width:0}
-#approval-dot{display:inline-block;width:8px;height:8px;margin:0 0 1px 6px;background:var(--peach);border-radius:100%}
-#approval{padding:12px;border:1px solid #ffc8934d;background:#ffc8930c;border-radius:16px;font-size:14px}
-#approval strong,#device-kind{color:var(--peach)}
-#request{max-height:6em;overflow:auto;margin:5px 0 10px;overflow-wrap:anywhere;white-space:pre-wrap}
+#device-kind{color:var(--peach)}
 .phone-status,.phone-row{display:flex;align-items:center;gap:7px}
 .phone-status,#phone-result,#disconnected{font-size:13px;color:var(--quiet)}
 #foreground{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
@@ -32,7 +29,7 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 .phone-row select:focus-visible{outline:2px solid var(--peach)}
 #phone-tools .phone-row{margin-top:7px}
 #phone-tools button{flex:0 0 auto;padding-inline:14px}
-#allow,#run-phone{background:var(--peach);color:#392821}
+#run-phone{background:var(--peach);color:#392821}
 @media(max-width:780px){
   #workspace:has(#display:not([hidden])){grid-template-rows:26% 74%}
   #workspace:has(#manual:not([hidden])):has(#display:not([hidden])){grid-template-rows:0 100%}
@@ -51,27 +48,10 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 /* Keep the controller usable on narrow screens and during model loading. */
 #world-status{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--quiet);pointer-events:none}
 #memory,#notes,.note-tools,.phone-status,.tabs{min-width:0}
-#approval-dot{position:absolute;right:1px;top:2px;width:6px;height:6px}
-#attention{padding:8px 12px 0}
-#review-phone{width:100%;display:flex;align-items:center;justify-content:space-between;color:#ffd9b8;background:#ffc89314;border:1px solid #ffc89333;font-size:13px;padding:10px 12px}
-#review-phone::after{content:'Review ›';font-weight:600}
-#review-phone:hover{background:#ffc89326}
-#phone-task{background:#ffffff06;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere;font-size:14px}
-#phone-task summary{cursor:pointer;padding:10px 12px}
-#phone-task summary::marker{color:var(--quiet)}
-#goal-status{font-size:12px;letter-spacing:.02em;color:#d4d192;font-weight:600}
-#phone-task[data-status=blocked] #goal-status,#phone-task[data-status=waiting] #goal-status,#goal-reason{color:var(--peach)}
-#phone-task[data-status=cancelled] #goal-status{color:var(--quiet)}
-#goal-title{display:block;font-weight:540;margin-top:3px}
-#phone-task:not([open]) #goal-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#goal-body{padding:0 12px 10px}
-#goal-meta{display:flex;align-items:center;justify-content:space-between;gap:7px}
-#goal-notes{flex:none;color:var(--peach);background:none;padding:5px 0;font-size:13px}
-#goal-step,#goal-reason{width:100%;margin-bottom:6px}
-#goal-step:empty,#goal-reason:empty{display:none}
-#goal-actions{width:100%;margin-top:8px}
-#goal-actions button{padding:7px 8px;font-size:13px}
-#goal-resume{background:var(--peach);color:#392821}
+#phone-progress{display:flex;align-items:center;gap:8px;color:var(--quiet);font-size:13px}
+#phone-state{flex:1;min-width:0;overflow-wrap:anywhere;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+#phone-stop{flex:none;padding:8px 10px;color:var(--peach);font-size:13px}
+#pause{white-space:nowrap}
 #device-kind{font-size:12px;white-space:nowrap}
 #memory{overflow:auto;flex:1;overscroll-behavior:contain;padding:0 18px max(20px,env(safe-area-inset-bottom))}
 .note-header{position:sticky;top:0;background:#282326;border-bottom:1px solid var(--line);padding:14px 0 10px}
@@ -93,7 +73,6 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
   .tabs button{padding:8px 6px}
   #memory{padding-inline:15px}
   .note-header{padding-top:10px}
-  #workspace:has(#display:not([hidden])):has(#approval:not([hidden])){grid-template-rows:0 100%}
 }
 @media(max-width:345px){.tabs{padding-inline:5px}.tabs button{font-size:12px;padding-inline:5px}}
 
@@ -239,10 +218,16 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
   #fabric-hint{bottom:7px}
 }
 @media(max-width:550px){header:has(#silk-tools:not([hidden])) #time{display:none}}
-@media(max-width:390px){#silk-tools svg{display:none}}
-@media(max-width:350px){
+@media(max-width:430px){#silk-tools svg{display:none}}
+@media(max-width:390px){
   header:has(#silk-tools:not([hidden])) .mark{display:none}
-  #silk-tools button,header:has(#silk-tools:not([hidden])) #pause{padding-inline:7px}
+  #silk-tools button,header:has(#silk-tools:not([hidden])) #pause{padding-inline:6px}
+}
+@media(max-width:350px){
+  header:has(#silk-tools:not([hidden])){gap:4px;padding-inline:7px}
+  header:has(#silk-tools:not([hidden])) h1{font-size:19px}
+  header #time{display:none}
+  header h1{margin-right:auto}
 }
 #media-save,#media-retry{flex:none;display:inline-block;background:var(--peach);color:#392821;font-size:14px;font-weight:550;text-decoration:none;padding:10px 15px;border-radius:12px}
 #media-retry:disabled{opacity:.55}

@@ -27,7 +27,7 @@
       Style
     </button>
   </div>
-  <button id="pause">Pause</button>
+  <button id="pause">Take control</button>
 </header>
 <div id="workspace">
 <section id="world" aria-label="Live bedroom">
@@ -110,12 +110,11 @@
 </section>
 <div class="tabs">
   <button class="selected" data-tab="thread" aria-pressed="true">Messages</button>
-  <button data-tab="display" aria-pressed="false">Android<span id="approval-dot" hidden aria-label="Needs attention"></span></button>
+  <button data-tab="display" aria-pressed="false">Android</button>
   <button data-tab="roll" aria-pressed="false">Gallery</button>
   <button data-tab="memory" aria-pressed="false">Memory</button>
   <button data-tab="info" aria-pressed="false">Activity</button>
 </div>
-<div id="attention" role="status" hidden><button id="review-phone"></button></div>
 <section id="thread">
 <div id="conversation" aria-live="polite"></div>
 <div id="receipt"></div>
@@ -127,22 +126,9 @@
   <button id="play-review" aria-haspopup="dialog">Set up Google Play</button>
   <p id="play-state" role="status"></p>
 </div>
-<details id="phone-task" hidden>
-  <summary><span id="goal-status"></span><span id="goal-title"></span></summary>
-  <div id="goal-body">
-    <p id="goal-step"></p>
-    <p id="goal-reason" role="status"></p>
-    <div id="goal-meta"><small id="goal-time"></small><button id="goal-notes" aria-label="Find related notes">Notes ↗</button></div>
-    <div class="phone-row" id="goal-actions">
-      <button id="goal-resume">Resume task</button>
-      <button id="goal-cancel" title="Stop pursuing the goal. Completed actions remain in place.">Cancel task</button>
-    </div>
-  </div>
-</details>
-<div id="approval" hidden>
-  <strong>Needs your approval</strong>
-  <p id="request" aria-live="polite"></p>
-  <div class="phone-row"><button id="decline">Decline</button><button id="allow">Allow once</button></div>
+<div id="phone-progress" hidden>
+  <span id="phone-state"></span>
+  <button id="phone-stop" type="button" hidden>Stop task</button>
 </div>
 <div id="glass"><img id="screen" draggable="false" hidden alt="Live Android screen"><p id="disconnected">Waiting for the Android display</p></div>
 <p id="phone-result" role="status"></p>

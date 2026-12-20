@@ -482,12 +482,6 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/phone-control':
                 w.manual(self.data(),time.time())
                 return self.reply()
-            if verb=='POST' and p=='/api/phone-approval':
-                decision=self.data()
-                with w.lock:
-                    w.approve(decision,time.time())
-                    service.epoch+=1
-                return self.reply()
             if verb=='POST' and p=='/api/pause':
                 paused=self.data().get('paused')
                 if type(paused)!=bool: raise ValueError('boolean required')

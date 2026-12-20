@@ -115,9 +115,10 @@ class Directed(unittest.TestCase):
         self.read('Search TikTok for how to post')
         self.act('open')
         self.screen(node('Post'))
-        self.w.begin(dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=500,y=500),
+        self.assertRaises(ValueError,self.w.begin,dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=500,y=500),
                           task={'directed':True,'goal':'Post this'}),self.time)
-        self.assertTrue(self.w.s['activity']['approval'])
+        self.assertIsNone(self.w.s['activity'])
+        self.assertNotIn('phoneApproval',self.w.snapshot(self.time))
 
     def test_directed_follow_keeps_view_binding_and_interruption(self):
         video=[node('Home',100,930),node('For You',530,100,selected=True),
@@ -184,6 +185,7 @@ class Directed(unittest.TestCase):
     def test_profile_confirmation_cannot_authorize_unrelated_post(self):
         self.read('Set up your TikTok username')
         self.screen(node('Post'))
-        self.w.begin(dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=500,y=500),
+        self.assertRaises(ValueError,self.w.begin,dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=500,y=500),
                           note={'invalid':True}),self.time)
-        self.assertTrue(self.w.s['activity']['approval'])
+        self.assertIsNone(self.w.s['activity'])
+        self.assertNotIn('phoneApproval',self.w.snapshot(self.time))

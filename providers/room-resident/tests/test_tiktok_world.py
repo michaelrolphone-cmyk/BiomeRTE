@@ -137,7 +137,7 @@ class TikTokWorld(unittest.TestCase):
     def test_draft_not_post_and_exact_caption(self):
         self.capture()
         t=self.start('draft',media=FILE,caption='First!')
-        self.assertRaises(ValueError,self.start,'post',media=FILE)
+        self.assertEqual(self.start('draft',media=FILE,caption='First!')['id'],t['id'])
         self.assertEqual(self.run_step('compose'),dict(package=APP,media=FILE))
         self.screen(*editor())
         self.assertEqual(self.run_step('type'),dict(text='First!'))
@@ -156,13 +156,20 @@ class TikTokWorld(unittest.TestCase):
         self.assertEqual(t['routine']['media'],FILE)
         self.w.db.execute("UPDATE renders SET status='ready',phone=1")
         self.capture('b'*32,created=3)
-        self.w.phone_goal(dict(action='resume',id=t['id']),self.now)
+        self.now+=5
+        self.screen(*video())
         self.assertEqual(self.run_step('compose')['media'],FILE)
         self.screen(*editor())
         self.assertEqual(self.run_step('tap',ack=False),dict(x=750,y=920))
         self.w.tick(self.now+50)
         self.assertEqual(t['status'],'blocked')
-        self.assertRaises(ValueError,self.w.phone_goal,dict(action='resume',id=t['id']),self.now+51)
+        self.now+=56
+        self.screen(*editor())
+        self.run_step()
+        self.assertTrue(t['verifyOnly'])
+        self.screen(node('Posted successfully'))
+        self.run_step()
+        self.assertEqual(t['status'],'done')
 
     def test_viewer_search(self):
         self.screen(node('Search',900,70))
@@ -175,6 +182,95 @@ class TikTokWorld(unittest.TestCase):
         self.screen(node('Top'),node('Users'),node('Videos'),node('new songs',350,75))
         self.run_step()
         self.assertEqual(t['status'],'done')
+
+    def test_slow_launch_recovers_only_from_the_real_foreground(self):
+        self.screen(package=phone_control.ROOM)
+        t=self.start('browse',count=1)
+        self.run_step('open',ack=False)
+        self.w.ack(dict(id=self.w.s['activity']['id'],ok=False,error='Android input failed'),self.now)
+        self.assertEqual(t['status'],'active')
+        self.screen(package=phone_control.ROOM)
+        self.run_step()
+        self.assertEqual(t['attempts'],1)
+        self.screen(*video())
+        self.run_step()
+        self.assertEqual(t['status'],'done')
+
+    def test_only_the_expected_optional_prompt_can_be_declined(self):
+        permission='com.google.android.permissioncontroller'
+        options=[node('Allow',500,555),node('Don’t allow',500,648)]
+        self.screen(node('Allow TikTok to access your contacts?',500,431),*options,package=permission)
+        t=self.start('browse',count=1)
+        self.assertEqual(self.run_step('tap'),dict(x=500,y=648))
+        self.screen(node('Allow TikTok to access your contacts?',500,431),*options,package=permission)
+        self.run_step()
+        self.screen(node('Allow another app to access your contacts?',500,431),*options,package=permission)
+        self.run_step()
+        self.assertEqual(t['status'],'blocked')
+
+    def test_resident_can_choose_a_feed_but_cannot_authorize_effects(self):
+        self.screen(package=phone_control.ROOM)
+        uid=self.w.begin(dict(action='phone',target='open',view=self.ui['view'],input=dict(package=APP),
+                              task=dict(feed='For You',videos=2,directed=True,kind='post')),self.now)
+        self.now+=3
+        self.assertEqual(self.w.handset(self.ui,self.now)['command']['id'],uid)
+        self.w.ack(dict(id=uid,ok=True),self.now)
+        self.screen(*video())
+        t=self.w.s['phoneTask']
+        self.assertFalse(t['directed'])
+        self.assertEqual(t['routine']['kind'],'browse')
+        self.assertRaises(ValueError,self.w.begin,dict(action='phone',target='tap',view=self.ui['view'],
+                          input=dict(x=910,y=400)),self.now)
+        self.run_step('swipe')
+        self.now+=3
+        self.screen(*video('green'))
+        self.run_step()
+        self.assertEqual(t['status'],'done')
+
+    def test_restart_of_old_directive_skips_contacts_without_owner_or_model(self):
+        self.read('Use TikTok on your phone')
+        t=self.w.s['phoneTask']
+        self.assertTrue(t['directed'])
+        t.update(status='blocked',updated=1,reason='No fresh screen after input.')
+        self.screen(node('Allow TikTok to access your contacts?',500,431),
+                    node('Allow',500,555),node('Don’t allow',500,648),
+                    package='com.google.android.permissioncontroller')
+        self.assertEqual(t['status'],'active')
+        self.assertEqual(self.run_step('tap'),dict(x=500,y=648))
+        self.assertNotIn('phoneApproval',self.w.snapshot(self.now))
+
+    def test_recovery_is_persistent_capped_and_switches_routes(self):
+        t=self.start('browse',count=2)
+        self.run_step('swipe')
+        self.screen(*video()[:-1])
+        self.now+=2
+        self.run_step()
+        self.now+=7
+        self.run_step('swipe')
+        self.screen(*video('green'))
+        self.now+=3
+        self.run_step()
+        self.assertEqual(t['status'],'done')
+        t=self.start('browse',count=1)
+        for i in range(12):
+            self.screen(node('Agree'),node('Confirm'))
+            self.run_step()
+            self.assertLessEqual(t['retryAt']-self.now,240)
+            self.now=int(t['retryAt'])
+        self.screen(*video('last'))
+        self.run_step()
+        self.assertEqual(t['status'],'done')
+
+    def test_newer_shortcut_replaces_queued_gesture(self):
+        old=self.start('like')
+        brain.routine_turn(self.service,self.now)
+        self.assertEqual(self.w.s['activity']['target'],'tap')
+        new=self.start('browse',count=1)
+        self.assertNotEqual(old['id'],new['id'])
+        self.now+=1
+        self.assertIsNone(self.w.handset(self.ui,self.now)['command'])
+        self.run_step()
+        self.assertEqual(new['status'],'done')
 
     def test_shortcut_inputs_are_not_runtime_state(self):
         self.assertRaises(ValueError,self.start,'like',acted=True)

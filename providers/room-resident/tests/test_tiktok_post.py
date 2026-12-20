@@ -116,3 +116,43 @@ class Composer(unittest.TestCase):
                    screen(node('Following'),node('Effects'),node('Next',790,930))):
             outcome = posting.step(self.r,ui)
             self.assertTrue({'wait','blocked'}.intersection(outcome),outcome)
+
+    def test_recover_keyboard_without_retyping_or_abandoning_the_editor(self):
+        self.r.update(composed=True,typed=True)
+        base = [node('Post',500,55),node(CAPTION,300,210,editable=True,focused=True)]
+        self.assertIn('wait',posting.step(self.r,screen(*base)))
+        covered = screen(*base,node('Hide keyboard',915,944))
+        self.issue(covered,'tap',dict(x=915,y=944))
+        self.assertIn('wait',posting.step(self.r,covered))
+        self.assertIn('wait',posting.step(self.r,details(caption='Wrong caption')))
+        self.issue(details(caption=CAPTION),'tap',dict(x=760,y=940))
+        self.assertIn('wait',posting.step(self.r,covered))
+
+    def test_back_only_once_with_positive_keyboard_and_correct_field(self):
+        self.r.update(composed=True,typed=True,kind='draft')
+        def editor(text):
+            return screen(node('Post',500,65),node('More options',350,270),
+                          node(text,240,180,editable=True,focused=True),node('Switch keyboard',920,958))
+        self.assertIn('wait',posting.step(self.r,editor('Wrong caption')))
+        self.issue(editor(CAPTION),'back',{})
+        self.assertIn('wait',posting.step(self.r,editor(CAPTION)))
+        self.issue(details(caption=CAPTION),'tap',dict(x=240,y=940))
+
+    def test_skip_optional_prompt_once_never_accept_access_or_submit_twice(self):
+        self.r.update(composed=True,caption='')
+        sheet = [node('Turn on notifications'),node('Allow',700,810,clickable=True),
+                 node('Not now',300,810,clickable=True)]
+        self.assertIn('blocked',posting.step(self.r,details(*sheet,node('Confirm',100,900))))
+        self.assertIn('blocked',posting.step(self.r,details(*sheet[1:])))
+        self.issue(details(*sheet),'tap',dict(x=300,y=810))
+        self.assertIn('wait',posting.step(self.r,details(*sheet)))
+        self.issue(details(),'tap',dict(x=760,y=940))
+        self.assertIn('wait',posting.step(self.r,details(*sheet)))
+
+    def test_banner_must_pair_confirmation_with_matching_action(self):
+        self.r.update(composed=True,submitted=True)
+        feed = [node('Home',125,945),node('For You',570,80),node('Your video was posted',275,166)]
+        for link in (node('View post',785,840,clickable=True),node('View post',785,170),
+                     node('View drafts',785,170,clickable=True)):
+            self.assertIn('wait',posting.step(self.r,screen(*feed,link)))
+        self.assertIn('done',posting.step(self.r,screen(*feed,node('View post',785,165,clickable=True))))

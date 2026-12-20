@@ -11,8 +11,11 @@ from vault import _clean
 
 TASK_SCHEMA = {'type':'object','additionalProperties':False,'properties':{
     'goal':{'type':'string'}, 'kind':{'type':'string','enum':['open','install','use']},
-    'package':{'type':'string'}, 'evidence':{'type':'string'}}}
+    'package':{'type':'string'}, 'evidence':{'type':'string'},
+    'feed':{'type':'string','enum':['For You','Following']},
+    'videos':{'type':'integer','minimum':1,'maximum':30}}}
 GUIDE = """
+When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. It cannot like, follow or post.
 Use task.goal to describe the whole phone objective in a few words on the first phone action.
 Use task.kind "open" or "install" ONLY if that alone would satisfy the request, and task.package
 for its exact Android package when known. Otherwise use "use". Keep the goal through interruptions.
@@ -23,9 +26,10 @@ A tap or opening a listing proves neither installation nor account creation. Obs
 If you searched Play by app name for an installation and a new package appeared, verify its listing now shows Open or launch that app. Then use phone_result complete with task.package set to its exact package.
 Installed apps and the foreground are verified automatically when package is known. On a general
 task use phone_result with target complete and task.evidence set to an exact short label from the
-current screen proving the requested result. Use phone_result with target help if sign-in, unsupported
-apps, payment, verification or an unclear state requires your owner's help. Explain what is missing once.
-If the goal is blocked or waiting, do something else. Do not redo an issued action or invent success.
+current screen proving the requested result. Work through failures independently. Change strategy,
+dismiss irrelevant prompts, revisit the right screen or wait for a fresh observation. If the phone
+cannot proceed use phone_result help to schedule background recovery. Never ask the owner to audit
+steps or operate the phone. Do not redo an uncertain submission or invent success.
 """
 def summary(value,default='Use Android'):
     try: return _clean(value,96)
@@ -160,10 +164,10 @@ def profile_choice(ui,t):
 
 def next_step(t,ui):
     if not t.get('directed') or not ui or ui['sensitive'] or t.get('checking'):return
+    if ui['package'] in android.PERMISSION_APPS and t.get('requestText'):
+        return permission_step(ui,t)
     route=nav.route(t.get('requestText'),ui['apps'],t.get('package') or ui['package'])
     if not route:return
-    if ui['package'] in android.PERMISSION_APPS:
-        return permission_step(ui,t)
     if route['mode']=='profile_setup':
         d=profile_choice(ui,t)
         if d:return d
@@ -202,28 +206,62 @@ def update(t,now,status,step,reason=''):
     t.update(updated=now,status=status,step=step,reason=reason)
 
 def block(t,now,reason):
-    update(t,now,'blocked','Paused for help',reason)
+    # "blocked" is the durable legacy representation of a scheduled retry.
+    # Keep the objective, cursor, item identity and settled effects across restarts.
+    n=t['retryCount']=t.get('retryCount',0)+1
+    t['retryAt']=now+min(240,4*2**min(n-1,6))
+    update(t,now,'blocked','Rechecking in the background',reason)
     t.pop('proof',None)
+
+
+def input_key(a,ui):
+    node=android.control(ui,a['target'],a['input'])
+    return digest(json.dumps([ui['package'],a['target'],nav._label(node) if node else a['input']],
+                             sort_keys=True))
+
+
+def recover(t,ui,now):
+    if ui['sensitive'] or ui.get('blocked') or play_signin(ui):return False
+    if t.get('unsafeResume'):
+        r=t.get('routine') or {}
+        if (r.get('kind') not in tiktok.MEDIA or r.get('submitted') or now<t.get('retryAt',0)
+                or ui['package'] not in (*nav.LAUNCHERS,android.ROOM)):
+            return False
+        # A new exact-media intent from outside the editor restores provenance.
+        for key in ('composed','advanced','focusedCaption','typed','keyboardDismissed'):
+            r.pop(key,None)
+        t.pop('unsafeResume',None)
+    public_again=t.get('blockedView') and fingerprint(ui)!=t['blockedView']
+    if not public_again and now<t.get('retryAt',t['updated']+4):
+        return False
+    t.setdefault('retryCount',1)
+    resume(t,now)
+    t['device']=ui.get('device','')
+    t['step']='Try another route from the current screen'
+    return True
 
 def resume(t,now):
     if t.get('routine'):
-        if t.get('unsafeResume'):
-            return
+        if t.get('unsafeResume'):return
         t.pop('waitSince',None)
-    for k in ['proof','blockedView','device','errors','idle','stalled','trace','lastInput']:
+    for k in ['proof','blockedView','retryAt','errors','idle','stalled','trace','lastInput']:
         t.pop(k,None)
     update(t,now,'active','Inspect the current screen before continuing')
     t['attempts']=0
 
 def public(t):
     if not t: return None
-    return {k:t[k] for k in ('id','goal','status','step','reason','updated','attempts','kind','package')}
+    result={k:t[k] for k in ('id','goal','status','step','updated','attempts','kind','package')}
+    if t['status']=='blocked':
+        result.update(status='retrying',step='Checking the outcome' if t.get('unsafeResume')
+                      else 'Trying another approach',retryAt=t.get('retryAt'))
+    return result
 
 def learn(t,vault,now):
     if not t: return
     text=t['status'].capitalize()+'. '+t['step']+'. '+t['reason']
     note=vault.project('Android · '+t['goal'][:80],text.strip(),now)
-    if t['status'] in ('done','blocked'):
+    if t['status']=='done' or t['status']=='blocked' and t.get('retryCount',0)<=1:
         vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
 
 def valid_result(t,d,ui):
@@ -275,6 +313,15 @@ def begin(s,d,a,ui,now):
     verb=a['target']
     pkg=spec.get('package') or ''
     if not isinstance(pkg,str) or not android.PACKAGE.fullmatch(pkg) or len(pkg)>180: pkg=''
+    if (not t or t['status'] in ('done','cancelled')) and verb=='open' and 'feed' in spec:
+        name=a['input'].get('package')
+        if name not in nav.TIKTOK or ui['device']!='play' or ui['physical']:
+            raise ValueError('Use the installed TikTok on the Room Play phone.')
+        r=tiktok.shortcut(dict(kind='browse',tab=spec['feed'],count=spec.get('videos',5)))
+        r['package']=name
+        t=s['phoneTask']=fresh(now,tiktok.GOALS['browse'],package=name,request=s['readThrough'])
+        t.update(directed=False,mode='tiktok',device='play',routine=r)
+        a.update(routineLabel='Open TikTok',routineStep=dict(opened=True),ownerRequest=t['id'])
     if not t or t['status'] in ('done','cancelled','blocked','waiting'):
         if not spec and verb in ('install','open'): kind=verb
         t=s['phoneTask']=fresh(now,spec.get('goal') or d.get('intent') or ('Android '+verb),
@@ -298,36 +345,57 @@ def begin(s,d,a,ui,now):
     if t.get('routine'):
         update(t,now,'active',a['routineLabel'])
         return
-    if a.get('approval'):
-        update(t,now,'waiting','Review the pending action','Open Android to approve or decline.')
-    else: update(t,now,'active','Trying '+verb+' in '+ui['package'])
+    a['inputKey']=input_key(a,ui)
+    update(t,now,'active','Trying '+verb+' in '+ui['package'])
 
 def finish(s,a,now,error):
     t=s.get('phoneTask')
     if not t or a.get('goalId')!=t['id'] or t['status']=='cancelled':return False
     if a['action']=='phone_result':
         if error or a['target']=='help':
-            block(t,now,'Review the Android screen, then resume or cancel.')
+            block(t,now,'Reconsider the last approach after a new observation.')
         else:
             update(t,now,'done','Installed package verified · '+t['package'] if t['kind']=='install'
                    else 'Matched the reported result on the Android screen')
         return True
-    if a.get('parked'):return True
     t['attempts']+=1
     verb=a['target']
     if t.get('routine'):
+        if error and a.get('issued') and verb=='open' and not error.startswith('paused'):
+            # A cold launch may outlive am start -W. Inspect the next foreground
+            # without replaying the launch or treating an error as completion.
+            t['routine']['opened']=True
+            t['proof']=dict(id=a['id'],before=a.get('priorScreen',''),verb=verb,at=now)
+            update(t,now,'active','Checking whether TikTok opened')
+            return True
         if error and a.get('issued'):
-            t['unsafeResume']=True
-            block(t,now,'Input may have reached TikTok. Check it directly before a new request.')
+            patch=a['routineStep']
+            if patch.get('submitted') or patch.get('acted'):
+                # Delivery is uncertain. Switch permanently to observation only.
+                t['routine'].update(patch)
+                t['verifyOnly']=True
+            elif verb=='compose':
+                # No receipt binds a visible composer to this media. Keep the
+                # checkpoint but never submit an editor of unknown provenance.
+                t['unsafeResume']=True
+            elif verb in ('type','replace'):
+                # Only readback of the exact requested string permits progress.
+                t['routine'].update(patch)
+            block(t,now,'Reconcile the last Android input with a fresh screen.')
             return True
         if not error:
             patch=dict(a['routineStep'])
             t['due']=now+patch.pop('delay',0)
+            if patch.pop('searchReset',False):t['history']=[]
             t['routine'].update(patch)
             t.pop('waitSince',None)
+            if patch.get('seen') or patch.get('typed') or patch.get('advanced'):
+                t.pop('retryCount',None)
     if error:
         if a.get('issued') or a.get('approval') or error.startswith('paused'):
-            block(t,now,'Action declined or interrupted. Inspect the phone before retrying.')
+            if a.get('issued') and a.get('inputKey') and verb in ('tap','enter','type','replace','install'):
+                t['uncertainInput']=a['inputKey']
+            block(t,now,'Recheck Android and use a different route.')
         else:
             failure(t,now,'The screen changed before input. Review the phone.')
         return True
@@ -360,7 +428,15 @@ def inspect(t,ui,now):
         block(t,now,'The phone changed. Verify the new device before resuming.')
         return True
     if t.get('routine'):
-        if t['status']=='blocked' or ui.get('blocked')=='unavailable':return False
+        if t['status']=='blocked':
+            r=t['routine']
+            if r.get('submitted') or r.get('acted'):
+                observed=tiktok.plan(dict(t,status='active'),ui,now)
+                if observed and observed.get('done'):
+                    update(t,now,'done',observed['done'])
+                    return True
+            return recover(t,ui,now)
+        if ui.get('blocked')=='unavailable':return False
         proof=t.pop('proof',None)
         if not proof:return False
         same=fingerprint(ui)==proof['before']
@@ -376,12 +452,7 @@ def inspect(t,ui,now):
                if ui.get('device')=='play' else 'Sign in to Google Play directly on your device.')
         block(t,now,where+' Then resume this task.')
         return True
-    if t['status']=='blocked':
-        if (not t.get('blockedView') or ui['sensitive'] or ui['package']==android.ROOM
-                or fingerprint(ui)==t['blockedView']):return False
-        resume(t,now)
-        t['device']=ui.get('device','')
-        return True
+    if t['status']=='blocked':return recover(t,ui,now)
     if ui['sensitive']:
         t['blockedView']=fingerprint(ui)
         block(t,now,'Private Android screen. Finish sign-in or verification directly on the device.')
@@ -413,14 +484,14 @@ def inspect(t,ui,now):
         trace.append([verb,view])
         del trace[:-8]
         if t['stalled']>=3 or len(trace)>=6 and trace[-6:-4]==trace[-4:-2]==trace[-2:]:
-            block(t,now,'Repeated actions made no progress. Inspect Android before resuming.')
+            block(t,now,'Same controls repeated. Choose another route.')
         elif t['attempts']>=30:
-            block(t,now,'The goal is still unfinished after 30 actions. Check the current step.')
+            block(t,now,'Replan after 30 actions.')
         else:
             step=verb+(' · no visible change' if same else ' · screen changed')+' · '+ui['package']
             added=[p for p in ui['apps'] if p not in t.get('installedBefore',ui['apps'])]
             if added: step+=' · new package '+added[0]
-            update(t,now,'active',step,'Try a different control or ask for help.' if same else '')
+            update(t,now,'active',step,'Try a different route.' if same else '')
         t['history']=(t['history']+[t['step']])[-6:]
     t.pop('proof',None)
     return True
@@ -433,7 +504,7 @@ def start_routine(s,r,ui,db,now,*,viewer=False):
         tiktok.prepare(r,ui,db)
     except ValueError as exc:
         if viewer:raise
-        if not (r.get('media') and r.get('package') and tiktok.post.valid_caption(r.get('caption',''))):
+        if tiktok.current_item(r) and not r.get('item'):
             t['unsafeResume']=True
         block(t,now,str(exc))
     t.update(directed=True,mode='tiktok',package=r.get('package',''),device='play',
@@ -483,7 +554,7 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
     current=ui.get('package','')
     if current in ('',android.ROOM):current=(t or {}).get('package','')
     if anchor:current=anchor['package']
-    r=tiktok.parse(message,current)
+    r=tiktok.parse(message,(anchor or ui).get('package',''))
     if r:
         if tiktok.current_item(r):
             if anchor:

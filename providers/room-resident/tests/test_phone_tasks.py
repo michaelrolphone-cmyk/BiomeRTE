@@ -41,68 +41,68 @@ class Tasks(unittest.TestCase):
         self.assertFalse(self.w.snapshot(14)['appOnline'])
         self.assertTrue(self.w.snapshot(14)['online'])
 
-    def test_parked_review_frees_the_resident_and_requires_one_approval(self):
+    def instruction(self):
         w=self.w
-        first=self.tap()
-        w.tick(10)
-        self.assertIsNone(w.s['activity'])
-        s=w.snapshot(10)
-        self.assertEqual(s['phoneApproval']['id'],first)
-        self.assertEqual(s['phoneTask']['status'],'waiting')
-        self.assertNotIn('phone',s['available'])
-        self.assertNotIn('pendingReview',s)
-        w.begin(dict(action='wait',seconds=60),10)
+        w.inbox('Install the news app from Google Play','owner-news-1',0)
+        w.s['readThrough']=w.latest()
+        t=w.s['phoneTask']=tasks.fresh(0,'Install news','install',APP,w.latest())
+        t['directed']=True
+
+    def test_old_parked_review_discards_coordinates_then_replans_without_owner(self):
+        w=self.w
+        self.instruction()
+        t=w.s['phoneTask']
+        t.update(status='waiting')
+        w.s['pendingReview']=dict(id='old',goalId=t['id'],approved=True,view=V)
+        with w.db:w.persist()
         w.db.close()
-        w=self.start(11)
-        self.assertFalse(w.handset(VIEW,12)['command'])
-        w.approve(dict(id=first,allow=True),13)
-        self.assertRaises(ValueError,w.approve,dict(id=first,allow=True),13)
-        a=w.approved_action(13)
-        self.assertNotEqual(first,a['id'])
-        self.assertEqual(w.handset(VIEW,15)['command']['id'],a['id'])
-        self.assertIsNone(w.handset(VIEW,16)['command'])
-        w.ack(dict(id=a['id'],ok=True),17)
-        self.assertNotEqual(w.s['phoneTask']['status'],'done')
-        w.handset(VIEW,19)
+        w=self.w=self.start(1)
+        self.assertNotIn('pendingReview',w.s)
+        self.assertIsNone(w.handset(VIEW,7)['command'])
         self.assertEqual(w.s['phoneTask']['status'],'active')
-        w.handset(dict(VIEW,apps=[*APPS,APP]),21)
+        uid=self.tap(8)
+        self.assertNotIn('phoneApproval',w.snapshot(8))
+        self.assertEqual(w.handset(VIEW,10)['command']['id'],uid)
+        self.assertIsNone(w.handset(VIEW,11)['command'])
+        w.ack(dict(id=uid,ok=True),12)
+        self.assertNotEqual(w.s['phoneTask']['status'],'done')
+        w.handset(VIEW,13)
+        w.handset(dict(VIEW,apps=[*APPS,APP]),15)
         self.assertEqual(w.s['phoneTask']['status'],'done')
         self.assertTrue(w.vault.search('verified'))
 
     def test_missing_receipt_never_repeats(self):
         w=self.w
+        self.instruction()
         uid=self.tap()
-        w.approve(dict(id=uid,allow=True),2)
-        self.assertIsNotNone(w.handset(VIEW,4)['command'])
+        self.assertEqual(w.handset(VIEW,4)['command']['id'],uid)
         w.db.close()
-        w=self.start(7)
+        w=self.w=self.start(7)
         self.assertIsNone(w.handset(VIEW,9)['command'])
         w.tick(65)
         self.assertEqual(w.s['phoneTask']['status'],'blocked')
         self.assertIsNone(w.handset(VIEW,66)['command'])
-        w.phone_goal(dict(id=w.s['phoneTask']['id'],action='resume'),67)
-        self.assertIsNone(w.handset(VIEW,68)['command'])
+        self.assertIsNone(w.handset(VIEW,71)['command'])
+        self.assertEqual(w.s['phoneTask']['status'],'active')
+        self.assertRaises(ValueError,self.tap,72)
 
-    def test_changed_screen_expiry_and_cancel_never_dispatch(self):
+    def test_changed_screen_and_cancel_never_dispatch(self):
         w=self.w
-        uid=self.tap()
-        w.tick(12)
-        self.assertIsNone(w.handset(dict(VIEW,view='c'*64),13)['command'])
-        self.assertRaises(ValueError,w.approve,dict(id=uid,allow=True),14)
+        self.instruction()
+        self.tap()
+        self.assertIsNone(w.handset(dict(VIEW,view='c'*64),3)['command'])
         task=w.s['phoneTask']
-        self.assertEqual(task['status'],'blocked')
-        w.handset(VIEW,15)
-        self.assertRaises(ValueError,w.phone_goal,dict(id='old',action='resume'),15)
-        w.phone_goal(dict(id=task['id'],action='resume'),15)
-        uid=self.tap(16)
-        w.tick(25)
-        w.tick(630)
-        self.assertNotIn('phoneApproval',w.snapshot(631))
-        w.phone_goal(dict(id=task['id'],action='cancel'),632)
+        self.assertIn('changed',w.s['last'])
+        self.assertNotIn('phoneApproval',w.snapshot(4))
+        w.handset(VIEW,5)
+        self.tap(6)
+        w.phone_goal(dict(id=task['id'],action='cancel'),6)
         self.assertEqual(task['status'],'cancelled')
-        self.assertRaises(ValueError,w.approve,dict(id=uid,allow=True),633)
+        self.assertIsNone(w.handset(VIEW,9)['command'])
+        w.handset(VIEW,631)
+        self.assertEqual(task['status'],'cancelled')
 
-    def test_loop_ignores_clock_and_image_churn_and_preserves_help(self):
+    def test_loop_ignores_clock_churn_then_recovers_on_its_own(self):
         w=self.w
         for i in range(3):
             t=5+i*7
@@ -116,7 +116,10 @@ class Tasks(unittest.TestCase):
         self.assertNotIn('phone',w.choices(25))
         self.assertIn('dance',w.choices(25))
         w.db.close()
-        self.assertEqual(self.start(26).snapshot(26)['phoneTask']['status'],'blocked')
+        w=self.start(26)
+        self.assertEqual(w.snapshot(26)['phoneTask']['status'],'retrying')
+        self.assertIsNone(w.handset(view,30)['command'])
+        self.assertEqual(w.s['phoneTask']['status'],'active')
 
     def test_google_play_welcome_is_not_a_search_result(self):
         w=self.w
@@ -133,8 +136,8 @@ class Tasks(unittest.TestCase):
         self.assertNotIn('phoneApproval',w.snapshot(5))
         self.assertIsNone(w.handset(VIEW,6)['command'])
         self.assertEqual(t['status'],'blocked')
-        w.phone_goal(dict(id=t['id'],action='resume'),7)
-        self.assertIn('phone',w.choices(7))
+        self.assertIsNone(w.handset(VIEW,10)['command'])
+        self.assertIn('phone',w.choices(10))
         self.assertFalse(tasks.play_signin(android.observation(dict(login,package=APP))))
         self.assertFalse(tasks.play_signin(android.observation(dict(login,nodes=[dict(label='Sign in tools',x=2,y=2)]))))
 

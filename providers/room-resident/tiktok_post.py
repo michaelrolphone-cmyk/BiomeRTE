@@ -98,18 +98,63 @@ def _tap(node, step, **patch):
     return dict(target='tap',input=dict(x=node['x'],y=node['y']),step=step,after=patch)
 
 
+_OPTIONAL = {
+    'notifications': {'turn on notifications','get notified','enable notifications',
+                      'turn on push notifications','stay updated with notifications'},
+    'contacts': {'find your friends','sync contacts','find friends from your contacts'},
+}
+
+
+def _skip_prompt(r,nodes,labels):
+    # A negative answer is safe only on an identified optional sheet.
+    kinds = [name for name,titles in _OPTIONAL.items() if titles & labels]
+    if len(kinds)!=1 or (labels & _EXIT)-{'not now','allow'}:
+        return
+    skip = _button(nodes,{'not now','maybe later','no thanks','skip'},220)
+    if not skip or not skip.get('clickable'):
+        return
+    skipped = r.get('skippedPrompts',[])
+    if kinds[0] in skipped:
+        return dict(wait='Waiting for the optional TikTok prompt to close')
+    return _tap(skip,'Skip optional TikTok '+kinds[0],skippedPrompts=skipped+kinds)
+
+
+def _hide_keyboard(r,ui,field):
+    # A focused field alone cannot distinguish a keyboard from a full-screen
+    # editor. Back without evidence of an IME can abandon the composition.
+    if r.get('hidKeyboard') or not r.get('typed') or not field['focused']:
+        return
+    hide = _button(ui['nodes'],{'hide keyboard','dismiss keyboard','hide on-screen keyboard'},550)
+    if hide:
+        return _tap(hide,'Hide the keyboard to recheck the TikTok actions',hidKeyboard=True)
+    if ui.get('keyboardVisible') is True or _button(ui['nodes'],{'switch keyboard','choose input method'},850):
+        return dict(target='back',input={},step='Hide the keyboard to recheck the TikTok actions',
+                    after={'hidKeyboard':True})
+
+
+def _banner(kind,nodes):
+    # After submission, TikTok may show a short action banner over the feed.
+    # Match both parts of that banner, never arbitrary content in the feed.
+    view = {'view post','view video','see post'} if kind=='post' else {'view drafts','go to drafts'}
+    links = [n for n in nodes if n.get('clickable') and not n['editable'] and
+             n['x']>600 and n['y']<235 and nav._label(n) in view]
+    return len(links)==1 and any(
+        not n['editable'] and not n.get('clickable') and n['x']<links[0]['x'] and
+        abs(n['y']-links[0]['y'])<36 and
+        _SUCCESS[kind].fullmatch(n['label'].strip().casefold()) for n in nodes)
+
+
 def _receipt(kind, nodes, labels):
     if labels & {'retry','try again','post failed','failed to post','upload failed',
                  'couldn’t post','couldn\'t post','not posted','confirm','discard'}:
         return dict(blocked='TikTok needs attention. Check the last submission before trying again.')
-    # A feed caption, a still-visible composer, or a picker returning to
-    # Home cannot prove that TikTok published anything.
-    if not labels & (_POST | {'home','for you','following','inbox','comment','send','search'}):
-        for n in nodes:
-            if (not n['editable'] and not n.get('clickable') and
-                    _SUCCESS[kind].fullmatch(n['label'].strip().casefold())):
-                return dict(done='TikTok confirmed the saved draft' if kind=='draft'
-                            else 'TikTok confirmed the post')
+    confirmed = any(not n['editable'] and not n.get('clickable') and
+                    _SUCCESS[kind].fullmatch(n['label'].strip().casefold()) for n in nodes)
+    feed = labels & {'home','for you','following','inbox','comment','send','search'}
+    if (confirmed and not labels & _POST and not any(n['editable'] for n in nodes)
+            and (not feed or _banner(kind,nodes))):
+        return dict(done='TikTok confirmed the saved draft' if kind=='draft'
+                    else 'TikTok confirmed the post')
     return dict(wait='Waiting for TikTok to confirm the draft' if kind=='draft'
                 else 'Waiting for TikTok to confirm the post')
 
@@ -140,10 +185,12 @@ def step(r, ui):
                     step='Open the selected Room item in TikTok',after={'composed':True})
     if ui['package']!=app or not nodes:
         return dict(wait='Waiting for the TikTok editor')
-    if labels & _EXIT:
-        return dict(blocked='Review the prompt in TikTok before continuing.')
     if labels & {'home','for you','following','inbox','search','send','comment','reply','share to'}:
         return dict(wait='Waiting for the TikTok post editor')
+    if any(titles & labels for titles in _OPTIONAL.values()):
+        return _skip_prompt(r,nodes,labels) or dict(blocked='Check the optional TikTok prompt.')
+    if labels & _EXIT:
+        return dict(blocked='Review the prompt in TikTok before continuing.')
     fields = [n for n in nodes if n['editable']]
     if not fields and not labels & _POST:
         next_btn = _button(nodes,{'next'})
@@ -152,7 +199,8 @@ def step(r, ui):
             return _tap(next_btn,'Continue from the TikTok media preview',advanced=True)
         return dict(wait='Waiting for TikTok post details')
     # Some photo posts also have an optional title. Do not enter a caption there.
-    if not labels & _DETAILS or not labels & _POST:
+    details = labels & _DETAILS and labels & _POST
+    if not details and not (r.get('typed') and labels & (_DETAILS | _POST)):
         return dict(wait='Waiting for a recognizable TikTok post screen')
     edits = [n for n in fields if n['label'].casefold().rstrip('.…')!='add a catchy title']
     if len(edits)!=1:
@@ -176,6 +224,8 @@ def step(r, ui):
             return dict(blocked='Only one TikTok field can receive the caption.')
         return dict(target='type', input={'text':caption},step='Type the requested TikTok caption',
                     after={'typed':True})
+    if not details:
+        return _hide_keyboard(r,ui,field) or dict(wait='Waiting for the TikTok action row')
     # The keyboard can raise the action row. Ground it in both controls
     # when it is above its usual position, never in a header titled Post.
     button = _button(nodes,_DRAFT if kind=='draft' else _POST)
@@ -184,6 +234,10 @@ def step(r, ui):
         if draft and post and abs(draft['y']-post['y'])<50:
             button = draft if kind=='draft' else post
     if not button:
+        if not any(nav._label(n) in (_POST | _DRAFT) and n['y']>=380 for n in nodes):
+            hide = _hide_keyboard(r,ui,field)
+            if hide:
+                return hide
         return dict(wait='Waiting for one visible TikTok '+('Drafts' if kind=='draft' else 'Post')+' button')
     return _tap(button,'Save the TikTok draft' if kind=='draft' else 'Submit the requested TikTok post',
                 submitted=True)

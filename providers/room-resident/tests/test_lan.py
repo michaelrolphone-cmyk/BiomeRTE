@@ -285,7 +285,8 @@ class ProxyTests(unittest.TestCase):
             self.assertEqual(self.call(path), (404, b''))
         self.assertEqual(self.call('/api/ack', body='{}'), (404, b''))
         self.assertEqual(self.call('/api/handset', body='{}'), (404, b''))
-        for route in ['/api/phone-approval','/api/phone-control']:
+        self.assertEqual(self.call('/api/phone-approval', body='{}'), (404, b''))
+        for route in ['/api/phone-control']:
             self.assertEqual(self.call(route, 'phone', '{}')[0],401)
             self.assertEqual(self.call(route, body='{}')[0],409)
         self.assertEqual(self.call('/api/screen.png', verb='PUT')[0], 501)
