@@ -13,10 +13,6 @@
   <p style="margin:16px 0">Room didn’t start. Check that you’re on the Mac’s Wi-Fi and reload.</p>
   <button class="selected" onclick="location.reload()">Reload room</button>
 </main>
-<script>
-  function startupFailure(){document.getElementById('load-error').hidden=false}
-  window.addEventListener('error',startupFailure);
-</script>
 <main id="login" hidden><form id="unlock" method="post"><i class="mark"></i><h1>The room</h1><label>Pairing code or private access key<input type="password" name="key" required autocomplete="current-password"></label><button>Open</button><small id="error"></small></form></main>
 <main id="home" hidden>
 <header><i class="mark"></i><h1>The room</h1><span id="time"></span><button id="pause">Pause</button></header>
@@ -162,6 +158,18 @@
     <button id="play-install" disabled>Install and switch</button>
   </div>
 </dialog>
-<!-- ROOM_APP -->
-<script>window.removeEventListener('error',startupFailure)</script>
+<script type="text/plain" id="room-bundle"><!-- ROOM_APP --></script>
+<script>
+  async function bootRoom(){
+    const source=document.getElementById('room-bundle');
+    const url=URL.createObjectURL(new Blob([source.textContent],{type:'text/javascript'}));
+    source.remove();
+    const map=document.createElement('script');
+    map.type='importmap';
+    map.textContent=JSON.stringify({imports:{three:url}});
+    document.head.append(map);
+    await import('three');
+  }
+  bootRoom().catch(()=>{document.getElementById('load-error').hidden=false});
+</script>
 </body></html>
