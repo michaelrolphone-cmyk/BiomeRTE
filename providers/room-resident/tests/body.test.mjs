@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Scene,Vector3,PerspectiveCamera} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {buildBody} from '../web/body.js';
+import {buildBody,contourPelvis} from '../web/body.js';
 import {closetPose} from '../web/bedroom.js';
 
 const {root,phone,screen,eyes,update}=buildBody(new Scene());
@@ -12,6 +12,28 @@ const point=(node,x=0,y=0,z=0)=>node.localToWorld(new Vector3(x,y,z));
 const near=(a,b,tol=1e-6)=>assert.ok(a.distanceTo(b)<tol,a.toArray()+' versus '+b.toArray());
 const desk={x:.12,z:-1.54,yaw:Math.PI};
 const bed={x:-.70,z:-.95,yaw:Math.PI/2};
+
+test('Portrait pelvis has a rounded seat and a separate, tapered abdominal profile',()=>{
+  const at=(x,y,z)=>contourPelvis(new Vector3(x,y,z));
+  const seat=at(.055,.782,-.075),center=at(0,.782,-.083);
+  assert.ok(seat.z<center.z-.008&&seat.z>-.135);
+  assert.ok(seat.z<at(.055,.856,-.079).z-.02);
+  assert.ok(seat.z<at(.055,.728,-.073).z-.02);
+  const abdomen=at(0,.87,.084);
+  assert.ok(abdomen.z>.087&&abdomen.z<.095);
+  assert.ok(at(0,.75,.067).z<at(0,.79,.084).z);
+  for(const z of [-.075,.075]){
+    let prev=at(.055,.62,z);
+    near(prev,new Vector3(.055,.62,z));
+    for(let i=621;i<=1000;i++){
+      const p=at(.055,i/1000,z);
+      near(p,at(-.055,i/1000,z).multiply(new Vector3(-1,1,1)));
+      assert.ok(p.distanceTo(prev)<.002,'discontinuity at '+i+' mm');
+      prev=p;
+    }
+    near(prev,new Vector3(.055,1,z));
+  }
+});
 
 test('phone remains on the vanity until grasp and returns after release',()=>{
   for(const state of [{action:'walk',x:1,z:.12,yaw:.9,progress:.4},
@@ -281,8 +303,24 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
       }
       // Flex the knees and compare against the actual moving thigh seam.
       // The textile should stand just above the skin through the bend.
-      for(const progress of [.1,.5,.96]){
+      const surface=bone('Surface'),legs=[bone('CoveredL'),bone('CoveredR')];
+      const vertex=(o,i)=>o.localToWorld(o.getVertexPosition(i,new Vector3()));
+      for(const progress of [0,.1,.5,.96,1]){
         render({...bed,action:'sit',posture:'standing',progress});
+        // These are separate skinned meshes. Compare every shared vertex
+        // after the pose, tissue and knee corrections have all run.
+        for(let i=0;i<85;i++){
+          near(vertex(surface,i),vertex(foundation,i<=42?10008-i:7724+i-42));
+        }
+        for(const [side,leg] of legs.entries()){
+          for(let i=0;i<80;i++){
+            near(vertex(leg,1520+i),vertex(foundation,5525+side*2242+i));
+          }
+        }
+        if(progress===0){
+          const hip=joint('Pelvis');
+          for(const i of [6618,8860])assert.ok(vertex(foundation,i).x<hip.x-.11);
+        }
         for(const band of bands.filter(b=>b.parent.name.startsWith('Covered'))){
           const {uv}=band.geometry.attributes;
           const i=Array.from({length:uv.count},(_,i)=>i).find(i=>

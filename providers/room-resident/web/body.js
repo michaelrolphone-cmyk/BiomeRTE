@@ -743,6 +743,86 @@ function ground(joints,pose){
   hips.y=max(.15,hips.y-min(0,height)-pose*max(0,height));
 }
 
+// Portrait rest coordinates in metres. Use the same continuous field on
+// both sides of each seam, including the garment's corresponding pattern.
+const bell=t=>Math.exp(-t*t);
+export function contourPelvis(p){
+  const {x,y,z}=p;
+  if(y<=.62||y>=1)return p;
+  const fade=smooth(.62,.69,y)*(1-smooth(.94,1,y));
+  const hip=bell((y-.782)/.084);
+  // Round off the horizontal ridge where two leg rings become one hip ring.
+  const join=bell((y-.778)/.013)*smooth(.02,.077,Math.abs(x));
+  p.z+=Math.sign(z)*smooth(0,.041,Math.abs(z))*.0028*join*fade;
+  p.x+=fade*x*(.06*hip-.033*bell((y-.919)/.067));
+  if(z<0){
+    // Paired volumes blend into a common sacral plane and round under
+    // into the hamstrings more quickly than they taper into the waist.
+    const seat=bell((x-.06)/.048)+bell((x+.06)/.048);
+    const height=bell((y-.782)/(y<.782 ? .052 : .066));
+    const lumbar=bell((y-.936)/.05)*bell(x/.1);
+    // Ease the back of the gusset into the lower seat.
+    const base=.082+.16*(y-.78)-2.4*x*x-11*max(0,.777-y)**2;
+    const blend=smooth(.72,.75,y)*smooth(.04,.065,-z)*(1-smooth(.78,.812,y))*bell(x/.039);
+    p.z-=blend*(base+z)*.88;
+    p.y+=fade*.003*bell((y-.72)/.031)*bell(x/.09)*smooth(0,.063,-z);
+    p.z-=fade*smooth(0,.07,-z)*(height*(.008+.036*seat)-.006*lumbar);
+  }else{
+    // Lower abdomen, sloping hip folds and the two upper thigh planes.
+    const abdomen=.006*bell((y-.877)/.071)*bell(x/.094);
+    const fold=.0048*bell((y-.722-.69*Math.hypot(x,.014))/.026)*smooth(.003,.042,Math.abs(x));
+    const thigh=.008*bell((y-.703)/.06)*(bell((x-.07)/.053)+bell((x+.07)/.053));
+    // The central panel bridges the two thigh loops. Soften the cusp
+    // where their cylindrical cross sections merge into the torso.
+    const plane=.084+.17*(y-.78)-2.9*x*x-10*max(0,.774-y)**2;
+    const bridge=smooth(.713,.741,y)*smooth(.035,.062,z)*(1-smooth(.781,.815,y))*bell(x/.056);
+    p.z+=fade*(smooth(0,.067,z)*(abdomen-fold+thigh)+.98*bridge*(plane-z));
+  }
+  return p;
+}
+
+function fitPelvis(list,fabric){
+  const base=list.find(it=>it.k==='Foundation');
+  if(base?.labels?.[1]?.[0]!=='Pelvic foundation.L'||base.o.geometry.attributes.position.count!==10009)return;
+  const p=V(),fitted=['Shorts','Lime','Sport','Base','Swim'];
+  // Long trousers construct their own pattern from the live body collider.
+  const surfaces=['Foundation','CoveredL','CoveredR','Surface','Band',...fitted];
+  for(const {k,o,source,labels} of list){
+    if(k==='Surface'&&labels?.[0]?.[0]!=='Midriff')continue;
+    if(!source||!surfaces.includes(k))continue;
+    const g=o.geometry,{position}=g.attributes;
+    for(let i=0;i<position.count;i++){
+      contourPelvis(p.fromArray(source,3*i)).toArray(source,3*i);
+    }
+    position.copyArray(source);
+    position.needsUpdate=true;
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    if(g.boundingBox)g.computeBoundingBox();
+  }
+  // These patterns have precomputed contact normals. Allow more clearance
+  // over the curved seat, especially where the shorts fold when sitting.
+  // Negative gaps mark unbound cloth. Keep the shared pack data untouched.
+  for(const sheet of fabric?.sheets??[]){
+    if(!fitted.includes(sheet.label))continue;
+    // Lengthen the swimsuit's lower panels and their leg bindings together.
+    // The third entry of each spring is its relaxed length.
+    if(sheet.label==='Swim'&&sheet.part.startsWith('Pants.')){
+      sheet.edges=sheet.edges.slice();
+      for(let i=2;i<sheet.edges.length;i+=3)sheet.edges[i]*=1.14;
+    }
+    const ease=sheet.label==='Shorts' ? 2.85 : 1.75; // 2.4 mm per contact unit
+    sheet.gap=sheet.gap.slice();
+    for(const {it,begin,count,i} of sheet.blocks){
+      for(let j=0;j<count;j++){
+        if(sheet.gap[i+j]<0)continue;
+        const {y,z}=p.fromArray(it.source,3*(begin+j));
+        sheet.gap[i+j]+=ease*smooth(.65,.72,y)*(1-smooth(.845,.93,y))*smooth(.01,.06,-z);
+      }
+    }
+  }
+}
+
 async function bindPortrait(gltf,physics,kit){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
@@ -753,6 +833,9 @@ async function bindPortrait(gltf,physics,kit){
   const skin=bindSkin(model,{},true);
   const followLace=prepareLining(kit,list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
+  // Bind authored tissue anchors first. Mechanics restores each surface
+  // from its source every frame, then samples it for clothing collisions.
+  fitPelvis(list,sim.fabric);
   const joints=sim.joints,face=sim.lip;
   if(!face?.morphTargetInfluences)throw Error('Missing Portrait expression mesh');
   const dance=performances(animations[0],joints,face);
