@@ -120,9 +120,12 @@ class Directed(unittest.TestCase):
         self.assertTrue(self.w.s['activity']['approval'])
 
     def test_directed_follow_keeps_view_binding_and_interruption(self):
+        video=[node('Home',100,930),node('For You',530,100,selected=True),
+               node('@creator',200,730),node('Follow',910,375)]
+        self.screen(*video)
         self.read('Follow this creator on TikTok')
-        self.screen(node('Follow'))
-        self.w.begin(dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=500,y=500)),self.time)
+        self.screen(*video)
+        self.w.begin(dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=910,y=375)),self.time)
         self.assertFalse(self.w.s['activity']['approval'])
         self.w.inbox('Stop now','stop-command',self.time+.1)
         self.assertIsNone(self.w.handset(self.ui,self.time+3)['command'])

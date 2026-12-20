@@ -65,6 +65,7 @@ def observation(data):
     blocked=data.get('blocked')
     if blocked not in ('authentication','private','unavailable') or not sensitive: blocked=''
     return dict(package=name, view=view, surface=surface, device=device, blocked=blocked,
+                canCompose=data.get('canCompose') is True and device=='play' and not data.get('physical') and not sensitive,
                 canReplace=data.get('canReplace') is True and device=='play' and not data.get('physical'),
                 apps=packages(data.get('apps', [])),
                 catalog=packages(data.get('catalog', [])), nodes=nodes, sensitive=sensitive,
@@ -78,6 +79,7 @@ def targets(ui):
         menu.extend([*TOUCH,'type','delete','enter'])
         if ui.get('canReplace') and sum(n['editable'] and n['focused'] for n in ui['nodes'])==1:
             menu.append('replace')
+    if ui.get('canCompose'): menu.append('compose')
     if ui['internet']:
         menu.append('browse')
         if PLAY in ui['apps']: menu.append('store')
@@ -114,6 +116,13 @@ def clean_input(target, data, ui):
     package = data.get('package')
     if not isinstance(package,str) or len(package)>180 or not PACKAGE.fullmatch(package):
         raise ValueError('Supply one Android package name')
+    if target=='compose':
+        if (not ui.get('canCompose') or ui['physical'] or ui['device']!='play'
+                or package not in ('com.zhiliaoapp.musically','com.ss.android.ugc.trill')
+                or package not in ui['apps'] or set(data)!={'media','package'}
+                or not isinstance(data['media'],str) or not re.fullmatch(r'[a-f0-9]{32}\.(jpg|mp4)',data['media'])):
+            raise ValueError('Choose a synced Room item and the installed TikTok editor')
+        return dict(package=package,media=data['media'])
     if target == 'open' and package not in ui['apps']:
         raise ValueError('Open an installed package from apps')
     if target == 'install' and (package not in ui['catalog'] or package in ui['apps']):
@@ -232,6 +241,10 @@ def instructed(ui,action,task,message):
         return True
     for pattern,permission in EFFECTS:
         if re.search(r'\b(?:'+pattern+r')\b',label):
+            if (ui['package'] in ('com.zhiliaoapp.musically','com.ss.android.ugc.trill')
+                    and pattern in ('publish|post','like','follow')):
+                # Only the pinned routine can waive review on social effects.
+                return False
             if task.get('mode') in ('search','tab','feed','swipe','home','back'):return False
             return bool(re.search(r'(?:^|[,.;] |\b(?:please|and|then|to|you|can you|on tiktok) )'
                                   r'(?:'+permission+r')\b',text))
@@ -304,6 +317,7 @@ def plan(ui, decision, owner=False):
     action = decision.get('target')
     if not ui or action not in targets(ui):
         raise ValueError('Android action unavailable on the current screen')
+    if owner and action=='compose':raise ValueError('Start from a selected Room capture')
     if decision.get('view') != ui['view']: raise ValueError('The Android view changed. Look again.')
     data = clean_input(action, decision.get('input', {}), ui)
     fields=dict(input=data, view=ui['view'], approval='' if owner else approval(ui,action,data))

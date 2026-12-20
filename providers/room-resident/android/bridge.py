@@ -362,6 +362,8 @@ class Handset:
         if handset.focus(self.adb) != component:
             return
         state.update(apps=self.inventory, physical=self.physical, device=self.mode,
+                     canCompose=(self.mode == "play" and not self.physical and not state["sensitive"]
+                                 and any(p in self.inventory for p in handset.TIKTOK)),
                      internet=os.getenv("ROOM_INTERNET") == "1",
                      catalog=catalog.apps() if catalog and not self.physical else [])
         if not state["sensitive"]:

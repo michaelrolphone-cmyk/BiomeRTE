@@ -167,6 +167,43 @@
     </div>
   </form>
 </div>
+<details id="tiktok" hidden>
+  <summary>TikTok <small>Quick actions</small></summary>
+  <div id="tt-controls">
+    <p id="tt-status" role="status"></p>
+    <div class="phone-row">
+      <select id="tt-feed" aria-label="TikTok feed"><option>For You</option><option>Following</option></select>
+      <input id="tt-count" type="number" min="1" max="30" value="5" aria-label="Videos to watch" inputmode="numeric" required>
+      <button type="button" id="tt-browse">Browse</button>
+    </div>
+    <div class="phone-row" id="tt-current" role="group" aria-label="On screen" hidden>
+      <button type="button" data-tt-current="like" aria-label="Like this video">Like</button>
+      <button type="button" data-tt-current="save" aria-label="Save this video to favorites">Save</button>
+      <button type="button" data-tt-current="follow" aria-label="Follow this creator">Follow</button>
+    </div>
+    <div class="phone-row">
+      <input id="tt-query" type="search" maxlength="100" autocomplete="off" autocapitalize="none" enterkeyhint="search" aria-label="Search TikTok or enter a handle" placeholder="Topic or @creator">
+      <button type="button" id="tt-search">Search</button>
+    </div>
+    <button type="button" id="tt-follow" hidden></button>
+    <details id="tt-create" hidden>
+      <summary>Create from Gallery</summary>
+      <div class="phone-row">
+        <select id="tt-media" aria-label="Synced photo or video"></select>
+        <button type="button" id="tt-refresh" aria-label="Refresh synced photos and videos">↻</button>
+      </div>
+      <p id="tt-media-status" role="status"></p>
+      <div class="phone-row" id="tt-selected" hidden>
+        <img alt="Selected TikTok media" id="tt-preview">
+        <input type="text" id="tt-caption" maxlength="100" placeholder="Caption (optional)" aria-label="Caption for TikTok" autocomplete="off">
+      </div>
+      <div class="phone-row">
+        <button type="button" id="tt-draft" disabled>Save draft</button>
+        <button type="button" id="tt-post" disabled>Post to TikTok</button>
+      </div>
+    </details>
+  </div>
+</details>
 </section>
 <section id="roll" aria-labelledby="roll-title" hidden>
   <div id="roll-head">

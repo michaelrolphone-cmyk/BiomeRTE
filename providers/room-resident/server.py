@@ -531,10 +531,11 @@ def main():
     monitor=None if args.no_render else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(studio.worker,app.world,app.data,app.stop)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
+    shortcuts=None if args.no_brain else run(brain.shortcuts,app)
     worker=None if args.no_brain else run(brain.loop,app)
     try:
         while not app.stop.wait(1):
-            if any(t and not t.is_alive() for t in (timer,worker,studio_worker)):raise RuntimeError('worker stopped')
+            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker)):raise RuntimeError('worker stopped')
     except KeyboardInterrupt: pass
     finally:
         app.stop.set()

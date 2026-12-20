@@ -1,0 +1,136 @@
+"""One owner request selects a finite routine. Only its planner can choose the next input."""
+import re
+
+import phone_navigation as nav
+import tiktok_feed as feed
+import tiktok_post as post
+
+GOALS = dict(browse='Browse TikTok', search='Search TikTok', follow='Follow a TikTok creator',
+             like='Like the current TikTok', save='Save to TikTok Favorites',
+             draft='Save a TikTok draft', post='Post to TikTok')
+MEDIA = ('post','draft')
+
+
+def current_item(r):
+    return r['kind'] in ('like','save','follow') and not r.get('handle')
+
+
+def parse(text, current):
+    return feed.parse(text,current) or post.parse(text,current)
+
+
+def shortcut(raw):
+    """The browser supplies choices only. Never import runtime or permission flags."""
+    if not isinstance(raw,dict) or not isinstance(raw.get('kind'),str) or raw['kind'] not in GOALS:
+        raise ValueError('Choose a TikTok action')
+    k=raw['kind']
+    r=dict(kind=k)
+    if k=='browse':
+        n,tab=raw.get('count',5),raw.get('tab','For You')
+        if type(n)!=int or not 1<=n<=feed.MAX_VIDEOS or tab not in ('For You','Following'):
+            raise ValueError('Choose a feed and 1–30 videos')
+        r.update(count=n,tab=tab)
+    elif k=='follow' and 'handle' in raw:
+        name=raw['handle']
+        if not isinstance(name,str) or not re.fullmatch(feed.HANDLE,name.lower()):
+            raise ValueError('Use a TikTok @handle')
+        r['handle']=name.lower()
+    elif k=='search':
+        query=raw.get('query')
+        if (not isinstance(query,str) or not re.fullmatch(r'[ -~]{1,100}',query)
+                or not query.strip() or '%s' in query):
+            raise ValueError('Use a short plain text query')
+        r['query']=' '.join(query.split())
+    elif k in MEDIA:
+        r.update(media=raw.get('media'),caption=raw.get('caption',''))
+        if not isinstance(r['media'],str) or not re.fullmatch(r'[a-f0-9]{32}\.(jpg|mp4)',r['media']):
+            raise ValueError('Select a synced Room item')
+        if not post.valid_caption(r['caption']):
+            raise ValueError('Use up to 100 printable ASCII characters with single spaces and no %s')
+    if set(raw)-set(r):
+        raise ValueError('Unexpected TikTok option')
+    return r
+
+
+def prepare(r,ui,db):
+    """Resolve once, before any navigation. A pending latest capture must never select an older file."""
+    if not ui or ui.get('device')!='play' or ui.get('physical'):
+        raise ValueError('Connect the Room Play phone first.')
+    pkg=ui['package'] if ui['package'] in nav.TIKTOK else next((p for p in nav.TIKTOK if p in ui['apps']),None)
+    if not pkg or pkg not in ui['apps']:
+        raise ValueError('Install TikTok on the Play phone first.')
+    r['package']=pkg
+    if current_item(r) and not r.get('item'):
+        raise ValueError('Open the intended TikTok video or creator and ask again.')
+    if r['kind'] in MEDIA:
+        if not post.valid_caption(r.get('caption','')):
+            raise ValueError('Use up to 100 printable ASCII characters with single spaces and no %s.')
+        if db is None:
+            raise ValueError('The Room camera roll is unavailable.')
+        if not r.get('media'):
+            source=r.get('source','latest')
+            kind='photo' if source=='selfie' else source
+            row=db.execute("""SELECT id,json_extract(recipe,'$.kind') FROM renders
+                WHERE (?='latest' OR json_extract(recipe,'$.kind')=?)
+                AND (?!='selfie' OR json_extract(recipe,'$.lens')='front')
+                ORDER BY created DESC,rowid DESC LIMIT 1""",(kind,kind,source)).fetchone()
+            if not row:
+                raise ValueError('No matching Room capture. Choose a synced photo or video.')
+            r['media']=row[0]+('.mp4' if row[1]=='video' else '.jpg')
+        check_media(r,db)
+
+
+def check_media(r,db):
+    if not db.execute("""SELECT 1 FROM renders WHERE id=? AND status='ready' AND phone=1
+            AND json_extract(recipe,'$.kind')=?""",
+            (r['media'][:-4],'video' if r['media'].endswith('.mp4') else 'photo')).fetchone():
+        raise ValueError('This exact capture is not ready on the phone. Resume after it syncs.')
+
+
+def _search(t,r,ui):
+    # Reuse the grounded search navigator. Keep viewer search text out of the chat.
+    route=dict(mode='search',package=r['package'],query=r['query'],goal=GOALS['search'])
+    plan=nav.choose(route,ui,dict(t,step=(t.get('history') or [''])[-1]))
+    if plan and plan['target']=='complete':
+        return dict(done='Verified TikTok search results')
+    if plan:
+        return dict(target=plan['target'],input=plan['input'],step=plan['intent'],after={})
+    return dict(wait='Waiting for TikTok search controls or results')
+
+
+def plan(t,ui,now):
+    r=t['routine']
+    if t['status']!='active' or t.get('proof') or now<t.get('due',0):
+        return None
+    if not ui or ui.get('blocked')=='unavailable':
+        return dict(wait='Waiting for a fresh phone screen')
+    if ui.get('device')!='play' or ui.get('physical') or ui.get('sensitive') or ui.get('blocked'):
+        return dict(blocked='Check the private or unavailable screen on the Play phone.')
+    if not r.get('package') or r['package'] not in ui['apps']:
+        return dict(blocked='TikTok is unavailable on the paired phone.')
+    if t['attempts']>=45:
+        return dict(blocked='No verified outcome within the TikTok action limit.')
+    if r['kind'] in MEDIA:
+        if not ui.get('canCompose'):
+            return dict(blocked='The paired phone has no TikTok editor connection.')
+        return post.step(r,ui)
+    if ui['package']!=r['package']:
+        if r.get('opened') or t['attempts']:
+            return dict(wait='Waiting for TikTok to return')
+        return dict(target='open',input=dict(package=r['package']),step='Open TikTok',after={'opened':True})
+    if r['kind']=='search':
+        return _search(t,r,ui)
+    return feed.step(r,ui)
+
+
+def authorize(t,ui,a,now,db):
+    expected=plan(t,ui,now)
+    if not expected or expected.get('target')!=a['target'] or expected['input']!=a['input']:
+        raise ValueError('This input does not match the current TikTok step')
+    if a['target']=='compose':
+        check_media(t['routine'],db)
+    # The active routine and unforgeable checkpoint are created by the host.
+    # Preserve exact screen binding on every effect, including caption entry.
+    if a['target'] not in ('swipe','open'):
+        a.pop('binding',None)
+    a.update(approval='',routineStep=expected.get('after',{}),routineLabel=expected['step'])

@@ -158,6 +158,18 @@ class AndroidInput(unittest.TestCase):
         self.assertNotIn("canReplace", handset.observation(p.adb, "com.google.android.gms/.Login", None))
         self.assertFalse(state()["canReplace"])
 
+    def test_tiktok_button_count_keeps_accessible_action_and_checked_state(self):
+        xml = b'''<hierarchy>
+            <node package="com.zhiliaoapp.musically" clickable="true" checkable="true"
+                  checked="false" text="3.1K" content-desc="Like video" bounds="[620,600][712,690]"/>
+            <node package="com.zhiliaoapp.musically" editable="true" clickable="true"
+                  text="33" content-desc="Caption" bounds="[120,600][420,690]"/>
+            </hierarchy>'''
+        rows, private = handset.hierarchy(xml, 720, 1280)
+        self.assertFalse(private)
+        self.assertEqual([n["label"] for n in rows], ["33", "Like video"])
+        self.assertFalse(rows[1]["checked"])
+
     def test_replace_verifies_selected_span_and_never_deletes_or_appends(self):
         s = dict(state(), device="play", physical=False, canReplace=True)
         text = "O'Neil & Co. $3"
@@ -265,6 +277,112 @@ class AndroidInput(unittest.TestCase):
             with self.subTest(cmd=cmd), self.assertRaises(handset.Declined):
                 handset.perform(device, cmd, state())
         device.assert_not_called()
+
+
+class TikTokComposer(unittest.TestCase):
+    def setUp(self):
+        self.name = handset.TIKTOK[0]
+        self.media = "ab"*16 + ".jpg"
+        self.state = dict(state(), device="play", physical=False, canCompose=True,
+                          apps=[handset.APP, handset.PLAY, self.name])
+        self.cmd = command("compose", package=self.name, media=self.media)
+        self.row = b"Row: 0 _id=456\n"
+        self.user = b"0\n"
+        self.status = b"Status: ok\n"
+        self.commands = []
+
+    def device(self, *args, stdin=None, **kw):
+        if args == ("shell", "am", "get-current-user"):
+            return self.user
+        if args == ("shell", "sh"):
+            argv = shlex.split(stdin.decode())
+            self.commands.append(argv)
+            return self.row if argv[0] == "content" else self.status
+        return adb(*args, **kw)
+
+    def test_only_one_room_uri_scoped_to_installed_tiktok_for_both_types(self):
+        for name, suffix, collection, mime in [(self.name, ".jpg", "images", "image/jpeg"),
+                                               (handset.TIKTOK[1], ".mp4", "video", "video/mp4")]:
+            self.commands.clear()
+            filename = "ba"*16 + suffix
+            result = handset.perform(self.device, command("compose", package=name, media=filename),
+                                     dict(self.state, apps=[name]))
+            self.assertEqual(result, name)
+            query, launch = self.commands
+            base = f"content://media/external_primary/{collection}/media"
+            self.assertEqual(query[:-1], ["content", "query", "--user", "0", "--uri", base,
+                                          "--projection", "_id", "--where"])
+            for constraint in (f"_display_name='{filename}'", "relative_path='DCIM/Room/'",
+                               f"mime_type='{mime}'", "_size>0", "is_pending=0", "is_trashed=0"):
+                self.assertIn(constraint, query[-1])
+            self.assertEqual(launch, ["am", "start", "-W", "--user", "0", "-a",
+                                      "android.intent.action.SEND", "-p", name, "-t", mime,
+                                      "-d", base+"/456", "--eu", "android.intent.extra.STREAM",
+                                      base+"/456", "--grant-read-uri-permission"])
+
+    def test_rejects_wrong_device_package_view_and_filename_before_adb(self):
+        device = Mock()
+        for fields in (dict(device="redroid"), dict(physical=True), dict(canCompose=False),
+                       dict(sensitive=True), dict(view="f"*64), dict(apps=[handset.PLAY])):
+            with self.assertRaises(handset.Declined):
+                handset.perform(device, self.cmd, dict(self.state, **fields))
+        for patch in [dict(media=x) for x in (
+                None, "abc.jpg", "../"+self.media, self.media+"\n", self.media+"';",
+                self.media.upper(), "content://media/external/images/media/5", "a"*32+".png")
+                ] + [dict(package=handset.PLAY), dict(caption="post"), dict(uri="file:///private")]:
+            with self.assertRaises(handset.Declined):
+                handset.perform(device, dict(self.cmd, input=dict(self.cmd["input"], **patch)), self.state)
+        device.assert_not_called()
+
+    def test_missing_duplicate_or_untrusted_media_never_starts_an_activity(self):
+        for self.row in (b"", b"No result found.", b"Row: 0 _id=7\nRow: 1 _id=8",
+                         b"Row: 0 _id=0", b"Row: 0 _id=5; echo bad"):
+            with self.assertRaises(handset.Declined):
+                handset.perform(self.device, self.cmd, self.state)
+        self.row = b"Row: 0 _id=5"
+        self.user = b"10"
+        with self.assertRaises(handset.Declined):
+            handset.perform(self.device, self.cmd, self.state)
+        self.user = b"0"
+        with patch.object(handset, "focus", return_value="other.app/.Main"), self.assertRaises(handset.Declined):
+            handset.perform(self.device, self.cmd, self.state)
+        self.assertTrue(all(cmd[0] == "content" for cmd in self.commands))
+
+    def test_receipt_requires_success_and_foreground_and_never_repeats_share(self):
+        phone = bridge.Handset("fake", "play", "emulator-5558")
+        self.addCleanup(phone.worker.shutdown)
+        phone.adb = self.device
+        phone.post = Mock(side_effect=[OSError("lost receipt"), {}, {}, {}])
+        with patch.object(handset, "focus", side_effect=[ACTIVITY, ACTIVITY, self.name+"/.Editor"]):
+            with self.assertRaises(OSError):
+                phone.dispatch(self.cmd, self.state, ACTIVITY)
+            phone.dispatch(self.cmd, self.state, ACTIVITY)
+        self.assertTrue(phone.receipt["ok"])
+        self.assertEqual(len(self.commands), 2)
+        with patch.object(bridge.time, "sleep"):
+            phone.dispatch(dict(self.cmd, id="bb"), self.state, ACTIVITY)
+        self.assertFalse(phone.receipt["ok"])
+        self.status = b"Permission Denial"
+        phone.dispatch(dict(self.cmd, id="cc"), self.state, ACTIVITY)
+        self.assertFalse(phone.receipt["ok"])
+
+    def test_capability_is_derived_from_local_bridge_and_installed_inventory(self):
+        for mode, serial, installed, private, expected in [
+                ("play", "emulator-5558", True, False, True),
+                ("play", "emulator-5558", False, False, False),
+                ("play", "emulator-5558", True, True, False),
+                ("physical", "usb", True, False, False), ("redroid", None, True, False, False)]:
+            phone = bridge.Handset("fake", mode, serial)
+            self.addCleanup(phone.worker.shutdown)
+            phone.adb = self.device
+            phone.post = Mock(return_value={})
+            phone.screen = Mock()
+            apps = [self.name] if installed else []
+            component = "com.google.android.gms/.Login" if private else ACTIVITY
+            with patch.object(handset, "packages", return_value=apps), patch.object(
+                    handset, "focus", return_value=component):
+                phone.poll()
+            self.assertIs(phone.post.call_args.args[1]["canCompose"], expected)
 
 
 class Controller(unittest.TestCase):

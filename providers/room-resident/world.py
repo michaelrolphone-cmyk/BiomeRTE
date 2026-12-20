@@ -17,6 +17,7 @@ import room_paths
 import camera_roll as roll
 import vault
 import phone_tasks as tasks
+import tiktok
 import phone_control as android
 from room_style import (COSMETIC_FIELDS, EXPRESSION_FIELDS, EXPRESSIONS, ORIGINAL,
                         PALETTES, appearance_patch, apply_style, palette, plan_style)
@@ -496,6 +497,7 @@ class World:
             if a.get('approval'):
                 tasks.update(t,now,'waiting','Review the pending action','Open Android to approve or decline.')
         self.device=android.Handset()
+        self.inbox_context=None
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
         self.frame_action=None
@@ -615,13 +617,18 @@ class World:
             if a['action']=='phone':
                 task=s.get('phoneTask')
                 if self.latest()>s['readThrough']:raise ValueError('Read the new phone instruction first')
-                if task and task.get('directed') and task['status']=='active':
+                running=task and task.get('directed') and task['status']=='active'
+                if a['target']=='compose' and not (running and task.get('routine')):
+                    raise ValueError('Choose one synced capture with a TikTok routine')
+                if running:
                     ui=self.device.current(now)
-                    if a['approval'] and android.instructed(ui,a,task,self.phone_instruction(task)):
+                    if task.get('routine'):
+                        tiktok.authorize(task,ui,a,now,self.db)
+                    elif a['approval'] and android.instructed(ui,a,task,self.phone_instruction(task)):
                         a['approval']=''
                     if not a['approval']:
                         a['duration']=.4 if a['target'] in ('tap','back','home','open','enter') else .7
-                        a['ownerRequest']=task['request']
+                        a['ownerRequest']=task['request'] or task['id']
             # An incidental note from a model cannot derail a phone command.
             # Phone outcomes are recorded from the receipt in tasks.learn.
             note=None if a['action'] in ('phone','phone_result') else self.vault.apply(d,now)
@@ -660,7 +667,10 @@ class World:
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
         if a['action']=='read' and not error:
             incoming=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(s['readThrough'],)).fetchone()
-            if incoming and tasks.request(s,incoming[0],now,self.device.current(now)):
+            anchor=self.inbox_context
+            self.inbox_context=None
+            if anchor and anchor['id']!=s['readThrough']:anchor=None
+            if incoming and tasks.request(s,incoming[0],now,self.device.current(now),db=self.db,anchor=anchor):
                 tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):
             tasks.learn(s.get('phoneTask'),self.vault,now)
@@ -731,6 +741,7 @@ class World:
             if paused:
                 if self.s.get('pendingReview'): self._drop_review(now,'Manual control. Check the phone before resuming.')
                 if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
+                tasks.interrupt(self.s.get('phoneTask'),now)
                 self.s['pauseTime']=now
             else:
                 elapsed=max(0,now-self.s['pauseTime'])
@@ -758,6 +769,16 @@ class World:
             elif a and a.get('ownerRequest') and not a['issued']:
                 self.finish(now,'Owner interrupted before dispatch')
             if self.s.get('pendingReview'): self._drop_review(now,'Incoming message interrupted review. Check Android first.')
+            tasks.interrupt(self.s.get('phoneTask'),now)
+            # Reading returns Android to Room. Remember only content fingerprints
+            # from the prior screen, never interpret an unread instruction.
+            ui=self.device.current(now)
+            self.inbox_context=None
+            if ui and ui['package'] in tiktok.nav.TIKTOK:
+                self.inbox_context=dict(id=i,package=ui['package'])
+                for kind in ('like','save','follow'):
+                    self.inbox_context[kind]=tiktok.feed.bind(dict(kind=kind),ui).get('item')
+            self.persist()
             return i
 
     def thread(self,read_only=False):
@@ -779,12 +800,29 @@ class World:
             self.tick(now)
             t=self.s.get('phoneTask')
             a=self.s['activity']
+            if data.get('action')=='tiktok':
+                ui=self.device.current(now)
+                if (self.s['paused'] or self.s.get('pendingReview') or self.device.manual or self.device.await_next
+                        or self.latest()>self.s['readThrough'] or (t and t['status'] in ('active','waiting'))
+                        or (a and a['action'] in PHONE|{'phone_result'})):
+                    raise ValueError('Resume Room and finish the current phone task first.')
+                if not ui or ui['sensitive']:raise ValueError('Check the Android display first.')
+                r=tiktok.shortcut(data.get('routine'))
+                if tiktok.current_item(r):
+                    if data.get('view')!=ui['view']:raise ValueError('The visible TikTok changed. Check it first.')
+                    r=tiktok.feed.bind(r,ui)
+                t=tasks.start_routine(self.s,r,ui,self.db,now,viewer=True)
+                if a and a['action'] in ('wait','sleep'):self.finish(now)
+                tasks.learn(t,self.vault,now)
+                self.persist()
+                return
             if not t or data.get('id')!=t['id'] or data.get('action') not in ('cancel','resume'):
                 raise ValueError('Expired phone objective')
             if t['status'] in ('done','cancelled'): raise ValueError('Goal finished')
             if data['action']=='resume':
                 if t['status']!='blocked' or self.s.get('pendingReview'):
                     raise ValueError('Review the current step')
+                if t.get('unsafeResume'):raise ValueError(t['reason'])
                 tasks.resume(t,now)
             else:
                 self.s.pop('pendingReview',None)
@@ -872,6 +910,8 @@ class World:
                 trial=dict(self.s,phoneTask=None)
                 if tasks.request(trial,self.phone_instruction(t),now,dev.ui):
                     route=trial.get('phoneTask') or {}
+                    if route.get('routine'):
+                        route={}  # Never upgrade old phone goals into authority to run an effect.
                     if stale and route.get('mode')=='profile_setup' and t.get('device')==dev.ui['device']:
                         tasks.resume(t,now)
                     for key in ('directed','mode','kind','goal','package','profile','queryProof','tab','reverse','navigation'):
@@ -1001,7 +1041,7 @@ class World:
                 p['phoneTask']['recent']=task.get('history',[])
                 p['phoneTask']['checking']=bool(task.get('proof'))
                 if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
-                    p['phoneTask']['requestText']=self.phone_instruction(task)
+                    if not task.get('viewer'):p['phoneTask']['requestText']=self.phone_instruction(task)
                     for key in ('mode','directed','profile','tab','reverse','navigation'):
                         if key in task:p['phoneTask'][key]=json.loads(json.dumps(task[key]))
             # Index only authored notes and milestones. The incoming message

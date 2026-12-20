@@ -112,6 +112,27 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 #play-install{background:var(--peach);color:#392821;flex:1.5}
 @media(max-height:680px){#play-dialog{padding:13px}#play-terms{max-height:22dvh;margin-block:10px}#play-dialog label{margin:11px 0}}
 
+/* TikTok quick actions */
+#tiktok{flex:none;border:1px solid var(--line);border-radius:14px;background:#ffffff06;font-size:14px}
+#tiktok summary{cursor:pointer;padding:10px 12px;color:#ffe0ba}
+#tiktok summary small{float:right;font-size:13px}
+#tt-controls{display:grid;gap:8px;grid-template-columns:minmax(0,1fr);padding:0 10px 10px}
+#tiktok .phone-row>*{min-height:42px}
+#tiktok .phone-row select{font-size:15px}
+#tt-controls #tt-count{flex:0 0 3.5em;text-align:center}
+#tt-controls #tt-search,#tt-controls #tt-browse{flex:0 0 5.6em}
+#tt-controls #tt-browse,#tt-controls #tt-post{color:#392821;background:var(--peach)}
+#tt-follow{text-align:left;color:var(--peach);overflow-wrap:anywhere}
+#tt-follow:disabled{opacity:.45;cursor:default}
+#tt-status,#tt-media-status{font-size:13px;color:var(--quiet)}
+#tt-status:empty,#tt-media-status:empty{display:none}
+#tt-create{border-top:1px solid var(--line);min-width:0}
+#tt-create>summary{padding:10px 2px 3px;color:var(--peach)}
+#tt-create .phone-row,#tt-media-status{margin-top:8px}
+#tt-create #tt-refresh{flex:0 0 42px;font-size:20px;padding:0}
+#tt-preview{height:92px;width:68px;background:#1e1a1c;border-radius:8px;object-fit:contain}
+@media(max-width:780px){#workspace:has(#display:not([hidden]) #tiktok[open]){grid-template-rows:0 100%}}
+
 /* Camera roll */
 .tabs{container-type:inline-size;overflow-x:auto;flex:none}
 .tabs button{flex:none;font-size:clamp(12px,3.85cqi,14px);padding:10px clamp(4px,1.6cqi,8px)}

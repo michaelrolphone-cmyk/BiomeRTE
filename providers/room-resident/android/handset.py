@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 APP = "org.biomerte.room"
 PLAY = "com.android.vending"
+TIKTOK = ("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
 PACKAGE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 KEYS = {"back": "BACK", "home": "HOME", "enter": "ENTER", "recent": "APP_SWITCH", "delete": "DEL"}
 SECRET = re.compile(r"\bpassword\b|\bpasscode\b|one.time.(?:code|pin|password)|"
@@ -84,6 +85,11 @@ def hierarchy(xml, width, height):
         edit = a.get("editable") == "true" or a.get("class", "").endswith("EditText")
         clickable = a.get("clickable") == "true"
         focused = a.get("focused") == "true"
+        # TikTok sometimes renders just a counter on the actual action button.
+        # Keep its accessible name so a count cannot masquerade as a control.
+        if (a.get("package") in TIKTOK and clickable and not edit and description
+                and re.fullmatch(r"[\d,. ]+[KMB]?", raw.strip(), re.I)):
+            text = description
         label = text or ("Text field" if edit else ident or ("Button" if clickable else ""))
         bounds = re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", a.get("bounds", ""))
         if not label or not bounds:
@@ -197,6 +203,15 @@ def validate(cmd, state):
         raise Declined("Private or unavailable screen, owner input needed")
 
 
+def same_foreground(adb, state):
+    component = focus(adb)
+    if (component.partition("/")[0] != state["package"] or authentication(component)
+            or hashlib.sha256(json.dumps([component, state["width"], state["height"]]).encode()).hexdigest()
+            != state["surface"]):
+        raise Declined("Android foreground changed")
+    return component
+
+
 def select_field(adb, state, field):
     """Select existing text without deleting it. Verify before inserting anything."""
     if (state.get("device") != "play" or state.get("physical") or not state.get("canReplace")
@@ -205,11 +220,7 @@ def select_field(adb, state, field):
     size = field.get("textUnits", len(field["label"].encode("utf-16-le")) // 2)
     if not size:
         raise Declined("Use type for an empty field")
-    component = focus(adb)
-    if (component.partition("/")[0] != state["package"] or authentication(component)
-            or hashlib.sha256(json.dumps([component, state["width"], state["height"]]).encode()).hexdigest()
-            != state["surface"]):
-        raise Declined("Android foreground changed")
+    component = same_foreground(adb, state)
     if adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A").strip():
         raise Declined("Android did not accept select all")
     # A successful key event does not establish that the app honored Ctrl+A.
@@ -225,6 +236,38 @@ def select_field(adb, state, field):
     if (not re.fullmatch(rb"[0-9]+ [0-9]+", offsets.strip())
             or sorted(map(int, offsets.split())) != [0, size] or focus(adb) != component):
         raise Declined("Could not verify full field selection")
+
+
+def compose_intent(adb, state, args):
+    """Open one Room album item in TikTok's visible editor on the paired Play AVD."""
+    name, media = args.get("package"), args.get("media")
+    if (state.get("device") != "play" or state.get("physical") is not False
+            or state.get("canCompose") is not True or name not in TIKTOK or name not in state["apps"]):
+        raise Declined("TikTok sharing requires the paired Play phone")
+    if (set(args) != {"package", "media"} or not isinstance(media, str)
+            or not re.fullmatch(r"[a-f0-9]{32}\.(jpg|mp4)", media)):
+        raise Declined("Choose one finished Room photo or video")
+    if adb("shell", "am", "get-current-user").strip() != b"0":
+        raise Declined("Room album is unavailable on this Android profile")
+    collection, mime = ("images", "image/jpeg") if media.endswith(".jpg") else ("video", "video/mp4")
+    # Match phone_album's published row on primary storage. Never take a URI,
+    # path, collection, attachment type or Android component from a message.
+    base = f"content://media/external_primary/{collection}/media"
+    where = (f"_display_name='{media}' AND relative_path='DCIM/Room/' AND mime_type='{mime}' "
+             "AND _size>0 AND is_pending=0 AND is_trashed=0")
+    query = shlex.join(["content", "query", "--user", "0", "--uri", base,
+                        "--projection", "_id", "--where", where])
+    result = adb("shell", "sh", stdin=(query+"\n").encode(), timeout=6)
+    row = re.fullmatch(rb"Row:\s*0\s+_id=([1-9][0-9]{0,18})", result.strip())
+    if not row:
+        raise Declined("Could not verify a unique file in the Room album")
+    uri = base + "/" + row[1].decode("ascii")
+    same_foreground(adb, state)
+    # The data URI scopes the temporary read grant even when Android's shell
+    # does not migrate EXTRA_STREAM to ClipData. Only TikTok can receive it.
+    return ["am", "start", "-W", "--user", "0", "-a", "android.intent.action.SEND",
+            "-p", name, "-t", mime, "-d", uri, "--eu", "android.intent.extra.STREAM", uri,
+            "--grant-read-uri-permission"]
 
 
 def perform(adb, cmd, state):
@@ -253,6 +296,9 @@ def perform(adb, cmd, state):
                 raise Declined("Supply only the replacement text")
             select_field(adb, state, fields[0])
         argv = ["input", "text", text]
+    elif target == "compose":
+        argv = compose_intent(adb, state, args)
+        expected = args["package"]
     elif target == "open":
         name = args.get("package")
         if not isinstance(name, str) or not PACKAGE.fullmatch(name) or name not in state["apps"]:
@@ -299,6 +345,8 @@ def perform(adb, cmd, state):
     result = adb("shell", "sh", stdin=(shlex.join(argv)+"\n").encode(), timeout=16)
     if b"Error:" in result or b"Error type" in result or b"Status: timeout" in result:
         raise Declined("Android could not perform that action")
+    if target == "compose" and not re.search(rb"(?m)^Status:\s*ok\s*$", result):
+        raise Declined("Could not confirm the TikTok editor launch")
     if target == "browse" and not expected:
         # ActivityManager reports the app that actually handled the HTTPS intent.
         activity = re.search(rb"(?m)^Activity:\s*([\w.]+)/", result)

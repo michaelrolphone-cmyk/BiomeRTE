@@ -296,6 +296,7 @@ function refreshPhone(){
   const locked=pendingPhone||h?.busy,inRoom=h?.package==='org.biomerte.room';
   phoneGoal();
   refreshPlay();
+  refreshTikTok();
   const needsHelp=['waiting','blocked'].includes(s.phoneTask?.status);
   $('#approval-dot').hidden=!approval&&!needsHelp;
   $('#attention').hidden=tab==='display'||(!approval&&!needsHelp);
@@ -350,6 +351,137 @@ function refreshPhone(){
   $('#run-phone').textContent={open:'Open',install:'Install',browse:'Go',type:'Type',store:'View',search:'Find'}[action];
   $('#run-phone').disabled=!!locked||!!(choices&&!packages.value);
 }
+// A shortcut starts one resident task. Its receipts and cancellation belong
+// to the existing phone panel, including after the viewer reconnects.
+let refreshTikTok;
+function tikTokControls(send){
+  const panel=$('#tiktok'),create=$('#tt-create'),current=$('#tt-current');
+  const count=$('#tt-count'),query=$('#tt-query'),follow=$('#tt-follow');
+  const media=$('#tt-media'),preview=$('#tt-preview'),caption=$('#tt-caption'),status=$('#tt-media-status');
+  const packages=['com.zhiliaoapp.musically','com.ss.android.ugc.trill'];
+  let waiting,previewUrl,ticket=0;
+  function reason(){
+    if(s.paused)return 'Resume the room to run a shortcut.';
+    if(s.phoneApproval||['active','waiting'].includes(s.phoneTask?.status))return 'Finish or cancel the current phone task first.';
+    if(pendingPhone||waiting||s.handset?.busy)return 'Waiting for Android…';
+    return '';
+  }
+  const visible=()=>screenView&&screenView===s.handset?.view&&!$('#screen').hidden;
+  const handle=()=>/^@[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?$/i.test(query.value.trim());
+  refreshTikTok=()=>{
+    const h=s.handset;
+    if(waiting&&waiting.id!==s.phoneTask?.id)waiting=null;
+    panel.hidden=!h||h.sensitive||h.physical||h.device!=='play'||!packages.some(id=>h.apps?.includes(id));
+    create.hidden=panel.hidden||!h.canCompose;
+    if(create.hidden)create.open=false;
+    if(panel.hidden||!panel.open)return;
+    const why=reason(),busy=!!why;
+    if($('#tt-status').textContent!==why)$('#tt-status').textContent=why;
+    $('#tt-browse').disabled=busy;
+    current.hidden=!packages.includes(h.package);
+    for(const b of current.children)b.disabled=busy||!visible();
+    $('#tt-search').disabled=busy||!query.value.trim();
+    follow.hidden=!handle();
+    follow.disabled=busy;
+    const label='Follow '+query.value.trim();
+    if(!follow.hidden&&follow.textContent!==label)follow.textContent=label;
+    $('#tt-draft').disabled=$('#tt-post').disabled=busy||!previewUrl||!media.value;
+  };
+  panel.ontoggle=()=>{
+    if(!panel.open)create.open=false;
+    refreshTikTok();
+  };
+  async function run(routine){
+    if(panel.hidden||!panel.open||reason())return;
+    const before=s.phoneTask?.id;
+    if(!await send('phone-goal',{action:'tiktok',view:s.handset.view,routine}))return;
+    // Keep the controls locked between the POST response and the state poll.
+    waiting={id:before};
+    if(routine.media){caption.value='';create.open=false}
+    notifyPhone('TikTok task requested.');
+    $('#display').scrollTop=0;
+  }
+  $('#tt-browse').onclick=()=>{
+    if(count.reportValidity())run({kind:'browse',tab:$('#tt-feed').value,count:count.valueAsNumber});
+  };
+  for(const button of current.children){
+    let pressed;
+    button.onpointerdown=()=>{pressed=screenView};
+    button.onclick=e=>{
+      if(current.hidden||!visible()||(e.detail&&pressed!==screenView))return notifyPhone('Check the current TikTok screen and try again.');
+      run({kind:button.dataset.ttCurrent});
+    };
+  }
+  query.oninput=refreshTikTok;
+  query.onkeydown=e=>{
+    if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('#tt-search').click()}
+  };
+  const printable=text=>/^[ -~]{0,100}$/.test(text)&&!text.includes('%s');
+  $('#tt-search').onclick=()=>{
+    const text=query.value.trim();
+    if(!printable(text))return notifyPhone('Use printable ASCII without %s.');
+    if(text)run({kind:'search',query:text});
+  };
+  follow.onclick=()=>{if(handle())run({kind:'follow',handle:query.value.trim().toLowerCase()})};
+
+  // Never preselect the most recent capture. Invalidate the previous choice
+  // immediately, even if its preview is still loading.
+  function clearPreview(){
+    ++ticket;
+    if(previewUrl)URL.revokeObjectURL(previewUrl);
+    previewUrl=null;preview.removeAttribute('src');$('#tt-selected').hidden=true;
+    status.textContent='';
+    refreshTikTok();
+    return ticket;
+  }
+  async function loadMedia(){
+    const token=clearPreview();
+    media.replaceChildren(new Option('Loading…',''));
+    try{
+      const items=await (await api('/api/roll')).json();
+      if(token!==ticket)return;
+      const synced=items.filter(item=>item.status==='ready'&&item.phone===true&&
+        /^[a-f0-9]{32}$/.test(item.id)&&['photo','video'].includes(item.kind));
+      media.replaceChildren(new Option('Choose a photo or video',''),...synced.map(item=>{
+        const name=item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
+        return new Option(name+' · '+shortDate(item.created),item.id+(item.kind==='video'?'.mp4':'.jpg'));
+      }));
+      if(!synced.length)status.textContent='Only finished photos and videos synced to Android appear here.';
+    }catch{
+      if(token!==ticket)return;
+      media.replaceChildren(new Option('Unavailable',''));
+      status.textContent='Couldn’t load Gallery. Tap refresh to retry.';
+    }
+  }
+  create.ontoggle=()=>{if(create.open)loadMedia();else clearPreview()};
+  $('#tt-refresh').onclick=loadMedia;
+  media.onchange=async()=>{
+    const token=clearPreview();
+    if(!media.value)return;
+    status.textContent='Loading preview…';
+    let blob;
+    try{
+      blob=await url('/api/roll/'+media.value.slice(0,32)+'/preview');
+      if(token!==ticket)return;
+      preview.src=blob;
+      await preview.decode();
+      if(token!==ticket)return;
+      previewUrl=blob;$('#tt-selected').hidden=false;
+      status.textContent='Posting uses the current TikTok account and audience settings.';
+      refreshTikTok();
+    }catch{
+      if(token===ticket)status.textContent='Preview unavailable. Refresh and select the item again.';
+    }finally{if(blob&&blob!==previewUrl)URL.revokeObjectURL(blob)}
+  };
+  for(const kind of ['draft','post'])$('#tt-'+kind).onclick=()=>{
+    if(create.hidden||!create.open||!previewUrl||!media.value)return;
+    const text=caption.value.trim();
+    if(!printable(text)||text.includes('  ')){
+      status.textContent='Use printable ASCII with single spaces and no %s.';return;
+    }
+    run({kind,media:media.value,caption:text});
+  };
+}
 function phoneControls(){
   const img=$('#screen'),tools=$('#phone-tools'),field=$('#phone-value');
   async function send(path,payload){
@@ -363,6 +495,7 @@ function phoneControls(){
       return false;
     }finally{pendingPhone=false;refreshPhone()}
   }
+  tikTokControls(send);
   function approve(allow){
     const approval=s.phoneApproval;
     if(approval&&(!allow||!s.paused))send('phone-approval',{id:approval.id,allow});

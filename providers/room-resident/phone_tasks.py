@@ -6,6 +6,7 @@ import uuid
 
 import phone_control as android
 import phone_navigation as nav
+import tiktok
 from vault import _clean
 
 TASK_SCHEMA = {'type':'object','additionalProperties':False,'properties':{
@@ -205,6 +206,10 @@ def block(t,now,reason):
     t.pop('proof',None)
 
 def resume(t,now):
+    if t.get('routine'):
+        if t.get('unsafeResume'):
+            return
+        t.pop('waitSince',None)
     for k in ['proof','blockedView','device','errors','idle','stalled','trace','lastInput']:
         t.pop(k,None)
     update(t,now,'active','Inspect the current screen before continuing')
@@ -222,6 +227,7 @@ def learn(t,vault,now):
         vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
 
 def valid_result(t,d,ui):
+    if t.get('routine'):raise ValueError('Wait for the verified TikTok outcome')
     if d.get('target')=='help': return
     if t['kind'] in ('install','open'):
         if t['kind']=='install' and not t['package'] and ui and not ui['sensitive'] and t['attempts']:
@@ -289,6 +295,9 @@ def begin(s,d,a,ui,now):
         profile_action(t,ui,a)
     if verb in ('store','install') or t['kind']=='install':
         t.setdefault('installedBefore',list(ui['apps']))
+    if t.get('routine'):
+        update(t,now,'active',a['routineLabel'])
+        return
     if a.get('approval'):
         update(t,now,'waiting','Review the pending action','Open Android to approve or decline.')
     else: update(t,now,'active','Trying '+verb+' in '+ui['package'])
@@ -306,6 +315,16 @@ def finish(s,a,now,error):
     if a.get('parked'):return True
     t['attempts']+=1
     verb=a['target']
+    if t.get('routine'):
+        if error and a.get('issued'):
+            t['unsafeResume']=True
+            block(t,now,'Input may have reached TikTok. Check it directly before a new request.')
+            return True
+        if not error:
+            patch=dict(a['routineStep'])
+            t['due']=now+patch.pop('delay',0)
+            t['routine'].update(patch)
+            t.pop('waitSince',None)
     if error:
         if a.get('issued') or a.get('approval') or error.startswith('paused'):
             block(t,now,'Action declined or interrupted. Inspect the phone before retrying.')
@@ -339,6 +358,15 @@ def inspect(t,ui,now):
     if t.get('device') and ui.get('device') and t['device']!=ui['device']:
         if t['status']=='blocked':return False
         block(t,now,'The phone changed. Verify the new device before resuming.')
+        return True
+    if t.get('routine'):
+        if t['status']=='blocked' or ui.get('blocked')=='unavailable':return False
+        proof=t.pop('proof',None)
+        if not proof:return False
+        same=fingerprint(ui)==proof['before']
+        progress='no visible change' if same else 'screen changed'
+        t['history']=(t['history']+[proof['verb']+' · '+progress+' · '+ui['package']])[-6:]
+        update(t,now,'active','Checking TikTok')
         return True
     if ui.get('blocked')=='unavailable':return False
     pkg=t['package']
@@ -398,7 +426,34 @@ def inspect(t,ui,now):
     return True
 
 
-def request(s,message,now,ui=None):
+def start_routine(s,r,ui,db,now,*,viewer=False):
+    """Only call from an acknowledged owner message or authenticated owner shortcut."""
+    t=fresh(now,tiktok.GOALS[r['kind']],request=s['readThrough'])
+    try:
+        tiktok.prepare(r,ui,db)
+    except ValueError as exc:
+        if viewer:raise
+        if not (r.get('media') and r.get('package') and tiktok.post.valid_caption(r.get('caption',''))):
+            t['unsafeResume']=True
+        block(t,now,str(exc))
+    t.update(directed=True,mode='tiktok',package=r.get('package',''),device='play',
+             routine=r,viewer=viewer)
+    s['phoneTask']=t
+    return t
+
+
+def interrupt(t,now):
+    """A manual edit or new instruction breaks continuity with a pending editor."""
+    if t and t.get('routine') and t['status'] in ('active','blocked'):
+        r=t['routine']
+        if r.get('composed') and not r.get('submitted'):
+            t['unsafeResume']=True
+            block(t,now,'TikTok editor interrupted. Check the draft and start a new request.')
+        elif t['status']=='active':
+            block(t,now,'Interrupted. Inspect the TikTok screen before resuming.')
+
+
+def request(s,message,now,ui=None,*,db=None,anchor=None):
     """Recognize explicit phone work only after a read. This grants no permission.
 
     Bind the directive to its private message ID. Neither a proposal from
@@ -413,7 +468,9 @@ def request(s,message,now,ui=None):
             t.pop('proof',None)
             return True
         if re.search(r'^(?:please )?(?:resume|continue|try again|keep going)\b',text):
-            if t['status']=='blocked':resume(t,now)
+            if t['status']=='blocked':
+                resume(t,now)
+                t['request']=s['readThrough']
             return True
     if re.search(r"\b(?:don.t|do not|never|stop|why did|why can.t|did you|have you|are you)\b",text):return False
     # Keep the built-in camera actions visible to the planner. "Use your
@@ -425,6 +482,15 @@ def request(s,message,now,ui=None):
     ui=ui or {}
     current=ui.get('package','')
     if current in ('',android.ROOM):current=(t or {}).get('package','')
+    if anchor:current=anchor['package']
+    r=tiktok.parse(message,current)
+    if r:
+        if tiktok.current_item(r):
+            if anchor:
+                if anchor.get(r['kind']):r['item']=anchor[r['kind']]
+            else:r=tiktok.feed.bind(r,ui)
+        start_routine(s,r,ui,db,now)
+        return True
     route=nav.route(message,ui.get('apps',()),current)
     if route:
         task=s['phoneTask']=fresh(now,route['goal'],route['kind'],route['package'],s['readThrough'])
