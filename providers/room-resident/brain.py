@@ -187,7 +187,7 @@ def loop(service):
             now=time.time()
             with world.lock:
                 if world.s['paused'] or world.s['activity']: continue
-                if world.latest()==seen and online==world.online(now) and now<next_turn: continue
+                if now<next_turn and (failures or (world.latest()==seen and online==world.online(now))): continue
                 if world.device.await_next and world.device.current(now): continue
                 if not service.cycle.ready(world): continue
                 config=read_config(service.data)

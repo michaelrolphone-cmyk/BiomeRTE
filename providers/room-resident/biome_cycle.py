@@ -40,7 +40,26 @@ class Cycle:
             if s['activity'] or s['paused']:
                 return False
             last = s.get('lastStarted')
-            self._advance(last, s['last'] if last else None)
+            outcome=s.get('lastOutcome')
+            if last and outcome is None:
+                # Reconcile an earlier installation exactly once. A successful
+                # general handset gesture had a human-readable Android label.
+                label=s['last']
+                if (last['action']=='phone' and label.startswith('Android ')
+                        and world.db.execute('SELECT 1 FROM receipts WHERE id=?',(last['id'],)).fetchone()):
+                    ok=True
+                elif label.split(' ',1)[0]==last['action']:
+                    ok=not label.startswith(last['action']+' failed')
+                else:
+                    raise RuntimeError('No matching legacy world outcome')
+                outcome=dict(last,ok=ok)
+                with world.db:
+                    s['lastOutcome']=outcome
+                    world.persist()
+            if last and (not outcome or type(outcome.get('ok')) is not bool or
+                         last!={k:outcome.get(k) for k in ('id','action')}):
+                raise RuntimeError('No matching world outcome')
+            self._advance(last, outcome)
             return self.phase == 'choose'
 
     def record(self, action):
@@ -105,11 +124,9 @@ class Cycle:
                     if token['at'] != 'effect' or token['vars']['choice'] != choice:
                         raise RuntimeError('Resident effect does not match the pending action')
                     if result is not None:
-                        if result.split(' ', 1)[0] != choice['action']:
-                            raise RuntimeError('No matching world outcome')
                         renew = run['steps'] >= RENEW_STEPS or run['rev'] != cursor['revision']
                         run, token = answer(token, dict(id=choice['id'], renew=renew,
-                            ok=not result.startswith(choice['action'] + ' failed')))
+                            ok=result['ok']))
                         cursor['settled'] = choice
             elif token['at'] == 'effect' and result is not None:
                 raise RuntimeError('Missing world action identity')

@@ -72,6 +72,50 @@ class AndroidControl(unittest.TestCase):
         self.w.ack(dict(id=uid,ok=True),54)
         self.assertEqual(self.w.observe(55)['conversation'][-1]['text'],'hi')
 
+    def test_android_receipt_releases_native_process_and_survives_upgrade(self):
+        from biome_cycle import Cycle
+        try: import biomerte.app
+        except ImportError: self.skipTest('requires BiomeRTE checkout')
+        data=Path(self.tmp.name)
+        cycle=Cycle(data)
+        self.assertTrue(cycle.ready(self.w))
+        uid=self.gesture('browse',url='https://example.org/')
+        self.assertTrue(cycle.record(self.w.s['activity']))
+        self.assertEqual(self.w.handset(UI,4)['command']['id'],uid)
+        self.w.ack(dict(id=uid,ok=True),5)
+        self.assertEqual(self.w.s['last'],'Android browse')
+        self.assertEqual(self.w.s.pop('lastOutcome'),dict(id=uid,action='phone',ok=True))
+        with self.w.db: self.w.persist()
+        self.w.db.close()
+        self.w=World(self.path,6,portrait=True)
+        cycle=Cycle(data)
+        self.assertTrue(cycle.ready(self.w))
+        self.assertEqual(self.w.s['lastOutcome'],dict(id=uid,action='phone',ok=True))
+        self.assertIsNone(self.w.handset(UI,7)['command'])
+        self.assertEqual(self.w.s['turns'],1)
+        self.w.begin(dict(action='dance',target='Steps'),8)
+        self.assertTrue(cycle.record(self.w.s['activity']))
+        self.w.tick(70)
+        self.assertTrue(Cycle(data).ready(self.w))
+        self.w.s['lastOutcome']['id']='stale'
+        with self.assertRaises(RuntimeError): cycle.ready(self.w)
+
+    def test_typed_outcome_is_independent_of_display_label(self):
+        from biome_cycle import Cycle
+        cycle=object.__new__(Cycle)
+        cycle.phase='choose'
+        uid=self.gesture('home')
+        self.w.handset(UI,4)
+        self.w.ack(dict(id=uid,ok=True),5)
+        self.w.s['last']='Translated label'
+        with patch.object(cycle,'_advance') as call:
+            self.assertTrue(cycle.ready(self.w))
+            call.assert_called_once_with(dict(id=uid,action='phone'),dict(id=uid,action='phone',ok=True))
+        self.w.s.pop('lastOutcome')
+        self.w.s['last']='Android home'
+        self.w.db.execute('DELETE FROM receipts')
+        with self.assertRaises(RuntimeError): cycle.ready(self.w)
+
     def test_approval_is_bound_to_action_and_fresh_view(self):
         sensitive=dict(UI,nodes=[dict(label='Publish',x=401,y=701)])
         self.w.handset(sensitive,.5)

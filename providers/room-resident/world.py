@@ -393,6 +393,10 @@ class World:
             if s['activity']['action'] in ('style_room', 'switch_lamp'):
                 s['roomRevision'] = s['activity']['id']
                 self.frame_seen = self.frame_action = None
+        # The readable journal may use a display label such as "Android
+        # browse". Bind workflow completion to the same durable ID instead.
+        a=s['activity']
+        s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
         self.journal(now,s['last'])
         s['activity']=None
         self.persist()
