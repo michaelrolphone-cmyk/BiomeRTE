@@ -1,7 +1,7 @@
 // No browser, private model files or Android runtime required.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {Scene,Vector3} from 'three';
+import {Scene,Vector3,PerspectiveCamera} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from '../web/body.js';
 import {closetPose} from '../web/bedroom.js';
@@ -158,7 +158,11 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
     globalThis.createImageBitmap??=async()=>({width:1,height:1});
     const gltf=await new GLTFLoader().parseAsync(bytes(12,m),'');
     const body=buildBody(new Scene());
-    await body.loadPortrait(gltf,bytes(m,p),kit);
+    let sim;
+    class MeasuredRig extends kit.Mechanics{
+      constructor(...args){super(...args);sim=this}
+    }
+    await body.loadPortrait(gltf,bytes(m,p),{...kit,Mechanics:MeasuredRig});
     const model=gltf.scene,parts=kit.parts(model);
     const bone=name=>model.getObjectByName(name);
     const joint=name=>point(bone(name));
@@ -173,9 +177,18 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
       assert.deepEqual(visible(),outfit(key));
     }
     const change={x:1.92,z:-1.4,yaw:Math.PI,outfit:'Pink',action:'change',target:'Stripe',hair:'HairLoose'};
-    for(const progress of [.3,.45,.54,.55,.97]){
+    for(const progress of [.3,.45,.54,.55,.69,.72,.97]){
       render({...change,progress});
-      assert.deepEqual(visible(),outfit(progress<.55?'Pink':'Stripe','HairLoose'));
+      if(body.fabricReady&&(progress===.55||progress===.72)){
+        assert.equal(sim.lastReset,false,'exchanging one layer must preserve the other');
+      }
+      if(body.fabricReady&&progress>=.55&&progress<.72){
+        assert.deepEqual(visible(),new Set([...kit.whole,'HairLoose','Tee','Band','Trousers']));
+        const shirt=sim.list.find(item=>item.k==='Tee');
+        const vertices=shirt.o.geometry.attributes.position.array;
+        assert.ok(vertices.every(Number.isFinite));
+        assert.ok(vertices.some((v,i)=>Math.abs(v-shirt.freeWorld[i]*.0024)>.015));
+      }else assert.deepEqual(visible(),outfit(progress<.55?'Pink':'Stripe','HairLoose'));
       if(progress<=.55){
         const {x,y,z,angle}=closetPose(change.target,progress);
         const sleeve=new Vector3(x-.175*Math.cos(angle),y-.23,z+.175*Math.sin(angle));
@@ -244,6 +257,108 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
         assert.ok(distance<.003,'Index pad missed glass by '+distance+' metres');
         assert.ok(joint('HandL').distanceTo(point(body.phone))<.11);
         assert.ok(body.eyes.worldToLocal(point(body.screen)).normalize().z<-.985);
+      }
+    }
+    if(kit.dragPlane){
+      assert.ok(body.fabricReady);
+      const foundation=parts.find(item=>item.k==='Foundation').o;
+      assert.equal(foundation.material.length,2);
+      assert.ok(foundation.material.every(m=>!m.transparent&&m.opacity===1));
+      const state={x:-.6,z:.3,yaw:.62,outfit:'Blush'};
+      for(let n=0;n<5;n++)render(state);
+      const camera=new PerspectiveCamera(39,1,.02,20);
+      camera.position.copy(model.localToWorld(new Vector3(0,.95,1.45)));
+      camera.lookAt(model.localToWorld(new Vector3(0,1,0)));
+      camera.updateMatrixWorld();
+      const shell=sim.weave.outer.garments[0];
+      const cuff=shell.panels[1];
+      const opening=()=>{
+        const center=new Vector3();
+        for(let i=0;i<cuff.w;i++)center.add(new Vector3().fromArray(shell.P,cuff.id(i,0)));
+        return center.multiplyScalar(.0024/cuff.w);
+      };
+      const start=opening();
+      const axis=model.worldToLocal(joint('ForearmL')).sub(model.worldToLocal(joint('HandL'))).normalize();
+      const touch=(phase,distance=0)=>{
+        const p=model.localToWorld(start.clone().addScaledVector(axis,distance)).project(camera);
+        return body.fabric({id:7,phase,x:p.x,y:p.y},camera);
+      };
+      assert.ok(touch('start'));
+      for(let n=1;n<=15;n++){
+        assert.ok(touch('move',.166*Math.min(1,n/11)));
+        render(state);
+      }
+      assert.ok(opening().sub(start).dot(axis)>.045,'cuff did not follow the projected grip');
+      assert.ok(touch('end'));
+      assert.ok(!body.fabricHeld&&!sim.contact15.pointer);
+      let grasped=false;
+      for(let n=0;n<=18;n++){
+        render({...state,action:'adjust',target:'right_cuff',progress:n/18});
+        if(sim.contact15.holds.L?.id==='outer')grasped=true;
+      }
+      assert.ok(grasped,'opposite hand missed the sleeve');
+      assert.ok(!sim.contact15.holds.L,'hand did not release');
+      // Measure the same captured particle from contact through the lift.
+      // A crouch that never grips, or pulls the wrong leg, must fail.
+      for(const [target,hands] of [['left_trouser_cuff','L'],['right_trouser_cuff','R'],
+                                  ['both_trouser_cuffs','LR']]){
+        const grips={};
+        for(let n=0;n<=18;n++){
+          render({...state,outfit:'Pink',action:'adjust',target,progress:n/18});
+          for(const side of 'LR'){
+            const hit=sim.contact15.holds[side];
+            if(!hit)continue;
+            assert.ok(hands.includes(side));
+            assert.equal(hit.id,'pants');
+            const {p,nl}=sim.weave.pants.current;
+            assert.equal(hit.k<3*nl,side==='L');
+            const y=p[hit.k+1];
+            const grip=grips[side]??={k:hit.k,start:y,lift:0};
+            if(grip.k===hit.k)grip.lift=Math.max(grip.lift,(y-grip.start)*.0024);
+          }
+        }
+        for(const side of hands)assert.ok(grips[side]?.lift>.1,target+' missed '+side);
+        assert.ok(!sim.contact15.holds.L&&!sim.contact15.holds.R);
+      }
+      if(kit.materialPoint){
+        const trousers={...state,outfit:'Pink'};
+        for(let i=0;i<6;i++)render(trousers);
+        // Aim through the third ring up each shin. No member of either
+        // patch may cross from one trouser panel to the other.
+        for(const side of [0,1]){
+          const {p,nl,old}=sim.weave.pants.current;
+          const row=3*(side*nl+60);
+          const center=()=>{
+            const a=new Vector3();
+            for(let j=0;j<20;j++)a.add(new Vector3().fromArray(p,row+3*j));
+            return a.multiplyScalar(.0024/20);
+          };
+          const start=center(),axis=old[3*side+1].y.clone();
+          const aim=start.clone().add(new Vector3(0,.26,0));
+          camera.position.copy(model.localToWorld(aim.clone().add(new Vector3(side?-.28:.28,.1,1.46))));
+          camera.lookAt(model.localToWorld(aim));
+          camera.updateMatrixWorld();
+          const pull=(phase,amount=0)=>{
+            const q=model.localToWorld(start.clone().addScaledVector(axis,amount)).project(camera);
+            return body.fabric({id:8,phase,x:q.x,y:q.y},camera);
+          };
+          assert.ok(pull('start'));
+          const {hit}=sim.contact15.pointer;
+          assert.equal(hit.id,'pants');
+          assert.ok(hit.patch.length&&hit.patch.every(q=>Number(q.i>=3*nl)===side));
+          for(let i=1;i<=10;i++){
+            assert.ok(pull('move',i*.018));
+            render(trousers);
+          }
+          assert.ok(center().sub(start).dot(axis)>.045);
+          assert.ok(pull('end')&&!body.fabricHeld);
+        }
+        render({...trousers,action:'dance',target:'Dance',progress:49/299});
+        assert.equal(sim.handFrame,49);
+        const curled=finger.array.slice();
+        render({...trousers,action:'dance',target:'Dance',progress:187/299});
+        assert.equal(sim.handFrame,187);
+        assert.ok(finger.array.some((v,i)=>Math.abs(v-curled[i])>.04));
       }
     }
   });

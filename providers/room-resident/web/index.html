@@ -15,16 +15,66 @@
 </main>
 <main id="login" hidden><form id="unlock" method="post"><i class="mark"></i><h1>The room</h1><label>Pairing code or private access key<input type="password" name="key" required autocomplete="current-password"></label><button>Open</button><small id="error"></small></form></main>
 <main id="home" hidden>
-<header><i class="mark"></i><h1>The room</h1><span id="time"></span><button id="pause">Pause</button></header>
+<header>
+  <i class="mark"></i><h1>The room</h1><span id="time"></span>
+  <div id="silk-tools" hidden>
+    <button id="fabric-toggle" aria-pressed="false" aria-controls="fabric-plane" title="Drag clothing to adjust the fit">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m8 3-6 3-1 5 5 1v9h12v-9l5-1-1-5-6-3a4 4 0 0 1-8 0Z"/><path d="M6 17q3-1.5 6 0t6 0"/></svg>
+      Fabric
+    </button>
+    <button id="style-toggle" aria-expanded="false" aria-controls="style-panel">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h9m6 0h3"/><circle cx="10" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+      Style
+    </button>
+  </div>
+  <button id="pause">Pause</button>
+</header>
 <div id="workspace">
 <section id="world" aria-label="Live bedroom">
 <canvas id="view"></canvas>
 <img id="observer" alt="Live view of the room" draggable="false" hidden>
+<div id="fabric-plane" hidden><span id="fabric-pin" hidden></span></div>
 <p id="world-status" role="status" hidden></p>
 <nav aria-label="Camera"><button class="selected" data-view="room">Room</button><button data-view="follow">Follow</button><button data-view="eyes">Her view</button><button data-view="phone">Phone lens</button></nav>
 <div class="caption"><span id="action"></span><span id="detail"></span></div>
+<div id="fabric-hint" hidden><span id="fabric-status" role="status"></span><button id="fabric-done">Done</button></div>
 </section>
 <aside>
+<section id="style-panel" hidden aria-labelledby="style-title">
+  <div id="style-bar">
+    <h2 id="style-title">Style</h2>
+    <button id="look-save" title="Download expression and makeup as JSON">Save look</button>
+    <button id="look-load" title="Load an expression and makeup file">Load look</button>
+    <input id="look-file" type="file" accept=".json,application/json" hidden>
+    <button id="style-close" aria-label="Close style panel">×</button>
+  </div>
+  <div id="style-pages" role="group" aria-label="Style settings">
+    <button data-style="clothes" aria-pressed="true">Wardrobe</button>
+    <button data-style="expression" aria-pressed="false">Expression</button>
+    <button data-style="makeup" aria-pressed="false">Makeup</button>
+  </div>
+  <div id="style-options">
+    <div id="style-clothes">
+      <p id="style-help"></p>
+      <h3>Outfit</h3><div class="style-choices" id="outfits"></div>
+      <h3>Hair</h3><div class="style-choices" id="hairstyles"></div>
+      <h3>Ask her to adjust</h3><div class="style-choices" id="adjustments"></div>
+      <button id="fit-now">Adjust fabric by hand</button>
+    </div>
+    <div id="style-expression" hidden>
+      <label class="style-row">Expression <select id="expression-name"></select></label>
+      <label class="style-amount">Intensity <input type="range" id="expression-strength" min="0" max="100"><output for="expression-strength"></output></label>
+      <details id="face-details"><summary>Fine adjustments</summary><div id="face-sliders"></div></details>
+      <button id="expression-reset">Reset expression</button>
+    </div>
+    <div id="style-makeup" hidden>
+      <div id="looks" class="style-choices"></div>
+      <div id="cosmetics"></div>
+      <div id="makeup-brush"></div>
+    </div>
+  </div>
+  <p id="style-status" role="status"></p>
+</section>
 <div class="tabs">
   <button class="selected" data-tab="thread" aria-pressed="true">Messages</button>
   <button data-tab="display" aria-pressed="false">Android<span id="approval-dot" hidden aria-label="Needs attention"></span></button>

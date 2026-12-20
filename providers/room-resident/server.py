@@ -29,6 +29,9 @@ DEFAULT=Path.home()/'.local/share/biome-room/data'
 CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 OBSERVER_LIMITS={'yaw':(-3.142,3.142),'pitch':(-1.5,1.5),'zoom':(.4,3),'aspect':(.45,2.5)}
 
+def camera_pose(controls):
+    return [controls[key] for key in OBSERVER_LIMITS]
+
 def token(data,name):
     path=data/(name+'.token')
     if not path.exists():
@@ -56,7 +59,10 @@ class Resident:
                 self.portrait=digest
             else:
                 print('Portrait integrity check failed. Using prior wardrobe.',flush=True)
-        self.world=World(data/'room.sqlite',portrait=bool(self.portrait))
+        marker=model.with_name('silk.sha256')
+        self.silk=bool(self.portrait and marker.is_file() and
+                       hmac.compare_digest(self.portrait,marker.read_text().strip()))
+        self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk)
         self.epoch=0
         self.stop=threading.Event()
         self.screen=self.eye=None
@@ -69,6 +75,15 @@ class Resident:
         self.observer=None
         self.observer_until=0
         self.observer_frame=None
+        self.observer_pose=None
+        self.observer_outfit=None
+        # One owner, one live grasp. Keep a start, the latest destination
+        # and a release until the renderer polls. Never journal pointer data.
+        self.fabric=[]
+        self.fabric_seq=0
+        self.fabric_until=0
+        self.fabric_hit=None
+        self.fabric_look=None
         self.brain={'status':'off'}
         self.rig='waiting'
         self.cycle=None
@@ -93,7 +108,65 @@ class Resident:
             at,revision,view,_=self.observer_frame
             if now-at>2 or not self.observer_safe(revision,view):
                 self.observer_frame=None
+        if self.fabric and (not self.observer or now>=self.fabric_until
+                or camera_pose(self.observer)!=json.loads(self.fabric[0]['pose'])
+                or self.fabric_look!=self.look()):
+            self.drop_fabric()
         return self.observer
+
+    def look(self):
+        s=self.world.s
+        return (s['roomRevision'],s['outfit'])
+
+    def fitting(self):
+        state=self.world.snapshot(time.time())
+        if state['action']=='change' and state['progress']>=.55:
+            return state['target']
+        return state['outfit']
+
+    def drop_fabric(self):
+        self.fabric=[]
+        self.fabric_hit=None
+        self.fabric_until=0
+
+    def handle_fabric(self,cmd,report=False):
+        current=self.observer_demand()
+        if not self.silk or not current or current['lens'] not in ('room','follow'):
+            raise ValueError('No active clothing view')
+        start=self.fabric[0] if self.fabric else None
+        if report:
+            if (cmd.keys()!={'seq','hit','id'} or type(cmd['hit'])!=bool
+                or type(cmd['seq'])!=int or not start or cmd['seq']!=start['seq']
+                or cmd['id']!=start['id']):
+                raise ValueError('Unknown grip')
+            self.fabric_hit=dict(cmd)
+            return
+        fields={'phase','x','y','id','observer'}
+        if cmd.get('phase')=='start': fields.add('pose')
+        if (cmd.keys()!=fields
+                or cmd['phase'] not in ('start','move','end')
+                or current['id']!=cmd['observer']
+                or not isinstance(cmd['id'],str) or not re.fullmatch('[a-f0-9]{32}',cmd['id'])
+                or any(type(cmd[k]) not in (float,int) or not -1<=cmd[k]<=1 for k in ('x','y'))):
+            raise ValueError('Invalid clothing gesture')
+        if cmd['phase']=='start':
+            # Steering retains the last JPEG while its replacement is in
+            # flight. A pick must refer to the camera that drew those pixels.
+            if (not self.observer_frame or not self.observer_pose or
+                    cmd['pose']!=self.observer_pose or
+                    json.loads(self.observer_pose)!=camera_pose(current) or
+                    self.fitting()!=self.observer_outfit or
+                    (start and cmd['id']==start['id'])):
+                raise ValueError('Expired clothing pick')
+            self.drop_fabric()
+            self.fabric_look=self.look()
+        elif not start or cmd['id']!=start['id'] or self.fabric[-1]['phase']=='end':
+            raise ValueError('Expired clothing grip')
+        elif cmd['phase']=='move':
+            del self.fabric[1:]
+        self.fabric_seq+=1
+        self.fabric.append(dict(cmd,seq=self.fabric_seq))
+        self.fabric_until=time.monotonic()+3
 
     def observe(self,controls):
         if (controls.keys()!=OBSERVER_LIMITS.keys()|{'lens'} or
@@ -106,6 +179,7 @@ class Resident:
         # A drag changes the requested pose faster than a JPEG can arrive.
         # Retain the generation while steering, but never cross camera lenses.
         if not current or current['lens']!=controls['lens']:
+            self.drop_fabric()
             self.observer_frame=None
             generation=secrets.token_hex(16)
         else:
@@ -114,11 +188,20 @@ class Resident:
         self.observer_until=time.monotonic()+3
         return self.observer_frame[3] if self.observer_frame else None
 
-    def accept_observer(self,generation,revision,view,frame):
+    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None):
         current=self.observer_demand()
         if (not current or current['id']!=generation or
                 not self.observer_safe(revision,view)):
             raise ValueError('Expired observer frame')
+        if pose is not None:
+            values=json.loads(pose) if len(pose)<=160 else None
+            if (not isinstance(values,list) or len(values)!=4 or
+                    any(type(v) not in (int,float) or not lo<=v<=hi
+                        for v,(lo,hi) in zip(values,OBSERVER_LIMITS.values()))):
+                raise ValueError('Invalid observer pose')
+            pose=json.dumps(values,separators=(',',':'))
+        self.observer_pose=pose
+        self.observer_outfit=outfit
         self.observer_frame=(time.monotonic(),revision,view,frame)
 
     def clock(self):
@@ -162,7 +245,7 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def reply(self,status=200,payload=None,mime='application/json',view=None):
+    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None):
         result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
         self.send_response(status)
         for k,v in [('Content-Type',mime),('Content-Length',str(len(result))),('Cache-Control','no-store'),
@@ -170,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
                     ('Content-Security-Policy',"default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
             self.send_header(k,v)
         if view: self.send_header('X-View',view)
+        if observer: self.send_header('X-Observer',observer)
+        if pose: self.send_header('X-Observer-Pose',pose)
         self.end_headers()
         self.wfile.write(result)
     def body(self,limit=16384):
@@ -178,8 +263,8 @@ class Handler(BaseHTTPRequestHandler):
         raw=self.rfile.read(n)
         if len(raw)!=n: raise ValueError('incomplete message')
         return raw
-    def data(self):
-        obj=json.loads(self.body())
+    def data(self,limit=16384):
+        obj=json.loads(self.body(limit))
         if type(obj)!=dict: raise ValueError('object required')
         json.dumps(obj,ensure_ascii=False).encode()
         return obj
@@ -222,7 +307,8 @@ class Handler(BaseHTTPRequestHandler):
         get=verb=='GET'
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js'):
+        if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js',
+                         '/garments.js','/fit.js','/brush.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
@@ -230,11 +316,21 @@ class Handler(BaseHTTPRequestHandler):
         role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)
         if not role: return self.reply(401,{'error':'sign in'})
         now=time.time()
+        if p=='/api/fabric':
+            if (role,verb) not in (('owner','POST'),('renderer','PUT')):
+                return self.reply(403,{'error':'not allowed'})
+            cmd=self.data()
+            with w.lock:
+                service.handle_fabric(cmd,role=='renderer')
+            return self.reply()
         if p=='/api/observer':
             if role=='owner' and verb=='POST':
                 controls=self.data()
-                with w.lock: frame=service.observe(controls)
-                if frame: return self.reply(200,frame,'image/jpeg')
+                with w.lock:
+                    frame=service.observe(controls)
+                    generation=service.observer['id']
+                    pose=service.observer_pose
+                if frame: return self.reply(200,frame,'image/jpeg',observer=generation,pose=pose)
                 return self.reply(200,{'waiting':True})
             if role=='renderer' and verb=='PUT':
                 view=self.headers.get('X-View','')
@@ -246,7 +342,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not frame.startswith(b'\xff\xd8') or not frame.endswith(b'\xff\xd9'):
                     raise ValueError('JPEG required')
                 with w.lock:
-                    service.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],view,frame)
+                    service.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
+                                            view,frame,self.headers.get('X-Observer-Pose'),
+                                            self.headers.get('X-Observer-Outfit'))
                 return self.reply()
             return self.reply(403,{'error':'not allowed'})
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
@@ -260,6 +358,8 @@ class Handler(BaseHTTPRequestHandler):
             if frame: return self.reply(200,frame,'image/jpeg')
             return self.reply(503,{'error':'no fresh camera frame'})
         if role in ('owner','renderer'):
+            if role=='owner' and get and p=='/model/face.png' and service.silk:
+                return self.file(service.data/'models','face.png')
             if get and p=='/model/portrait.gz' and service.portrait:
                 self.connection.settimeout(90)
                 return self.file(service.data/'models','portrait.gz')
@@ -271,6 +371,11 @@ class Handler(BaseHTTPRequestHandler):
                     with w.lock:
                         demand=service.observer_demand()
                         if demand: state['observer']=demand
+                        if service.fabric: state['fabric']=list(service.fabric)
+                if role=='owner':
+                    with w.lock:
+                        service.observer_demand()
+                        if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
                 state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
@@ -360,6 +465,12 @@ class Handler(BaseHTTPRequestHandler):
                     w.phone_goal(decision,time.time())
                     service.epoch+=1
                 return self.reply()
+            if verb=='POST' and p=='/api/style':
+                decision=self.data(65536)
+                with w.lock:
+                    result=w.style(decision,time.time(),cycle=service.cycle)
+                    service.epoch+=1
+                return self.reply(200,result)
             if get and p=='/api/thread':
                 with w.lock: thread=roll.thread(w.db,w.thread())
                 return self.reply(200,thread)

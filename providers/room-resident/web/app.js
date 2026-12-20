@@ -5,7 +5,8 @@ import { buildBedroom } from './bedroom.js';
 import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
-let gallery;
+import { mountFit, fabricReplay, renderedOutfit } from './fit.js';
+let gallery,fit;
 
 const $=s=>document.querySelector(s);
 const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
@@ -60,6 +61,8 @@ async function start(){
 }
 function controls(){
   gallery=mountGallery(api);
+  fit=mountFit(api,()=>s,()=>lens);
+  fit.refresh();
   playControls();
   phoneControls();
   memoryControls();
@@ -511,21 +514,25 @@ async function observeRoom(){
   if(source||observing)return;
   observing=true;
   refreshRig=updateTexture=undefined;
-  rig='Mac · Live';
+  rig=s.silk?'Silk · Mac':'Mac · Live';
   const image=$('#observer'),world=$('#world');
   $('#view').hidden=true;
   const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const fingers=new Map();
   let yaw=0,pitch=0,zoom=1,frame,epoch=0;
-  function clearFrame(){
+  const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
+  const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
+  function clearFrame(waitingForImage=false){
+    if(waitingForImage)fit.frameGap();
+    else fit.stream(null);
     epoch++;
     image.hidden=true;
     image.removeAttribute('src');
     if(frame)URL.revokeObjectURL(frame);
     frame=undefined;
   }
-  function waiting(){
-    clearFrame();
+  function waiting(waitingForImage=false){
+    clearFrame(waitingForImage);
     sceneStatus('Connecting to the Mac’s live view…');
   }
   waiting();
@@ -571,7 +578,7 @@ async function observeRoom(){
   while(true){
     if(document.hidden){await wait(300);continue}
     const ticket=epoch,start=performance.now();
-    const aspect=clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
+    const aspect=displayAspect();
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -585,9 +592,11 @@ async function observeRoom(){
         const old=frame;
         frame=next;next=undefined;
         image.src=frame;image.hidden=false;
+        fit.stream(r.headers.get('X-Observer'),r.headers.get('X-Observer-Pose'),
+          decoded.naturalWidth/decoded.naturalHeight,requestedPose);
         if(old)URL.revokeObjectURL(old);
         sceneStatus('');
-      }else if(frame)waiting();
+      }else if(frame)waiting(true);
     }catch{
       if(ticket===epoch){clearFrame();sceneStatus('Reconnecting to the Mac’s live view…')}
       await wait(650);
@@ -633,6 +642,7 @@ async function watchOwner(){
     const start=performance.now();
     try{
       await nextState();
+      fit.refresh();
       refreshRig?.();
       refreshPhone();
       if(start-lastUI>650){
@@ -643,6 +653,7 @@ async function watchOwner(){
         }
       }
     }catch(e){
+      fit.finish();
       clearScreen();
       if(e.message==='HTTP 401'){
         localStorage.removeItem('paired');sessionStorage.removeItem(role);location.reload();return;
@@ -720,7 +731,7 @@ async function mount(){
   async function loadPortrait(){
     const fingerprint=s.portraitDigest;
     if(!fingerprint)return;
-    if(!source)sceneStatus('Loading Portrait…');
+    if(!source)sceneStatus(s.silk?'Loading Silk…':'Loading Portrait…');
     const compressed=await (await api('/model/portrait.gz')).arrayBuffer();
     const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',compressed));
     if(Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')!==fingerprint)
@@ -740,12 +751,12 @@ async function mount(){
   }
   let outfit='',busy=false;
   async function dress(){
-    const chosen=s.action==='change'&&s.progress>=.55?s.target:s.outfit;
+    const chosen=renderedOutfit(s);
     if(s.portraitDigest!==undefined&&s.portraitDigest!==portrait){
       location.reload();return;
     }
     if(portrait){
-      rig='Portrait · '+chosen;
+      rig=(s.silk?'Silk':'Portrait')+' · '+chosen;
       return;
     }
     if(busy||!s.models.includes(chosen)||outfit===chosen)return;
@@ -764,7 +775,23 @@ async function mount(){
     follow.enabled=lens==='follow';centerFollow=true;
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
   };
-  let drawn;
+  let drawn,clothUntil=0;
+  function fabric(command){
+    const which=source?command.lens:lens;
+    const camera=which==='follow'?close:cam;
+    if(!body.fabric)return false;
+    // Use the current pose and actual viewport, including camera parents.
+    camera.updateWorldMatrix(true,false);
+    scene.updateMatrixWorld();
+    const hit=body.fabric({...command,width:canvas.width,height:canvas.height},
+      camera,scene.children.filter(obj=>obj!==body.root));
+    if(hit||command.phase==='end')clothUntil=performance.now()+2200;
+    return hit;
+  }
+  const replay=fabricReplay(command=>fabric({...command,lens:s.observer?.lens}),message=>{
+    void api('/api/fabric',{method:'PUT',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(message)}).catch(()=>{});
+  });
   function draw(which,demand){
     const c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
     const aspect=canvas.width/canvas.height;
@@ -772,11 +799,14 @@ async function mount(){
     const h=which==='phone'?Math.min(canvas.height,canvas.width*16/9):canvas.height;
     if(c===eye){c.aspect=aspect;c.updateProjectionMatrix()}
     orbit.update();
-    if(drawn!==s){
+    if(drawn!==s||(!source&&(body.fabricHeld||performance.now()<clothUntil))){
       body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
       room.update(s,s.clock);setLens(phone,body,s);drawn=s;
     }
     if(demand)observerPose(demand,aspect);else if(c===close)track();
+    if(demand&&['room','follow'].includes(which)){
+      replay.read(s.fabric,demand.id,performance.now());
+    }
     const d=renderer.getPixelRatio();
     renderer.setViewport(0,0,canvas.width/d,canvas.height/d);
     renderer.setScissorTest(false);renderer.clear();
@@ -817,16 +847,18 @@ async function mount(){
     observerBusy=true;
     try{
       if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
-      const view=screenView||'',revision=s.roomRevision;
+      const view=screenView||'',revision=s.roomRevision,garment=renderedOutfit(s);
       const aspect=T.MathUtils.clamp(demand.aspect||1,.45,2.5);
       const w=Math.round(900*Math.min(aspect,1)),h=Math.round(900/Math.max(aspect,1));
       if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
       draw(demand.lens,demand);
       const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.86));
-      if(!frame||s.observer?.id!==demand.id||s.roomRevision!==revision||
+      if(!frame||s.observer?.id!==demand.id||s.roomRevision!==revision||renderedOutfit(s)!==garment||
           (screenView||'')!==view||(view&&!canShow()))return;
       await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(1800),
-        headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view}});
+        headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
+          'X-Observer-Outfit':garment,
+          'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect])}});
     }catch(e){
       // Expired demands and owner disconnects must never stall a shutter.
       if(!['HTTP 409','HTTP 404'].includes(e.message))console.warn(e);
@@ -852,6 +884,7 @@ async function mount(){
   if(!source){
     if(observing)return;
     sceneStatus('');
+    fit.local(fabric);
     refreshRig=dress;
     dress();
     requestAnimationFrame(display);
@@ -870,8 +903,10 @@ async function mount(){
       if(start-lastEye>1800 || lastRevision!==s.roomRevision){
         await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
       }
+      replay.expire(s.observer?.id,performance.now());
       if(s.observer)void observe(s.observer);
     }catch(e){
+      replay.release();
       clearScreen();
       console.warn(e);await wait(1250);
     }

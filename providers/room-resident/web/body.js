@@ -7,6 +7,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {closetPose} from './bedroom.js';
 import {selfieAim} from './optics.js';
+import {garmentControls,prepareLining} from './garments.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -462,8 +463,16 @@ export function buildBody(scene) {
     return install(gltf.scene,()=>bindSkin(gltf.scene,map));
   }
   async function loadPortrait(gltf,physics,kit){
-    ++version;
-    return install(gltf.scene,()=>bindPortrait(gltf,physics,kit));
+    const n=++version;
+    let prepared;
+    try{
+      prepared=await bindPortrait(gltf,physics,kit);
+    }catch(error){
+      releaseSkin(gltf.scene);
+      throw error;
+    }
+    if(n!==version){releaseSkin(gltf.scene);return null}
+    return install(gltf.scene,()=>prepared);
   }
   // A bad field file can fail on the first deformation. Keep the previous
   // model until the new model is fully dressed and has solved a frame.
@@ -483,7 +492,12 @@ export function buildBody(scene) {
     return rig.names;
   }
   update({});
-  return {root,phone,screen,eyes,update,loadModel,loadPortrait};
+  return {root,phone,screen,eyes,update,loadModel,loadPortrait,
+    get fabricReady(){return !!rig?.fabric},
+    get fabricHeld(){return !!rig?.fabric?.held},
+    fabric(command,camera,occluders=[]){
+      return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
+    }};
 }
 
 // Release GPU allocations on repeated outfit swaps in the always-on loop.
@@ -707,7 +721,7 @@ function ground(joints,pose){
   hips.y=max(.15,hips.y-min(0,height)-pose*max(0,height));
 }
 
-function bindPortrait(gltf,physics,kit){
+async function bindPortrait(gltf,physics,kit){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
   const list=parts(model),systems=new Set(list.map(item=>item.k));
@@ -715,6 +729,7 @@ function bindPortrait(gltf,physics,kit){
     if(!systems.has(key))throw Error('Missing Portrait mesh '+key);
   }
   const skin=bindSkin(model,{},true);
+  prepareLining(kit,list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
   const joints=sim.joints,face=sim.lip;
   if(!face?.morphTargetInfluences)throw Error('Missing Portrait expression mesh');
@@ -722,25 +737,38 @@ function bindPortrait(gltf,physics,kit){
   const rest=Object.values(joints).map(b=>[b,b.position.clone(),b.quaternion.clone()]);
   for(const {o,k} of list){
     o.visible=false;
-    o.material.roughness=k.startsWith('Hair') ? .71 : /^(Skin|Covered|Surface|Arms)/.test(k) ? .69 : .81;
+    if(k!=='Foundation')o.material.roughness=k.startsWith('Hair') ? .71 : /^(Skin|Covered|Surface|Arms)/.test(k) ? .69 : .81;
   }
   if(face.material.map)face.material.map.anisotropy=4;
+  const facial=await kit.createRoomFace?.({model,sim,list});
+  const fabric=garmentControls(kit,sim);
 
-  let currentOutfit,currentHair,previousTime;
+  let currentHair,previousTime,currentLayers,previousChange,previousProgress;
   function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
     if(!Object.hasOwn(wardrobe,outfit))outfit='Pink';
     const style=state.action==='hair'&&state.progress>=.55?state.target:state.hair;
     const hair=style==='HairLoose'?'HairLoose':'HairBraid';
-    const change=outfit!==currentOutfit||hair!==currentHair;
+    const pieces=fabric?.layers(state,outfit)??wardrobe[outfit];
+    const layers=pieces.join('|');
+    const change=layers!==currentLayers||hair!==currentHair;
+    // The garment solvers initialize each newly visible pattern. A global
+    // reset here would also discard the other layer's drape and velocity.
+    const sequence=fabric&&state.action==='change'?
+      JSON.stringify([state.actionId,state.outfit,state.target]):null;
+    const continuing=sequence!==null&&sequence===previousChange&&hair===currentHair&&
+      state.progress>=previousProgress;
+    previousChange=sequence;
+    previousProgress=state.progress;
     if(change){
-      // Show a complete look on a single skeleton, including shared pieces.
-      const visible=new Set([...whole,hair,...wardrobe[outfit]]);
+      const visible=new Set([...whole,hair,...pieces]);
       for(const {o,k} of list)o.visible=visible.has(k);
-      currentOutfit=outfit;currentHair=hair;
+      facial?.show();
+      currentHair=hair;currentLayers=layers;
     }
 
     // Reconstruct the room IK before applying offsets. No unmentioned digit,
     // spine, cloth driver or expression carries over from a previous action.
+    kit.restoreReach?.(sim);
     for(const [b,p,q] of rest)setPose(b,p,q);
     face.morphTargetInfluences.fill(0);
     skin.apply(body,makeup,phone,hold,tap);
@@ -794,21 +822,38 @@ function bindPortrait(gltf,physics,kit){
       setDigit('Index'+side,weight,-2.37,-4.69,-2.78,-3.13);
       for(const name of ['Middle','Ring','Little'])setDigit(name+side,weight,45,62,30,0);
     }
-    editor.apply();
-    if(motion||pose)ground(joints,pose);
-
     const coat=outfit==='Blush',elapsed=time-previousTime;
-    const reset=change||elapsed<0||elapsed>.3;
-    const dt=reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15);
+    const reset=(change&&!continuing)||elapsed<0||elapsed>(fabric?1.5:.3);
+    const dt=fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15));
     previousTime=time;
-    // The default shoulder separation can move a planted hand several cm.
-    // Keep the IK solution for precise contacts, then solve tissue and cloth.
-    sim.contact=!(hold||tap||['pick_up','put_down','switch_lamp','change','apply','remove','open_closet','close_closet'].includes(action));
-    sim.pose(dt,reset,coat);
-    sim.contact=true;
-    sim.integrate(dt,reset);
-    sim.handFrame=motion?frame:540;
-    sim.deform(true,coat);
+    // Silk writes free vertices directly in the same frame as its joint
+    // matrices. Apply the room transform just once, after all contacts,
+    // including the face, hair, hand probes and clothing have been solved.
+    const auto=model.matrixWorldAutoUpdate;
+    if(fabric){
+      model.matrixWorldAutoUpdate=false;
+      model.matrixWorld.identity();
+      model.updateMatrixWorld(true);
+    }
+    try{
+      fabric?.prepare(state,outfit,t);
+      editor.apply();
+      if(motion||pose)ground(joints,pose);
+      // Preserve a planted hand through the shoulder-separation pass.
+      sim.contact=!(hold||tap||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
+      sim.pose(dt,reset,coat);
+      sim.contact=true;
+      sim.integrate(dt,reset);
+      sim.handFrame=motion?frame:540;
+      sim.deform(true,coat);
+      facial?.apply(state,time);
+      fabric?.finish(state,t,dt);
+    }finally{
+      if(fabric){
+        model.matrixWorldAutoUpdate=auto;
+        model.updateMatrixWorld(true);
+      }
+    }
 
     // Use the final head transform, including torso, neck and gaze edits.
     const head=joints.Head,parent=model.parent;
@@ -816,5 +861,5 @@ function bindPortrait(gltf,physics,kit){
     const p=parent.worldToLocal(head.getWorldPosition(V()));
     setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
   }
-  return {...skin,wardrobe,apply};
+  return {...skin,wardrobe,apply,fabric};
 }

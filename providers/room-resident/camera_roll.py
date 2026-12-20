@@ -1,4 +1,5 @@
 """Immutable shutter records. The Android receipt and its render request commit together."""
+from copy import deepcopy
 import json
 import re
 from pathlib import Path
@@ -7,13 +8,14 @@ CAPTURES = ('photo', 'video')
 FPS = 24
 # Nothing from the conversation, screen, task or inference needs to leave the room.
 FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair',
-          'makeup','room','roomRevision','lamp','hour','clock','portrait')
+          'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
+          'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes')
 
 
 def exposure(frame, action, digest, models):
     kind = action['action']
     video = kind == 'video'
-    state = {k:frame[k] for k in FIELDS if k in frame}
+    state = {k:deepcopy(frame[k]) for k in FIELDS if k in frame}
     if video:
         # The shutter receipt is for the final recorded frame. Replay the
         # interval at the simulation's clock, independent of viewfinder FPS.

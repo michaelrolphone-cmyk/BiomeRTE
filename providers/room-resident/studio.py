@@ -70,7 +70,7 @@ class FrameFeed(BaseHTTPRequestHandler):
         if self.headers.get('Host')!='127.0.0.1:'+str(s.server_port):return self.reply(403)
         if self.command=='GET':
             if p=='/':return self.reply(200,PAGE,'text/html')
-            if p in ('/film.js','/optics.js','/bedroom.js','/body.js'):
+            if p in ('/film.js','/optics.js','/bedroom.js','/body.js','/garments.js'):
                 return self.static(HERE/'web',p[1:])
             if re.fullmatch(r'/three/[a-zA-Z0-9._/-]+\.js',p):
                 return self.static(HERE/'node_modules'/'three',p[7:])
@@ -119,6 +119,18 @@ class Interrupted(Exception):pass
 
 class CameraError(Exception):
     """User-facing error, never include private file paths or input data."""
+
+
+def capture_models(models,digest):
+    """A queued exposure keeps the private model it had at the shutter."""
+    if digest is None:
+        return models
+    if isinstance(digest,str) and re.fullmatch('[0-9a-f]{64}',digest):
+        for folder in (models,models/'releases'/digest):
+            cast=folder/'portrait.gz'
+            if cast.is_file() and hmac.compare_digest(hashlib.sha256(cast.read_bytes()).hexdigest(),digest):
+                return folder
+    raise CameraError('The original 3D model release is unavailable. Restore that release to retry.')
 
 
 @contextlib.contextmanager
@@ -201,10 +213,7 @@ def render(data,plan,work,stop,progress):
     chrome=command('chromium',[os.getenv('CHROME'),CHROME,shutil.which('google-chrome')])
     blender=command('blender',[os.getenv('ROOM_BLENDER'),data.parent/'studio'/BLENDER,Path('/Applications')/BLENDER])
     for name in ('ffmpeg','ffprobe'):command(name)
-    if plan.get('portraitDigest'):
-        cast=data/'models'/'portrait.gz'
-        if not cast.is_file() or not hmac.compare_digest(hashlib.sha256(cast.read_bytes()).hexdigest(),plan['portraitDigest']):
-            raise CameraError('The original 3D model release is unavailable. Restore that release to retry.')
+    models=capture_models(data/'models',plan.get('portraitDigest'))
     ext=frame_extension(work,plan['frames'])
     count=progress_count(work,ext=ext)
     if count==plan['frames']:return True
@@ -215,7 +224,7 @@ def render(data,plan,work,stop,progress):
     (work/'yield').unlink(missing_ok=True)
     settings=dict(plan,resume=count,device=os.environ.get('ROOM_STUDIO_DEVICE','AUTO'))
     (work/'plan.json').write_text(json.dumps(settings))
-    with feed(work,plan,data/'models') as channel, tempfile.TemporaryDirectory(dir=work,ignore_cleanup_errors=True) as profile, \
+    with feed(work,plan,models) as channel, tempfile.TemporaryDirectory(dir=work,ignore_cleanup_errors=True) as profile, \
          (work/'render.log').open('wb') as log:
         web=[chrome,'--headless=new','--no-first-run','--disable-extensions','--disable-gpu','--disable-accelerated-2d-canvas','--disable-software-rasterizer',
              '--no-default-browser-check','--disable-sync','--disable-background-networking',

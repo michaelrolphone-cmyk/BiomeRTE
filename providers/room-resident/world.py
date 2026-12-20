@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from copy import deepcopy
 from datetime import datetime
 
 import performance
@@ -14,7 +15,8 @@ import camera_roll as roll
 import vault
 import phone_tasks as tasks
 import phone_control as android
-from room_style import ORIGINAL, apply_style, plan_style
+from room_style import (COSMETIC_FIELDS, EXPRESSION_FIELDS, EXPRESSIONS, ORIGINAL,
+                        PALETTES, appearance_patch, apply_style, palette, plan_style)
 
 # x,z,yaw in metres and radians. Local +Z is forward.
 PI = math.pi
@@ -27,12 +29,15 @@ PLACES = {
 # Inflated footprint includes a 24 cm radius on each side.
 BED = (-3, -.78, -2.5, .08)
 DURATION = dict(memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
+                adjust=3.6, express=.5,
                 close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
 NATIVE = {'read', 'text', *roll.CAPTURES}
 PHONE = NATIVE | {'phone'}
 OUTFITS = ['rose','sage','indigo']
 MAKEUP = ['coral','berry']
+LOOK_ACTIONS = ('express', 'apply', 'remove')
+STYLE_ACTIONS = (*LOOK_ACTIONS, 'adjust', 'change', 'hair')
 def angle(a):
     return math.atan2(math.sin(a), math.cos(a))
 
@@ -68,6 +73,8 @@ def _physical(s,online=True,render=True):
     a['memory']=vault.OPS
     if (s.get('phoneTask') or {}).get('status')=='active': a['phone_result']=['complete','help']
     a['style_room'] = ['custom', 'original']
+    if s.get('silk'):
+        a['express'] = [*EXPRESSIONS, 'custom']
     if s.get('priorStyle'): a['style_room'].append('previous')
     if s['posture']=='lying': return a
     def turn(name):
@@ -92,10 +99,11 @@ def _physical(s,online=True,render=True):
         a['put_down' if s['phoneHeld'] else 'pick_up']=[]
         a['switch_lamp']=[]
         if not s['phoneHeld']:
-            a['apply']=MAKEUP
-            if s['makeup']!='none': a['remove']=[]
+            a['apply']=[*MAKEUP,'custom'] if s.get('silk') else MAKEUP
+            if s['makeup']!='none' or (s.get('silk') and s.get('makeupStrokes')): a['remove']=[]
     if s.get('portrait'):
         if not s['phoneHeld']:
+            if s.get('silk'): a['adjust']=performance.adjustments(s['outfit'])
             if at('mirror') or at('rug'): a['pose']=performance.POSES
             if at('rug'): a['dance']=list(performance.DANCES)
             if at('vanity'): a['hair']=_hair(s)
@@ -123,18 +131,27 @@ def affordances(s,online=True,render=True):
         a.update(pose=performance.POSES,dance=list(performance.DANCES),
                  change=_changes(s),hair=_hair(s))
         if s['posture']!='sitting': a['sit']=[]
+        if s.get('silk'):
+            a.update(adjust=performance.adjustments(s['outfit']),apply=[*MAKEUP,'custom'])
+            if s['makeup']!='none' or s.get('makeupStrokes'): a['remove']=[]
     return a
 
 _BODY=('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair')
 
 def _routine(s,decision,now):
     k=decision['action']
-    target=decision['target'] if k!='sit' else ''
+    target=decision.get('target','') if k not in ('sit','remove') else ''
     sim=dict(s)
     phases=[]
     elapsed=0.
+    # Only choreographed makeup changes take ownership of the cosmetics.
+    # Other routines leave direct owner face edits intact across every phase.
+    fields = _BODY + COSMETIC_FIELDS if k in ('apply','remove') else _BODY
     def position():
-        return {name:sim[name] for name in _BODY}
+        # Earlier phases inherit the live drawing. Store only the cleared
+        # canvas after removal instead of saving all the points in every step.
+        return {name:sim[name] for name in fields
+                if name!='makeupStrokes' or sim[name] is not s[name]}
     def add(d):
         nonlocal elapsed
         a=motion(sim,d,now+elapsed,_direct=True)
@@ -157,9 +174,9 @@ def _routine(s,decision,now):
         if k=='change':
             go('closet')
             if not s['closetOpen']: add(dict(action='open_closet'))
-        elif k=='hair': go('vanity')
+        elif k in ('hair','apply','remove'): go('vanity')
         elif k=='dance': go('rug')
-        elif 'pose' not in _physical(sim): go('mirror')
+        elif k=='pose' and 'pose' not in _physical(sim): go('mirror')
         add(decision)
         if k=='change' and not s['closetOpen']: add(dict(action='close_closet'))
         if s['phoneHeld']:
@@ -181,12 +198,26 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False):
     style = plan_style(s, decision) if k == 'style_room' else {}
     if style: arg = style['target']
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
-    if not _direct and s.get('portrait') and k in ('change','hair','pose','dance','sit'):
+    routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust','apply','remove'))
+    if not _direct and s.get('portrait') and routine:
         return _routine(s,decision,now)
     dur=DURATION.get(k,0)
     poses=[]
     x,z,h=s['x'],s['z'],s['yaw']
-    if k=='video':
+    if s.get('silk') and k in LOOK_ACTIONS:
+        if k=='express':
+            patch={key:decision[key] for key in ('faceChannels','expressionStrength') if key in decision}
+            if arg!='custom': patch['expression']=arg
+        else:
+            patch={'makeup':'none' if k=='remove' else arg}
+            if k=='remove': patch['makeupStrokes']=[]
+            if 'makeupLayers' in decision: patch['makeupLayers']=decision['makeupLayers']
+        style['lookTarget']=appearance_patch(s,patch)
+    elif k=='change' and s.get('silk'):
+        # Silk's garment rig uses the shared normalized progress and transfers
+        # the outfit at .55. Leave time for the reach, pull and final smoothing.
+        dur=12.
+    elif k=='video':
         seconds=decision.get('seconds',4)
         if type(seconds)!=int: raise ValueError('Use a whole number of seconds')
         style={'seconds':max(1,min(30,seconds))}
@@ -243,6 +274,8 @@ def sample(s,now):
         return result
     result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview')}
     result['room'] = s['room'].copy()
+    for key in ('faceChannels','makeupLayers','makeupStrokes'):
+        if key in s: result[key]=deepcopy(s[key])
     result.pop('priorStyle', None)
     dt=datetime.fromtimestamp(now).astimezone()
     result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
@@ -259,6 +292,8 @@ def sample(s,now):
             result['phoneApproval']=dict(id=a['id'],summary=a['approval'])
     if a['action'] == 'style_room':
         result.update(roomTarget=a['roomTarget'].copy(), lampTarget=a['lampTarget'])
+    if 'lookTarget' in a:
+        result.update({k+'Target':deepcopy(v) for k,v in a['lookTarget'].items()})
     elapsed=max(0,now-a['start'])
     result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
     if a['action'] in roll.CAPTURES:
@@ -290,6 +325,7 @@ def reduce_motion(s,now):
     elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
     elif k=='change': s['outfit']=t
     elif k=='hair': s['hair']=t
+    elif 'lookTarget' in a: s.update(a['lookTarget'])
     elif k=='apply': s['makeup']=t
     elif k=='remove': s['makeup']='none'
     elif k == 'style_room': return apply_style(s, a)
@@ -302,7 +338,7 @@ def reduce_motion(s,now):
 
 class World:
     """All mutations are serialized. The receipt and its effect share a transaction."""
-    def __init__(self,path,now=None,*,portrait=False):
+    def __init__(self,path,now=None,*,portrait=False,silk=False):
         self.lock=threading.RLock()
         self.db=sqlite3.connect(path,check_same_thread=False)
         self.db.row_factory=sqlite3.Row
@@ -324,7 +360,16 @@ class World:
         # Add only the room settings, retaining that action and its original ID.
         self.s.setdefault('room', ORIGINAL.copy())
         self.s.setdefault('roomRevision', 'base')
+        portrait=portrait or silk
         self.s['portrait']=portrait
+        self.s['silk']=silk
+        if silk:
+            self.s.setdefault('expression','Rest')
+            self.s.setdefault('expressionStrength',1.)
+            self.s.setdefault('faceChannels',{})
+            self.s.setdefault('makeupStrokes',[])
+            if 'makeupLayers' not in self.s:
+                self.s['makeupLayers']=palette(self.s['makeup'] if self.s['makeup'] in PALETTES else 'none')
         self.s.setdefault('hair','HairBraid')
         # Carry the existing wardrobe across a private model upgrade or rollback.
         mapping=({'rose':'Pink','sage':'Blush','indigo':'Stripe'} if portrait else
@@ -406,6 +451,49 @@ class World:
         row=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(t['request'],)).fetchone()
         return row[0] if row else ''
 
+    def style(self,data,now,*,cycle=None):
+        """Apply owner controls directly, or start a validated physical gesture."""
+        with self.lock,self.db:
+            if not self.s['silk']:
+                raise ValueError('These controls require the Silk model')
+            if not isinstance(data,dict):
+                raise ValueError('Supply a look or a styling action')
+            self.tick(now)
+            current=(self.s['activity'] or {}).get('action')
+            if 'action' not in data:
+                patch=appearance_patch(self.s,data)
+                if (current in roll.CAPTURES or
+                        current=='express' and 'expression' in patch or
+                        current in ('apply','remove') and patch.keys() & set(COSMETIC_FIELDS)):
+                    raise ValueError('Wait for the current capture or styling action to finish')
+                if any(self.s[k]!=v for k,v in patch.items()):
+                    self.s.update(patch)
+                    self.s['roomRevision']=uuid.uuid4().hex
+                    self.frame_seen=self.frame_action=None
+                    self.persist()
+                return dict(ok=True,roomRevision=self.s['roomRevision'])
+            action=data['action']
+            if action not in STYLE_ACTIONS:
+                raise ValueError('Choose a styling action')
+            allowed={'action','target'}
+            if action=='express': allowed.update(('faceChannels','expressionStrength'))
+            if action=='apply': allowed.add('makeupLayers')
+            if data.keys()-allowed:
+                raise ValueError('Unexpected styling action fields')
+            if self.s['paused']:
+                raise ValueError('Resume the room to start a movement')
+            if current and current!='wait':
+                raise ValueError('Wait for the current action to finish')
+            if current=='wait':
+                # An invalid request must not interrupt the existing activity.
+                motion(self.s,data,now)
+                self.finish(now)
+            if cycle and not cycle.ready(self):
+                raise ValueError('The previous action is still settling')
+            uid=self.begin(data,now)
+            if cycle: cycle.record(self.s['activity'])
+            return dict(ok=True,actionId=uid)
+
     def begin(self,d,now):
         with self.lock,self.db:
             s=self.s
@@ -454,7 +542,8 @@ class World:
             s['last']=reduce_motion(s,now)
             if s['activity'].get('limitedPose'):
                 s['last']+=' (joint limits applied)'
-            if s['activity']['action'] in ('style_room', 'switch_lamp'):
+            if (s['activity']['action'] in ('style_room', 'switch_lamp')
+                    or (s.get('silk') and s['activity']['action'] in STYLE_ACTIONS)):
                 s['roomRevision'] = s['activity']['id']
                 self.frame_seen = self.frame_action = None
         # The readable journal may use a display label such as "Android
@@ -467,7 +556,7 @@ class World:
                 tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):
             tasks.learn(s.get('phoneTask'),self.vault,now)
-        if not error and a['action'] in ('change','dance','hair','style_room','pose'):
+        if not error and a['action'] in ('change','dance','hair','style_room','pose','adjust','apply','remove'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
         if a['action'] in roll.CAPTURES:
@@ -763,6 +852,9 @@ class World:
             s=self.s
             p=sample(s,s['pauseTime'] if s['paused'] else now)
             if s['portrait']: p['wardrobe']=performance.WARDROBE.copy()
+            if s['silk']:
+                p['expressionNames']=list(EXPRESSIONS)
+                p['adjustments']=performance.adjustments(p['outfit'])
             p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=self.choices(now) if not s['activity'] else {})
             return p
@@ -770,6 +862,9 @@ class World:
     def observe(self,now):
         with self.lock:
             p=self.snapshot(now)
+            strokes=p.pop('makeupStrokes',None)
+            p.pop('makeupStrokesTarget',None)
+            if strokes: p['makeupStrokeCount']=len(strokes)
             p.pop('roomRevision')
             p.pop('handset',None)
             p.pop('phoneApproval',None)

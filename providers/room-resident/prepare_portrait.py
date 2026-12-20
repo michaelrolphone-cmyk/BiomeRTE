@@ -1,4 +1,4 @@
-"""Build a private runtime from the trusted Portrait viewer export.
+"""Build a private runtime from a trusted Portrait, Silk, Dance or Tempo export.
 
 Run after restore.py, refine.py and export.py in the supplied source directory.
 The room uses the exterior, both performances and the original live solvers.
@@ -16,7 +16,12 @@ export {JointPose} from './joints.js'
 export {Editor,segments} from './editor.js'
 export {whole,wardrobe} from './wardrobe.js'
 """
-INTERNAL = ('Fat','Bones','Muscles','Fibers','Tendons','Ligaments')
+SILK = """export {dragPlane} from './drag18.js'
+export {splitBase,jersey,applyLining} from './lining17.js'
+export {poseReach,restoreReach,reachGrip,posePinch} from './reach15.js'
+export {groupFor} from './contact15.js'
+"""
+INTERNAL = ('Fat','Bones','Muscles','Fibers','Tendons','Ligaments','Pulmonary')
 
 
 def exterior(source):
@@ -106,8 +111,17 @@ def main():
     args=parser.parse_args()
     folder=args.output.resolve()
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-    runtime=subprocess.check_output([args.esbuild,'--bundle','--format=esm','--external:three'],
-                                    input=ENTRY.encode(),cwd=args.source)
+    entry=ENTRY
+    flags=[args.esbuild,'--bundle','--format=esm','--external:three']
+    silk=(args.source/'hair18.js').is_file()
+    if silk:
+        brush = Path(__file__).resolve().parent/'web'/'brush.js'
+        entry+='import {drawStrokes} from '+json.dumps(str(brush))+'\n'
+        entry+=SILK+Path(__file__).with_name('portrait_face.js').read_text()
+        if (args.source/'traction19.js').is_file():
+            entry+="\nexport {materialPoint} from './drag18.js'\n"
+        flags+=['--loader:.gz=base64','--loader:.png=base64','--minify-whitespace']
+    runtime=subprocess.check_output(flags, input=entry.encode(),cwd=args.source)
     glb=exterior((args.source/'all.glb').read_bytes())
     field=(args.source/'field.dat').read_bytes()
     if len(runtime)<1000 or len(field)<1024: raise ValueError('Incomplete simulation')
@@ -117,6 +131,12 @@ def main():
         for block in [glb,field,runtime]: archive.write(block)
     digest=hashlib.sha256(path.read_bytes()).hexdigest()
     (folder/'portrait.sha256').write_text(digest+'\n')
+    # Bind optional controls to this exact private kit, including on rollback.
+    if silk:
+        (folder/'face.png').write_bytes((args.source/'tex16'/'skin.png').read_bytes())
+        (folder/'silk.sha256').write_text(digest+'\n')
+    else:
+        (folder/'silk.sha256').unlink(missing_ok=True)
     print(path.name,path.stat().st_size,digest)
     print('runtime',hashlib.sha256(runtime).hexdigest())
 

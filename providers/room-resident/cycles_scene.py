@@ -210,6 +210,29 @@ def _material(spec, mesh, images, wet):
         return mat
 
     layer = (m.get('system') or label).lower()
+    # Silk splits out the oral cavity, eyes, lids and enamel. Keep their
+    # vertex tint and authored smooth surfaces out of the woven-cloth finish.
+    if label == 'Ivory jersey':
+        layer = 'jersey'
+    if label.startswith(('Globe.', 'Upper waterline.', 'Lower waterline.')):
+        assign('IOR', 1.376)
+        assign('Roughness', .16)
+        assign('Coat Weight', .6)
+        assign('Coat Roughness', .08)
+        return mat
+    if label.startswith(('Upper lashes.', 'Lower lashes.', 'Lash line.')):
+        assign('Roughness', .46)
+        return mat
+    if label in ('Upper teeth','Lower teeth','Upper gum','Lower gum','Tongue','Mouth lining'):
+        enamel = label.endswith('teeth')
+        assign('IOR', 1.54 if enamel else 1.4)
+        assign('Roughness', .29 if enamel else .42)
+        assign('Subsurface Weight', .1 if enamel else .2)
+        assign('Subsurface Scale', .00055 if enamel else .0012)
+        shader.subsurface_method = 'BURLEY'
+        assign('Coat Weight', .24)
+        assign('Coat Roughness', .18)
+        return mat
     if layer.startswith('hair'):
         assign('Roughness', .43)
         if 'Strand' in mesh.uv_layers:

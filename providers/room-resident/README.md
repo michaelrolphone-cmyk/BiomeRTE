@@ -133,16 +133,55 @@ The server certificate is self-signed. Verify its SHA-256 fingerprint through a 
 
 The Mac installation keeps private data in `~/.local/share/biome-room/data`. The SQLite database contains state, memories, messages, camera previews and render settings. Finished originals and posters live in `Gallery` under that directory. The camera roll displays the newest 24 captures and keeps older renders on disk. Shared media remains linked from the conversation. An unshared photo without a render job is replaced on recapture. The live camera feed stays in memory. The private controller keeps two runs and bounded wait and event histories. Back up the data directory while stopped. Treat the entire directory, guest volume, browser profile and signing material as private.
 
-### Portrait
+### Silk and Portrait
 
-The resident uses the installed Portrait model when its private release passes the checksum check. Try “Put on your ivory outfit and show me the second dance,” “Wave, then sit on the bed” or “Tilt your head 15 degrees toward your shoulder and raise your left arm.” She chooses one action at a time. **Follow** tracks her at close range. Drag to orbit and pinch or scroll to change the distance. **Activity** shows her current outfit, hairstyle, action, planned sequence and any pose angles.
+A verified Silk kit adds physical fabric controls and a fully articulated face to the Portrait skeleton. Older private kits keep their original controls. Try “Put on your ivory outfit and show me the second dance,” “Wave, then sit on the bed” or “Tilt your head 15 degrees toward your shoulder and raise your left arm.” She chooses one action at a time. **Follow** tracks her at close range. Drag to orbit and pinch or scroll to change the distance. **Activity** shows her current outfit, hairstyle, action, planned sequence and any pose angles.
 
 - `pose` supports wave, open_arms, reach, stretch, frame_face, look_back, balance and custom. She can specify local offsets across 27 groups and 81 axes, including each finger. A focused local inference refines custom poses. The world checks ranges and array lengths before any movement. Pose durations run from 2 to 30 seconds.
 - `dance` plays the supplied Dance or Steps performance for 10 or 8 seconds on the rug. Choreography drives the skeleton and facial channels. The supplied mechanics and joint solvers deform the visible surfaces. **Her view** follows the resulting head transform.
-- `change` selects Pink, Blush, Berry, Stripe, Ivory, Swim, Sport, Short or Studio. The closet uses lightweight hanging versions of each garment. The selected outfit becomes visible on the shared rig during the reach. `hair` selects HairBraid or HairLoose at the vanity.
+- `change` selects Pink, Blush, Berry, Stripe, Ivory, Swim, Sport, Short or Studio. The closet uses lightweight hanging versions of each garment. She retrieves the new look from the rail, gathers the garment in her hands and lets the fabric settle. With separates, she changes the upper layer first. `hair` selects HairBraid or HairLoose at the vanity.
 - She can sit from across the room. When a chosen activity needs free hands, the planner stands her up if needed, walks her to the vanity to put down a held phone and retrieves it afterward. A phone already on the vanity stays there. Motion phases use the normal navigation and reach constraints. The saved sequence has a single workflow action ID. Pausing and resuming does not issue new handset commands.
 
-Clothing changes exchange complete looks during a gesture. They do not simulate pulling fabric over each limb. Extreme combinations can intersect. The local model can misinterpret a direction or omit details. The pose controls and the rendered result are both visible in the owner view.
+#### Using the interactive wardrobe
+
+- In **Room** or **Follow**, orbit and zoom to the garment, tap **Fabric**, then hold a visible fold. Drag and release. Use **Done** to return to camera controls. On mobile the Mac uses the same camera and aspect ratio as the displayed frame. The brief framing message means the camera is settling. For a sleeve, try the Blush pullover, grip the ribbed edge and slide toward the elbow. Friction can keep it gathered. The inner jersey is fixed and opaque.
+- In **Style → Wardrobe** choose a look, hair, or a motion available for the current garment. The resident can also act on requests such as “Put on Blush and push up your left sleeve.” Pink, Berry, Stripe and Ivory let her crouch to adjust one trouser cuff or both together. Resume the room before asking for movement.
+- **Expression** has a neutral face and 14 expressions, strength and 42 individual controls. **Makeup** offers palettes, six separately tinted layers and a freehand brush on the face map. Loaded brush strokes use that same map in the room and in the photo studio. Save and load facial looks as JSON. Brush limits are 64 strokes and 900 sampled points.
+- Styles survive a restart. A grip, its pointer coordinates and individual folds live in the active simulation only. Android streams the Mac simulation. Desktop WebGL simulates its own cloth. Changing models and large jumps in the animation clock reinitialize the solver. On interrupted mobile input a grip expires after three seconds, even when the video stream remains open.
+- Motion uses arm and finger targets, hand contact, a staged transfer and gravity-driven settling over a fitted base. It approximates changing clothes. It does not thread each limb through a separate opening. Tight bends and overlapping layers can still intersect. Original Portrait releases switch whole looks during the reach.
+
+#### Prepare a private Tempo, Dance or Silk release
+
+Use a fresh private copy of the matching source and offline viewer. Verify the source checksums and review the scripts before running them. Use the source's Node dependencies, Python with NumPy and SciPy, and the Room provider checkout.
+
+```sh
+umask 077
+room="$PWD"
+cd "$SILK_SOURCE"
+sha256sum -c SHA256SUMS
+npm install
+# Use the corresponding offline viewer. Tempo includes its fitted surfaces.
+if test -f restore20.py; then
+    python3 from_viewer14.py ../Tempo.html
+    python3 restore20.py
+    python3 validate20.py
+else
+    # For Dance use the matching '../Dance(1).html' instead of ../Silk.html.
+    python3 from_viewer14.py ../Silk.html
+    python3 boundary17.py
+    python3 material17.py
+    python3 organ17.py
+fi
+python3 pack16.py
+python3 "$room/prepare_portrait.py" "$PWD" "$PRIVATE_STAGE"
+cd "$room"
+PORTRAIT_PACK="$PRIVATE_STAGE/portrait.gz" node --test tests/*.test.mjs
+python3 -m unittest discover -s tests
+```
+
+Tempo supplies the revised body, support field, garment panels and hair guides. It preserves the joint animation from Dance. Both solvers trace the touched triangle to the particles in that fold, even when two trouser legs are close together. During a change the solver keeps the motion of each layer that stays on.
+
+Deploy the matching portrait.gz, portrait.sha256, silk.sha256 and face.png together under the private models directory, keeping the old portrait.gz in `models/releases/<old digest>/` for pending camera jobs. The digest in silk.sha256 enables the extra controls only for that exact pack. Restart using install_mac.py and reload owner views. Do not commit models, textures, prepared runtime code or saved looks.
 
 ### Install a private Portrait release
 

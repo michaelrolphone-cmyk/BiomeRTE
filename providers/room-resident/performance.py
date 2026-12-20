@@ -12,6 +12,20 @@ WARDROBE = {
     'Studio': 'Studio kit',
 }
 OUTFITS = list(WARDROBE)
+
+
+def adjustments(outfit):
+    """Only list grips supported by the garment currently being worn."""
+    choices = ['hem', 'smooth']
+    if outfit != 'Swim':
+        choices.append('waist')
+    if outfit == 'Blush':
+        choices.extend(('left_cuff', 'right_cuff'))
+    if outfit in ('Pink', 'Berry', 'Stripe', 'Ivory'):
+        choices.extend(('left_trouser_cuff', 'right_trouser_cuff', 'both_trouser_cuffs'))
+    return choices
+
+
 # The two recorded tracks occupy frames 0–299 and 300–539 at 30 fps.
 DANCES = {'Dance': 300 / 30, 'Steps': 240 / 30}
 
