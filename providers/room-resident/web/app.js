@@ -706,6 +706,9 @@ async function observeRoom(){
   refreshRig=updateTexture=undefined;
   rig=s.silk?'Silk · Mac':'Mac · Live';
   const image=$('#observer'),world=$('#world');
+  // A per-document scheduling key, never an authorization credential.
+  const viewer=Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    b=>b.toString(16).padStart(2,'0')).join('');
   $('#view').hidden=true;
   const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const fingers=new Map();
@@ -800,7 +803,7 @@ async function observeRoom(){
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({lens,yaw,pitch,zoom,aspect,waitForFrame:true})});
+        body:JSON.stringify({viewer,lens,yaw,pitch,zoom,aspect,waitForFrame:true})});
       if(ticket!==epoch)continue;
       const id=r.headers.get('X-Observer'),view=r.headers.get('X-View')||'';
       if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
@@ -834,7 +837,7 @@ async function observeRoom(){
       }
       await wait(650);
     }finally{if(next)URL.revokeObjectURL(next)}
-    await wait(Math.max(10,100-(performance.now()-start)));
+    await wait(Math.max(10,180-(performance.now()-start)));
   }
 }
 function clearScreen(){
@@ -1084,7 +1087,10 @@ async function mount(){
     renderer.setViewport((canvas.width-w)/2/d,(canvas.height-h)/2/d,w/d,h/d);
     // Use the private kit's fine strand and skin pass on close-ups.
     // Keep the direct path for wide views and letterboxed phone frames.
-    const paint=()=>paintPortrait && (c===close || (c===phone&&w===canvas.width&&h===canvas.height))
+    // Under pressure, avoid allocating another multisample target for
+    // each background preview. Preserve the full pass at the shutter.
+    const fine=!source||!s.observer||s.shutter||observerSize>640;
+    const paint=()=>fine && paintPortrait && (c===close || (c===phone&&w===canvas.width&&h===canvas.height))
       ? paintPortrait(scene,c,true) : renderer.render(scene,c);
     if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,paint);
     paint();
@@ -1122,10 +1128,9 @@ async function mount(){
     c.position.copy(control.target).add(delta.setFromSpherical(polar));
     c.lookAt(control.target);c.aspect=aspect;c.updateProjectionMatrix();
   }
-  let observerBusy=false,observerSize=900;
+  let observerSize=640,fastFrames=0;
   async function observe(demand){
-    if(observerBusy||!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
-    observerBusy=true;
+    if(!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
     try{
       if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
       const revision=s.roomRevision,garment=renderedOutfit(s);
@@ -1135,19 +1140,20 @@ async function mount(){
       if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
       const view=draw(demand.lens,demand);
       const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.86));
+      const elapsed=performance.now()-start;
+      if(elapsed>500)observerSize=512;
+      fastFrames=elapsed<140?fastFrames+1:0;
+      if(fastFrames>=8){observerSize=observerSize<640?640:900;fastFrames=0}
       if(!frame||s.observer?.id!==demand.id||s.roomRevision!==revision||renderedOutfit(s)!==garment||
           (view&&(screenView!==view||!canShow())))return;
       await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(5500),
         headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
           'X-Observer-Outfit':garment,
           'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect])}});
-      const elapsed=performance.now()-start;
-      if(elapsed>550)observerSize=640;
-      else if(elapsed<120)observerSize=900;
     }catch(e){
       // Expired demands and owner disconnects must never stall a shutter.
       if(!['HTTP 409','HTTP 404'].includes(e.message))console.warn(e);
-    }finally{observerBusy=false}
+    }
   }
   let lastRevision,lastEye=-1e4,lastFrame=0,lastPhone=-1e4,lastShutter;
   function display(t){
@@ -1192,7 +1198,8 @@ async function mount(){
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;
       const eyeDue=start-lastEye>1800||changed;
-      const phoneDue=start-lastPhone>=(active?240:850)||changed||shutter;
+      const slow=s.observer&&observerSize<640;
+      const phoneDue=start-lastPhone>=(slow?1100:active?240:850)||changed||shutter;
       replay.expire(s.observer?.id,performance.now());
       // Start the visible snapshot before background captures. If both
       // internal cameras are behind, alternate them between viewer frames.
@@ -1217,7 +1224,7 @@ async function mount(){
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const cadence=active?240:850;
-    const next=s.observer ? start+Math.ceil(cadence/(active?2:8)) : lastPhone+cadence;
+    const next=s.observer ? start+Math.max(150,Math.ceil(cadence/(active?2:8))) : lastPhone+cadence;
     const physics=s.silk&&!s.paused?start+(s.fitDelta||s.action==='adjust'||s.fabric?50:active?85:180):Infinity;
     await wait(Math.max(5,Math.min(physics,next)-performance.now()));
   }

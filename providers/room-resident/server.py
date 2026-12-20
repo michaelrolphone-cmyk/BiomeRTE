@@ -43,7 +43,131 @@ def token(data,name):
     if len(result)<24: raise ValueError('invalid '+name+' token')
     return result
 
-class Resident:
+class LiveView:
+    """One page's camera. All access is serialized by the resident world lock."""
+    def __init__(self,service):
+        self.service=service
+        self.last_turn=0
+        self.grip_generation=None
+        # Observer pixels belong only to the current owner view, never to
+        # the phone camera, model input, shutter records or saved world.
+        self.observer=None
+        self.observer_until=0
+        self.observer_since=0
+        self.last_observed=0
+        self.observer_window=8
+        self.observer_frame=None
+        # A delivery gap retains only context, never expired pixels.
+        self.observer_context=None
+        self.observer_ready=threading.Event()
+        self.observer_pose=None
+        self.observer_outfit=None
+
+    def owns_grip(self):
+        return (self.service.fabric and
+                self.service.fabric[0]['observer']==self.grip_generation)
+
+    def observer_demand(self):
+        now=time.monotonic()
+        if now>=self.observer_until:
+            self.observer=self.observer_frame=self.observer_context=None
+        elif self.observer_context:
+            at,revision,view=self.observer_context
+            if now-at>(8 if view else self.observer_window) or not self.service.observer_safe(revision,view):
+                self.observer_frame=self.observer_context=None
+            elif now-at>2:
+                self.observer_frame=None
+        if self.owns_grip() and (not self.observer or now>=self.service.fabric_until
+                or camera_pose(self.observer)!=json.loads(self.service.fabric[0]['pose'])
+                or self.service.fabric_look!=self.service.look()):
+            self.service.drop_fabric()
+        return self.observer
+
+    def observe(self,controls,*,wait=False):
+        if (controls.keys()!=OBSERVER_LIMITS.keys()|{'lens'} or
+                controls['lens'] not in ('room','follow','eyes','phone')):
+            raise ValueError('Invalid observer')
+        for key,(low,high) in OBSERVER_LIMITS.items():
+            if type(controls[key]) not in (int,float) or not low<=controls[key]<=high:
+                raise ValueError('Invalid observer control')
+        current=self.observer_demand()
+        # A drag changes the requested pose faster than a JPEG can arrive.
+        # Retain the generation while steering, but never cross camera lenses.
+        if not current or current['lens']!=controls['lens']:
+            if not current:self.observer_since=time.monotonic()
+            if self.owns_grip():self.service.drop_fabric()
+            self.observer_frame=self.observer_context=None
+            self.observer_ready.set()
+            self.observer_ready=threading.Event()
+            generation=secrets.token_hex(16)
+        else:
+            generation=current['id']
+        self.observer=dict(controls,id=generation)
+        self.grip_generation=generation
+        # Allow a full remote round trip plus a brief scheduler stall.
+        # The JPEG and interaction timeouts stay independent and short.
+        remote=wait and controls['lens'] in ('room','follow')
+        self.observer_until=time.monotonic()+((20 if self is not self.service else 10) if remote else 3)
+        self.service.studio_after=max(self.service.studio_after,self.observer_until+15)
+        self.observer_window=20 if remote else 8
+        return self.observer_frame[3] if self.observer_frame else None
+
+    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None):
+        current=self.observer_demand()
+        if (not current or current['id']!=generation or
+                not self.service.observer_safe(revision,view)):
+            raise ValueError('Expired observer frame')
+        if pose is not None:
+            values=json.loads(pose) if len(pose)<=160 else None
+            if (not isinstance(values,list) or len(values)!=4 or
+                    any(type(v) not in (int,float) or not lo<=v<=hi
+                        for v,(lo,hi) in zip(values,OBSERVER_LIMITS.values()))):
+                raise ValueError('Invalid observer pose')
+            pose=json.dumps(values,separators=(',',':'))
+        self.observer_pose=pose
+        self.observer_outfit=outfit
+        self.observer_context=(time.monotonic(),revision,view)
+        self.last_observed=self.observer_context[0]
+        self.service.observer_at=time.time()
+        self.observer_frame=(*self.observer_context,frame)
+        self.observer_ready.set()
+        self.observer_ready=threading.Event()
+
+
+class Resident(LiveView):
+    # The inherited camera serves old clients without a per-page identifier.
+    def cameras(self):
+        for key,camera in list(self.viewers.items()):
+            if not camera.observer_demand():
+                camera.observer_ready.set()
+                del self.viewers[key]
+        self.observer_demand()
+        return [self,*self.viewers.values()]
+
+    def viewer(self,key):
+        if key is None:return self
+        if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{32}',key):
+            raise ValueError('Invalid viewer')
+        self.cameras()
+        if key not in self.viewers:
+            if len(self.viewers)>=4:raise ValueError('Too many open views')
+            self.viewers[key]=LiveView(self)
+        return self.viewers[key]
+
+    def camera_for(self,generation):
+        for camera in self.cameras():
+            if camera.observer and camera.observer['id']==generation:return camera
+        raise ValueError('Expired observer')
+
+    def render_demand(self):
+        active=[c for c in self.cameras() if c.observer]
+        if not active:return None
+        # A grip stays with its original solver until released or expired.
+        camera=next((c for c in active if c.owns_grip()),None)
+        if camera is None:camera=min(active,key=lambda c:c.last_turn)
+        camera.last_turn=time.monotonic()
+        return camera.observer
+
     def __init__(self,data):
         self.data=data
         data.mkdir(exist_ok=True,parents=True,mode=0o700)
@@ -74,20 +198,10 @@ class Resident:
         self.screen_view=None
         self.screen_at=self.eye_at=0
         self.eye_revision=None
-        # Observer pixels belong only to the current owner view, never to
-        # the phone camera, model input, shutter records or saved world.
-        self.observer=None
-        self.observer_until=0
-        self.observer_since=0
-        self.last_observed=0
+        super().__init__(self)
+        self.viewers={}
+        self.observer_at=0
         self.studio_after=time.monotonic()+45
-        self.observer_window=8
-        self.observer_frame=None
-        # A delivery gap retains only context, never expired pixels.
-        self.observer_context=None
-        self.observer_ready=threading.Event()
-        self.observer_pose=None
-        self.observer_outfit=None
         # One owner, one live grasp. Keep a start, the latest destination
         # and a release until the renderer polls. Never journal pointer data.
         self.fabric=[]
@@ -111,22 +225,6 @@ class Resident:
         return revision==self.world.s['roomRevision'] and (
             not view or (view==self.screen_view and self.display(time.time()) is not None))
 
-    def observer_demand(self):
-        now=time.monotonic()
-        if now>=self.observer_until:
-            self.observer=self.observer_frame=self.observer_context=None
-        elif self.observer_context:
-            at,revision,view=self.observer_context
-            if now-at>(8 if view else self.observer_window) or not self.observer_safe(revision,view):
-                self.observer_frame=self.observer_context=None
-            elif now-at>2:
-                self.observer_frame=None
-        if self.fabric and (not self.observer or now>=self.fabric_until
-                or camera_pose(self.observer)!=json.loads(self.fabric[0]['pose'])
-                or self.fabric_look!=self.look()):
-            self.drop_fabric()
-        return self.observer
-
     def look(self):
         s=self.world.s
         return (s['roomRevision'],s['outfit'])
@@ -143,7 +241,10 @@ class Resident:
         self.fabric_until=0
 
     def handle_fabric(self,cmd,report=False):
-        current=self.observer_demand()
+        self.cameras()
+        key=self.fabric[0]['observer'] if report and self.fabric else cmd.get('observer')
+        camera=self.camera_for(key)
+        current=camera.observer
         if not self.silk or not current or current['lens'] not in ('room','follow'):
             raise ValueError('No active clothing view')
         start=self.fabric[0] if self.fabric else None
@@ -165,10 +266,10 @@ class Resident:
         if cmd['phase']=='start':
             # Steering retains the last JPEG while its replacement is in
             # flight. A pick must refer to the camera that drew those pixels.
-            if (not self.observer_frame or not self.observer_pose or
-                    cmd['pose']!=self.observer_pose or
-                    json.loads(self.observer_pose)!=camera_pose(current) or
-                    self.fitting()!=self.observer_outfit or
+            if (not camera.observer_frame or not camera.observer_pose or
+                    cmd['pose']!=camera.observer_pose or
+                    json.loads(camera.observer_pose)!=camera_pose(current) or
+                    self.fitting()!=camera.observer_outfit or
                     (start and cmd['id']==start['id'])):
                 raise ValueError('Expired clothing pick')
             self.drop_fabric()
@@ -185,60 +286,12 @@ class Resident:
         self.fabric.append(dict(cmd,seq=self.fabric_seq))
         self.fabric_until=time.monotonic()+3
 
-    def observe(self,controls,*,wait=False):
-        if (controls.keys()!=OBSERVER_LIMITS.keys()|{'lens'} or
-                controls['lens'] not in ('room','follow','eyes','phone')):
-            raise ValueError('Invalid observer')
-        for key,(low,high) in OBSERVER_LIMITS.items():
-            if type(controls[key]) not in (int,float) or not low<=controls[key]<=high:
-                raise ValueError('Invalid observer control')
-        current=self.observer_demand()
-        # A drag changes the requested pose faster than a JPEG can arrive.
-        # Retain the generation while steering, but never cross camera lenses.
-        if not current or current['lens']!=controls['lens']:
-            if not current:self.observer_since=time.monotonic()
-            self.drop_fabric()
-            self.observer_frame=self.observer_context=None
-            self.observer_ready.set()
-            self.observer_ready=threading.Event()
-            generation=secrets.token_hex(16)
-        else:
-            generation=current['id']
-        self.observer=dict(controls,id=generation)
-        # Allow a full remote round trip plus a brief scheduler stall.
-        # The JPEG and interaction timeouts stay independent and short.
-        remote=wait and controls['lens'] in ('room','follow')
-        self.observer_until=time.monotonic()+(10 if remote else 3)
-        self.studio_after=self.observer_until+15
-        self.observer_window=20 if remote else 8
-        return self.observer_frame[3] if self.observer_frame else None
-
-    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None):
-        current=self.observer_demand()
-        if (not current or current['id']!=generation or
-                not self.observer_safe(revision,view)):
-            raise ValueError('Expired observer frame')
-        if pose is not None:
-            values=json.loads(pose) if len(pose)<=160 else None
-            if (not isinstance(values,list) or len(values)!=4 or
-                    any(type(v) not in (int,float) or not lo<=v<=hi
-                        for v,(lo,hi) in zip(values,OBSERVER_LIMITS.values()))):
-                raise ValueError('Invalid observer pose')
-            pose=json.dumps(values,separators=(',',':'))
-        self.observer_pose=pose
-        self.observer_outfit=outfit
-        self.observer_context=(time.monotonic(),revision,view)
-        self.last_observed=self.observer_context[0]
-        self.observer_frame=(*self.observer_context,frame)
-        self.observer_ready.set()
-        self.observer_ready=threading.Event()
-
     def clock(self):
         export_at=0
         while not self.stop.wait(.05):
             self.world.tick(time.time())
-            if self.observer:
-                with self.world.lock: self.observer_demand()
+            if self.observer or self.viewers:
+                with self.world.lock: self.cameras()
             if time.monotonic()>=export_at:
                 with self.world.lock: self.world.vault.export()
                 export_at=time.monotonic()+4
@@ -248,8 +301,8 @@ class Resident:
         if time.monotonic()-started>=150:return False
         with self.world.lock:
             if self.world.frame_seen is None:return True
-            return (time.monotonic()<self.observer_until and
-                    self.observer_frame is None)
+            return any(time.monotonic()<v.observer_until and v.observer_frame is None
+                       for v in [self,*self.viewers.values()])
 
     def camera_busy(self,*,running=False):
         # Do not start another heavy export during an interactive session.
@@ -257,8 +310,8 @@ class Resident:
         with self.world.lock:
             now=time.monotonic()
             if not running:return now<self.studio_after
-            return (now<self.observer_until and
-                    now-max(self.observer_since,self.last_observed)>5)
+            return any(now<c.observer_until and now-max(c.observer_since,c.last_observed)>5
+                       for c in self.cameras())
 
     def develop_offline(self):
         started=time.monotonic()
@@ -269,7 +322,7 @@ class Resident:
     def restart_camera(self,launched,now):
         # A large model may need longer on a cold system. Keep the original
         # watchdog once this browser has reported a frame.
-        last=self.world.frame_seen
+        last=max(self.world.frame_seen or 0,self.eye_at,self.observer_at)
         if not last or last<launched:return now-launched>150
         return now-last>65
 
@@ -410,21 +463,23 @@ class Handler(BaseHTTPRequestHandler):
             if role=='owner' and verb=='POST':
                 controls=self.data()
                 wait=controls.pop('waitForFrame',False)
+                viewer=controls.pop('viewer',None)
                 if type(wait) is not bool: raise ValueError('Invalid wait')
                 with w.lock:
-                    frame=service.observe(controls,wait=wait)
-                    generation=service.observer['id']
-                    ready=service.observer_ready
+                    camera=service.viewer(viewer)
+                    frame=camera.observe(controls,wait=wait)
+                    generation=camera.observer['id']
+                    ready=camera.observer_ready
                 # Do not hold the world lock while waiting, or reapply a
                 # superseded camera control when the render finishes.
                 if wait and not frame:
                     ready.wait(.65)
                 with w.lock:
-                    current=service.observer_demand()
+                    current=camera.observer_demand()
                     same=current and current['id']==generation
-                    latest=service.observer_frame if same else None
-                    context=service.observer_context if same else None
-                    pose=service.observer_pose
+                    latest=camera.observer_frame if same else None
+                    context=camera.observer_context if same else None
+                    pose=camera.observer_pose
                 # Only an authenticated, still-valid context can authorize
                 # the viewer to keep the last decoded image during a gap.
                 if latest:
@@ -441,7 +496,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not frame.startswith(b'\xff\xd8') or not frame.endswith(b'\xff\xd9'):
                     raise ValueError('JPEG required')
                 with w.lock:
-                    service.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
+                    camera=service.camera_for(self.headers['X-Observer'])
+                    camera.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
                                             view,frame,self.headers.get('X-Observer-Pose'),
                                             self.headers.get('X-Observer-Outfit'))
                 return self.reply()
@@ -468,12 +524,12 @@ class Handler(BaseHTTPRequestHandler):
                 state=w.snapshot(now)
                 if role=='renderer':
                     with w.lock:
-                        demand=service.observer_demand()
+                        demand=service.render_demand()
                         if demand: state['observer']=demand
                         if service.fabric: state['fabric']=list(service.fabric)
                 if role=='owner':
                     with w.lock:
-                        service.observer_demand()
+                        service.cameras()
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
                 state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),

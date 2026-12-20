@@ -35,6 +35,45 @@ class ObserverContinuity(unittest.TestCase):
         finally:
             c.close()
 
+    def test_two_tabs_keep_separate_generations_and_check_each_revision(self):
+        r=self.r
+        a,b='a'*32,'b'*32
+        self.cmd['viewer']=a
+        self.poll()
+        first=r.viewers[a].observer['id']
+        self.cmd.update(viewer=b,lens='follow')
+        self.poll()
+        second=r.viewers[b].observer['id']
+        self.assertNotEqual(first,second)
+        self.assertEqual({r.render_demand()['id'] for _ in range(3)},{first,second,self.key})
+        for generation,image in ((first,b'room'),(second,b'follow')):
+            r.camera_for(generation).accept_observer(generation,self.rev,'',image)
+        self.assertEqual(self.poll()[0],b'follow')
+        self.cmd.update(viewer=a,lens='room')
+        self.assertEqual(self.poll()[0],b'room')
+        self.cmd.update(lens='eyes')
+        self.assertIsNone(self.poll()[1].get('X-Observer'))
+        with self.assertRaises(ValueError):r.camera_for(first)
+        self.cmd.update(viewer=b,lens='follow')
+        self.assertEqual(self.poll()[0],b'follow')
+        r.world.s['roomRevision']='new'
+        self.assertIsNone(self.poll()[1].get('X-Observer'))
+        for key in ['c'*32,'d'*32]:
+            r.viewer(key).observe(dict(lens='room',yaw=0,pitch=0,zoom=1,aspect=1))
+        for bad in ['x',123,'e'*32]:
+            with self.assertRaises(ValueError):r.viewer(bad)
+        for v in r.viewers.values():v.observer_until=0
+        self.assertEqual(r.cameras(),[r])
+
+    def test_progress_from_any_live_camera_prevents_a_cold_restart(self):
+        r=self.r
+        r.world.frame_seen=20
+        r.eye_at=95
+        self.assertFalse(r.restart_camera(10,110))
+        r.observer_at=135
+        self.assertFalse(r.restart_camera(10,188))
+        self.assertTrue(r.restart_camera(10,201))
+
     def test_gap_authorization_expires_without_retaining_jpeg(self):
         r=self.r
         with patch.object(server,'time',wraps=time) as clock:
@@ -126,6 +165,7 @@ class ObserverContinuity(unittest.TestCase):
         stop=server.studio.RenderStop(r.stop,r.camera_busy)
         with patch.object(server,'time',wraps=time) as clock:
             clock.monotonic.return_value=100
+            r.studio_after=0
             r.observer_until=0
             r.observe(self.cmd,wait=True)
             self.assertTrue(r.camera_busy())

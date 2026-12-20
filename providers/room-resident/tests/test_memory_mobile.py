@@ -39,7 +39,7 @@ frame.onload = async () => {
     function hitSave() {
       const r = save.getBoundingClientRect();
       check(r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= w.innerHeight &&
-            r.left >= 0 && r.right <= w.innerWidth, 'save-clipped');
+            r.left >= 0 && r.right <= w.innerWidth, 'save-clipped '+[r.top,r.bottom,r.left,r.right,w.innerWidth,w.innerHeight].join(','));
       const hit = d.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
       check(hit && save.contains(hit), 'save-covered');
       return save;

@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
 
 // Run the viewer loop itself with deterministic HTTP, timer and decode events.
 const src=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
@@ -10,7 +11,7 @@ function player(){
   const img={removeAttribute(){this.src=null}}, status={}, view={},camera={dataset:{view:'follow'},classList:{toggle(){}}};
   let listener,request,timer,seq=0;
   const revoked=[],gaps=[];
-  const ctx={source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
+  const ctx={crypto:webcrypto,source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
     document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
     $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':{clientWidth:400,clientHeight:680}})[id],
     fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,
@@ -153,4 +154,12 @@ test('a stale textured replacement cannot displace or renew authorized dark glas
   assert.equal(p.gaps.length,1);
   p.expire();
   assert.equal(p.img.hidden,true);
+});
+
+test('a page has one scheduling key independent of other tabs and camera switches',async()=>{
+  const p=player(),key=p.controls().viewer;
+  assert.match(key,/^[a-f0-9]{32}$/);
+  assert.notEqual(player().controls().viewer,key);
+  p.camera.onclick();await p.feed('jpg');
+  assert.equal(p.controls().viewer,key);
 });
