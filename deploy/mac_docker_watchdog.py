@@ -28,6 +28,8 @@ INTERVAL = 30
 GRACE = 120
 MAX_GAP = 100
 COOLDOWN = 600
+BOOT_WINDOW = 900
+DESKTOP_APP = "/Applications/Docker.app"
 
 
 def save(path, raw):
@@ -56,6 +58,27 @@ def docker(*args, timeout=8):
     return result.stdout.decode().strip()
 
 
+def boot_identity():
+    raw = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.boottime'],
+                         capture_output=True, timeout=5, check=True).stdout
+    match = re.search(rb'sec\s*=\s*(\d+),\s*usec\s*=\s*(\d+)', raw)
+    if not match:
+        raise ValueError('Invalid macOS boot time')
+    return match.group(1).decode() + ':' + match.group(2).decode()
+
+
+def desktop_absent():
+    # A failed or ambiguous process probe is never evidence of absence.
+    result = subprocess.run(['/usr/bin/pgrep', '-f',
+                             r'^/Applications/Docker\.app/Contents/'],
+                            capture_output=True, timeout=5)
+    return result.returncode == 1 and not result.stdout
+
+
+def boot_start_enabled():
+    return read(STATE / 'config.json', {}).get('start_after_boot') is True
+
+
 def desktop():
     """Require explicit local enrollment and Docker Desktop's own active context."""
     if sys.platform != 'darwin' or os.getuid() == 0:
@@ -79,6 +102,10 @@ def desktop():
         return {'state': 'other_socket'}
     try:
         status = json.loads(docker('desktop', 'status', '--format', 'json'))
+    except subprocess.TimeoutExpired:
+        if boot_start_enabled() and desktop_absent():
+            return {'state': 'desktop_stopped'}
+        raise
     except subprocess.CalledProcessError as exc:
         # Desktop sometimes exits during its own detached restart. A stopped
         # state alone is never an instruction to start it.
@@ -250,11 +277,64 @@ def follow_restart(state, check, now):
             issue(state, now, 'desktop_start', 'desktop', 'start', '--detach', '--timeout', '50')
 
 
+def startup_after_boot(state, check, now, previous):
+    """An explicit enrollment permits one confirmed launch per new host boot."""
+    if not boot_start_enabled():
+        state.pop('boot_start', None)
+        return
+    try:
+        boot = boot_identity()
+        age = now - int(boot.split(':')[0])
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return
+    record = state.get('boot_start', {})
+    if record.get('boot') != boot:
+        # Installation/re-enrollment establishes a baseline. Only a later
+        # boot can authorize startup, and stale login sessions never do.
+        record = state['boot_start'] = {
+            'boot': boot, 'state': 'pending' if record.get('boot') and 0 <= age <= BOOT_WINDOW
+            else 'baseline'}
+        # A watchdog restart handoff from the previous boot is obsolete.
+        state.pop('pending_restart', None)
+    if record['state'] != 'pending':
+        return
+    stopped = (check['state'] == 'engine_stopped' and
+               check.get('ping') == check.get('version') == 'refused')
+    if not 0 <= age <= BOOT_WINDOW or not stopped or not desktop_absent():
+        # Docker present, pause, disabled, wrong context, or ambiguous probe:
+        # never auto-start later in this same boot.
+        record['state'] = 'closed'
+        return
+    if not 0 <= now - previous <= MAX_GAP or 'since' not in record:
+        record.update(since=now, samples=0)
+    record['samples'] += 1
+    if record['samples'] < 2 or now - record['since'] < INTERVAL:
+        return
+    confirm = observe()
+    if (confirm['state'] != 'engine_stopped' or
+            confirm.get('ping') != 'refused' or confirm.get('version') != 'refused' or
+            boot_identity() != boot or not desktop_absent()):
+        record['state'] = 'closed'
+        return
+    # Persist before launching: unknown outcome is not replayed.
+    record['state'] = 'attempted'
+    action = state['last_action'] = {'at': now, 'service': 'desktop_boot_start',
+                                     'outcome': 'requested'}
+    write_json(STATE / 'status.json', state)
+    try:
+        subprocess.run(['/usr/bin/open', '-a', DESKTOP_APP], capture_output=True,
+                       timeout=20, check=True)
+        action['outcome'] = 'issued'
+    except (OSError, subprocess.SubprocessError) as exc:
+        action['outcome'] = type(exc).__name__
+
+
 def recover(state, now):
     check = observe()
     key = target(check)
     previous = state.get('observed_at', 0)
     state.update(observed_at=now, observation=check)
+    startup_after_boot(state, check, now, previous)
     follow_restart(state, check, now)
     if not key:
         state.pop('failure', None)
@@ -294,6 +374,8 @@ def tick():
         recover(state, time.time())
     except Exception as exc:
         state.pop('failure', None)
+        if state.get('boot_start', {}).get('state') == 'pending':
+            state['boot_start']['state'] = 'closed'
         state.update(observed_at=time.time(), observation={'state': 'probe_error', 'error': type(exc).__name__})
     write_json(path, state)
     return state

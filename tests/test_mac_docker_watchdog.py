@@ -57,9 +57,24 @@ class DockerWatchdogTest(unittest.TestCase):
         self.loaded = False
         self.fail_bootstrap = False
         self.timeout_restart = False
+        self.timeout_status = False
+        self.boot_time = self.now - 300
+        self.process_absent = False
+        self.fail_open = False
 
     def command(self, args, **kwargs):
         self.assertIn('timeout', kwargs)
+        if args[0] == '/usr/sbin/sysctl':
+            return subprocess.CompletedProcess(args, 0, f'{{ sec = {self.boot_time}, usec = 123 }}'.encode())
+        if args[0] == '/usr/bin/pgrep':
+            return subprocess.CompletedProcess(args, 1 if self.process_absent else 0, b'')
+        if args[0] == '/usr/bin/open':
+            self.assertEqual(args[1:], ['-a', wd.DESKTOP_APP])
+            self.assertEqual(wd.read(wd.STATE / 'status.json')['boot_start']['state'], 'attempted')
+            self.actions.append(args)
+            if self.fail_open:
+                raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+            return subprocess.CompletedProcess(args, 0, b'')
         if args[0] == '/bin/launchctl':
             rc = 0
             if args[1] == 'print' and args[2].endswith(wd.LABEL):
@@ -86,6 +101,8 @@ class DockerWatchdogTest(unittest.TestCase):
         elif args[1:] == ['context', 'inspect', wd.CONTEXT]:
             out = json.dumps([dict(Name=self.context, Endpoints={'docker': {'Host': self.socket}})])
         elif args[1:] == ['desktop', 'status', '--format', 'json']:
+            if self.timeout_status:
+                raise subprocess.TimeoutExpired(args, kwargs['timeout'])
             if self.desktop is None:
                 raise subprocess.CalledProcessError(1, args, stderr=b'Could not retrieve status. Is Docker Desktop running?')
             out = json.dumps(self.desktop)
@@ -253,6 +270,75 @@ class DockerWatchdogTest(unittest.TestCase):
         self.runner[-1]['ExitCode'] = 1
         self.advance(5)
         self.assertEqual(self.actions, [['--context', wd.CONTEXT, 'container', 'start', self.cid]])
+
+    def enable_boot_start(self):
+        cfg = wd.read(wd.STATE / 'config.json')
+        cfg['start_after_boot'] = True
+        wd.write_json(wd.STATE / 'config.json', cfg)
+        self.assertEqual(self.advance(1)['boot_start']['state'], 'baseline')
+
+    def reboot_stopped(self):
+        self.now += 180
+        self.boot_time = self.now - 30
+        self.desktop, self.ping, self.version = None, 7, 7
+        self.process_absent = True
+        self.timeout_status = True
+
+    def test_boot_start_once_after_real_reboot_even_when_status_hangs(self):
+        self.enable_boot_start()
+        self.reboot_stopped()
+        self.assertEqual(self.advance(1)['boot_start']['state'], 'pending')
+        self.assertFalse(self.actions)
+        state = self.advance(1)
+        self.assertEqual(state['boot_start']['state'], 'attempted')
+        self.assertEqual(len(self.actions), 1)
+        self.assertNotEqual(state.get('last_healthy'), state['observed_at'])
+        self.advance(8)
+        self.assertEqual(len(self.actions), 1)
+
+    def test_boot_start_does_not_override_same_boot_manual_stop(self):
+        self.enable_boot_start()
+        self.desktop, self.ping, self.version = None, 7, 7
+        self.process_absent = True
+        self.timeout_status = True
+        self.advance(8)
+        self.assertFalse(self.actions)
+
+    def test_boot_start_closed_by_pause_presence_or_ambiguous_probe(self):
+        self.enable_boot_start()
+        for blocker in ('pause', 'present', 'partial', 'stale'):
+            self.reboot_stopped()
+            if blocker == 'pause':
+                (wd.STATE / 'paused').touch()
+            elif blocker == 'present':
+                self.process_absent = False
+                self.timeout_status = False
+            elif blocker == 'partial':
+                self.version = 28
+            else:
+                self.now += wd.BOOT_WINDOW
+            self.advance(1)
+            if blocker == 'pause':
+                (wd.STATE / 'paused').unlink()
+            self.process_absent, self.timeout_status, self.version = True, True, 7
+            self.advance(5)
+            self.assertFalse(self.actions)
+
+    def test_boot_start_failed_open_not_replayed(self):
+        self.enable_boot_start()
+        self.reboot_stopped()
+        self.fail_open = True
+        self.assertEqual(self.advance(2)['last_action']['outcome'], 'TimeoutExpired')
+        self.advance(8)
+        self.assertEqual(len(self.actions), 1)
+
+    def test_boot_start_rechecks_both_sockets_and_process(self):
+        self.enable_boot_start()
+        self.reboot_stopped()
+        self.advance(1)
+        with patch.object(wd, 'probe', side_effect=['refused', 'refused', 'ok', 'ok']):
+            self.assertEqual(self.advance(1)['boot_start']['state'], 'closed')
+        self.assertFalse(self.actions)
 
     def test_installs_idempotently_and_rolls_back_failed_bootstrap(self):
         self.assertEqual(wd.install(), 'installed')

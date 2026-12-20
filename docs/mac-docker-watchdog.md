@@ -26,6 +26,32 @@ login and every 30 seconds. It needs the user's GUI session. `--check` reads
 current health and the last scheduled observation. `--once` performs a normal
 scheduled pass and can initiate recovery.
 
+## Opt in to recovery after a Mac reboot
+
+With Docker Desktop already running and local enrollment verified, explicitly
+set `"start_after_boot": true` in the watchdog's existing config.json without
+changing its worker identity or enabled settings. Preserve a copy of the old
+configuration. Wait for a scheduled observation to establish the current
+macOS boot identity as the baseline before relying on this policy.
+
+On a subsequent new macOS boot, within the first 15 minutes, two consecutive
+observations at least 30 seconds apart must confirm that the enrolled Desktop
+is absent and **both** local socket probes are refused. A Desktop status CLI
+timeout is insufficient by itself: an independent process lookup must also
+confirm that the enrolled application is absent. A pause, disabled policy,
+different context, running/starting application, ambiguous observation, or
+failed final recheck closes boot-start authority for that boot. A successful
+observation of the current boot or a persisted launch attempt likewise prevents
+a later deliberate stop from being overridden. The guard records its attempt
+before requesting a one-time launch of the enrolled application via macOS
+Launch Services. It never repeats an uncertain launch or claims readiness
+from the launch request. Removing the opt-in restores the prior policy.
+
+The guard requires the enrolled user's graphical login. A Mac power or login
+failure still requires independent host recovery. Verify this with the
+isolated regression tests and the next naturally occurring reboot rather
+than restarting a healthy production host for qualification.
+
 ## When recovery runs
 
 - An engine restart needs Docker Desktop's running session, `desktop-linux`,
