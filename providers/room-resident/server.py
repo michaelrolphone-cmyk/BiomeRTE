@@ -1,6 +1,7 @@
 """Private resident service. Run as a user, independently of the primary controller."""
 import argparse
 import hmac
+import hashlib
 import json
 import mimetypes
 import os
@@ -37,7 +38,18 @@ class Resident:
         self.data=data
         data.mkdir(exist_ok=True,parents=True,mode=0o700)
         self.keys={k:token(data,k) for k in ('owner','phone','renderer')}
-        self.world=World(data/'room.sqlite')
+        self.portrait = None
+        model=data/'models'/'portrait.gz'
+        manifest=model.with_suffix('.sha256')
+        if model.is_file() and manifest.is_file():
+            # The private archive includes executable rig code. Only load a
+            # release whose digest was enrolled separately on this machine.
+            digest=hashlib.sha256(model.read_bytes()).hexdigest()
+            if hmac.compare_digest(digest,manifest.read_text().strip()):
+                self.portrait=digest
+            else:
+                print('Portrait integrity check failed. Using prior wardrobe.',flush=True)
+        self.world=World(data/'room.sqlite',portrait=bool(self.portrait))
         self.epoch=0
         self.stop=threading.Event()
         self.screen=self.frame=self.eye=None
@@ -94,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         for k,v in [('Content-Type',mime),('Content-Length',str(len(result))),('Cache-Control','no-store'),
                     ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
-                    ('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
+                    ('Content-Security-Policy',"default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
             self.send_header(k,v)
         if view: self.send_header('X-View',view)
         self.end_headers()
@@ -141,11 +153,14 @@ class Handler(BaseHTTPRequestHandler):
             if frame: return self.reply(200,frame,'image/jpeg')
             return self.reply(503,{'error':'no fresh camera frame'})
         if role in ('owner','renderer'):
+            if get and p=='/model/portrait.gz' and service.portrait:
+                self.connection.settimeout(90)
+                return self.file(service.data/'models','portrait.gz')
             if get and p.startswith('/model/') and p[7:] in [x+'.glb' for x in OUTFITS]:
                 return self.file(service.data/'models',p[7:])
             if get and p=='/api/state':
                 state=w.snapshot(now)
-                state.update(bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
+                state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):

@@ -38,7 +38,7 @@ PORT = 18766
 UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css'}
-GET = {'/api/state', '/api/thread', '/api/screen.png'}
+GET = {'/model/portrait.gz', '/api/state', '/api/thread', '/api/screen.png'}
 POST = {'/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval'}
 
 
@@ -257,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(result)
             return
+        if self.path=='/model/portrait.gz':
+            self.connection.settimeout(90)
         upstream = http.client.HTTPConnection(*UPSTREAM, timeout=10)
         started = False
         try:

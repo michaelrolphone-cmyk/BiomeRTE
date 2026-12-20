@@ -2,7 +2,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Scene,Vector3} from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from '../web/body.js';
+import {closetPose} from '../web/bedroom.js';
 
 const {root,phone,screen,eyes,update}=buildBody(new Scene());
 const get=name=>root.getObjectByName(name);
@@ -69,7 +71,7 @@ test('makeup prop transfers from the vanity to the hand and back',()=>{
 });
 
 test('all action paths keep finite transforms and fixed bone lengths',()=>{
-  const actions=['walk','look','sit','stand','lie','sleep','wait','photo','text','read','pose',
+  const actions=['walk','look','sit','stand','lie','sleep','wait','photo','text','read','pose','hair','dance',
     'pick_up','put_down','apply','remove','switch_lamp','open_closet','close_closet','change'];
   for(const action of actions)for(let i=0;i<=20;i++){
     const pos=['sit','stand','lie','sleep'].includes(action)?bed:
@@ -131,9 +133,120 @@ test('retarget skin from measured joints and keep the active model after a faile
   const active=b.root.getObjectByName('Fixture');
   await assert.rejects(b.loadModel(fixture(true)),/Missing bone head/);
   assert.equal(b.root.getObjectByName('Fixture'),active);
+  const incomplete=await new GLTFLoader().loadAsync(fixture());
+  const missing={parts:()=>[],whole:['Surface'],wardrobe:{}};
+  await assert.rejects(b.loadPortrait(incomplete,null,missing),/Missing Portrait mesh Surface/);
+  assert.equal(b.root.getObjectByName('Fixture'),active);
   await b.loadModel(fixture(true),{head:'Unmapped'});
   assert.notEqual(b.root.getObjectByName('Fixture'),active);
 });
+
+// Opt in with PORTRAIT_PACK=/path/to/trusted/portrait.gz. The pack contains
+// executable solver code and the owner's private model. Neither is in git.
+test('Portrait renders the supplied rig, contacts, performances and outfits',
+  {skip:!process.env.PORTRAIT_PACK},async()=>{
+    const {readFile}=await import('node:fs/promises');
+    const {gunzipSync}=await import('node:zlib');
+    const pack=gunzipSync(await readFile(process.env.PORTRAIT_PACK));
+    const m=12+pack.readUInt32LE(0),p=m+pack.readUInt32LE(4);
+    assert.equal(p+pack.readUInt32LE(8),pack.length);
+    const script=pack.toString('utf8',p).replaceAll('"three"',JSON.stringify(import.meta.resolve('three')));
+    const kit=await import('data:text/javascript;base64,'+Buffer.from(script).toString('base64'));
+    const bytes=(a,b)=>pack.buffer.slice(pack.byteOffset+a,pack.byteOffset+b);
+    globalThis.ProgressEvent??=class extends Event {};
+    globalThis.self??=globalThis;
+    globalThis.createImageBitmap??=async()=>({width:1,height:1});
+    const gltf=await new GLTFLoader().parseAsync(bytes(12,m),'');
+    const body=buildBody(new Scene());
+    await body.loadPortrait(gltf,bytes(m,p),kit);
+    const model=gltf.scene,parts=kit.parts(model);
+    const bone=name=>model.getObjectByName(name);
+    const joint=name=>point(bone(name));
+    const visible=()=>new Set(parts.filter(({o})=>o.visible).map(({k})=>k));
+    const outfit=(key,hair='HairBraid')=>new Set([...kit.whole,hair,...kit.wardrobe[key]]);
+    let clock=1;
+    const render=state=>body.update(state,clock+=1/30);
+    assert.equal(kit.segments.reduce((n,s)=>n+s.axes.length,0),81);
+    assert.ok(bone('Surface_Expression').material.map);
+    for(const key of ['Pink','Blush','Berry','Stripe','Ivory','Swim','Sport','Short','Studio']){
+      render({outfit:key});
+      assert.deepEqual(visible(),outfit(key));
+    }
+    const change={x:1.92,z:-1.4,yaw:Math.PI,outfit:'Pink',action:'change',target:'Stripe',hair:'HairLoose'};
+    for(const progress of [.3,.45,.54,.55,.97]){
+      render({...change,progress});
+      assert.deepEqual(visible(),outfit(progress<.55?'Pink':'Stripe','HairLoose'));
+      if(progress<=.55){
+        const {x,y,z,angle}=closetPose(change.target,progress);
+        const sleeve=new Vector3(x-.175*Math.cos(angle),y-.23,z+.175*Math.sin(angle));
+        const hand=bone('Surface_HandL');
+        let gap=Infinity;
+        for(let i=0;i<hand.geometry.attributes.position.count;i+=8){
+          const vertex=hand.getVertexPosition(i,new Vector3());
+          gap=Math.min(gap,sleeve.distanceTo(hand.localToWorld(vertex)));
+        }
+        assert.ok(gap<.005,'Hand missed sleeve by '+gap+' metres');
+      }
+    }
+    for(const progress of [.29,.54,.55,.94]){
+      render({...desk,action:'hair',target:'HairBraid',hair:'HairLoose',outfit:'Berry',progress});
+      assert.deepEqual(visible(),outfit('Berry',progress<.55?'HairLoose':'HairBraid'));
+      for(const hand of ['HandL','HandR']){
+        const distance=joint('Head').distanceTo(joint(hand));
+        assert.ok(progress<.6?distance<.19:distance>.45);
+      }
+    }
+
+    render({action:'wait'});
+    const rest=joint('HandR'),gaze=point(body.eyes);
+    const index=bone('Surface_HandR'),finger=index.geometry.attributes.position;
+    const pose={action:'pose',target:'custom',progress:.5,joints:{
+      Head:[10,-20,0],UpperArmR:[74,32,76],ForearmR:[60,-41],IndexR:[62,70,43,0]}};
+    const before=finger.array.slice();
+    render(pose);
+    near(joint('HandR'),new Vector3(-.29,1.47,.234),.03);
+    assert.ok(gaze.distanceTo(point(body.eyes))>.02);
+    assert.ok(finger.array.some((v,i)=>Math.abs(v-before[i])>.02));
+    render({...pose,joints:{Head:[10,-20,0]}});
+    near(joint('HandR'),rest,.01);
+    assert.ok(finger.array.every((v,i)=>Math.abs(v-before[i])<.01));
+    let first;
+    for(const target of ['Dance','Steps']){
+      for(const progress of [0,.35,.75,1]){
+        render({action:'dance',target,progress});
+        if(progress===0||progress===1)near(joint('HandR'),rest,.01);
+        else assert.ok(joint('HandR').distanceTo(rest)>.23);
+        if(progress===.75){
+          if(first)assert.ok(first.distanceTo(joint('Pelvis'))>.3);
+          first=joint('Pelvis');
+        }
+        for(const foot of ['FootL','FootR'])assert.ok(joint(foot).y>.04);
+      }
+    }
+    render({...bed,action:'sit',progress:1});
+    near(joint('Pelvis'),new Vector3(bed.x-.454,.675,bed.z));
+    render({...bed,posture:'sitting',action:'lie',progress:1});
+    assert.ok(joint('Head').z<-1.6);
+
+    // Measure the deformed fingertip itself, including skinning, against the
+    // moving Android screen. This catches silent regressions in the hand IK.
+    const [[,,start],[,,count]]=index.userData.ranges[0];
+    for(const posture of ['standing','sitting']){
+      for(const [progress,x,y] of [[.34,90,920],[.53,510,500],[.72,930,80]]){
+        render({...bed,posture,action:'phone',target:'swipe',phoneHeld:true,progress,
+          touch:{x:90,y:920,x2:930,y2:80}});
+        const aim=new Vector3((x/1000-.5)*.069,(.5-y/1000)*.145,0);
+        let distance=Infinity;
+        for(let i=start;i<start+count;i++){
+          const p=index.getVertexPosition(i,new Vector3());
+          distance=Math.min(distance,body.screen.worldToLocal(index.localToWorld(p)).distanceTo(aim));
+        }
+        assert.ok(distance<.003,'Index pad missed glass by '+distance+' metres');
+        assert.ok(joint('HandL').distanceTo(point(body.phone))<.11);
+        assert.ok(body.eyes.worldToLocal(point(body.screen)).normalize().z<-.985);
+      }
+    }
+  });
 
 test('gaze follows the display and the tapping hand clears the view after a swipe',()=>{
   for(const action of ['read','photo'])for(const progress of [.55,1]){

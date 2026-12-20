@@ -44,3 +44,5 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0}aside{bor
 #login{display:grid;place-items:center;height:100dvh}#unlock{display:grid;gap:20px;width:min(84vw,300px)}#unlock input{width:100%;margin-top:8px}
 @media(max-width:780px){header{padding:9px 14px;gap:10px}h1{font-size:23px}#workspace{grid-template-columns:1fr;grid-template-rows:46% 54%}nav{top:9px}.caption{bottom:9px;font-size:12px;padding:6px 12px}nav button,.tabs button,header button{font-size:13px;padding:5px 12px}.tabs{padding:6px 15px}#conversation{padding:14px 18px}#compose{margin:6px 12px max(8px,env(safe-area-inset-bottom))}textarea{font-size:16px;padding:10px}aside{border:0;border-top:1px solid var(--line)}}
 .swatch{display:inline-block;vertical-align:middle;width:.85em;height:.85em;border-radius:50%;margin-right:.55em;box-shadow:0 0 0 1px #ffffff48}
+
+@media(max-width:420px){nav{gap:1px}nav button{padding:6px clamp(5px,2.1vw,9px)}.caption{overflow:hidden}.caption span{overflow:hidden;text-overflow:ellipsis}}

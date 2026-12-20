@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildBedroom } from './bedroom.js';
 import { buildBody } from './body.js';
@@ -240,6 +241,13 @@ function info(){
   }
   const summary={Mind:s.brain.model||'Offline',Inference:s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
   for(const [k,v] of Object.entries(summary))row(k,v);
+  if(s.portrait){
+    row('Hair',s.hair==='HairLoose'?'Loose':'Braid');
+    row('Wardrobe',s.wardrobe?.[s.outfit]??s.outfit);
+    row('Articulation','27 groups · 81 angles');
+    if(s.joints)for(const [joint,axis] of Object.entries(s.joints))row(joint,axis.join('°, ')+'°');
+    if(s.sequence)row('Sequence',s.sequence);
+  }
   const room=s.roomTarget??s.room;
   if(room){
     const power=s.lampTarget??s.lamp;
@@ -268,11 +276,39 @@ async function mount(){
   const orbit=new OrbitControls(cam,canvas);
   orbit.target.set(0,1.08,-.25);orbit.minDistance=1.5;orbit.maxDistance=11;
   orbit.maxPolarAngle=1.53;orbit.enableDamping=true;
+  // The close observer camera has independent framing. Neither zooming nor
+  // following the animated head can change the resident's vision or lens.
+  const close=new T.PerspectiveCamera(39,1,.025,40);
+  const follow=new OrbitControls(close,canvas);
+  follow.enabled=false;follow.enablePan=false;
+  follow.minDistance=.52;follow.maxDistance=5;
+  follow.maxPolarAngle=1.69;follow.minPolarAngle=.35;
+  let centerFollow=true;
+  function track(){
+    const at=body.eyes.getWorldPosition(new T.Vector3());
+    const performing=s.action==='dance'||s.action==='pose';
+    const distance=close.position.distanceTo(follow.target);
+    at.y-=centerFollow?(performing ? .59 : .25):Math.min(.61,.2*distance);
+    if(centerFollow){
+      // Stay inside the wall at the full-length mirror and avoid the
+      // cabinet when looking toward the far wall.
+      const bearing=s.z<-.95 ? .45 : s.x>1.1 ? .35 : s.yaw;
+      const radius=performing ? 3.25 : 1.46;
+      close.position.copy(at).addScaledVector(new T.Vector3(Math.sin(bearing),.13,Math.cos(bearing)),radius);
+      centerFollow=false;
+    }else{
+      const delta=at.clone().sub(follow.target).multiplyScalar(.28);
+      close.position.add(delta);
+      at.copy(follow.target).add(delta);
+    }
+    follow.target.copy(at);
+    follow.update();
+  }
   function resize(){
     if(source){renderer.setSize(360,640,false);return}
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w||!h)return;
-    cam.aspect=w/h;
+    cam.aspect=close.aspect=w/h;close.updateProjectionMatrix();
     cam.position.set(-.67,2.88,Math.max(5.95,7.12/cam.aspect));
     cam.updateProjectionMatrix();orbit.update();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.6));renderer.setSize(w,h,false);
@@ -312,9 +348,38 @@ async function mount(){
       await wait(!source&&tab==='display'&&s.paused?450:1100);
     }
   }
+  let portrait=null;
+  async function loadPortrait(){
+    const fingerprint=s.portraitDigest;
+    if(!fingerprint)return;
+    if(!source)$('#action').textContent='Loading Portrait…';
+    const compressed=await (await api('/model/portrait.gz')).arrayBuffer();
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',compressed));
+    if(Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')!==fingerprint)
+      throw Error('The installed Portrait release changed');
+    const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const pack=await new Response(stream).arrayBuffer();
+    const header=new DataView(pack);
+    const m=12+header.getUint32(0,true),p=m+header.getUint32(4,true);
+    if(p+header.getUint32(8,true)!==pack.byteLength)throw Error('Incomplete Portrait data');
+    const script=URL.createObjectURL(new Blob([pack.slice(p)],{type:'text/javascript'}));
+    try{
+      const [gltf,kit]=await Promise.all([new GLTFLoader().parseAsync(pack.slice(12,m),''),import(script)]);
+      await body.loadPortrait(gltf,pack.slice(m,p),kit);
+      room.usePrivateWardrobe('Portrait');
+      portrait=fingerprint;
+    }finally{URL.revokeObjectURL(script)}
+  }
   let outfit='',busy=false;
   async function dress(){
-    const chosen=s.action==='change'&&s.progress>.45?s.target:s.outfit;
+    const chosen=s.action==='change'&&s.progress>=.55?s.target:s.outfit;
+    if(s.portraitDigest!==undefined&&s.portraitDigest!==portrait){
+      location.reload();return;
+    }
+    if(portrait){
+      rig='Portrait · '+chosen;
+      return;
+    }
     if(busy||!s.models.includes(chosen)||outfit===chosen)return;
     busy=true;
     let u;
@@ -328,16 +393,19 @@ async function mount(){
   }
   for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
     lens=b.dataset.view;orbit.enabled=lens==='room';
+    follow.enabled=lens==='follow';centerFollow=true;
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
   };
+  let drawn;
   function draw(which){
-    const c=which==='room'?cam:which==='eyes'?eye:phone;
+    const c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
     const aspect=canvas.width/canvas.height;
     const w=which==='phone'?Math.min(canvas.width,canvas.height*9/16):canvas.width;
     const h=which==='phone'?Math.min(canvas.height,canvas.width*16/9):canvas.height;
     if(c===eye){c.aspect=aspect;c.updateProjectionMatrix()}
     orbit.update();
-    body.update(s,s.clock);room.update(s,s.clock);
+    if(drawn!==s){body.update(s,s.clock);room.update(s,s.clock);drawn=s}
+    if(c===close)track();
     const d=renderer.getPixelRatio();
     renderer.setViewport(0,0,canvas.width/d,canvas.height/d);
     renderer.setScissorTest(false);renderer.clear();
@@ -359,6 +427,15 @@ async function mount(){
     lastFrame=t;draw(lens);
   }
   screen();
+  if(s.portraitDigest){
+    try{await loadPortrait()}
+    catch(e){
+      console.error(e);
+      if(!source)$('#action').textContent='Portrait unavailable · retrying';
+      setTimeout(()=>location.reload(),12000);
+      return;
+    }
+  }
   if(!source)requestAnimationFrame(display);
   while(true){
     const start=performance.now();

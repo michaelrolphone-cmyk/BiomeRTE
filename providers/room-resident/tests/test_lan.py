@@ -47,6 +47,8 @@ class ProxyTests(unittest.TestCase):
         cls.data = Path(directory.name)
         (cls.data/'models').mkdir()
         (cls.data/'models/rose.glb').write_bytes(b'private asset')
+        (cls.data/'models/portrait.gz').write_bytes(b'private portrait')
+        (cls.data/'models/portrait.sha256').write_text(hashlib.sha256(b'private portrait').hexdigest())
         cls.resident = server.Resident(cls.data)
         cls.addClassCleanup(cls.resident.world.db.close)
         cls.local = server.Server(cls.resident, 0)
@@ -98,6 +100,8 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.call('/api/state', **foreign), (403, b''))
         self.assertEqual(self.call('/api/state')[0], 200)
         self.assertEqual(self.call('/model/rose.glb'), (200, b'private asset'))
+        self.assertEqual(self.call('/model/portrait.gz'), (200, b'private portrait'))
+        self.assertTrue(json.loads(self.call('/api/state')[1])['portrait'])
         body = json.dumps({'id': 'test-lan-id', 'text': 'a test message'})
         self.assertEqual(self.call('/api/thread', body=body)[0], 200)
         self.assertEqual(json.loads(self.call('/api/thread')[1])[0]['text'], 'a test message')
@@ -106,13 +110,13 @@ class ProxyTests(unittest.TestCase):
 
     def test_private_routes_reject_other_roles(self):
         for role in (None, 'phone', 'renderer'):
-            for path in ['/api/state', '/api/thread', '/model/rose.glb', '/api/screen.png']:
+            for path in ['/api/state', '/api/thread', '/model/rose.glb', '/model/portrait.gz', '/api/screen.png']:
                 self.assertEqual(self.call(path, role), (401, b''))
             self.assertEqual(self.call('/api/pause', role, '{"paused":false}'), (401, b''))
 
     def test_only_browser_routes(self):
         for path in ['/api/phone', '/api/eye', '/api/lens', '/api/camera.jpg', '/api/ack',
-                     '/api/capture/1', '/api/state?query', '/three/../app.js']:
+                     '/api/capture/1', '/model/portrait.sha256', '/api/state?query', '/three/../app.js']:
             self.assertEqual(self.call(path), (404, b''))
         self.assertEqual(self.call('/api/ack', body='{}'), (404, b''))
         self.assertEqual(self.call('/api/handset', body='{}'), (404, b''))

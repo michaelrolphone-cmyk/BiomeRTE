@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {Scene} from 'three';
-import {buildBedroom} from '../web/bedroom.js';
+import {Box3,Scene} from 'three';
+import {buildBedroom,closetPose} from '../web/bedroom.js';
 
 // Exercise the same Three meshes, materials and lights as the browser.
 // Only skip painting the static canvas textures in Node.
@@ -19,6 +19,50 @@ function bedroom(lite){
 }
 
 for(const lite of [false,true]){
+  test('Portrait outfits follow the closet reach and return to their own slots (lite='+lite+')',t=>{
+    const {root,update,dispose,usePrivateWardrobe}=bedroom(lite);
+    t.after(dispose);
+    const original=root.getObjectByName('Outfit rose');
+    assert.equal(root.getObjectByName('Portrait wardrobe'),undefined);
+    usePrivateWardrobe('Portrait');
+    const rack=root.getObjectByName('Portrait wardrobe');
+    assert.equal(original.parent.visible,false);
+    const names=['Pink','Blush','Berry','Stripe','Ivory','Swim','Sport','Short','Studio'];
+    const clothes=names.map(name=>rack.getObjectByName('Outfit '+name));
+    const slots=clothes.map(garment=>garment.position.clone());
+    assert.equal(new Set(slots.map(p=>p.x)).size,names.length);
+    for(const garment of clothes){
+      const {min,max}=new Box3().setFromObject(garment);
+      assert.ok(min.x>1.09 && max.x<1.96 && min.y>.45 && max.y<1.9 &&
+        min.z>-2.41 && max.z<-1.82,garment.name+' fits inside the cabinet');
+    }
+    for(const [i,target] of names.entries()){
+      const old=(i+1)%names.length;
+      const change={action:'change',target,outfit:names[old],closetOpen:true};
+      update({...change,progress:.52});
+      const {x,y,z,angle}=closetPose(target,.52);
+      assert.deepEqual(clothes[i].position.toArray(),[x,y,z]);
+      assert.equal(clothes[i].rotation.y,angle);
+      assert.ok(z>-1.82);
+      assert.deepEqual(clothes.filter(o=>!o.visible),[clothes[old]]);
+      update({...change,progress:.56});
+      assert.deepEqual(clothes.filter(o=>!o.visible),[clothes[i]]);
+      assert.ok(clothes[old].position.z>-1.82);
+      update({...change,progress:.92});
+      assert.ok(clothes[old].position.distanceTo(slots[old])<1e-6);
+      update({outfit:target});
+      assert.deepEqual(clothes.filter(o=>!o.visible),[clothes[i]]);
+    }
+    usePrivateWardrobe();
+    update({outfit:'rose'});
+    assert.equal(rack.visible,false);
+    assert.equal(original.parent.visible,true);
+    assert.equal(original.visible,false);
+    usePrivateWardrobe('Portrait');
+    assert.equal(rack.visible,true);
+    assert.equal(root.children.filter(o=>o.name===rack.name).length,1);
+  });
+
   test('Room surfaces blend in linear RGB, restore and reuse batches (lite='+lite+')',t=>{
     const {root,update,dispose}=bedroom(lite);
     t.after(dispose);

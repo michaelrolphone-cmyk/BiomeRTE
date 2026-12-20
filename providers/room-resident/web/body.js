@@ -5,6 +5,7 @@ import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {closetPose} from './bedroom.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -267,7 +268,8 @@ export function buildBody(scene) {
     const sitting=posture==='standing'?(a==='sit'?phase(.01,.94):0):(a==='stand'?1-phase(.05,.99):1);
     const lying=posture==='lying'?(a==='sit'?1-phase(.02,.98):1):(a==='lie'?phase(.02,.98):0);
     const pivot=sin(PI*lying), lowering=sin(PI*sitting);
-    const pose=a==='pose'?envelope():0;
+    const pose=a==='pose'&&!rig?.wardrobe?envelope():0;
+    const groom=a==='hair'?envelope(.01,.26,.76,.99):0;
     const gesture=a==='style_room'?envelope():0;
     const slide=a==='open_closet'||a==='close_closet';
     const door=a==='close_closet'?1-phase(.18,.80):phase(.18,.80);
@@ -282,9 +284,8 @@ export function buildBody(scene) {
     const tap=usingPhone?(target==='inspect'?0:envelope(.09,.29,.79,.97)):
       a==='text'?read:a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
     const look=a==='look'?envelope():0, wave=sin(2*PI*t);
-    const choice=change&&Object.hasOwn(outfits,target)?target:state.outfit;
-    const garment=({rose:1.24,sage:1.53,indigo:1.80})[choice]||1.53;
-    const rackShift=change?(1.92-garment)*.86*envelope(0,.25,.7,1):0;
+    const choice=change&&Object.hasOwn(rig?.wardrobe??outfits,target)?target:state.outfit;
+    const rackShift=change?(1.92-closetPose(choice).x)*.86*envelope(0,.25,.7,1):0;
     const slideShift=slide?-.56*door*envelope(0,.22,.80,1):0;
     const lampShift=switching?(state.phoneHeld ? .492 : .29)*envelope():0;
     const side=rackShift+slideShift+lampShift;
@@ -301,18 +302,20 @@ export function buildBody(scene) {
     setPose(torso,pelvis,trunk);
     const at=(x,y,z)=>offset(pelvis,trunk,x,y,z);
     const neck=dims?at(...dims.neck.toArray()):at(0,.574,.008);
-    const gaze=-.14*gesture+.60*read+.095*held+.32*bend+.17*photo+(change?-.16*envelope():0);
+    const gaze=-.14*gesture+(rig?.wardrobe ? .48 : .60)*read+.095*held+.32*bend+.17*photo
+      +(change?-.16*envelope():0)+.13*groom;
     const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting*(1-read)+.20*look*wave+.122*pose+.10*held+.26*gesture*(2*t-1),.085*pose));
     setPose(head,neck,headQ);
     setPose(eyes,offset(neck,headQ,0,.093,dims ? .113 : .138),headQ.clone().multiply(rot(0,PI)));
     blink.scale.y=a==='sleep' ? .04 : 1-.95*Math.pow(max(0,cos(1.37*time)),185);
     const makeup=cosmetic&&t>.54?(a==='remove'?'none':target):state.makeup;
-    body.style(change&&t>.55?choice:state.outfit,makeup);
+    const outfit=change&&t>=.55?choice:state.outfit;
+    body.style(outfit,makeup);
     const handOut=change?envelope(.06,.30,.55,.67):0;
     // Follow the front sleeve as the selected garment moves off its rail.
-    const pull=phase(.305,.55), railTurn=.91-.51*pull;
-    const sleeve=local(garment-.193*cos(railTurn),1.49-.23*pull,-2.10+.31*pull+.193*sin(railTurn));
-    const dress=change?envelope(.52,.62,.7,.90):0;
+    const rack=closetPose(choice,t), width=rig?.wardrobe ? .175 : .193;
+    const sleeve=local(rack.x-width*cos(rack.angle),rack.y-.23,rack.z+width*sin(rack.angle));
+    const dress=change?envelope(.55,.65,.7,.90):0;
 
     // At rest the phone is attached to the table in world space. The left
     // palm, both lenses and Android surface share this transform throughout.
@@ -323,8 +326,9 @@ export function buildBody(scene) {
     const gripMix=pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):held;
     const carry=trajectory(table,center,held,.104);
     setPose(phone,carry,flat.slerp(pq,held));
-    const support=offset(carry,phone.quaternion,-.046,lerp(-.084,dims?-.071:-.084,held),
-      lerp(.021,dims?-.025:-.012,held));
+    const support=rig?.wardrobe?
+      offset(carry,phone.quaternion,lerp(-.046,-.0645,held),-.082,lerp(.021,-.026,held)):
+      offset(carry,phone.quaternion,-.046,lerp(-.084,dims?-.071:-.084,held),lerp(.021,dims?-.025:-.012,held));
     grip.visible=gripMix>.94&&held>.09&&!rig;
 
     const tube=a==='remove'?local(.424,.765,-1.972):local(.32,.84,-1.97);
@@ -364,6 +368,19 @@ export function buildBody(scene) {
         wrist.lerp(target,w);
         fingers.lerp(dir,w);
       };
+      if(groom){
+        // Raise the hands outside the shoulders, gather behind the ears,
+        // then comb down the loose lengths or follow the left-side braid.
+        const sweep=phase(.23,.5),release=phase(.54,.8);
+        const braid=target==='HairBraid'&&s===1;
+        const p=V(s*.121,.025,.112).lerp(V(s*.128,-.045,-.005),sweep)
+          .lerp(V(s*.145,braid?-.191:-.127,braid ? .128 : .107),release);
+        p.x+=s*.013*sin(PI*sweep);
+        const dir=V(-s*.18,.83,-.55).lerp(V(-s*.30,.41,-.77),sweep)
+          .lerp(V(-s*.44,.88,-.14),release).normalize();
+        intent(p.applyQuaternion(headQ).add(neck),dir.applyQuaternion(headQ),groom);
+        wrist.addScaledVector(V(s*.14,0,.19).applyQuaternion(trunk),4*groom*(1-groom));
+      }
       intent(pelvis.clone().add(V(s*.126,.079,.228)),V(-s*.17,-.29,.91),sitting);
       intent(at(s*.117,.04,.142),V(-s*.47,-.87,0).applyQuaternion(trunk),lying);
       if((s===-1&&(slide||(switching&&state.phoneHeld)))||
@@ -373,7 +390,8 @@ export function buildBody(scene) {
           const d=slide?V(-.09,.32,.76):switching?V(.32,-.61,.7):V(.08,.43,.93);
           d.normalize();
           const amount=slide?envelope(.01,.18,.80,.99):switching?envelope():handOut;
-          intent(handle.addScaledVector(d,switching?-.131:-.09),d,amount);
+          const reach=switching ? .131 : change&&rig?.wardrobe ? .081 : .09;
+          intent(handle.addScaledVector(d,-reach),d,amount);
       }
       if(s===1){
         intent(support,up.clone().applyQuaternion(phone.quaternion),gripMix);
@@ -388,7 +406,7 @@ export function buildBody(scene) {
           intent(product.clone().addScaledVector(d,-.088),d,touch);
         }
         if(tap&&usingPhone){
-          const pixel=touchPoint(screen,target,state.touch,t,time,dims ? .0025 : .008)
+          const pixel=touchPoint(screen,target,state.touch,t,time,rig?.wardrobe ? .0056 : dims ? .0025 : .008)
             .applyQuaternion(phone.quaternion).add(carry);
           const d=V(-.64,.30,-.71).normalize().applyQuaternion(phone.quaternion);
           palm.lerp(palm.clone().applyQuaternion(trunk),tap);
@@ -409,6 +427,7 @@ export function buildBody(scene) {
       }
       intent(at(s*.106,.30,.215),V(-s*.59,.67,-.12),dress);
       const elbowHint=V(s*.55,-.91,-.64).applyQuaternion(trunk);
+      if(groom)elbowHint.lerp(V(s,.06,.83).applyQuaternion(trunk),groom);
       const handAt=chain(shoulder,wrist,elbowHint,dims?.upper??.293,dims?.lower??.264,upper,lower);
       if(fingers.lengthSq()<1e-6)fingers.set(0,-1,0);
       const handQ=align(fingers.normalize(),palm);
@@ -416,7 +435,7 @@ export function buildBody(scene) {
       index.visible=(s===-1&&tap>.55)||(s===(state.phoneHeld?-1:1)&&switching&&envelope()>.55);
       hand.visible=!index.visible&&!(s===1&&grip.visible);
     }
-    rig?.apply(body,makeup,phone,gripMix*held,tap);
+    rig?.apply(body,makeup,phone,gripMix*held,tap,state,time,eyes,outfit);
     root.updateMatrixWorld(true);
   }
 
@@ -426,16 +445,31 @@ export function buildBody(scene) {
     const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     const gltf=await (input instanceof ArrayBuffer?loader.parseAsync(input,''):loader.loadAsync(input));
     if(n!==version){releaseSkin(gltf.scene);return null}
-    let next;
-    try{next=bindSkin(gltf.scene,map)}
-    catch(error){releaseSkin(gltf.scene);throw error}
-    if(rig){root.remove(rig.model);releaseSkin(rig.model)}
-    root.add(next.model); body.figure.visible=false;
-    rig=next; grip.visible=false; update(lastState,lastTime);
-    return next.names;
+    return install(gltf.scene,()=>bindSkin(gltf.scene,map));
+  }
+  async function loadPortrait(gltf,physics,kit){
+    ++version;
+    return install(gltf.scene,()=>bindPortrait(gltf,physics,kit));
+  }
+  // A bad field file can fail on the first deformation. Keep the previous
+  // model until the new model is fully dressed and has solved a frame.
+  function install(model,bind){
+    const previous=rig;
+    try{
+      rig=bind();
+      root.add(model);body.figure.visible=false;
+      update(lastState,lastTime);
+    }catch(error){
+      root.remove(model);releaseSkin(model);
+      rig=previous;body.figure.visible=!rig;
+      update(lastState,lastTime);
+      throw error;
+    }
+    if(previous){root.remove(previous.model);releaseSkin(previous.model)}
+    return rig.names;
   }
   update({});
-  return {root,phone,screen,eyes,update,loadModel};
+  return {root,phone,screen,eyes,update,loadModel,loadPortrait};
 }
 
 // Release GPU allocations on repeated outfit swaps in the always-on loop.
@@ -495,7 +529,7 @@ function fingerShape(mesh,wrist,left) {
 
 // Bind the 29-joint Turn rig, Mixamo-style humanoids, or an explicitly mapped
 // Y-up +Z-forward GLB in metres. The user's private skin stays external.
-function bindSkin(model,map) {
+function bindSkin(model,map,nativeHands=false) {
   const normal=s=>s.toLowerCase().replace(/^mixamorig[0-9]*/,'').replace(/[^a-z0-9]/g,'');
   const nodes=new Map(), names={}, parts=[];
   model.updateMatrixWorld(true);
@@ -526,7 +560,7 @@ function bindSkin(model,map) {
       skin:parts.find(m=>normal(m.name)==='skin'+suffix.toLowerCase()),
     };
   });
-  for(const [i,r] of sides.entries()){
+  if(!nativeHands)for(const [i,r] of sides.entries()){
     r.curl=fingerShape(parts.find(m=>normal(m.name)===(i?'surfacehandl':'surfacehandr')),r.hand.position,i===1);
   }
   const ref=sides[1], len=(a,b)=>a.position.distanceTo(b.position);
@@ -594,13 +628,14 @@ function bindSkin(model,map) {
         // Palm behind the screen, thumb around the near edge. The optical
         // path stays clear of the fingers throughout a photo.
         const gripQ=align(V(-.79,-.6131,0).normalize(),V(-.6131,.79,0).normalize());
+        if(nativeHands)gripQ.multiply(rot(-.097,-.016,-.152));
         handQ.slerp(base.clone().multiply(phone.quaternion).multiply(gripQ),hold);
-      } else if(l.s===-1 && l.index.visible){
-        const pointer=V(.0075,-.124,.025).normalize().applyQuaternion(handQ);
+      } else if(l.index.visible && (nativeHands||l.s===-1)){
+        const pointer=V(-l.s*.0075,-.124,.025).normalize().applyQuaternion(handQ);
         handQ.premultiply(Q().setFromUnitVectors(pointer,fingers));
       }
       pose(r.hand,handQ);
-      r.curl(l.s===1?hold:tap);
+      r.curl?.(l.s===1?hold:tap);
       if(r.elbow)set(r.elbow,upper.clone().slerp(lower,.5));
       const knee=thigh.clone().slerp(shin,.5);
       if(r.knee)set(r.knee,knee);
@@ -613,4 +648,159 @@ function bindSkin(model,map) {
     }
   }
   return {model,names,metrics,apply};
+}
+
+// Portrait's animation contains two consecutive performances and a joint
+// calibration sequence. Sample only the performances. Sampling by absolute
+// time also works when the renderer joins an already-running action.
+function performances(clip,joints,face){
+  if(!clip || clip.duration<539/30)throw Error('Missing Portrait dance tracks');
+  const tracks=[];
+  for(const track of clip.tracks){
+    const [name,channel]=track.name.split('.');
+    const bone=joints[name],curve=track.createInterpolant();
+    if(name===face.name&&channel==='morphTargetInfluences'){
+      const weights=face.morphTargetInfluences;
+      tracks.push((time,w)=>{
+        const sample=curve.evaluate(time);
+        for(let i=0;i<weights.length;i++)weights[i]=lerp(weights[i],sample[i],w);
+      });
+    }else if(bone&&!/^(Knee|Patella)/.test(name)){
+      // The native joint solver rebuilds the kneecaps and corrective shapes.
+      const v=V(),q=Q();
+      if(channel==='position')tracks.push((t,w)=>bone.position.lerp(v.fromArray(curve.evaluate(t)),w));
+      if(channel==='quaternion')tracks.push((t,w)=>bone.quaternion.slerp(q.fromArray(curve.evaluate(t)).normalize(),w));
+    }
+  }
+  return (frame,weight)=>{
+    for(const sample of tracks)sample(frame/30,weight);
+  };
+}
+
+// Align the lowest heel, ball or toe with the floor when an angle edit
+// changes the length of the supporting leg. Preserve jumps in the recording.
+function ground(joints,pose){
+  let height=Infinity;
+  for(const foot of [joints.FootL,joints.FootR]){
+    foot.updateWorldMatrix(true,false);
+    for(const z of [-.034,.044,.111])for(const x of [-.023,.023]){
+      height=min(height,V(x,-.067,z).applyMatrix4(foot.matrixWorld).y);
+    }
+  }
+  // An extreme bilateral hip bend can put both feet above the hips. Keep
+  // the pelvic floor clear of the rug even when neither leg can support it.
+  const hips=joints.Pelvis.position;
+  hips.y=max(.15,hips.y-min(0,height)-pose*max(0,height));
+}
+
+function bindPortrait(gltf,physics,kit){
+  const {scene:model,animations}=gltf;
+  const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
+  const list=parts(model),systems=new Set(list.map(item=>item.k));
+  for(const key of [...whole,'HairLoose','HairBraid',...Object.values(wardrobe).flat()]){
+    if(!systems.has(key))throw Error('Missing Portrait mesh '+key);
+  }
+  const skin=bindSkin(model,{},true);
+  const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
+  const joints=sim.joints,face=sim.lip;
+  if(!face?.morphTargetInfluences)throw Error('Missing Portrait expression mesh');
+  const dance=performances(animations[0],joints,face);
+  const rest=Object.values(joints).map(b=>[b,b.position.clone(),b.quaternion.clone()]);
+  for(const {o,k} of list){
+    o.visible=false;
+    o.material.roughness=k.startsWith('Hair') ? .71 : /^(Skin|Covered|Surface|Arms)/.test(k) ? .69 : .81;
+  }
+  if(face.material.map)face.material.map.anisotropy=4;
+
+  let currentOutfit,currentHair,previousTime;
+  function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
+    if(!Object.hasOwn(wardrobe,outfit))outfit='Pink';
+    const style=state.action==='hair'&&state.progress>=.55?state.target:state.hair;
+    const hair=style==='HairLoose'?'HairLoose':'HairBraid';
+    const change=outfit!==currentOutfit||hair!==currentHair;
+    if(change){
+      // Show a complete look on a single skeleton, including shared pieces.
+      const visible=new Set([...whole,hair,...wardrobe[outfit]]);
+      for(const {o,k} of list)o.visible=visible.has(k);
+      currentOutfit=outfit;currentHair=hair;
+    }
+
+    // Reconstruct the room IK before applying offsets. No unmentioned digit,
+    // spine, cloth driver or expression carries over from a previous action.
+    for(const [b,p,q] of rest)setPose(b,p,q);
+    face.morphTargetInfluences.fill(0);
+    skin.apply(body,makeup,phone,hold,tap);
+    const {action,target}=state, t=clamp(state.progress||0);
+    const pose=action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
+    const motion=action==='dance'?smooth(0,.06,t)*(1-smooth(.94,1,t)):0;
+    const frame=target==='Steps'?300+239*t:299*t;
+    if(motion)dance(frame,motion);
+    const edits=editor.values;
+    for(const {key,axes} of segments){
+      const angles=pose&&state.joints?.[key];
+      for(let i=0;i<axes.length;i++){
+        const [,hi,lo]=axes[i];
+        const value=Number.isFinite(angles?.[i])?angles[i]:0;
+        edits[key][i]=pose*T.MathUtils.clamp(value,lo,hi);
+      }
+    }
+    if(pose&&target==='wave')edits.HandR[0]=T.MathUtils.clamp(edits.HandR[0]+13*pose*sin(8*PI*t),-74,74);
+
+    // Finger edits are offsets from the native solver's relaxed hand.
+    const setDigit=(key,w,...angles)=>angles.forEach((angle,i)=>{edits[key][i]=w*angle});
+    const fingers=['Index','Middle','Ring','Little'];
+    const grasp=(side,w)=>{
+      setDigit('Thumb'+side,w,27,23);
+      for(const name of fingers)setDigit(name+side,w,18,54,26,0);
+    };
+    if(action==='open_closet'||action==='close_closet')grasp('R',smooth(.15,.22,t)*(1-smooth(.76,.83,t)));
+    if(action==='change')grasp('L',smooth(.25,.32,t)*(1-smooth(.53,.62,t)));
+    if(action==='apply'||action==='remove')grasp('R',smooth(.2,.28,t)*(1-smooth(.75,.83,t)));
+    if(action==='hair'){
+      const comb=smooth(.13,.32,t)*(1-smooth(.7,.9,t)),gather=sin(PI*smooth(.3,.68,t));
+      for(const side of ['L','R']){
+        setDigit('Thumb'+side,comb,16*gather,10);
+        for(const name of fingers){
+          setDigit(name+side,comb,10*gather,14*gather,7*gather,name==='Index'?4:name==='Little'?-4:0);
+        }
+      }
+    }
+    if(hold){
+      // Thumb over the bezel, four pads laid on the back. The small negative
+      // deltas counter the solver's natural curl in its relaxed hand pose.
+      setDigit('ThumbL',hold,18,12);
+      setDigit('IndexL',hold,-6,-12,-9,-1.8);
+      setDigit('MiddleL',hold,-7,-12,-9,-.7);
+      setDigit('RingL',hold,-7.5,-12,-9,.7);
+      setDigit('LittleL',hold,-8,-12,-9,1.8);
+    }
+    if(tap||action==='switch_lamp'){
+      // Straighten the index and keep the other fingers clear of the glass.
+      const side=tap||hold?'R':'L',weight=tap||smooth(.04,.28,t)*(1-smooth(.72,.96,t));
+      setDigit('Index'+side,weight,-2.37,-4.69,-2.78,-3.13);
+      for(const name of ['Middle','Ring','Little'])setDigit(name+side,weight,45,62,30,0);
+    }
+    editor.apply();
+    if(motion||pose)ground(joints,pose);
+
+    const coat=outfit==='Blush',elapsed=time-previousTime;
+    const reset=change||elapsed<0||elapsed>.3;
+    const dt=reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15);
+    previousTime=time;
+    // The default shoulder separation can move a planted hand several cm.
+    // Keep the IK solution for precise contacts, then solve tissue and cloth.
+    sim.contact=!(hold||tap||['pick_up','put_down','switch_lamp','change','apply','remove','open_closet','close_closet'].includes(action));
+    sim.pose(dt,reset,coat);
+    sim.contact=true;
+    sim.integrate(dt,reset);
+    sim.handFrame=motion?frame:540;
+    sim.deform(true,coat);
+
+    // Use the final head transform, including torso, neck and gaze edits.
+    const head=joints.Head,parent=model.parent;
+    const q=parent.getWorldQuaternion(Q()).invert().multiply(head.getWorldQuaternion(Q()));
+    const p=parent.worldToLocal(head.getWorldPosition(V()));
+    setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
+  }
+  return {...skin,wardrobe,apply};
 }

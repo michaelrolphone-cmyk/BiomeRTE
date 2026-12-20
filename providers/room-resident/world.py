@@ -9,6 +9,7 @@ import time
 import uuid
 from datetime import datetime
 
+import performance
 import phone_control as android
 from room_style import ORIGINAL, apply_style, plan_style
 
@@ -58,7 +59,7 @@ def initial(t):
                 room=ORIGINAL.copy(),roomRevision="base",activity=None,readThrough=0,time=t,clock=0.,intent='',last='Arrived in the room.',
                 photoId=None,paused=False,turns=0)
 
-def affordances(s,online=True,render=True):
+def _physical(s,online=True,render=True):
     a={'wait':[], 'look':list(PLACES)} if s['posture']!='lying' else {'sleep':[],'sit':[]}
     # A room gesture is available anywhere, even when the phone is offline.
     a['style_room'] = ['custom', 'original']
@@ -86,17 +87,84 @@ def affordances(s,online=True,render=True):
         if not s['phoneHeld']:
             a['apply']=MAKEUP
             if s['makeup']!='none': a['remove']=[]
-    if at('mirror'): a['pose']=[]
+    if s.get('portrait'):
+        if not s['phoneHeld']:
+            if at('mirror') or at('rug'): a['pose']=performance.POSES
+            if at('rug'): a['dance']=list(performance.DANCES)
+            if at('vanity'): a['hair']=_hair(s)
+    elif at('mirror'): a['pose']=[]
     if at('bed'): a['sit']=[]
     if at('closet') and not s['phoneHeld']:
         if s['closetOpen']:
             a['close_closet']=[]
-            a['change']=[x for x in OUTFITS if x!=s['outfit']]
+            a['change']=_changes(s)
         else: a['open_closet']=[]
     return a
 
-def motion(s,decision,now,online=True,render=True,ui=None):
-    legal=affordances(s,online,render)
+def _changes(s):
+    wardrobe=performance.OUTFITS if s.get('portrait') else OUTFITS
+    return [x for x in wardrobe if x!=s['outfit']]
+
+def _hair(s):
+    return [x for x in ('HairBraid','HairLoose') if x!=s['hair']]
+
+def affordances(s,online=True,render=True):
+    a=_physical(s,online,render)
+    if s.get('portrait'):
+        # Offer goals as well as elementary interactions. The planner still
+        # checks each step, including occupancy and both hands, before moving.
+        a.update(pose=performance.POSES,dance=list(performance.DANCES),
+                 change=_changes(s),hair=_hair(s))
+        if s['posture']!='sitting': a['sit']=[]
+    return a
+
+_BODY=('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair')
+
+def _routine(s,decision,now):
+    k=decision['action']
+    target=decision['target'] if k!='sit' else ''
+    sim=dict(s)
+    phases=[]
+    elapsed=0.
+    def position():
+        return {name:sim[name] for name in _BODY}
+    def add(d):
+        nonlocal elapsed
+        a=motion(sim,d,now+elapsed,_direct=True)
+        phases.append(dict(before=position(),motion=a))
+        elapsed+=a['duration']
+        sim['activity']=a
+        reduce_motion(sim,now+elapsed)
+        sim['activity']=None
+    def go(place):
+        if place in _physical(sim)['walk']: add(dict(action='walk',target=place))
+    if k=='sit':
+        if sim['posture']=='standing': go('bed')
+        add(decision)
+    else:
+        if sim['posture']=='lying': add(dict(action='sit'))
+        if sim['posture']=='sitting': add(dict(action='stand'))
+        if s['phoneHeld']:
+            go('vanity')
+            add(dict(action='put_down'))
+        if k=='change':
+            go('closet')
+            if not s['closetOpen']: add(dict(action='open_closet'))
+        elif k=='hair': go('vanity')
+        elif k=='dance': go('rug')
+        elif 'pose' not in _physical(sim): go('mirror')
+        add(decision)
+        if k=='change' and not s['closetOpen']: add(dict(action='close_closet'))
+        if s['phoneHeld']:
+            go('vanity')
+            add(dict(action='pick_up'))
+    # One durable ID for the whole intention. No phone commands, external
+    # events or changes to the clock are allowed inside these phases.
+    return dict(id=uuid.uuid4().hex,action=k,target=target,start=now,duration=elapsed,
+                text='',attach=False,issued=False,through=0,phases=phases,endState=position())
+
+def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False):
+    legal=(_physical if _direct else affordances)(s,online,render)
     if ui and online and s['phoneHeld']: legal['phone']=android.targets(ui)
     if not isinstance(decision,dict): raise ValueError('expected one JSON object')
     k=decision.get('action')
@@ -105,10 +173,18 @@ def motion(s,decision,now,online=True,render=True,ui=None):
     style = plan_style(s, decision) if k == 'style_room' else {}
     if style: arg = style['target']
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
+    if not _direct and s.get('portrait') and k in ('change','hair','pose','dance','sit'):
+        return _routine(s,decision,now)
     dur=DURATION.get(k,0)
     poses=[]
     x,z,h=s['x'],s['z'],s['yaw']
-    if k=='phone':
+    if k=='dance':
+        dur=performance.DANCES[arg]
+    elif k=='pose' and s.get('portrait'):
+        style={'joints':performance.plan_pose(decision)}
+        if type(decision.get('seconds')) is int: dur=max(2,min(30,decision['seconds']))
+    elif k=='hair': dur=3.8
+    elif k=='phone':
         style = android.plan(ui,decision)
         dur = {'tap':1.35,'hold':1.9,'swipe':1.65,'type':2.6}.get(arg,1.5)
     elif k=='walk':
@@ -142,6 +218,16 @@ def motion(s,decision,now,online=True,render=True,ui=None):
 
 def sample(s,now):
     a=s['activity']
+    if a and a.get('phases'):
+        elapsed=max(0,now-a['start'])
+        for phase in a['phases']:
+            part=phase['motion']
+            if elapsed<part['duration'] or phase is a['phases'][-1]: break
+            elapsed-=part['duration']
+        visible=dict(s,**phase['before'],activity=dict(part,start=now-elapsed))
+        result=sample(visible,now)
+        result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
+        return result
     result={k:v for k,v in s.items() if k not in ('activity','time')}
     result['room'] = s['room'].copy()
     result.pop('priorStyle', None)
@@ -149,6 +235,7 @@ def sample(s,now):
     result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
                   action='wait',target='',progress=0.,actionId='',moving=False)
     if not a: return result
+    if 'joints' in a: result['joints']=a['joints']
     if a['action']=='phone':
         result['touch']={k:v for k,v in a['input'].items() if k in android.COORDS}
         if a['approval']:
@@ -170,6 +257,9 @@ def sample(s,now):
 def reduce_motion(s,now):
     a=s['activity']
     k,t=a['action'],a['target']
+    if a.get('phases'):
+        s.update(a['endState'])
+        return (k+' '+t).strip()
     p=sample(s,now)
     for name in ('x','z','yaw','distance'): s[name]=p[name]
     if k in ('sit','stand','lie'):
@@ -177,6 +267,7 @@ def reduce_motion(s,now):
         s['yaw']=PI/2
     elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
     elif k=='change': s['outfit']=t
+    elif k=='hair': s['hair']=t
     elif k=='apply': s['makeup']=t
     elif k=='remove': s['makeup']='none'
     elif k == 'style_room': return apply_style(s, a)
@@ -189,7 +280,7 @@ def reduce_motion(s,now):
 
 class World:
     """All mutations are serialized. The receipt and its effect share a transaction."""
-    def __init__(self,path,now=None):
+    def __init__(self,path,now=None,*,portrait=False):
         self.lock=threading.RLock()
         self.db=sqlite3.connect(path,check_same_thread=False)
         self.db.row_factory=sqlite3.Row
@@ -210,6 +301,24 @@ class World:
         # Add only the room settings, retaining that action and its original ID.
         self.s.setdefault('room', ORIGINAL.copy())
         self.s.setdefault('roomRevision', 'base')
+        self.s['portrait']=portrait
+        self.s.setdefault('hair','HairBraid')
+        # Carry the existing wardrobe across a private model upgrade or rollback.
+        mapping=({'rose':'Pink','sage':'Blush','indigo':'Stripe'} if portrait else
+                 {name:('sage' if name=='Blush' else 'indigo' if name in ('Stripe','Ivory','Swim') else 'rose')
+                  for name in performance.OUTFITS})
+        def adapt(state):
+            state['outfit']=mapping.get(state['outfit'],state['outfit'])
+        adapt(self.s)
+        a=self.s['activity']
+        if a:
+            if a['action']=='change': a['target']=mapping.get(a['target'],a['target'])
+            if 'phases' in a:
+                adapt(a['endState'])
+                for phase in a['phases']:
+                    adapt(phase['before'])
+                    m=phase['motion']
+                    if m['action']=='change': m['target']=mapping.get(m['target'],m['target'])
         self.device=android.Handset()
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
@@ -442,6 +551,7 @@ class World:
         with self.lock:
             s=self.s
             p=sample(s,s['pauseTime'] if s['paused'] else now)
+            if s['portrait']: p['wardrobe']=performance.WARDROBE.copy()
             p.update(handset=self.device.public(now),online=self.online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=self.choices(now) if not s['activity'] else {})
             return p

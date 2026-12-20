@@ -16,6 +16,29 @@ const vec = (...xyz) => new THREE.Vector3(...xyz);
 const [wood, walnut, cream, shell, clay, metal, gold, moss, ink] =
   [0xbc7850, 0x683d34, 0xfff0d9, 0xeec4ac, 0xbe725b, 0xb48145, 0xf3c485, 0x487f71, 0x26434b];
 const wardrobe = {rose: 0xc45769, sage: 0x5e9f89, indigo: 0x5964a0};
+// Folded widths share a single rail behind the moving glass door. Each pair
+// has a top, a lower garment and a binding colour from the Portrait palette.
+const portrait = {
+  Pink:[0xca6f9a,0xd781a3,0xffc0cf], Blush:[0xe8bdb6,0xd8d493,0xd5a19d],
+  Berry:[0xa92950,0xe9bbb7,0x861839], Stripe:[0xf7f3e9,0x8099b8,0xaf263c],
+  Ivory:[0xf4f2e9,0x283045,0xe4decc], Swim:[0x222341,0x222341,0xdfdceb],
+  Sport:[0x20233f,0x20233f,0xb6b5d8], Short:[0xca6f9a,0xd781a3,0xffc0cf],
+  Studio:[0x284552,0x223949,0x549d99]
+};
+const rail = Object.keys(portrait);
+
+// The hand and the visible garment must follow the same curve. Pull along
+// the hanger first, then turn in the clear space in front of the cabinet.
+export function closetPose(name,t=0){
+  const i=rail.indexOf(name);
+  const reach=ease((t-.305)/.245);
+  if(i<0) return {x:({rose:1.24,sage:1.53,indigo:1.80})[name]??1.53,
+    y:1.72-.23*reach,z:-2.1+.31*reach,angle:.91-.51*reach};
+  const pull=ease((t-.305)/.2),turn=ease((t-.452)/.098);
+  const start=1.205+.078*i;
+  return {x:start-.057*pull+(.38*(1.59-start))*turn,
+    y:1.72+.028*sin(PI*pull)-.23*reach,z:-2.1+.38*pull,angle:1.39-.876*turn};
+}
 
 function paint(w, h, draw) {
   const el = document.createElement('canvas');
@@ -687,15 +710,17 @@ export function buildBedroom(scene, renderer) {
   rod(door,[0,1.031,.042],[0,1.269,.042],.014,gold,brass);
 
   rod(closet,[-.873,1.801,-.28],[.869,1.801,-.28],.019,gold,brass);
-  const clothes={};
+  const originalRack=group(root),originalHangers=group(originalRack);
+  const originalClothes={};
+  let clothes=originalClothes,portraitRack,portraitClothes;
   for(const [i,[name,c]] of Object.entries(wardrobe).entries()){
-    const x=[1.24,1.53,1.80][i],y=1.72,z=-2.1;
-    const hanger=group(fixed,x,y,z,.91);
+    const {x,y,z,angle}=closetPose(name);
+    const hanger=group(originalHangers,x,y,z,angle);
     line(hanger,[[0,-.015,0],[0,.044,0],[.027,.077,0],[.014,.105,0],
       [-.02,.103,0],[-.027,.07,0]],.005,gold,brass);
     for (const s of [-1,1]) rod(hanger,[0,0,0],[s*.191,-.067,0],.015,wood);
     rod(hanger,[-.191,-.067,0],[.191,-.067,0],.009,wood);
-    const garment=group(root,x,y,z,.91);
+    const garment=group(originalRack,x,y,z,angle);
     garment.name='Outfit '+name;
     const shirt=new THREE.MeshStandardMaterial({color:c,roughness:.96});
     const trousers=new THREE.MeshStandardMaterial({color:[0x364158,0xb7a286,0x30304c][i],roughness:.96});
@@ -727,7 +752,106 @@ export function buildBedroom(scene, renderer) {
     }
     pack(garment);
   }
-  function usePrivateWardrobe(){
+  pack(originalHangers);
+
+  function buildPortraitRack(){
+    portraitRack=group(root);
+    portraitRack.name='Portrait wardrobe';
+    portraitClothes={};
+    const hangers=group(portraitRack);
+    for(const [name,[top,pants,trim]] of Object.entries(portrait)){
+      const {x,y,z,angle}=closetPose(name);
+      const hanger=group(hangers,x,y,z,angle);
+      line(hanger,[[0,-.016,0],[0,.043,0],[.027,.077,0],[.015,.107,0],
+        [-.02,.103,0],[-.027,.07,0]],.004,gold,brass);
+      for(const s of [-1,1]) rod(hanger,[0,0,0],[s*.18,-.068,0],.011,wood);
+      rod(hanger,[-.18,-.068,0],[.18,-.068,0],.006,walnut);
+      const garment=group(portraitRack,x,y,z,angle);
+      garment.name='Outfit '+name;
+      portraitClothes[name]={garment};
+      const shorts=['Blush','Sport','Short','Studio'].includes(name);
+      const long=name==='Blush',swim=name==='Swim';
+      const tank=!long && name!=='Sport' && name!=='Studio';
+      const hem=long ? -.53 : tank ? -.389 : -.46;
+      // Two side-by-side legs hang behind the front panel. Their outer
+      // seams and cuffs stay visible even when the rack is viewed end-on.
+      const ankle=shorts?-.653 : -.987;
+      const width=name==='Pink' ? .175 : shorts ? .146 : .16;
+      if(!swim)for(const s of [-1,1]){
+        const leg=group(garment,s*(width*.5+.004),-.074,-.014);
+        const length=-ankle-.074;
+        box(leg,0,-length*.5,0,width,length,.023,pants,.011);
+        box(leg,0,-length+.014,0,width+.002,.029,.028,
+          shorts?trim:new THREE.Color(pants).multiplyScalar(.82),.007);
+        if(name==='Stripe'){
+          for(let j=-4;j<=4;j++)box(leg,.017*j,-length*.5,0,.005,length-.046,.0245,0xc1cde0);
+        }else if(name==='Berry'){
+          box(leg,s*.016,-.51,.01,.118,.134,.018,0xdd9b9e,.011);
+          box(leg,s*.016,-.452,.02,.126,.036,.012,0xf1bebe,.005);
+        }else if(name==='Pink'||name==='Short'){
+          for(let j=0;j<(shorts?2:6);j++){
+            const mark=group(leg,.028*sin(j*4+s),-.377-.094*j,.012);
+            box(mark,0,0,0,.045,.045,.004,trim).rotation.z=PI/4;
+            box(mark,0,0,.003,.026,.026,.004,top).rotation.z=PI/4;
+          }
+        }
+      }
+      // A single, double-sided folded top with a curved neckline, sleeves
+      // or straps and shallow ripples that also affect the shadows.
+      const a=new THREE.Shape();
+      a.moveTo(-.072,-.028);
+      a.quadraticCurveTo(0,tank?-.21:-.128,.072,-.028);
+      const outline=swim?
+        [[.102,-.042],[.127,-.131],[.174,-.185],[.134,-.36],[.166,-.491],
+         [.169,-.567],[.113,-.581],[.056,-.637]] : tank?
+        [[.116,-.042],[.129,-.119],[.18,-.188],[.171,-.252],[.156,-.302],[.184,hem]]:
+        [[.19,-.069],[.207,long?-.524:-.249],[.165,long?-.531:-.258],
+         [.146,-.192],[.144,-.321],[.181,hem]];
+      for(const [x,y] of outline)a.lineTo(x,y);
+      const [bottomX,bottomY]=outline.at(-1);
+      a.quadraticCurveTo(0,bottomY-.022,-bottomX,bottomY);
+      for(let n=outline.length-2;n>=0;n--)a.lineTo(-outline[n][0],outline[n][1]);
+      a.closePath();
+      const cloth=new THREE.ExtrudeGeometry(a,{depth:.012,bevelSegments:1,bevelThickness:.004,bevelSize:.003});
+      const pos=cloth.attributes.position;
+      for(let j=0;j<pos.count;j++){
+        pos.setZ(j,pos.getZ(j)+.004*sin(70*pos.getX(j)+4*pos.getY(j)));
+      }
+      cloth.computeVertexNormals();
+      part(garment,cloth,top,0,0,.009);
+      line(garment,[[-.071,-.031,.025],[0,tank?-.118:-.078,.025],[.071,-.031,.025]],.006,swim?0x1a1b36:trim);
+      if(swim){
+        for(const s of [-1,1]){
+          line(garment,[[0,-.36,.027],[s*.122,-.399,.026],[s*.157,-.47,.026]],.006,0x15162f);
+          line(garment,[[0,-.36,-.004],[s*.07,-.385,-.015],[s*.053,-.494,-.016]],.01,0x15162f);
+        }
+      }else box(garment,0,hem-.003,.015,.368,.019,.031,trim,.007);
+      if(long){
+        for(const s of [-1,1])box(garment,s*.188,-.514,.015,.049,.037,.032,trim,.008);
+      }
+      if(name==='Stripe'||name==='Swim'||name==='Sport'){
+        const flowers=name==='Sport'?2:1;
+        for(let j=0;j<flowers;j++){
+          const motif=group(garment,j ? .078 : -.091,name==='Stripe'?-.246:-.173,.03);
+          for(let n=0;n<5;n++){
+            const r=TAU*n/5;
+            oval(motif,.023*sin(r),.023*cos(r),0,.029,.039,.006,trim).rotation.z=-r;
+          }
+          oval(motif,0,0,.002,.025,.025,.007,gold);
+        }
+      }
+      pack(garment);
+    }
+    pack(hangers);
+  }
+
+  function usePrivateWardrobe(model){
+    const showPortrait=model==='Portrait';
+    if(showPortrait&&!portraitRack)buildPortraitRack();
+    originalRack.visible=!showPortrait;
+    if(portraitRack)portraitRack.visible=showPortrait;
+    clothes=showPortrait?portraitClothes:originalClothes;
+    if(showPortrait)return;
     const colors={rose:[0xae3050,0xec9cbb],sage:[0xd59daa,0xe7dc87],indigo:[0xfaf7ee,0x587899]};
     for(const [name,[a,b]] of Object.entries(colors)){
       clothes[name].shirt.color.setHex(a);
@@ -870,13 +994,16 @@ export function buildBedroom(scene, renderer) {
     const amount=action==='open_closet'?sliding : action==='close_closet'?1-sliding :
       state.closetOpen ? 1 : 0;
     door.position.x=1.96+.815*amount;
+    const changing=action==='change' && Object.hasOwn(clothes,state.target);
     for(const [name,{garment}] of Object.entries(clothes)){
-      const changing=action==='change' && Object.hasOwn(clothes,state.target);
-      const reach=changing && name===state.target ? ease((t-.305)/.245) : 0;
-      garment.visible=name!==(changing && t>.55 ? state.target : state.outfit);
-      garment.position.z=-2.1+.31*reach;
-      garment.position.y=1.72-.23*reach;
-      garment.rotation.y=.91-.51*reach;
+      garment.visible=name!==(changing && t>=.55 ? state.target : state.outfit);
+      if(!garment.visible)continue;
+      // Return the previous outfit along its own slot, reversing the reach.
+      const returning=changing && name===state.outfit && clothes===portraitClothes;
+      const phase=returning ? .55-.245*clamp((t-.55)/.36) : changing&&name===state.target ? t : 0;
+      const {x,y,z,angle}=closetPose(name,phase);
+      garment.position.set(x,y,z);
+      garment.rotation.y=angle;
     }
     lipstick.visible=!(action==='apply' && t>=.25 && t<.80);
     pad.visible=!(action==='remove' && t>=.25 && t<.80);

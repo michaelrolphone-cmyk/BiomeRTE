@@ -67,9 +67,34 @@ Use the Mac's local HTTPS address on port 18766. The server certificate is self-
 
 The Mac installation keeps private data in `~/.local/share/biome-room/data`. The SQLite database contains state, memories, messages and photos. The last unshared photograph is replaced on recapture. Shared photos remain with the conversation. The camera feed stays in memory. The private controller keeps two runs and bounded wait and event histories. Back up the data directory while stopped. Treat the entire directory, guest volume, browser profile and signing material as private.
 
-The default character is a clothed procedural stand-in. Supply private skinned GLBs as `models/rose.glb`, `models/sage.glb` and `models/indigo.glb` under the data directory. These IDs correspond to closet positions. The included adapter uses a Y-up, positive-Z-forward skeleton and recognizes the 29-joint wardrobe rig. A different skeleton can pass bone-name overrides to `loadModel` in [body.js](web/body.js). Body motion drives the mesh in real time. Baked choreography and soft tissue animation do not drive new movements. Limbs and fabric can intersect on deep bends. Garment changes exchange dressed meshes during a reach.
+### Portrait
 
-An optional `data/resident.json` changes the next decision without restarting the server. The wardrobe mapping should describe the installed outfits. The interval is measured in seconds between decisions after the previous choice. Explicit waits and sleep can take longer.
+The resident uses the installed Portrait model when its private release passes the checksum check. Try “Put on your ivory outfit and show me the second dance,” “Wave, then sit on the bed” or “Tilt your head 15 degrees toward your shoulder and raise your left arm.” She chooses one action at a time. **Follow** tracks her at close range. Drag to orbit and pinch or scroll to change the distance. **Activity** shows her current outfit, hairstyle, action, planned sequence and any pose angles.
+
+- `pose` supports wave, open_arms, reach, stretch, frame_face, look_back, balance and custom. She can specify local offsets across 27 groups and 81 axes, including each finger. A focused local inference refines custom poses. The world checks ranges and array lengths before any movement. Pose durations run from 2 to 30 seconds.
+- `dance` plays the supplied Dance or Steps performance for 10 or 8 seconds on the rug. Choreography drives the skeleton and facial channels. The supplied mechanics and joint solvers deform the visible surfaces. **Her view** follows the resulting head transform.
+- `change` selects Pink, Blush, Berry, Stripe, Ivory, Swim, Sport, Short or Studio. The closet uses lightweight hanging versions of each garment. The selected outfit becomes visible on the shared rig during the reach. `hair` selects HairBraid or HairLoose at the vanity.
+- She can sit from across the room. When a chosen activity needs free hands, the planner stands her up if needed, walks her to the vanity to put down a held phone and retrieves it afterward. A phone already on the vanity stays there. Motion phases use the normal navigation and reach constraints. The saved sequence has a single workflow action ID. Pausing and resuming does not issue new handset commands.
+
+Clothing changes exchange complete looks during a gesture. They do not simulate pulling fabric over each limb. Extreme combinations can intersect. The local model can misinterpret a direction or omit details. The pose controls and the rendered result are both visible in the owner view.
+
+### Install a private Portrait release
+
+Build only from reviewed source. The bundle contains executable rig code along with the exterior mesh, textures, physics field and animation. Keep it outside the checkout. The source needs its own exporter dependencies and esbuild. In the trusted Portrait directory, run `python3 restore.py`, `python3 refine.py` and `python3 export.py`. Then from this provider run the following with the source directory in `PORTRAIT_SOURCE`.
+
+```sh
+umask 077
+models="$HOME/.local/share/biome-room/data/models"
+python3 prepare_portrait.py "$PORTRAIT_SOURCE" "$models"
+PORTRAIT_PACK="$models/portrait.gz" node --test tests/body.test.mjs
+python3 install_mac.py
+```
+
+The service reads `portrait.gz` and `portrait.sha256` on startup. Keep the recorded digest with your private deployment records. Authenticated owner and renderer clients check it again before importing the rig. The checksum detects corruption. It cannot authenticate an untrusted model author. Refresh open views after upgrading. The older wardrobe remains available if you remove the manifest and restart. A room with no private model uses a clothed procedural stand-in.
+
+For older releases use private skinned GLBs named `models/rose.glb`, `models/sage.glb` and `models/indigo.glb` under the data directory. The adapter uses a Y-up, positive-Z-forward skeleton and recognizes the earlier 29-joint wardrobe. A different skeleton can pass bone-name overrides to `loadModel` in [body.js](web/body.js).
+
+An optional `data/resident.json` changes the next decision without restarting the server. This wardrobe mapping applies only to older outfits. Portrait supplies its own list. The interval is measured in seconds between decisions after the previous choice. Explicit waits and sleep can take longer.
 
 ```json
 {
