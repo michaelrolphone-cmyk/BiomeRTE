@@ -159,8 +159,16 @@ def perform(adb, cmd, state):
         name = args.get("package")
         if not isinstance(name, str) or not PACKAGE.fullmatch(name) or name not in state["apps"]:
             raise Declined("App is not in the launcher")
-        argv = ["am", "start", "-W", "-a", "android.intent.action.MAIN",
-                "-c", "android.intent.category.LAUNCHER", "-p", name]
+        # Launcher activities often lack CATEGORY_DEFAULT. Resolve the actual
+        # component, including any launch alias, instead of relying on -p.
+        intent = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"]
+        result = adb("shell", "cmd", "package", "resolve-activity", "--brief",
+                     "--user", "current", *intent, name)
+        choices = [line.strip() for line in result.decode(errors="replace").splitlines()
+                   if re.fullmatch(re.escape(name)+r"/[.\w$]+",line.strip())]
+        if len(choices) != 1:
+            raise Declined("No unique Android launcher activity")
+        argv = ["am", "start", "-W", *intent, "-n", choices[0]]
     elif target in ("browse", "store"):
         argv = ["am", "start", "-W", "-a", "android.intent.action.VIEW"]
         if target == "store":
@@ -172,6 +180,10 @@ def perform(adb, cmd, state):
             argv += ["-d", "market://details?id=" + name, "-p", PLAY]
         else:
             argv += ["-c", "android.intent.category.BROWSABLE", "-d", public_url(args.get("url"))]
+            # The built-in WebView shell can ignore a second VIEW intent.
+            # Use a full browser on the guest when installed. Leave USB defaults alone.
+            if not state.get("physical") and "org.mozilla.fennec_fdroid" in state["apps"]:
+                argv += ["-p", "org.mozilla.fennec_fdroid"]
     else:
         raise Declined("Unsupported phone request")
     # ADB shell joins arguments, even with shell=False. Quote once for Android's shell

@@ -71,7 +71,7 @@ class AndroidInput(unittest.TestCase):
 
     def test_dispatch_in_screen_pixels_and_literal_text(self):
         def action(target, **args):
-            device = Mock(return_value=b"")
+            device = Mock(return_value=b"priority=0 isDefault=false\ncom.example.browser/.Launcher.Green\n")
             s = state()
             s["apps"].append(handset.PLAY)
             handset.perform(device, command(target, **args), s)
@@ -87,9 +87,16 @@ class AndroidInput(unittest.TestCase):
         self.assertEqual(action("type", text=text), ["input", "text", text])
         url = "https://example.com/?q=red&lang=en"
         self.assertEqual(action("browse", url=url)[-1], url)
-        self.assertEqual(action("open", package=BROWSER)[-1], BROWSER)
+        self.assertEqual(action("open", package=BROWSER)[-2:], ["-n", BROWSER+"/.Launcher.Green"])
         self.assertEqual(action("store", package=BROWSER)[-3:],
                          ["market://details?id="+BROWSER, "-p", handset.PLAY])
+
+    def test_launcher_result_must_belong_to_the_requested_app(self):
+        for result in [b"No activity found", b"com.other/.Launcher", b"com.example.browser/.A; bad"]:
+            device = Mock(return_value=result)
+            with self.assertRaises(handset.Declined):
+                handset.perform(device, command("open", package=BROWSER), state())
+            self.assertEqual(device.call_count, 1)
 
     def test_bad_input_is_not_executed(self):
         device = Mock()

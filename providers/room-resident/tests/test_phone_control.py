@@ -120,6 +120,18 @@ class AndroidControl(unittest.TestCase):
         self.w.ack(dict(id=uid,ok=True),65)
         self.assertEqual(self.w.s['last'],'Android install org.fossify.math')
 
+    def test_unread_in_hand_does_not_compete_with_old_phone_tasks(self):
+        self.w.inbox('incoming', 'notif-2222', 1)
+        obs=self.w.observe(1)
+        reply={'choices':[{'message':{'content':'{"action":"read","target":"","text":"","intent":"Read"}'}}]}
+        with patch.object(brain,'SHARE',self.path.parent), patch.object(brain.LOCAL,'open',
+                return_value=io.BytesIO(json.dumps(reply).encode())) as call:
+            decision=brain.choose(brain.read_config(self.path.parent),obs)
+        schema=json.loads(call.call_args.args[0].data)['response_format']['json_schema']['schema']
+        self.assertEqual(schema['properties']['action']['enum'],['read'])
+        self.w.begin(decision,1)
+        self.assertFalse(self.w.observe(2)['conversation'])
+
     def test_model_sees_android_screen_and_appropriate_actions(self):
         obs=self.w.observe(1)
         decision=dict(action='phone',target='tap',input=dict(x=301,y=477),text='',intent='Search')
