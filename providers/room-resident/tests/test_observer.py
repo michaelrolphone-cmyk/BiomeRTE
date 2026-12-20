@@ -74,6 +74,31 @@ class ObserverContinuity(unittest.TestCase):
         self.assertFalse(r.restart_camera(10,188))
         self.assertTrue(r.restart_camera(10,201))
 
+    def test_per_page_still_and_frame_cursor_expire_without_saving_pixels(self):
+        r=self.r
+        viewer='e'*32
+        self.cmd.update(viewer=viewer)
+        with patch.object(server,'time',wraps=time) as clock:
+            clock.monotonic.return_value=10
+            self.poll()
+            cam=r.viewers[viewer]
+            key=cam.observer['id']
+            cam.accept_observer(key,self.rev,'',b'jpeg')
+            self.cmd['after']=cam.frame_cursor
+            self.assertTrue(json.loads(self.poll()[0])['current'])
+            cam.accept_observer(key,self.rev,'',b'fresh')
+            self.assertEqual(self.poll(True)[0],b'fresh')
+            with patch.object(cam.observer_ready,'wait'):
+                for now in range(15,100,5):
+                    clock.monotonic.return_value=now
+                    buf,headers=self.poll(True)
+                    self.assertEqual(headers.get('X-Observer'),key)
+                    self.assertEqual(json.loads(buf)['stillFor'],min(15000,(100-now)*1000))
+                    self.assertIsNone(cam.observer_frame)
+                clock.monotonic.return_value=101
+                self.assertIsNone(self.poll(True)[1].get('X-Observer'))
+                self.assertIsNone(cam.observer_context)
+
     def test_gap_authorization_expires_without_retaining_jpeg(self):
         r=self.r
         with patch.object(server,'time',wraps=time) as clock:

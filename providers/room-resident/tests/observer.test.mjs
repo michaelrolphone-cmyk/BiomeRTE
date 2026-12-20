@@ -21,10 +21,10 @@ function player(){
       request={resolve,reject,controls:JSON.parse(opts.body)};
     })};
   vm.runInNewContext(loop+';observeRoom()',ctx);
-  async function feed(type,id='cam',texture=''){
+  async function feed(type,id='cam',texture='',extra={}){
     const headers={'Content-Type':type==='jpg'?'image/jpeg':'application/json','X-Observer':id,'X-View':texture};
     if(type==='error')request.reject(Error('HTTP 503'));
-    else request.resolve({headers:{get:key=>headers[key]},blob:async()=>({}),json:async()=>({waiting:true})});
+    else request.resolve({headers:{get:key=>headers[key]},blob:async()=>({}),json:async()=>({waiting:true,...extra})});
     await new Promise(resolve=>setImmediate(resolve));
   }
   return {img,ctx,status,feed,camera,revoked,gaps,controls:()=>request.controls,expire:()=>timer(),
@@ -162,4 +162,25 @@ test('a page has one scheduling key independent of other tabs and camera switche
   assert.notEqual(player().controls().viewer,key);
   p.camera.onclick();await p.feed('jpg');
   assert.equal(p.controls().viewer,key);
+});
+
+test('only repeated valid same-camera reads can authorize a labelled still across a long stall',async()=>{
+  const p=player();let now=0,delay;
+  p.ctx.performance.now=()=>now;
+  p.ctx.setTimeout=(fn,ms)=>{delay=ms;return fn};
+  await p.feed('jpg');
+  for(now=5000;now<90000;now+=5000){
+    await p.feed('wait','cam','',{stillFor:15000});
+    assert.equal(p.img.hidden,false);
+    assert.match(p.status.textContent,/Last frame/);
+    assert.equal(delay,Math.min(15000,90000-now));
+  }
+  await p.feed('wait','cam','',{stillFor:15000});
+  assert.equal(p.img.hidden,true);
+  await p.feed('jpg','cam','v1');
+  delay=undefined;
+  await p.feed('wait','cam','v1',{stillFor:15000});
+  assert.equal(delay,undefined);
+  await p.feed('wait',null,'',{stillFor:15000});
+  assert.equal(p.img.hidden,true);
 });

@@ -715,10 +715,11 @@ async function observeRoom(){
   let yaw=0,pitch=0,zoom=1,frame,epoch=0;
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
-  let generation,texture,revision,deadline,shownAt;
+  let generation,texture,revision,deadline,shownAt,after,staleTimer;
   function clearFrame(invalidate=true){
     clearTimeout(deadline);
-    generation=texture=revision=undefined;
+    clearTimeout(staleTimer);
+    generation=texture=revision=after=undefined;
     fit.stream(null);
     if(invalidate)epoch++;
     image.hidden=true;
@@ -743,15 +744,21 @@ async function observeRoom(){
   // A slow JPEG is not a disconnect. Keep the current camera on screen
   // while suspending picking. Never hold it through a privacy change.
   refreshRig=()=>{if(frame&&!safe())waiting()};
-  function gap(id,view,acknowledged=false){
+  function gap(id,view,ack){
     if(!frame)return;
     if(!generation||id!==generation||view!==texture||!safe())return waiting();
+    if(ack?.current&&after){after=undefined;return}
     fit.frameGap();
     const age=performance.now()-shownAt;
-    if(age>4000)sceneStatus('Updating…');
+    if(age>4000)sceneStatus(ack?.stillFor?'Last frame · Waiting for Mac':'Updating…');
     // Only the server can extend a safe, screen-free shot. A network
     // failure never extends the deadline and an old frame cannot be picked.
-    if(acknowledged&&!texture&&movable()&&age<20000){
+    if(ack&&!texture&&movable()&&Number.isFinite(ack.stillFor)){
+      clearTimeout(deadline);
+      const lease=Math.min(15000,ack.stillFor,90000-age);
+      if(lease<=0)return expire();
+      deadline=setTimeout(expire,lease);
+    }else if(ack&&!texture&&movable()&&age<20000){
       clearTimeout(deadline);
       deadline=setTimeout(expire,Math.min(8000,20000-age));
     }
@@ -803,13 +810,20 @@ async function observeRoom(){
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({viewer,lens,yaw,pitch,zoom,aspect,waitForFrame:true})});
+        body:JSON.stringify({viewer,after,lens,yaw,pitch,zoom,aspect,waitForFrame:true})});
       if(ticket!==epoch)continue;
       const id=r.headers.get('X-Observer'),view=r.headers.get('X-View')||'';
       if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
-        next=URL.createObjectURL(await r.blob());
+        const blob=await r.blob();
+        next=URL.createObjectURL(blob);
         const decoded=new Image();decoded.src=next;
         await decoded.decode();
+        // A cursor is optional. A viewer without Web Crypto still works.
+        let cursor;
+        if(!view&&crypto.subtle&&blob.arrayBuffer){
+          const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+          cursor=id+'.'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+        }
         if(ticket!==epoch)continue;
         if(!id||requestedRevision!==s.roomRevision||document.hidden){
           waiting();continue;
@@ -822,6 +836,13 @@ async function observeRoom(){
         const old=frame;
         frame=next;next=undefined;
         generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
+        after=cursor;
+        clearTimeout(staleTimer);
+        staleTimer=setTimeout(()=>{
+          if(!safe())return waiting();
+          fit.frameGap();
+          sceneStatus('Last frame · Waiting for Mac');
+        },4000);
         clearTimeout(deadline);
         deadline=setTimeout(expire,8000);
         image.src=frame;image.hidden=false;
@@ -829,7 +850,10 @@ async function observeRoom(){
           decoded.naturalWidth/decoded.naturalHeight,requestedPose);
         if(old)URL.revokeObjectURL(old);
         sceneStatus('');
-      }else if((await r.json()).waiting&&ticket===epoch)gap(id,view,true);
+      }else{
+        const ack=await r.json();
+        if(ack.waiting&&ticket===epoch)gap(id,view,ack);
+      }
     }catch(error){
       if(ticket===epoch){
         if(frame&&!texture&&!/^HTTP 40[13]$/.test(error.message))gap(generation,texture);

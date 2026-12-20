@@ -56,6 +56,7 @@ class LiveView:
         self.observer_since=0
         self.last_observed=0
         self.observer_window=8
+        self.frame_cursor=None
         self.observer_frame=None
         # A delivery gap retains only context, never expired pixels.
         self.observer_context=None
@@ -109,7 +110,9 @@ class LiveView:
         remote=wait and controls['lens'] in ('room','follow')
         self.observer_until=time.monotonic()+((20 if self is not self.service else 10) if remote else 3)
         self.service.studio_after=max(self.service.studio_after,self.observer_until+15)
-        self.observer_window=20 if remote else 8
+        # Only the per-page protocol can acknowledge a last-known still.
+        # Pixels still expire in two seconds and phone context in eight.
+        self.observer_window=(90 if self is not self.service else 20) if remote else 8
         return self.observer_frame[3] if self.observer_frame else None
 
     def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None):
@@ -130,6 +133,7 @@ class LiveView:
         self.last_observed=self.observer_context[0]
         self.service.observer_at=time.time()
         self.observer_frame=(*self.observer_context,frame)
+        self.frame_cursor=generation+'.'+hashlib.sha256(frame).hexdigest()
         self.observer_ready.set()
         self.observer_ready=threading.Event()
 
@@ -464,15 +468,20 @@ class Handler(BaseHTTPRequestHandler):
                 controls=self.data()
                 wait=controls.pop('waitForFrame',False)
                 viewer=controls.pop('viewer',None)
+                after=controls.pop('after',None)
+                if after is not None and (not viewer or not isinstance(after,str) or
+                        not re.fullmatch(r'[0-9a-f]{32}\.[0-9a-f]{64}',after)):
+                    raise ValueError('Invalid frame cursor')
                 if type(wait) is not bool: raise ValueError('Invalid wait')
                 with w.lock:
                     camera=service.viewer(viewer)
                     frame=camera.observe(controls,wait=wait)
                     generation=camera.observer['id']
                     ready=camera.observer_ready
+                    duplicate=frame and after==camera.frame_cursor
                 # Do not hold the world lock while waiting, or reapply a
                 # superseded camera control when the render finishes.
-                if wait and not frame:
+                if wait and (not frame or duplicate):
                     ready.wait(.65)
                 with w.lock:
                     current=camera.observer_demand()
@@ -480,11 +489,17 @@ class Handler(BaseHTTPRequestHandler):
                     latest=camera.observer_frame if same else None
                     context=camera.observer_context if same else None
                     pose=camera.observer_pose
+                    unchanged=bool(latest and after==camera.frame_cursor)
+                    gap={'waiting':True}
+                    if unchanged:gap['current']=True
+                    if context and not context[2] and camera.observer_window==90:
+                        age=time.monotonic()-context[0]
+                        gap['stillFor']=max(0,min(15000,int(1000*(90-age))))
                 # Only an authenticated, still-valid context can authorize
                 # the viewer to keep the last decoded image during a gap.
-                if latest:
+                if latest and not unchanged:
                     return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose)
-                return self.reply(200,{'waiting':True},view=context[2] if context else None,
+                return self.reply(200,gap,view=context[2] if context else None,
                                   observer=generation if context else None)
             if role=='renderer' and verb=='PUT':
                 view=self.headers.get('X-View','')
