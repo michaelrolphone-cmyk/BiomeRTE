@@ -37,12 +37,14 @@ class Comfort(unittest.TestCase):
         self.w = World(self.path, self.now, silk=True)
         self.addCleanup(self.w.db.close)
 
-    def sense(self, delay=1, held=False, **offsets):
+    def sense(self, delay=1, held=False, gripped=False, **offsets):
         self.now += delay
         w = self.w
         w.tick(self.now)
         report = dict(clock=w.s['clock'], actionId=(w.s['activity'] or {}).get('id', ''),
                       offsets=offsets, outfit=w.s['outfit'], held=held)
+        if w.fit.motion:
+            report.update(fitMotionId=w.fit.motion['id'],gripped=gripped)
         self.assertTrue(w.fit.report(w.s, report, self.now))
         return report
 
@@ -57,28 +59,32 @@ class Comfort(unittest.TestCase):
         w = self.w
         self.sustained(waist=[-46,0], left_strap=[2,3])
         self.assertTrue(self.attempt())
-        a = w.s['activity']
+        a = w.fit.motion
         self.assertFalse(self.attempt())
         self.assertEqual(a['target'], 'waist')
         self.assertEqual(a['fitHand'], 'both')
         self.assertEqual(a['fitDelta'], [32,0])
-        self.cycle.record.assert_called_once_with(a)
-        self.assertEqual(w.snapshot(self.now+1)['fitDelta'], a['fitDelta'])
-        self.sense(2.2,waist=[-1,0])
+        self.cycle.record.assert_not_called()
+        self.assertIsNone(w.s['activity'])
+        self.assertNotIn('prefer_fit',w.choices(self.now))
+        self.assertEqual(w.snapshot(self.now+1)['fitMotion']['fitDelta'], a['fitDelta'])
+        self.sense(2.2,gripped=True,waist=[-1,0])
         w.tick(self.now+.4)
-        self.assertIsNotNone(w.s['activity'])
-        self.sense(.5,waist=[-45,0])
+        self.assertIsNotNone(w.fit.motion)
+        self.sense(.5,gripped=True,waist=[-45,0])
         w.tick(self.now+.05)
         self.assertEqual(w.fit.last,dict(target='waist',result='unchanged'))
-        self.assertEqual(w.s['lastOutcome'],dict(id=a['id'],action='adjust',ok=False))
+        self.assertNotIn('lastOutcome',w.s)
+        self.assertFalse(w.fit.motion)
+        self.assertEqual(w.fit.history[-1]['after'],45)
         self.sustained(waist=[-46,0])
         self.assertFalse(self.attempt())
         self.assertFalse(w.observe(self.now)['memories'])
         for _ in range(20): self.sense(waist=[-41,0])
         self.assertTrue(self.attempt())
-        self.sense(2.6,waist=[-7,0])
+        self.sense(2.6,gripped=True,waist=[-7,0])
         w.tick(self.now+.01)
-        self.assertTrue(w.s['lastOutcome']['ok'])
+        self.assertTrue(w.fit.history[-1]['gripped'])
         self.assertEqual(w.fit.last['result'],'comfortable')
         self.assertEqual(w.s['turns'],0)
 
@@ -87,19 +93,19 @@ class Comfort(unittest.TestCase):
         w.s.update(phoneHeld=True,posture='sitting',intent='Choose a song')
         self.sustained(left_strap=[-20,14],right_strap=[1,1],waist=[-2,0])
         self.assertTrue(self.attempt())
-        a = w.s['activity']
+        a = w.fit.motion
         self.assertEqual((a['target'],a['fitHand']),('left_strap','R'))
         self.assertGreater(a['fitDelta'][0],0)
         self.assertLess(a['fitDelta'][1],0)
         self.assertNotIn('phases',a)
-        self.sense(2.6,left_strap=[-2,1])
+        self.sense(2.6,gripped=True,left_strap=[-2,1])
         w.tick(self.now+.01)
         self.assertTrue(w.s['phoneHeld'])
         self.assertEqual(w.s['posture'],'sitting')
         self.assertEqual(w.s['intent'],'Choose a song')
         self.sustained(right_strap=[0,23])
         self.assertTrue(self.attempt())
-        self.assertEqual(w.s['activity']['target'],'right_strap')
+        self.assertEqual(w.fit.motion['target'],'right_strap')
 
     def test_swing_noise_grip_and_missing_data_do_not_cause_tugging(self):
         w = self.w
@@ -116,7 +122,11 @@ class Comfort(unittest.TestCase):
         self.sustained(waist=[-40,0])
         self.now += 3
         self.assertFalse(self.attempt())
-        self.assertEqual(w.observe(self.now)['clothingFit']['status'],'unavailable')
+        stale=w.observe(self.now)['clothingFit']
+        self.assertEqual(stale['status'],'stale')
+        self.assertEqual(stale['ageSeconds'],3)
+        self.assertEqual(stale['lastKnownMillimetres']['waist']['at'],[-40,0])
+        self.assertNotIn('millimetres',stale)
         self.sense(waist=[-40,0])
         self.assertFalse(self.attempt())
 
@@ -141,7 +151,8 @@ class Comfort(unittest.TestCase):
         self.assertTrue(self.attempt())
         self.w.pause(True,self.now+.5)
         self.assertIsNone(self.w.s['activity'])
-        self.assertFalse(self.w.s['lastOutcome']['ok'])
+        self.assertIsNone(self.w.fit.motion)
+        self.assertNotIn('lastOutcome',self.w.s)
         self.w.pause(False,self.now+.6)
         self.sense(waist=[-35,0])
         self.assertFalse(self.attempt())
@@ -150,11 +161,13 @@ class Comfort(unittest.TestCase):
         self.w.db.close()
         self.open()
         self.assertIsNone(self.w.s['activity'])
-        self.assertFalse(self.w.s['lastOutcome']['ok'])
+        self.assertIsNone(self.w.fit.motion)
+        self.assertNotIn('lastOutcome',self.w.s)
         self.sustained(waist=[-45,0])
         self.assertTrue(self.attempt())
         self.w.tick(self.now+6)
-        self.assertFalse(self.w.s['lastOutcome']['ok'])
+        self.assertIsNone(self.w.fit.motion)
+        self.assertNotIn('lastOutcome',self.w.s)
         self.assertEqual(self.w.fit.last['result'],'unconfirmed')
 
     def test_cuffs_wait_until_standing_free_then_check_again(self):
@@ -169,8 +182,8 @@ class Comfort(unittest.TestCase):
         self.assertFalse(self.attempt())
         self.sustained(left_cuff=[36,0])
         self.assertTrue(self.attempt())
-        self.assertEqual(w.s['activity']['fitHand'],'R')
-        self.assertLess(w.s['activity']['fitDelta'][0],0)
+        self.assertEqual(w.fit.motion['fitHand'],'R')
+        self.assertLess(w.fit.motion['fitDelta'][0],0)
 
     def test_per_outfit_preference_survives_restart_but_live_state_does_not(self):
         self.sustained(waist=[-19,0])
@@ -190,7 +203,7 @@ class Comfort(unittest.TestCase):
         self.sustained(waist=[-19,0])
         self.assertTrue(self.attempt())
 
-    def test_natural_wait_uses_resident_cycle_and_no_message_or_camera_is_preempted(self):
+    def test_natural_wait_keeps_resident_cycle_and_no_message_is_preempted(self):
         import biome_cycle
         try: import biomerte.app
         except ImportError: self.skipTest('requires BiomeRTE checkout')
@@ -202,31 +215,148 @@ class Comfort(unittest.TestCase):
         self.sustained(left_strap=[-22,18])
         self.assertTrue(self.attempt())
         self.assertEqual(cycle.phase,'effect')
-        self.sense(2.6,left_strap=[-10,10])
+        self.sense(2.6,gripped=True,left_strap=[-10,10])
         w.tick(self.now+.05)
         self.assertEqual(w.fit.last['result'],'improved')
+        self.assertEqual(w.s['activity']['action'],'wait')
+        self.assertEqual(cycle.phase,'effect')
+        self.assertFalse(cycle.ready(w))
+        self.now+=5
+        w.tick(self.now)
         self.assertTrue(cycle.ready(w))
         self.assertEqual(cycle.phase,'choose')
         self.sustained(waist=[-31,0])
         w.inbox('Hello','unread-owner-message',self.now)
         self.assertFalse(self.attempt())
 
-    def test_actor_is_busy_and_no_competing_viewer_grip(self):
+    def test_free_hand_during_wave_and_no_competing_viewer_grip(self):
         w=self.w
         service=Mock(world=w,cycle=self.cycle,epoch=5,fabric=[{'phase':'move'}])
         self.sustained(waist=[-60,0])
         self.assertFalse(brain.comfort_turn(service,self.now))
         service.fabric=[]
         w.begin(dict(action='pose',target='wave'),self.now)
-        self.assertFalse(brain.comfort_turn(service,self.now))
-        self.sense(waist=[-41,0])
+        phase=w.s['activity']['phases'][-1]['motion']
+        self.assertEqual(phase['action'],'pose')
+        self.sense(phase['start']-self.now+.05,waist=[-41,0])
+        self.sustained_short(waist=[-41,0])
+        self.assertTrue(brain.comfort_turn(service,self.now))
+        self.assertEqual(w.fit.motion['fitHand'],'L')
+        self.assertEqual(w.snapshot(self.now)['action'],'pose')
+        self.sense(.4,held=True,waist=[-30,0])
+        self.assertFalse(w.fit.motion)
+        self.assertEqual(w.fit.last['result'],'interrupted')
         self.assertEqual(w.s['activity']['action'],'pose')
-        self.assertEqual(w.observe(self.now)['clothingFit']['shifted'],['waist'])
-        self.assertFalse(brain.comfort_turn(service,self.now))
-        self.now+=w.s['activity']['duration']
+
+    def sustained_short(self, **offsets):
+        for _ in range(7):
+            self.sense(.45,**offsets)
+
+    def test_waist_tug_preserves_walk_and_next_action(self):
+        w=self.w
+        self.sustained(waist=[-1,0])
+        uid=w.begin(dict(action='walk',target='door'),self.now)
+        self.sense(.05,waist=[-42,0])
+        self.sense(.74,waist=[-42,0])
+        self.assertTrue(self.attempt())
+        p=w.snapshot(self.now)
+        self.assertEqual(p['actionId'],uid)
+        self.assertEqual(p['action'],'walk')
+        self.assertEqual(p['fitMotion']['fitHand'],'R')
+        self.assertNotEqual(p['fitMotion']['id'],uid)
+        self.sense(.55,waist=[-36,0])
+        q=w.snapshot(self.now)
+        self.assertGreater(q['distance'],p['distance'])
+        self.assertGreater(q['progress'],p['progress'])
+        self.assertGreater(q['fitMotion']['progress'],p['fitMotion']['progress'])
+        self.sense(2.1,gripped=True,waist=[-12,0])
+        self.now+=.1
         w.tick(self.now)
-        self.sustained(waist=[0,0])
-        self.assertFalse(brain.comfort_turn(service,self.now))
+        self.assertEqual(w.fit.history[-1]['activity'],'walk')
+        self.assertEqual(w.fit.last['result'],'comfortable')
+        self.assertEqual(w.fit.history[-1]['before'],42)
+        self.assertEqual(w.fit.history[-1]['after'],12)
+        self.now+=10
+        w.tick(self.now)
+        self.assertEqual(w.s['lastOutcome'],dict(action='walk',id=uid,ok=True))
+        self.assertEqual(w.s['turns'],1)
+        self.cycle.record.assert_not_called()
+
+    def test_strap_reach_during_dance_requires_same_overlay_and_contact(self):
+        w=self.w
+        uid=w.begin(dict(action='dance',target='Steps'),self.now)
+        phase=w.s['activity']['phases'][-1]['motion']
+        self.sense(phase['start']-self.now+.05,right_strap=[-30,10])
+        self.sustained_short(right_strap=[-30,10])
+        self.assertTrue(self.attempt())
+        p=w.snapshot(self.now)
+        self.assertEqual((p['action'],p['actionId']),('dance',uid))
+        self.assertEqual(p['fitMotion']['fitHand'],'L')
+        self.now+=2.6
+        w.tick(self.now)
+        release=dict(outfit=w.s['outfit'],clock=w.s['clock'],actionId=uid,held=False,
+                     offsets={'right_strap':[0,0]},gripped=True)
+        for bad in ({},{'fitMotionId':'old'},dict(fitMotionId=w.fit.motion['id'],gripped=1)):
+            self.assertFalse(w.fit.report(w.s,dict(release,**bad),self.now))
+        self.sense(.1,right_strap=[0,0])
+        w.tick(self.now+.01)
+        self.assertEqual(w.fit.last['result'],'unconfirmed')
+        self.assertFalse(w.fit.history[-1]['gripped'])
+        self.assertEqual(w.s['activity']['id'],uid)
+
+    def test_explicit_adjustment_preempts_reflex_and_stays_deliberate(self):
+        w=self.w
+        self.sustained(waist=[-42,0])
+        self.assertTrue(self.attempt())
+        uid=w.begin(dict(action='adjust',target='left_strap'),self.now)
+        self.assertFalse(w.fit.motion)
+        self.assertEqual(w.fit.history[-1]['result'],'interrupted')
+        self.assertNotIn('fitMotion',w.snapshot(self.now))
+        self.now+=w.s['activity']['duration']+.01
+        w.tick(self.now)
+        self.assertEqual(w.s['lastOutcome'],dict(id=uid,action='adjust',ok=True))
+        self.assertEqual(w.s['last'],'adjust left_strap')
+        self.sustained(left_strap=[0,16])
+        self.assertFalse(self.attempt())
+        self.assertEqual(w.fit.goal(w.s,'left_strap'),[0,16])
+
+    def test_delayed_android_refresh_does_not_steal_the_free_hand(self):
+        w=self.w
+        w.s['phoneHeld']=True
+        w.device.await_next=True
+        self.sustained(waist=[-30,0])
+        self.assertTrue(self.attempt())
+        self.assertEqual(w.fit.motion['fitHand'],'R')
+        # The release was rendered late. The camera can still use the hand.
+        self.now+=2.6
+        w.tick(self.now)
+        self.assertTrue(w.fit.motion)
+        w.phone_seen=w.frame_seen=self.now
+        w.begin(dict(action='photo',target='rear'),self.now)
+        self.assertNotIn('fitMotion',w.snapshot(self.now))
+        self.assertEqual(w.fit.last['result'],'interrupted')
+
+    def test_protect_support_hands_camera_and_phone_taps_but_keep_sensing(self):
+        w=self.w
+        self.sustained(waist=[-44,0])
+        for target in ('handstand','plank','tree'):
+            w.begin(dict(action='practice',target=target),self.now)
+            part=w.s['activity']['phases'][-1]['motion']
+            self.sense(part['start']-self.now+.01,waist=[-41,0])
+            self.sustained_short(waist=[-41,0])
+            self.assertFalse(self.attempt())
+            self.assertEqual(w.fit.observe(w.s,self.now)['shifted'],['waist'])
+            self.now=w.s['activity']['start']+w.s['activity']['duration']+.01
+            w.tick(self.now)
+        w.s['phoneHeld']=True
+        self.sustained(left_strap=[-25,5])
+        self.assertTrue(self.attempt())
+        w.phone_seen=w.frame_seen=self.now
+        w.begin(dict(action='photo',target='rear'),self.now)
+        self.assertFalse(w.fit.motion)
+        self.assertEqual(w.fit.last['result'],'interrupted')
+        self.sustained(waist=[-34,0])
+        self.assertFalse(self.attempt())
 
     def test_every_decision_including_focused_android_receives_actual_fit(self):
         self.sustained(waist=[-8,0],left_strap=[2,4])

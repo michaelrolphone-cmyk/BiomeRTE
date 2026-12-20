@@ -11,7 +11,7 @@ import {closetPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareLining} from './garments.js';
-import {preparePortraitHair} from './portrait_hair.js';
+import {preparePortraitHair,measureHair} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -578,6 +578,7 @@ export function buildBody(scene) {
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
     clothingFit(){return rig?.fabric?.fit()??null},
+    hairFit(){return rig?.hairFit?.()??null},
     fabric(command,camera,occluders=[]){
       return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
     }};
@@ -1022,7 +1023,7 @@ async function bindPortrait(gltf,physics,kit){
       model.updateMatrixWorld(true);
     }
     try{
-      fabric?.prepare(state,outfit,t);
+      if(!state.fitMotion)fabric?.prepare(state,outfit,t);
       const training=state.motionTrack&&performTrack(state.motionTrack,t,rest,editor.values);
       articulate(body.limbs.map(l=>l.contact).filter(Boolean),edits);
       editor.apply();
@@ -1031,6 +1032,13 @@ async function bindPortrait(gltf,physics,kit){
       sim.contact=!(training||state.grip||hold||tap||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
       sim.pose(dt,reset,coat);
       if(training)plantTrack(training,sim);
+      if(state.fitMotion&&fabric){
+        // Apply a short reach to the solved pose. This leaves the gait,
+        // planted feet and the other arm's own motion on their original clock.
+        fabric.prepare(state,outfit,t);
+        sim.root.updateMatrixWorld(true);
+        sim.skel.update();
+      }
       sim.contact=true;
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
@@ -1052,5 +1060,5 @@ async function bindPortrait(gltf,physics,kit){
     const p=parent.worldToLocal(head.getWorldPosition(V()));
     setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
   }
-  return {...skin,wardrobe,apply,fabric};
+  return {...skin,wardrobe,apply,fabric,hairFit:()=>measureHair(list,joints,currentHair)};
 }

@@ -148,3 +148,63 @@ test('a viewer grip cancels the current automatic reach even after releasing',()
   controls.prepare({...state,actionId:3},'Pink',.5);
   assert.ok(contact15.intent.R>0);
 });
+
+test('an independent reach preserves locomotion, gaze and the occupied arm across actions',()=>{
+  const {controls,fit,joints,contact15,waist}=fixture();
+  fit(-26,8);
+  const motion={id:'tug',target:'waist',fitHand:'R',fitDelta:[22,0],progress:.33};
+  const walk={outfit:'Pink',action:'walk',target:'bed',progress:.85,actionId:'move',
+    phoneHeld:true,fitMotion:motion};
+  const foreground=['Head','Chest','Pelvis','UpperArmL','ForearmL','HandL'];
+  const rotations=foreground.map(name=>joints[name].quaternion.setFromEuler(new T.Euler(.2,.1,.3)).clone());
+  const vertices=waist.freeWorld.slice();
+  controls.prepare(walk,'Pink',walk.progress);
+  assert.deepEqual(contact15.intent,{L:null,R:0});
+  assert.ok(joints.digitEdits.IndexR[1]>30);
+  assert.ok(joints.UpperArmR.quaternion.w<1);
+  assert.ok(foreground.every((name,i)=>joints[name].quaternion.equals(rotations[i])));
+  assert.deepEqual(waist.freeWorld,vertices);
+  contact15.holds={R:{id:'tops'},L:{id:'pants'}};
+  controls.finish(walk,walk.progress,.05);
+  assert.equal(controls.fit().gripped,false);
+  const next={...walk,action:'look',actionId:'look-around',target:'rug',progress:.03,
+    fitMotion:{...motion,progress:.64}};
+  controls.prepare(next,'Pink',next.progress);
+  assert.deepEqual(contact15.intent,{L:null,R:1});
+  contact15.holds={R:{id:'pants'}};
+  controls.finish(next,next.progress,.05);
+  assert.equal(controls.fit().gripped,true);
+  const released={...next,fitMotion:{...motion,progress:1}};
+  controls.prepare(released,'Pink',released.progress);
+  contact15.holds={};
+  controls.finish(released,released.progress,.05);
+  assert.deepEqual(contact15.intent,{L:null,R:null});
+  assert.equal(controls.fit().fitMotionId,'tug');
+  assert.equal(controls.fit().gripped,true);
+  controls.prepare({...released,fitMotion:null},'Pink',.1);
+  assert.equal(controls.fit().fitMotionId,undefined);
+  assert.equal(controls.fit().gripped,undefined);
+});
+
+test('the overlay never crouches mid-step or overrides an object or viewer grip',()=>{
+  const {controls,fit,joints,contact15}=fixture();
+  fit(-27,21);
+  const motion={id:'reach',target:'left_strap',fitHand:'R',fitDelta:[20,-15],progress:.5};
+  const state={action:'dance',actionId:'dance',target:'Dance',outfit:'Pink',fitMotion:motion};
+  controls.prepare({...state,grip:{id:'phone'}},'Pink',.15);
+  assert.equal(joints.UpperArmR.quaternion.w,1);
+  controls.prepare(state,'Pink',.25);
+  assert.deepEqual(contact15.intent,{L:null,R:null});
+  const update=id=>({...state,fitMotion:{...motion,id}});
+  controls.prepare(update('next'),'Pink',.3);
+  assert.ok(contact15.intent.R>0);
+  const camera=new T.PerspectiveCamera(45,1,.01,10);
+  camera.position.z=1;
+  assert.ok(controls.input({phase:'start',id:1,x:0,y:0},camera,[]));
+  controls.input({id:1,phase:'end'});
+  controls.prepare(update('next'),'Pink',.4);
+  assert.deepEqual(contact15.intent,{L:null,R:null});
+  assert.equal(controls.fit().gripped,false);
+  controls.prepare({action:'walk',fitMotion:{...motion,id:'cuff',target:'right_trouser_cuff'}},'Pink',.45);
+  assert.deepEqual(contact15.intent,{L:null,R:null});
+});

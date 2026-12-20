@@ -75,7 +75,52 @@ def _complete(body,headers):
     if result.get('model',body['model'])!=body['model']: raise ValueError('unexpected instance')
     return parse(result['choices'][0]['message']['content'])
 
-def _articulate(body,headers,decision,error):
+# Even narrowly scoped inference (a single phone field or a pose correction)
+# keeps this private sensory context. Never copy the rest of the room into it.
+APPEARANCE=('outfit','hair','posture','makeup','makeupLayers','makeupStrokeCount',
+            'expression','expressionStrength','faceChannels','clothingFit','hairFit')
+PRESENTATION="""
+You care about looking presentable throughout the day. Quietly notice your outfit, hair, makeup and expression every turn, especially before a photo or performance. In clothingFit compare at with prefer in millimetres [up, outward]. Outward applies to straps. hairFit shows percentages of hair falling in front of or behind each shoulder. Stale readings describe the past. Unavailable means unknown. Never invent a slip or assume a correction worked. Your hands make small fit corrections as you move. Continue your task during them. Let fabric settle and avoid repeating adjustments or interrupting an activity to check your looks. Use a natural break for grooming when needed. Keep measurements private and out of messages and profile fields."""
+
+
+def _infer(body,headers,guide,context,kind,service,attachments=()):
+    # Slot acquisition and the first pose pass can both take longer than the
+    # lifetime of a sensor reading. Refresh immediately before every request.
+    context=dict(context)
+    context.pop('fitMotion',None)  # renderer animation phase expires quickly
+    if service:
+        w=service.world
+        with w.lock:
+            context.update({key:w.s[key] for key in APPEARANCE if key in w.s})
+            context.update(w.appearance(time.time()))
+            if 'makeupStrokes' in w.s:
+                context['makeupStrokeCount']=len(w.s['makeupStrokes'])
+    if context.get('outfit') in performance.WARDROBE:
+        context['outfitDescription']=performance.WARDROBE[context['outfit']]
+    fit=context.setdefault('clothingFit',dict(status='unavailable'))
+    hair=context.setdefault('hairFit',dict(status='unavailable'))
+    text=json.dumps(context,ensure_ascii=False)
+    body['messages']=[dict(role='system',content=guide+PRESENTATION),
+                      dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
+    if service:
+        # Only counts and measurement availability survive this request.
+        # Record a submission separately from a completed model response.
+        counts=service.brain.get('appearance',{})
+        regions=len(fit.get('millimetres',{}))
+        measured=hair.get('status')=='measured'
+        service.brain['appearance']=dict(
+            count=counts.get('count',0)+1,completed=counts.get('completed',0),
+            measuredFit=counts.get('measuredFit',0)+bool(regions),
+            measuredHair=counts.get('measuredHair',0)+measured,
+            last=dict(time=time.time(),kind=kind,regions=regions,hairMeasured=measured,
+                      adjusting=fit.get('status')=='adjusting',fitStatus=fit.get('status')))
+    reply=_complete(body,headers)
+    if service:
+        service.brain['appearance']['completed']+=1
+    return reply
+
+
+def _articulate(body,headers,decision,error,service=None):
     # Some decoders skip optional properties after the last required one.
     # Keep the original goal and require one or more explicit joint edits.
     # This pass cannot change the action or send any messages.
@@ -95,19 +140,18 @@ def _articulate(body,headers,decision,error):
     retry=dict(body,temperature=.12)
     context=dict(pose=decision['target'],goal=decision.get('intent',''),
                  recentRequest=last,currentPlan=decision.get('joints'),correction=str(error))
-    if 'clothingFit' in observed: context['clothingFit']=observed['clothingFit']
-    retry['messages']=[dict(role='system',content=(
+    context.update({k:observed[k] for k in APPEARANCE if k in observed})
+    guide=(
         'You are the pose controller. Return ONLY an edits array inside a JSON object. '
         'The previous plan may be incomplete. Cover every requested joint and side. '
         'Prefer precise recent pose instructions over an incomplete summary. Ignore unrelated text. '
         'Use one edit per joint and no unrelated movements. Left is L, right is R. '
         'Use Hand for a wrist, UpperArm for lifting an arm. Preserve a preset by editing only its overrides. '
         'Example format {"edits":[{"joint":"Head","angles":[0,0,10]},{"joint":"HandR","angles":[5,0,0]}]}. '
-        'Use exactly the axis order, length and limits in this guide. '+performance.JOINT_GUIDE)),
-        dict(role='user',content=json.dumps(context,ensure_ascii=False))]
+        'Use exactly the axis order, length and limits in this guide. '+performance.JOINT_GUIDE)
     if 'response_format' in body:
         retry['response_format']={'type':'json_schema','json_schema':{'name':'articulation','schema':schema}}
-    response=_complete(retry,headers)
+    response=_infer(retry,headers,guide,context,'articulation',service)
     joints={}
     limited=[]
     changes=response.get('edits')
@@ -270,7 +314,7 @@ Use move_object to physically grasp and relocate an item. Target an exact object
     return guide
 
 
-def choose(config,observation,eyes=None,photo=None,screen=None):
+def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     objective=observation.get('phoneTask') or {}
     focused=objective.get('status')=='active' and not observation.get('unread') and 'phone' in observation['available']
     # A new, acknowledged room request can interrupt a previous Android
@@ -297,14 +341,14 @@ def choose(config,observation,eyes=None,photo=None,screen=None):
         # a turn decoding unrelated camera images. Retain body awareness.
         eyes=photo=None
         observation={k:v for k,v in observation.items() if k in (
-            'android','available','intent','last','phoneTask','clothingFit','conversation','previousError','memories','waitingForReply')}
+            'android','available','intent','last','phoneTask','conversation','previousError','memories','waitingForReply',*APPEARANCE)}
         # A coach's new suggestion cannot redirect an active Android objective.
         observation['conversation']=[m for m in observation.get('conversation',[])
                                      if m.get('from') == 'owner'][-5:]
         observation['memories']=observation.get('memories',[])[:4]
         observation['available']={k:v for k,v in observation['available'].items()
                                   if k in ('phone','phone_result','wait')}
-    content=[dict(type='text',text=json.dumps(observation,ensure_ascii=False))]
+    content=[]
     if config['vision'] and eyes:
         for frame in [eyes,photo]:
             if frame:
@@ -331,7 +375,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None):
     if 'prefer_fit' in actions:
         schema['properties']['fitSetting']={'type':'string','enum':['current','neutral','higher','lower','inward','outward']}
         guide+="""
-clothingFit is private touch feedback for what you are wearing. Each millimetres entry compares at and prefer as [up, outward] from resting fit. Outward applies to straps. Cuff height follows the limb. Your hands automatically correct persistent shifts. Continue your day without narrating these or repeating them. To choose a more comfortable fit, use prefer_fit, target the exact region, and set fitSetting to current to remember this position for this outfit, neutral for its original fit, higher or lower, or inward or outward for a strap. Never infer a slip from an unavailable reading.
+Cuff height follows the limb. To choose a more comfortable fit, use prefer_fit, target the exact region, and set fitSetting to current to remember this position for this outfit, neutral for its original fit, higher or lower, or inward or outward for a strap.
 """
     if 'photo' in actions:
         guide+="""
@@ -403,23 +447,20 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                             'Respond only with a JSON object containing one string called value. '
                             'If a previous name was unavailable choose a distinct variant.')
                     spec={'type':'object','properties':{'value':{'type':'string'}},'required':['value'],'additionalProperties':False}
-                    value=_complete(dict(model=instance,messages=[
-                        dict(role='system',content=prompt),
-                        dict(role='user',content=json.dumps({'request':objective['requestText'],
-                            'persona':str(config['personality'])[:1000],
-                            'clothingFit':observation.get('clothingFit'),
-                            'previousRejected':bool(objective['profile'].get('draft'))}))],
+                    context={k:observation[k] for k in APPEARANCE if k in observation}
+                    context.update(request=objective['requestText'],persona=str(config['personality'])[:1000],
+                                   previousRejected=bool(objective['profile'].get('draft')))
+                    request=dict(model=instance,
                         response_format={'type':'json_schema','json_schema':{'name':'profile_value','schema':spec}},
-                        max_tokens=96,temperature=.55,stream=False,reasoning_effort='none'),headers)
+                        max_tokens=96,temperature=.55,stream=False,reasoning_effort='none')
+                    value=_infer(request,headers,prompt,context,'profile_value',service)
                     return dict(action='phone',target=verb,input={'text':value.get('value')},
                                 intent='Fill in '+fields[0],text='')
-        body=dict(model=instance,messages=[
-            dict(role='system',content=guide+'\n'+str(config['personality'])[:2000]),
-            dict(role='user',content=content if len(content)>1 else content[0]['text'])],
+        body=dict(model=instance,
             max_tokens=900 if 'joints' in schema['properties'] else 360,temperature=.69,stream=False,reasoning_effort='none')
         if config.get('structured',True):
             body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':schema}}
-        decision=_complete(body,headers)
+        decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'decision',service,content)
         action=decision.get('action')
         if focused and action not in actions:raise ValueError('Continue the current phone task first')
         allowed=observation['available'].get(action,[]) if isinstance(action,str) else []
@@ -431,9 +472,9 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         if 'joints' in schema['properties'] and decision.get('action')=='pose' and decision.get('target') in performance.POSES:
             try: performance.plan_pose(decision)
             except ValueError as error:
-                return _articulate(body,headers,decision,error)
+                return _articulate(body,headers,decision,error,service)
             if decision['target']=='custom':
-                return _articulate(body,headers,decision,'Check side, joint selection and completeness.')
+                return _articulate(body,headers,decision,'Check side, joint selection and completeness.',service)
         return decision
 
 def quick_work(world,now):
@@ -510,15 +551,12 @@ def routine_turn(service,now):
 
 
 def comfort_turn(service,now):
-    """Check even during quiet waits and between phone gestures."""
+    """Independent gestures never invalidate an in-flight decision."""
     w=service.world
-    if (not w.s.get('silk') or not service.cycle or
+    if (not w.s.get('silk') or
             (service.fabric and service.fabric[-1]['phase']!='end')):
         return False
-    if w.comfort_turn(now,service.cycle):
-        service.epoch+=1
-        return True
-    return False
+    return w.comfort_turn(now)
 
 
 def shortcuts(service):
@@ -526,7 +564,7 @@ def shortcuts(service):
         # A solver or cycle error here must never block an Android routine.
         try:
             with service.world.lock:
-                if comfort_turn(service,time.time()): continue
+                comfort_turn(service,time.time())
         except Exception as exc:
             print('Clothing adjustment deferred',type(exc).__name__,flush=True)
         try:
@@ -558,7 +596,7 @@ def loop(service):
             now=time.time()
             with world.lock:
                 if world.s['paused'] or world.s['activity'] or quick_work(world,now): continue
-                if comfort_turn(service,now): continue
+                comfort_turn(service,now)
                 if (epoch==service.epoch and now<next_turn and
                         world.latest()==seen and online==world.online(now)): continue
                 if world.device.await_next and world.device.current(now): continue
@@ -581,7 +619,8 @@ def loop(service):
             if 'wardrobe' in config and not obs.get('portrait'):
                 obs['wardrobe']=config['wardrobe']
             service.brain.update(status='thinking',model=config['model'],vision=bool(eyes and config['vision']))
-            decision=choose(config,obs,eyes,latest[0] if latest and world.s['phoneHeld'] and not screen else None,screen)
+            decision=choose(config,obs,eyes,latest[0] if latest and world.s['phoneHeld'] and not screen else None,screen,
+                            service=service)
             now=time.time()
             with world.lock:
                 if (epoch!=service.epoch or world.s['paused'] or seen!=world.latest() or world.s['activity']
@@ -600,7 +639,9 @@ def loop(service):
                 service.cycle.record(world.s['activity'])
             last_error=''
             failures=0
-            service.brain=dict(status='ready',model=config['model'],vision=bool(eyes and config['vision']),lastTurn=now)
+            service.brain.update(status='ready',lastTurn=now)
+            service.brain.pop('error',None)
+            service.brain.pop('failures',None)
             # Pending notifications can take several physical steps to reach.
             next_turn=now+(1 if obs.get('unread') or decision['action'] in ('phone','memory','phone_result','read') or
                            (obs.get('phoneTask') or {}).get('status')=='active' else max(2,float(config['interval'])))

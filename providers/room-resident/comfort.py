@@ -1,5 +1,6 @@
 """Body-relative cloth observations. Preferences persist, sensor readings do not."""
 import math
+import uuid
 
 import performance
 
@@ -35,24 +36,74 @@ def preferred(state, name):
     return state.get('fitPreferences', {}).get(state['outfit'], {}).get(name, [0, 0])
 
 
-def hand(state, name):
-    if state['posture'] == 'lying':
-        return None
-    if name == 'waist' and not state['phoneHeld']:
-        return 'both'
-    left = name.startswith('left_')
+REACH_SECONDS = 2.5
+
+
+def _available(body, action, start, end):
+    """Which hands can be borrowed over this interval of the foreground action?"""
+    kind = action.get('action')
+    if body['posture'] == 'lying' or kind not in (None, 'wait', 'walk', 'look', 'express',
+            'memory', 'dance', 'pose', 'practice', 'routine', 'explore'):
+        return set()
+    free = {'R'} if body['phoneHeld'] else {'L', 'R'}
+    # Protect an intentional hand pose, a balance and every approach to
+    # floor support or flight, including the transfer between key poses.
+    def reserve(frame):
+        if (frame.get('support', 'both') != 'both' or frame.get('hands')
+                or frame.get('jump') or frame.get('pitch')):
+            free.clear()
+        for key, angles in frame.get('joints', {}).items():
+            if key.startswith(('UpperArm', 'Forearm', 'Hand', 'Thumb', 'Index', 'Middle', 'Ring', 'Little')):
+                if any(abs(v) > (16 if key.startswith('UpperArm') else 5) for v in angles):
+                    free.discard(key[-1])
+    if kind == 'pose':
+        if action.get('target') == 'balance':
+            return set()
+        reserve(action)
+    track = action.get('motionTrack', ())
+    for prev, node in zip(track, track[1:]):
+        if prev['at'] * action['duration'] <= end and node['at'] * action['duration'] >= start:
+            reserve(prev)
+            reserve(node)
+    return free
+
+
+def hands(state, name, now, seconds=REACH_SECONDS):
+    """Choose a free hand without reserving or stretching the foreground timeline."""
+    action = state['activity'] or {}
+    if action.get('action') in ('adjust', 'change'):
+        return []  # An explicit garment instruction owns the whole sequence.
+    elapsed = max(0., now - action.get('start', now))
+    moving = action.get('action') not in (None, 'wait')
+    if action.get('phases'):
+        # A walk to another task is usable until its next grasp or transition.
+        # The enclosing state may still show a phone that was put down earlier.
+        free = {'L', 'R'}
+        for phase in action['phases']:
+            part = phase['motion']
+            if elapsed < part['duration']:
+                free &= _available(phase['before'], part, max(0., elapsed), elapsed + seconds)
+                if elapsed + seconds <= part['duration']:
+                    break
+            elapsed -= part['duration']
+    else:
+        free = _available(state, action, elapsed, elapsed + seconds)
     if name.endswith('_cuff'):
-        if state['phoneHeld'] or state['posture'] != 'standing':
-            return None
-        if 'trouser' in name:
-            return 'L' if left else 'R'
-        return 'R' if left else 'L'
-    # The phone occupies the left hand. Reach across to a shoulder strap.
-    return 'R' if state['phoneHeld'] or not name.startswith('right_') else 'L'
+        # Trouser cuffs need a planted crouch. Sleeves need the other arm offered.
+        if moving or len(free) != 2 or state['posture'] != 'standing':
+            return []
+        left = name.startswith('left_')
+        return ['L' if left == ('trouser' in name) else 'R']
+    options = ['both'] if name == 'waist' and len(free) == 2 and not moving else []
+    # Prefer the opposite hand for a shoulder reach. Keep the other arm
+    # swinging on a walk or dance, even when both hands are available.
+    return options + [h for h in ('LR' if name == 'right_strap' else 'RL') if h in free]
 
 
 class Fit:
-    def __init__(self):
+    def __init__(self, history=None):
+        self.motion = None
+        self.history = history if history is not None else []
         self.clock = self.at = None
         self.outfit = None
         self.offsets = {}
@@ -92,6 +143,10 @@ class Fit:
             return False
         a = state['activity'] or {}
         clock, offsets, held = data.get('clock'), data.get('offsets'), data.get('held')
+        motion = self.motion
+        if (data.get('fitMotionId', '') != (motion['id'] if motion else '')
+                or type(data.get('gripped', False)) is not bool):
+            return False
         current = state['clock'] + max(0, now - state['time'])
         if (data.get('outfit') != state['outfit'] or a.get('action') == 'change'
                 or data.get('actionId') != a.get('id', '') or type(held) is not bool
@@ -106,11 +161,22 @@ class Fit:
                     not all(type(v) in (int, float) and -500 <= v <= 500 for v in pair)):
                 return False
             positions[name] = [round(v) for v in pair]
-        if not self.fresh(state, now) or held or self.held:
+        if held or self.held:
             self.release(now)
+        elif not self.fresh(state, now):
+            # Fresh readings must settle again. Preserve a short, intentional
+            # wear preference even if the renderer missed the actual roll.
+            self.since.clear()
+            self.rest_until = max(self.rest_until, now + 2.)
         self.clock, self.at = clock, now - max(0, current - clock)
         self.outfit, self.held, self.offsets = state['outfit'], held, positions
-        if held or now < self.rest_until or a.get('action') not in (None, 'wait', 'prefer_fit'):
+        if motion and held:
+            self.cancel(now)
+        elif motion and data.get('gripped') and self.at >= motion['start']:
+            motion['gripped'] = True
+        # Keep sensing drift while moving or while a hand is busy. The
+        # scheduler tests hand availability separately when choosing a reach.
+        if motion or held or now < self.rest_until or a.get('action') == 'adjust':
             self.since.clear()
             return True
         sustained = {}
@@ -135,13 +201,18 @@ class Fit:
         info = {'outfit': state['outfit'], 'status': 'unavailable'}
         if self.last:
             info['lastCheck'] = self.last.copy()
-        if not self.fresh(state, now):
+        if self.at is None or self.outfit != state['outfit']:
             return info
-        info['millimetres'] = {k: {'at': pos.copy(), 'prefer': self.goal(state, k).copy()}
-                               for k, pos in self.offsets.items()}
+        info['ageSeconds'] = round(max(0., now - self.at), 2)
+        readings = {k: {'at': pos.copy(), 'prefer': self.goal(state, k).copy()}
+                    for k, pos in self.offsets.items()}
+        if not self.fresh(state, now):
+            info.update(status='stale', lastKnownMillimetres=readings)
+            return info
+        info['millimetres'] = readings
         shifted = [k for k, v in self.offsets.items()
                    if math.hypot(*correction(k, v, self.goal(state, k))) >= tolerance(k)]
-        info['status'] = ('held' if self.held else 'adjusting' if (state['activity'] or {}).get('action') == 'adjust'
+        info['status'] = ('held' if self.held else 'adjusting' if self.motion or (state['activity'] or {}).get('action') == 'adjust'
                           else 'settling' if now < self.rest_until
                           else 'shifted' if shifted else 'comfortable')
         if shifted:
@@ -149,7 +220,7 @@ class Fit:
         return info
 
     def preference(self, state, name, setting, now):
-        if (not self.fresh(state, now) or self.held or now < self.rest_until or name not in self.offsets):
+        if (not self.fresh(state, now) or self.held or self.motion or now < self.rest_until or name not in self.offsets):
             raise ValueError('Wait for a fresh, released fit reading')
         if setting == 'current':
             return self.offsets[name].copy()
@@ -168,13 +239,13 @@ class Fit:
 
     def plan(self, state, now):
         if (not self.fresh(state, now) or self.held or state['paused'] or now < self.rest_until
-                or (state['activity'] or {}).get('action') not in (None, 'wait')):
+                or self.motion):
             return
         best = 0
         candidate = None
         for name, (start, _) in self.since.items():
-            side = hand(state, name)
-            if not side or now < self.cooldown.get(name, 0):
+            available = hands(state, name, now)
+            if not available or now < self.cooldown.get(name, 0):
                 continue
             delta = correction(name, self.offsets[name], self.goal(state, name))
             distance = math.hypot(*delta)
@@ -184,27 +255,60 @@ class Fit:
                 continue
             best = score
             scale = min(.85, 32 / distance)
-            candidate = dict(target=name, fitHand=side, fitDelta=[round(d*scale, 1) for d in delta],
+            candidate = dict(target=name, fitHand=available[0], fitDelta=[round(d*scale, 1) for d in delta],
                              fitBefore=distance, fitOutfit=state['outfit'])
         return candidate
 
-    def settle(self, state, action, now, interrupted=False):
-        """Only a post-release observation can confirm a successful correction."""
-        name = action['target']
-        position = self.offsets.get(name)
-        outcome = 'unconfirmed'
-        if (not interrupted and self.fresh(state, now) and not self.held and position is not None
-                and action['fitOutfit'] == self.outfit and self.at >= action['start'] + action['duration']):
-            distance = math.hypot(*correction(name, position, self.goal(state, name)))
-            if distance < tolerance(name):
-                outcome = 'comfortable'
-            elif distance < action['fitBefore'] - 3:
-                outcome = 'improved'
-            else:
-                outcome = 'unchanged'
-        ok = outcome in ('comfortable', 'improved')
-        self.misses[name] = 0 if ok else min(5, self.misses.get(name, 0) + 1)
-        self.cooldown[name] = now + (10 if ok else 10 * 2**self.misses[name])
+    def begin(self, state, now, plan):
+        # Automatic corrections belong to this live solver only. A restarted
+        # world must neither replay one nor displace the foreground receipt.
+        self.motion = dict(id=uuid.uuid4().hex, start=now, duration=REACH_SECONDS,
+                           activity=(state['activity'] or {}).get('action', 'idle'),
+                           gripped=False, **plan)
+        self.since.clear()
+
+    def sample(self, now):
+        a = self.motion
+        return dict(id=a['id'], target=a['target'], fitHand=a['fitHand'], fitDelta=a['fitDelta'].copy(),
+                    progress=max(0., min(1., (now-a['start'])/a['duration'])))
+
+    def tick(self, state, now):
+        a = self.motion
+        if not a:
+            return
+        end = a['start'] + a['duration']
+        if state['paused'] or state['outfit'] != a['fitOutfit'] or self.held:
+            self.cancel(now)
+        elif now >= end and self.fresh(state, now) and self.at >= end and a['target'] in self.offsets:
+            # A moving garment may fall back into place by itself. A verified
+            # tug needs both a real simulated grip and a post-release reading.
+            distance = math.hypot(*correction(a['target'], self.offsets[a['target']],
+                                              self.goal(state, a['target'])))
+            self._finish(now, 'unconfirmed' if not a['gripped'] else
+                         'comfortable' if distance < tolerance(a['target']) else
+                         'improved' if distance < a['fitBefore'] - 3 else 'unchanged', distance)
+        elif now >= end + 2.8:
+            self._finish(now, 'unconfirmed')
+        elif a['fitHand'] not in hands(state, a['target'], now, max(0., end-now)):
+            # Even an open hand awaiting a final sample must yield immediately
+            # to the next capture, grip or deliberate adjustment.
+            self.cancel(now)
+
+    def cancel(self, now):
+        if self.motion:
+            self._finish(now, 'interrupted')
+
+    def _finish(self, now, outcome, distance=None):
+        a, self.motion = self.motion, None
+        name = a['target']
         self.last = dict(target=name, result=outcome)
+        self.history.append(dict(id=a['id'], start=a['start'], end=now, activity=a['activity'],
+                                 before=round(a['fitBefore'], 1),
+                                 after=None if distance is None else round(distance, 1),
+                                 gripped=a['gripped'], **self.last))
+        del self.history[:-32]
+        if outcome != 'interrupted':
+            ok = outcome in ('comfortable', 'improved')
+            self.misses[name] = 0 if ok else min(5, self.misses.get(name, 0) + 1)
+            self.cooldown[name] = now + 10 * 2**self.misses[name]
         self.release(now)
-        return ok

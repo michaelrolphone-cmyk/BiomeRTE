@@ -21,6 +21,31 @@ test('a slow observer still solves approach, pinch, lift and release in order',(
   assert.deepEqual(pinchSteps(end,{...end,clock:33}),[]);
 });
 
+test('the pinch clock advances independently of the walking segment and task changes',()=>{
+  const motion={id:'lift',target:'waist',fitHand:'R',fitDelta:[21,0],progress:.25};
+  const prev={clock:7,action:'walk',actionId:'stride',target:'bed',outfit:'Pink',progress:.15,
+    fitMotion:motion,z:3,distance:.4,walkSegment:{length:1.8,travel:.4}};
+  const end={...prev,clock:8.25,progress:.45,z:4,distance:1.4,walkSegment:{length:1.8,travel:1.4},
+    fitMotion:{...motion,progress:.75}};
+  const steps=pinchSteps(prev,end);
+  assert.equal(steps.length,7);
+  const mid=steps[3];
+  assert.equal(mid.action,'walk');
+  assert.equal(mid.actionId,'stride');
+  assert.equal(mid.target,'bed');
+  assert.ok(Math.abs(mid.progress-.3)<1e-6);
+  assert.ok(Math.abs(mid.walkSegment.travel-.9)<1e-6);
+  assert.equal(mid.z,3.5);
+  assert.deepEqual(mid.fitMotion,{...motion,progress:.5});
+  const dance={...end,action:'dance',target:'Steps',actionId:'new',progress:.01};
+  const through=pinchSteps(prev,dance);
+  assert.equal(through.length,7);
+  assert.ok(through.every(s=>s.action==='dance'&&s.progress===.01));
+  assert.deepEqual(pinchSteps(prev,{...end,fitMotion:null}),[]);
+  assert.deepEqual(pinchSteps(prev,{...end,paused:true}),[]);
+  assert.deepEqual(pinchSteps(prev,{...end,outfit:'Short'}),[]);
+});
+
 const styleState={expressionNames:['Rest','Joy'],expression:'Joy',expressionStrength:.85,
   faceChannels:{gazeX:-.25},makeup:'custom',makeupLayers:{lips:{color:'#ba3636',amount:.55}},
   makeupStrokes:[{color:'#432143',opacity:.14,width:6,points:[[452,391],[452,393]]}]};

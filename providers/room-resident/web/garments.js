@@ -438,7 +438,7 @@ function measure(sim,regions){
     const outward=x?Math.round(1000*((side==='L'?1:-1)*mean.x-x*unit)):0;
     if(![up,outward].every(Number.isFinite))continue;
     offsets[target]=[up||0,outward||0];
-    seams.set(target,{joint,points,mean,side});
+    seams.set(target,{joint,points,mean,side,it});
   }
   return {offsets,seams};
 }
@@ -468,7 +468,8 @@ function contactPoint(seam,hand,strap,shorts){
 }
 
 function correct(kit,sim,state,t,plan){
-  const {target,fitDelta,fitHand,phoneHeld}=state;
+  const {target,fitDelta,fitHand}=state.fitMotion??state;
+  const {phoneHeld}=state;
   const {side,joint}=plan.seam;
   const strap=target.endsWith('_strap'),leg=target.endsWith('_trouser_cuff');
   const sleeve=!leg&&target.endsWith('_cuff');
@@ -517,23 +518,25 @@ function correct(kit,sim,state,t,plan){
     else if(!leg){direction.applyQuaternion(frame);pole.applyQuaternion(frame)}
     reach(j,hand,goal,pole,direction,weight,grip);
     const edits=sim.joints.digitEdits;
-    for(const finger of ['Index','Middle','Ring','Little']){
-      edits[finger+hand].splice(0,3,24*grip,46*grip,27*grip);
-    }
-    edits['Thumb'+hand].splice(0,2,32*grip,17*grip);
+    const closeDigits=(name,angles)=>{
+      const digit=edits[name+hand];
+      angles.forEach((v,i)=>{digit[i]=T.MathUtils.lerp(digit[i],v*grip,weight)});
+    };
+    for(const finger of ['Index','Middle','Ring','Little'])closeDigits(finger,[24,46,27]);
+    closeDigits('Thumb',[32,17]);
     sim.contact15.intent[hand]=t>=close&&t<release?lift:null;
   }
-  if(!leg)j.Head.quaternion.multiply(new T.Quaternion().setFromAxisAngle(vec(1,0,0),(strap?.12:.27)*weight));
+  if(!leg&&!state.fitMotion)j.Head.quaternion.multiply(new T.Quaternion().setFromAxisAngle(vec(1,0,0),(strap?.12:.27)*weight));
 }
 
 function gesture(kit,sim,state,t,plan){
   const c=sim.contact15;
   c.intent={L:null,R:null};
-  c.reaching=state.action==='adjust'||state.action==='change';
+  c.reaching=!!state.fitMotion||state.action==='adjust'||state.action==='change';
   if(!c.reaching)return;
   const {action,target}=state;
-  if(action==='adjust'&&(state.fitDelta||target?.endsWith('_strap'))){
-    if(plan?.seam&&!plan.cancelled)correct(kit,sim,state,t,plan);
+  if(state.fitMotion||action==='adjust'&&(state.fitDelta||target?.endsWith('_strap'))){
+    if(plan?.seam&&!plan.cancelled)correct(kit,sim,state,state.fitMotion?.progress??t,plan);
     return;
   }
   if(state.phoneHeld)return;
@@ -603,7 +606,12 @@ export function garmentControls(kit,sim){
     get held(){return !!(grip&&c.pointer)},
     fit(){
       if(!measured||!measured.seams.size||changing||settling)return null;
-      return {offsets:measured.offsets,held:!!(grip&&c.pointer)};
+      const result={offsets:measured.offsets,held:!!(grip&&c.pointer)};
+      if(plan?.overlay){
+        result.fitMotionId=plan.id;
+        result.gripped=plan.gripped&&!plan.cancelled;
+      }
+      return result;
     },
     input(command,camera,occluders){
       if(!command||command.id==null)return false;
@@ -660,15 +668,28 @@ export function garmentControls(kit,sim){
       outfit=key;
       changing=state.action==='change';
       if(changing||grip&&!c.pointer)release();
-      if(state.action==='adjust'&&(state.fitDelta||state.target?.endsWith('_strap'))){
-        if(!plan||plan.id!==state.actionId||plan.target!==state.target){
-          plan={id:state.actionId,target:state.target,cancelled:!!grip};
+      const motion=state.fitMotion;
+      if(motion||state.action==='adjust'&&(state.fitDelta||state.target?.endsWith('_strap'))){
+        const id=motion?.id??state.actionId,target=motion?.target??state.target;
+        if(!plan||plan.id!==id||plan.target!==target){
+          plan={id,target,cancelled:!!grip,overlay:!!motion,gripped:false};
         }
-        plan.seam=measured?.seams.get(state.target);
+        // Never commandeer the hands during an object grip or a garment
+        // change. A trouser cuff requires a planted, uninterrupted crouch.
+        if(motion&&(changing||state.grip||state.posture==='lying'||
+            target.endsWith('_trouser_cuff')&&state.action!=='wait'))plan.cancelled=true;
+        plan.seam=measured?.seams.get(target);
       }else plan=null;
       gesture(kit,sim,state,t,plan);
     },
     finish(state,t,dt){
+      // A reach alone does not establish contact. Retain the solver's
+      // matching hand and garment hit so a slower sensor can see it after
+      // release, even if the foreground has advanced to a new action.
+      if(plan?.overlay&&plan.seam&&!plan.gripped&&!plan.cancelled){
+        const group=solverGroup(kit,plan.seam.it,0,outfit);
+        plan.gripped=['L','R'].some(side=>c.intent[side]!=null&&c.holds?.[side]?.id===group);
+      }
       const pattern=sim.weave?.pants?.current;
       if(pattern&&!fittedPants.has(pattern)){
         supportTrouserDrape(pattern);

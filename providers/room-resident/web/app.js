@@ -1085,11 +1085,31 @@ async function mount(){
       body:JSON.stringify(message)}).catch(()=>{});
   });
   function advance(){
-    if(s.fitDelta&&!body.fabricHeld){
+    if((s.fitMotion||s.fitDelta)&&!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))body.update(step,step.clock);
     }
     body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
     room.update(s,s.clock);setLens(phone,body,s);drawn=s;
+  }
+  // Send body-relative measurements straight from the last solver step.
+  // There is only one authoritative rig and no queue of stale readings.
+  let sensing=false,lastSense=-Infinity;
+  async function sense(start){
+    if(!s.silk||s.paused||sensing||drawn!==s)return;
+    if(!s.fitMotion&&start-lastSense<180)return;
+    sensing=true;
+    try{
+      const reading=body.clothingFit?.(),hair=body.hairFit?.();
+      if(!reading&&!hair)return;
+      lastSense=start;
+      await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...reading,hair,clock:s.clock,revision:s.roomRevision,
+          outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''})});
+    }catch(e){
+      // A new sample supersedes this one. Never retry a previous pose.
+      if(e.name!=='TimeoutError')console.warn(e);
+    }finally{sensing=false}
   }
   function draw(which,demand){
     const c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
@@ -1127,10 +1147,6 @@ async function mount(){
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;
     const headers={'X-Room-Revision':revision,'X-Action':action,'X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')};
-    if(which==='phone'&&s.silk&&!s.paused){
-      const reading=body.clothingFit?.();
-      if(reading)headers['X-Clothing-Fit']=JSON.stringify({...reading,clock,outfit:s.outfit,actionId:s.actionId});
-    }
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
   }
@@ -1212,35 +1228,52 @@ async function mount(){
     requestAnimationFrame(display);
     return;
   }
-  while(true){
-    const start=performance.now();
+  // Serialize uses of the shared canvas only. A slow toBlob or upload must
+  // not occupy the simulation loop, delay a pinch or freeze proprioception.
+  let capturing=false;
+  async function cameras(start){
+    capturing=true;
     try{
-      await nextState();dress();
-      // Keep contact physics advancing between JPEGs, even without an observer.
-      if(s.silk&&!s.paused&&drawn!==s)advance();
+      const revision=s.roomRevision,action=s.actionId;
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;
       const eyeDue=start-lastEye>1800||changed;
       const slow=s.observer&&observerSize<640;
       const phoneDue=start-lastPhone>=(slow?1100:active?240:850)||changed||shutter;
-      replay.expire(s.observer?.id,performance.now());
       // Start the visible snapshot before background captures. If both
       // internal cameras are behind, alternate them between viewer frames.
       // Shutters and scene changes always receive their original priority.
       // Let the encoder copy the visible frame before resizing its shared
       // canvas for either background camera. A shutter still goes first.
       if(s.observer&&!shutter&&!changed)await observe(s.observer);
+      if(s.roomRevision!==revision||s.actionId!==action)return;
       const split=s.observer&&!shutter&&!changed&&phoneDue&&eyeDue;
       const phoneFirst=lastPhone<=lastEye;
       if(phoneDue&&(!split||phoneFirst)){
+        const shot=s.shutter;
         await capture('phone');lastPhone=start;
-        if(s.shutter)lastShutter=s.actionId;
+        if(shot)lastShutter=action;
       }
+      if(s.roomRevision!==revision||s.actionId!==action)return;
       if(eyeDue&&(!split||!phoneFirst)){
-        await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
+        await capture('eyes');lastEye=start;lastRevision=revision;
       }
       if(s.observer&&(shutter||changed))await observe(s.observer);
+    }catch(e){
+      console.warn(e);
+    }finally{capturing=false}
+  }
+  while(true){
+    const start=performance.now();
+    try{
+      await nextState();dress();
+      replay.expire(s.observer?.id,performance.now());
+      if(s.silk&&!s.paused&&drawn!==s){
+        advance();
+        void sense(start);
+      }
+      if(!capturing)void cameras(start);
     }catch(e){
       replay.release();
       clearScreen();
@@ -1249,8 +1282,9 @@ async function mount(){
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const cadence=active?240:850;
     const next=s.observer ? start+Math.max(150,Math.ceil(cadence/(active?2:8))) : lastPhone+cadence;
-    const physics=s.silk&&!s.paused?start+(s.fitDelta||s.action==='adjust'||s.fabric?50:active?85:180):Infinity;
-    await wait(Math.max(5,Math.min(physics,next)-performance.now()));
+    const physics=s.silk&&!s.paused?start+(s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric?50:active?85:180):Infinity;
+    const wake=capturing?Math.min(physics,start+cadence):Math.min(physics,next);
+    await wait(Math.max(5,wake-performance.now()));
   }
 }
 start();

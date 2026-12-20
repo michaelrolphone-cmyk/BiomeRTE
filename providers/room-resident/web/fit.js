@@ -84,19 +84,39 @@ export const renderedOutfit=s=>s.action==='change'&&s.progress>=.55?s.target:s.o
 // Slow JPEG encoding can skip an entire finger closure. Advance the
 // contact solver through intermediate states without drawing extra images.
 export function pinchSteps(previous,current){
-  if(!current.fitDelta||!previous||current.paused||current.action!=='adjust'||
+  const motion=current.fitMotion;
+  if(!(motion?.fitDelta||current.action==='adjust'&&current.fitDelta)||!previous||current.paused||
       current.outfit!==previous.outfit||current.clock<=previous.clock)return [];
-  const before=current.actionId===previous.actionId?previous.progress:0;
-  const span=current.progress-before;
+  const same=current.actionId===previous.actionId&&current.action===previous.action&&
+    current.target===previous.target&&current.progress>=previous.progress;
+  const before=motion?(motion.id===previous.fitMotion?.id?previous.fitMotion.progress:0):
+    (current.actionId===previous.actionId?previous.progress:0);
+  const now=motion?.progress??current.progress,span=now-before;
   if(!(span>0))return [];
   // At most sixteen substeps per reach. Keep those aligned to the same
   // phase grid so slow encoders cannot fall further behind on every frame.
-  const first=Math.floor(before*16)+1,last=Math.ceil(current.progress*16);
-  const seconds=Math.min(current.clock-previous.clock,span*2.5);
+  const first=Math.floor(before*16)+1,last=Math.ceil(now*16);
+  const elapsed=current.clock-previous.clock;
+  const seconds=Math.min(elapsed,span*(motion?.duration??2.5));
   return Array.from({length:last-first},(_,i)=>{
     const progress=(first+i)/16;
-    const left=(current.progress-progress)/span;
-    return {...current,progress,clock:current.clock-seconds*left};
+    const left=(now-progress)/span,clock=current.clock-seconds*left;
+    if(!motion)return {...current,progress,clock};
+    // Sample the foreground on its own clock. A single gesture may span
+    // a turn or a new activity, so never rewind a different motion.
+    const step={...current,clock,fitMotion:{...motion,progress}};
+    if(same){
+      const mix=(a,b)=>b-(b-a)*seconds*left/elapsed;
+      step.progress=mix(previous.progress,current.progress);
+      const a=previous.walkSegment,b=current.walkSegment;
+      if(a&&b&&a.length===b.length&&a.travel<=b.travel){
+        step.walkSegment={...b,travel:mix(a.travel,b.travel)};
+        for(const k of ['x','z','distance']){
+          if(Number.isFinite(previous[k])&&Number.isFinite(current[k]))step[k]=mix(previous[k],current[k]);
+        }
+      }
+    }
+    return step;
   });
 }
 

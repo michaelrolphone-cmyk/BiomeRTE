@@ -1,7 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import {preparePortraitHair} from '../web/portrait_hair.js';
+import {preparePortraitHair,measureHair} from '../web/portrait_hair.js';
+
+test('Drape follows the visible solved lengths relative to the turning shoulders',()=>{
+  const Chest=new T.Group(),UpperArmL=new T.Bone(),UpperArmR=new T.Bone();
+  UpperArmL.position.set(.12,.2,0);UpperArmR.position.set(-.12,.2,0);
+  Chest.add(UpperArmL,UpperArmR);
+  const joints={Chest,UpperArmL,UpperArmR};
+  const make=(k,xyz)=>{
+    const o=new T.Mesh(new T.BufferGeometry());
+    o.geometry.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
+    Chest.add(o);
+    return {k,o};
+  };
+  const braid=make('HairBraid',[.08,.1,.07,.09,.09,.08,-.10,.39,-.13]);
+  const loose=make('HairLoose',[.1,.1,.1,-.09,.13,.07,.06,.12,-.1,-.04,.05,-.11]);
+  const read=style=>measureHair([braid,loose],joints,style);
+  loose.o.visible=false;
+  Chest.position.set(1.2,1,-.8);Chest.rotation.set(.5,2.9,-.18);
+  Chest.updateMatrixWorld(true);
+  assert.deepEqual(read('HairBraid'),{style:'HairBraid',leftFront:100,rightFront:0,leftBack:0,rightBack:0});
+  assert.equal(read('HairLoose'),null);
+  braid.o.geometry.attributes.position.setXYZ(1,-.06,.1,-.1);
+  assert.deepEqual(read('HairBraid'),{style:'HairBraid',leftFront:50,rightFront:0,leftBack:0,rightBack:50});
+  braid.o.visible=false;loose.o.visible=true;
+  assert.deepEqual(read('HairLoose'),{style:'HairLoose',leftFront:25,rightFront:25,leftBack:25,rightBack:25});
+  loose.o.geometry.attributes.position.setY(1,.42);
+  const {style,...distribution}=read('HairLoose');
+  assert.equal(Object.values(distribution).reduce((a,b)=>a+b,0),100);
+  assert.equal(distribution.rightFront,0);
+  UpperArmR.matrixWorld.elements[13]=NaN;
+  assert.equal(read('HairLoose'),null);
+  loose.o.position.y=.8;
+  Chest.updateMatrixWorld(true);
+  assert.equal(read('HairLoose'),null);
+  assert.equal(measureHair([loose],{},'HairLoose'),null);
+});
 
 test('Older kits and headless rigs keep their own setup',()=>{
   const model=new T.Group();

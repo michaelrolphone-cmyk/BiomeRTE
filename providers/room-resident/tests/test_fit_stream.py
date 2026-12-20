@@ -40,6 +40,54 @@ class WardrobeStream(unittest.TestCase):
         r.accept_observer(r.observer['id'],r.world.s['roomRevision'],'',b'jpg',
                           self.pose,r.world.s['outfit'])
 
+    def test_live_sensing_without_camera_frames(self):
+        r=self.r
+        w=r.world
+        self.assertIsNone(w.frame_seen)
+        httpd=server.Server(r,0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever,daemon=True).start()
+
+        def req(data=None,role='renderer'):
+            conn=http.client.HTTPConnection(*httpd.server_address,timeout=3)
+            try:
+                conn.request('PUT' if data else 'GET','/api/appearance' if data else '/api/state',
+                             json.dumps(data) if data else None,{'Authorization':'Bearer '+r.keys[role]})
+                resp=conn.getresponse()
+                return resp.status,json.loads(resp.read())
+            finally:
+                conn.close()
+
+        state=req()[1]
+        sample=dict(revision=state['roomRevision'],actionId='',clock=state['clock'],
+                    held=False,outfit=state['outfit'],offsets={'waist':[-24,0]},
+                    hair=dict(style=state['hair'],leftFront=12,leftBack=28,rightFront=22,rightBack=38))
+        for role in ('owner','phone','coach'):
+            self.assertEqual(req(sample,role)[0],403)
+        for patch in [dict(revision='past'),dict(clock=sample['clock']-8),
+                      dict(actionId='different'),dict(fitMotionId='old')]:
+            self.assertFalse(req(dict(sample,**patch))[1]['accepted'])
+        self.assertTrue(req(sample)[1]['accepted'])
+        self.assertFalse(req(sample)[1]['accepted'])
+        self.assertNotIn('appearance',req()[1])
+        owner=req(role='owner')[1]
+        self.assertFalse(owner['rendering'])
+        self.assertIsNone(w.frame_seen)
+        current=owner['appearance']
+        self.assertEqual((current['fitSamples'],current['hairSamples']),(1,1))
+        self.assertEqual(current['hairFit']['rightBack'],38)
+        self.assertEqual(current['clothingFit']['millimetres']['waist']['at'],[-24,0])
+        # A malformed hair value cannot poison a fresh cloth reading.
+        sample.update(clock=req()[1]['clock'],hair=dict(sample['hair'],leftFront=99))
+        self.assertTrue(req(sample)[1]['accepted'])
+        self.assertEqual((w.fit_samples,w.hair_samples),(2,1))
+        old=w.appearance(w.hair_at+10)
+        self.assertEqual(old['hairFit']['status'],'unavailable')
+        self.assertNotIn('rightBack',old['hairFit'])
+        self.assertEqual(old['clothingFit']['status'],'stale')
+        self.assertIsNone(w.fit.plan(w.s,w.hair_at+10))
+
     def test_gesture_has_bounded_memory_and_no_duplicate_after_release(self):
         r=self.r
         r.handle_fabric(self.start)

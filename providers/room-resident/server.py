@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
+import appearance
 import brain
 from browser_page import owner_page
 import camera_roll as roll
@@ -278,6 +279,7 @@ class Resident(LiveView):
                 raise ValueError('Expired clothing pick')
             self.drop_fabric()
             self.fabric_look=self.look()
+            self.world.fit.cancel(time.time())
             a=self.world.s['activity']
             if a and 'fitDelta' in a:
                 with self.world.db: self.world.finish(time.time(),'Viewer took the fabric')
@@ -456,6 +458,12 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/appearance':
+            if role!='renderer' or verb!='PUT': return self.reply(403,{'error':'renderer only'})
+            data=self.data(2048)
+            with w.lock:
+                accepted=appearance.receive(w,data,time.time())
+            return self.reply(200,dict(accepted=accepted))
         if p=='/api/fabric':
             if (role,verb) not in (('owner','POST'),('renderer','PUT')):
                 return self.reply(403,{'error':'not allowed'})
@@ -545,6 +553,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role=='owner':
                     with w.lock:
                         service.cameras()
+                        if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
                 state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
