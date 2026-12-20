@@ -155,3 +155,44 @@ test('room gesture uses the free hand and settles back without moving the phone'
     near(rest,point(get('RightHand')));
   }
 });
+
+test('normalized Android gestures reach the glass in both postures',()=>{
+  const pointer=get('RightPointer');
+  const finger=()=>screen.worldToLocal(point(pointer,.024,.151,0));
+  const at=(x,y)=>new Vector3((x/1000-.5)*.069,(.5-y/1000)*.145,.008);
+  for(const posture of ['standing','sitting'])for(const yaw of [0,Math.PI/2,Math.PI]){
+    const state={...bed,yaw,posture,action:'phone',phoneHeld:true};
+    const touch={x:90,y:920,x2:930,y2:80};
+    for(const [target,progress,x,y] of [
+      ['tap',.5,90,920],['hold',.35,90,920],['hold',.71,90,920],
+      ['swipe',.34,90,920],['swipe',.53,510,500],['swipe',.72,930,80],
+    ]){
+      update({...state,target,progress,touch},2.3);
+      assert.ok(pointer.visible);
+      near(finger(),at(x,y));
+      assert.ok(eyes.worldToLocal(point(screen)).normalize().z<-.985);
+      assert.ok(point(get('LeftHand')).distanceTo(point(phone))<.11);
+    }
+    update({...state,target:'swipe',progress:.79,touch},2.3);
+    assert.ok(finger().z>.03);
+    update({...state,target:'swipe',progress:1,touch},2.3);
+    assert.ok(!pointer.visible);
+    assert.ok(eyes.worldToLocal(point(screen)).normalize().z<-.985);
+  }
+});
+
+test('other handset controls keep the live display and inspect uses only the supporting hand',()=>{
+  const state={action:'phone',phoneHeld:true,progress:.5};
+  const original=screen.material;
+  for(const target of ['type','home','back','enter','delete','recent','open','browse','store','install','inspect']){
+    update({...state,target},1.6);
+    assert.equal(get('RightPointer').visible,target!=='inspect');
+    assert.equal(screen.material,original);
+    assert.equal(screen.parent,phone);
+    assert.ok(eyes.worldToLocal(point(screen)).normalize().z<-.985);
+    root.traverse(n=>assert.ok(n.matrixWorld.elements.every(Number.isFinite),target+' '+n.name));
+  }
+  update({...state,target:'tap',phoneHeld:false},1.6);
+  assert.ok(!get('RightPointer').visible);
+  near(point(phone),new Vector3(-.1,.786,-2.04));
+});

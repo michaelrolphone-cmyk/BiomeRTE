@@ -12,6 +12,10 @@ This optional provider runs a second local assistant in a persistent bedroom. It
 
 A text from the owner interrupts waiting or sleeping. It becomes a notification immediately. The model receives its contents after a read acknowledgement. A pending model response is discarded if the owner pauses or another message arrives during inference. An unanswered outbound message starts a configurable interval before another spontaneous text. The next incoming message opens a new turn.
 
+## Phone use
+
+She can work across Android apps, including downloading verified apps and navigating a browser. Ask her to open the clock, use a calculator or look something up. The **Android** tab shows the device, the foreground package, controls for your review and manual takeover while paused. See [handset operation and limits](android/README.md#using-other-apps).
+
 ## Room colors and lighting
 
 She can choose a look herself or respond to a text such as “Make the walls lavender and dim the vanity to 25%. Leave the other lights alone.” Open **Activity** to see the target during a transition and the saved values afterward. You can ask her to undo her last decorating change or restore the original room.

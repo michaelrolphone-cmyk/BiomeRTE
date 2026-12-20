@@ -19,12 +19,12 @@ RUN sdkmanager emulator 'system-images;android-34;default;x86_64' \
     libxfixes3 libdbus-1-3 libfontconfig1 libopengl0 libglu1-mesa libusb-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
 ENV ANDROID_AVD_HOME=/data/avd ANDROID_USER_HOME=/data/.android
-COPY bridge.py /bridge.py
+COPY bridge.py handset.py catalog.py /
 ENTRYPOINT ["python3", "-u", "/bridge.py"]
 
 # Multiarch sidecar for the optional isolated ReDroid deployment.
 FROM ubuntu:24.04 AS sidecar
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    adb python3 && rm -rf /var/lib/apt/lists/*
-COPY bridge.py /bridge.py
+    adb python3 ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY bridge.py handset.py catalog.py /
 ENTRYPOINT ["python3", "-u", "/bridge.py"]

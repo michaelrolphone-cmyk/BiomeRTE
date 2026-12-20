@@ -126,7 +126,10 @@ class RoomTest(unittest.TestCase):
         self.w.begin(action, self.now)
         self.w.tick(self.now + 4)
         self.assertEqual(self.w.s['room'], dict(ORIGINAL, stringColor='#0000ff', ceiling=0, bedding='#006400'))
-        for entries in [[{}], [{'ceiling':5}, {'ceiling':6}], [{'vanity':1, 'string':2}]]:
+        grouped = [{'walls':'#d4a373'}, {'ceiling':50, 'vanity':80, 'string':30}]
+        parsed = brain.parse(json.dumps(dict(decision, room=grouped)))
+        self.assertEqual(parsed['room'], dict(walls='#d4a373', ceiling=50, vanity=80, string=30))
+        for entries in [[{}], [{'ceiling':5}, {'ceiling':6}]]:
             with self.assertRaises(ValueError):
                 brain.parse(json.dumps(dict(decision, room=entries)))
 

@@ -9,6 +9,7 @@ import time
 import uuid
 from datetime import datetime
 
+import phone_control as android
 from room_style import ORIGINAL, apply_style, plan_style
 
 # x,z,yaw in metres and radians. Local +Z is forward.
@@ -24,7 +25,8 @@ BED = (-3, -.78, -2.5, .08)
 DURATION = dict(sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
                 close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
-PHONE = {'read', 'text', 'photo'}
+NATIVE = {'read', 'text', 'photo'}
+PHONE = NATIVE | {'phone'}
 OUTFITS = ['rose','sage','indigo']
 MAKEUP = ['coral','berry']
 def angle(a):
@@ -93,8 +95,9 @@ def affordances(s,online=True,render=True):
         else: a['open_closet']=[]
     return a
 
-def motion(s,decision,now,online=True,render=True):
+def motion(s,decision,now,online=True,render=True,ui=None):
     legal=affordances(s,online,render)
+    if ui and online and s['phoneHeld']: legal['phone']=android.targets(ui)
     if not isinstance(decision,dict): raise ValueError('expected one JSON object')
     k=decision.get('action')
     if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
@@ -105,7 +108,10 @@ def motion(s,decision,now,online=True,render=True):
     dur=DURATION.get(k,0)
     poses=[]
     x,z,h=s['x'],s['z'],s['yaw']
-    if k=='walk':
+    if k=='phone':
+        style = android.plan(ui,decision)
+        dur = {'tap':1.35,'hold':1.9,'swipe':1.65,'type':2.6}.get(arg,1.5)
+    elif k=='walk':
         tx,tz,th=PLACES[arg]
         for nx,nz in route((x,z),(tx,tz)):
             d=math.hypot(nx-x,nz-z)
@@ -143,6 +149,10 @@ def sample(s,now):
     result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
                   action='wait',target='',progress=0.,actionId='',moving=False)
     if not a: return result
+    if a['action']=='phone':
+        result['touch']={k:v for k,v in a['input'].items() if k in android.COORDS}
+        if a['approval']:
+            result['phoneApproval']=dict(id=a['id'],summary=a['approval'])
     if a['action'] == 'style_room':
         result.update(roomTarget=a['roomTarget'].copy(), lampTarget=a['lampTarget'])
     elapsed=max(0,now-a['start'])
@@ -172,6 +182,8 @@ def reduce_motion(s,now):
     elif k == 'style_room': return apply_style(s, a)
     elif k=='switch_lamp': s['lamp']=not s['lamp']
     elif k in ('pick_up','put_down'): s['phoneHeld']=k=='pick_up'
+    elif k=='phone':
+        return ('Android '+t+' '+a['input'].get('package','')).strip()
     elif k=='read': s['readThrough']=a['through']
     return (k+' '+t).strip()
 
@@ -198,6 +210,7 @@ class World:
         # Add only the room settings, retaining that action and its original ID.
         self.s.setdefault('room', ORIGINAL.copy())
         self.s.setdefault('roomRevision', 'base')
+        self.device=android.Handset()
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
         self.frame_action=None
@@ -209,7 +222,7 @@ class World:
         self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(self.s,allow_nan=False),))
 
     def online(self,now):
-        return self.phone_seen is not None and 0 <= now-self.phone_seen < 12
+        return self.device.current(now) is not None or (self.phone_seen is not None and 0 <= now-self.phone_seen < 12)
 
     def fresh(self,now):
         return self.frame_seen is not None and 0 <= now-self.frame_seen < 5
@@ -223,6 +236,9 @@ class World:
 
     def choices(self,now):
         a=affordances(self.s,self.online(now),self.fresh(now))
+        ui=self.device.current(now)
+        if ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual:
+            a['phone']=android.targets(ui)
         if 'text' in a:
             # Conversation is turn-based. Let the other person reply before
             # a new spontaneous check-in. Incoming messages lift this immediately.
@@ -237,7 +253,7 @@ class World:
         with self.lock,self.db:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
-            a=motion(s,d,now,self.online(now),self.fresh(now))
+            a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='text':
                 last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
@@ -284,6 +300,10 @@ class World:
             s['energy']=min(1,max(0,s['energy']+dt*(1/27000 if resting else -1/63000)))
             if a and now>=a['start']+a['duration']:
                 if a['action'] not in PHONE: self.finish(now)
+                elif a['action']=='phone':
+                    timeout = 600 if a['approval'] else (300 if a['target']=='install' else 45)
+                    if now > a['start']+a['duration']+timeout:
+                        self.finish(now,'Android confirmation timed out. Check the screen.')
                 elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
                 elif not a['issued'] and (a['action']!='photo' or (self.fresh(now) and self.frame_action==a['id'])):
                     a.update(issued=True,through=self.latest())
@@ -297,6 +317,10 @@ class World:
             self.tick(now)
             if self.s['paused']==paused: return
             a=self.s['activity']
+            if not paused and self.device.manual:
+                if self.device.manual['issued'] and now < self.device.manual['expires']:
+                    raise ValueError('Wait for Android to finish')
+                self.device.complete('Manual control ended')
             if paused:
                 if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
                 self.s['pauseTime']=now
@@ -316,6 +340,7 @@ class World:
                               (text,now,'owner/'+nonce)).lastrowid
             a=self.s['activity']
             if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
+            if a and a.get('approval'): self.finish(now,'New message while awaiting approval')
             return i
 
     def thread(self,read_only=False):
@@ -324,12 +349,57 @@ class World:
                 WHERE sender='resident' OR id<=? ORDER BY id DESC LIMIT 60""",(top,)).fetchall()
         return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],'photo':bool(r[4])} for r in reversed(rows)]
 
+    def approve(self, decision, now):
+        with self.lock,self.db:
+            self.tick(now)
+            a = self.s['activity']
+            if (not a or not a.get('approval') or decision.get('id')!=a['id']
+                    or type(decision.get('allow')) is not bool):
+                raise ValueError('Approval expired')
+            ui = self.device.current(now)
+            if not decision['allow']:
+                self.finish(now,'Owner declined')
+            elif not ui or ui['view']!=a['view']:
+                self.finish(now,'Screen changed before approval')
+            else:
+                a.update(approval='',start=now)
+                self.persist()
+
+    def manual(self, data, now):
+        with self.lock:
+            if not self.s['paused']: raise ValueError('Pause before taking the phone')
+            self.device.queue(data,now)
+
+    def handset(self, data, now):
+        # The app and the device have independent heartbeats. Only the
+        # sidecar can pull gestures. An issued touch must never be replayed.
+        with self.lock,self.db:
+            self.tick(now)
+            dev=self.device
+            dev.update(data,now)
+            a=self.s['activity']
+            if self.s['paused']:
+                a=dev.manual
+            elif a and a['action'] in NATIVE:
+                if dev.ui['package'] != android.ROOM: return dict(command=dict(action='return'))
+                return dict(command=None)
+            if a and a['action']=='phone' and not a['issued']:
+                manual=a is dev.manual
+                if dev.ui['view']!=a['view']:
+                    if manual: dev.complete('Screen changed. Try again.')
+                    else: self.finish(now,'Android view changed. Look again.')
+                elif not a['approval'] and (manual or now>=a['start']+a['duration']):
+                    a['issued']=True
+                    if not manual: self.persist()
+                    return dict(command=dev.dispatch(a))
+            return dict(command=None)
+
     def phone(self,now):
         with self.lock:
             self.phone_seen=now
             self.tick(now)
             a=self.s['activity']
-            cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] else None
+            cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] and a['action'] in NATIVE else None
             if cmd and cmd["attach"]: cmd["photoId"]=self.s["photoId"]
             return dict(messages=self.thread(),command=cmd)
 
@@ -346,6 +416,10 @@ class World:
             if old:
                 if old[0]!=digest: raise ValueError('receipt conflict')
                 return
+            manual=self.device.manual
+            if manual and manual['id']==uid and manual['issued'] and image is None:
+                self.device.complete(('Android accepted '+manual['target']) if data['ok'] else str(data.get('error','Declined'))[:160])
+                return
             a=self.s['activity']
             if not a or a['id']!=uid or not a['issued']: raise ValueError('expired command')
             k=a['action']
@@ -359,6 +433,8 @@ class World:
                     self.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,image,source))
                     self.s.update(photoId=uid,photoSource=source)
                     self.db.execute('DELETE FROM photos WHERE id != ? AND id NOT IN (SELECT photo FROM messages WHERE photo IS NOT NULL)',(uid,))
+            if k=='phone':
+                self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
             self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160])
 
@@ -366,7 +442,7 @@ class World:
         with self.lock:
             s=self.s
             p=sample(s,s['pauseTime'] if s['paused'] else now)
-            p.update(online=self.online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
+            p.update(handset=self.device.public(now),online=self.online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=self.choices(now) if not s['activity'] else {})
             return p
 
@@ -374,6 +450,10 @@ class World:
         with self.lock:
             p=self.snapshot(now)
             p.pop('roomRevision')
+            p.pop('handset',None)
+            ui=self.device.current(now)
+            if ui and 'phone' in p['available']:
+                p['android']={k:v for k,v in ui.items() if k!='view'}
             visible=[]
             for name,(x,z,h) in PLACES.items():
                 dx,dz=x-p['x'],z-p['z']

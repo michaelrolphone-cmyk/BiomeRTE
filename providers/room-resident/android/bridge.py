@@ -2,6 +2,7 @@
 import contextlib
 import hmac
 import http.client
+import json
 import os
 import pathlib
 import re
@@ -10,10 +11,20 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import handset
+
+try:
+    import catalog
+except ModuleNotFoundError as exc:
+    if exc.name != "catalog":
+        raise
+    catalog = None
 
 ENDPOINT = "/bridge/api.sock"
-APP = "org.biomerte.room"
+HOST_PORT = None  # Set only by the explicit USB launcher.
+APP = handset.APP
 AVD = "system-images;android-34;default;x86_64"
 MAX_BYTES = 5 << 20
 FORWARD = {
@@ -26,17 +37,22 @@ PNG_END = b"IEND\xae\x42\x60\x82"
 
 class API(http.client.HTTPConnection):
     def connect(self):
+        if HOST_PORT is not None:
+            self.sock = socket.create_connection(("127.0.0.1", HOST_PORT), self.timeout)
+            return
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(ENDPOINT)
 
 
-def call(token, method, path, data=None, mime=None, source=None):
+def call(token, method, path, data=None, mime=None, source=None, view=None):
     headers = {"Authorization": "Bearer " + token, "Connection": "close"}
     if mime:
         headers["Content-Type"] = mime
     if source:
         headers["X-Camera-Source"] = source
+    if view:
+        headers["X-View"] = view
     with contextlib.closing(API("127.0.0.1", timeout=6)) as conn:
         conn.request(method, path, body=data, headers=headers)
         result = conn.getresponse()
@@ -160,10 +176,20 @@ def launch_emulator(mode):
 
 
 class Handset:
-    def __init__(self, token, mode):
+    def __init__(self, token, mode, serial=None):
         self.token = token
         self.mode = mode
         self.serial = "127.0.0.1:5555" if mode == "redroid" else "emulator-5554"
+        self.physical = mode == "physical"
+        if self.physical:
+            self.serial = serial or ""
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}", self.serial):
+                raise ValueError("Physical mode requires an explicitly selected USB serial")
+        self.inventory = []
+        self.refresh_at = 0.
+        self.receipt = self.installing = None
+        self.pending = False
+        self.worker = ThreadPoolExecutor(max_workers=1)
 
     def adb(self, *args, timeout=10, stdin=None):
         # Never print Android intent contents or shell output containing pairing credentials.
@@ -178,12 +204,17 @@ class Handset:
             subprocess.run(["adb", "connect", self.serial], stdout=subprocess.DEVNULL, timeout=10)
         return self.adb("shell", "getprop", "sys.boot_completed").strip() == b"1"
 
-    def activate(self):
+    def connect(self):
+        if self.physical:
+            raise RuntimeError("Physical devices require a dedicated USB relay")
         self.adb("reverse", "tcp:8765", "tcp:18765")
-        self.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-        self.adb("shell", "wm", "dismiss-keyguard")
-        self.adb("shell", "settings", "put", "system", "screen_off_timeout", "2147483647")
-        camera = "room" if self.mode == "redroid" else "camera2"
+
+    def activate(self):
+        if not self.physical:
+            self.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+            self.adb("shell", "wm", "dismiss-keyguard")
+            self.adb("shell", "settings", "put", "system", "screen_off_timeout", "2147483647")
+        camera = "room" if self.mode in ("redroid", "physical") else "camera2"
         if camera == "camera2":
             self.adb("shell", "pm", "grant", APP, "android.permission.CAMERA")
         # The token was validated on the host. Use stdin to keep it out of process arguments.
@@ -193,6 +224,7 @@ class Handset:
             raise RuntimeError("Android could not launch Room")
 
     def provision(self):
+        self.connect()
         self.adb("shell", "wm", "size", "720x1280")
         self.adb("shell", "wm", "density", "320")
         install = self.adb("install", "-r", "/room.apk", timeout=180)
@@ -200,14 +232,94 @@ class Handset:
             raise RuntimeError("APK install failed. Check persistent signing key and APK.")
         self.activate()
 
-    def screen(self):
+    def capture(self):
         png = self.adb("exec-out", "screencap", "-p", timeout=12)
         if (not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(PNG_END)
-                or len(png) > MAX_BYTES):
+                or not 24 <= len(png) <= 4500000):
             raise RuntimeError("Invalid Android screenshot")
-        code = call(self.token, "PUT", "/api/screen.png", png, "image/png")[0]
+        return png
+
+    def screen(self, png=None, view=None):
+        if png is None:
+            png = self.capture()
+        code = call(self.token, "PUT", "/api/screen.png", png, "image/png", view=view)[0]
         if code // 100 != 2:
             raise OSError(f"Room rejected screen with HTTP {code}")
+
+    def post(self, path, obj):
+        code, _, data = call(self.token, "POST", path,
+                             json.dumps(obj, ensure_ascii=False).encode(), "application/json")
+        if path == "/api/ack" and code == 409:
+            return {}  # The room was paused or the phone operation expired.
+        if code // 100 != 2:
+            raise OSError(f"Room rejected handset update with HTTP {code}")
+        return json.loads(data)
+
+    def acknowledge(self):
+        # If the reply is lost, retry the receipt, never the touch.
+        self.pending = True
+        self.post("/api/ack", self.receipt)
+        self.pending = False
+
+    def dispatch(self, cmd, state, component):
+        if cmd.get("action") == "return":
+            if state["package"] != APP:
+                self.activate()
+            return
+        uid = cmd["id"]
+        if self.receipt and uid == self.receipt["id"]:
+            self.acknowledge()
+            return
+        try:
+            handset.validate(cmd, state)
+            if component != handset.focus(self.adb):
+                raise handset.Declined("Android foreground changed")
+            if cmd.get("target") == "install":
+                package = cmd["input"].get("package")
+                if self.physical or not catalog or package not in state["catalog"]:
+                    raise handset.Declined("Not in the phone catalog")
+                self.installing = (uid, self.worker.submit(catalog.install, package, self.adb))
+                return
+            handset.perform(self.adb, cmd, state)
+            self.receipt = dict(id=uid, ok=True)
+        except handset.Declined as exc:
+            self.receipt = dict(id=uid, ok=False, error=str(exc))
+        except (TypeError, KeyError, ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+            self.receipt = dict(id=uid, ok=False, error="Android input failed. Check the screen.")
+        self.acknowledge()
+
+    def poll(self):
+        # Only the bridge sees these endpoints. No new APK permissions or
+        # untrusted arguments are needed to interact with another app.
+        if self.pending:
+            self.acknowledge()
+        if self.installing and self.installing[1].done():
+            uid, job = self.installing
+            try:
+                if job.result() is False:
+                    raise ValueError("Install declined")
+                self.receipt = dict(id=uid, ok=True)
+            except Exception:
+                self.receipt = dict(id=uid, ok=False, error="Android download or install failed")
+            self.installing = None
+            self.refresh_at = 0
+            self.acknowledge()
+        if time.monotonic() >= self.refresh_at:
+            self.inventory = handset.packages(self.adb)
+            self.refresh_at = time.monotonic() + 20
+        component = handset.focus(self.adb)
+        png = self.capture()
+        state = handset.observation(self.adb, component, png)
+        if handset.focus(self.adb) != component:
+            return
+        state.update(apps=self.inventory, physical=self.physical,
+                     internet=os.getenv("ROOM_INTERNET") == "1",
+                     catalog=catalog.apps() if catalog and not self.physical else [])
+        if not state["sensitive"]:
+            self.screen(png, state["view"])
+        cmd = self.post("/api/handset", state).get("command")
+        if cmd and not self.installing:
+            self.dispatch(cmd, state, component)
 
 
 def main():
@@ -215,9 +327,11 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token):
         sys.exit("Invalid pairing token")
     mode = os.environ["ROOM_ANDROID"]
+    if mode == "physical":
+        sys.exit("Use physical.py with an explicit USB serial")
     device = Handset(token, mode)
     camera = emu = None
-    if mode != "redroid":
+    if mode not in ("redroid", "physical"):
         camera = Camera(token)
         video = threading.Thread(target=camera.stream, daemon=True)
         video.start()
@@ -240,18 +354,17 @@ def main():
                     time.sleep(2)
                     continue
                 if installed:
-                    device.activate()
+                    device.connect()
                 else:
                     device.provision()
                     installed = True
                 connected = True
                 print("Android booted, native app installed, ADB reverse established")
             if time.monotonic() >= check_at:
-                if (b"tcp:8765 tcp:18765" not in device.adb("reverse", "--list")
-                        or APP.encode() not in device.adb("shell", "dumpsys", "activity", "top")):
-                    device.activate()
+                if b"tcp:8765 tcp:18765" not in device.adb("reverse", "--list"):
+                    device.connect()
                 check_at = time.monotonic() + 15
-            device.screen()
+            device.poll()
             time.sleep(.5)
         except (RuntimeError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as problem:
             if isinstance(problem, (RuntimeError, subprocess.TimeoutExpired)):

@@ -41,11 +41,19 @@ class Resident:
         self.epoch=0
         self.stop=threading.Event()
         self.screen=self.frame=self.eye=None
+        self.screen_view=None
         self.screen_at=self.eye_at=0
         self.eye_revision=None
         self.brain={'status':'off'}
         self.rig='waiting'
         self.cycle=None
+    def display(self,now):
+        ui=self.world.device.current(now)
+        if self.screen and now-self.screen_at<12:
+            if not self.screen_view or (ui and self.screen_view==ui['view'] and not ui['sensitive']):
+                return self.screen
+        return None
+
     def clock(self):
         while not self.stop.wait(.05):
             self.world.tick(time.time())
@@ -81,13 +89,14 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def reply(self,status=200,payload=None,mime='application/json'):
+    def reply(self,status=200,payload=None,mime='application/json',view=None):
         result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
         self.send_response(status)
         for k,v in [('Content-Type',mime),('Content-Length',str(len(result))),('Cache-Control','no-store'),
                     ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
                     ('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
             self.send_header(k,v)
+        if view: self.send_header('X-View',view)
         self.end_headers()
         self.wfile.write(result)
     def body(self,limit=16384):
@@ -122,8 +131,9 @@ class Handler(BaseHTTPRequestHandler):
         if not role: return self.reply(401,{'error':'sign in'})
         now=time.time()
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
-            if service.screen and now-service.screen_at<12:
-                return self.reply(200,service.screen,'image/png')
+            with w.lock:
+                screen,view=service.display(now),service.screen_view
+            if screen: return self.reply(200,screen,'image/png',view)
             return self.reply(404,{'error':'display asleep'})
         if get and p=='/api/camera.jpg':
             with w.lock:
@@ -135,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.file(service.data/'models',p[7:])
             if get and p=='/api/state':
                 state=w.snapshot(now)
-                state.update(bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=now-service.screen_at<12,
+                state.update(bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
@@ -158,6 +168,8 @@ class Handler(BaseHTTPRequestHandler):
                     w.frame_action=self.headers.get('X-Action') if a and a['action']=='photo' and now>=a['start']+a['duration'] else None
             return self.reply()
         if role=='phone':
+            if verb=='POST' and p=='/api/handset':
+                return self.reply(200,w.handset(json.loads(self.body(65536)),time.time()))
             if get and p=='/api/phone': return self.reply(200,w.phone(now))
             if verb=='POST' and p=='/api/ack':
                 w.ack(self.data(),time.time())
@@ -169,8 +181,13 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='PUT' and p=='/api/screen.png':
                 b=self.body(4500000)
                 if not b.startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError('PNG required')
-                service.screen=b
-                service.screen_at=now
+                view=self.headers.get('X-View')
+                if view and (len(view)!=64 or any(c not in '0123456789abcdef' for c in view)):
+                    raise ValueError('Invalid screen reference')
+                with w.lock:
+                    service.screen=b
+                    service.screen_view=view
+                    service.screen_at=now
                 return self.reply()
         if role in ('owner','phone') and get and p.startswith('/api/image/'):
             with w.lock:
@@ -183,6 +200,12 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/thread':
                 obj=self.data()
                 return self.reply(200,dict(id=w.inbox(obj.get('text'),obj.get('id'),now)))
+            if verb=='POST' and p=='/api/phone-control':
+                w.manual(self.data(),time.time())
+                return self.reply()
+            if verb=='POST' and p=='/api/phone-approval':
+                w.approve(self.data(),time.time())
+                return self.reply()
             if verb=='POST' and p=='/api/pause':
                 paused=self.data().get('paused')
                 if type(paused)!=bool: raise ValueError('boolean required')

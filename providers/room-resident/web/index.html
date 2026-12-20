@@ -19,13 +19,43 @@
 <div class="caption"><span id="action"></span><span id="detail"></span></div>
 </section>
 <aside>
-<div class="tabs"><button class="selected" data-tab="thread">Messages</button><button data-tab="display">Android</button><button data-tab="info">Activity</button></div>
+<div class="tabs"><button class="selected" data-tab="thread">Messages</button><button data-tab="display">Android<span id="approval-dot" hidden aria-label="Approval needed"></span></button><button data-tab="info">Activity</button></div>
 <section id="thread">
 <div id="conversation" aria-live="polite"></div>
 <div id="receipt"></div>
 <form id="compose"><textarea rows="1" placeholder="Message her…" aria-label="Message" maxlength="2000" required></textarea><button aria-label="Send message">↑</button></form>
 </section>
-<section id="display" hidden><img id="screen" hidden alt="Live Android screen"><p id="disconnected">Waiting for the Android display</p></section>
+<section id="display" hidden aria-label="Android handset">
+<div class="phone-status"><span id="foreground">Android</span><span id="device-kind"></span></div>
+<div id="approval" hidden>
+  <strong>Needs your approval</strong>
+  <p id="request" aria-live="polite"></p>
+  <div class="phone-row"><button id="decline">Decline</button><button id="allow">Allow once</button></div>
+</div>
+<div id="glass"><img id="screen" draggable="false" hidden alt="Live Android screen"><p id="disconnected">Waiting for the Android display</p></div>
+<p id="phone-result" role="status"></p>
+<div id="manual" hidden>
+  <div class="phone-row">
+    <button data-key="back">Back</button><button data-key="home">Home</button><button data-key="recent">Recent</button>
+    <button id="tools" aria-expanded="false" aria-controls="phone-tools">Tools</button>
+  </div>
+  <form id="phone-tools" hidden autocomplete="off">
+    <div class="phone-row">
+      <select id="phone-mode" aria-label="Action">
+        <option value="type">Type text</option><option value="open">Open app</option>
+        <option value="install">Install app</option><option value="browse">Open link</option>
+        <option value="store">Play Store</option>
+      </select>
+      <button type="button" data-key="delete">Delete</button><button type="button" data-key="enter">Enter</button>
+    </div>
+    <div class="phone-row">
+      <input id="phone-value" aria-label="Text for Android" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" required>
+      <select id="packages" hidden aria-label="App package"></select>
+      <button id="run-phone">Type</button>
+    </div>
+  </form>
+</div>
+</section>
 <section id="info" hidden><dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small></section>
 </aside>
 </div>

@@ -17,7 +17,7 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const url=async path=>URL.createObjectURL(await (await api(path)).blob());
 const human=v=>String(v).replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
 const stamp=n=>new Date(n*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
-let s,screenUrl,tab='thread',lens='room',rig='stand-in',latestThread='',pendingId;
+let s,screenUrl,screenView,tab='thread',lens='room',rig='stand-in',latestThread='',pendingId;
 function showLogin(error=''){
   $('#login').hidden=false;$('#error').textContent=error;
   $('#unlock').onsubmit=e=>{e.preventDefault();key=e.target.key.value.trim();start()};
@@ -38,6 +38,7 @@ async function start(){
   await mount();
 }
 function controls(){
+  phoneControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
     for(const t of document.querySelectorAll('[data-tab]')){
@@ -45,7 +46,13 @@ function controls(){
     }
     if(tab==='thread')$('#conversation').scrollTop=$('#conversation').scrollHeight;
   };
-  $('#pause').onclick=async()=>{await api('/api/pause',{method:'POST',body:JSON.stringify({paused:!s.paused})})};
+  $('#pause').onclick=async()=>{
+    try{await api('/api/pause',{method:'POST',body:JSON.stringify({paused:!s.paused})})}
+    catch(e){
+      const msg=e.message==='HTTP 409'?'Wait for Android to finish, then resume.':'Check your connection and try again.';
+      $('#action').textContent=msg;notifyPhone(msg);
+    }
+  };
   $('#compose').onsubmit=async e=>{
     e.preventDefault();
     const el=$('textarea'),text=el.value.trim();
@@ -57,6 +64,140 @@ function controls(){
     finally{el.disabled=false;el.focus()}
   };
   $('textarea').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#compose').requestSubmit()}};
+}
+
+// The screenshot is aspect fitted. Both letterbox margins are outside Android.
+function displayPoint(img){
+  const rect=img.getBoundingClientRect();
+  const scale=Math.min(rect.width/img.naturalWidth,rect.height/img.naturalHeight);
+  const width=img.naturalWidth*scale,height=img.naturalHeight*scale;
+  if(!width||!height)return;
+  const left=rect.left+(rect.width-width)/2,top=rect.top+(rect.height-height)/2;
+  const unit=n=>Math.round(Math.max(0,Math.min(1,n))*1000);
+  return e=>({x:unit((e.clientX-left)/width),y:unit((e.clientY-top)/height),
+    inside:e.clientX>=left&&e.clientX<=left+width&&e.clientY>=top&&e.clientY<=top+height});
+}
+let pendingPhone=false,phoneNotice='',noticeTimer;
+function notifyPhone(msg){
+  clearTimeout(noticeTimer);
+  phoneNotice=msg;
+  noticeTimer=setTimeout(()=>{phoneNotice='';refreshPhone()},4000);
+  refreshPhone();
+}
+function refreshPhone(){
+  const h=s.handset,approval=s.phoneApproval,manual=!!(s.paused&&h);
+  const locked=pendingPhone||h?.busy,inRoom=h?.package==='org.biomerte.room';
+  $('#approval-dot').hidden=$('#approval').hidden=!approval;
+  $('#request').textContent=approval?.summary||'';
+  $('#allow').disabled=s.paused||pendingPhone;
+  $('#allow').textContent=s.paused?'Resume to allow':'Allow once';
+  $('#decline').disabled=pendingPhone;
+  $('#foreground').textContent=h?.package||'Android';
+  $('#device-kind').textContent=h?(h.physical?'Device':h.internet?'Online':'Local'):'';
+  $('#manual').hidden=!manual;
+  $('#screen').classList.toggle('interactive',!!(manual&&!locked&&!h.sensitive&&!inRoom&&screenView===h.view));
+  $('#disconnected').textContent=h?.sensitive?'Private screen. Continue directly on the phone.':'Waiting for the Android display';
+  $('#phone-result').textContent=phoneNotice||(locked?'Waiting for Android…':manual?
+    h.sensitive?'Use Back or Home to leave this screen.':h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'):h?'Pause to control the phone.':'');
+  const tools=$('#phone-tools');
+  if(!manual||h.sensitive){
+    tools.hidden=true;$('#phone-value').value='';
+    $('#tools').setAttribute('aria-expanded','false');
+  }
+  $('#tools').hidden=$('[data-key=recent]').hidden=!!h?.sensitive;
+  for(const b of document.querySelectorAll('[data-key]'))b.disabled=!!locked;
+  if(tools.hidden)return;
+  const mode=$('#phone-mode'),field=$('#phone-value'),packages=$('#packages');
+  const available=(h.catalog||[]).filter(p=>!h.apps.includes(p));
+  mode.querySelector('[value=type]').hidden=inRoom;
+  mode.querySelector('[value=browse]').hidden=!h.internet;
+  mode.querySelector('[value=store]').hidden=!h.internet||!h.apps.includes('com.android.vending');
+  mode.querySelector('[value=install]').hidden=!h.internet||h.physical||!available.length;
+  $('[data-key=enter]').hidden=$('[data-key=delete]').hidden=inRoom;
+  if(mode.selectedOptions[0]?.hidden){mode.value='open';field.value=''}
+  const action=mode.value,choices=action==='open'?h.apps:action==='install'?available:null;
+  packages.hidden=!choices;
+  field.hidden=!!choices;
+  field.disabled=!!choices;
+  if(choices){
+    const digest=JSON.stringify([action,choices]);
+    if(packages.dataset.items!==digest){
+      packages.dataset.items=digest;
+      packages.replaceChildren(new Option('Choose an app',''),...choices.map(v=>new Option(v,v)));
+    }
+  }else{
+    const label=action==='browse'?'https://…':action==='store'?'App package':'Text for Android';
+    field.placeholder=label;field.setAttribute('aria-label',label);
+    field.type=action==='browse'?'url':'text';
+    field.maxLength=action==='browse'?1000:action==='store'?180:256;
+  }
+  $('#run-phone').textContent={open:'Open',install:'Install',browse:'Go',type:'Type',store:'View'}[action];
+  $('#run-phone').disabled=!!locked||!!(choices&&!packages.value);
+}
+function phoneControls(){
+  const img=$('#screen'),tools=$('#phone-tools'),field=$('#phone-value');
+  async function send(path,payload){
+    if(pendingPhone)return false;
+    pendingPhone=true;phoneNotice='';refreshPhone();
+    try{
+      await api('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      return true;
+    }catch(e){
+      notifyPhone(e.message==='HTTP 409'?'Phone state changed. Check the display before retrying.':'Action unconfirmed. Check the phone.');
+      return false;
+    }finally{pendingPhone=false;refreshPhone()}
+  }
+  function approve(allow){
+    const approval=s.phoneApproval;
+    if(approval&&(!allow||!s.paused))send('phone-approval',{id:approval.id,allow});
+  }
+  $('#allow').onclick=()=>approve(true);
+  $('#decline').onclick=()=>approve(false);
+  function control(target,input={},view=s.handset?.view){
+    const h=s.handset;
+    if(!s.paused||!h||h.busy||pendingPhone||!view)return;
+    if(h.sensitive&&!['back','home'].includes(target))return;
+    if(h.view!==view)return notifyPhone('The screen changed. Try again.');
+    return send('phone-control',{view,target,input});
+  }
+  for(const b of document.querySelectorAll('[data-key]'))b.onclick=()=>control(b.dataset.key);
+  $('#tools').onclick=()=>{
+    tools.hidden=!tools.hidden;field.value='';
+    $('#tools').setAttribute('aria-expanded',String(!tools.hidden));
+    refreshPhone();
+  };
+  $('#phone-mode').onchange=()=>{field.value='';refreshPhone()};
+  $('#packages').onchange=refreshPhone;
+  tools.onsubmit=async e=>{
+    e.preventDefault();
+    const target=$('#phone-mode').value;
+    if(target==='type'&&(!/^[ -~]{1,256}$/.test(field.value)||field.value.includes('%s')))
+      return notifyPhone('Use printable ASCII text without %s.');
+    if(target==='browse'&&!field.value.startsWith('https://'))
+      return notifyPhone('Use a public HTTPS address.');
+    const input=target==='type'?{text:field.value}:target==='browse'?{url:field.value.trim()}:
+      {package:target==='store'?field.value.trim():$('#packages').value};
+    if(await control(target,input))field.value='';
+  };
+  let touch;
+  img.oncontextmenu=e=>e.preventDefault();
+  img.onpointerdown=e=>{
+    if(!e.isPrimary||e.button!==0||!img.classList.contains('interactive'))return;
+    const point=displayPoint(img),start=point?.(e);
+    if(!start?.inside)return;
+    img.setPointerCapture(e.pointerId);
+    touch={id:e.pointerId,view:screenView,point,start,t:e.timeStamp,left:e.clientX,top:e.clientY};
+  };
+  img.onpointercancel=img.onlostpointercapture=()=>{touch=null};
+  img.onpointerup=e=>{
+    if(!touch||touch.id!==e.pointerId)return;
+    const {view,point,start:{x,y},t,left,top}=touch;
+    touch=null;
+    if(!screenView||screenView!==view||img.hidden)return;
+    const end=point(e);
+    if(Math.hypot(e.clientX-left,e.clientY-top)>7)control('swipe',{x,y,x2:end.x,y2:end.y},view);
+    else control(e.timeStamp-t>=500?'hold':'tap',{x,y},view);
+  };
 }
 async function thread(){
   const items=await (await api('/api/thread')).json();
@@ -139,19 +280,36 @@ async function mount(){
   resize();
   if(!source)new ResizeObserver(resize).observe(canvas);
   const tex=new T.Texture();tex.colorSpace=T.SRGBColorSpace;tex.minFilter=T.LinearFilter;
+  function clearScreen(){
+    if(screenUrl)URL.revokeObjectURL(screenUrl);
+    screenUrl=screenView=undefined;
+    if(!source){
+      $('#screen').hidden=true;$('#screen').removeAttribute('src');$('#disconnected').hidden=false;
+    }
+    if(body.screen.material.map){
+      body.screen.material.map=null;body.screen.material.color.set(0x101116);body.screen.material.needsUpdate=true;
+      tex.image=null;
+    }
+  }
+  const canShow=()=>s.screen&&!s.handset?.sensitive;
   async function screen(){
     while(true){
-      if(s.screen)try{
-        const u=await url('/api/screen.png'),img=new Image();img.src=u;await img.decode();
-        if(screenUrl)URL.revokeObjectURL(screenUrl);screenUrl=u;
-        if(!source){$('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true}
-        tex.image=img;tex.needsUpdate=true;
-        body.screen.material.map=tex;body.screen.material.color.set(0xffffff);body.screen.material.needsUpdate=true;
-      }catch{}else{
-        if(!source){$('#screen').hidden=true;$('#disconnected').hidden=false}
-        if(body.screen.material.map){body.screen.material.map=null;body.screen.material.color.set(0x101116);body.screen.material.needsUpdate=true}
-      }
-      await wait(1100);
+      let u;
+      if(canShow())try{
+        const view=s.handset?.view;
+        const r=await api('/api/screen.png'),id=r.headers.get('X-View')||view;
+        u=URL.createObjectURL(await r.blob());
+        const img=new Image();img.src=u;await img.decode();
+        if(canShow()&&(!s.handset||id===s.handset.view)){
+          if(screenUrl)URL.revokeObjectURL(screenUrl);
+          screenUrl=u;screenView=id;
+          if(!source){$('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;refreshPhone()}
+          tex.image=img;tex.needsUpdate=true;
+          body.screen.material.map=tex;body.screen.material.color.set(0xffffff);body.screen.material.needsUpdate=true;
+        }
+      }catch{clearScreen()}
+      finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
+      await wait(!source&&tab==='display'&&s.paused?450:1100);
     }
   }
   let outfit='',busy=false;
@@ -196,6 +354,7 @@ async function mount(){
   let lastRevision,lastEye=-1e4,lastUI=-1e4,lastFrame=0;
   function display(t){
     requestAnimationFrame(display);
+    if(!canvas.clientHeight)return;
     if(t-lastFrame<(s.actionId?30:90))return;
     lastFrame=t;draw(lens);
   }
@@ -205,6 +364,8 @@ async function mount(){
     const start=performance.now();
     try{
       s=await (await api('/api/state')).json();dress();
+      if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
+      if(!source)refreshPhone();
       if(source){
         await capture('phone');
         if(start-lastEye>1800 || lastRevision!==s.roomRevision){
@@ -212,6 +373,7 @@ async function mount(){
         }
       }else if(start-lastUI>650){info();await thread();lastUI=start}
     }catch(e){
+      clearScreen();
       if(!source&&e.message==='HTTP 401'){
         localStorage.removeItem('paired');sessionStorage.removeItem(role);location.reload();return;
       }

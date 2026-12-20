@@ -39,7 +39,7 @@ UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css'}
 GET = {'/api/state', '/api/thread', '/api/screen.png'}
-POST = {'/api/thread', '/api/pause'}
+POST = {'/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval'}
 
 
 def local_interface(ip, mask):
@@ -268,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(502)
             self.send_response_only(200)
             started = True
-            for name in ('Content-Type', 'Content-Length', 'Content-Security-Policy'):
+            for name in ('Content-Type', 'Content-Length', 'Content-Security-Policy', 'X-View'):
                 if name in response.headers:
                     self.send_header(name, response.headers[name])
             self.send_header('X-Content-Type-Options', 'nosniff')

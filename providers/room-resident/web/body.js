@@ -215,6 +215,29 @@ function trajectory(start,end,t,h){
   const p=vlerp(start,end,t); p.y+=sin(PI*t)*h; return p;
 }
 
+// Android coordinates start in the top left. Map them onto the actual glass
+// in handset space, before the handset's tilt and the body's turn are applied.
+function touchPoint(screen,target,touch,t,time,padRadius){
+  const {width,height}=screen.geometry.parameters;
+  const slide=target==='swipe'?smooth(.34,.72,t):0;
+  const key=({back:180,home:500,recent:820})[target];
+  let x=key??500,y=key?963:500,lift=0;
+  if(Number.isFinite(touch?.x)&&Number.isFinite(touch?.y)){
+    x=lerp(touch.x,Number.isFinite(touch.x2)?touch.x2:touch.x,slide);
+    y=lerp(touch.y,Number.isFinite(touch.y2)?touch.y2:touch.y,slide);
+  }else if(target==='type'){
+    x=500+312*sin(time*7.9);
+    y=792+66*cos(time*12);
+    lift=.007*(1+cos(time*23));
+  }else if(target==='enter'||target==='delete'){
+    x=915;y=target==='enter'?901:828;
+  }
+  const sustained=target==='hold'||target==='swipe'||target==='type';
+  const contact=smooth(.29,sustained ? .34 : .46,t)*(1-smooth(sustained ? .72 : .55,.79,t));
+  return V((clamp(x/1000)-.5)*width,(.5-clamp(y/1000))*height,
+    screen.position.z+padRadius+lift+.024*(1-contact));
+}
+
 export function buildBody(scene) {
   const root=group(scene,'Locomotion');
   const body=makeCharacter(root), {torso,head,blink,limbs}=body;
@@ -254,8 +277,10 @@ export function buildBody(scene) {
     const touch=cosmetic?envelope(.02,.25,.80,.98):0;
     const face=cosmetic?envelope(.25,.44,.63,.80):0;
     const held=pickup?1-nearTable:(state.phoneHeld?1:0);
-    const read=(a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'?phase(.01,.30):0;
-    const tap=a==='text'?read:a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
+    const usingPhone=a==='phone'&&state.phoneHeld;
+    const read=(usingPhone||a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'?phase(.01,.30):0;
+    const tap=usingPhone?(target==='inspect'?0:envelope(.09,.29,.79,.97)):
+      a==='text'?read:a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
     const look=a==='look'?envelope():0, wave=sin(2*PI*t);
     const choice=change&&Object.hasOwn(outfits,target)?target:state.outfit;
     const garment=({rose:1.24,sage:1.53,indigo:1.80})[choice]||1.53;
@@ -277,7 +302,7 @@ export function buildBody(scene) {
     const at=(x,y,z)=>offset(pelvis,trunk,x,y,z);
     const neck=dims?at(...dims.neck.toArray()):at(0,.574,.008);
     const gaze=-.14*gesture+.60*read+.095*held+.32*bend+.17*photo+(change?-.16*envelope():0);
-    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting+.20*look*wave+.122*pose+.10*held+.26*gesture*(2*t-1),.085*pose));
+    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting*(1-read)+.20*look*wave+.122*pose+.10*held+.26*gesture*(2*t-1),.085*pose));
     setPose(head,neck,headQ);
     setPose(eyes,offset(neck,headQ,0,.093,dims ? .113 : .138),headQ.clone().multiply(rot(0,PI)));
     blink.scale.y=a==='sleep' ? .04 : 1-.95*Math.pow(max(0,cos(1.37*time)),185);
@@ -362,7 +387,19 @@ export function buildBody(scene) {
           const d=V(.18,-.81,.39).lerp(V(.37,.89,-.33),face).normalize();
           intent(product.clone().addScaledVector(d,-.088),d,touch);
         }
-        if(tap){
+        if(tap&&usingPhone){
+          const pixel=touchPoint(screen,target,state.touch,t,time,dims ? .0025 : .008)
+            .applyQuaternion(phone.quaternion).add(carry);
+          const d=V(-.64,.30,-.71).normalize().applyQuaternion(phone.quaternion);
+          palm.lerp(palm.clone().applyQuaternion(trunk),tap);
+          // Aim the index pad, accounting for the lateral offset from the
+          // wrist. The skinned hand's pointing axis is aligned in bindSkin.
+          const pad=dims?d.clone().multiplyScalar(.127):V(.024,.151,0).applyQuaternion(align(d,palm));
+          intent(pixel.sub(pad),d,tap);
+          // Approach from the exposed edge and clear it on withdrawal.
+          // A straight reach from the lap would pass through the handset.
+          wrist.addScaledVector(V(.095,0,.07).applyQuaternion(phone.quaternion),4*tap*(1-tap));
+        }else if(tap){
           const txt=a==='text', taps=txt?time*19:time*4.1;
           const pixel=offset(carry,phone.quaternion,.021*sin(taps*.43),txt?-.045+.011*cos(taps*.81):photo?-.053:-.03+.067*phase(.31,.5),
             .014+.019*(1+cos(taps))*.5);
@@ -437,7 +474,9 @@ function fingerShape(mesh,wrist,left) {
       const wrap=smooth(.031,.042,p.z)*smooth(.033,.069,travel);
       p.x-=.017*wrap; p.y+=.009*wrap; p.z+=.026*wrap;
     }
-    else if(travel>start&&(left||p.z<.014)){
+    // The outer edge of the middle finger reaches 15 mm from the wrist
+    // plane. Curl that edge too, or a vertex can reach past the index pad.
+    else if(travel>start&&(left||p.z<.017)){
       const dir=left?-1:1,radius=left ? .029 : .024;
       const angle=(travel-start)/radius, r=radius-dir*p.x;
       p.x=dir*(radius-r*cos(angle));

@@ -37,11 +37,12 @@ if [[ "$(limactl list --format='{{.Status}}' "$vm")" != Running ]]; then
 fi
 
 "${remote[@]}" "lima-$vm" 'set -eu
-    if ! command -v docker >/dev/null || ! sudo docker buildx version >/dev/null || ! modinfo binder_linux >/dev/null 2>&1; then
+    if ! command -v nft >/dev/null || ! command -v docker >/dev/null || ! sudo docker buildx version >/dev/null || ! modinfo binder_linux >/dev/null 2>&1; then
         sudo apt-get update
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-buildx "linux-modules-extra-$(uname -r)"
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y nftables docker.io docker-buildx "linux-modules-extra-$(uname -r)"
     fi
     sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+    sudo modprobe nft_ct
     sudo mkdir -p /dev/room-binderfs
     mountpoint -q /dev/room-binderfs || sudo mount -t binder binder /dev/room-binderfs
     # Keep the mount private to guest root. Android services and app UIDs share
@@ -55,7 +56,7 @@ fi
     mkdir -p ~/phone
     sudo docker image inspect redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa >/dev/null 2>&1 || sudo docker pull redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa'
 
-COPYFILE_DISABLE=1 tar -cf - Dockerfile .dockerignore run.sh build-apk.sh launch.py bridge.py |
+COPYFILE_DISABLE=1 tar -cf - Dockerfile .dockerignore run.sh build-apk.sh launch.py bridge.py handset.py catalog.py |
     "${remote[@]}" "lima-$vm" 'cd ~/phone && tar -xf -'
 if [[ -n "${ROOM_APK:-}" ]]; then
     "${remote[@]}" "lima-$vm" 'cd ~/phone && mkdir -p app/build && cat >app/build/room.apk' \
@@ -81,4 +82,4 @@ stop_handset
 trap stop_handset EXIT
 printf '%s\n' "$PHONE_TOKEN" | "${remote[@]}" -o ExitOnForwardFailure=yes \
     -R "127.0.0.1:8765:127.0.0.1:${ROOM_PORT:-18765}" "lima-$vm" \
-    'cd ~/phone && sudo bash -c "read -r PHONE_TOKEN && export PHONE_TOKEN ROOM_PORT=8765 ROOM_ANDROID=redroid ROOM_USE_APK=1 && exec bash run.sh"'
+    'cd ~/phone && sudo bash -c "read -r PHONE_TOKEN && export PHONE_TOKEN ROOM_PORT=8765 ROOM_ANDROID=redroid ROOM_INTERNET=1 ROOM_USE_APK=1 && exec bash run.sh"'
