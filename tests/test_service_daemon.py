@@ -26,7 +26,7 @@ import uuid
 from unittest.mock import AsyncMock, Mock, patch
 
 try:
-    from aiohttp import ClientSession, ClientConnectorCertificateError, TCPConnector, web
+    from aiohttp import ServerDisconnectedError, ClientSession, ClientConnectorCertificateError, TCPConnector, web
     from aiohttp.test_utils import TestServer
 except ModuleNotFoundError as error:
     if os.environ.get("GATEWAY_SOURCE"):
@@ -58,6 +58,47 @@ class Clock:
         return self.now
     def advance(self, seconds):
         self.now += seconds
+
+
+class DaemonEntryPointTest(unittest.TestCase):
+    def test_module_entry_point_can_prepare_controller_before_serving_forever(self):
+        # Importing service_daemon as a library runs past its __main__ guard.
+        # Use the container's execution order and exercise a real prepare call
+        # at the moment the CLI hands over to the long-running event loop.
+        import runpy
+        with tempfile.TemporaryDirectory() as home:
+            config = pathlib.Path(home) / "service.json"
+            config.write_text(json.dumps(dict(authority_kind="controller", authority_home=home)))
+            grant = dict(service_id="controller", manifest_revision="revision", worker_id="mac",
+                         worker_incarnation="one", boot_epoch="epoch", grant_token="token")
+            original_run = asyncio.run
+
+            async def probe(config, role):
+                self.assertEqual(role, "helper")
+                cls = program["CheckpointHelper"]
+                helper = cls.__new__(cls)
+                helper.validate = AsyncMock()
+                helper.config = config
+                helper.lock = asyncio.Lock()
+                helper.store = Mock()
+                helper.store.receipt.return_value = {"ready": True}
+                helper.store.phase.return_value = dict(binding=grant)
+                self.assertEqual(await helper.prepare({"binding": grant}), {"ready": True})
+                helper.validate.assert_awaited_with(grant)
+
+            def startup(coro):
+                nonlocal program
+                program = coro.cr_frame.f_globals
+                program["serve"] = probe
+                original_run(coro)
+
+            program = None
+            with patch.object(sys, "argv", ["service_daemon", "--role", "helper", "--config", str(config)]), \
+                    patch.object(asyncio, "run", side_effect=startup) as started, \
+                    patch('logging.basicConfig'), patch.dict(sys.modules):
+                sys.modules.pop("biomerte.service_daemon", None)
+                runpy.run_module("biomerte.service_daemon", run_name="__main__")
+                started.assert_called_once()
 
 
 class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
@@ -129,6 +170,49 @@ class ControllerPublicationTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Fault):
             await asyncio.to_thread(events.barrier)
         daemon.require_effect.assert_called_once()
+
+    async def test_disconnect_retries_preparation_before_authority_registration(self):
+        daemon = self.controller()
+        daemon.execution = None
+        daemon.transport = Mock(validate=AsyncMock(side_effect=asyncio.CancelledError))
+        daemon.phase = AsyncMock(side_effect=[
+            ServerDisconnectedError("private transport detail"),
+            {"checkpoint": "stale"}, {"checkpoint": "current"}])
+        with patch.dict(os.environ, BIOME_SERVICE_CHECKPOINT="current"), \
+             patch("biomerte.service_daemon.asyncio.sleep", new_callable=AsyncMock) as backoff, \
+             self.assertLogs("biomerte.service", level="WARNING") as logs:
+            with self.assertRaises(asyncio.CancelledError):
+                await daemon.authority_loop()
+        self.assertEqual(backoff.await_count, 2)
+        self.assertEqual(daemon.phase.await_count, 3)
+        daemon.authority.prepare_fences.assert_called_once_with("current", {})
+        daemon.publish.assert_awaited_once()
+        daemon.transport.validate.assert_awaited_once_with(daemon.binding)
+        self.assertNotIn("private transport detail", " ".join(logs.output))
+
+    async def test_helper_rechecks_incarnation_after_a_dropped_status_response(self):
+        helper = CheckpointHelper.__new__(CheckpointHelper)
+        helper.config = {"authority_kind": "controller", "incarnation_check_s": 0}
+        helper.registered_epoch = "one"
+        worker = {"worker_id": "mac", "worker_incarnation": "a"}
+        helper.workers = AsyncMock(side_effect=[
+            ServerDisconnectedError(), ServerDisconnectedError(),
+            ({"boot_epoch": "one"}, {"mac": worker}), ServerDisconnectedError(),
+            ({"boot_epoch": "two"}, {"mac": worker})])
+        ws = Mock(closed=False, close=AsyncMock())
+        await asyncio.wait_for(helper.watch_incarnation(ws, worker), 1)
+        self.assertEqual(helper.workers.await_count, 5)
+        ws.close.assert_awaited_once()
+
+    async def test_grant_renewal_survives_public_network_disconnect(self):
+        daemon = self.controller()
+        daemon.transport = Mock(check_grant=AsyncMock(side_effect=[
+            ServerDisconnectedError(), {"grant_generation": 22, "lease_ttl_s": 12}]))
+        with patch("biomerte.service_daemon.asyncio.sleep", side_effect=[None, asyncio.CancelledError]):
+            with self.assertRaises(asyncio.CancelledError):
+                await daemon.renew_controller_grant()
+        self.assertEqual(daemon.last_generation, 22)
+        self.assertEqual(daemon.transport.check_grant.await_count, 2)
 
     async def test_start_fences_checks_exact_controller_grant_once_per_attempt(self):
         grant = dict(service_id="controller", manifest_revision="revision", worker_id="mac",

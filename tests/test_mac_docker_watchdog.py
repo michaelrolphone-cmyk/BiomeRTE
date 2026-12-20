@@ -1,3 +1,4 @@
+import datetime
 import importlib.util
 import json
 import os
@@ -41,6 +42,9 @@ class DockerWatchdogTest(unittest.TestCase):
         self.version = b'{"Version":"29.9.3"}\n200'
         self.cid = 'c' * 64
         self.worker = 'a' * 64
+        self.child = 'e' * 64
+        self.local_ids = self.child
+        self.health = None
         self.runner = [self.cid, '/' + wd.NAME, {wd.OWNER: self.worker}, 'unless-stopped',
                        {'Status': 'running', 'Running': True}]
         self.events = 'die\n'
@@ -85,9 +89,18 @@ class DockerWatchdogTest(unittest.TestCase):
             if self.desktop is None:
                 raise subprocess.CalledProcessError(1, args, stderr=b'Could not retrieve status. Is Docker Desktop running?')
             out = json.dumps(self.desktop)
+        elif args[1:5] == ['--context', wd.CONTEXT, 'container', 'ls']:
+            self.assertIn('label=org.biomerte.service.managed=true', args)
+            self.assertIn('label=org.biomerte.service.worker=' + self.worker, args)
+            self.assertIn('label=org.biomerte.service.id=site-controller-runtime', args)
+            out = self.local_ids
         elif args[1:5] == ['--context', wd.CONTEXT, 'container', 'inspect']:
-            self.assertEqual(args[-1], wd.NAME)
-            out = json.dumps(self.runner)
+            if args[-1] == self.child:
+                stamp = datetime.datetime.fromtimestamp(self.now - 5, datetime.timezone.utc)
+                out = self.health if self.health is not None else 'running healthy ' + stamp.isoformat()
+            else:
+                self.assertEqual(args[-1], wd.NAME)
+                out = json.dumps(self.runner)
         elif args[1:4] == ['--context', wd.CONTEXT, 'events']:
             self.assertIn('container=' + self.cid, args)
             out = self.events
@@ -125,6 +138,29 @@ class DockerWatchdogTest(unittest.TestCase):
         self.desktop = {'Status': 'running', 'SessionID': 'boot-2'}
         self.ping, self.version = b'OK\n200', b'{"Version":"29.9.3"}\n200'
         self.assertEqual(self.advance(1)['observation']['state'], 'healthy')
+
+    def test_running_supervisor_does_not_prove_controller_readiness(self):
+        self.advance(1)
+        baseline = self.now - wd.INTERVAL
+        for self.local_ids, self.health, expected in (
+                ('', '', 'not_local'), (self.child + '\n' + 'b' * 64, '', 'ambiguous'),
+                (self.child, 'running starting', 'starting'),
+                (self.child, 'running unhealthy', 'unhealthy'),
+                (self.child, 'paused healthy', 'unverified'),
+                (self.child, 'running healthy', 'unverified'),
+                (self.child, 'running healthy 2020-04-01T03:04:05.123456789Z', 'stale')):
+            state = self.advance(6)
+            self.assertEqual(state['observation']['state'], 'runner_running')
+            self.assertEqual(state['observation']['local_controller'], expected)
+            self.assertEqual(state['last_healthy'], baseline)
+            self.assertGreater(state['last_runner_ok'], baseline)
+        with patch.object(wd, 'local_controller', side_effect=subprocess.TimeoutExpired('probe', 8)):
+            self.assertEqual(self.advance(5)['observation']['local_controller'], 'unverified')
+        self.health = None
+        state = self.advance(1)
+        self.assertEqual(state['observation']['local_controller'], 'ready')
+        self.assertEqual(state['last_healthy'], self.now - wd.INTERVAL)
+        self.assertFalse(self.actions)
 
     def test_recheck_recovery_vetoes_restart(self):
         self.ping = self.version = 28

@@ -46,8 +46,13 @@ scheduled pass and can initiate recovery.
   events. Missing events, a deliberate stop or a disabled restart policy
   prevent that action. It never starts children, issues grants or edits
   checkpoints.
-- Retry delays start at ten minutes and double to one hour. A later successful
-  observation verifies the local engine and supervisor. Separately check
+- Retry delays start at ten minutes and double to one hour. A running supervisor
+  records `last_runner_ok`. Only a single managed local site controller with a
+  fresh successful Docker health probe can advance `last_healthy`. The probe
+  checks the active phase and the authority connection. When the local controller
+  is missing, starting, unhealthy or stale, the watchdog reports `runner_running`
+  and the separate `local_controller` observation. A peer can own the site.
+  This observation alone never authorizes a restart. Separately check
   `controller.runtime_status` for an active owner, checkpoint status for the
   current head, and a successful site `system.health` read to confirm API recovery.
 

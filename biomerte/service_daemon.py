@@ -31,6 +31,8 @@ from .service_checkpoint import (
 from .service_authority import ScopedAuthority
 from .controller_authority import ControllerAuthority
 from .controller_restore import materialize
+from .controller_seed_seal import open_handoff
+from .controller_prestage import claim_seed, preparing_home, record_validated_seed, verify_replayed_prepare
 from .checkpoint_chunks import (ChunkError, STATE_FORMAT, BLOCK_BYTES, UPLOAD_BATCH_BYTES,
                                 UPLOAD_BATCH_BLOCKS, state_blocks, valid_digest)
 from .managed_execution import REGISTRATION_WRITES, ManagedExecution, hands_out_work, read_only, resource_key
@@ -1431,7 +1433,7 @@ class CheckpointHelper:
             await asyncio.sleep(self.config.get("incarnation_check_s", interval))
             try:
                 status, workers = await self.workers()
-            except (Fault, OSError, asyncio.TimeoutError, ValueError):
+            except (Fault, ClientError, OSError, asyncio.TimeoutError, ValueError):
                 failures += 1
                 if failures < 3:
                     continue
@@ -1716,7 +1718,8 @@ class AuthorityDaemon:
                     self.last_generation = grant.get("grant_generation")
                     self.execution.active_phase = True
                     delay = max(.1, grant["lease_ttl_s"] / 3)
-            except (Fault, CheckpointError, OSError, asyncio.TimeoutError):
+            except (Fault, CheckpointError, ClientError, OSError, asyncio.TimeoutError):
+                # Retry through check_grant. A transport failure grants no new lease.
                 pass
             await asyncio.sleep(delay)
 
@@ -2110,8 +2113,11 @@ class AuthorityDaemon:
             try:
                 await self.start_fences()
                 break
-            except (Fault,CheckpointError,OSError,asyncio.TimeoutError) as error:
-                LOG.warning("Service fence preparation retry: %s",type(error).__name__)
+            except (Fault, CheckpointError, ClientError, OSError, asyncio.TimeoutError) as error:
+                # A dropped helper reply is not a successful fence. Revalidate
+                # the binding and checkpoint on the next preparation attempt.
+                LOG.warning("Service fence preparation retry: %s status=%s",
+                            type(error).__name__, getattr(error, "status", None))
                 await asyncio.sleep(1)
         background = []
         if self.execution is not None:
@@ -2258,12 +2264,6 @@ def main():
     asyncio.run(run(config,args.role))
 
 
-if __name__=="__main__":
-    main()
-
-from .controller_standby import AutomaticStandby
-from .controller_seed_seal import open_handoff
-from .controller_prestage import claim_seed, preparing_home, record_validated_seed, verify_replayed_prepare
 async def prepare_disk(function, *args):
     """Finish an in-flight filesystem operation before releasing the preparation lock."""
     task = asyncio.create_task(asyncio.to_thread(function, *args))
@@ -2291,3 +2291,7 @@ def prepared_seed_marker(home):
     if not stat.S_ISREG(record.st_mode) or record.st_nlink != 1:
         raise CheckpointError("Private standby marker must be a regular private file")
     return True
+
+
+if __name__ == "__main__":
+    main()

@@ -126,6 +126,36 @@ def crashed(cid, state):
             and (state.get('OOMKilled') or state['ExitCode'] not in (137, 143)))
 
 
+def local_controller(worker):
+    """Observe the managed child's own readiness. Never start or stop a child."""
+    candidates = docker('--context', CONTEXT, 'container', 'ls', '--no-trunc',
+                        '--filter', 'label=org.biomerte.service.managed=true',
+                        '--filter', 'label=org.biomerte.service.worker=' + worker,
+                        '--filter', 'label=org.biomerte.service.id=site-controller-runtime',
+                        '--format', '{{.ID}}').splitlines()
+    if not candidates:
+        # A peer may own the controller. Absence cannot authorize a restart.
+        return 'not_local'
+    if len(candidates) != 1 or not re.fullmatch('[a-f0-9]{64}', candidates[0]):
+        return 'ambiguous'
+    # Return no grant labels, environment, command output or probe bodies.
+    template = ('{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}'
+                '{{range .State.Health.Log}} {{.End}}{{end}}{{end}}')
+    fields = docker('--context', CONTEXT, 'container', 'inspect', '--format',
+                    template, candidates[0]).split()
+    if fields[:2] in (['running', 'starting'], ['running', 'unhealthy']):
+        return fields[1]
+    if fields[:2] != ['running', 'healthy'] or len(fields) < 3:
+        return 'unverified'
+    try:
+        end = datetime.datetime.fromisoformat(fields[-1].replace('Z', '+00:00'))
+        if end.tzinfo is None or not 0 <= time.time() - end.timestamp() <= MAX_GAP:
+            return 'stale'
+    except (ValueError, OverflowError):
+        return 'unverified'
+    return 'ready'
+
+
 def inspect_runner():
     # Do not export the container environment, mounts or health log.
     template = ('[{{json .Id}},{{json .Name}},{{json .Config.Labels}},'
@@ -140,7 +170,12 @@ def inspect_runner():
             not labels or labels.get(OWNER) != owner or policy not in ('unless-stopped', 'always')):
         return {'state': 'runner_not_enrolled'}
     if state['Status'] == 'running' and state.get('Running') and not state.get('Paused'):
-        return {'state': 'healthy'}
+        try:
+            controller = local_controller(owner)
+        except (OSError, subprocess.SubprocessError):
+            controller = 'unverified'
+        return {'state': 'healthy' if controller == 'ready' else 'runner_running',
+                'local_controller': controller}
     if crashed(cid, state):
         return {'state': 'runner_crashed', 'container': cid, 'finished': state['FinishedAt']}
     return {'state': 'runner_' + state['Status']}
@@ -223,10 +258,12 @@ def recover(state, now):
     follow_restart(state, check, now)
     if not key:
         state.pop('failure', None)
-        if check['state'] == 'healthy':
-            state['last_healthy'] = now
+        if check['state'] in ('healthy', 'runner_running'):
+            state['last_runner_ok'] = now
             if now >= state.get('retry_at', 0):
                 state['attempts'] = 0
+            if check['state'] == 'healthy':
+                state['last_healthy'] = now
         return
     failure = state.get('failure', {})
     if failure.get('target') != key or not 0 <= now - previous <= MAX_GAP:
