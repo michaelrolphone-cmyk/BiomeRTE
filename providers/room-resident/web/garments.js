@@ -546,6 +546,31 @@ function gesture(kit,sim,state,t,plan){
   c.intent=kit.reachGrip(time,side,aim);
 }
 
+// Distribute the bend below the waistband over several rows. The native
+// trouser solver builds its constraints on first wear. Tune the existing
+// vertical bend springs only, leaving seams, hems and grip targets free.
+function supportTrouserDrape(pattern){
+  const {dist,P,panels}=pattern;
+  if(!dist||!P||dist.length%5||!panels)return;
+  const springs=dist.slice();
+  for(let i=0;i<springs.length;i+=5){
+    const a=springs[i],b=springs[i+1];
+    if(springs[i+4]!==2||Math.abs(P[a+1]-P[b+1])*unit<.025)continue;
+    const y=(P[a+1]+P[b+1])*.5*unit;
+    springs[i+3]+=.19*on(.56,.71,.86,.93,y);
+  }
+  pattern.dist=springs;
+  // Reserve a layer of fabric over the moving belt. The panel binding
+  // stores a normal offset for each render vertex in solver units.
+  for(const {attr,data} of panels){
+    if(!attr||!data||data.length!==attr.length*2)continue;
+    for(let k=0;k<attr.length;k+=4){
+      if(data[2*k+7]===2)continue; // socks
+      attr[k]+=1.4*smooth(.77,.89,data[2*k+1]*unit);
+    }
+  }
+}
+
 export function garmentControls(kit,sim){
   const c=sim.contact15;
   if(!c||!kit.dragPlane)return null;
@@ -553,6 +578,7 @@ export function garmentControls(kit,sim){
   let previousTension=null,tunedShorts=null;
   let measured=null,plan=null,regions=null,settling=0;
   const transit=new Map();
+  const fittedPants=new WeakSet();
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   function release(){
     if(grip)settleUntil=performance.now()+2200;
@@ -635,6 +661,11 @@ export function garmentControls(kit,sim){
       gesture(kit,sim,state,t,plan);
     },
     finish(state,t,dt){
+      const pattern=sim.weave?.pants?.current;
+      if(pattern&&!fittedPants.has(pattern)){
+        supportTrouserDrape(pattern);
+        fittedPants.add(pattern);
+      }
       // Silk assembles a garment lazily on its first solve. Fit the elastic
       // return and dry friction to this pair without changing the shared
       // fabric table, its current vertices or the user's grip.

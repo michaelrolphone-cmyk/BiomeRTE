@@ -399,6 +399,10 @@ def sample(s,now):
         result.update(x=result['x']+(x-result['x'])*u,z=result['z']+(z-result['z'])*u,
                       yaw=angle(result['yaw']+angle(h-result['yaw'])*u),
                       distance=result['distance']+m*t,moving=bool(m and t<1))
+        # The action clock includes turns. Give the renderer the current
+        # straight segment so a step can finish before the next turn.
+        if a['action']=='walk' and m and t<1:
+            result['walkSegment']={'length':m,'travel':m*t}
         elapsed-=d
         if elapsed<=0: break
     if result.get('silk'):

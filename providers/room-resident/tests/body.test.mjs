@@ -86,6 +86,24 @@ test('support foot plants while the opposite leg clears the floor',()=>{
   }
 });
 
+test('walk segments keep a foot anchored from the first step to the turn',()=>{
+  for(const length of [.14,.46,.79,1.38,2.08]){
+    const count=Math.ceil(length/.46),spacing=length/count;
+    for(let i=0;i<=count*16;i++){
+      const travel=i*spacing/16;
+      update({action:'walk',moving:true,progress:.57,distance:12+travel,
+        z:travel,walkSegment:{length,travel}});
+      const step=Math.round(i/16),left=step%2;
+      near(point(get(left?'LeftFoot':'RightFoot')),
+        new Vector3(left?.105:-.105,.073,step*spacing));
+      if(!i||i===count*16){
+        near(point(get(left?'RightFoot':'LeftFoot')),
+          new Vector3(left?-.105:.105,.073,travel));
+      }
+    }
+  }
+});
+
 test('sitting stays on the bed during a glance, lying points toward the headboard',()=>{
   update({...bed,action:'sit',progress:1});
   const hip=point(get('Trunk'));
@@ -217,6 +235,43 @@ test('Portrait renders the supplied rig, contacts, performances and outfits',
     const render=state=>body.update(state,clock+=1/30);
     assert.equal(kit.segments.reduce((n,s)=>n+s.axes.length,0),81);
     assert.ok(bone('Surface_Expression').material.map);
+    // Check the final solved bones, including cloth and the native joint pass.
+    const dressed={outfit:'Stripe',silk:true};
+    const orientation=name=>bone(name).getWorldQuaternion(bone(name).quaternion.clone());
+    if(bone('Spine')&&bone('Chest')){
+      render(dressed);
+      const ankle=joint('FootR').y;
+      const thighLength=joint('ShinR').distanceTo(joint('ThighR'));
+      assert.ok(orientation('Pelvis').angleTo(orientation('Spine'))>.025);
+      for(let i=0;i<=16;i++){
+        const z=.46+i*.92/16;
+        render({...dressed,action:'walk',moving:true,z,progress:.5,distance:z,
+          walkSegment:{length:1.84,travel:z}});
+        const step=Math.round(z/.46),side=step%2?'L':'R',sign=side==='L'?1:-1;
+        near(joint('Foot'+side),new Vector3(.105*sign,ankle,.46*step));
+        assert.ok(Math.abs(joint('ShinR').distanceTo(joint('ThighR'))-thighLength)<1e-6);
+        if(i%8===0)assert.ok(sign*joint('Pelvis').x>.015,'weight over swing foot');
+        if(i%8===4)assert.ok(orientation('Pelvis').y*orientation('Chest').y<0);
+        assert.deepEqual(visible(),outfit('Stripe'));
+      }
+      render({...bed,...dressed});
+      const feet=['FootL','FootR'].map(joint);
+      for(const progress of [.12,.32,.5,.62]){
+        render({...bed,...dressed,action:'sit',progress});
+        near(joint('FootL'),feet[0]);
+        near(joint('FootR'),feet[1]);
+      }
+      const seated={...bed,...dressed,posture:'sitting'};
+      render(seated);
+      const pelvis=orientation('Pelvis'),chest=orientation('Chest'),foot=joint('FootR');
+      render({...seated,action:'look',progress:.5,yaw:.28});
+      near(joint('FootR'),foot);
+      assert.ok(pelvis.angleTo(orientation('Pelvis'))<1e-5);
+      assert.ok(chest.angleTo(orientation('Chest'))>.4);
+      render({...seated,action:'stand',progress:.57});
+      near(joint('FootL'),feet[0]);
+      near(joint('FootR'),feet[1]);
+    }
     for(const key of ['Pink','Blush','Berry','Stripe','Ivory','Swim','Sport','Short','Studio']){
       render({outfit:key});
       assert.deepEqual(visible(),outfit(key));

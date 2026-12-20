@@ -245,6 +245,27 @@ function touchPoint(screen,target,touch,t,time,padRadius){
     screen.position.z+padRadius+lift+.024*(1-contact));
 }
 
+// Place complete steps between turns. At each end one foot has only half
+// a swing to cover, starting and finishing beside its partner. Deriving the
+// anchors from travelled metres also works when the viewer joins mid-step.
+function walkingSegment(segment){
+  if(!(segment?.length>0)||!Number.isFinite(segment.travel))return;
+  const {length}=segment,steps=Math.ceil(length/.46),spacing=length/steps;
+  const travel=T.MathUtils.clamp(segment.travel,0,length);
+  const phase=travel/spacing,index=Math.round(phase);
+  const start=max(index-.5,0),end=min(index+.5,steps);
+  const swing=(phase-start)/(end-start);
+  const from=max(0,index-1),to=min(steps,index+1);
+  const scale=spacing/.46;
+  return {
+    stride:(phase+.5)/2,stance:index%2?1:-1,
+    weight:scale*smooth(0,.5,min(phase,steps-phase)),
+    plant:index*spacing-travel,
+    step:lerp(from,to,smooth(0,1,swing))*spacing-travel,
+    swing,clearance:scale*(end-start)
+  };
+}
+
 export function buildBody(scene) {
   const root=group(scene,'Locomotion');
   const body=makeCharacter(root), {torso,head,blink,limbs}=body;
@@ -279,8 +300,10 @@ export function buildBody(scene) {
     const tools=fitHands(state,local,inv);
     const stance=postureFor(tools,dims);
     const phoneGrip=state.grip?.id==='phone'&&state.objects?.phone;
-    const walk=(a==='walk'||state.grip&&state.moving)&&state.moving!==false?envelope(0,.125,.875,1):0;
-    const stride=(state.distance||0)/.92;
+    const walking=(a==='walk'||state.grip&&state.moving)&&state.moving!==false;
+    const segment=walking&&a==='walk'?walkingSegment(state.walkSegment):null;
+    const walk=segment?.weight??(walking?envelope(0,.125,.875,1):0);
+    const stride=segment?.stride??(state.distance||0)/.92;
     const sitting=posture==='standing'?(a==='sit'?phase(.01,.94):0):(a==='stand'?1-phase(.05,.99):1);
     const lying=posture==='lying'?(a==='sit'?1-phase(.02,.98):1):(a==='lie'?phase(.02,.98):0);
     const pivot=sin(PI*lying), lowering=sin(PI*sitting);
@@ -310,15 +333,46 @@ export function buildBody(scene) {
     const bend=stance.bend+(touch-face)*.54 + (pickup&&!state.grip ? .52*envelope(.01,.25,.73,.99)*nearTable : 0)
       + (switching ? .57*envelope() : 0) + (change ? .19*envelope(.06,.28,.38,.53) : 0);
     const breath=sin(time*(a==='sleep'?1.12:1.62));
-    const sway=.021*walk*sin(2*PI*stride)+.006*sin(time*.86)+pose*.062;
+    // The right foot (-X) bears weight in the first half stride. The
+    // opposite hip drops slightly as that leg swings through.
+    const loadSide=-walk*sin(2*PI*stride), lead=walk*cos(2*PI*stride);
+    const sway=.029*loadSide+.006*(1-walk)*sin(time*.86)+pose*.062;
     const pelvis=V(side+sway,(dims?.height??.89)-.019*walk*(1+cos(4*PI*stride))-.065*bend-stance.squat,-.065*bend-.12*stance.squat);
     pelvis.lerp(V(0,.675,-.454),sitting);
+    // Fold at the hips before transferring the load back to the mattress.
+    // The same path in reverse brings the shoulders over the feet to rise.
+    pelvis.z+=.066*lowering;
     pelvis.lerp(V(.215,.704,-1.17),lying); pelvis.y+=.068*pivot;
-    const pitch=.024+.009*breath+bend+.43*lowering+.078*sitting+.17*pivot;
-    const twist=seatLook*.42*sitting+.13*walk*cos(2*PI*stride)+.46*pose*wave+.20*look*wave;
+    const hinge=sin(PI*(sitting+.09*lowering));
+    const pitch=.024+.009*breath+bend+.46*hinge+.078*sitting+.17*pivot;
+    const twist=seatLook*.42*sitting-.067*lead+.46*pose*wave+.20*look*wave;
     const trunk=rot(pitch,twist-.5*PI*lying,-sway*.63).slerp(rot(-PI/2+.044,-PI/2),lying);
+    let chestFrame=pelvis,hipTurn=trunk;
+    if(dims?.axis){
+      // A seated glance belongs to the spine. Keep the hip sockets facing
+      // the seat and let the shoulders turn against the leading leg in gait.
+      const {lumbar,ribs}=dims.axis;
+      hipTurn=rot(.076+bend+.32*hinge-.13*sitting+.17*pivot,
+        .084*lead,.036*loadSide+.003*(1-walk)*(1-sitting)*sin(time*.86)).slerp(trunk,lying);
+      const spineTurn=hipTurn.clone().slerp(trunk,.48);
+      spineTurn.multiply(rot(-.069*(1-sitting)*(1-lying)));
+      body.hipTurn=hipTurn;
+      body.spineTurn=spineTurn;
+      // Evaluate both rest offsets around their own pivots. Translate
+      // chest-local IK targets by exactly the same change as the skeleton.
+      const delta=lumbar.clone().applyQuaternion(hipTurn)
+        .add(ribs.clone().applyQuaternion(spineTurn))
+        .sub(lumbar.clone().add(ribs).applyQuaternion(trunk));
+      // The two-hand reach planner works from a calibrated shoulder frame.
+      // Shift the root as the grasp closes, keeping the curve and arm length.
+      if(tools.length){
+        const gripWeight=Math.max(...tools.map(h=>h.weight));
+        pelvis.addScaledVector(delta,-gripWeight);
+      }
+      chestFrame=pelvis.clone().add(delta);
+    }
     setPose(torso,pelvis,trunk);
-    const at=(x,y,z)=>offset(pelvis,trunk,x,y,z);
+    const at=(x,y,z)=>offset(chestFrame,trunk,x,y,z);
     const neck=dims?at(...dims.neck.toArray()):at(0,.574,.008);
     const gaze=-.14*gesture+(rig?.wardrobe ? .48 : .60)*read+.095*held+.32*bend+.17*photo-(rig?.wardrobe ? .25 : .15)*selfie
       +(change?-.16*envelope():0)+.13*groom;
@@ -375,21 +429,28 @@ export function buildBody(scene) {
 
     for(const limb of limbs){
       const {s,thigh,shin,foot,upper,lower,hand,index}=limb;
-      const cycle=(stride+(s>0 ? .5 : 0))%1, swing=max(0,2*cycle-1);
+      const cycle=(stride+(s>0 ? .5 : 0))%1;
+      const planted=segment?.stance===s;
+      const swing=segment?(planted?0:segment.swing):max(0,2*cycle-1);
       // During stance the foot travels backward by the distance the root
       // advances. During swing the toe arcs over the floor to the next plant.
-      const step=walk*(cycle<.5 ? .23-.92*cycle : lerp(-.23,.23,smooth(0,1,swing)));
-      const lift=.088*walk*sin(PI*swing);
+      // Match the stance velocity at both ends of swing, so the foot
+      // leaves and meets the floor at zero velocity in world space.
+      const step=segment?(planted?segment.plant:segment.step):
+        walk*(cycle<.5 ? .23-.92*cycle : -.23+.46*(2*smooth(0,1,swing)-swing));
+      const arc=sin(PI*swing);
+      const clearance=segment?.clearance??walk;
+      const lift=.08*clearance*arc*arc*(1.6-.6*arc*arc);
       const movingFoot=sin(4*PI*t)*s;
       const sidestep=side-stance.shift+s*.12*sin(PI*t*4)*Math.abs(side-stance.shift);
-      const hip=pelvis.clone().add(V(s*(dims?.hip??.086),0,0).applyQuaternion(trunk));
+      const hip=pelvis.clone().add(V(s*(dims?.hip??.086),0,0).applyQuaternion(hipTurn));
       const ankle=V(s*.105+sidestep,(dims?.ankle??.073)+lift+.1*Math.abs(side-stance.shift)*max(0,movingFoot),step+s*.038*pose);
       if(s>0&&state.step)ankle.y+=state.step;
-      ankle.lerp(V(s*.103,.155,-.023),sitting);
+      ankle.lerp(V(s*.103,.155,-.023),smooth(.76,1,sitting));
       const legsOut=trajectory(ankle,V(dims?-.521:-.596,.657,-1.17+s*.111),lying,.373);
       const kneeHint=V(.11*s,0,1).lerp(up,lying);
       const shoeAt=chain(hip,legsOut,kneeHint,dims?.thigh??.429,dims?.shin??.415,thigh,shin);
-      const shoeQ=rot(walk*.22*sin(2*PI*swing),s*.061).slerp(rot(-1.23,-PI/2),lying);
+      const shoeQ=rot(clearance*.22*arc*sin(2*PI*swing),s*.061).slerp(rot(-1.23,-PI/2),lying);
       setPose(foot,shoeAt,shoeQ);
 
       const shoulder=dims?at(s*dims.shoulder.x,dims.shoulder.y,dims.shoulder.z):at(s*.179,.443,0);
@@ -595,6 +656,9 @@ function bindSkin(model,map,nativeHands=false) {
     return {node:b,position:b.getWorldPosition(V()),rotation:b.getWorldQuaternion(Q())};
   };
   const hips=bone('hips','pelvis'), head=bone('head');
+  const articulated=nativeHands&&nodes.get('spine')?.parent===hips.node&&
+    nodes.get('chest')?.parent===nodes.get('spine');
+  const spine=articulated&&bone('Spine'),chest=articulated&&bone('Chest');
   const sides=['Right','Left'].map(side=>{
     const suffix=side[0];
     return {
@@ -615,6 +679,8 @@ function bindSkin(model,map,nativeHands=false) {
   }
   const ref=sides[1], len=(a,b)=>a.position.distanceTo(b.position);
   const metrics={
+    axis:articulated&&{lumbar:spine.position.clone().sub(hips.position),
+      ribs:chest.position.clone().sub(spine.position)},
     height:hips.position.y-.006, ankle:ref.foot.position.y+.001,
     hip:ref.thigh.position.x, thigh:len(ref.thigh,ref.shin), shin:len(ref.shin,ref.foot),
     shoulder:ref.upper.position.clone().sub(hips.position),
@@ -655,7 +721,12 @@ function bindSkin(model,map,nativeHands=false) {
     const base=parent.quaternion.clone();
     hips.node.position.copy(hips.node.parent.worldToLocal(parent.localToWorld(body.torso.position.clone())));
     const trunk=base.clone().multiply(body.torso.quaternion);
-    pose(hips,trunk);
+    const hipTurn=articulated?base.clone().multiply(body.hipTurn):trunk;
+    pose(hips,hipTurn);
+    if(articulated){
+      pose(spine,base.clone().multiply(body.spineTurn));
+      pose(chest,trunk);
+    }
     pose(head,base.clone().multiply(body.head.quaternion));
     if(face)face.morphTargetInfluences[face.morphTargetDictionary.Eyelids]=1-body.blink.scale.y;
     if(previousMakeup!==makeup&&lip.length){
@@ -666,7 +737,7 @@ function bindSkin(model,map,nativeHands=false) {
     }
     for(let i=0;i<2;i++){
       const r=sides[i], l=body.limbs[i];
-      const thigh=boneDirection(r.thigh,r.shin,l.thigh,trunk);
+      const thigh=boneDirection(r.thigh,r.shin,l.thigh,hipTurn);
       const shin=boneDirection(r.shin,r.foot,l.shin,thigh);
       const upper=boneDirection(r.upper,r.lower,l.upper,trunk);
       const lower=boneDirection(r.lower,r.hand,l.lower,upper);
