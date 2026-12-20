@@ -4,11 +4,11 @@ This optional provider runs a second local assistant in a persistent bedroom. It
 
 ## How a turn works
 
-1. A headless Chrome session renders the room, character, eye view and rear phone lens without an owner browser. The phone screen texture comes from Android. The observer camera can orbit separately.
+1. A headless Chrome session renders the room, character, eye view and active phone lens without an owner browser. The phone screen texture comes from Android. The observer camera can orbit separately.
 2. On an open **choose** wait in [resident.bpmn](resident.bpmn), the model receives the current view, room and body state, available actions, current objective, recent outcomes, memories and messages she has read. A second image can provide the last photograph. The LM Studio request uses the existing model runtime slot when installed. Inference failure backs off without inventing decisions.
 3. The model chooses an action, target and any text, timing, attachment or memory. The world checks reach, posture, phone possession and device availability. Navigation uses collision checks against the bed and room boundaries. Gait follows metres travelled. The avatar uses joint targets, two-link inverse kinematics, skinning, gaze, grasp and contact poses.
 4. The world saves the accepted action and a unique ID. The **effect** wait prevents another choice until an outcome exists. At restart, the controller reconciles the saved action with the process cursor. Only the action identity and success status enter the workflow record.
-5. When holding the phone, the resident can read, take a photo or send a message. The app scrolls, types, presses Send and acknowledges the result. A photograph is separate from sending. A fresh frame from the settled pose is required. The receipt and database effect commit together. Exact retries reuse the result. Stale actions and changed retries fail.
+5. When holding the phone, the resident can read, take a photo, record a video or send a message. The app scrolls, types, presses Send and acknowledges the result. Capturing media and sending it are separate choices. A fresh frame from the settled pose is required. The receipt and database effect commit together. Exact retries reuse the result. Stale actions and changed retries fail.
 
 A text from the owner interrupts waiting or sleeping. It becomes a notification immediately. The model receives its contents after a read acknowledgement. A pending model response is discarded if the owner pauses or another message arrives during inference. An unanswered outbound message starts a configurable interval before another spontaneous text. The next incoming message opens a new turn.
 
@@ -27,6 +27,39 @@ The resident can search Play by app name or open an exact package listing. The A
 - Open **Android** to review a request. An unanswered review parks after eight seconds and expires after ten minutes. Pending input stays bound to the original screen. A new message, changed screen or manual takeover can invalidate the review.
 - After repeated unchanged screens, a repeating cycle, an uncertain dispatch or a private sign-in step, the resident can continue other activities. Inspect the blocker and choose **Resume** to reobserve or **Cancel** to abandon the objective. Neither option undoes an action that Android already received.
 - The active phone context is smaller than a room turn. It contains the objective, recent outcomes and the latest safe view. An observed success, failure or interruption survives a restart independently of the chat history.
+
+## Ray-traced photos and videos
+
+With the [Mac prerequisites](#run-on-an-apple-silicon-mac) in place, run these commands from `providers/room-resident`. Skip the Homebrew step if `ffmpeg` with `libx264` and `ffprobe` are already available.
+
+```sh
+brew install ffmpeg
+bash install_studio.sh
+python3 install_mac.py
+```
+
+The studio installer places a private copy of Blender 4.5.9 LTS in `~/.local/share/biome-room/studio`. The last command installs or restarts the resident. Keep the existing Android installation. For a foreground run, `ROOM_BLENDER` can point to another Blender executable. `ROOM_STUDIO_DEVICE=AUTO` selects Metal when available and otherwise uses the CPU. Set it to `CPU` or `METAL` to require a specific device.
+
+1. Text her “Take a selfie and send it to me” or “Record a one-second video with the front camera.” She needs to hold the connected phone. Both actions support the front and rear lenses, including rear-camera mirror shots.
+2. Open **Gallery** in the paired owner view or tap a message attachment. **Camera preview** shows the initial still while the original renders. The Android thread uses a still for video attachments. Check frame progress in the viewer.
+3. When **Ray-traced original** appears, inspect a photo at **Actual size**, play a video or choose **Download**. Sending an attachment shares the latest capture in the private conversation.
+
+| Capture | Output | Maximum Cycles samples per pixel |
+| --- | --- | --- |
+| Photo | 2160 × 3840 JPEG | 96 |
+| Video | 1080 × 1920 silent H.264 MP4 at 24 fps, 1–30 whole seconds (default 4) | 32 per frame |
+
+The Android receipt, preview and scene settings commit together. A separate local worker reconstructs the room in headless Chrome from the saved pose, lens choice, simulation time, outfit, model release and lighting. It advances the character and cloth simulation at fixed intervals. Blender Cycles traces reflections and indirect light and applies lens focus, skin shading, denoising and AgX color management. FFmpeg assembles the movie and `ffprobe` checks the result before publication.
+
+Rendering can take much longer than recording. A four-second clip needs 96 frames and shares Mac resources with the local model. Photos take priority between video frames. Interrupted jobs reuse completed frames after restart. If processing fails, check free disk space, the installed tools and the original Portrait release, then select **Retry render**. Failed jobs keep diagnostics under `data/Gallery/.frames/<id>/render.log` when available.
+
+Clips replay the handheld capture pose with natural motion. She cannot dance or walk during recording. Fine detail depends on the installed model and materials. Reflections and exposure can differ from the preview, and cloth intersections or flicker may remain. Processing covers the Room camera only. Other Android apps and physical cameras use their own capture paths.
+
+### Android album
+
+While the resident is active, the enrolled Play emulator receives finished originals in `DCIM/Room` by default. **Saved on phone** confirms a verified copy and Android media indexing. Disconnected transfers retry later. The owner Gallery works independently. Docker and physical devices are excluded from automatic copying.
+
+Android apps with media access may see these files. To disable future copies, run `touch ~/.local/share/biome-room/data/disable-phone-album` or set `ROOM_PHONE_ALBUM=0` in the resident process environment. Existing copies remain on the phone.
 
 ## Her notebook
 
@@ -65,7 +98,7 @@ python3 server.py --open
 
 The room starts at login under `org.biomerte.room.resident`. The [Android handset](android/README.md) runs under `org.biomerte.room.phone`. First boot downloads a Linux guest, Docker and Android components. The dedicated guest has no host directory mounts. Its Android 14 container has its own persistent data and uses the app's rendered viewfinder. System-wide Camera2 wiring is a separate x86 Linux configuration. Messages are exchanged with a private browser thread, with no carrier number or SMS subscription.
 
-For a foreground run without the LaunchAgents, use `python3 server.py`. The optional `--no-brain` flag leaves the room idle for deterministic tests. The `--no-render` flag omits the camera process. Neither flag substitutes artificial responses. The server binds to 127.0.0.1 on port 18765. The owner, renderer and handset use different credentials.
+For a foreground run without the LaunchAgents, use `python3 server.py`. The optional `--no-brain` flag leaves the room idle for deterministic tests. The `--no-render` flag omits the camera process, studio worker and album sync. Neither flag substitutes artificial responses. The server binds to 127.0.0.1 on port 18765. The owner, renderer and handset use different credentials.
 
 ## Pair one owner browser on home Wi-Fi
 
@@ -83,7 +116,7 @@ Use the Mac's local HTTPS address on port 18766. The server certificate is self-
 
 ## State and rig
 
-The Mac installation keeps private data in `~/.local/share/biome-room/data`. The SQLite database contains state, memories, messages and photos. The last unshared photograph is replaced on recapture. Shared photos remain with the conversation. The camera feed stays in memory. The private controller keeps two runs and bounded wait and event histories. Back up the data directory while stopped. Treat the entire directory, guest volume, browser profile and signing material as private.
+The Mac installation keeps private data in `~/.local/share/biome-room/data`. The SQLite database contains state, memories, messages, camera previews and render settings. Finished originals and posters live in `Gallery` under that directory. The camera roll displays the newest 24 captures and keeps older renders on disk. Shared media remains linked from the conversation. An unshared photo without a render job is replaced on recapture. The live camera feed stays in memory. The private controller keeps two runs and bounded wait and event histories. Back up the data directory while stopped. Treat the entire directory, guest volume, browser profile and signing material as private.
 
 ### Portrait
 

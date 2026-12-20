@@ -57,7 +57,8 @@ class Resident:
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait))
         self.epoch=0
         self.stop=threading.Event()
-        self.screen=self.frame=self.eye=None
+        self.screen=self.eye=None
+        self.frame=self.world.frame_jpeg
         self.screen_view=None
         self.screen_at=self.eye_at=0
         self.eye_revision=None
@@ -220,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply()
                     service.frame=b
                     w.frame_seen=now
-                    w.frame_action=w.frame_recipe=None
+                    w.frame_action=w.frame_recipe=w.frame_jpeg=None
                     if (a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
                             and now>=a['start']+a['duration']):
                         frame=w.snapshot(now)
@@ -229,6 +230,7 @@ class Handler(BaseHTTPRequestHandler):
                             frame['clock']=clock
                             models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()]
                             w.frame_recipe=(a['id'],roll.exposure(frame,a,service.portrait,models))
+                            w.frame_jpeg=b
                             w.frame_action=a['id']
             return self.reply()
         if role=='phone':

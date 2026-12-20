@@ -1,7 +1,6 @@
 """Immutable shutter records. The Android receipt and its render request commit together."""
 import json
 import re
-import time
 from pathlib import Path
 
 CAPTURES = ('photo', 'video')
@@ -27,6 +26,9 @@ def exposure(frame, action, digest, models):
 
 
 def init(db):
+    # One pending Android command per world. Persist its exact JPEG with
+    # issue so retries after a service restart see the same scene.
+    db.execute("CREATE TABLE IF NOT EXISTS shutter(id TEXT PRIMARY KEY, image BLOB NOT NULL)")
     db.execute("""CREATE TABLE IF NOT EXISTS renders(
         id TEXT PRIMARY KEY REFERENCES photos(id), created REAL, recipe TEXT NOT NULL,
         status TEXT NOT NULL, completed INTEGER DEFAULT 0, attempt INTEGER DEFAULT 0,

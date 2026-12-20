@@ -395,6 +395,17 @@ class Studio:
 
     def _view(self, view):
         self.camera.matrix_world = _matrix(view['matrix'])
+        if self.number < 0 and view.get('lens') == 'front':
+            # The front display illuminates the subject from just below
+            # the lens. Model the luminous panel without importing its UI.
+            screen = bpy.data.lights.new('Phone screen', 'AREA')
+            screen.shape = 'RECTANGLE'
+            screen.size, screen.size_y = .068, .142
+            screen.energy = .42
+            screen.color = (.82, .91, 1.)
+            panel = self._add('Phone screen', screen)
+            panel.parent = self.camera
+            panel.location = (0, -.068, -.009)
         lens = self.camera.data
         lens.sensor_fit = 'VERTICAL'
         lens.sensor_height = 36

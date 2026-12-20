@@ -175,7 +175,7 @@ function lightInfo(light){
     color:light.color.toArray(),intensity:light.intensity};
 }
 
-async function encode(index,camera,focus,cast){
+async function encode(index,camera,focus,cast,lens){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   const lights=cast.lights.map(lightInfo);
   for(const part of cast.parts){
@@ -211,7 +211,7 @@ async function encode(index,camera,focus,cast){
       map:maps.get(texture)??null,mirror:!!mesh.isReflector,unlit:!!mat.isMeshBasicMaterial,
       character:part.character};
   }
-  return packet.finish({index,camera:{matrix:camera.matrixWorld.toArray(),fov:camera.fov,
+  return packet.finish({index,camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
     near:camera.near,far:camera.far,focus},lights,meshes,textures});
 }
 
@@ -237,7 +237,7 @@ export async function createStudio(job,load){
         scene.updateMatrixWorld(true);
         const focus=setLens(camera,body,state);
         cast??=inventory(scene,body,room);
-        const blob=await encode(index,camera,focus,cast);
+        const blob=await encode(index,camera,focus,cast,job.lens);
         next++;
         return blob;
       } finally {busy=false}

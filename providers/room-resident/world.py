@@ -354,6 +354,11 @@ class World:
         self.followup_seconds=4*3600
         self.frame_action=None
         self.frame_recipe=None
+        self.frame_jpeg=None
+        if a and a.get('issued') and a.get('recipe'):
+            frozen=self.db.execute("SELECT image FROM shutter WHERE id=?",(a['id'],)).fetchone()
+            if frozen:
+                self.frame_action,self.frame_jpeg,self.frame_seen=a['id'],frozen[0],now
         self.last_save=now
         self.persist()
         self.db.commit()
@@ -446,6 +451,9 @@ class World:
         if not error and a['action'] in ('change','dance','hair','style_room','pose'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
+        if a['action'] in roll.CAPTURES:
+            self.db.execute('DELETE FROM shutter WHERE id=?',(a['id'],))
+            self.frame_recipe=self.frame_jpeg=None
         s['activity']=None
         self.persist()
 
@@ -487,6 +495,8 @@ class World:
                 elif not a['issued'] and (a['action'] not in roll.CAPTURES or (self.fresh(now) and self.frame_action==a['id'])):
                     if a['action'] in roll.CAPTURES and self.frame_recipe and self.frame_recipe[0]==a['id']:
                         a['recipe']=self.frame_recipe[1]
+                        if self.frame_jpeg:
+                            self.db.execute('INSERT INTO shutter VALUES(?,?)',(a['id'],self.frame_jpeg))
                     a.update(issued=True,through=self.latest())
                     self.persist()
             if now-self.last_save>=5:
@@ -686,6 +696,8 @@ class World:
             if (image is not None)!=(k in roll.CAPTURES and data['ok']): raise ValueError('wrong receipt type')
             if k=='video' and data['ok'] and (source!='renderer' or not a.get('recipe')):
                 raise ValueError('Video needs a room lens')
+            if source=='renderer' and a.get('recipe') and self.frame_jpeg and image!=self.frame_jpeg:
+                raise ValueError('Shutter frame mismatch')
             if data['ok']:
                 if k=='text':
                     if data.get('text')!=a['text']: raise ValueError('composer mismatch')

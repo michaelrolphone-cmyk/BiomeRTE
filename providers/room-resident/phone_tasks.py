@@ -232,6 +232,12 @@ def request(s,message,now):
             if t['status']=='blocked':resume(t,now)
             return True
     if re.search(r"\b(?:don.t|do not|never|stop|why did|why can.t|did you|have you|are you)\b",text):return False
+    # Keep the built-in camera actions visible to the planner. "Use your
+    # phone to make a selfie video" does not require an app search.
+    if (re.search(r'\b(?:take|snap|shoot|capture|record|make|film)\b',text)
+            and re.search(r'\b(?:selfies?|photos?|pictures?|videos?|clips?)\b',text)
+            and not re.search(r'\b(?:install|download|app|search|open|upload|tiktok|instagram|youtube|play store)\b',text)):
+        return False
     if not re.search(r'\b(?:open|install|download|search|visit|launch|use|look up|go to|create|make|find|browse|check)\b',text):return False
     if not re.search(r'\b(?:android|app|phone|browser|tiktok|play store|google play|f-droid|calculator|website|chrome|firefox|clock app|download|install)\b',text):return False
     kind='use'
