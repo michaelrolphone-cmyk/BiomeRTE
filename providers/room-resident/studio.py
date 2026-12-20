@@ -3,6 +3,7 @@ the light for each frame. Only the winning attempt may publish the master.
 """
 import contextlib
 import fcntl
+from fractions import Fraction
 import hashlib
 import hmac
 import json
@@ -20,6 +21,7 @@ import time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 import camera_roll as roll
+from cycles_batch import frame_extension
 
 HERE=Path(__file__).resolve().parent
 CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
@@ -141,29 +143,54 @@ def command(name,paths=()):
 
 
 def encode(folder,plan):
-    """Only promote a readable exact-length clip, never a loop of one still."""
+    """Encode display-referred sRGB and verify the stream before publication."""
     run=lambda args,limit:subprocess.run(args,capture_output=True,check=True,timeout=limit).stdout
     ff=command('ffmpeg')
     base=[ff,'-nostdin','-v','error','-y','-threads','2','-filter_threads','2']
     video=plan['frames']>1
+    ext=frame_extension(folder,plan['frames'])
+    if progress_count(folder,ext=ext)!=plan['frames']:
+        raise CameraError('Incomplete frame set.')
+    # PNG is full-range RGB. Legacy Blender JPEGs use full-range JFIF
+    # coefficients. Decode those to RGB before applying the HD video matrix.
+    # libswscale is bundled with FFmpeg and does not need the zscale plugin.
+    rgb=('scale=in_color_matrix=bt601:in_range=full:out_range=full,format=rgb24,'
+         if ext=='.jpg' else '')
     master=folder/('movie.mp4' if video else '000000.jpg')
     if video:
-        run([*base,'-framerate',str(plan['fps']),'-i',str(folder/'%06d.jpg'),
+        # Convert the matrix and range, retaining the sRGB transfer of the
+        # rendered image. Signalling a BT.709 transfer here shifts shadows.
+        convert=(rgb+'scale=in_range=full:out_range=limited:out_color_matrix=bt709:flags=bicubic+accurate_rnd,'
+                 'format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1')
+        run([*base,'-framerate',str(plan['fps']),'-start_number','0','-i',str(folder/('%06d'+ext)),
+             '-vf',convert,'-color_primaries','bt709','-colorspace','bt709',
+             '-color_trc','iec61966-2-1','-color_range','tv',
              '-frames:v',str(plan['frames']),'-an','-c:v','libx264','-preset','medium','-crf','16',
              '-threads','3','-pix_fmt','yuv420p','-movflags','+faststart',str(master)],1200)
     stream=json.loads(run([command('ffprobe'),'-v','error','-count_frames','-select_streams','v:0',
-        '-show_entries','stream=width,height,codec_name,nb_read_frames,duration','-of','json',str(master)],180))['streams'][0]
+        '-show_entries','stream=width,height,codec_name,nb_read_frames,duration,avg_frame_rate,'
+                        'pix_fmt,color_range,color_space,color_primaries,color_transfer',
+        '-of','json',str(master)],180))['streams'][0]
     if (stream['width']!=plan['width'] or stream['height']!=plan['height'] or
         int(stream['nb_read_frames'])!=plan['frames'] or stream['codec_name']!=('h264' if video else 'mjpeg')
-        or video and abs(float(stream['duration'])-plan['frames']/plan['fps'])>.5/plan['fps']):
+        or video and (abs(float(stream['duration'])-plan['frames']/plan['fps'])>.5/plan['fps']
+                      or Fraction(stream['avg_frame_rate'])!=plan['fps']
+                      or stream.get('pix_fmt')!='yuv420p' or stream.get('color_range')!='tv'
+                      or stream.get('color_space')!='bt709' or stream.get('color_primaries')!='bt709'
+                      or stream.get('color_transfer')!='iec61966-2-1')):
         raise CameraError('Output validation failed. The phone preview is still available.')
     poster=folder/'poster.jpg'
-    run([*base,'-i',str(folder/'000000.jpg'),'-frames:v','1','-vf','scale=min(540\\,iw):-2','-q:v','2',str(poster)],45)
+    # Produce the poster directly from the first render, never from the MP4.
+    thumbnail=rgb+r'scale=min(540\,iw):-2:in_range=full:out_range=full:out_color_matrix=bt601:flags=lanczos+accurate_rnd'
+    run([*base,'-i',str(folder/('000000'+ext)),'-frames:v','1','-vf',thumbnail,
+         '-pix_fmt','yuvj444p','-color_range','pc','-q:v','2',str(poster)],45)
     return master,poster
 
 
-def progress_count(work,i=0):
-    while (work/f'{i:06d}.jpg').is_file():i+=1
+def progress_count(work,i=0,ext=None):
+    if ext is None:
+        ext=frame_extension(work)
+    while (work/f'{i:06d}{ext}').is_file():i+=1
     return i
 
 
@@ -178,9 +205,11 @@ def render(data,plan,work,stop,progress):
         cast=data/'models'/'portrait.gz'
         if not cast.is_file() or not hmac.compare_digest(hashlib.sha256(cast.read_bytes()).hexdigest(),plan['portraitDigest']):
             raise CameraError('The original 3D model release is unavailable. Restore that release to retry.')
-    count=progress_count(work)
+    ext=frame_extension(work,plan['frames'])
+    count=progress_count(work,ext=ext)
     if count==plan['frames']:return True
-    if shutil.disk_usage(work).free < 500_000_000 + 3_000_000*(plan['frames']-count):
+    frame_bytes=plan['width']*plan['height']*3+65536 if ext=='.png' else 3_000_000
+    if shutil.disk_usage(work).free < 500_000_000 + frame_bytes*(plan['frames']-count):
         raise CameraError('Free some space on the Mac before retrying.')
     for old in work.glob('*.bin'):old.unlink()
     (work/'yield').unlink(missing_ok=True)
@@ -212,7 +241,7 @@ def render(data,plan,work,stop,progress):
                 if channel.failed.is_set() or (browser.poll() is not None and channel.index < plan['frames']):
                     raise CameraError('Could not reconstruct the captured scene.')
                 if time.monotonic()>until:raise CameraError('This frame timed out. Retry after checking the renderer.')
-                new=progress_count(work,count)
+                new=progress_count(work,count,ext)
                 if new!=count:
                     until=time.monotonic()+3600
                     count=new
@@ -221,7 +250,7 @@ def render(data,plan,work,stop,progress):
                         yielding=True
             if process.returncode:
                 raise CameraError('Cycles stopped before finishing. Check the local render log and retry.')
-            done=progress_count(work)
+            done=progress_count(work,ext=ext)
             progress(done)
             if done!=plan['frames'] and not yielding:raise CameraError('Incomplete frame set.')
             return done==plan['frames']
@@ -310,4 +339,3 @@ def sync_album(world,data,stop):
                 with world.lock,world.db:world.db.execute("UPDATE renders SET phone=1 WHERE id=?",(row['id'],))
         except Exception as exc:
             logging.warning('Phone album unavailable (%s)',type(exc).__name__)
-

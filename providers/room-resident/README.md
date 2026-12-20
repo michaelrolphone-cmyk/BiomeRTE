@@ -51,6 +51,8 @@ The studio installer places a private copy of Blender 4.5.9 LTS in `~/.local/sha
 
 The Android receipt, preview and scene settings commit together. A separate local worker reconstructs the room in headless Chrome from the saved pose, lens choice, simulation time, outfit, model release and lighting. It advances the character and cloth simulation at fixed intervals. Blender Cycles traces reflections and indirect light and applies lens focus, skin shading, denoising and AgX color management. FFmpeg assembles the movie and `ffprobe` checks the result before publication.
 
+The renderer uses directional hair highlights, separate eye and lip finishes, glass transmission, floor reflections and woven rug shading. New video frames stay lossless in PNG until the final H.264 encode. The encoder labels the color matrix, transfer function and range, and can finish older jobs with JPEG frames.
+
 Rendering can take much longer than recording. A four-second clip needs 96 frames and shares Mac resources with the local model. Photos take priority between video frames. Interrupted jobs reuse completed frames after restart. If processing fails, check free disk space, the installed tools and the original Portrait release, then select **Retry render**. Failed jobs keep diagnostics under `data/Gallery/.frames/<id>/render.log` when available.
 
 Clips replay the handheld capture pose with natural motion. She cannot dance or walk during recording. Fine detail depends on the installed model and materials. Reflections and exposure can differ from the preview, and cloth intersections or flicker may remain. Processing covers the Room camera only. Other Android apps and physical cameras use their own capture paths.
@@ -103,7 +105,8 @@ For a foreground run without the LaunchAgents, use `python3 server.py`. The opti
 ## Pair one owner browser on home Wi-Fi
 
 After updating the Room files, run `python3 install_mac.py` from the installed checkout.
-It waits for the new resident process and checks the browser files over loopback.
+It bundles the interface, Three.js and styles into one HTML response before restarting.
+It waits for the new resident process and checks the response and browser files over loopback.
 If the Wi-Fi service is already installed and active on the same pinned network, the
 installer also reloads it and checks those files over HTTPS. The phone and existing
 pairing stay in place. A successful request for the HTML alone can miss a failed
@@ -117,7 +120,9 @@ python3 lan.py --fingerprint
 python3 lan.py --invite
 ```
 
-Use the Mac's local HTTPS address on port 18766. The server certificate is self-signed. Verify its SHA-256 fingerprint through a trusted channel before pairing. The one-use code expires in 48 hours. A successful exchange stores a separate browser key on that device and replaces the previously paired key. The permanent loopback key never has to leave the Mac. Use `python3 lan.py --revoke` to remove the pairing and outstanding code. Reinstall the listener after a trusted network identity or address change. It does not open a public tunnel. A device outside the subnet needs another trusted access path.
+Use the Mac's Bonjour name on port 18766 if your device resolves .local names. The listener follows a new DHCP lease on the same interface, subnet, router and hostname. A bookmark using the previous IP will stop working. To use the current IP or switch to a different hostname, request a fresh code with `python3 lan.py --invite`. Chrome saves the pairing for each address separately. Reinstall the listener after a trusted network identity change.
+
+The server certificate is self-signed. Verify its SHA-256 fingerprint through a trusted channel before pairing and after an address change. The one-use code expires in 48 hours. A successful exchange stores a separate browser key on that device and replaces the previously paired key. The permanent loopback key never has to leave the Mac. Use `python3 lan.py --revoke` to remove the pairing and outstanding code. The listener does not open a public tunnel. A device outside the subnet needs another trusted access path.
 
 **Pause** freezes the resident and cancels unacknowledged phone commands. The conversation remains available. **Room**, **Her view** and **Phone lens** show the same world from different cameras. The **Android** panel shows the actual guest screen. A phone resting face-up on the vanity can show only the tabletop through its rear lens.
 

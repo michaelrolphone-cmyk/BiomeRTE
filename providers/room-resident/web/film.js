@@ -149,10 +149,11 @@ function inventory(scene,body,room){
     // occlusion directly, including in both mirrors.
     if(o.parent===room.root && o.material.isMeshBasicMaterial && o.material.transparent)return;
     const labels=[];
-    let character=false,phone=false;
+    let character=false,phone=false,system='';
     for(let parent=o;parent;parent=parent.parent){
       if(parent===body.root)character=true;
       if(parent===body.phone)phone=true;
+      system||=parent.userData.system;
       const name=parent===shell?'Architecture':parent.name;
       if(name)labels.unshift(name);
       if(parent.userData.system && parent.userData.system!==name)labels.unshift(parent.userData.system);
@@ -161,11 +162,26 @@ function inventory(scene,body,room){
     for(const group of groups){
       const mat=group?o.material[group.materialIndex]:o.material;
       if(!mat.visible || mat.opacity===0)continue;
-      parts.push({id:parts.length,mesh:o,name:labels.join('/'),character:character&&!phone,mat,group,
-        deform:!!(o.isSkinnedMesh||o.morphTargetInfluences)});
+      parts.push({id:parts.length,mesh:o,name:labels.join('/'),character:character&&!phone,
+        system:character&&!phone ? system||'' : '',mat,group});
     }
   });
   return {parts,lights};
+}
+
+// Mechanics can write directly into plain mesh buffers on Portrait systems.
+// The rest of the scene uses Three's normal buffer invalidation contract,
+// including changes to interleaved attributes and replacement buffers.
+export function geometryChanged(part){
+  const {mesh,system}=part;
+  if(system||mesh.isSkinnedMesh||mesh.morphTargetInfluences)return true;
+  const {position,normal}=mesh.geometry.attributes;
+  const pv=position.data?.version??position.version;
+  const nv=normal?.data?.version??normal?.version;
+  if(position===part.pos && normal===part.norm && part.pv===pv && part.nv===nv &&
+     part.points===position.array && part.normals===normal?.array)return false;
+  Object.assign(part,{pos:position,norm:normal,pv,nv,points:position.array,normals:normal?.array});
+  return true;
 }
 
 function lightInfo(light){
@@ -179,7 +195,8 @@ async function encode(index,camera,focus,cast,lens){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   const lights=cast.lights.map(lightInfo);
   for(const part of cast.parts){
-    const {id,mesh,mat,group,deform}=part;
+    const {id,mesh,mat,group}=part;
+    const deform=geometryChanged(part);
     if(index && !deform && part.previous.equals(mesh.matrixWorld))continue;
     const item={id,name:part.name,matrix:mesh.matrixWorld.toArray()};
     part.previous=mesh.matrixWorld.clone();
@@ -209,7 +226,7 @@ async function encode(index,camera,focus,cast,lens){
       emissive:mat.emissive?.clone().multiplyScalar(mat.emissiveIntensity).toArray()??[0,0,0],
       roughness:mat.roughness??.75,metalness:mat.metalness??0,opacity:mat.opacity,
       map:maps.get(texture)??null,mirror:!!mesh.isReflector,unlit:!!mat.isMeshBasicMaterial,
-      character:part.character};
+      character:part.character,system:part.system,transparent:!!mat.transparent,alphaTest:mat.alphaTest??0};
   }
   return packet.finish({index,camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
     near:camera.near,far:camera.far,focus},lights,meshes,textures});

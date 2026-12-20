@@ -2,8 +2,8 @@
 
 Start the room first. Run python3 lan.py for this session or add --install
 to start on login. Use --uninstall to remove only this LaunchAgent.
-Installation pins the current network and address. After a network change,
-review the new address and reinstall from the intended trusted network.
+Installation pins the interface, subnet, router and Bonjour host. The
+listener follows DHCP address changes only on that same trusted network.
 Browse to https://<Mac Bonjour name>.local:18766 on the same subnet.
 The self-signed leaf is in data/lan/room.crt. Check its --fingerprint output
 against the Mac over an independent trusted channel before entering the
@@ -53,7 +53,7 @@ def output(*args):
     return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=10, text=True).strip()
 
 
-def discover(expected_interface=None):
+def discover(expected_interface=None, *, original_ip=None):
     route = output('/sbin/route', '-n', 'get', 'default')
     match = re.search(r'^\s*interface:\s*(en[0-9]+)\s*$', route, re.M)
     if not match:
@@ -77,8 +77,41 @@ def discover(expected_interface=None):
     mac = re.search(r' at ((?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}) on ' + interface + r'\b', arp, re.I)
     if not mac:
         raise ValueError('No active gateway')
-    identity = f'{interface} {address} {gateway[1]} {mac[1].lower()} {name}'
+    original = address
+    if original_ip is not None:
+        original = ipaddress.IPv4Interface((original_ip, address.network.prefixlen))
+        if original.network != address.network:
+            raise ValueError('Wi-Fi subnet changed')
+    identity = f'{interface} {original} {gateway[1]} {mac[1].lower()} {name}'
     return address, name + '.local', hashlib.sha256(identity.encode()).hexdigest()
+
+
+def pinned_network(data, pin, interface=None):
+    """Verify the original pin even after a lease renewal. Never learn a new router."""
+    current = discover(interface)
+    address, name, active_pin = current
+    baseline = data/'lan'/'network.json'
+    if active_pin == pin:
+        original_ip = str(address.ip)
+    else:
+        saved = json.loads(baseline.read_bytes()) if baseline.is_file() else {}
+        if saved.get('pin') == pin:
+            original_ip = saved['ip']
+        else:
+            # Existing installations recorded the old address in the TLS
+            # identity. It is only a candidate. The pinned digest must match.
+            identity = (data/'lan'/'identity').read_text()
+            if not identity.startswith(f'DNS:{name},IP:'):
+                raise ValueError('Wi-Fi hostname changed')
+            original_ip = identity.split('IP:', 1)[1]
+        check = discover(interface, original_ip=original_ip)
+        if check[:2] != current[:2] or not hmac.compare_digest(check[2], pin):
+            raise ValueError('Wi-Fi network pin changed')
+    # Persist before certificate renewal replaces the previous IP address.
+    record = dict(pin=pin, ip=original_ip)
+    if not baseline.exists() or json.loads(baseline.read_bytes()) != record:
+        save_auth(baseline.parent, baseline.name, record)
+    return current
 
 
 def check_key(data):
@@ -297,6 +330,25 @@ class Handler(BaseHTTPRequestHandler):
 
 class OwnerServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 32
+    last_check = 0
+    moved = False
+
+    def service_actions(self):
+        # launchd restarts the enrolled listener on a new lease. Existing
+        # per-connection checks still reject a changed network immediately.
+        if not self.network.is_private or self.network.is_loopback:
+            return
+        now = time.monotonic()
+        if now - self.last_check < 10:
+            return
+        self.last_check = now
+        try:
+            if discover()[2] != self.pin and not self.moved:
+                self.moved = True
+                threading.Thread(target=self.shutdown, daemon=True).start()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
 
     def __init__(self, data, interface, name, pin):
         check_key(data)
@@ -379,9 +431,8 @@ def main():
     if args.install or args.uninstall:
         launch_agent(args.uninstall, args.interface)
         return
-    address, name, pin = discover(args.interface)
-    if args.pin and args.pin != pin:
-        sys.exit('The installed network has changed. Listener disabled.')
+    address, name, pin = (pinned_network(DATA, args.pin, args.interface)
+                          if args.pin else discover(args.interface))
     with OwnerServer(DATA, address, name, pin) as server:
         server.serve_forever()
 

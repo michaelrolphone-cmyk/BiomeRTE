@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import camera_roll as roll
+import cycles_batch
 import studio
 
 
@@ -102,6 +103,32 @@ class StudioQueue(unittest.TestCase):
         self.assertEqual(self.item(self.a)['status'],'queued')
         self.assertEqual(self.item(self.a)['completed'],1)
 
+    def test_batch_resume_uses_one_frame_format_per_job(self):
+        for frames, resume, ext in [(1,0,'.jpg'),(3,0,'.png'),(3,1,'.png'),(3,1,'.jpg')]:
+            with self.subTest(frames=frames,resume=resume,ext=ext), tempfile.TemporaryDirectory() as tmp:
+                folder=Path(tmp)
+                plan=dict(width=32,height=48,samples=4,device='CPU',frames=frames,resume=resume)
+                (folder/'plan.json').write_text(json.dumps(plan))
+                for i in range(frames):
+                    (folder/f'{i}.bin').write_bytes(b'geometry')
+                if resume:
+                    (folder/('000000'+ext)).write_bytes(b'old')
+                    (folder/('000002'+ext)).write_bytes(b'after gap')
+                (folder/'frame.png').touch()  # A partial write cannot advance the queue.
+                self.assertEqual(studio.progress_count(folder),resume)
+                renderer=Mock()
+                image=renderer.scene.render.image_settings
+                image.file_format='JPEG'
+                renderer.render.side_effect=lambda src,dest,i:dest.write_bytes(b'new')
+                with patch.dict('sys.modules',{'cycles_scene':Mock(Studio=Mock(return_value=renderer))}):
+                    cycles_batch.main(folder)
+                self.assertEqual(renderer.apply_frame.call_count,resume)
+                self.assertEqual(renderer.render.call_count,frames-resume)
+                self.assertEqual(image.file_format,'PNG' if ext=='.png' else 'JPEG')
+                self.assertEqual(studio.progress_count(folder),frames)
+                for i in range(frames):
+                    self.assertEqual((folder/f'{i:06d}{ext}').read_bytes(),b'old' if i<resume else b'new')
+
     def test_retry_fences_stale_output_and_hides_private_errors(self):
         self.enqueue(self.a)
         prior = studio.claim(self.world)
@@ -165,6 +192,47 @@ class StudioQueue(unittest.TestCase):
             tick()
             self.assertTrue(self.item(self.a)['phone'])
             self.assertEqual(copy.call_count,2)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'requires ffmpeg and ffprobe')
+    def test_real_color_motion_and_shadow_detail_for_both_frame_formats(self):
+        # Wide flat swatches keep the measurements away from chroma edges.
+        # Reverse them on frame 2 so a repeated still cannot pass the test.
+        palette=[(0,0,0),(8,8,8),(23,11,6),(206,145,109),
+                 (205,40,84),(18,135,228),(35,205,89),(255,255,255)]
+        width,height=32*len(palette),64
+        def chart(colors):
+            return b''.join(bytes(c)*32 for c in colors)*height
+        ff=['ffmpeg','-nostdin','-v','error','-threads','1','-filter_threads','1']
+        for ext in ('png','jpg'):
+            with self.subTest(ext=ext):
+                folder=self.data/ext
+                folder.mkdir()
+                subprocess.run([*ff,'-f','rawvideo','-pix_fmt','rgb24','-s',f'{width}x{height}',
+                                '-framerate','24','-i','pipe:0','-threads','1','-q:v','2',
+                                '-start_number','0',str(folder/f'%06d.{ext}')],
+                               input=chart(palette)+chart(reversed(palette)),check=True,timeout=15)
+                recipe=dict(frames=2,width=width,height=height,fps=24)
+                master,poster=studio.encode(folder,recipe)
+                stream=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams',
+                    '-of','json',str(master)],timeout=15))['streams'][0]
+                self.assertEqual([stream[k] for k in ('color_space','color_primaries','color_transfer',
+                                 'color_range','pix_fmt')],['bt709','bt709','iec61966-2-1','tv','yuv420p'])
+                for path,frames in ((master,2),(poster,1)):
+                    rgb=subprocess.check_output([*ff,'-i',str(path),'-threads','1','-f','rawvideo',
+                                                 '-pix_fmt','rgb24','pipe:1'],timeout=15)
+                    self.assertEqual(len(rgb),frames*height*width*3)
+                    for i in range(frames):
+                        for j,color in enumerate(palette if not i else reversed(palette)):
+                            offset=((i*height+height//2)*width+j*32+16)*3
+                            for actual,expected in zip(rgb[offset:offset+3],color):
+                                self.assertAlmostEqual(actual,expected,delta=5)
+                if ext=='jpg':
+                    # A still photo is already the master. Do not transcode it.
+                    first=folder/'000000.jpg'
+                    original=first.read_bytes()
+                    (folder/'000001.jpg').unlink()
+                    photo,_=studio.encode(folder,dict(recipe,frames=1))
+                    self.assertEqual(photo.read_bytes(),original)
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'requires ffmpeg and ffprobe')
     def test_real_mp4_count_duration_dimensions_and_truncation(self):

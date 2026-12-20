@@ -83,6 +83,25 @@ def _moisture(mesh, uv):
     return True
 
 
+def _strand_uv(mesh, indices):
+    """Align the anisotropic lobe with the deformed Portrait hair ribbons."""
+    # Each quad has two triangles. Its vertices, sorted by their index,
+    # are a,b on one cross section and c,d on the next. Check every pair
+    # before inferring a direction. Other topologies keep their own shading.
+    if len(indices) % 6:
+        return
+    strips = indices.reshape(-1, 6)
+    a, b, c = np.sort(strips[:, :3], axis=1).T
+    e, f, d = np.sort(strips[:, 3:], axis=1).T
+    if not np.all((a+1 == b) & (b == e) & (b < c) & (c == f) & (c+1 == d)):
+        return
+    uv = np.empty((*strips.shape, 2), np.float32)
+    uv[..., 0] = strips >= c[:, None]
+    uv[..., 1] = (strips == b[:, None]) | (strips == d[:, None])
+    layer = mesh.uv_layers.new(name='Strand', do_init=False)
+    layer.uv.foreach_set('vector', uv.ravel())
+
+
 def _material(spec, mesh, images, wet):
     m = spec['material']
     label = m['name'] or spec['name']
@@ -136,6 +155,27 @@ def _material(spec, mesh, images, wet):
         link(base, mult.inputs[1])
         base = mult.outputs[0]
 
+    # Alpha in a glTF base map can be unused data. Apply it only for
+    # authored blending/cutouts or the translucent sky overlay.
+    cutoff = m.get('alphaTest', 0)
+    if texture and (m.get('transparent', m['unlit']) or cutoff > 0):
+        opacity = new('ShaderNodeMath')
+        opacity.operation = 'MULTIPLY'
+        opacity.inputs[1].default_value = m['opacity']
+        link(texture.outputs['Alpha'], opacity.inputs[0])
+        alpha = opacity.outputs[0]
+        if cutoff > 0:
+            reject = new('ShaderNodeMath')
+            reject.operation = 'LESS_THAN'
+            reject.inputs[1].default_value = cutoff
+            link(alpha, reject.inputs[0])
+            accept = new('ShaderNodeMath')
+            accept.operation = 'SUBTRACT'
+            accept.inputs[0].default_value = 1
+            link(reject.outputs[0], accept.inputs[1])
+            alpha = accept.outputs[0]
+        link(alpha, inputs['Alpha'])
+
     if m['unlit']:
         # Window planes: the sky is a luminous backdrop, the night sky's
         # transparent texels must reveal the landscape behind it.
@@ -145,12 +185,6 @@ def _material(spec, mesh, images, wet):
         assign('Emission Strength', 2 if texture else .6)
         if base:
             link(base, inputs['Emission Color'])
-        if texture:
-            opacity = new('ShaderNodeMath')
-            opacity.operation = 'MULTIPLY'
-            opacity.inputs[1].default_value = m['opacity']
-            link(texture.outputs['Alpha'], opacity.inputs[0])
-            link(opacity.outputs[0], inputs['Alpha'])
         return mat
 
     if base:
@@ -158,13 +192,32 @@ def _material(spec, mesh, images, wet):
     if max(m['emissive']) > 0:
         assign('Emission Color', (*m['emissive'], 1))
         assign('Emission Strength', 1)
-    if not m['character'] or 'Android handset' in spec['name']:
+    if label == 'Wardrobe glass':
+        # The sliding pane has thickness. Replace the preview's alpha blend
+        # with a dielectric interface and retain the original subtle tint.
+        assign('Alpha', 1)
+        assign('IOR', 1.51)
+        assign('Transmission Weight', 1)
+        assign('Roughness', .07)
+        assign('Base Color', (*[1-(1-v)*m['opacity'] for v in m['color']], 1))
+        return mat
+    if label == 'Floorboards':
+        assign('Coat Weight', .24)
+        assign('Coat Roughness', .33)
+        assign('Coat IOR', 1.47)
+        return mat
+    if label != 'Rug' and (not m['character'] or 'Android handset' in spec['name']):
         return mat
 
-    layer = label.lower()
+    layer = (m.get('system') or label).lower()
     if layer.startswith('hair'):
         assign('Roughness', .43)
-        assign('Anisotropic', .32)
+        if 'Strand' in mesh.uv_layers:
+            tangent = new('ShaderNodeTangent')
+            tangent.direction_type = 'UV_MAP'
+            tangent.uv_map = 'Strand'
+            link(tangent.outputs['Tangent'], inputs['Tangent'])
+            assign('Anisotropic', .52)
         assign('Sheen Weight', .12)
         assign('Sheen Roughness', .56)
         return mat
@@ -183,7 +236,20 @@ def _material(spec, mesh, images, wet):
             link(mask.outputs['Fac'], inputs['Coat Weight'])
             assign('Coat Roughness', .16)
             assign('Coat IOR', 1.36)
+            # Smooth the tear film and the lips, while keeping the existing
+            # skin color, makeup and pore detail elsewhere.
+            surface = new('ShaderNodeMapRange')
+            surface.inputs['From Max'].default_value = .64
+            surface.inputs['To Min'].default_value = .51
+            surface.inputs['To Max'].default_value = .25
+            link(mask.outputs['Fac'], surface.inputs['Value'])
+            link(surface.outputs['Result'], inputs['Roughness'])
         scale, strength, depth = 380., .14, .000035
+    elif label == 'Rug':
+        assign('Sheen Weight', .33)
+        assign('Sheen Roughness', .82)
+        assign('Roughness', .88)
+        scale, strength, depth = 540., .35, .001
     else:
         assign('Sheen Weight', .24)
         assign('Sheen Roughness', .68)
@@ -232,12 +298,15 @@ def _mesh(spec, data, images, xyz):
     m = spec['material']
     if m['map'] is not None:
         uv = _array(data, spec['uv'], width=2).copy()
-        if 'face.png' in m['name']:
+        if 'face.png' in m['name'] or (m.get('system') == 'Surface' and
+                                      spec['name'].endswith('_Expression')):
             wet = _moisture(mesh, uv)
         if not images[m['map']][1]:
             uv[:, 1] = 1 - uv[:, 1]
         layer = mesh.uv_layers.new(name='UVMap', do_init=False)
         layer.uv.foreach_set('vector', uv[indices].ravel())
+    elif (m.get('system') or m['name']).lower().startswith('hair'):
+        _strand_uv(mesh, indices)
     elif m['character']:
         attr = mesh.attributes.new('filmRest', 'FLOAT_VECTOR', 'POINT')
         attr.data.foreach_set('vector', xyz.ravel())

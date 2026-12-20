@@ -17,6 +17,32 @@ import server
 
 
 class NetworkTests(unittest.TestCase):
+    def test_dhcp_renewal_requires_same_network_and_original_pin(self):
+        def calls(ip, mac='0:aa:bb:c:d:1', interface='en1', router='192.168.1.1'):
+            return [f'gateway: {router}\ninterface: {interface}', ip,
+                    f'inet {ip} netmask 0xffffff00', 'Mac-Mini',
+                    f'? ({router}) at {mac} on {interface} ifscope [ethernet]']
+        with tempfile.TemporaryDirectory() as td:
+            data = Path(td)
+            (data/'lan').mkdir()
+            (data/'lan/identity').write_text('DNS:mac-mini.local,IP:192.168.1.65')
+            with patch.object(lan, 'output', side_effect=calls('192.168.1.65')):
+                pin = lan.discover()[2]
+            for ip in ('192.168.1.55', '192.168.1.45'):
+                with patch.object(lan, 'output', side_effect=calls(ip)*2):
+                    address, _, current = lan.pinned_network(data, pin)
+                    self.assertEqual(str(address.ip), ip)
+                    self.assertNotEqual(current, pin)
+                (data/'lan/identity').write_text('DNS:mac-mini.local,IP:'+ip)
+            for settings in (dict(mac='0:b:c:d:e:f'), dict(interface='en0'),
+                             dict(router='192.168.1.2')):
+                with patch.object(lan, 'output', side_effect=calls('192.168.1.45', **settings)*2):
+                    with self.assertRaises(ValueError):
+                        lan.pinned_network(data, pin)
+            with patch.object(lan, 'output', side_effect=calls('192.168.2.4', router='192.168.2.1')*2):
+                with self.assertRaises(ValueError):
+                    lan.pinned_network(data, pin)
+
     def test_private_subnet_required(self):
         for ip in ['127.0.0.1', '0.0.0.0', '192.0.2.1', '100.64.0.1', '169.254.1.1']:
             with self.assertRaises(ValueError):
@@ -163,7 +189,14 @@ class ProxyTests(unittest.TestCase):
         route = lan.owner_route
         with patch.object(lan, 'owner_route', side_effect=lambda verb, path:
                           None if path == '/gallery.js' else route(verb, path)):
-            self.assertEqual(self.call('/', role=None)[0], 200)
+            status, page = self.call('/', role=None)
+            self.assertEqual(status, 200)
+            self.assertEqual(page, server.owner_page())
+            self.assertNotIn(b'<script type="importmap"', page)
+            self.assertNotRegex(page, rb'<script[^>]*\bsrc=')
+            self.assertNotIn(b'href="/room.css"', page)
+            self.assertIn(b'<style>', page)
+            self.assertIn(b'WebGLRenderer', page)
             with self.assertRaisesRegex(RuntimeError, 'gallery.js.*404'):
                 install_mac.verify_assets(wifi, attempts=1)
         install_mac.verify_assets(wifi, attempts=1)

@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import brain
+from browser_page import owner_page
 import camera_roll as roll
 import studio
 from play_setup import Setup
@@ -169,8 +170,10 @@ class Handler(BaseHTTPRequestHandler):
         p=urlsplit(self.path).path
         verb=self.command
         get=verb=='GET'
-        if get and p in ('/','/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js'):
-            return self.file(HERE/'web',p[1:] or 'index.html')
+        if get and p=='/':
+            return self.reply(200,owner_page(),'text/html; charset=utf-8')
+        if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js'):
+            return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
         auth=self.headers.get('Authorization','')
@@ -326,6 +329,7 @@ def main():
         import webbrowser
         webbrowser.open('http://127.0.0.1:%d/#owner='%args.port+token(args.data,'owner'))
         return
+    owner_page()
     app=Resident(args.data)
     server=Server(app,args.port)
     if not args.no_brain:

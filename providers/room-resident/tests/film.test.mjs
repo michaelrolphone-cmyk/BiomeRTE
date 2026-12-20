@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
-import {bakeVertices,createStudio} from '../web/film.js';
+import {bakeVertices,createStudio,geometryChanged} from '../web/film.js';
 
 // No WebGL or display is needed for scene extraction. This stub omits only
 // Canvas2D painting and PNG compression, tested separately in Chromium.
@@ -65,6 +65,7 @@ test('a frozen camera take retains real geometry, materials, mirrors and lightin
   assert.equal(first.index,0);
   assert.equal(first.meshes.filter(m=>m.material.mirror).length,2);
   assert.ok(first.meshes.some(m=>m.name.startsWith('Bedroom/Architecture')&&m.color));
+  assert.ok(first.meshes.some(m=>m.material.transparent && m.material.opacity===.19));
   assert.ok(first.meshes.some(m=>m.material.character));
   assert.ok(!first.meshes.some(m=>m.name.includes('Android display')));
   assert.ok(first.meshes.filter(m=>m.name.includes('Android handset')).every(m=>!m.material.character));
@@ -85,6 +86,31 @@ test('a frozen camera take retains real geometry, materials, mirrors and lightin
     assert.equal(m.position,undefined); // the built-in rig is rigid
   }
   await assert.rejects(studio.frame(2),/sequential/);
+});
+
+test('a fixed transform still exports cloth deformation and revised shading normals',()=>{
+  const mesh=new T.Mesh(new T.PlaneGeometry()),part={mesh};
+  const g=mesh.geometry;
+  assert.ok(geometryChanged(part));
+  assert.ok(!geometryChanged(part));
+  g.attributes.position.setZ(1,.02);
+  g.attributes.position.needsUpdate=true;
+  assert.ok(geometryChanged(part));
+  g.attributes.normal.needsUpdate=true;
+  assert.ok(geometryChanged(part));
+  g.setAttribute('normal',g.attributes.normal.clone());
+  assert.ok(geometryChanged(part));
+  const buffer=new T.InterleavedBuffer(new Float32Array(24),6);
+  g.setAttribute('normal',new T.InterleavedBufferAttribute(buffer,3,3));
+  assert.ok(geometryChanged(part));
+  assert.ok(!geometryChanged(part));
+  buffer.needsUpdate=true;
+  assert.ok(geometryChanged(part));
+  // A solver may write without bumping the version outside WebGL.
+  part.system='Top';
+  g.attributes.position.array[2]=.03;
+  assert.ok(geometryChanged(part));
+  assert.ok(geometryChanged(part));
 });
 
 test('unavailable private cast never silently becomes the stand-in',async t=>{

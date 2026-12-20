@@ -10,6 +10,7 @@ import sys
 import time
 
 import lan
+from browser_page import BUNDLER, owner_page
 
 ROOT = Path(__file__).resolve().parent
 BASE = Path.home()/'.local/share/biome-room'
@@ -42,7 +43,7 @@ def load_agent(user, agent):
 def verify_assets(connect, attempts=30):
     # Static files change on disk immediately. Each Python process keeps its
     # own routing table in memory, so a successful GET / alone proves little.
-    expected = {path: (ROOT/'web'/(path[1:] or 'index.html')).read_bytes()
+    expected = {path: owner_page() if path == '/' else (ROOT/'web'/path[1:]).read_bytes()
                 for path in sorted(lan.PUBLIC)}
     for attempt in range(attempts):
         conn = connect()
@@ -89,10 +90,13 @@ def refresh_browser(user):
         return  # Wi-Fi access is optional. Never enable it during an update.
     plist = Path.home()/'Library/LaunchAgents'/(lan.LABEL+'.plist')
     args = plistlib.loads(plist.read_bytes())['ProgramArguments']
-    address, _, pin = lan.discover()
-    if args[1:] != [str(ROOT/'lan.py'), '--pin', pin]:
+    if len(args) != 4 or args[1:3] != [str(ROOT/'lan.py'), '--pin']:
         raise RuntimeError('Room Wi-Fi listener has a different source or network pin. '
                            'Review the existing installation before restarting it.')
+    try:
+        address, _, _ = lan.pinned_network(lan.DATA, args[3])
+    except (OSError, ValueError) as exc:
+        raise RuntimeError('Room Wi-Fi network pin changed. Review the existing installation.') from exc
     # Keep the existing network pin, TLS identity, browser pairing and phone.
     restart(target)
     context = ssl.create_default_context(cafile=str(lan.DATA/'lan/room.crt'))
@@ -115,7 +119,7 @@ def main():
             launch('bootout', user+'/'+NAME)
         agent.unlink(missing_ok=True)
         return
-    if not (ROOT/'node_modules/three/build/three.module.js').is_file():
+    if not BUNDLER.is_file() or not (ROOT/'node_modules/three/build/three.module.js').is_file():
         subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], cwd=ROOT, check=True)
     # Validate imports before touching an already running process.
     import server
@@ -124,6 +128,7 @@ def main():
     for path in lan.PUBLIC:
         if not (ROOT/'web'/(path[1:] or 'index.html')).is_file():
             raise RuntimeError(f'Missing Room browser asset {path}')
+    owner_page()
     config = dict(
         Label=NAME, ProgramArguments=[sys.executable, '-B', '-u', str(ROOT/'server.py')],
         WorkingDirectory=str(ROOT), EnvironmentVariables=dict(

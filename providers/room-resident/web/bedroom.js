@@ -225,6 +225,7 @@ export function buildBedroom(scene, renderer) {
   })});
   const glass = new THREE.MeshStandardMaterial({color:0x93b6ab, roughness:.21,transparent:true,
     opacity:.19,depthWrite:false});
+  glass.name='Wardrobe glass';
   const blush = new THREE.MeshStandardMaterial({color:0xc45769});
   const panel = draw => new THREE.MeshStandardMaterial({map:paint(512,512,draw)});
   const print=panel(artwork);
@@ -358,6 +359,7 @@ export function buildBedroom(scene, renderer) {
   // Walls are single sided so the observer can see through the near wall.
   const wallHeight=2.94;
   const groundMat=new THREE.MeshStandardMaterial({roughness:.59,map:paint(1536,1280,floorboards)});
+  groundMat.name='Floorboards';
   part(fixed,new THREE.PlaneGeometry(6,5),groundMat,0,0,0).rotation.x=-PI/2;
   box(fixed,0,-.076,0,6.03,.148,5.03,walnut,.022);
   part(fixed,new THREE.PlaneGeometry(6,5),cream,0,wallHeight,0).rotation.x=PI/2;

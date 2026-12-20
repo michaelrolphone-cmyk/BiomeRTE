@@ -33,13 +33,14 @@ class LaunchTest(unittest.TestCase):
              patch.object(installer, 'restart', side_effect=order.append), \
              patch.object(installer, 'launch', return_value=SimpleNamespace(returncode=0)), \
              patch.object(installer.ssl, 'create_default_context'), \
-             patch.object(installer.lan, 'discover') as discover:
+             patch.object(installer.lan, 'pinned_network') as discover:
             address = SimpleNamespace(ip='192.168.1.2')
-            discover.return_value = address, 'host.local', 'changed'
+            discover.side_effect = ValueError('changed')
             with self.assertRaisesRegex(RuntimeError, 'network pin'):
                 installer.refresh_browser('gui/501')
             self.assertEqual(order, ['127.0.0.1'])
             order.clear()
+            discover.side_effect = None
             discover.return_value = address, 'host.local', 'original'
             installer.refresh_browser('gui/501')
             self.assertEqual(order, ['127.0.0.1', 'gui/501/org.biomerte.room-lan', '192.168.1.2'])
