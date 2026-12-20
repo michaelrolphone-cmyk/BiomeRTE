@@ -391,6 +391,106 @@ def _filter_without_oidn(scene):
     link(denoise.outputs[0], tree.nodes['Composite'].inputs[0])
 
 
+def _unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1.e-10)
+
+
+def _smooth(x):
+    u = np.clip(x, 0., 1.)
+    return u*u*(3.-2.*u)
+
+
+class _Strands:
+    """Replay a captured groom on the live solver ribbons, including on resume.
+
+    The room transmits the per-strand recipe once. Each subsequent frame
+    reuses its normal ribbon positions, not an additional dense hair mesh.
+    Cycles traces actual curves so a reflected view sees the same strands.
+    """
+
+    def __init__(self, add, name, recipe, data, vertices):
+        points = recipe['points']
+        guide = _array(data, recipe['guide'], 4)
+        variation = _array(data, recipe['variation'], 4)
+        pigment = _array(data, recipe['pigment'], 4)
+        if (type(points) is not int or not 3 <= points <= 64 or
+                len(guide)*points > 1_000_000 or len(guide) != len(variation)
+                or len(guide) != len(pigment)):
+            raise ValueError("Invalid strand dimensions")
+        start, width, rows, column = guide.T
+        if (np.any(guide[:, :3] != np.floor(guide[:, :3])) or np.any(start < 0)
+                or np.any(width < 2) or np.any(rows < 2) or np.any(column < 0)
+                or np.any(column >= width-1) or np.any(start+width*rows > vertices)):
+            raise ValueError("Strand outside its guide")
+        radius, phase, offset, tip = variation.T[:, :, None]
+        if (np.any(radius <= 0) or np.any(radius > 1) or np.any(abs(offset) > 10)
+                or np.any(tip < 0) or np.any(tip >= 1)):
+            raise ValueError("Invalid strand dimensions")
+        t = np.linspace(0, 1, points, dtype=np.float32)
+        # Precompute the transverse interpolation and cubic B-spline basis.
+        # A hair may end partway along its parent strip.
+        u = t*(1-tip)*(rows[:, None]-1)
+        k = np.floor(u)
+        h = u-k
+        l = 1.-h
+        self.weights = (l**3/6, (3*h**3-6*h*h+4)/6,
+                        (-3*h**3+3*h*h+3*h+1)/6, h**3/6)
+        self.tangents = (-.5*l*l, .5*(3*h*h-4*h),
+                         .5*(-3*h*h+2*h+1), .5*h*h)
+        self.indices = [(start[:, None] + np.clip(k+j, 0, rows[:, None]-1)
+                         *width[:, None] + np.floor(column[:, None])).astype(np.int32)
+                        for j in (-1, 0, 1, 2)]
+        self.cross = (column-np.floor(column))[:, None, None]
+        bend = np.sin(phase+11*t+2.1*np.sin(4.2*t))+.41*np.cos(phase+19*t)
+        grow = .0024*_smooth(t/.14)
+        self.lift = (grow*offset*(.99+.32*np.sin(10*t+phase)))[..., None]
+        self.wave = (grow*bend*(.27+offset*.91))[..., None]
+        widths = (.0012*radius*(1-.58*_smooth((t-.77)/.23)) *
+                  (1-.55*_smooth((offset-1.4)/3.1)))
+        curves = bpy.data.hair_curves.new(name)
+        curves.add_curves([points]*len(guide))
+        curves.attributes.new('radius', 'FLOAT', 'POINT').data.foreach_set(
+            'value', widths.astype(np.float32).ravel())
+        color = pigment.copy()
+        color[:, 3] = 1
+        curves.attributes.new('pigment', 'FLOAT_COLOR', 'CURVE').data.foreach_set(
+            'color', color.ravel())
+        material = bpy.data.materials.new(name)
+        material.use_nodes = True
+        tree = material.node_tree
+        tint = tree.nodes.new('ShaderNodeAttribute')
+        tint.attribute_name = 'pigment'
+        shader = tree.nodes.new('ShaderNodeBsdfHairPrincipled')
+        shader.parametrization = 'COLOR'
+        shader.inputs['Roughness'].default_value = .4
+        tree.links.new(tint.outputs['Color'], shader.inputs['Color'])
+        tree.links.new(shader.outputs[0], tree.nodes['Material Output'].inputs['Surface'])
+        curves.materials.append(material)
+        self.obj = add(name, curves)
+
+    def update(self, xyz, to_head, world):
+        # The radial lift follows the head while bends follow the local
+        # tangent of the currently solved locks. Apply the room pose once.
+        head = np.asarray(_matrix(to_head), dtype=np.float32)
+        p = np.zeros((*self.indices[0].shape, 3), np.float32)
+        tangent = np.zeros_like(p)
+        for ids, weight, derivative in zip(self.indices, self.weights, self.tangents):
+            a = xyz[ids]
+            row = a+self.cross*(xyz[ids+1]-a)
+            p += weight[..., None]*row
+            tangent += derivative[..., None]*row
+        local = p @ head[:3, :3].T + head[:3, 3]
+        local -= (1., 622., -1.)
+        local[..., 1] = np.maximum(local[..., 1], 0.)
+        outward = _unit(local @ head[:3, :3])
+        lateral = _unit(np.cross(_unit(tangent+1.e-7), outward)+1.e-5)
+        p += self.lift*outward + self.wave*lateral
+        self.obj.matrix_world = world
+        curves = self.obj.data
+        curves.attributes['position'].data.foreach_set('vector', p.ravel())
+        curves.update_tag()
+
+
 class Studio:
     """One scene and one persistent BVH per job, with in-place frame updates."""
 
@@ -447,6 +547,7 @@ class Studio:
             _filter_without_oidn(scene)
         print('Cycles device', self.device, 'OIDN', cycles.use_denoising, flush=True)
         self.objects = {}
+        self.grooms = {}
         self.camera = self._add('Handset', bpy.data.cameras.new('Handset'))
         scene.camera = self.camera
         self.number = -1
@@ -538,6 +639,9 @@ class Studio:
                     raise ValueError("Missing or duplicated mesh")
                 mesh = _mesh(spec, data, images, xyz)
                 self.objects[key] = self._add(spec['name'], mesh)
+                if 'strands' in spec:
+                    self.grooms[key] = _Strands(self._add, spec['name']+' strands',
+                                                 spec['strands'], data, len(xyz))
             obj = self.objects[key]
             obj.matrix_world = _matrix(spec['matrix'])
             if xyz is not None:
@@ -547,6 +651,8 @@ class Studio:
                 if index:
                     mesh.vertices.foreach_set('co', xyz.ravel())
                     mesh.update()
+                if key in self.grooms:
+                    self.grooms[key].update(xyz, spec['toHead'], obj.matrix_world)
                 if 'normal' in spec:
                     normals = _array(data, spec['normal'])
                     if len(normals) != len(xyz):

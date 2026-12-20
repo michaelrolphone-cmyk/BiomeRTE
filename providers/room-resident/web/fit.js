@@ -279,6 +279,11 @@ const channels={
   Lips:'smileR smileL frownR frownL pucker funnel press upperLip lowerLip chinRaise',
   'Jaw & tongue':'jawOpen jawLeft jawRight tongueOut tongueUp tongueLeft tongueRight cheekL cheekR'
 };
+const lipGroups={
+  'Corners':'stretchR stretchL dimpleR dimpleL',
+  'Lip movement':'upperLiftR upperLiftL lowerDropR lowerDropL',
+  'Lip contact':'lipSeal lipPart rollUpper rollLower'
+};
 function labelFor(key){
   return key.replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/^./,x=>x.toUpperCase());
 }
@@ -454,7 +459,8 @@ function stylePanel(api,getState){
       editing=null;send({expressionStrength:Number(strength.value)/100});
     };
     $('#expression-reset').onclick=()=>send({expression:'Rest'});
-    for(const [name,keys] of Object.entries(channels)){
+    const groups=state.lipRig?{...channels,...lipGroups}:channels;
+    for(const [name,keys] of Object.entries(groups)){
       const group=document.createElement('details'),heading=document.createElement('summary');
       heading.textContent=name;group.append(heading);
       for(const key of keys.split(' '))amount(group,key,false);

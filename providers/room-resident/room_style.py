@@ -15,6 +15,8 @@ CHANNELS = SIGNED + (
     'chinRaise', 'jawOpen', 'jawLeft', 'jawRight', 'tongueOut', 'tongueUp',
     'tongueLeft', 'tongueRight', 'cheekL', 'cheekR',
 )
+LIP_FIELDS = ('stretchR','stretchL','dimpleR','dimpleL','upperLiftR','upperLiftL',
+              'lowerDropR','lowerDropL','lipSeal','rollUpper','rollLower','lipPart')
 PIGMENTS = dict(lips='#bd536b', blush='#de796f', shadow='#925797',
                 liner='#392e38', brows='#775041', highlight='#ffe6ba')
 PALETTES = {
@@ -82,7 +84,8 @@ def appearance_patch(state, data):
         new = 'expression' in data
         strength = data.get('expressionStrength', 1. if new else state['expressionStrength'])
         edits = data.get('faceChannels', {})
-        if not isinstance(edits, dict) or edits.keys() - set(CHANNELS):
+        allowed=CHANNELS + LIP_FIELDS if state.get('lipRig') else CHANNELS
+        if not isinstance(edits, dict) or edits.keys() - set(allowed):
             raise ValueError('Use known Silk face channels')
         channels = {} if new or data.get('faceChannels') == {} else state['faceChannels'].copy()
         channels.update({k: _weight(k, v) for k, v in edits.items()})
@@ -129,6 +132,15 @@ APPEARANCE_SCHEMA = {
             'amount': {'type': 'number', 'minimum': 0, 'maximum': 1}}}
         for k in PIGMENTS}},
 }
+
+def appearance_schema(lips=False):
+    if not lips:
+        return APPEARANCE_SCHEMA
+    face=APPEARANCE_SCHEMA['faceChannels']
+    bounds={k: dict(type='number', minimum=0, maximum=1) for k in LIP_FIELDS}
+    return {**APPEARANCE_SCHEMA, 'faceChannels': {
+        **face, 'properties': {**face['properties'], **bounds}}}
+
 
 SURFACES = ('walls', 'paneling', 'bedding', 'curtains', 'rug')
 LIGHTS = ('ceiling', 'vanity', 'string')

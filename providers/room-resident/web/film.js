@@ -137,8 +137,8 @@ async function png(image){
     blob=>blob?resolve(blob):reject(Error('Texture encoding failed')),'image/png'));
 }
 
-function inventory(scene,body,room){
-  const parts=[],lights=[];
+export function inventory(scene,body,room){
+  const parts=[],lights=[],grooms=new Map();
   // The walls and ceiling in the cutaway bedroom are deliberately grouped
   // with the mapped floorboards, outside the directional shadow caster set.
   const shell=room.root.children.find(g=>g.isGroup && g.children.some(m=>m.material?.name==='Rug'));
@@ -158,6 +158,14 @@ function inventory(scene,body,room){
       if(name)labels.unshift(name);
       if(parent.userData.system && parent.userData.system!==name)labels.unshift(parent.userData.system);
     }
+    // The fine lengths are GPU instances, not triangles in the room.
+    // Their position attribute is the flat shader template shared by all
+    // strands. Attach the recipes only to the *visible* solver ribbons.
+    if(character&&!phone&&o.geometry.isInstancedBufferGeometry&&o.geometry.attributes.guide24){
+      const layer=/^Silk fibres · (HairCommon|HairLoose|HairBraid)$/.exec(o.name)?.[1];
+      if(layer&&o.material.visible)grooms.set(layer,o);
+      return;
+    }
     const groups=Array.isArray(o.material)?o.geometry.groups:[null];
     for(const group of groups){
       const mat=group?o.material[group.materialIndex]:o.material;
@@ -166,6 +174,12 @@ function inventory(scene,body,room){
         system:character&&!phone ? system||'' : '',mat,group});
     }
   });
+  for(const part of parts){
+    if(part.character&&grooms.has(part.system)){
+      part.groom=grooms.get(part.system);
+      grooms.delete(part.system);
+    }
+  }
   return {parts,lights};
 }
 
@@ -191,7 +205,7 @@ function lightInfo(light){
     color:light.color.toArray(),intensity:light.intensity};
 }
 
-async function encode(index,camera,focus,cast,lens){
+export async function encode(index,camera,focus,cast,lens){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   const lights=cast.lights.map(lightInfo);
   for(const part of cast.parts){
@@ -206,10 +220,21 @@ async function encode(index,camera,focus,cast,lens){
       item.position=packet.put(position);
       if(normal)item.normal=packet.put(normal);
     }
+    if(part.groom){
+      // Ribbons and the solver use the same model-local coordinates. Only
+      // the transform to head space changes after the first frame.
+      const {geometry,material}=part.groom;
+      item.toHead=material.uniforms.toHead24.value.toArray();
+      if(!index){
+        const {position,guide24,variation24,pigment24}=geometry.attributes;
+        item.strands={points:position.count/2,guide:packet.put(guide24.array),
+          variation:packet.put(variation24.array),pigment:packet.put(pigment24.array)};
+      }
+    }
     if(index)continue;
     const g=mesh.geometry,{uv,color}=g.attributes;
     if(uv)item.uv=packet.put(vector(uv,2));
-    if(mat.vertexColors && color)item.color=packet.put(vector(color,3));
+    if(mat.vertexColors && color)item.color=packet.put(vector(g.attributes.roomEnamel??color,3));
     if(group || g.index){
       const start=group?.start??0,count=group?.count??g.index.count;
       const indices=new Uint32Array(count);
@@ -222,11 +247,14 @@ async function encode(index,camera,focus,cast,lens){
       maps.set(texture,key);
       textures.push({id:key,data:packet.put(await png(texture.image)),flipY:texture.flipY});
     }
+    // The preview blends unlit hairline strips. In Cycles these are
+    // translucent hair, not small lights floating over the forehead.
+    const hairline=part.character&&mesh.parent?.name==='Expression'&&mesh.name==='Crown detail';
     item.material={name:mat.name,color:mat.color?.toArray()??[1,1,1],
       emissive:mat.emissive?.clone().multiplyScalar(mat.emissiveIntensity).toArray()??[0,0,0],
       roughness:mat.roughness??.75,metalness:mat.metalness??0,opacity:mat.opacity,
-      map:maps.get(texture)??null,mirror:!!mesh.isReflector,unlit:!!mat.isMeshBasicMaterial,
-      character:part.character,system:part.system,transparent:!!mat.transparent,alphaTest:mat.alphaTest??0};
+      map:maps.get(texture)??null,mirror:!!mesh.isReflector,unlit:!hairline&&!!mat.isMeshBasicMaterial,
+      character:part.character,system:hairline?'HairCommon':part.system,transparent:!!mat.transparent,alphaTest:mat.alphaTest??0};
   }
   return packet.finish({index,camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
     near:camera.near,far:camera.far,focus},lights,meshes,textures});

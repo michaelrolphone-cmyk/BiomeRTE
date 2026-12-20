@@ -11,6 +11,7 @@ import {closetPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareLining} from './garments.js';
+import {preparePortraitHair} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -784,6 +785,14 @@ export function contourPelvis(p){
 function fitPelvis(list,fabric){
   const base=list.find(it=>it.k==='Foundation');
   if(base?.labels?.[1]?.[0]!=='Pelvic foundation.L'||base.o.geometry.attributes.position.count!==10009)return;
+  // Some Portrait packs offset the first foundation row from the matching
+  // thigh ring by a fraction of a millimetre. Give the paired skin weights
+  // one rest position before contouring, so both sides flex together.
+  for(const [side,key] of ['CoveredL','CoveredR'].entries()){
+    const leg=list.find(it=>it.k===key);
+    if(leg?.source?.length!==1600*3)continue;
+    base.source.set(leg.source.subarray(1520*3),(5525+side*2242)*3);
+  }
   const p=V(),fitted=['Shorts','Lime','Sport','Base','Swim'];
   // Long trousers construct their own pattern from the live body collider.
   const surfaces=['Foundation','CoveredL','CoveredR','Surface','Band',...fitted];
@@ -850,6 +859,7 @@ async function bindPortrait(gltf,physics,kit){
   }
   if(face.material.map)face.material.map.anisotropy=4;
   const facial=await kit.createRoomFace?.({model,sim,list});
+  const refreshHair=preparePortraitHair(kit,model,list,facial);
   const fabric=garmentControls(kit,sim);
 
   let currentHair,previousTime,currentLayers,previousChange,previousProgress;
@@ -972,6 +982,7 @@ async function bindPortrait(gltf,physics,kit){
       }
     }
 
+    refreshHair?.();
     // Use the final head transform, including torso, neck and gaze edits.
     const head=joints.Head,parent=model.parent;
     const q=parent.getWorldQuaternion(Q()).invert().multiply(head.getWorldQuaternion(Q()));

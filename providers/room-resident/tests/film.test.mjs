@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
-import {bakeVertices,createStudio,geometryChanged} from '../web/film.js';
+import {bakeVertices,createStudio,geometryChanged,inventory,encode} from '../web/film.js';
 
 // No WebGL or display is needed for scene extraction. This stub omits only
 // Canvas2D painting and PNG compression, tested separately in Chromium.
@@ -30,6 +30,7 @@ async function unpack(blob){
   for(const m of meta.meshes){
     assert.ok(m.matrix.length===16 && m.matrix.every(Number.isFinite));
     for(const key of ['position','normal','index','color','uv'])if(m[key])spans.push(m[key]);
+    if(m.strands)spans.push(m.strands.guide,m.strands.variation,m.strands.pigment);
     if(!m.position)continue;
     const count=m.position[1]/12;
     assert.ok(count>0 && Number.isInteger(count));
@@ -39,7 +40,7 @@ async function unpack(blob){
     if(m.index){
       assert.equal(m.index[1]%12,0);
       for(let i=0;i<m.index[1];i+=4)assert.ok(data.readUInt32LE(start+m.index[0]+i)<count);
-    }else assert.equal(count%3,0);
+    }else if(!meta.index)assert.equal(count%3,0); // deltas reuse the initial index buffer
   }
   for(const texture of meta.textures){
     spans.push(texture.data);
@@ -155,4 +156,62 @@ test('bind-space extraction matches Three skinning with morphs and a transformed
       assert.ok(Math.abs(new T.Vector3().fromArray(normal,i*3).length()-1)<1e-6);
     }
   }
+});
+
+test('the studio captures visible hair guides, lit roots, gaze and moving lips',async()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera();
+  const body={root:new T.Group()},room={root:new T.Group()},expression=new T.Group();
+  scene.add(body.root,room.root);
+  expression.name='Expression';
+  const part=(name,material)=>{
+    const o=new T.Mesh(new T.PlaneGeometry(),material);
+    o.name=name;
+    return o;
+  };
+  const hair=part('HairLoose'),inactive=part('HairBraid');
+  hair.userData.system=hair.name;
+  inactive.userData.system=inactive.name;
+  inactive.visible=false;
+
+  const g=new T.InstancedBufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(new Float32Array(18),3));
+  for(const [key,values] of [['guide24',[0,2,2,.4]],['variation24',[.08,.7,.3,.1]],
+                          ['pigment24',[.5,.4,.2,0]]]){
+    g.setAttribute(key,new T.InstancedBufferAttribute(new Float32Array(values),4));
+  }
+  const head=new T.Matrix4(),mat=new T.ShaderMaterial({uniforms:{toHead24:{value:head}}});
+  const detail=new T.Mesh(g,mat);
+  detail.name='Silk fibres · HairLoose';
+  const crown=part('Crown detail',new T.MeshBasicMaterial({transparent:true,opacity:.64}));
+  const eye=part('Globe.R'),mouth=part('Mouth lining');
+  expression.add(crown,eye,mouth);
+  body.root.add(detail,inactive,expression,hair);
+  scene.updateMatrixWorld(true);
+
+  const cast=inventory(scene,body,room);
+  const frame=async i=>unpack(await encode(i,camera,.4,cast,'front'));
+  const first=await frame(0);
+  assert.equal(first.meshes.length,4);
+  const find=(f,o)=>f.meshes.find(m=>m.name.endsWith(o.name));
+  assert.ok(!find(first,detail)&&!find(first,inactive));
+  const ribbon=find(first,hair);
+  assert.equal(ribbon.strands.points,3);
+  for(const field of ['guide','variation','pigment'])assert.equal(ribbon.strands[field][1],16);
+  assert.equal(find(first,crown).material.unlit,false);
+  assert.equal(find(first,crown).material.system,'HairCommon');
+  assert.equal(find(first,crown).material.opacity,.64);
+
+  head.makeRotationY(.46);
+  eye.rotation.x=.34;
+  mouth.geometry.attributes.position.setY(2,.04);
+  mouth.geometry.attributes.position.needsUpdate=true;
+  scene.updateMatrixWorld(true);
+  const next=await frame(1);
+  assert.equal(find(next,hair).strands,undefined);
+  assert.ok(find(next,hair).position);
+  assert.deepEqual(find(next,hair).toHead,head.toArray());
+  assert.notDeepEqual(find(next,hair).toHead,ribbon.toHead);
+  assert.notDeepEqual(find(next,eye).matrix,find(first,eye).matrix);
+  assert.ok(find(next,mouth).position);
+  assert.equal(find(next,crown),undefined);
 });

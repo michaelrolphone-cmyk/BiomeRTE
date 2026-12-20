@@ -880,7 +880,7 @@ async function mount(){
     mat.color.set(img?0xffffff:0x101116);
     mat.needsUpdate=true;
   };
-  let portrait=null;
+  let portrait=null,paintPortrait;
   async function loadPortrait(){
     const fingerprint=s.portraitDigest;
     if(!fingerprint)return;
@@ -898,6 +898,7 @@ async function mount(){
     try{
       const [gltf,kit]=await Promise.all([new GLTFLoader().parseAsync(pack.slice(12,m),''),import(script)]);
       await body.loadPortrait(gltf,pack.slice(m,p),kit);
+      paintPortrait=kit.portraitRenderer?.(renderer);
       room.usePrivateWardrobe('Portrait');
       portrait=fingerprint;
     }finally{URL.revokeObjectURL(script)}
@@ -970,8 +971,12 @@ async function mount(){
     renderer.setViewport(0,0,canvas.width/d,canvas.height/d);
     renderer.setScissorTest(false);renderer.clear();
     renderer.setViewport((canvas.width-w)/2/d,(canvas.height-h)/2/d,w/d,h/d);
-    if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,()=>renderer.render(scene,c));
-    renderer.render(scene,c);
+    // Use the private kit's fine strand and skin pass on close-ups.
+    // Keep the direct path for wide views and letterboxed phone frames.
+    const paint=()=>paintPortrait && (c===close || (c===phone&&w===canvas.width&&h===canvas.height))
+      ? paintPortrait(scene,c,true) : renderer.render(scene,c);
+    if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,paint);
+    paint();
   }
   async function capture(which){
     // Observer frames share the WebGL context, never the phone's framing.

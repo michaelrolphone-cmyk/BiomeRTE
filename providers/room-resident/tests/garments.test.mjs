@@ -34,7 +34,7 @@ function fixture(updates={}){
   const controls=garmentControls(kit,sim);
   controls.prepare({action:'wait'},'Pink',0);
   const send=(phase,x=0,id=1,objects=[])=>controls.input({id,x,y:0,phase},camera,objects);
-  return {controls,contact15,send,shirt,door,liner,root};
+  return {controls,contact15,send,shirt,door,liner,root,sim};
 }
 
 test('grab tracks a visible fabric point in the moving rig and releases only its owner',()=>{
@@ -104,4 +104,30 @@ test('changing clothes drops a grab, staggers separates, and never splits a one-
   assert.deepEqual(controls.layers({...state,progress:.72},'Stripe'),['Tee','Denim']);
   assert.deepEqual(controls.layers({...state,target:'Swim'},'Swim'),['Swim']);
   assert.equal(garmentControls({},{}),null);
+});
+
+test('a hand covering its cuff permits only a visible edge on the same cuff',()=>{
+  const {sim,controls,send,door,root,contact15}=fixture({groupFor:()=> 'outer'});
+  const sleeve=sim.list[0];
+  Object.assign(sleeve,{id:'Pullover_ArmL|0',k:'Pullover',labels:[['Ribbed cuff.L',2,4]]});
+  controls.prepare({action:'wait'},'Blush',0);
+  // Seven projected pixels each way. A grip must land outside this object.
+  const half=7*2*Math.tan(Math.PI/8)*(1-door.position.z)/512;
+  door.scale.setScalar(half/.15);
+  root.updateMatrixWorld(true);
+  const press=()=>send('start',0,3,[door]);
+  assert.equal(press(),false,'an unrelated occluder cannot trigger the rim search');
+  door.name='Surface_HandR';
+  assert.equal(press(),false,'wrong hand');
+  door.name='Surface_HandL';
+  sleeve.labels[0][0]='Relaxed sleeve.L';
+  assert.equal(press(),false,'not the cuff');
+  sleeve.labels[0][0]='Ribbed cuff.L';
+  assert.ok(press());
+  const p=contact15.pointer.cursor;
+  assert.ok(Math.hypot(p.x,p.y)*.0024>half/(1-door.position.z));
+  assert.ok(send('end',0,3));
+  door.scale.setScalar(1);
+  root.updateMatrixWorld(true);
+  assert.equal(press(),false,'fully hidden cuff');
 });

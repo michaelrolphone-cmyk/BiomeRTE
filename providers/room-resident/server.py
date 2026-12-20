@@ -62,7 +62,10 @@ class Resident:
         marker=model.with_name('silk.sha256')
         self.silk=bool(self.portrait and marker.is_file() and
                        hmac.compare_digest(self.portrait,marker.read_text().strip()))
-        self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk)
+        marker=model.with_name('lips.sha256')
+        lip_rig=bool(self.silk and marker.is_file() and
+                     hmac.compare_digest(self.portrait,marker.read_text().strip()))
+        self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
         self.epoch=0
         self.stop=threading.Event()
         self.screen=self.eye=None
@@ -351,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
         if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js',
-                         '/motion.js','/hands.js','/objects.json','/garments.js','/fit.js','/brush.js'):
+                         '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/fit.js','/brush.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])

@@ -7,6 +7,21 @@ import skinBytes from './tex16/skin.png';
 import maskA from './tex16/mask1.png';
 import maskB from './tex16/mask2.png';
 
+const controls=roomArc24?[...channels,...lipFields.map(k=>[k,k])]:channels;
+export const roomLipControls=roomArc24?lipFields:[];
+// Secondary contractions accompany the standard actions unless a user
+// specifies an absolute channel. Rest remains exactly neutral.
+const recruitment={
+  Joy:{stretchL:.32,stretchR:.30,upperLiftL:.24,upperLiftR:.18,dimpleL:.16,dimpleR:.14},
+  Laugh:{stretchL:.48,stretchR:.42,upperLiftR:.42,upperLiftL:.35,lowerDropL:.23,lowerDropR:.21},
+  Concern:{lipSeal:.81,rollLower:.23,rollUpper:.26},
+  Determined:{lipSeal:1,rollLower:.57,rollUpper:.65,dimpleR:.15,dimpleL:.18},
+  Wink:{dimpleR:.28,stretchR:.16,lipSeal:.91},
+  Skeptical:{lipSeal:.87,dimpleL:.38,upperLiftL:.09,rollLower:.12},
+  Wonder:{lipPart:.50,lowerDropL:.18,lowerDropR:.19},
+  Sadness:{lowerDropR:.11,lowerDropL:.16,rollUpper:.10},
+  Purse:{lipSeal:.96},Puff:{lipSeal:1}
+};
 const slots = ['lips','blush','shadow','liner','brows','highlight'];
 const unit = (x, fallback=0, low=0) => Number.isFinite(x) ? Math.max(low, Math.min(1,x)) : fallback;
 function ease(x){
@@ -17,8 +32,8 @@ function ease(x){
 function values(name,strength,overrides){
   const mood=Object.hasOwn(presets,name)?presets[name]:presets.Rest;
   const amount=unit(strength,1),result={};
-  for(const [key,,low=0] of channels){
-    result[key]=unit(overrides?.[key],(mood[key]||0)*amount,low);
+  for(const [key,,low=0] of controls){
+    result[key]=unit(overrides?.[key],(mood[key]??(roomArc24?recruitment[name]?.[key]:0)??0)*amount,low);
   }
   return result;
 }
@@ -34,7 +49,11 @@ function expressionAt(s,t){
   if(name==='Eye roll' && !Number.isFinite(s.faceChannelsTarget?.gazeX)){
     after.gazeX+=.74*unit(s.expressionStrengthTarget,1)*Math.sin(2*Math.PI*t);
   }
-  for(const [key] of channels)before[key]+=(after[key]-before[key])*w;
+  for(const [key] of controls){
+    const phase=roomArc24?oralProgress(key,before[key],after[key],t):w;
+    before[key]+=(after[key]-before[key])*phase;
+  }
+  if(t>=1)return after;
   return before;
 }
 
@@ -102,13 +121,14 @@ async function loadFace(scene,solver,list){
 }
 
 export async function createRoomFace({model,sim,list}){
-  for(const item of list)if(item.k.startsWith('Hair')){
+  if(!roomArc24)for(const item of list)if(item.k.startsWith('Hair')){
     item.col=item.o.material;
     hairLight(item);
   }
   // Headless geometry tests have no image decoder or 2D canvas.
   if(typeof document==='undefined')return;
   const face=await loadFace(model,sim,list);
+  const lips=roomArc24?bindLipRig(face,drive,displace):null;
   const skin=face.objects[0];
   skin.o.userData.system='Surface';
   skin.mat.name='Silk face.png';
@@ -140,7 +160,8 @@ export async function createRoomFace({model,sim,list}){
     }
     if(dirty)paint.refresh();
     face.render(values,true);
+    lips?.(values,true);
   }
   show();
-  return {show,apply};
+  return {show,apply,root:face.root};
 }

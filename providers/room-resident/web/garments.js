@@ -209,6 +209,14 @@ function solverGroup(kit,item,triangle,outfit){
   return kit.groupFor(item,outfit);
 }
 
+function cuffSide(item,triangle){
+  if(!item.id.startsWith('Pullover_Arm'))return;
+  for(const [label,count] of item.labels??[]){
+    if(triangle<count)return /^(?:Ribbed cuff|Wrist binding|Cuff stitching)\.([LR])$/.exec(label)?.[1];
+    triangle-=count;
+  }
+}
+
 function pick(kit,sim,outfit,command,camera,occluders){
   const active=new Map(),blocked=[];
   const collect=o=>{
@@ -240,14 +248,29 @@ function pick(kit,sim,outfit,command,camera,occluders){
   const rays=[[0,0],[0,radius],[radius,0],[-radius,0],[0,-radius],
     [-radius,radius],[radius,radius],[-radius,-radius],[radius,-radius]];
   if(outfit==='Blush')rays.push([0,6],[0,-6],[6,0],[-6,0]);
+  let cuff;
   for(const [dx,dy] of rays){
     ray.setFromCamera({x:x+px*dx,y:y+py*dy},camera);
     const hit=ray.intersectObjects(shapes,false)[0];
     if(!hit)continue;
     const item=active.get(hit.object);
-    if(Math.max(Math.abs(dx),Math.abs(dy))>radius&&!item.id.startsWith('Pullover_Arm'))continue;
+    const offset=Math.max(Math.abs(dx),Math.abs(dy));
+    if(offset>radius&&!item.id.startsWith('Pullover_Arm'))continue;
+    if(offset>6&&(item!==cuff||!cuffSide(item,hit.faceIndex)))continue;
     const blocker=ray.intersectObjects(blocked,false)[0];
-    if(blocker&&blocker.distance+.004<hit.distance)continue;
+    if(blocker&&blocker.distance+.004<hit.distance){
+      // A wrist can fill the projected opening. Search the visible rim
+      // within a fingertip only when this cuff's own hand covers its center.
+      // Every extra sample must pass the same depth and binding checks.
+      if(!offset&&outfit==='Blush'){
+        const side=cuffSide(item,hit.faceIndex);
+        if(side&&blocker.object.name==='Surface_Hand'+side){
+          cuff=item;
+          rays.push([8,0],[-8,0],[0,8],[0,-8]);
+        }
+      }
+      continue;
+    }
     const group=solverGroup(kit,item,hit.faceIndex,outfit);
     hit.point.applyMatrix4(inverse);
     // The newer material mapping resolves a barycentric triangle sample

@@ -112,11 +112,25 @@ def main():
     folder=args.output.resolve()
     folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     entry=ENTRY
+    arc24=False
     flags=[args.esbuild,'--bundle','--format=esm','--external:three']
     silk=(args.source/'hair18.js').is_file()
     if silk:
         brush = Path(__file__).resolve().parent/'web'/'brush.js'
         entry+='import {drawStrokes} from '+json.dumps(str(brush))+'\n'
+        # The two moving passes need a head transform and the active key
+        # light. Older grooms still bind their own one-argument shader.
+        arc24 = (args.source/'arc24'/'fibres.js').is_file()
+        entry += 'const roomArc24='+json.dumps(arc24)+';\n'
+        if arc24:
+            entry += "export {hairLight} from './shine18.js'\n"
+            entry += "export {surfaceFibres} from './arc24/fibres.js'\n"
+            if (args.source/'arc24'/'portrait.js').is_file():
+                entry += "export {portraitRenderer} from './arc24/portrait.js'\n"
+        muscles = Path(__file__).resolve().with_name('lip_muscles.js')
+        if arc24:
+            entry += "import {drive,displace} from './expression16.js'\n"
+        entry += 'import {lipFields, bindLipRig, oralProgress} from '+json.dumps(str(muscles))+'\n'
         entry+=SILK+Path(__file__).with_name('portrait_face.js').read_text()
         if (args.source/'traction19.js').is_file():
             entry+="\nexport {materialPoint} from './drag18.js'\n"
@@ -137,6 +151,11 @@ def main():
         (folder/'silk.sha256').write_text(digest+'\n')
     else:
         (folder/'silk.sha256').unlink(missing_ok=True)
+    marker=folder/'lips.sha256'
+    if arc24:
+        marker.write_text(digest+'\n')
+    else:
+        marker.unlink(missing_ok=True)
     print(path.name,path.stat().st_size,digest)
     print('runtime',hashlib.sha256(runtime).hexdigest())
 

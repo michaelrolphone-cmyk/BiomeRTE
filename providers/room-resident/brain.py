@@ -8,7 +8,7 @@ import re
 import sys
 import time
 
-from room_style import APPEARANCE_SCHEMA, ROOM_SCHEMA
+from room_style import appearance_schema, ROOM_SCHEMA
 import performance
 import movement
 import phone_tasks as tasks
@@ -333,13 +333,17 @@ Use change with an exact wardrobe key to get dressed, hair for HairBraid or Hair
     if 'explore' in actions or 'move_object' in actions:
         guide+=_movement_controls(schema['properties'],observation['available'])
     if observation.get('silk') and 'express' in actions:
-        schema['properties'].update(APPEARANCE_SCHEMA)
+        schema['properties'].update(appearance_schema(observation.get('lipRig')))
         guide+="""
 Choose express to hold a facial expression for later actions, including a selfie. Use a listed name and optional expressionStrength (0 to 1). Rest clears edits. For an individual adjustment, express with target custom and faceChannels modifies the current expression. Use 0 to 1 for muscle amounts, including smileL, smileR, blinkL, blinkR, innerBrow and jawOpen. Gaze and eye offsets can range from -1 to 1. L and R refer to your own sides.
 Example {"action":"express","target":"Joy","intent":"Smile for the picture","text":"","expressionStrength":0.65,"faceChannels":{"gazeX":0.15}}.
 Use adjust with a listed target to move fabric by hand. For Blush sleeves use left_cuff or right_cuff. To pull up trouser legs use left_trouser_cuff, right_trouser_cuff or both_trouser_cuffs on Pink, Berry, Stripe or Ivory. Use change first if the garment is different. Hands are freed and the phone picked up again automatically.
 For makeup use apply with coral, berry or custom. makeupLayers supports lips, blush, shadow, liner, brows and highlight. Each takes color (#RRGGBB) and amount (0 to 1). Use remove to clear all makeup. Walking to the vanity is automatic.
 Example {"action":"apply","target":"custom","intent":"Try a soft rose lip","text":"","makeupLayers":{"lips":{"color":"#bb516a","amount":0.42}}}.
+"""
+        if observation.get('lipRig'):
+            guide+="""
+Your lips can move independently of your jaw. In faceChannels use stretchL/R to widen a corner, dimpleL/R to draw it inward, upperLiftL/R or lowerDropL/R to part one side. Use the full key such as upperLiftL. Use lipSeal to keep contact, lipPart for a small opening, rollUpper and rollLower to thin a lip. Values 0.05 to 0.30 give small changes. A restrained uneven smile could use {"smileR":0.23,"dimpleR":0.12,"smileL":0.06,"lipSeal":0.95}. Setting a named expression restores its coordinated muscle pattern.
 """
     if actions==['read']:
         guide='You have an unread text on the Android phone in your hand. Choose read with empty target and text. Only the app can reveal the message.'

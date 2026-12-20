@@ -11,14 +11,14 @@ async function load(){
   assert.equal(start+data.readUInt32LE(8),data.length);
   const source=data.toString('utf8',start).replaceAll('"three"',JSON.stringify(import.meta.resolve('three')));
   const kit=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
-  return kit.sampleRoomFace;
+  return kit;
 }
-const sample=await load();
+const kit=await load(), sample=kit?.sampleRoomFace;
 const whenSilk={skip:!sample};
 
 test('Silk maps preset strength and sparse channel overrides to the independent facial controls',whenSilk,()=>{
   const before=sample({expression:'Joy'}).values;
-  assert.equal(Object.keys(before).length,42);
+  assert.equal(Object.keys(before).length,kit.roomLipControls?.length?54:42);
   const settings={expression:'Joy',expressionStrength:.4,
     faceChannels:{smileL:.73,gazeX:-.81,offsetLY:-.4,smileR:-2,jawOpen:4}};
   const after=sample(settings).values;
@@ -53,4 +53,43 @@ test('Silk compositing and expression transitions follow action progress, includ
   assert.deepEqual(sample({makeupLayers:target}).layers,painted);
   assert.ok(sample({action:'remove',progress:1,makeupLayers:target}).layers.every(l=>l.amount===0));
   assert.ok(sample({makeup:'coral'}).layers[0].amount>0);
+});
+
+const whenArticulated={skip:!kit?.roomLipControls?.length};
+
+test('Independent oral controls are sparse and preserve the opposite side',whenArticulated,()=>{
+  const channels=kit.roomLipControls;
+  assert.equal(new Set(channels).size,12);
+  const base=sample({expression:'Joy'}).values;
+  for(const key of channels){
+    const faceChannels={[key]:base[key]>.5?.05:.91};
+    const {values}=sample({expression:'Joy',faceChannels});
+    assert.deepEqual(values,{...base,...faceChannels});
+  }
+  const {values}=sample({expression:'Determined',expressionStrength:.5,
+    faceChannels:{upperLiftL:5,lowerDropR:-.2,rollLower:0}});
+  assert.equal(values.lipSeal,.5);
+  assert.equal(values.upperLiftL,1);
+  assert.equal(values.lowerDropR,0);
+  assert.equal(values.rollLower,0);
+});
+
+test('Action samples lead with the corner and follow with the chin on repeatable clocks',whenArticulated,()=>{
+  const cue={action:'express',expression:'Rest',expressionTarget:'Rest',
+    faceChannelsTarget:{stretchR:1,lowerDropL:1,chinRaise:1,jawOpen:1,lipPart:.2}};
+  const at=progress=>sample({...cue,progress}).values;
+  const middle=at(.5);
+  assert.ok(middle.stretchR>.5 && middle.lowerDropL<.5 && middle.chinRaise<.5);
+  assert.equal(middle.stretchL,0);
+  assert.equal(at(0).stretchR,0);
+  assert.equal(at(1).lipPart,.2);
+  assert.deepEqual(at(.5),middle);
+  for(const key of Object.keys(cue.faceChannelsTarget)){
+    let before=0;
+    for(let j=0;j<=20;j++){
+      const value=at(j/20)[key];
+      assert.ok(value>=before && value<=cue.faceChannelsTarget[key]);
+      before=value;
+    }
+  }
 });

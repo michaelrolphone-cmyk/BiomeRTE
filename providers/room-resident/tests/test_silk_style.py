@@ -1,4 +1,5 @@
 """Silk appearance, physical routines and immutable shutter evidence."""
+import hashlib
 import io
 import json
 import tempfile
@@ -11,6 +12,7 @@ import brain
 import camera_roll
 import performance
 import room_style
+from server import Resident
 from world import World
 
 
@@ -22,8 +24,8 @@ class SilkStyle(unittest.TestCase):
         self.now = 10.
         self.w = self.open()
 
-    def open(self, silk=True):
-        w = World(self.path, self.now, portrait=True, silk=silk)
+    def open(self, silk=True, *, lip_rig=False):
+        w = World(self.path, self.now, portrait=True, silk=silk, lip_rig=lip_rig)
         self.addCleanup(w.db.close)
         return w
 
@@ -47,6 +49,60 @@ class SilkStyle(unittest.TestCase):
         self.finish()
         self.assertEqual(self.w.s['outfit'],'Berry')
         self.assertIn('express',self.w.choices(self.now))
+
+    def test_lip_controls_follow_enrolled_model_across_restarts(self):
+        self.w.db.close()
+        folder=self.path.parent/'models'
+        folder.mkdir()
+        model=folder/'portrait.gz'
+        model.write_bytes(b'private model test fixture')
+        digest=hashlib.sha256(model.read_bytes()).hexdigest()
+        model.with_suffix('.sha256').write_text(digest)
+        silk,lips=folder/'silk.sha256',folder/'lips.sha256'
+        silk.write_text(digest)
+        for label,marker,enabled in [('legacy',None,False),('upgrade',digest,True),
+                                     ('stale','0'*64,False),('restore',digest,True),
+                                     ('rollback',None,False),('no silk',digest,False)]:
+            with self.subTest(label=label):
+                if label=='no silk':
+                    silk.unlink()
+                if marker:
+                    lips.write_text(marker+'\n')
+                else:
+                    lips.unlink(missing_ok=True)
+                w=Resident(self.path.parent).world
+                try:
+                    self.assertIs(w.snapshot(self.now)['lipRig'],enabled)
+                    change=dict(faceChannels=dict(lipSeal=.82))
+                    if enabled:
+                        w.style(change,self.now)
+                    else:
+                        self.assertRaises(ValueError,w.style,change,self.now)
+                finally:
+                    w.db.close()
+
+    def test_lip_edits_are_bounded_atomic_and_independent_of_jaw(self):
+        self.w.db.close()
+        self.w=w=self.open(lip_rig=True)
+        w.style(dict(expression='Joy',faceChannels=dict(jawOpen=.13,stretchL=0,stretchR=.25)),self.now)
+        w.style(dict(faceChannels=dict(lipSeal=1,rollLower=.08)),self.now)
+        expected=dict(jawOpen=.13,stretchL=0,stretchR=.25,lipSeal=1,rollLower=.08)
+        self.assertEqual(w.s['faceChannels'],expected)
+        for value in (-.01,1.001,True,None,'0.2',float('nan'),float('inf')):
+            with self.subTest(value=value):
+                before=deepcopy(w.s)
+                edit=dict(expression='Rest',faceChannels=dict(stretchL=.16,upperLiftL=value))
+                self.assertRaises(ValueError,w.style,edit,self.now)
+                self.assertEqual(w.s,before)
+        w.db.close()
+        self.w=w=self.open(lip_rig=True)
+        self.assertEqual(w.observe(self.now)['faceChannels'],expected)
+        snap=w.snapshot(self.now)
+        shot=camera_roll.exposure(snap,dict(action='photo',target='front'),'abc',[])
+        snap['faceChannels'].clear()
+        w.style(dict(expression='Rest'),self.now)
+        self.assertEqual(w.s['faceChannels'],{})
+        self.assertEqual(shot['state']['faceChannels'],expected)
 
     def test_dressing_and_cuff_motion_free_hands_and_recover_phone(self):
         w = self.w
@@ -221,20 +277,46 @@ class SilkStyle(unittest.TestCase):
         self.assertEqual(w.s['expression'],'Wink')
         self.assertEqual(w.s['expressionStrength'],.75)
 
-    def test_action_schema_exposes_all_silk_controls(self):
+    def choose_expression(self,target,channels):
         observation=self.w.observe(self.now)
         cfg=brain.read_config(self.path.parent)
-        reply=dict(choices=[dict(message=dict(content=json.dumps(dict(action='express',target='Joy',
-                      intent='Use a light smile',text='',faceChannels={'smileR':.2}))))])
+        reply=dict(choices=[dict(message=dict(content=json.dumps(dict(action='express',target=target,
+                      intent='Use a light smile',text='',faceChannels=channels))))])
         with patch.object(brain,'SHARE',self.path.parent),patch.object(brain.LOCAL,'open',
                 return_value=io.BytesIO(json.dumps(reply).encode())) as call:
             decision=brain.choose(cfg,observation)
         self.w.begin(decision,self.now)
+        return json.loads(call.call_args.args[0].data)
+
+    def test_action_schema_exposes_all_silk_controls(self):
+        body=self.choose_expression('Joy',{'smileR':.2})
         self.finish()
         self.assertEqual(self.w.s['faceChannels'],{'smileR':.2})
-        body=json.loads(call.call_args.args[0].data)
         props=body['response_format']['json_schema']['schema']['properties']
         self.assertIn('adjust',props['action']['enum'])
         self.assertEqual(len(props['faceChannels']['properties']),42)
         self.assertEqual(set(props['makeupLayers']['properties']),set(room_style.PIGMENTS))
         self.assertIn('makeupLayers',body['messages'][0]['content'])
+
+    def test_lip_rig_inference_and_timed_custom_expression(self):
+        self.w.db.close()
+        self.w=w=self.open(lip_rig=True)
+        w.style(dict(expression='Joy',faceChannels=dict(smileR=.22)),self.now)
+        edits=dict(upperLiftL=.08,lowerDropR=.11,dimpleR=.17,lipSeal=.95)
+        body=self.choose_expression('custom',edits)
+        props=body['response_format']['json_schema']['schema']['properties']
+        fields=props['faceChannels']['properties']
+        extra={'stretchR','stretchL','dimpleR','dimpleL','upperLiftR','upperLiftL',
+               'lowerDropR','lowerDropL','lipSeal','rollUpper','rollLower','lipPart'}
+        self.assertEqual(set(fields),set(room_style.CHANNELS)|extra)
+        for key in extra:
+            self.assertEqual(fields[key],dict(type='number',minimum=0,maximum=1))
+        self.assertIn('lipSeal',body['messages'][0]['content'])
+        self.assertFalse(extra.intersection(room_style.appearance_schema()['faceChannels']['properties']))
+        mid=w.snapshot(self.now+w.s['activity']['duration']/2)
+        self.assertEqual(mid['faceChannels'],{'smileR':.22})
+        self.assertEqual(mid['faceChannelsTarget'],dict(edits,smileR=.22))
+        mid['faceChannelsTarget'].clear()
+        self.finish()
+        self.assertEqual(w.s['expression'],'Joy')
+        self.assertEqual(w.s['faceChannels'],dict(edits,smileR=.22))

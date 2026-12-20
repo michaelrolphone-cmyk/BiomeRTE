@@ -439,7 +439,7 @@ def reduce_motion(s,now):
 
 class World:
     """All mutations are serialized. The receipt and its effect share a transaction."""
-    def __init__(self,path,now=None,*,portrait=False,silk=False):
+    def __init__(self,path,now=None,*,portrait=False,silk=False,lip_rig=False):
         self.lock=threading.RLock()
         self.db=sqlite3.connect(path,check_same_thread=False)
         self.db.row_factory=sqlite3.Row
@@ -464,6 +464,8 @@ class World:
         portrait=portrait or silk
         self.s['portrait']=portrait
         self.s['silk']=silk
+        # Always derive the capability from the enrolled package, including rollback.
+        self.s['lipRig']=bool(silk and lip_rig)
         if silk:
             self.s.setdefault('objects',{})
             self.s.setdefault('graspSkills',{})
