@@ -45,22 +45,36 @@ _PRIVATE = re.compile(
     r'(?i)\b(passwords?|passcode|passphrase|pin|otp|2fa|secret|credentials?|token|bearer|'
     r'api[ _-]?key|one[ -]?time|authentication code|verification code|security code|'
     r'recovery (key|code|phrase)|private key|cvv|ssn)\b|'
-    r'\bcode\b.{0,14}\d|\d{4,}|(?:\d[ .()\-]*){7}|\S+@\S+\.\S+|'
+    r'\bcode\b.{0,14}\d|(?:\d[ .()\-]*){7}|\S+@\S+\.\S+|'
     r'\w+://|\b(?:[A-Za-z0-9_\-]{28,})\b|data:|\[\[|!\[|[<>]')
+_OWNER_NUMBER = re.compile(
+    r'(?i)\b(?:in|by|since|during|for|year|until|before|after|through|from|of) (?:19|20)\d\d\b|'
+    r'\b\d{4,6}(?= (?:followers?|views?|likes?|people|subscribers?|steps?|posts?|plays?)\b)')
 _STOP = set('a an i to it of in my me or if for we she him her you us as the this that with from '
             'have been what when where would want will about their your just they then please'.split())
 _GENERIC = set('remember wants owner asked likes favorite prefers really need working project '
                'goal still trying today going ready saved phone room'.split())
 
 
-def _clean(value, maximum):
+class NoteError(ValueError):
+    """An editor error with a public reason code and no note contents."""
+    def __init__(self,code,message):
+        self.code=code
+        super().__init__(message)
+
+
+def _clean(value, maximum, *, owner=False):
     if not isinstance(value, str):
         raise ValueError('Use a short plain-text note')
     value = ' '.join(unicodedata.normalize('NFKC',value).split())
     if not value or len(value)>maximum:
         raise ValueError(f'Use 1 to {maximum} characters for this note field')
-    if _PRIVATE.search(value) or any(unicodedata.category(c).startswith('C') for c in value):
-        raise ValueError('Use a non-sensitive summary without codes, URLs, markup or credentials')
+    # Check contact details, credentials and markup on the original string.
+    # Exempt only contextual years/counts from the separate bare-number rule.
+    numbers = _OWNER_NUMBER.sub(' ',value) if owner else value
+    if (_PRIVATE.search(value) or re.search(r'\d{4,}',numbers)
+            or any(unicodedata.category(c).startswith('C') for c in value)):
+        raise NoteError('private','Use a non-sensitive summary without codes, URLs, markup or credentials')
     return value
 
 
@@ -159,9 +173,9 @@ class Vault:
         else:
             self.db.execute('UPDATE vault_notes SET archived=1 WHERE id=?',(i,))
 
-    def _write(self,title,body,kind,now,links=None,i=None,auto=False):
-        title=_clean(title,96)
-        body=_clean(body,700)
+    def _write(self,title,body,kind,now,links=None,i=None,auto=False,*,owner=False):
+        title=_clean(title,96,owner=owner)
+        body=_clean(body,700,owner=owner)
         if kind not in KINDS:
             raise ValueError('Choose a notebook kind')
         # Unlinked notes (including legacy memories) should still find their
@@ -232,7 +246,7 @@ class Vault:
             self._remove(old,prune=True)
         return i
 
-    def apply(self,decision,now):
+    def apply(self,decision,now,*,owner=False):
         """Apply only the intentional note fields of an accepted decision."""
         note=decision.get('note')
         explicit=decision.get('action')=='memory'
@@ -260,22 +274,22 @@ class Vault:
                     self._remove(i)
                     result=f'Archived note #{i}'
                 else:
-                    body=_clean(note.get('body'),700)
+                    body=_clean(note.get('body'),700,owner=owner)
                     title=body[:64] if old['title']==old['note'][:64].strip() else old['title']
                     self._write(note.get('title',title),body,note.get('kind',old['kind']),
-                                now,note.get('links'),i)
+                                now,note.get('links'),i,owner=owner)
                     result=f'Revised note #{i}'
                 if op=='archive' or old['note']!=note.get('body'):
                     digest=hashlib.sha256(old['note'].casefold().encode()).hexdigest()
                     self.db.execute('INSERT OR IGNORE INTO vault_retired VALUES(?)',(digest,))
             else:
-                title=_clean(note.get('title'),96)
-                body=_clean(note.get('body'),700)
+                title=_clean(note.get('title'),96,owner=owner)
+                body=_clean(note.get('body'),700,owner=owner)
                 row=self.db.execute('SELECT id,body FROM vault_notes WHERE title=? COLLATE NOCASE AND archived=0',
                                     (title,)).fetchone()
                 if row and row[1]!=body:
-                    raise ValueError(f'Title exists. Revise note #{row[0]} to correct it')
-                i=row[0] if row else self._write(title,body,note.get('kind','fact'),now,note.get('links'))
+                    raise NoteError('duplicate',f'Title exists. Revise note #{row[0]} to correct it')
+                i=row[0] if row else self._write(title,body,note.get('kind','fact'),now,note.get('links'),owner=owner)
                 result=f'Saved note #{i}'
         elif decision.get('remember'):
             i=self._remember(decision['remember'],now)
@@ -330,7 +344,7 @@ class Vault:
     def _owner_version(self,i):
         row=self.db.execute('SELECT title,kind,body,stamp,auto FROM vault_notes WHERE id=? AND archived=0',(i,)).fetchone()
         if row is None:
-            raise ValueError('Note no longer exists')
+            raise NoteError('missing','Note no longer exists')
         return hashlib.sha256(json.dumps(list(row),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
     def owner_search(self,query=''):
@@ -347,11 +361,11 @@ class Vault:
         if op!='save':
             i=edit['id']
             if not _valid_id(i) or not isinstance(edit['version'],str) or self._owner_version(i)!=edit['version']:
-                raise ValueError('Note changed; refresh before editing')
+                raise NoteError('changed','Note changed; refresh before editing')
         # Preserve the resident's current recall focus and authored links.
         note={k:v for k,v in edit.items() if k not in ('op','version')}
         focus=self._meta('focus')
-        result=self.apply({'action':'memory','target':op,'note':note},now)
+        result=self.apply({'action':'memory','target':op,'note':note},now,owner=True)
         if focus:
             self._set('focus',focus)
         return result

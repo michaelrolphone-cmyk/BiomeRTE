@@ -1,0 +1,132 @@
+"""Exercise the bundled mobile editor against an isolated, real Room notebook."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+from browser_page import owner_page
+import server
+
+
+PROBE = r"""<!doctype html><meta charset="utf-8">
+<body data-result="starting">
+<script>
+sessionStorage.setItem('owner', __TEST_OWNER__);
+const frame = document.createElement('iframe');
+frame.style.cssText = 'width:360px;height:550px;border:0;display:block';
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const check = (ok, reason) => { if (!ok) throw Error(reason); };
+async function until(test, reason) {
+  for (let i=0; i<120; i++) { if (test()) return; await delay(25); }
+  throw Error(reason);
+}
+frame.onload = async () => {
+  try {
+    const d = frame.contentDocument, w = frame.contentWindow;
+    const find = s => d.querySelector(s);
+    await until(() => !find('#home').hidden, 'login');
+    find('[data-tab="memory"]').click();
+    await until(() => find('#notes .note-edit'), 'load-notes');
+    find('#notes .note-edit').click();
+    const dialog = find('#note-dialog'), fields = find('.note-fields');
+    const body = find('#note-body'), save = find('#note-save');
+    check(dialog?.open && body.value === 'Practice weekly', 'open-editor');
+    function hitSave() {
+      const r = save.getBoundingClientRect();
+      check(r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= w.innerHeight &&
+            r.left >= 0 && r.right <= w.innerWidth, 'save-clipped');
+      const hit = d.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      check(hit && save.contains(hit), 'save-covered');
+      return save;
+    }
+    function write(value) {
+      body.focus();
+      body.value = value;
+      body.dispatchEvent(new w.Event('input', {bubbles:true}));
+    }
+    hitSave();
+    body.focus();
+    frame.style.height = '280px'; // viewport remaining above a mobile keyboard
+    await until(() => w.innerHeight === 280, 'resize');
+    await delay(100);
+    check(['auto','scroll'].includes(w.getComputedStyle(fields).overflowY), 'scroll-disabled');
+    fields.scrollTop = 0;
+    const top = body.getBoundingClientRect().top;
+    hitSave();
+    fields.scrollTop = fields.scrollHeight;
+    check(fields.scrollTop > 0 && body.getBoundingClientRect().top < top, 'scroll-stuck');
+    write('PIN 1234');
+    hitSave().click();
+    await until(() => !save.disabled && find('#note-edit-status').textContent.trim(), 'validation');
+    check(dialog.open && body.value === 'PIN 1234', 'lost-draft');
+    const revised = 'in 2026 reach 1000 followers';
+    write(revised);
+    hitSave().click();
+    await until(() => !dialog.open && find('#notes article p')?.textContent === revised, 'save-readback');
+    document.body.dataset.result = 'mobile-memory-passed';
+  } catch (e) { document.body.dataset.result = String(e.message).slice(0,100); }
+};
+frame.src = '/test-view';
+document.body.append(frame);
+</script>"""
+
+
+class MobileMemory(unittest.TestCase):
+    def test_scroll_validate_save_and_read_back(self):
+        chrome = (os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
+                  or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+        if not Path(chrome).is_file():
+            self.skipTest('Chrome is unavailable')
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            resident = server.Resident(root/'test-data')
+            world = resident.world
+            self.addCleanup(world.db.close)
+            with world.lock, world.db:
+                world.vault.owner_edit(dict(op='save', title='Dance plan',
+                                            body='Practice weekly', kind='goal'), time.time())
+            app = owner_page()
+            probe = PROBE.replace('__TEST_OWNER__', json.dumps(resident.keys['owner'])).encode()
+
+            class ProbeHandler(server.Handler):
+                def route(self):
+                    if self.command == 'GET' and self.path in ('/test', '/test-view'):
+                        # Only this loopback test fixture permits embedding the bundle.
+                        # All notebook requests use the actual authenticated handler.
+                        page = probe if self.path == '/test' else app
+                        self.send_response(200)
+                        self.send_header('Content-Type', 'text/html; charset=utf-8')
+                        self.send_header('Content-Length', str(len(page)))
+                        self.end_headers()
+                        return self.wfile.write(page)
+                    if self.path == '/api/observer':
+                        return self.reply(200, {'waiting': True})
+                    return super().route()
+
+            with server.Server(resident, 0) as httpd:
+                httpd.RequestHandlerClass = ProbeHandler
+                threading.Thread(target=httpd.serve_forever, daemon=True).start()
+                try:
+                    result = subprocess.run([
+                        chrome, '--headless=new', '--disable-extensions', '--no-first-run',
+                        '--disable-sync', '--user-data-dir='+str(root/'chrome'),
+                        '--user-agent=Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36',
+                        '--window-size=460,700', '--virtual-time-budget=15000', '--dump-dom',
+                        f'http://127.0.0.1:{httpd.server_port}/test'
+                    ], capture_output=True, timeout=60, check=True)
+                finally:
+                    httpd.shutdown()
+            marker = result.stdout.partition(b'data-result="')[2].partition(b'"')[0]
+            self.assertEqual(marker, b'mobile-memory-passed')
+            with world.lock:
+                self.assertEqual([n['note'] for n in world.vault.search()],
+                                 ['in 2026 reach 1000 followers'])
+
+
+if __name__ == '__main__':
+    unittest.main()

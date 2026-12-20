@@ -22,6 +22,7 @@ from browser_page import owner_page
 import camera_roll as roll
 import studio
 from play_setup import Setup
+from vault import NoteError
 from world import World, OUTFITS, COACH_PREFIXES
 
 HERE=Path(__file__).resolve().parent
@@ -77,6 +78,9 @@ class Resident:
         # the phone camera, model input, shutter records or saved world.
         self.observer=None
         self.observer_until=0
+        self.observer_since=0
+        self.last_observed=0
+        self.studio_after=time.monotonic()+45
         self.observer_window=8
         self.observer_frame=None
         # A delivery gap retains only context, never expired pixels.
@@ -192,6 +196,7 @@ class Resident:
         # A drag changes the requested pose faster than a JPEG can arrive.
         # Retain the generation while steering, but never cross camera lenses.
         if not current or current['lens']!=controls['lens']:
+            if not current:self.observer_since=time.monotonic()
             self.drop_fabric()
             self.observer_frame=self.observer_context=None
             self.observer_ready.set()
@@ -204,6 +209,7 @@ class Resident:
         # The JPEG and interaction timeouts stay independent and short.
         remote=wait and controls['lens'] in ('room','follow')
         self.observer_until=time.monotonic()+(10 if remote else 3)
+        self.studio_after=self.observer_until+15
         self.observer_window=20 if remote else 8
         return self.observer_frame[3] if self.observer_frame else None
 
@@ -222,6 +228,7 @@ class Resident:
         self.observer_pose=pose
         self.observer_outfit=outfit
         self.observer_context=(time.monotonic(),revision,view)
+        self.last_observed=self.observer_context[0]
         self.observer_frame=(*self.observer_context,frame)
         self.observer_ready.set()
         self.observer_ready=threading.Event()
@@ -244,11 +251,20 @@ class Resident:
             return (time.monotonic()<self.observer_until and
                     self.observer_frame is None)
 
+    def camera_busy(self,*,running=False):
+        # Do not start another heavy export during an interactive session.
+        # A running export keeps its turn unless requested frames stall.
+        with self.world.lock:
+            now=time.monotonic()
+            if not running:return now<self.studio_after
+            return (now<self.observer_until and
+                    now-max(self.observer_since,self.last_observed)>5)
+
     def develop_offline(self):
         started=time.monotonic()
         while self.wait_for_camera(started):
             if self.stop.wait(1):return
-        if not self.stop.is_set():studio.worker(self.world,self.data,self.stop)
+        if not self.stop.is_set():studio.worker(self.world,self.data,self.stop,self.camera_busy)
 
     def restart_camera(self,launched,now):
         # A large model may need longer on a cold system. Keep the original
@@ -561,9 +577,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,matches)
             if verb=='POST' and p=='/api/memory':
                 edit=self.data(8192)
-                with w.lock,w.db:
-                    result=w.vault.owner_edit(edit,time.time())
-                    service.epoch+=1
+                editor=edit.get('format')=='editor-v2'
+                if editor: del edit['format']
+                try:
+                    with w.lock:
+                        with w.db:
+                            result=w.vault.owner_edit(edit,time.time())
+                        service.epoch+=1
+                except ValueError as exc:
+                    # Both relays strip non-200 bodies. Only the opt-in owner
+                    # editor understands these domain errors. Never echo input.
+                    if not editor: raise
+                    return self.reply(200,{'error':exc.code if isinstance(exc,NoteError) else 'invalid'})
                 return self.reply(200,{'result':result})
             if verb=='POST' and p=='/api/phone-goal':
                 decision=self.data()

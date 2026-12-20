@@ -297,6 +297,27 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.call(path,body=json.dumps(dict(op='archive',id=fresh['id'],version=fresh['version'])))[0],200)
         self.assertFalse(json.loads(self.call(path+'?q=%23'+str(fresh['id']))[1]))
 
+    def test_editor_relay_feedback(self):
+        path='/api/memory'
+        def edit(**changes):
+            payload=dict(format='editor-v2',op='save',title='Practice',body='In 2026',kind='goal')
+            payload.update(changes)
+            status,data=self.call(path,body=json.dumps(payload))
+            self.assertEqual(status,200)
+            return json.loads(data)
+        self.assertEqual(edit(body='PIN 1234'),{'error':'private'})
+        self.assertEqual(edit(title=''),{'error':'invalid'})
+        self.assertIn('result',edit())
+        self.assertEqual(edit(body='Changed'),{'error':'duplicate'})
+        item=json.loads(self.call(path+'?q=Practice')[1])[0]
+        changes=dict(op='revise',id=item['id'],version=item['version'],body='Reach 1000 followers')
+        self.assertIn('result',edit(**changes))
+        self.assertEqual(edit(**changes),{'error':'changed'})
+        fresh=json.loads(self.call(path+'?q=Practice')[1])[0]
+        self.assertEqual(fresh['note'],changes['body'])
+        archive=dict(op='archive',id=fresh['id'],version=fresh['version'],format='editor-v2')
+        self.assertIn('result',json.loads(self.call(path,body=json.dumps(archive))[1]))
+
     def test_only_browser_routes(self):
         for path in ['/api/phone', '/api/eye', '/api/lens', '/api/camera.jpg', '/api/ack',
                      '/api/capture/1', '/model/portrait.sha256', '/api/state?query', '/three/../app.js']:

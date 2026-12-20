@@ -321,7 +321,21 @@ def develop(world,data,row,stop):
         with contextlib.suppress(Interrupted):update(progress_count(work),'failed',error)
 
 
-def worker(world,data,stop):
+class RenderStop:
+    """Use normal checkpoint/requeue on a sustained live camera stall."""
+    def __init__(self,stop,busy):
+        self.stop=stop
+        self.busy=busy
+
+    def wait(self,seconds):
+        return self.stop.wait(seconds) or self.busy(running=True)
+
+    def is_set(self):
+        # Once a frame is complete, allow encoding and atomic publication.
+        return self.stop.is_set()
+
+
+def worker(world,data,stop,busy=None):
     folder=roll.gallery(data)
     folder.mkdir(mode=0o700,exist_ok=True)
     with (folder/'.worker').open('a') as lock:
@@ -333,9 +347,13 @@ def worker(world,data,stop):
         if stop.is_set():return
         with world.lock,world.db:
             world.db.execute("UPDATE renders SET status='queued',attempt=attempt+1 WHERE status='rendering'")
+        render_stop=RenderStop(stop,busy) if busy else stop
         while not stop.is_set():
+            if busy and busy():
+                stop.wait(1)
+                continue
             with world.lock,world.db:row=claim(world)
-            if row:develop(world,data,row,stop)
+            if row:develop(world,data,row,render_stop)
             else:stop.wait(1)
 
 

@@ -27,6 +27,23 @@ class NotebookTests(unittest.TestCase):
         with self.db:
             return self.v.apply({'action':'memory','target':op,'note':fields},t)
 
+    def test_owner_contextual_numbers_only(self):
+        note=dict(op='save',title='Reach by 2026',body='Aim for 1000 followers',kind='goal')
+        with self.db:self.v.owner_edit(note,10)
+        old=self.v.owner_search('#1')[0]
+        with self.db:
+            self.v.owner_edit(dict(note,op='revise',id=1,version=old['version'],
+                                   body='In 2026 reach 1000 followers'),20)
+        self.assertEqual(self.v.owner_search('#1')[0]['note'],'In 2026 reach 1000 followers')
+        with self.assertRaises(ValueError):
+            self.act('save',title='Auto note',body='In 2026 reach 1000 followers',kind='goal')
+        for text in ['2026','PIN 1234','OTP in 2026','code for 1000 followers',
+                     '555-123-2026 followers','555 123 1234 followers','email@example.org',
+                     'https://example.org','1234567 followers','<strong>in 2026</strong>']:
+            with self.subTest(text=text),self.assertRaises(vault.NoteError),self.db:
+                self.v.owner_edit(dict(note,title='Rejected',body=text),30)
+        self.assertEqual(len(self.v.owner_search()),1)
+
     def test_owner_edit_conflicts_retirement_and_links(self):
         self.act('save',title='A goal',body='An old fact')
         self.act('save',title='Related',body='An independent note',links=[1])

@@ -201,12 +201,25 @@ function memoryControls(){
   $('#note-refresh').onclick=()=>loadNotes();
   $('#note-new').onclick=()=>editMemory(null);
   $('#note-cancel').onclick=()=>closeMemoryEditor();
+  $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
+  window.addEventListener('resize',sizeEditor);
+  window.visualViewport?.addEventListener('resize',sizeEditor);
+  window.visualViewport?.addEventListener('scroll',sizeEditor);
   $('#note-editor').onsubmit=e=>{e.preventDefault();void saveMemory(false)};
   $('#note-archive').onclick=()=>{
     if(editingMemory&&confirm('Archive this memory? She will no longer recall it.'))void saveMemory(true);
   };
 }
 let editingMemory=null,memorySaving=false;
+function sizeEditor(){
+  const dialog=$('#note-dialog');
+  if(!dialog.open)return;
+  const v=window.visualViewport,h=v?.height||window.innerHeight;
+  dialog.style.setProperty('--note-space',h+'px');
+  dialog.style.setProperty('--note-center',((v?.offsetTop||0)+h/2)+'px');
+  const field=document.activeElement;
+  if(field?.closest('.note-fields'))field.scrollIntoView({block:'nearest'});
+}
 function editMemory(item){
   if(memorySaving)return;
   editingMemory=item;
@@ -216,34 +229,62 @@ function editMemory(item){
   $('#note-body').value=item?.note||'';
   $('#note-edit-status').textContent='';
   $('#note-archive').hidden=!item;
-  $('#note-editor').hidden=false;
-  $('#note-title').focus();
+  $('#note-conflict').hidden=true;
+  $('#note-conflict').open=false;
+  $('#note-save').textContent='Save';
+  $('#note-dialog').showModal();
+  sizeEditor();
+  $('.note-fields').scrollTop=0;
 }
 function closeMemoryEditor(){
   if(memorySaving)return;
   editingMemory=null;
-  $('#note-editor').hidden=true;
+  $('#note-dialog').close();
+  $('#note-editor').reset();
+  $('#note-conflict p').textContent='';
 }
 async function saveMemory(archive){
-  if(memorySaving||$('#note-editor').hidden)return;
+  if(memorySaving||!$('#note-dialog').open)return;
   const item=editingMemory, fields={title:$('#note-title').value.trim(),body:$('#note-body').value.trim(),kind:$('#note-kind').value};
   const payload=archive?{op:'archive',id:item.id,version:item.version}:
     item?{op:'revise',id:item.id,version:item.version,...fields}:{op:'save',...fields};
   if(!archive&&(!fields.title||!fields.body)){ $('#note-edit-status').textContent='Enter a title and a memory.';return; }
   memorySaving=true;
-  const buttons=['#note-save','#note-cancel','#note-archive','#note-new'];
-  for(const sel of buttons)$(sel).disabled=true;
+  const controls=Array.from($('#note-editor').elements),status=$('#note-edit-status');
+  for(const field of controls)field.disabled=true;
+  status.textContent=archive?'Archiving…':'Saving…';
   try{
-    await api('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const reply=await (await api('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...payload,format:'editor-v2'})})).json();
+    if(reply.error==='changed'&&item){
+      const [latest]=await (await api('/api/memory?q=%23'+item.id)).json();
+      if(!latest||latest.id!==item.id){status.textContent='This memory was archived. Your draft is still here.';return}
+      editingMemory=latest;
+      const conflict=$('#note-conflict');
+      $('#note-conflict p').textContent=latest.title+' · '+human(latest.kind)+' — '+latest.note;
+      conflict.hidden=false;conflict.open=true;
+      $('#note-save').textContent='Save my edit';
+      status.textContent='It changed. Review the saved version before replacing it.';
+      $('.note-fields').scrollTop=$('.note-fields').scrollHeight;
+      return;
+    }
+    if(reply.error){
+      status.textContent=({private:'Remove codes, credentials, contact details, links or markup.',
+        duplicate:'That title exists. Choose another or edit the existing memory.',
+        missing:'This memory was archived. Your draft is still here.'})[reply.error]||
+        'Check the title (1–96 characters), memory (1–700) and type.';
+      return;
+    }
+    if(!reply.result)throw Error('Unconfirmed');
     memorySaving=false; closeMemoryEditor();
     if(!item||archive)noteQuery.value='';
     else noteQuery.value='#'+item.id;
-    await loadNotes();
+    void loadNotes(0,archive?'Archived':'Saved');
   }catch(e){
     $('#note-edit-status').textContent=e.message==='HTTP 409'?
       'Memory changed or is invalid. Cancel, refresh and check your text before trying again.':
       'Could not confirm the change. Refresh before retrying.';
-  }finally{memorySaving=false;for(const sel of buttons)$(sel).disabled=false;}
+  }finally{memorySaving=false;for(const field of controls)field.disabled=false;}
 }
 function linkedNotes(article,label,items){
   if(!items?.length)return;
@@ -265,7 +306,7 @@ function linkedNotes(article,label,items){
   }
   article.append(row);
 }
-async function loadNotes(scroll=0){
+async function loadNotes(scroll=0,confirmation=''){
   clearTimeout(noteDebounce);
   const n=++noteRequest,query=noteQuery.value.trim(),status=$('#note-status');
   $('#note-back').hidden=!noteHistory.length;
@@ -276,6 +317,7 @@ async function loadNotes(scroll=0){
     if(n!==noteRequest||tab!=='memory')return;
     status.textContent=!items.length?(query?'No matching notes.':'She hasn’t written any notes yet.'):
       (query?'Matches':'Recent notes')+' · '+items.length;
+    if(confirmation)status.textContent=confirmation+' · '+status.textContent;
     for(const item of items){
       const article=document.createElement('article');
       const meta=document.createElement('small'),title=document.createElement('h2'),note=document.createElement('p');
@@ -296,7 +338,7 @@ async function loadNotes(scroll=0){
     }
     $('#memory').scrollTop=scroll;
   }catch(e){
-    if(n===noteRequest)status.textContent='Her notes are unavailable. Tap refresh to retry.';
+    if(n===noteRequest)status.textContent=(confirmation?confirmation+'. ':'')+'Her notes are unavailable. Tap refresh to retry.';
   }
 }
 
@@ -671,11 +713,11 @@ async function observeRoom(){
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
   let generation,texture,revision,deadline,shownAt;
-  function clearFrame(){
+  function clearFrame(invalidate=true){
     clearTimeout(deadline);
     generation=texture=revision=undefined;
     fit.stream(null);
-    epoch++;
+    if(invalidate)epoch++;
     image.hidden=true;
     image.removeAttribute('src');
     if(frame)URL.revokeObjectURL(frame);
@@ -684,6 +726,12 @@ async function observeRoom(){
   function waiting(){
     clearFrame();
     sceneStatus('Connecting to the Mac’s live view…');
+  }
+  function expire(){
+    // The display deadline belongs to the old pixels. A replacement
+    // already in flight still belongs to this camera and must be checked.
+    clearFrame(false);
+    sceneStatus('Waiting for a fresh frame…');
   }
   function safe(){
     return !document.hidden && revision===s.roomRevision &&
@@ -702,7 +750,7 @@ async function observeRoom(){
     // failure never extends the deadline and an old frame cannot be picked.
     if(acknowledged&&!texture&&movable()&&age<20000){
       clearTimeout(deadline);
-      deadline=setTimeout(waiting,Math.min(8000,20000-age));
+      deadline=setTimeout(expire,Math.min(8000,20000-age));
     }
   }
   waiting();
@@ -760,15 +808,19 @@ async function observeRoom(){
         const decoded=new Image();decoded.src=next;
         await decoded.decode();
         if(ticket!==epoch)continue;
-        if(requestedRevision!==s.roomRevision||document.hidden||
-           (view&&(!canShow()||s.handset?.view!==view))){
+        if(!id||requestedRevision!==s.roomRevision||document.hidden){
           waiting();continue;
+        }
+        if(view&&(!canShow()||s.handset?.view!==view)){
+          if(frame&&!texture)gap(id,'');
+          else waiting();
+          continue;
         }
         const old=frame;
         frame=next;next=undefined;
         generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
         clearTimeout(deadline);
-        deadline=setTimeout(waiting,8000);
+        deadline=setTimeout(expire,8000);
         image.src=frame;image.hidden=false;
         fit.stream(id,r.headers.get('X-Observer-Pose'),
           decoded.naturalWidth/decoded.naturalHeight,requestedPose);
@@ -1070,7 +1122,7 @@ async function mount(){
     c.position.copy(control.target).add(delta.setFromSpherical(polar));
     c.lookAt(control.target);c.aspect=aspect;c.updateProjectionMatrix();
   }
-  let observerBusy=false;
+  let observerBusy=false,observerSize=900;
   async function observe(demand){
     if(observerBusy||!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
     observerBusy=true;
@@ -1078,16 +1130,20 @@ async function mount(){
       if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
       const revision=s.roomRevision,garment=renderedOutfit(s);
       const aspect=T.MathUtils.clamp(demand.aspect||1,.45,2.5);
-      const w=Math.round(900*Math.min(aspect,1)),h=Math.round(900/Math.max(aspect,1));
+      const start=performance.now();
+      const w=Math.round(observerSize*Math.min(aspect,1)),h=Math.round(observerSize/Math.max(aspect,1));
       if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
       const view=draw(demand.lens,demand);
       const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.86));
       if(!frame||s.observer?.id!==demand.id||s.roomRevision!==revision||renderedOutfit(s)!==garment||
           (view&&(screenView!==view||!canShow())))return;
-      await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(1800),
+      await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(5500),
         headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
           'X-Observer-Outfit':garment,
           'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect])}});
+      const elapsed=performance.now()-start;
+      if(elapsed>550)observerSize=640;
+      else if(elapsed<120)observerSize=900;
     }catch(e){
       // Expired demands and owner disconnects must never stall a shutter.
       if(!['HTTP 409','HTTP 404'].includes(e.message))console.warn(e);
@@ -1141,7 +1197,9 @@ async function mount(){
       // Start the visible snapshot before background captures. If both
       // internal cameras are behind, alternate them between viewer frames.
       // Shutters and scene changes always receive their original priority.
-      if(s.observer&&!shutter&&!changed)void observe(s.observer);
+      // Let the encoder copy the visible frame before resizing its shared
+      // canvas for either background camera. A shutter still goes first.
+      if(s.observer&&!shutter&&!changed)await observe(s.observer);
       const split=s.observer&&!shutter&&!changed&&phoneDue&&eyeDue;
       const phoneFirst=lastPhone<=lastEye;
       if(phoneDue&&(!split||phoneFirst)){
@@ -1151,7 +1209,7 @@ async function mount(){
       if(eyeDue&&(!split||!phoneFirst)){
         await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
       }
-      if(s.observer&&(shutter||changed))void observe(s.observer);
+      if(s.observer&&(shutter||changed))await observe(s.observer);
     }catch(e){
       replay.release();
       clearScreen();

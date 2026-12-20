@@ -128,3 +128,29 @@ test('a verified slow link may extend only a screen-free shot, never beyond its 
     }
   }
 });
+
+test('expiring old pixels does not throw away the next valid frame',async()=>{
+  const p=player();
+  for(let i=0;i<8;i++){
+    await p.feed('jpg');
+    assert.equal(p.img.hidden,false);
+    p.expire();
+    assert.equal(p.img.hidden,true);
+  }
+  p.camera.onclick();
+  await p.feed('jpg');
+  assert.equal(p.img.hidden,true);
+  await p.feed('jpg','new');
+  assert.equal(p.img.hidden,false);
+});
+
+test('a stale textured replacement cannot displace or renew authorized dark glass',async()=>{
+  const p=player();
+  await p.feed('jpg');
+  const old=p.img.src;
+  await p.feed('jpg','cam','obsolete');
+  assert.equal(p.img.src,old);
+  assert.equal(p.gaps.length,1);
+  p.expire();
+  assert.equal(p.img.hidden,true);
+});

@@ -121,6 +121,32 @@ class ObserverContinuity(unittest.TestCase):
             r.develop_offline()
             worker.assert_not_called()
 
+    def test_export_yields_only_on_continuous_stall_and_resumes_after_viewer(self):
+        r=self.r
+        stop=server.studio.RenderStop(r.stop,r.camera_busy)
+        with patch.object(server,'time',wraps=time) as clock:
+            clock.monotonic.return_value=100
+            r.observer_until=0
+            r.observe(self.cmd,wait=True)
+            self.assertTrue(r.camera_busy())
+            self.assertFalse(stop.wait(0))
+            clock.monotonic.return_value=104
+            r.accept_observer(r.observer['id'],self.rev,'',b'jpeg')
+            clock.monotonic.return_value=108
+            r.observe(self.cmd,wait=True)
+            self.assertFalse(stop.wait(0))
+            clock.monotonic.return_value=110
+            self.assertTrue(stop.wait(0))
+            self.assertFalse(stop.is_set())
+            clock.monotonic.return_value=120
+            self.assertFalse(stop.wait(0))
+            self.assertTrue(r.camera_busy())
+            clock.monotonic.return_value=135
+            self.assertFalse(r.camera_busy())
+            r.stop.set()
+            self.assertTrue(stop.wait(0))
+            self.assertTrue(stop.is_set())
+
     def test_slow_links_retain_no_jpeg_or_phone_pixels(self):
         r=self.r
         with patch.object(server,'time',wraps=time) as clock:
