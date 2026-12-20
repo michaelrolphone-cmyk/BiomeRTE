@@ -7,6 +7,7 @@ import skinBytes from './tex16/skin.png';
 import maskA from './tex16/mask1.png';
 import maskB from './tex16/mask2.png';
 
+export const roomOralContact=roomRigidJaw;
 const controls=roomArc24?[...channels,...lipFields.map(k=>[k,k])]:channels;
 export const roomLipControls=roomArc24?lipFields:[];
 // Secondary contractions accompany the standard actions unless a user
@@ -130,6 +131,7 @@ export async function createRoomFace({model,sim,list}){
   const face=await loadFace(model,sim,list);
   const lips=roomArc24?bindLipRig(face,drive,displace):null;
   const mandible=roomRigidJaw?bindMandible(face,jawProfile,drive):null;
+  const contact=roomOralContact?createOralContact(face,sim,list):null;
   const skin=face.objects[0];
   skin.o.userData.system='Surface';
   skin.mat.name='Silk face.png';
@@ -140,7 +142,7 @@ export async function createRoomFace({model,sim,list}){
     face.show(true,false,true);
   }
   let previousInk="[]";
-  function apply(state){
+  function apply(state,pads){
     const {values,layers}=sampleRoomFace(state);
     const paint=face.paint;
     let dirty=false;
@@ -160,9 +162,11 @@ export async function createRoomFace({model,sim,list}){
       dirty=true;
     }
     if(dirty)paint.refresh();
+    contact?.restore();
     face.render(values,true);
     lips?.(values,true);
     mandible?.(values);
+    contact?.apply(values,pads);
   }
   show();
   return {show,apply,root:face.root};

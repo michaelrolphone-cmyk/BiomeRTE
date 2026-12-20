@@ -127,6 +127,8 @@ def main():
         if jaw:
             jaw_module=Path(__file__).resolve().with_name('jaw_motion.js')
             entry += 'import {bindMandible} from '+json.dumps(str(jaw_module))+'\n'
+            oral_module=jaw_module.with_name('oral_contact.js')
+            entry += 'import {createOralContact} from '+json.dumps(str(oral_module))+'\n'
             entry += "import jawProfile from './arc26/jaw.json'\n"
         if arc24:
             entry += "export {hairLight} from './shine18.js'\n"

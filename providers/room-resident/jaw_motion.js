@@ -14,9 +14,15 @@ export function jawPose(profile,w){
   // A lower-lip depressor can uncover the teeth with little rotation.
   // Lip separation in an open smile allows the jaw to travel farther.
   const reveal=smooth(w.lowerLip)*(1-w.tongueOut);
-  const release=smooth((open-.207)/.192)*smooth((wide-.379)/.158);
-  const arc=clamp(open*(1-.27*wide*small-.54*reveal*(1-open))+
-    release*.70*(1-open)*(1-.49*reveal));
+  const release=smooth((open-.193)/.165)*smooth((wide-.379)/.158);
+  const base=clamp(open*(1-.27*wide*small-.54*reveal*(1-open))+
+    release*.78*(1-open)*(1-.41*reveal));
+  // Make space behind the lips before the blade arrives at the incisors.
+  // The jaw can open under a partly sealed mouth without pulling the lip
+  // down with it. Hand back to the ordinary hinge at full extension.
+  const reach=clamp(w.tongueOut);
+  const clearanceArc=.34*smooth(reach/.42)*(1-smooth((reach-.53)/.47));
+  const arc=base+(1-base)*clearanceArc;
   const pitch=angle*arc,turn=side*yaw*(1-.33*arc);
   const sx=Math.sin(pitch),cx=Math.cos(pitch),sy=Math.sin(turn),cy=Math.cos(turn);
   const tx=side*(excursion-yaw*(profile.incisorZ-z));
