@@ -1,0 +1,269 @@
+"""Run in the Android container (or its isolated ReDroid sidecar). No published ports."""
+import contextlib
+import hmac
+import http.client
+import os
+import pathlib
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ENDPOINT = "/bridge/api.sock"
+APP = "org.biomerte.room"
+AVD = "system-images;android-34;default;x86_64"
+MAX_BYTES = 5 << 20
+FORWARD = {
+    "GET": re.compile(r"/api/(phone|camera\.jpg|image/[a-zA-Z0-9_-]+)"),
+    "PUT": re.compile(r"/api/capture/[a-zA-Z0-9_-]+"),
+    "POST": re.compile(r"/api/ack"),
+}
+PNG_END = b"IEND\xae\x42\x60\x82"
+
+
+class API(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(ENDPOINT)
+
+
+def call(token, method, path, data=None, mime=None, source=None):
+    headers = {"Authorization": "Bearer " + token, "Connection": "close"}
+    if mime:
+        headers["Content-Type"] = mime
+    if source:
+        headers["X-Camera-Source"] = source
+    with contextlib.closing(API("127.0.0.1", timeout=6)) as conn:
+        conn.request(method, path, body=data, headers=headers)
+        result = conn.getresponse()
+        body = result.read(MAX_BYTES + 1)
+        if len(body) > MAX_BYTES:
+            raise ValueError("room response too large")
+        return result.status, result.getheader("Content-Type", "application/octet-stream"), body
+
+
+class PhoneAPI(BaseHTTPRequestHandler):
+    """The APK only sees its own endpoints via adb reverse. No arbitrary URL or ADB commands."""
+    def log_message(self, *_):
+        pass
+
+    def route(self):
+        key = "Bearer " + self.server.token
+        if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), key.encode()):
+            return self.send_error(403)
+        if not FORWARD[self.command].fullmatch(self.path):
+            return self.send_error(404)
+        try:
+            self.connection.settimeout(10)
+            count = int(self.headers.get("Content-Length", 0))
+            if self.headers.get("Transfer-Encoding") or not 0 <= count <= MAX_BYTES:
+                return self.send_error(413)
+            data = self.rfile.read(count) if self.command != "GET" else None
+            if data is not None and len(data) != count:
+                return self.send_error(400)
+            camera = self.server.camera
+            if camera and (self.path == "/api/camera.jpg" or self.path.startswith("/api/capture/")):
+                if not camera.fresh():
+                    return self.send_error(503, "Waiting for room camera")
+            status, mime, body = call(self.server.token, self.command, self.path, data,
+                                      self.headers.get("Content-Type"), self.headers.get("X-Camera-Source"))
+        except (OSError, ValueError, http.client.HTTPException):
+            return self.send_error(502)
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_PUT = do_POST = route
+
+
+def encoder():
+    # Camera2 sees a landscape sensor. The native app restores portrait orientation.
+    return ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "mjpeg", "-framerate", "5",
+            "-analyzeduration", "0", "-probesize", "32", "-threads", "1", "-i", "pipe:0",
+            "-filter_threads", "1", "-vf",
+            "scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,transpose=cclock,format=yuyv422",
+            "-threads", "1", "-f", "v4l2", "/dev/video0"]
+
+
+class Camera:
+    def __init__(self, token):
+        self.token = token
+        self.last = 0.0
+        self.writer = None
+
+    def fresh(self):
+        return (self.writer is not None and self.writer.poll() is None
+                and time.monotonic() - self.last < 2.5)
+
+    def stream(self):
+        # Keep the device configured even if a renderer temporarily goes away.
+        dark = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=360x640",
+            "-frames:v", "1", "-threads", "1", "-f", "mjpeg", "-"])
+        while True:
+            with subprocess.Popen(encoder(), stdin=subprocess.PIPE, bufsize=0) as writer:
+                self.writer = writer
+                while writer.poll() is None:
+                    started = time.monotonic()
+                    image = dark
+                    try:
+                        code, mime, body = call(self.token, "GET", "/api/camera.jpg")
+                        if code == 200 and body.startswith(b"\xff\xd8") and body.endswith(b"\xff\xd9"):
+                            image = body
+                    except (OSError, ValueError, http.client.HTTPException):
+                        pass
+                    try:
+                        view = memoryview(image)
+                        while view:
+                            n = writer.stdin.write(view)
+                            if not n:
+                                raise BrokenPipeError()
+                            view = view[n:]
+                    except BrokenPipeError:
+                        break
+                    self.last = started if image is not dark else 0
+                    time.sleep(max(0, 0.2 - (time.monotonic() - started)))
+            self.last = 0
+            time.sleep(1)
+
+
+def launch_emulator(mode):
+    for path in (os.environ["ANDROID_USER_HOME"], os.environ["ANDROID_AVD_HOME"]):
+        pathlib.Path(path).mkdir(exist_ok=True, parents=True)
+    avd = pathlib.Path(os.environ["ANDROID_AVD_HOME"])
+    if not (avd / "Room.ini").exists():
+        subprocess.run(["avdmanager", "create", "avd", "-n", "Room", "-k", AVD,
+                        "-d", "pixel_4"], input=b"no\n", timeout=90, check=True)
+    # With exclusive_caps=1 v4l2loopback will be visible only once FFmpeg starts writing.
+    for _ in range(24):
+        check = subprocess.run(["emulator", "-webcam-list"], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=20)
+        if b"webcam0" in check.stdout:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("RoomCamera not found by emulator. Check V4L2 and FFmpeg logs.")
+    if mode == "tcg":
+        os.environ["ANDROID_I_WANT_MY_TCG"] = "yes"
+    return subprocess.Popen(["emulator", "-avd", "Room", "-port", "5554", "-no-window",
+                             "-no-snapshot", "-no-audio", "-no-boot-anim", "-no-metrics",
+                             "-gpu", "swiftshader", "-accel", "on" if mode == "kvm" else "off",
+                             "-camera-front", "none", "-camera-back", "webcam0",
+                             "-memory", "2048", "-cores", "2"])
+
+
+class Handset:
+    def __init__(self, token, mode):
+        self.token = token
+        self.mode = mode
+        self.serial = "127.0.0.1:5555" if mode == "redroid" else "emulator-5554"
+
+    def adb(self, *args, timeout=10, stdin=None):
+        # Never print Android intent contents or shell output containing pairing credentials.
+        p = subprocess.run(["adb", "-s", self.serial, *args], input=stdin, timeout=timeout,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if p.returncode:
+            raise RuntimeError("ADB failure during " + args[0])
+        return p.stdout
+
+    def ready(self):
+        if self.mode == "redroid":
+            subprocess.run(["adb", "connect", self.serial], stdout=subprocess.DEVNULL, timeout=10)
+        return self.adb("shell", "getprop", "sys.boot_completed").strip() == b"1"
+
+    def activate(self):
+        self.adb("reverse", "tcp:8765", "tcp:18765")
+        self.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        self.adb("shell", "wm", "dismiss-keyguard")
+        self.adb("shell", "settings", "put", "system", "screen_off_timeout", "2147483647")
+        camera = "room" if self.mode == "redroid" else "camera2"
+        if camera == "camera2":
+            self.adb("shell", "pm", "grant", APP, "android.permission.CAMERA")
+        # The token was validated on the host. Use stdin to keep it out of process arguments.
+        request = f"am start -W -n {APP}/.MainActivity --es token {self.token} --es camera {camera}\n"
+        result = self.adb("shell", "sh", stdin=request.encode(), timeout=50)
+        if b"Error" in result:
+            raise RuntimeError("Android could not launch Room")
+
+    def provision(self):
+        self.adb("shell", "wm", "size", "720x1280")
+        self.adb("shell", "wm", "density", "320")
+        install = self.adb("install", "-r", "/room.apk", timeout=180)
+        if b"Success" not in install:
+            raise RuntimeError("APK install failed. Check persistent signing key and APK.")
+        self.activate()
+
+    def screen(self):
+        png = self.adb("exec-out", "screencap", "-p", timeout=12)
+        if (not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(PNG_END)
+                or len(png) > MAX_BYTES):
+            raise RuntimeError("Invalid Android screenshot")
+        code = call(self.token, "PUT", "/api/screen.png", png, "image/png")[0]
+        if code // 100 != 2:
+            raise OSError(f"Room rejected screen with HTTP {code}")
+
+
+def main():
+    token = pathlib.Path("/bridge/token").read_text().strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token):
+        sys.exit("Invalid pairing token")
+    mode = os.environ["ROOM_ANDROID"]
+    device = Handset(token, mode)
+    camera = emu = None
+    if mode != "redroid":
+        camera = Camera(token)
+        video = threading.Thread(target=camera.stream, daemon=True)
+        video.start()
+        emu = launch_emulator(mode)
+    endpoint = ThreadingHTTPServer(("127.0.0.1", 18765), PhoneAPI)
+    endpoint.token, endpoint.camera = token, camera
+    threading.Thread(target=endpoint.serve_forever, daemon=True).start()
+    print("Waiting for Android to boot")
+    installed = connected = False
+    check_at = warning_at = 0
+    disconnected_at = time.monotonic()
+    while True:
+        if not connected and time.monotonic() - disconnected_at > (1200 if mode == "tcg" else 180):
+            sys.exit("Android boot or connection timed out. Restarting with the existing data volume.")
+        if emu and (emu.poll() is not None or not video.is_alive()):
+            sys.exit("Emulator or virtual camera process stopped")
+        try:
+            if not connected:
+                if not device.ready():
+                    time.sleep(2)
+                    continue
+                if installed:
+                    device.activate()
+                else:
+                    device.provision()
+                    installed = True
+                connected = True
+                print("Android booted, native app installed, ADB reverse established")
+            if time.monotonic() >= check_at:
+                if (b"tcp:8765 tcp:18765" not in device.adb("reverse", "--list")
+                        or APP.encode() not in device.adb("shell", "dumpsys", "activity", "top")):
+                    device.activate()
+                check_at = time.monotonic() + 15
+            device.screen()
+            time.sleep(.5)
+        except (RuntimeError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as problem:
+            if isinstance(problem, (RuntimeError, subprocess.TimeoutExpired)):
+                if connected:
+                    disconnected_at = time.monotonic()
+                connected = False
+            if time.monotonic() >= warning_at:
+                print("Retrying:", str(problem) if isinstance(problem, (RuntimeError, OSError))
+                      else type(problem).__name__)
+                warning_at = time.monotonic() + 15
+            time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()
