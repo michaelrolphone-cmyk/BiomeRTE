@@ -245,6 +245,7 @@ export function buildBody(scene) {
     const lying=posture==='lying'?(a==='sit'?1-phase(.02,.98):1):(a==='lie'?phase(.02,.98):0);
     const pivot=sin(PI*lying), lowering=sin(PI*sitting);
     const pose=a==='pose'?envelope():0;
+    const gesture=a==='style_room'?envelope():0;
     const slide=a==='open_closet'||a==='close_closet';
     const door=a==='close_closet'?1-phase(.18,.80):phase(.18,.80);
     const change=a==='change', switching=a==='switch_lamp';
@@ -275,8 +276,8 @@ export function buildBody(scene) {
     setPose(torso,pelvis,trunk);
     const at=(x,y,z)=>offset(pelvis,trunk,x,y,z);
     const neck=dims?at(...dims.neck.toArray()):at(0,.574,.008);
-    const gaze=.60*read+.095*held+.32*bend+.17*photo+(change?-.16*envelope():0);
-    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting+.20*look*wave+.122*pose+.10*held,.085*pose));
+    const gaze=-.14*gesture+.60*read+.095*held+.32*bend+.17*photo+(change?-.16*envelope():0);
+    const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting+.20*look*wave+.122*pose+.10*held+.26*gesture*(2*t-1),.085*pose));
     setPose(head,neck,headQ);
     setPose(eyes,offset(neck,headQ,0,.093,dims ? .113 : .138),headQ.clone().multiply(rot(0,PI)));
     blink.scale.y=a==='sleep' ? .04 : 1-.95*Math.pow(max(0,cos(1.37*time)),185);
@@ -353,6 +354,10 @@ export function buildBody(scene) {
         intent(support,up.clone().applyQuaternion(phone.quaternion),gripMix);
       }else{
         intent(at(-.184,.103,.081),V(.24,-.92,-.22),pose);
+        // A small outward sweep with the free hand, relative to the torso
+        // so the gesture also works seated or lying on the bed.
+        if(gesture)intent(at(-.18-.15*phase(.28,.72),.34,.25),
+          V(-.15,.81,.58).applyQuaternion(trunk),gesture);
         if(cosmetic){
           const d=V(.18,-.81,.39).lerp(V(.37,.89,-.33),face).normalize();
           intent(product.clone().addScaledVector(d,-.088),d,touch);

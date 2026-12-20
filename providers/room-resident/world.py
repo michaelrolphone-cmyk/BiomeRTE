@@ -9,6 +9,8 @@ import time
 import uuid
 from datetime import datetime
 
+from room_style import ORIGINAL, apply_style, plan_style
+
 # x,z,yaw in metres and radians. Local +Z is forward.
 PI = math.pi
 PLACES = {
@@ -20,7 +22,7 @@ PLACES = {
 # Inflated footprint includes a 24 cm radius on each side.
 BED = (-3, -.78, -2.5, .08)
 DURATION = dict(sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
-                close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6,
+                close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
 PHONE = {'read', 'text', 'photo'}
 OUTFITS = ['rose','sage','indigo']
@@ -51,11 +53,14 @@ def route(a,b):
 def initial(t):
     return dict(x=.22,z=.54,yaw=.34,distance=0.,posture='standing',phoneHeld=False,
                 closetOpen=False,outfit='rose',makeup='none',lamp=True,energy=.76,
-                activity=None,readThrough=0,time=t,clock=0.,intent='',last='Arrived in the room.',
+                room=ORIGINAL.copy(),roomRevision="base",activity=None,readThrough=0,time=t,clock=0.,intent='',last='Arrived in the room.',
                 photoId=None,paused=False,turns=0)
 
 def affordances(s,online=True,render=True):
     a={'wait':[], 'look':list(PLACES)} if s['posture']!='lying' else {'sleep':[],'sit':[]}
+    # A room gesture is available anywhere, even when the phone is offline.
+    a['style_room'] = ['custom', 'original']
+    if s.get('priorStyle'): a['style_room'].append('previous')
     if s['posture']=='lying': return a
     def turn(name):
         x,z,h=PLACES[name]
@@ -94,6 +99,8 @@ def motion(s,decision,now,online=True,render=True):
     k=decision.get('action')
     if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
     arg=decision.get('target','') if legal[k] else ''
+    style = plan_style(s, decision) if k == 'style_room' else {}
+    if style: arg = style['target']
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
     dur=DURATION.get(k,0)
     poses=[]
@@ -121,17 +128,23 @@ def motion(s,decision,now,online=True,render=True):
     if k=='text' and (not isinstance(msg,str) or not msg.strip() or len(msg)>1200):
         raise ValueError('text must contain 1–1200 characters')
     if k=='text': dur+=min(len(msg)/14,7)
-    return dict(id=uuid.uuid4().hex,action=k,target=arg,text=msg,
+    result = dict(id=uuid.uuid4().hex,action=k,target=arg,text=msg,
                 attach=k=='text' and decision.get('attach') is True and bool(s['photoId']),
                 start=now,duration=dur,poses=poses,issued=False,through=0)
+    result.update(style)
+    return result
 
 def sample(s,now):
     a=s['activity']
     result={k:v for k,v in s.items() if k not in ('activity','time')}
+    result['room'] = s['room'].copy()
+    result.pop('priorStyle', None)
     dt=datetime.fromtimestamp(now).astimezone()
     result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
                   action='wait',target='',progress=0.,actionId='',moving=False)
     if not a: return result
+    if a['action'] == 'style_room':
+        result.update(roomTarget=a['roomTarget'].copy(), lampTarget=a['lampTarget'])
     elapsed=max(0,now-a['start'])
     result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
     for x,z,h,d,m in a['poses']:
@@ -156,6 +169,7 @@ def reduce_motion(s,now):
     elif k=='change': s['outfit']=t
     elif k=='apply': s['makeup']=t
     elif k=='remove': s['makeup']='none'
+    elif k == 'style_room': return apply_style(s, a)
     elif k=='switch_lamp': s['lamp']=not s['lamp']
     elif k in ('pick_up','put_down'): s['phoneHeld']=k=='pick_up'
     elif k=='read': s['readThrough']=a['through']
@@ -180,6 +194,10 @@ class World:
         now=now if now is not None else time.time()
         row=self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
         self.s=json.loads(row[0]) if row else initial(now)
+        # Older databases may have an active movement or pending phone receipt.
+        # Add only the room settings, retaining that action and its original ID.
+        self.s.setdefault('room', ORIGINAL.copy())
+        self.s.setdefault('roomRevision', 'base')
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
         self.frame_action=None
@@ -245,7 +263,11 @@ class World:
         s=self.s
         if error:
             s['last']=s['activity']['action']+' failed — '+error
-        else: s['last']=reduce_motion(s,now)
+        else:
+            s['last']=reduce_motion(s,now)
+            if s['activity']['action'] in ('style_room', 'switch_lamp'):
+                s['roomRevision'] = s['activity']['id']
+                self.frame_seen = self.frame_action = None
         self.journal(now,s['last'])
         s['activity']=None
         self.persist()
@@ -351,6 +373,7 @@ class World:
     def observe(self,now):
         with self.lock:
             p=self.snapshot(now)
+            p.pop('roomRevision')
             visible=[]
             for name,(x,z,h) in PLACES.items():
                 dx,dz=x-p['x'],z-p['z']

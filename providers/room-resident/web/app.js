@@ -80,15 +80,39 @@ async function thread(){
 function info(){
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Resume':'Pause';
-  $('#action').textContent=s.paused?'Paused':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
+  $('#action').textContent=s.paused?'Paused':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
   $('#detail').textContent=s.phoneHeld?'Phone in hand':'Phone on vanity';
   $('#receipt').textContent=!s.online?'Android offline · messages saved':s.unread?'Delivered · unread':'Android connected';
   $('#receipt').classList.toggle('off',!s.online);
   $('#intent').textContent=s.intent;
-  $('dl').replaceChildren();
-  for(const [a,b] of Object.entries({Mind:s.brain.model||'Offline',Inference:s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Lamp:s.lamp?'On':'Off',Rig:rig,Lens:s.rendering?'Live':'Unavailable',Last:s.last})){
-    const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=a;dd.textContent=b;$('dl').append(dt,dd);
+  const list=$('dl');
+  list.replaceChildren();
+  function row(label,value,color){
+    const dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=value;
+    if(color && color!=='original'){
+      const dot=document.createElement('span');
+      dot.className='swatch';dot.style.backgroundColor=color;
+      dd.prepend(dot);
+    }
+    list.append(dt,dd);
   }
+  const summary={Mind:s.brain.model||'Offline',Inference:s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
+  for(const [k,v] of Object.entries(summary))row(k,v);
+  const room=s.roomTarget??s.room;
+  if(room){
+    const power=s.lampTarget??s.lamp;
+    row(s.roomTarget?'Adjusting':'Lights',power?'On':'Off');
+    for(const k of ['ceiling','vanity','string']){
+      const tint=room[k+'Color'];
+      row(human(k),tint+' · '+room[k]+'%',tint);
+    }
+    row('Daylight',room.daylight+'%');
+    for(const k of ['walls','paneling','bedding','curtains','rug']){
+      row(human(k),room[k]==='original'?'Original':room[k],room[k]);
+    }
+  }
+  row('Last',s.last);
 }
 async function mount(){
   const canvas=$('#view');
@@ -164,11 +188,12 @@ async function mount(){
   }
   async function capture(which){
     draw(which);
+    const revision=s.roomRevision;
     const action=s.action==='photo'&&s.progress===1?s.actionId:'';
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
-    await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers:{'X-Action':action,'X-Rig':rig.replace('·','-')}});
+    await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers:{'X-Room-Revision':revision,'X-Action':action,'X-Rig':rig.replace('·','-')}});
   }
-  let lastEye=-1e4,lastUI=-1e4,lastFrame=0;
+  let lastRevision,lastEye=-1e4,lastUI=-1e4,lastFrame=0;
   function display(t){
     requestAnimationFrame(display);
     if(t-lastFrame<(s.actionId?30:90))return;
@@ -182,7 +207,9 @@ async function mount(){
       s=await (await api('/api/state')).json();dress();
       if(source){
         await capture('phone');
-        if(start-lastEye>1800){await capture('eyes');lastEye=start}
+        if(start-lastEye>1800 || lastRevision!==s.roomRevision){
+          await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
+        }
       }else if(start-lastUI>650){info();await thread();lastUI=start}
     }catch(e){
       if(!source&&e.message==='HTTP 401'){

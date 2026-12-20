@@ -187,7 +187,8 @@ export function buildBedroom(scene, renderer) {
   root.name='Bedroom';
   const solid = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.78});
   const brass = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.32,metalness:.44});
-  const glow = new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xffbd74});
+  const vanityGlow = new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xffc282});
+  const stringGlow = new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xffbd74});
   const sky = new THREE.MeshBasicMaterial({map:paint(768,512,landscape)});
   const stars = new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,map:paint(768,512,(ctx,w,h)=>{
     ctx.scale(w,h);
@@ -219,10 +220,17 @@ export function buildBedroom(scene, renderer) {
 
   // Solid details share one vertex-colour buffer per material and moving part.
   // This also keeps the cost of the two extra mirror passes predictable.
+  const finishes=new Map(),editable=[];
+  function tint(key,base,gain=1,coverage=1){
+    if(!finishes.has(key)) finishes.set(key,{ranges:[],a:'original',b:'original',blend:0});
+    return {key,base,gain,coverage};
+  }
   function part(parent,geometry,color,x,y,z,material=solid) {
     if (color?.isMaterial) material=color;
     if (material.vertexColors) {
-      const c=new THREE.Color(color), data=new Float32Array(geometry.attributes.position.count*3);
+      const c=new THREE.Color(color.base ?? color), data=new Float32Array(geometry.attributes.position.count*3);
+      // The ratio between vertex and base brightness preserves baked shading.
+      if(color.key) geometry.userData.tint={...color,gain:color.gain/(c.r+c.g+c.b || 1)};
       for(let i=0;i<data.length;i+=3) c.toArray(data,i);
       geometry.setAttribute('color',new THREE.BufferAttribute(data,3));
     }
@@ -237,6 +245,7 @@ export function buildBedroom(scene, renderer) {
     parent.traverse(o=>{
       if(!o.isMesh || o.isReflector) return;
       const geo=o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
+      geo.userData.tint=o.geometry.userData.tint;
       geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv,o.matrixWorld));
       if(!buckets.has(o.material)) buckets.set(o.material,[]);
       buckets.get(o.material).push(geo);
@@ -244,6 +253,21 @@ export function buildBedroom(scene, renderer) {
     parent.clear();
     for(const [mat,geos] of buckets){
       const obj=new THREE.Mesh(mergeGeometries(geos),mat);
+      // Save only the authored colours of editable ranges, including the
+      // plaster's baked corner shading. Never blend from last frame's values.
+      const batch={buffer:obj.geometry.attributes.color,start:Infinity,end:0,dirty:false};
+      let offset=0;
+      for(const g of geos){
+        const swatch=g.userData.tint;
+        if(swatch){
+          const source=g.attributes.color.array;
+          finishes.get(swatch.key).ranges.push({...swatch,offset,source,batch});
+          batch.start=min(batch.start,offset);
+          batch.end=offset+source.length;
+        }
+        offset+=g.attributes.position.count*3;
+      }
+      if(batch.end) editable.push(batch);
       obj.castShadow=mat===solid || mat===brass || mat===weave;
       obj.receiveShadow=mat!==sky;
       parent.add(obj);
@@ -314,10 +338,10 @@ export function buildBedroom(scene, renderer) {
   part(fixed,new THREE.PlaneGeometry(6,5),groundMat,0,0,0).rotation.x=-PI/2;
   box(fixed,0,-.076,0,6.03,.148,5.03,walnut,.022);
   part(fixed,new THREE.PlaneGeometry(6,5),cream,0,wallHeight,0).rotation.x=PI/2;
-  for (const [x,z,a,w,tint] of [[0,-2.5,0,6,0xe3a895],[-3,0,PI/2,5,cream],
+  for (const [x,z,a,w,base] of [[0,-2.5,0,6,0xe3a895],[-3,0,PI/2,5,cream],
                                 [3,0,-PI/2,5,0xedd6bb],[0,2.5,PI,6,0xf1ccb8]]){
     const wall=group(fixed,x,0,z,a);
-    const plaster=part(wall,new THREE.PlaneGeometry(w,wallHeight,32,16),tint,0,wallHeight/2,0);
+    const plaster=part(wall,new THREE.PlaneGeometry(w,wallHeight,32,16),tint('walls',base),0,wallHeight/2,0);
     const color=plaster.geometry.attributes.color,uv=plaster.geometry.attributes.uv;
     for(let i=0;i<uv.count;i++){
       const u=uv.getX(i),v=uv.getY(i);
@@ -326,7 +350,7 @@ export function buildBedroom(scene, renderer) {
     }
     // Keep the cutaway wall completely flush.
     if(z===2.5) {
-      part(wall,new THREE.PlaneGeometry(w,.96),0xab6960,0,.48,.006);
+      part(wall,new THREE.PlaneGeometry(w,.96),tint('paneling',0xab6960,.85),0,.48,.006);
       part(wall,new THREE.PlaneGeometry(w,.055),cream,0,.968,.009);
       part(wall,new THREE.PlaneGeometry(1.21,1.36),print,.12,1.91,.012);
       // Relief layers facing inward keep the entry visible from the resident's
@@ -345,14 +369,15 @@ export function buildBedroom(scene, renderer) {
       panelFace(.314,1.025,.161,.026,.022,metal);
       continue;
     }
-    box(wall,0,.443,.008,w,.886,.014,0xc68470);
-    for(let i=-w/2+.08;i<w/2;i+=.17) box(wall,i,.44,.018,.022,.856,.012,0xd89580);
+    box(wall,0,.443,.008,w,.886,.014,tint('paneling',0xc68470));
+    for(let i=-w/2+.08;i<w/2;i+=.17) box(wall,i,.44,.018,.022,.856,.012,tint('paneling',0xd89580,1.14));
     for(const [y,h,d,c] of [[.06,.12,.052,cream],[.89,.065,.046,cream],[.924,.019,.063,shell],
                          [2.87,.126,.04,cream],[2.80,.04,.064,shell],[2.917,.042,.1,cream]]) {
       box(wall,0,y,d/2,w,h,d,c);
     }
   }
   const carpet=part(fixed,new THREE.CircleGeometry(1,96).scale(1.84,1.425,1),panel(rug),.21,.009,.68);
+  carpet.material.name='Rug';
   carpet.rotation.x=-PI/2;
   cylinder(fixed,.21,.004,.68,1,.008,0xc48267,1,solid,72).scale.set(1.84,1,1.425);
 
@@ -398,13 +423,13 @@ export function buildBedroom(scene, renderer) {
   box(bed,0,.64,-2.39,1.78,1.23,.12,walnut,.045);
   for(let i=0;i<9;i++){
     const x=(i-4)*.189,h=.77+.196*cos(1.8*x);
-    box(bed,x,.39+h/2,-2.295,.193,h,.152,0x438079,.085);
+    box(bed,x,.39+h/2,-2.295,.193,h,.152,tint('bedding',0x438079,.8),.085);
   }
   for(const side of [-1,1]){
     pillow(bed,side*.404,.735,-2.035,.774,.219,.534,cream,.79,side*.096);
     pillow(bed,side*.31,.697,-1.791,.526,.225,.436,side<0 ? 0xe58779 : 0xf0bc86,1.036,side*-.203);
   }
-  pillow(bed,.015,.643,-1.556,.634,.179,.268,0x376761,.07,.054);
+  pillow(bed,.015,.643,-1.556,.634,.179,.268,tint('bedding',0x376761,.65),.07,.054);
 
   // Sample across the mattress and let the top quilt bend down over the foot.
   // Rows are folded independently, so the stripe and the edge share the folds.
@@ -428,9 +453,10 @@ export function buildBedroom(scene, renderer) {
     const o=part(bed,geo,color,0,0,0);
     return o;
   }
-  quilt(0,1,0,0xeac0a3);
+  const sheet=tint('bedding',0xeac0a3,1,.55);
+  quilt(0,1,0,sheet);
   quilt(.049,.168,.022,0xf8d8b4);
-  quilt(.537,.972,.023,0x418576);
+  quilt(.537,.972,.023,tint('bedding',0x418576));
   quilt(.566,.58,.026,0xeab68a);
   quilt(.607,.616,.026,0xeab68a);
   quilt(.906,.916,.026,0xeab68a);
@@ -444,7 +470,7 @@ export function buildBedroom(scene, renderer) {
       pos.setXYZ(i,side*x,.55-v*(.196+.01*sin(24*u)),-.25-1.38*u);
     }
     a.computeVertexNormals();
-    part(bed,a,0xeac0a3,0,0,0);
+    part(bed,a,sheet,0,0,0);
   }
   for(let i=0;i<27;i++){
     const x=(i-13)*.063;
@@ -484,7 +510,7 @@ export function buildBedroom(scene, renderer) {
         2.675-1.87*v+.015*v*sin(u*35),.181+.052*sin(u*29+v)+.018*v);
     }
     curtain.computeVertexNormals();
-    part(windowWall,curtain,0xd68370,0,0,0);
+    part(windowWall,curtain,tint('curtains',0xd68370),0,0,0);
     for(let i=0;i<6;i++) {
       const ring=new THREE.TorusGeometry(.035,.007,5,14);
       part(windowWall,ring,gold,side*.89+(i-2.5)*.086,2.703,.194,brass).rotation.y=PI/2;
@@ -585,7 +611,7 @@ export function buildBedroom(scene, renderer) {
   for(let i=0;i<18;i++){
     const x=.526*sin(i*TAU/18),y=1.432+.526*cos(i*TAU/18);
     disc(vanity,x,y,-.455,.042,.04,walnut);
-    oval(vanity,x,y,-.437,.07,.071,.072,cream,glow);
+    oval(vanity,x,y,-.437,.07,.071,.072,cream,vanityGlow);
   }
   const toggle=group(root,-.54,.801,-1.96);
   toggle.name='Lamp switch';
@@ -720,7 +746,7 @@ export function buildBedroom(scene, renderer) {
     strand.push([x,y,z]);
     if(x>1.96) continue;
     rod(fixed,[x,y,z],[x,y-.045,z],.006,walnut);
-    oval(fixed,x,y-.064,z,.049,.061,.049,cream,glow);
+    oval(fixed,x,y-.064,z,.049,.061,.049,cream,stringGlow);
   }
   line(fixed,strand,.005,walnut);
   pack(fixed);
@@ -742,6 +768,7 @@ export function buildBedroom(scene, renderer) {
 
   const ambient=new THREE.HemisphereLight(0xfffbef,0xffd8c0,1.45);
   const sunLight=new THREE.DirectionalLight(0xffdfb5,2.3);
+  sunLight.name='window';
   sunLight.position.set(-4.82,4.78,3.24);
   sunLight.castShadow=!lite;
   Object.assign(sunLight.shadow.camera,{left:-4.4,right:4.4,bottom:-4.3,top:4.3,near:.5,far:15});
@@ -750,15 +777,93 @@ export function buildBedroom(scene, renderer) {
   sunLight.shadow.normalBias=.012;
   const fill=new THREE.DirectionalLight(0xfff2df,.6);
   fill.position.set(1.62,2.3,3.51);
-  const lamp=new THREE.PointLight(0xffc282,1,4.8,2);
-  lamp.position.set(.15,1.679,-2.148);
-  const roomLight=new THREE.PointLight(0xffb573,1,7,2);
-  roomLight.position.set(-.54,2.52,.36);
-  root.add(ambient,sunLight,fill,lamp,roomLight);
+  root.add(ambient,sunLight,fill);
+  const fixtures=[];
+  let totalBrightness=0;
+  function fixture(key,base,brightness,radius,positions,bulbs){
+    // Approximate the length of the strand with two pools of light. Its
+    // visible bulbs share emission, even on the mobile camera renderer.
+    const lights=positions.map(([x,y,z])=>{
+      const light=new THREE.PointLight(base,0,radius,2);
+      light.name=key;
+      light.position.set(x,y,z);
+      root.add(light);
+      return light;
+    });
+    if(bulbs) bulbs.name=key+' bulbs';
+    fixtures.push({key,colorKey:key+'Color',base,brightness,lights,bulbs});
+    totalBrightness+=brightness*lights.length;
+  }
+  fixture('ceiling',0xffb573,5.4,7,[[-.54,2.52,.36]]);
+  fixture('vanity',0xffc282,.85,4.8,[[.15,1.679,-2.148]],vanityGlow);
+  fixture('string',0xffbd74,.128,2.65,[[-1.76,2.48,-2.11],[.86,2.48,-2.11]],stringGlow);
 
   const daylight=new THREE.Color(0xfff4ed),twilight=new THREE.Color(0x879bc9);
   const moon=new THREE.Color(0x7487bf),sunshine=new THREE.Color(0xfff2df);
   const white=new THREE.Color(0xffffff),dusk=new THREE.Color(0x2a3b66);
+  const start=new THREE.Color(),end=new THREE.Color();
+  const rugBase=new THREE.Color(0xf6e4c4);
+  const empty={};
+  function surfaces(room,target,f){
+    for(const [key,finish] of finishes){
+      const a=room[key] ?? 'original',b=target[key] ?? a;
+      const blend=a===b?0:f;
+      if(finish.a===a && finish.b===b && finish.blend===blend) continue;
+      finish.a=a; finish.b=b; finish.blend=blend;
+      // 'original' means the actual authored colour at each vertex. Blend
+      // its weight separately from the new tint in linear RGB.
+      const original=(a==='original'?1-blend:0)+(b==='original'?blend:0);
+      start.set(a==='original'?0:a).lerp(end.set(b==='original'?0:b),blend);
+      for(const {source,batch,offset,gain,coverage} of finish.ranges){
+        const keep=1-coverage*(1-original);
+        for(let i=0;i<source.length;i+=3){
+          const scale=(source[i]+source[i+1]+source[i+2])*gain*coverage;
+          batch.buffer.setXYZ((offset+i)/3,source[i]*keep+start.r*scale,
+            source[i+1]*keep+start.g*scale,source[i+2]*keep+start.b*scale);
+        }
+        batch.dirty=true;
+      }
+    }
+    for(const batch of editable){
+      if(!batch.dirty) continue;
+      const {buffer,start,end}=batch;
+      if(!buffer.updateRanges.length) buffer.addUpdateRange(start,end-start);
+      buffer.needsUpdate=true;
+      batch.dirty=false;
+    }
+    // Keep the woven pattern and compensate for the cream background.
+    const a=room.rug ?? 'original',b=target.rug ?? a;
+    start.set(a==='original'?rugBase:a).lerp(end.set(b==='original'?rugBase:b),f);
+    carpet.material.color.setRGB(start.r/rugBase.r,start.g/rugBase.g,start.b/rugBase.b);
+  }
+
+  function lighting(room,target,f,on,nextOn,day){
+    let bounce=0;
+    for(const {key,colorKey,base,brightness,lights,bulbs} of fixtures){
+      const a=room[colorKey] ?? base;
+      start.set(a).lerp(end.set(target[colorKey] ?? a),f);
+      const level=room[key] ?? 70;
+      const power=((on?level:0)*(1-f)+(nextOn?(target[key] ?? level):0)*f)/70;
+      for(const light of lights){
+        light.color.copy(start);
+        light.intensity=brightness*power;
+      }
+      if(bulbs){
+        bulbs.emissive.copy(start);
+        bulbs.emissiveIntensity=2.15*power;
+      }
+      bounce+=brightness*lights.length*power*max(start.r,start.g,start.b);
+    }
+    const transmission=THREE.MathUtils.lerp(room.daylight ?? 100,target.daylight ?? room.daylight ?? 100,f)/100;
+    const indirect=bounce/totalBrightness*(1-day*transmission);
+    sky.color.copy(dusk).lerp(white,day).multiplyScalar(transmission);
+    stars.opacity=(1-day)*transmission;
+    ambient.color.copy(twilight).lerp(daylight,day*transmission);
+    ambient.intensity=.18+(.60+day*.81)*transmission+.42*indirect;
+    sunLight.intensity=(.55+day*1.52)*transmission;
+    sunLight.color.copy(moon).lerp(sunshine,day);
+    fill.intensity=(.17+day*.35)*transmission+.57*indirect;
+  }
   function update(state) {
     const t=state.progress ?? 0,action=state.action;
     const sliding=ease((t-.18)/.62);
@@ -787,17 +892,13 @@ export function buildBedroom(scene, renderer) {
     minuteHand.rotation.z=-(hour%1)*TAU;
     const day=ease((sin((hour-6)*PI/12)+.19)/.72);
     const lit=action==='switch_lamp' && t>.5 ? !state.lamp : state.lamp;
-    toggle.rotation.x=lit ? .31 : -.31;
-    glow.emissiveIntensity=lit ? 2.15 : .01;
-    lamp.intensity=lit ? .85 : 0;
-    roomLight.intensity=lit ? 5.4 : .065;
-    sky.color.copy(dusk).lerp(white,day);
-    stars.opacity=1-day;
-    ambient.color.copy(twilight).lerp(daylight,day);
-    ambient.intensity=.78+day*.81+(lit ? .42*(1-day) : 0);
-    sunLight.intensity=.55+day*1.52;
-    sunLight.color.copy(moon).lerp(sunshine,day);
-    fill.intensity=.17+day*.35+(lit ? .57*(1-day) : 0);
+    const room=state.room ?? empty,styling=action==='style_room';
+    const target=styling ? state.roomTarget ?? room : room;
+    const nextLit=styling ? state.lampTarget ?? lit : lit;
+    const blend=styling ? ease(t) : 0;
+    toggle.rotation.x=THREE.MathUtils.lerp(lit ? .31 : -.31,nextLit ? .31 : -.31,blend);
+    surfaces(room,target,blend);
+    lighting(room,target,blend,lit,nextLit,day);
   }
   update({},0);
   function dispose(){

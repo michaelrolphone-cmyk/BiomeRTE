@@ -42,6 +42,7 @@ class Resident:
         self.stop=threading.Event()
         self.screen=self.frame=self.eye=None
         self.screen_at=self.eye_at=0
+        self.eye_revision=None
         self.brain={'status':'off'}
         self.rig='waiting'
         self.cycle=None
@@ -125,8 +126,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,service.screen,'image/png')
             return self.reply(404,{'error':'display asleep'})
         if get and p=='/api/camera.jpg':
-            if w.fresh(now) and service.frame:
-                return self.reply(200,service.frame,'image/jpeg')
+            with w.lock:
+                frame = service.frame if w.fresh(now) else None
+            if frame: return self.reply(200,frame,'image/jpeg')
             return self.reply(503,{'error':'no fresh camera frame'})
         if role in ('owner','renderer'):
             if get and p.startswith('/model/') and p[7:] in [x+'.glb' for x in OUTFITS]:
@@ -140,10 +142,15 @@ class Handler(BaseHTTPRequestHandler):
             b=self.body(1500000)
             if not b.startswith(b'\xff\xd8') or not b.endswith(b'\xff\xd9'): raise ValueError('JPEG required')
             with w.lock:
+                # JPEG encoding runs asynchronously. Discard late frames
+                # captured before the current room change settled.
+                revision = self.headers.get('X-Room-Revision', 'base')
+                if revision != w.s['roomRevision']: return self.reply()
                 service.rig=self.headers.get('X-Rig','stand-in')[:40]
                 if p=='/api/eye':
                     service.eye=b
                     service.eye_at=now
+                    service.eye_revision=revision
                 else:
                     service.frame=b
                     w.frame_seen=now

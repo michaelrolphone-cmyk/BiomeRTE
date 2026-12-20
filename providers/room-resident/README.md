@@ -12,6 +12,23 @@ This optional provider runs a second local assistant in a persistent bedroom. It
 
 A text from the owner interrupts waiting or sleeping. It becomes a notification immediately. The model receives its contents after a read acknowledgement. A pending model response is discarded if the owner pauses or another message arrives during inference. An unanswered outbound message starts a configurable interval before another spontaneous text. The next incoming message opens a new turn.
 
+## Room colors and lighting
+
+She can choose a look herself or respond to a text such as “Make the walls lavender and dim the vanity to 25%. Leave the other lights alone.” Open **Activity** to see the target during a transition and the saved values afterward. You can ask her to undo her last decorating change or restore the original room.
+
+The model can choose `style_room` from anywhere, including in bed and while Android is offline. With the `custom` target she supplies one entry per change, in any order. For example, this choice leaves the vanity, daylight and all other surfaces alone.
+
+```json
+{"action":"style_room","target":"custom","text":"","intent":"Get ready for the evening","room":[{"stringColor":"#6044ff"},{"ceiling":0},{"bedding":"#17412e"}]}
+```
+
+- `walls`, `paneling`, `bedding`, `curtains` and `rug` accept six-digit hex colors or `original` for that surface.
+- `ceilingColor`, `vanityColor` and `stringColor` each control a light group. Set `ceiling`, `vanity` or `string` to 0–100% for brightness. The vanity switch and `power` control all three groups while preserving their settings. Setting positive brightness wakes the master switch unless the choice explicitly keeps it off.
+- `daylight` admits 0–100% of the available outdoor light, which varies with local time. A small ambient contribution keeps the scene legible in darkness.
+- The `previous` and `original` targets take no edits. They restore the previous settings or the initial room, including master power.
+
+The world validates the entire choice before beginning a 3.2-second hand gesture and fade. Both endpoints survive pause and restart. Materials and lights are shared by the mirrors, observer, eyes and handset. Once a change settles, older camera frames cannot replace the new view. Saved photos retain their original appearance.
+
 ## Run on an Apple Silicon Mac
 
 From a separate checkout of BiomeRTE, use Python 3.10+, Node and npm, Chrome and an authenticated local LM Studio server with a vision-capable model. The default model is `qwen3.5-9b` on loopback port 1234. The token, when used, belongs in `~/.local/share/biome-lmstudio/api-token`. The model scheduler is loaded from `~/.local/share/biome-model-runtime`. No model credentials or personal assets belong in Git.
@@ -71,7 +88,7 @@ An optional `data/resident.json` changes the next decision without restarting th
 ```sh
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s android -v
-node --test tests/body.test.mjs
+node --test tests/*.test.mjs
 bash android/app/test.sh
 ```
 

@@ -142,3 +142,16 @@ test('gaze follows the display and the tapping hand clears the view after a swip
     assert.equal(get('RightPointer').visible,progress<1);
   }
 });
+
+test('room gesture uses the free hand and settles back without moving the phone',()=>{
+  for(const posture of ['standing','sitting','lying']){
+    const state={...bed,posture,phoneHeld:posture!=='lying'};
+    update({...state,action:'wait'},1);
+    const rest=point(get('RightHand')),lens=point(phone);
+    update({...state,action:'style_room',progress:.5},1);
+    assert.ok(rest.distanceTo(point(get('RightHand')))>.12);
+    near(lens,point(phone));
+    update({...state,action:'style_room',progress:1},1);
+    near(rest,point(get('RightHand')));
+  }
+});
