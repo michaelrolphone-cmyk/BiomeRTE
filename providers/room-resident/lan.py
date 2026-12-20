@@ -38,8 +38,8 @@ PORT = 18766
 UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css'}
-GET = {'/model/portrait.gz', '/api/state', '/api/thread', '/api/screen.png'}
-POST = {'/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval'}
+GET = {'/api/play-terms', '/model/portrait.gz', '/api/state', '/api/thread', '/api/screen.png'}
+POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control', '/api/phone-approval'}
 
 
 def local_interface(ip, mask):
@@ -176,6 +176,8 @@ def owner_route(verb, path):
     if verb == 'GET':
         if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
             return 'static'
+        if re.fullmatch(r'/api/memory(?:\?q=(?:[a-zA-Z0-9_.~+!*()-]|%[0-9a-fA-F]{2}){0,480})?',path):
+            return 'owner'
         if path in GET or re.fullmatch(r'/api/image/[1-9][0-9]{0,18}|/model/(rose|sage|indigo)\.glb', path):
             return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'

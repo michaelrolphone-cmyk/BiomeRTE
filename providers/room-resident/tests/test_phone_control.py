@@ -128,6 +128,87 @@ class AndroidControl(unittest.TestCase):
         self.assertIsNone(self.w.handset(dict(sensitive,view='b'*64),9)['command'])
         self.assertIn('changed',self.w.s['last'])
 
+    def test_play_handles_search_listing_and_install_as_distinct_actions(self):
+        incoming=dict(UI,device='play',apps=[*APPS,phone_control.PLAY])
+        self.w.handset(incoming,0.)
+        self.assertIn('store',self.w.choices(1)['phone'])
+        for data in ({'text':' '}, {'text':'A', 'package':'com.example.one'}, {'text':'a\nb'}, {'text':'a'*121}):
+            self.assertRaises(ValueError,self.gesture,'store',**data)
+        uid=self.gesture('store',text='  Music & News  ')
+        cmd=self.w.handset(incoming,3.)['command']
+        self.assertEqual(cmd['input'],{'text':'Music & News'})
+        self.w.ack(dict(id=uid,ok=True),4.)
+        listing=dict(incoming,package=phone_control.PLAY,view='c'*64,
+                     nodes=[dict(label='Install',x=400,y=250)])
+        self.w.handset(listing,5.)
+        self.assertEqual(self.w.observe(5)['android']['device'],'play')
+        self.assertNotIn('org.example.app',self.w.observe(5)['android']['apps'])
+        tap=self.w.begin(dict(action='phone',target='tap',view=listing['view'],
+                              input={'x':400,'y':250}),5.)
+        self.assertIn('Install',self.w.snapshot(7.)['phoneApproval']['summary'])
+        self.assertIsNone(self.w.handset(listing,8.)['command'])
+        self.w.approve(dict(id=tap,allow=True),9.)
+        self.assertEqual(self.w.handset(listing,11.)['command']['id'],tap)
+        self.w.ack(dict(id=tap,ok=True),12.)
+        self.w.handset(listing,14.)
+        self.assertNotIn('org.example.app',self.w.observe(14.)['android']['apps'])
+        self.w.handset(dict(listing,apps=[*listing['apps'],'org.example.app']),16.)
+        self.assertIn('org.example.app',self.w.observe(16.)['android']['apps'])
+
+    def test_binding_handles_dynamic_labels_during_inference_and_reach(self):
+        button=dict(label='Search',x=400,y=140)
+        ticker=dict(label='33 seconds',x=200,y=800)
+        base=dict(UI,surface='c'*64,nodes=[button,ticker])
+        old=phone_control.observation(base)
+        update=phone_control.observation(dict(base,view='d'*64,nodes=[button,dict(ticker,label='31 seconds')]))
+        decision=dict(target='tap',input={'x':400,'y':140})
+        v=phone_control.decision_view(old,update,decision)
+        self.assertEqual(v,'d'*64)
+        plan=phone_control.plan(update,dict(decision,view=v))
+        self.assertNotIn('Search',json.dumps(plan))
+        mid=dict(plan,target='tap')
+        after=phone_control.observation(dict(base,view='e'*64,nodes=[button,dict(ticker,label='23 seconds')]))
+        self.assertTrue(phone_control.rebind(mid,after))
+        self.assertEqual(mid['view'],'e'*64)
+        self.assertEqual(mid['input'],decision['input'])
+        manual=dict(phone_control.plan(update,dict(decision,view=v),owner=True),target='tap')
+        self.assertFalse(phone_control.rebind(manual,after))
+
+    def test_interruption_between_vision_and_dispatch_still_needs_fresh_exact_target(self):
+        button=dict(label='Search',x=400,y=140)
+        ticker=dict(label='33 seconds',x=200,y=800)
+        base=dict(UI,surface='c'*64,nodes=[button,ticker])
+        self.w.handset(base,0.)
+        action=dict(action='phone',target='tap',view=VIEW,input={'x':400,'y':140})
+        uid=self.w.begin(action,1.)
+        failed_sample=dict(base,view='d'*64,blocked='unavailable',sensitive=True)
+        self.assertIsNone(self.w.handset(failed_sample,3.)['command'])
+        self.assertEqual(self.w.s['activity']['id'],uid)
+        fresh=dict(base,view='e'*64,nodes=[button,dict(ticker,label='23 seconds')])
+        cmd=self.w.handset(fresh,4.)['command']
+        self.assertEqual(cmd['id'],uid)
+        self.assertEqual(cmd['view'],fresh['view'])
+        self.assertEqual(cmd['input'],action['input'])
+        self.assertIsNone(self.w.handset(fresh,5.)['command'])
+
+    def test_binding_rejects_replaced_moved_sensitive_or_approved_controls(self):
+        button=dict(label='Search',x=400,y=140)
+        base=dict(UI,surface='c'*64,nodes=[button])
+        old=phone_control.observation(base)
+        decision=dict(target='tap',input={'x':400,'y':140})
+        for changes in [dict(surface='f'*64),dict(package='com.example.other'),
+                        dict(nodes=[dict(button,x=401)]),dict(nodes=[dict(button,label='Install')]),
+                        dict(nodes=[button,dict(button,label='Confirm')]),
+                        dict(sensitive=True),dict(physical=True),dict(surface=None)]:
+            update=phone_control.observation(dict(base,view='d'*64,**changes))
+            with self.subTest(**changes),self.assertRaises(ValueError):
+                phone_control.decision_view(old,update,decision)
+        protected=phone_control.observation(dict(base,nodes=[dict(button,label='Install')]))
+        pending=dict(phone_control.plan(protected,dict(decision,view=VIEW)),target='tap')
+        self.assertTrue(pending['approval'])
+        pending['approval']=''
+        self.assertFalse(phone_control.rebind(pending,dict(protected,view='f'*64)))
+
     def test_reject_arbitrary_and_stale_input(self):
         for target,inputs in [('install',dict(package='com.random.app')),('open',dict(package=';echo test')),
                     ('store',dict(package=APPS[1])),('browse',dict(url='http://example.org')),

@@ -14,9 +14,10 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 import brain
+from play_setup import Setup
 from world import World, OUTFITS
 
 HERE=Path(__file__).resolve().parent
@@ -38,6 +39,7 @@ class Resident:
         self.data=data
         data.mkdir(exist_ok=True,parents=True,mode=0o700)
         self.keys={k:token(data,k) for k in ('owner','phone','renderer')}
+        self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
         model=data/'models'/'portrait.gz'
         manifest=model.with_suffix('.sha256')
@@ -67,8 +69,12 @@ class Resident:
         return None
 
     def clock(self):
+        export_at=0
         while not self.stop.wait(.05):
             self.world.tick(time.time())
+            if time.monotonic()>=export_at:
+                with self.world.lock: self.world.vault.export()
+                export_at=time.monotonic()+4
     def monitor(self,port):
         exe=os.environ.get('CHROME') or (str(CHROME) if CHROME.exists() else shutil.which('chromium') or shutil.which('google-chrome'))
         if not exe:
@@ -160,6 +166,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.file(service.data/'models',p[7:])
             if get and p=='/api/state':
                 state=w.snapshot(now)
+                if role=='owner' and service.play: state['playSetup']=service.play.public()
                 state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
@@ -209,6 +216,25 @@ class Handler(BaseHTTPRequestHandler):
                 row=w.db.execute('SELECT image FROM photos JOIN messages ON messages.photo=photos.id WHERE messages.id=?',(int(p.split('/')[-1]),)).fetchone()
             return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
         if role=='owner':
+            if service.play and service.play.version:
+                if get and p=='/api/play-terms':
+                    if service.play.version!=service.play.digest(): raise ValueError('Setup changed')
+                    return self.reply(200,service.play.terms.read_bytes(),'text/plain; charset=utf-8')
+                if verb=='POST' and p=='/api/play-setup':
+                    service.play.request(self.data())
+                    return self.reply()
+            if get and p=='/api/memory':
+                qs=parse_qs(urlsplit(self.path).query,keep_blank_values=True,max_num_fields=1)
+                term=qs.get('q',[''])[0]
+                if len(term)>120 or set(qs)-{'q'}: raise ValueError('Use a short search')
+                with w.lock: matches=w.vault.search(term)
+                return self.reply(200,matches)
+            if verb=='POST' and p=='/api/phone-goal':
+                decision=self.data()
+                with w.lock:
+                    w.phone_goal(decision,time.time())
+                    service.epoch+=1
+                return self.reply()
             if get and p=='/api/thread':
                 with w.lock: thread=w.thread()
                 return self.reply(200,thread)
@@ -219,7 +245,10 @@ class Handler(BaseHTTPRequestHandler):
                 w.manual(self.data(),time.time())
                 return self.reply()
             if verb=='POST' and p=='/api/phone-approval':
-                w.approve(self.data(),time.time())
+                decision=self.data()
+                with w.lock:
+                    w.approve(decision,time.time())
+                    service.epoch+=1
                 return self.reply()
             if verb=='POST' and p=='/api/pause':
                 paused=self.data().get('paused')
@@ -272,5 +301,6 @@ def main():
         server.shutdown()
         server.server_close()
         with app.world.lock,app.world.db: app.world.persist()
+        with app.world.lock: app.world.vault.export()
 
 if __name__=='__main__': main()

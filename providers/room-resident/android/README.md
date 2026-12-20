@@ -1,6 +1,6 @@
 # The Android handset
 
-The phone runs Android 14 and a signed native app. Private texts and photos travel through a single room correspondent. There is no carrier SMS subscription. The Android display comes from `adb exec-out screencap -p` and is uploaded to the room for the handset texture. The app's active screen, compose field and photo preview are real Android views.
+Choose the [Android 15 Google Play emulator](PLAY.md), the Android 14 Docker guest or a [dedicated USB phone](PHYSICAL.md). Each uses the signed native Room app. Private texts and photos travel through a single room correspondent. There is no carrier SMS subscription. The Android display comes from `adb exec-out screencap -p` and is uploaded to the room for the handset texture. The app's active screen, compose field and photo preview are real Android views.
 
 ## Using other apps
 
@@ -14,7 +14,7 @@ When she picks up the phone, she can choose one `phone` action at a time. For ex
 
 She can launch apps, visit a public HTTPS address, interact with controls by tapping, holding or swiping, type printable ASCII in an editable field, or use navigation and keyboard keys. Coordinates run from 0 to 1000 on each axis from the upper left. The app checks the foreground and view identity before dispatch. A touch receipt means Android accepted the input. Look at the next screen for the result. Ambiguous outcomes time out without replaying the gesture. A native message or photo action brings Room back.
 
-The virtual phone has an installer for F-Droid, FOSS Browser, Fennec, Fossify Calculator and Fossify Notes. Only version-pinned releases with a matching size and SHA-256 are installed this way. F-Droid provides additional downloads through the Android UI. Android may require confirmation. Google Play is offered only if actually installed. A web page can still require an account, phone verification, device checks or additional browser capabilities.
+The virtual phone has an installer for F-Droid, FOSS Browser, Fennec, Fossify Calculator and Fossify Notes. Only version-pinned releases with a matching size and SHA-256 are installed this way. F-Droid provides additional downloads through the Android UI. Android may require confirmation. Google Play is offered only when the launcher is detected. Use `store` with `input.text` to search by app name or `input.package` to open a listing. A signed-in owner account and a compatible device may be required. A web page can still require an account, phone verification, device checks or additional browser capabilities.
 
 Open **Android** to review a pending action or **Pause** to take over. Tap or swipe the display, enter text, open an app, or install a verified app. **Resume** gives control back. The bridge withholds screens with detected password and verification fields. Private screens require direct device interaction. Label-based confirmation checks have limits, especially on custom-drawn or translated screens. Use a dedicated handset without personal accounts or payment credentials. The separate [USB launcher](PHYSICAL.md) requires an explicitly selected device. Disconnect the virtual phone first.
 

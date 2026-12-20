@@ -10,6 +10,8 @@ import uuid
 from datetime import datetime
 
 import performance
+import vault
+import phone_tasks as tasks
 import phone_control as android
 from room_style import ORIGINAL, apply_style, plan_style
 
@@ -23,7 +25,7 @@ PLACES = {
 }
 # Inflated footprint includes a 24 cm radius on each side.
 BED = (-3, -.78, -2.5, .08)
-DURATION = dict(sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
+DURATION = dict(memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
                 close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
 NATIVE = {'read', 'text', 'photo'}
@@ -62,6 +64,8 @@ def initial(t):
 def _physical(s,online=True,render=True):
     a={'wait':[], 'look':list(PLACES)} if s['posture']!='lying' else {'sleep':[],'sit':[]}
     # A room gesture is available anywhere, even when the phone is offline.
+    a['memory']=vault.OPS
+    if (s.get('phoneTask') or {}).get('status')=='active': a['phone_result']=['complete','help']
     a['style_room'] = ['custom', 'original']
     if s.get('priorStyle'): a['style_room'].append('previous')
     if s['posture']=='lying': return a
@@ -228,12 +232,16 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview')}
     result['room'] = s['room'].copy()
     result.pop('priorStyle', None)
     dt=datetime.fromtimestamp(now).astimezone()
     result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
                   action='wait',target='',progress=0.,actionId='',moving=False)
+    result['phoneTask']=tasks.public(s.get('phoneTask'))
+    review=s.get('pendingReview')
+    if review and not review.get('approved'):
+        result['phoneApproval']=dict(id=review['id'],summary=review['approval'])
     if not a: return result
     if 'joints' in a: result['joints']=a['joints']
     if a['action']=='phone':
@@ -262,6 +270,7 @@ def reduce_motion(s,now):
         return (k+' '+t).strip()
     p=sample(s,now)
     for name in ('x','z','yaw','distance'): s[name]=p[name]
+    if k=='memory': return 'memory '+a.get('noteResult',t)
     if k in ('sit','stand','lie'):
         s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
         s['yaw']=PI/2
@@ -319,6 +328,13 @@ class World:
                     adapt(phase['before'])
                     m=phase['motion']
                     if m['action']=='change': m['target']=mapping.get(m['target'],m['target'])
+        self.vault=vault.Vault(self.db,path)
+        if a and a['action']=='phone' and not self.s.get('phoneTask'):
+            # Retain an outstanding pre-upgrade decision. Never reissue it.
+            t=self.s['phoneTask']=tasks.fresh(now,'Continue phone activity',request=self.s['readThrough'])
+            a['goalId']=t['id']
+            if a.get('approval'):
+                tasks.update(t,now,'waiting','Review the pending action','Open Android to approve or decline.')
         self.device=android.Handset()
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
@@ -346,7 +362,10 @@ class World:
     def choices(self,now):
         a=affordances(self.s,self.online(now),self.fresh(now))
         ui=self.device.current(now)
-        if ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual:
+        t=self.s.get('phoneTask') or {}
+        held=t.get('status') in ('blocked','waiting','cancelled') and t.get('request',0)>=self.s['readThrough']
+        if (ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual
+                and not self.s.get('pendingReview') and not held and not t.get('proof')):
             a['phone']=android.targets(ui)
         if 'text' in a:
             # Conversation is turn-based. Let the other person reply before
@@ -370,17 +389,17 @@ class World:
                     raise ValueError('already sent that message')
             if a['action']=='text' and d.get('attach') and not s['photoId']:
                 raise ValueError('take a photo before attaching one')
+            if a['action']=='phone_result':
+                tasks.valid_result(s['phoneTask'],d,self.device.current(now))
+            note=self.vault.apply(d,now)
+            if note: a['noteResult']=note
+            tasks.begin(s,d,a,self.device.current(now),now)
+            if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
             s['activity']=a
             s["lastStarted"]={"id":a["id"],"action":a["action"]}
-            for key,n in [('intent',220),('remember',350)]:
-                v=d.get(key,'')
-                if not isinstance(v,str) or not v.strip(): continue
-                if key=='intent': s[key]=v[:n]
-                else:
-                    if self.db.execute('SELECT 1 FROM memories WHERE note=? LIMIT 1',(v[:n],)).fetchone(): continue
-                    self.db.execute('INSERT INTO memories(stamp,note) VALUES(?,?)',(now,v[:n]))
-                    self.db.execute('DELETE FROM memories WHERE id <= (SELECT max(id)-2048 FROM memories)')
+            intent=d.get('intent')
+            if isinstance(intent,str) and intent.strip(): s['intent']=intent[:220]
             self.persist()
             return a['id']
 
@@ -397,6 +416,13 @@ class World:
         # browse". Bind workflow completion to the same durable ID instead.
         a=s['activity']
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
+        if a['action']=='read' and not error:
+            incoming=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(s['readThrough'],)).fetchone()
+            if incoming and tasks.request(s,incoming[0],now): tasks.learn(s.get('phoneTask'),self.vault,now)
+        if tasks.finish(s,a,now,error):
+            tasks.learn(s.get('phoneTask'),self.vault,now)
+        if not error and a['action'] in ('change','dance','hair','style_room','pose'):
+            self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
         s['activity']=None
         self.persist()
@@ -409,13 +435,31 @@ class World:
             a=s['activity']
             if s['paused']: return
             s['clock']+=dt
+            t=s.get('phoneTask')
+            pending=s.get('pendingReview')
+            if pending and now>=pending['expires']:
+                self._drop_review(now,'Review expired. Check Android and resume.')
+            if t and t.get('proof') and now-t['proof']['at']>25:
+                tasks.block(t,now,'No fresh screen after input. Check the phone before retrying.')
+                tasks.learn(t,self.vault,now)
+                self.persist()
+            if t and t['status']=='active' and not a and now-t['updated']>180:
+                tasks.block(t,now,'No recent progress. Check the phone and resume when ready.')
+                tasks.learn(t,self.vault,now)
+                self.persist()
             resting=a and a['action']=='sleep'
             s['energy']=min(1,max(0,s['energy']+dt*(1/27000 if resting else -1/63000)))
             if a and now>=a['start']+a['duration']:
                 if a['action'] not in PHONE: self.finish(now)
                 elif a['action']=='phone':
-                    timeout = 600 if a['approval'] else (300 if a['target']=='install' else 45)
-                    if now > a['start']+a['duration']+timeout:
+                    timeout=300 if a['target']=='install' else 45
+                    if a.get('approval') and not a['issued'] and now>=a['start']+8:
+                        # Separate review from the movement. Approval is bound to the
+                        # original screen and expires without ever sending input.
+                        s['pendingReview']=dict(a,expires=now+600)
+                        a['parked']=True
+                        self.finish(now,'awaiting Android review')
+                    elif now > a['start']+a['duration']+timeout:
                         self.finish(now,'Android confirmation timed out. Check the screen.')
                 elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
                 elif not a['issued'] and (a['action']!='photo' or (self.fresh(now) and self.frame_action==a['id'])):
@@ -435,6 +479,7 @@ class World:
                     raise ValueError('Wait for Android to finish')
                 self.device.complete('Manual control ended')
             if paused:
+                if self.s.get('pendingReview'): self._drop_review(now,'Manual control. Check the phone before resuming.')
                 if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
                 self.s['pauseTime']=now
             elif a: a['start']+=now-self.s['pauseTime']
@@ -454,6 +499,7 @@ class World:
             a=self.s['activity']
             if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
             if a and a.get('approval'): self.finish(now,'New message while awaiting approval')
+            if self.s.get('pendingReview'): self._drop_review(now,'Incoming message interrupted review. Check Android first.')
             return i
 
     def thread(self,read_only=False):
@@ -462,9 +508,72 @@ class World:
                 WHERE sender='resident' OR id<=? ORDER BY id DESC LIMIT 60""",(top,)).fetchall()
         return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],'photo':bool(r[4])} for r in reversed(rows)]
 
+    def _drop_review(self,now,reason):
+        self.s.pop('pendingReview',None)
+        t=self.s.get('phoneTask')
+        if t:
+            tasks.block(t,now,reason)
+            tasks.learn(t,self.vault,now)
+        self.persist()
+
+    def phone_goal(self,data,now):
+        with self.lock,self.db:
+            self.tick(now)
+            t=self.s.get('phoneTask')
+            a=self.s['activity']
+            if not t or data.get('id')!=t['id'] or data.get('action') not in ('cancel','resume'):
+                raise ValueError('Expired phone objective')
+            if t['status'] in ('done','cancelled'): raise ValueError('Goal finished')
+            if data['action']=='resume':
+                if t['status']!='blocked' or self.s.get('pendingReview'):
+                    raise ValueError('Review the current step')
+                tasks.resume(t,now)
+                t['request']=self.s['readThrough']
+            else:
+                self.s.pop('pendingReview',None)
+                tasks.update(t,now,'cancelled','Cancelled by owner')
+                t.pop('proof',None)
+                t['request']=self.s['readThrough']
+                if a and a.get('goalId')==t['id'] and not a['issued']: self.finish(now,'Owner cancelled')
+            if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
+            tasks.learn(t,self.vault,now)
+            self.persist()
+
+    def approved_action(self,now):
+        # Only called after the previous BPMN effect settled and before inference.
+        with self.lock,self.db:
+            s=self.s
+            review=s.get('pendingReview')
+            if not review or not review.get('approved') or s['paused'] or s['activity']: return
+            ui=self.device.current(now)
+            if (not s['phoneHeld'] or not ui or ui['view']!=review['view'] or self.latest()>s['readThrough']
+                    or now>=review['expires']):
+                self._drop_review(now,'Screen changed. Inspect it before resuming.')
+                return
+            a=dict(review,id=uuid.uuid4().hex,start=now,approval='')
+            s.pop('pendingReview')
+            s['turns']+=1
+            s['activity']=a
+            s['lastStarted']=dict(id=a['id'],action='phone')
+            tasks.update(s['phoneTask'],now,'active','Performing reviewed action')
+            self.persist()
+            return a
+
     def approve(self, decision, now):
         with self.lock,self.db:
             self.tick(now)
+            pending=self.s.get('pendingReview')
+            if pending:
+                if (pending.get('approved') or pending['id']!=decision.get('id')
+                        or type(decision.get('allow')) is not bool): raise ValueError('Approval expired')
+                ui=self.device.current(now)
+                if not decision['allow']: self._drop_review(now,'Owner declined. Wait for new instructions.')
+                elif not ui or ui['view']!=pending['view']: self._drop_review(now,'Screen changed before approval.')
+                else:
+                    pending['approved']=True
+                    if (self.s['activity'] or {}).get('action') in ('wait','sleep'): self.finish(now)
+                    self.persist()
+                return
             a = self.s['activity']
             if (not a or not a.get('approval') or decision.get('id')!=a['id']
                     or type(decision.get('allow')) is not bool):
@@ -476,6 +585,7 @@ class World:
                 self.finish(now,'Screen changed before approval')
             else:
                 a.update(approval='',start=now)
+                tasks.update(self.s['phoneTask'],now,'active','Performing reviewed action')
                 self.persist()
 
     def manual(self, data, now):
@@ -491,6 +601,14 @@ class World:
             dev=self.device
             dev.update(data,now)
             a=self.s['activity']
+            pending=self.s.get('pendingReview')
+            if pending and dev.ui.get('blocked')!='unavailable' and pending['view']!=dev.ui['view']:
+                self._drop_review(now,'Screen changed before approval. Check the new screen.')
+            t=self.s.get('phoneTask')
+            if (not self.s['paused'] and (not a or a['action'] not in PHONE|{'phone_result'})
+                    and tasks.inspect(t,dev.ui,now)):
+                tasks.learn(t,self.vault,now)
+                self.persist()
             if self.s['paused']:
                 a=dev.manual
             elif a and a['action'] in NATIVE:
@@ -498,7 +616,9 @@ class World:
                 return dict(command=None)
             if a and a['action']=='phone' and not a['issued']:
                 manual=a is dev.manual
-                if dev.ui['view']!=a['view']:
+                if dev.ui.get('blocked')=='unavailable' and a['target'] not in ('back','home'):
+                    return dict(command=None)
+                if not android.rebind(a,dev.ui):
                     if manual: dev.complete('Screen changed. Try again.')
                     else: self.finish(now,'Android view changed. Look again.')
                 elif not a['approval'] and (manual or now>=a['start']+a['duration']):
@@ -565,9 +685,10 @@ class World:
             p=self.snapshot(now)
             p.pop('roomRevision')
             p.pop('handset',None)
+            p.pop('phoneApproval',None)
             ui=self.device.current(now)
             if ui and 'phone' in p['available']:
-                p['android']={k:v for k,v in ui.items() if k!='view'}
+                p['android']={k:v for k,v in ui.items() if k not in ('view','surface')}
             visible=[]
             for name,(x,z,h) in PLACES.items():
                 dx,dz=x-p['x'],z-p['z']
@@ -577,15 +698,18 @@ class World:
             p['localTime']=datetime.fromtimestamp(now).astimezone().isoformat(timespec='minutes')
             p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
             p['conversation']=self.thread(True)[-16:]
-            # Recall older notes by shared terms as well as recent events.
-            notes=self.db.execute('SELECT stamp,note FROM memories ORDER BY id DESC LIMIT 2048').fetchall()
-            def terms(text):
-                return set(re.findall(r'\w{4,}',text.casefold()))-{'that','this','with','from','what','about','have','will','they','into','your'}
-            words=terms(p['intent']+' '+' '.join(item['text'] for item in p['conversation'][-3:]))
-            ranked=sorted(((len(words & terms(note)),-i,(t,note)) for i,(t,note) in enumerate(notes[8:])),reverse=True)
-            older=[v for score,i,v in ranked[:4] if score>0]
-            p['memories']=[dict(when=datetime.fromtimestamp(t).isoformat(timespec='minutes'),note=n)
-                           for t,n in sorted(older+list(map(tuple,notes[:8])))]
+            task=self.s.get('phoneTask') or {}
+            if task:
+                p['phoneTask']['recent']=task.get('history',[])
+                p['phoneTask']['checking']=bool(task.get('proof'))
+                if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
+                    row=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(task['request'],)).fetchone()
+                    if row:p['phoneTask']['requestText']=row[0]
+            # Index only authored notes and milestones. The incoming message
+            # becomes a query only after Android acknowledges the read.
+            words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from']=='owner']
+            query=' '.join([*words[:1],task.get('goal',''),p['intent'],*words[1:]])
+            p['memories']=self.vault.recall(query)
             here=min(PLACES,key=lambda n:math.hypot(PLACES[n][0]-p['x'],PLACES[n][1]-p['z']))
             p['near']=here
             p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])

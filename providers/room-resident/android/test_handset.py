@@ -1,7 +1,9 @@
 """No real handset or private conversation is required."""
 import json
 import shlex
+import shutil
 import struct
+import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
@@ -69,6 +71,44 @@ class AndroidInput(unittest.TestCase):
         self.assertEqual(handset.observation(device, handset.APP+"/.MainActivity", PNG)["nodes"], [])
         device.assert_not_called()
 
+    def test_incidental_system_status_changes_do_not_change_the_ui(self):
+        status = b'<node package="com.android.systemui" resource-id="android:id/battery" text="66%" bounds="[0,0][50,90]"/>'
+        xml = UI.replace(b'</hierarchy>', status+b'</hierarchy>')
+        frame=handset.observation(Mock(return_value=xml),ACTIVITY,PNG)
+        update=handset.observation(Mock(return_value=xml.replace(b"66%",b"65%")),ACTIVITY,
+                                   PNG[:24]+b"animated pixels"+bridge.PNG_END)
+        self.assertEqual(frame["view"], update["view"])
+        self.assertEqual(frame["surface"], update["surface"])
+        changed=handset.observation(Mock(return_value=xml),BROWSER+"/.Other",PNG)
+        self.assertNotEqual(frame["surface"], changed["surface"])
+        moved=handset.observation(Mock(return_value=xml.replace(b"[580,440]",b"[580,640]")),ACTIVITY,PNG)
+        self.assertNotEqual(frame["view"], moved["view"])
+
+    def test_private_authentication_and_transient_ui_failure_are_distinct(self):
+        device=Mock(return_value=UI)
+        for component in ("com.google.android.gms/.auth.login.LoginActivity",
+                          "com.android.settings/.accounts.AddAccountSettings"):
+            state=handset.observation(device,component,None)
+            self.assertTrue(state['sensitive'])
+            self.assertEqual(state['blocked'],'authentication')
+            self.assertFalse(state['nodes'])
+        device.assert_not_called()
+        device.return_value=UI.replace(b"Search",b"Email or phone")
+        self.assertEqual(handset.observation(device,ACTIVITY,PNG)['blocked'],'private')
+        device.return_value=b"ERROR: could not get idle state"
+        self.assertEqual(handset.observation(device,ACTIVITY,PNG)['blocked'],'unavailable')
+
+    def test_long_app_hierarchies_keep_late_controls_and_redact_hidden_secrets(self):
+        boxes=b"".join(b'<node resource-id="layout%d" bounds="[0,0][50,20]"/>' % n for n in range(60))
+        node=b'<node clickable="true" text="Install" bounds="[100,20][600,120]"/>'
+        xml=b'<hierarchy>'+boxes+node+b'</hierarchy>'
+        rows,private=handset.hierarchy(xml,720,1280)
+        self.assertFalse(private)
+        self.assertEqual(len(rows),48)
+        self.assertEqual(rows[0]['label'],'Install')
+        secret=xml.replace(b'</hierarchy>',b'<node password="true"/></hierarchy>')
+        self.assertEqual(handset.hierarchy(secret,720,1280),([],True))
+
     def test_dispatch_in_screen_pixels_and_literal_text(self):
         def action(target, **args):
             device = Mock(return_value=b"priority=0 isDefault=false\ncom.example.browser/.Launcher.Green\n")
@@ -90,6 +130,16 @@ class AndroidInput(unittest.TestCase):
         self.assertEqual(action("open", package=BROWSER)[-2:], ["-n", BROWSER+"/.Launcher.Green"])
         self.assertEqual(action("store", package=BROWSER)[-3:],
                          ["market://details?id="+BROWSER, "-p", handset.PLAY])
+        self.assertEqual(action("store", text="Music & News")[-3:],
+                         ["https://play.google.com/store/search?q=Music+%26+News&c=apps", "-p", handset.PLAY])
+        for bad in [dict(text=""),dict(text="bad\nquery"),dict(text="x"*121),
+                    dict(text="abc",package=BROWSER)]:
+            s=state()
+            s['apps'].append(handset.PLAY)
+            device=Mock()
+            with self.assertRaises(handset.Declined):
+                handset.perform(device,command("store",**bad),s)
+            device.assert_not_called()
 
     def test_launcher_result_must_belong_to_the_requested_app(self):
         for result in [b"No activity found", b"com.other/.Launcher", b"com.example.browser/.A; bad"]:
@@ -147,6 +197,76 @@ class Controller(unittest.TestCase):
                              for c in self.device.adb.call_args_list), 1)
         self.device.dispatch(dict(cmd, id="bb"), state(), "org.changed/.Other")
         self.assertFalse(self.device.receipt["ok"])
+
+    def test_play_search_requires_real_foreground_and_retries_only_receipt(self):
+        self.device.post = Mock()
+        s=state()
+        s['apps'].append(handset.PLAY)
+        cmd=command('store',text='Notes')
+        with patch.object(bridge.time,'sleep'), patch.object(handset,'focus',
+                side_effect=[ACTIVITY,ACTIVITY,handset.PLAY+'/.Main']):
+            self.device.dispatch(cmd,s,ACTIVITY)
+        self.assertTrue(self.device.receipt['ok'])
+        self.assertEqual(self.device.refresh_at,0)
+        self.device.post.side_effect=[OSError('lost receipt'),{}]
+        with patch.object(bridge.time,'sleep'), patch.object(handset,'focus',return_value=ACTIVITY):
+            with self.assertRaises(OSError):
+                self.device.dispatch(dict(cmd,id="bb"),s,ACTIVITY)
+            self.assertTrue(self.device.pending)
+            self.device.dispatch(dict(cmd,id="bb"),s,ACTIVITY)
+        self.assertFalse(self.device.receipt['ok'])
+        self.assertIn('foreground',self.device.receipt['error'])
+        inputs=[c.kwargs.get("stdin") for c in self.device.adb.call_args_list if c.args==('shell','sh')]
+        self.assertEqual(len(inputs),2)
+
+    def test_play_serial_guard_and_account_screen_are_private(self):
+        for serial in (None, "emulator-5553", "emulator-5586", "emulator-5557", "127.0.0.1:5555", "physical"):
+            with self.assertRaises(ValueError):
+                bridge.Handset("fake","play",serial)
+        phone=bridge.Handset("fake","play","emulator-5558")
+        self.addCleanup(phone.worker.shutdown)
+        self.assertFalse(phone.physical)
+        self.assertEqual(phone.serial,'emulator-5558')
+        phone.adb=Mock(side_effect=adb)
+        phone.activate()
+        actions=[c.args for c in phone.adb.call_args_list]
+        self.assertFalse(any('dismiss-keyguard' in args or 'grant' in args for args in actions))
+        self.assertIn(b'--es camera room',phone.adb.call_args.kwargs['stdin'])
+        phone.capture=Mock()
+        phone.screen=Mock()
+        phone.post=Mock(return_value={'command':None})
+        with patch.object(handset,'focus',return_value='com.google.android.gms/.auth.LoginActivity'):
+            phone.poll()
+        phone.capture.assert_not_called()
+        phone.screen.assert_not_called()
+        snapshot=phone.post.call_args.args[1]
+        self.assertEqual(snapshot["device"],"play")
+        self.assertEqual(snapshot["blocked"],"authentication")
+        self.assertEqual(snapshot["nodes"],[])
+
+    def test_large_phone_frame_without_encoder_still_publishes_accessible_controls(self):
+        frame=PNG[:-len(bridge.PNG_END)]+bytes(bridge.DISPLAY_LIMIT)+bridge.PNG_END
+        self.device.post=Mock(return_value={'command':None})
+        self.device.screen=Mock()
+        with patch.object(self.device,'capture',return_value=frame),patch.object(
+                bridge.subprocess,'run',side_effect=FileNotFoundError):
+            self.device.poll()
+        self.device.screen.assert_not_called()
+        snapshot=self.device.post.call_args.args[1]
+        self.assertNotEqual(snapshot['view'],state()['view'])
+        self.assertEqual(snapshot['nodes'],state()['nodes'])
+        self.assertEqual(snapshot['width'],720)
+
+    @unittest.skipUnless(shutil.which('ffmpeg'),'FFmpeg is optional')
+    def test_large_phone_frame_is_scaled_for_preview_only(self):
+        png=subprocess.check_output(['ffmpeg','-nostdin','-loglevel','error','-f','lavfi','-i',
+              'color=red:s=1440x2880','-frames:v','1','-c:v','png','-threads','1','-f','image2pipe','-'])
+        # Force the oversized branch with a low threshold on this simple solid frame.
+        with patch.object(bridge,'DISPLAY_LIMIT',len(png)-1):
+            preview=bridge.display_frame(png)
+        self.assertEqual(struct.unpack('>II',preview[16:24]), (640,1280))
+        s=handset.observation(adb,ACTIVITY,png)
+        self.assertEqual(handset.position(dict(x=1000,y=1000),'',s),['1439','2879'])
 
     def test_install_refreshes_inventory_and_acks_only_after_success(self):
         with patch.object(bridge, "catalog") as catalog:

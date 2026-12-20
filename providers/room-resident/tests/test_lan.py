@@ -114,6 +114,17 @@ class ProxyTests(unittest.TestCase):
                 self.assertEqual(self.call(path, role), (401, b''))
             self.assertEqual(self.call('/api/pause', role, '{"paused":false}'), (401, b''))
 
+    def test_notebook_and_goal_routes_are_owner_only(self):
+        for role in (None,'renderer','phone'):
+            for page in ['/api/memory?q=phone','/api/play-terms']:
+                self.assertEqual(self.call(page,role)[0],401)
+            for page in ['/api/phone-goal','/api/play-setup']:
+                self.assertEqual(self.call(page,role,body=b'{}')[0],401)
+        self.assertEqual(self.call('/api/memory?q=%23%31'),(200,b'[]'))
+        self.assertEqual(self.call('/api/memory?q=abc&x=y')[0],404)
+        self.assertEqual(self.call('/api/memory?q='+'Z'*121)[0],409)
+        self.assertEqual(self.call('/api/phone-goal',body=b'{}')[0],409)
+
     def test_only_browser_routes(self):
         for path in ['/api/phone', '/api/eye', '/api/lens', '/api/camera.jpg', '/api/ack',
                      '/api/capture/1', '/model/portrait.sha256', '/api/state?query', '/three/../app.js']:

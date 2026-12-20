@@ -16,6 +16,24 @@ A text from the owner interrupts waiting or sleeping. It becomes a notification 
 
 She can work across Android apps, including downloading verified apps and navigating a browser. Ask her to open the clock, use a calculator or look something up. The **Android** tab shows the device, the foreground package, controls for your review and manual takeover while paused. See [handset operation and limits](android/README.md#using-other-apps).
 
+### Google Play and progress
+
+[Set up the private Play phone](android/PLAY.md) to test the Room app on an official Google Play image for Apple Silicon. It runs in Android Emulator directly on the Mac, with separate device data. The Docker volume is preserved. The owner can also review the two SDK agreements from the Android panel if a trusted operator has staged them using `play_avd.py terms` and the signed Room APK is available in the private data directory. Setup uses a private SDK at `~/.local/share/biome-room/play-phone/sdk`. The listener is limited to the paired owner. SDK acceptance and authorizing a device switch are separate from Google account sign-in.
+
+Use `python3 android/play_signin.py` in the Mac GUI session for private sign-in. It pauses an active resident, takes the relay offline, and opens the same device without model screen access. Close the emulator window after signing in to restore the original service and pause setting. Keep passwords and verification codes out of messages and notes. App availability, regional restrictions and compatibility are determined by the Play service.
+
+The resident can search Play by app name or open an exact package listing. The Android tab shows the current objective, latest observation, reason for waiting and available controls. A launch requires the expected foreground. An installation needs fresh installed-package evidence. A general task can be marked complete when a visible label matches the model's reported evidence. This last check cannot independently verify an external service outcome.
+
+- Open **Android** to review a request. An unanswered review parks after eight seconds and expires after ten minutes. Pending input stays bound to the original screen. A new message, changed screen or manual takeover can invalidate the review.
+- After repeated unchanged screens, a repeating cycle, an uncertain dispatch or a private sign-in step, the resident can continue other activities. Inspect the blocker and choose **Resume** to reobserve or **Cancel** to abandon the objective. Neither option undoes an action that Android already received.
+- The active phone context is smaller than a room turn. It contains the objective, recent outcomes and the latest safe view. An observed success, failure or interruption survives a restart independently of the chat history.
+
+## Her notebook
+
+Open **Memory** in the paired owner view. Search by topic or follow a link to a related note. Try asking her to remember a preference, correct a note or recall a project. She can also choose to create, revise, link, recall and archive notes. Recent conversation supplies search terms after read acknowledgement. The model sees a bounded mix of related notes and recent experiences, including verified room and phone milestones. An old note never grants approval.
+
+The private SQLite database is authoritative. A searchable index uses FTS5 where available and falls back to token matches. The first upgrade imports the previous short memories once. Open `~/.local/share/biome-room/data/Memory` as an Obsidian vault to browse the generated Markdown and backlinks, beginning at `Home.md`. Local file edits are preserved but do not sync back. Make corrections through the resident. Raw screenshots, phone control labels and message transcripts are excluded from automatic notes. Filtering of model-authored notes is best effort. Treat the entire data directory as private.
+
 ## Room colors and lighting
 
 She can choose a look herself or respond to a text such as “Make the walls lavender and dim the vanity to 25%. Leave the other lights alone.” Open **Activity** to see the target during a transition and the saved values afterward. You can ask her to undo her last decorating change or restore the original room.

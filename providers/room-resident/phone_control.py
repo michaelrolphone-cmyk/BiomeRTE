@@ -1,9 +1,12 @@
 """A constrained Android display and input protocol shared by the resident and owner."""
+import hashlib
+import json
 import re
 import uuid
 from urllib.parse import urlsplit
 
 ROOM = 'org.biomerte.room'
+PLAY = 'com.android.vending'
 PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){1,16}')
 TOUCH = ('tap', 'hold', 'swipe')
 KEYS = ('back', 'home', 'enter', 'recent', 'delete')
@@ -18,7 +21,8 @@ SCHEMA = {'type':'object', 'additionalProperties':False, 'properties':{
 CONFIRM = re.compile(r'\b(buy|order|pay|checkout|subscribe|purchase|confirm|post|publish|send|'
                      r'share|upload|sign[ -]?up|register|create account|log[ -]?in|sign[ -]?in|'
                      r'uninstall|allow|install|grant|agree|accept|erase|delete|transfer|factory reset|'
-                     r'call|message|follow|like|enable|authorize|permission|approve)\b', re.I)
+                     r'call|message|follow|like|enable|authorize|permission|approve|start trial|'
+                     r'pre[ -]?register|redeem|subscribe|rent|free trial)\b|[$£€¥₹]\s*\d', re.I)
 
 
 def coordinate(n):
@@ -48,7 +52,15 @@ def observation(data):
             if not isinstance(n, dict) or not isinstance(n.get('label'), str): continue
             nodes.append(dict(label=n['label'][:100], x=coordinate(n.get('x')), y=coordinate(n.get('y')),
                               editable=bool(n.get('editable')), focused=bool(n.get('focused'))))
-    return dict(package=name, view=view, apps=packages(data.get('apps', [])),
+    surface = data.get('surface')
+    if not isinstance(surface,str) or not re.fullmatch('[a-f0-9]{64}',surface):
+        surface=None
+    device=data.get('device')
+    if device not in ('play','physical','redroid','kvm','tcg'): device='unknown'
+    blocked=data.get('blocked')
+    if blocked not in ('authentication','private','unavailable') or not sensitive: blocked=''
+    return dict(package=name, view=view, surface=surface, device=device, blocked=blocked,
+                apps=packages(data.get('apps', [])),
                 catalog=packages(data.get('catalog', [])), nodes=nodes, sensitive=sensitive,
                 internet=data.get('internet') is True, physical=data.get('physical') is True)
 
@@ -60,7 +72,7 @@ def targets(ui):
         menu.extend([*TOUCH,'type','delete','enter'])
     if ui['internet']:
         menu.append('browse')
-        if 'com.android.vending' in ui['apps']: menu.append('store')
+        if PLAY in ui['apps']: menu.append('store')
         if not ui['physical'] and set(ui['catalog'])-set(ui['apps']): menu.append('install')
     return menu
 
@@ -85,6 +97,12 @@ def clean_input(target, data, ui):
                 or '\\' in url):
             raise ValueError('Use a public HTTPS hostname')
         return dict(url=url)
+    if target == 'store' and 'text' in data:
+        query=data['text']
+        if (set(data)!={'text'} or not isinstance(query,str) or not query.isprintable()
+                or not 1 <= len(query.strip()) <= 120):
+            raise ValueError('Supply either input.text for a Play search or input.package for an exact listing')
+        return dict(text=query.strip())
     package = data.get('package')
     if not isinstance(package,str) or len(package)>180 or not PACKAGE.fullmatch(package):
         raise ValueError('Supply one Android package name')
@@ -101,13 +119,68 @@ def approval(ui, target, data):
             'com.google.android.permissioncontroller','com.android.packageinstaller','com.google.android.packageinstaller'):
         return 'Review '+target+' in '+ui['package']
     if target in ('tap','hold','enter'):
+        identified=False
         for n in ui['nodes']:
             if target != 'enter' and (abs(n['x']-data['x'])>145 or abs(n['y']-data['y'])>48): continue
+            identified=True
             if CONFIRM.search(n['label']):
                 return 'Review '+target+' on “'+n['label'][:65]+'” in '+ui['package']
+        if ui['package']==PLAY and not identified:
+            return 'Review '+target+' in Google Play (unidentified control)'
         if not ui['nodes'] and ui['package'] not in ('com.android.launcher3','com.android.systemui'):
             return 'Review '+target+' in '+ui['package']+' (no control labels)'
     return ''
+
+
+def _binding(ui, target, data):
+    """Hash just enough context to recognize a still-valid target.
+
+    An approval, manual gesture or physical device always needs its exact
+    view. Never store titles, editable contents or other screen text.
+    """
+    if ui['sensitive'] or ui['physical'] or not ui.get('surface') or approval(ui,target,data):
+        return None
+    if target in ('open','home','recent','store','browse'):
+        # These operations address a package or the system, not a point.
+        rows=[]
+    elif target=='tap':
+        # Only the center of a named control is eligible. Preserve all its
+        # neighbors, including a new prompt that overlays the intended tap.
+        rows=[n for n in ui['nodes'] if abs(n['x']-data['x'])<=160 and abs(n['y']-data['y'])<=68]
+        if not any(n['x']==data['x'] and n['y']==data['y'] and
+                   n['label'] not in ('','Button','Text field') for n in rows):
+            return None
+    else:
+        return None
+    payload=[ui.get('device'),ui['package'],ui['surface'],target,rows]
+    return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
+
+
+def rebind(action, ui):
+    """Never shift a coordinate. Ignore unrelated updates only for a known target."""
+    if not ui: return False
+    if action['view']==ui['view']: return True
+    if not action.get('binding') or action.get('approval') or action['target'] not in targets(ui):
+        return False
+    try:
+        data=clean_input(action['target'],action['input'],ui)
+    except ValueError:
+        return False
+    if action['binding']!=_binding(ui,action['target'],data):
+        return False
+    action['view']=ui['view']
+    return True
+
+
+def decision_view(before, after, decision):
+    """Link a slow inference to its observed control, never a replacement screen."""
+    if not before or not after:
+        raise ValueError('Android display unavailable. Observe the phone again.')
+    if before['view']==after['view']: return before['view']
+    action=dict(plan(before,dict(decision,view=before['view'])),target=decision.get('target'))
+    if not rebind(action,after):
+        raise ValueError('The Android view changed. Look again.')
+    return action['view']
 
 
 def plan(ui, decision, owner=False):
@@ -116,7 +189,10 @@ def plan(ui, decision, owner=False):
         raise ValueError('Android action unavailable on the current screen')
     if decision.get('view') != ui['view']: raise ValueError('The Android view changed. Look again.')
     data = clean_input(action, decision.get('input', {}), ui)
-    return dict(input=data, view=ui['view'], approval='' if owner else approval(ui,action,data))
+    fields=dict(input=data, view=ui['view'], approval='' if owner else approval(ui,action,data))
+    binding=None if owner else _binding(ui,action,data)
+    if binding: fields['binding']=binding
+    return fields
 
 
 class Handset:

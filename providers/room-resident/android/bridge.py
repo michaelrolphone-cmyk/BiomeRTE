@@ -1,5 +1,6 @@
 """Run in the Android container (or its isolated ReDroid sidecar). No published ports."""
 import contextlib
+import hashlib
 import hmac
 import http.client
 import json
@@ -33,6 +34,24 @@ FORWARD = {
     "POST": re.compile(r"/api/ack"),
 }
 PNG_END = b"IEND\xae\x42\x60\x82"
+DISPLAY_LIMIT = 4_500_000
+
+
+def display_frame(png):
+    """Keep native dimensions for hit testing. Scale only the optional preview."""
+    if len(png) <= DISPLAY_LIMIT:
+        return png
+    try:
+        small = subprocess.run([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "image2pipe", "-c:v", "png",
+            "-i", "pipe:0", "-frames:v", "1", "-vf",
+            "scale=1280:1280:force_original_aspect_ratio=decrease", "-pix_fmt", "rgb24",
+            "-threads", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"
+        ], input=png, timeout=5, capture_output=True, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if small.startswith(b"\x89PNG\r\n\x1a\n") and small.endswith(PNG_END) and len(small)<=DISPLAY_LIMIT:
+        return small
 
 
 class API(http.client.HTTPConnection):
@@ -181,7 +200,12 @@ class Handset:
         self.mode = mode
         self.serial = "127.0.0.1:5555" if mode == "redroid" else "emulator-5554"
         self.physical = mode == "physical"
-        if self.physical:
+        if mode == "play":
+            self.serial = serial or ""
+            port = re.fullmatch(r"emulator-([0-9]{4})", self.serial)
+            if not port or not 5554 <= int(port[1]) <= 5584 or int(port[1]) % 2:
+                raise ValueError("Play mode requires a selected local Android emulator serial")
+        elif self.physical:
             self.serial = serial or ""
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}", self.serial):
                 raise ValueError("Physical mode requires an explicitly selected USB serial")
@@ -205,16 +229,17 @@ class Handset:
         return self.adb("shell", "getprop", "sys.boot_completed").strip() == b"1"
 
     def connect(self):
-        if self.physical:
-            raise RuntimeError("Physical devices require a dedicated USB relay")
+        if self.physical or self.mode == "play":
+            raise RuntimeError("A host-connected phone requires its own loopback relay")
         self.adb("reverse", "tcp:8765", "tcp:18765")
 
     def activate(self):
         if not self.physical:
             self.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
-            self.adb("shell", "wm", "dismiss-keyguard")
+            if self.mode != "play":
+                self.adb("shell", "wm", "dismiss-keyguard")
             self.adb("shell", "settings", "put", "system", "screen_off_timeout", "2147483647")
-        camera = "room" if self.mode in ("redroid", "physical") else "camera2"
+        camera = "room" if self.mode in ("redroid", "physical", "play") else "camera2"
         if camera == "camera2":
             self.adb("shell", "pm", "grant", APP, "android.permission.CAMERA")
         # The token was validated on the host. Use stdin to keep it out of process arguments.
@@ -235,7 +260,7 @@ class Handset:
     def capture(self):
         png = self.adb("exec-out", "screencap", "-p", timeout=12)
         if (not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(PNG_END)
-                or not 24 <= len(png) <= 4500000):
+                or not 24 <= len(png) <= 40_000_000):
             raise RuntimeError("Invalid Android screenshot")
         return png
 
@@ -261,6 +286,19 @@ class Handset:
         self.post("/api/ack", self.receipt)
         self.pending = False
 
+    def confirm_launch(self, package):
+        # am start can return success while the launcher, chooser or a login
+        # prompt remains on top. Do not dispatch the intent again.
+        for attempt in range(4):
+            if attempt:
+                time.sleep(.3)
+            active = handset.focus(self.adb)
+            if handset.authentication(active):
+                raise handset.Declined("Android requires owner sign-in on the phone")
+            if active.partition("/")[0] == package:
+                return
+        raise handset.Declined("Requested app is not in the foreground. Check the screen.")
+
     def dispatch(self, cmd, state, component):
         if cmd.get("action") == "return":
             if state["package"] != APP:
@@ -269,6 +307,11 @@ class Handset:
         uid = cmd["id"]
         if self.receipt and uid == self.receipt["id"]:
             self.acknowledge()
+            return
+        if self.installing:
+            if uid != self.installing[0]:
+                self.receipt=dict(id=uid, ok=False, error="Another Android installation is still running")
+                self.acknowledge()
             return
         try:
             handset.validate(cmd, state)
@@ -280,7 +323,11 @@ class Handset:
                     raise handset.Declined("Not in the phone catalog")
                 self.installing = (uid, self.worker.submit(catalog.install, package, self.adb))
                 return
-            handset.perform(self.adb, cmd, state)
+            expected = handset.perform(self.adb, cmd, state)
+            if expected:
+                self.confirm_launch(expected)
+            if state["package"] == handset.PLAY or expected == handset.PLAY:
+                self.refresh_at = 0
             self.receipt = dict(id=uid, ok=True)
         except handset.Declined as exc:
             self.receipt = dict(id=uid, ok=False, error=str(exc))
@@ -304,21 +351,29 @@ class Handset:
             self.installing = None
             self.refresh_at = 0
             self.acknowledge()
+        component = handset.focus(self.adb)
         if time.monotonic() >= self.refresh_at:
             self.inventory = handset.packages(self.adb)
-            self.refresh_at = time.monotonic() + 20
-        component = handset.focus(self.adb)
-        png = self.capture()
+            # A store tap starts a download. Observe the installed launcher
+            # independently instead of reporting the tap as an installation.
+            self.refresh_at = time.monotonic() + (3 if component.startswith(handset.PLAY + "/") else 20)
+        png = self.capture() if component and not handset.authentication(component) else None
         state = handset.observation(self.adb, component, png)
         if handset.focus(self.adb) != component:
             return
-        state.update(apps=self.inventory, physical=self.physical,
+        state.update(apps=self.inventory, physical=self.physical, device=self.mode,
                      internet=os.getenv("ROOM_INTERNET") == "1",
                      catalog=catalog.apps() if catalog and not self.physical else [])
         if not state["sensitive"]:
-            self.screen(png, state["view"])
+            frame=display_frame(png)
+            if frame is not None:
+                self.screen(frame, state["view"])
+            else:
+                # Invalidate any preceding PNG while retaining accessible
+                # labels and their coordinates on a high-resolution phone.
+                state["view"]=hashlib.sha256(("nodes/"+state["view"]).encode()).hexdigest()
         cmd = self.post("/api/handset", state).get("command")
-        if cmd and not self.installing:
+        if cmd:
             self.dispatch(cmd, state, component)
 
 
@@ -327,8 +382,8 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,512}", token):
         sys.exit("Invalid pairing token")
     mode = os.environ["ROOM_ANDROID"]
-    if mode == "physical":
-        sys.exit("Use physical.py with an explicit USB serial")
+    if mode in ("physical", "play"):
+        sys.exit("Use the host launcher with an explicitly selected phone")
     device = Handset(token, mode)
     camera = emu = None
     if mode not in ("redroid", "physical"):

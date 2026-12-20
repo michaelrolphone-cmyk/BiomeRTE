@@ -10,7 +10,8 @@ const role=source?'render':'owner';
 let key=hash.get(role)||sessionStorage.getItem(role)||(!source&&localStorage.getItem('paired'))||'';
 if(location.hash)history.replaceState(null,'','/');
 async function api(path,opts={}){
-  const result=await fetch(path,{...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
+  const signal=path.startsWith('/api/')?AbortSignal.timeout?.(12000):undefined;
+  const result=await fetch(path,{signal,...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
   if(!result.ok)throw new Error('HTTP '+result.status);
   return result;
 }
@@ -35,17 +36,32 @@ async function start(){
   }catch{return showLogin('Could not open this room.')}
   $('#login').hidden=true;
   sessionStorage.setItem(role,key);$('#unlock').reset();
-  if(!source){$('#home').hidden=false;controls()}
-  await mount();
+  if(!source){
+    $('#home').hidden=false;
+    controls();
+    watchOwner();
+  }
+  screen();
+  try{await mount()}
+  catch(e){
+    console.error(e);
+    if(!source)sceneStatus('3D view unavailable. Reload to try again.');
+  }
 }
 function controls(){
+  playControls();
   phoneControls();
+  memoryControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
     for(const t of document.querySelectorAll('[data-tab]')){
+      t.setAttribute('aria-pressed',String(t===b));
       t.classList.toggle('selected',t===b);$('#'+t.dataset.tab).hidden=t!==b;
     }
+    refreshPhone();
     if(tab==='thread')$('#conversation').scrollTop=$('#conversation').scrollHeight;
+    if(tab==='memory')loadNotes();
+    else{noteRequest++;clearTimeout(noteDebounce);$('#notes').replaceChildren()}
   };
   $('#pause').onclick=async()=>{
     try{await api('/api/pause',{method:'POST',body:JSON.stringify({paused:!s.paused})})}
@@ -67,6 +83,157 @@ function controls(){
   $('textarea').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#compose').requestSubmit()}};
 }
 
+// Owner-only. Bind the separate agreement review and install click to the
+// same revision. A cancelled review, failed fetch or changed offer resets it.
+let refreshPlay;
+function playControls(){
+  const setup=$('#play-setup'),review=$('#play-review'),status=$('#play-state');
+  const dialog=$('#play-dialog'),terms=$('#play-terms'),error=$('#play-error');
+  const accept=$('#play-accept'),install=$('#play-install'),close=$('#play-close');
+  let ticket=0,version=null,sending=false;
+  const offer=()=>s.handset?.apps?.includes('com.android.vending')?null:s.playSetup;
+  const canReview=p=>!!p?.version&&['ready','failed'].includes(p.state);
+  function reset(){
+    ticket++;version=null;
+    accept.checked=false;
+    accept.disabled=install.disabled=true;
+  }
+  refreshPlay=()=>{
+    const p=offer();
+    setup.hidden=!p;
+    review.hidden=!canReview(p);
+    review.disabled=sending;
+    const label={ready:'',installing:'Installing Google Play',failed:'Setup failed',active:'Google Play is active'}[p?.state];
+    const message=[label,p?.message].filter(Boolean).join(' · ');
+    if(status.textContent!==message)status.textContent=message;
+    if(dialog.open&&(!canReview(p)||p.version!==version)){
+      reset();
+      dialog.close();
+    }
+  };
+  close.onclick=()=>dialog.close();
+  dialog.onclose=()=>{reset();terms.textContent=error.textContent=''};
+  review.onclick=async()=>{
+    const p=offer();
+    if(!canReview(p)||sending||dialog.open)return;
+    reset();
+    const request=ticket;
+    version=p.version;
+    terms.textContent='Loading both agreements…';
+    error.textContent='';
+    dialog.showModal();
+    dialog.scrollTop=0;
+    try{
+      const response=await api('/api/play-terms',{cache:'no-store'});
+      const text=await response.text();
+      if(request!==ticket||!dialog.open)return;
+      if(!response.headers.get('Content-Type')?.startsWith('text/plain')||!text.trim())throw Error('Missing terms');
+      terms.textContent=text;
+      terms.scrollTop=0;
+      accept.disabled=false;
+    }catch{
+      if(request!==ticket)return;
+      terms.textContent='';
+      error.textContent='Couldn’t load the agreements. Close this window and try again.';
+    }
+  };
+  accept.onchange=()=>{install.disabled=!accept.checked||accept.disabled||sending};
+  install.onclick=async()=>{
+    const p=offer();
+    if(!dialog.open||sending||!canReview(p)||version!==p.version||accept.disabled||!accept.checked)return;
+    sending=true;
+    install.disabled=accept.disabled=true;
+    close.textContent='Close';
+    try{
+      await api('/api/play-setup',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({accept:true,version})});
+      dialog.close();
+      notifyPhone('Setup request accepted. Check progress here.');
+    }catch{
+      accept.checked=false;
+      const msg='Setup unconfirmed. Check the Android tab before trying again.';
+      if(dialog.open)error.textContent=msg;
+      else notifyPhone(msg);
+    }finally{
+      sending=false;
+      close.textContent='Not now';
+      refreshPlay();
+    }
+  };
+}
+
+const noteQuery=$('#note-query'),noteHistory=[];
+let noteDebounce,noteRequest=0;
+function shortDate(value){
+  if(value==null)return '';
+  const d=new Date(typeof value==='number'?value*1000:value);
+  if(!Number.isFinite(d.getTime()))return '';
+  return d.toLocaleString([],{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
+}
+function memoryControls(){
+  noteQuery.oninput=()=>{
+    noteHistory.length=0;noteRequest++;
+    $('#note-back').hidden=true;
+    clearTimeout(noteDebounce);
+    noteDebounce=setTimeout(()=>loadNotes(),240);
+  };
+  $('#note-back').onclick=()=>{
+    const previous=noteHistory.pop();
+    if(!previous)return;
+    noteQuery.value=previous.query;
+    loadNotes(previous.scroll);
+  };
+  $('#note-refresh').onclick=()=>loadNotes();
+}
+function linkedNotes(article,label,items){
+  if(!items?.length)return;
+  const row=document.createElement('div');
+  row.className='connections';
+  const caption=document.createElement('small');
+  caption.textContent=label;
+  row.append(caption);
+  for(const item of items){
+    const button=document.createElement('button');
+    button.textContent=item.title;
+    button.onclick=()=>{
+      noteHistory.push({query:noteQuery.value,scroll:$('#memory').scrollTop});
+      if(noteHistory.length>50)noteHistory.shift();
+      noteQuery.value='#'+item.id;
+      loadNotes();
+    };
+    row.append(button);
+  }
+  article.append(row);
+}
+async function loadNotes(scroll=0){
+  clearTimeout(noteDebounce);
+  const n=++noteRequest,query=noteQuery.value.trim(),status=$('#note-status');
+  $('#note-back').hidden=!noteHistory.length;
+  $('#notes').replaceChildren();
+  status.textContent='Looking through her notes…';
+  try{
+    const items=await (await api('/api/memory?q='+encodeURIComponent(query))).json();
+    if(n!==noteRequest||tab!=='memory')return;
+    status.textContent=!items.length?(query?'No matching notes.':'She hasn’t written any notes yet.'):
+      (query?'Matches':'Recent notes')+' · '+items.length;
+    for(const item of items){
+      const article=document.createElement('article');
+      const meta=document.createElement('small'),title=document.createElement('h2'),note=document.createElement('p');
+      meta.textContent=[human(item.kind||'note'),shortDate(item.when)].filter(Boolean).join(' · ');
+      title.textContent=item.title;
+      // All note contents, including wiki text, are inert in the owner view.
+      note.textContent=item.note;
+      article.append(meta,title,note);
+      linkedNotes(article,'Links',item.links);
+      linkedNotes(article,'Linked from',item.backlinks);
+      $('#notes').append(article);
+    }
+    $('#memory').scrollTop=scroll;
+  }catch(e){
+    if(n===noteRequest)status.textContent='Her notes are unavailable. Tap refresh to retry.';
+  }
+}
+
 // The screenshot is aspect fitted. Both letterbox margins are outside Android.
 function displayPoint(img){
   const rect=img.getBoundingClientRect();
@@ -79,6 +246,30 @@ function displayPoint(img){
     inside:e.clientX>=left&&e.clientX<=left+width&&e.clientY>=top&&e.clientY<=top+height});
 }
 let pendingPhone=false,phoneNotice='',noticeTimer;
+let goalVersion='';
+function phoneGoal(){
+  const goal=s.phoneTask,panel=$('#phone-task');
+  const version=JSON.stringify([goal,s.paused,pendingPhone,s.phoneApproval?.id]);
+  if(version===goalVersion)return;
+  goalVersion=version;
+  panel.hidden=!goal;
+  if(!goal){delete panel.dataset.id;return}
+  const needsHelp=['waiting','blocked'].includes(goal.status);
+  const settled=['done','cancelled'].includes(goal.status);
+  const compact=!!(s.paused||s.phoneApproval);
+  if(panel.dataset.id!==String(goal.id)||panel.dataset.status!==goal.status||panel.dataset.compact!==String(compact)){
+    panel.open=!s.phoneApproval&&(needsHelp||(!settled&&!s.paused));
+  }
+  panel.dataset.id=goal.id;panel.dataset.status=goal.status;panel.dataset.compact=compact;
+  $('#goal-status').textContent=human(goal.status);
+  $('#goal-title').textContent=goal.goal;
+  $('#goal-step').textContent=typeof goal.step==='number'?'Step '+goal.step:goal.step||'';
+  $('#goal-reason').textContent=goal.reason||'';
+  $('#goal-time').textContent=[shortDate(goal.updated),goal.attempts?goal.attempts+' action'+(goal.attempts===1?'':'s'):''].filter(Boolean).join(' · ');
+  $('#goal-actions').hidden=settled||!!s.phoneApproval;
+  $('#goal-resume').hidden=!needsHelp;
+  $('#goal-resume').disabled=$('#goal-cancel').disabled=pendingPhone;
+}
 function notifyPhone(msg){
   clearTimeout(noticeTimer);
   phoneNotice=msg;
@@ -88,18 +279,27 @@ function notifyPhone(msg){
 function refreshPhone(){
   const h=s.handset,approval=s.phoneApproval,manual=!!(s.paused&&h);
   const locked=pendingPhone||h?.busy,inRoom=h?.package==='org.biomerte.room';
-  $('#approval-dot').hidden=$('#approval').hidden=!approval;
+  phoneGoal();
+  refreshPlay();
+  const needsHelp=['waiting','blocked'].includes(s.phoneTask?.status);
+  $('#approval-dot').hidden=!approval&&!needsHelp;
+  $('#attention').hidden=tab==='display'||(!approval&&!needsHelp);
+  const review=approval?'Android needs your approval':'Phone task needs help';
+  if($('#review-phone').textContent!==review)$('#review-phone').textContent=review;
+  $('#approval').hidden=!approval;
   $('#request').textContent=approval?.summary||'';
   $('#allow').disabled=s.paused||pendingPhone;
   $('#allow').textContent=s.paused?'Resume to allow':'Allow once';
   $('#decline').disabled=pendingPhone;
   $('#foreground').textContent=h?.package||'Android';
-  $('#device-kind').textContent=h?(h.physical?'Device':h.internet?'Online':'Local'):'';
+  const play=h?.apps?.includes('com.android.vending');
+  $('#device-kind').textContent=h?[h.physical?'Device':h.device==='play'?'Emulator':'Android',play?'Play Store':'',h.internet?'Online':'Local'].filter(Boolean).join(' · '):'Offline';
   $('#manual').hidden=!manual;
   $('#screen').classList.toggle('interactive',!!(manual&&!locked&&!h.sensitive&&!inRoom&&screenView===h.view));
-  $('#disconnected').textContent=h?.sensitive?'Private screen. Continue directly on the phone.':'Waiting for the Android display';
+  $('#disconnected').textContent=h?.sensitive?(h.blocked==='authentication'?'Sign in directly on Android.':h.blocked==='unavailable'?'Android display unavailable.':'Private screen. Continue directly on Android.'):'Waiting for the Android display';
   $('#phone-result').textContent=phoneNotice||(locked?'Waiting for Android…':manual?
     h.sensitive?'Use Back or Home to leave this screen.':h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'):h?'Pause to control the phone.':'');
+  if(h?.sensitive&&!manual&&!phoneNotice)$('#phone-result').textContent='';
   const tools=$('#phone-tools');
   if(!manual||h.sensitive){
     tools.hidden=true;$('#phone-value').value='';
@@ -112,7 +312,7 @@ function refreshPhone(){
   const available=(h.catalog||[]).filter(p=>!h.apps.includes(p));
   mode.querySelector('[value=type]').hidden=inRoom;
   mode.querySelector('[value=browse]').hidden=!h.internet;
-  mode.querySelector('[value=store]').hidden=!h.internet||!h.apps.includes('com.android.vending');
+  mode.querySelector('[value=search]').hidden=mode.querySelector('[value=store]').hidden=!h.internet||!play;
   mode.querySelector('[value=install]').hidden=!h.internet||h.physical||!available.length;
   $('[data-key=enter]').hidden=$('[data-key=delete]').hidden=inRoom;
   if(mode.selectedOptions[0]?.hidden){mode.value='open';field.value=''}
@@ -127,12 +327,12 @@ function refreshPhone(){
       packages.replaceChildren(new Option('Choose an app',''),...choices.map(v=>new Option(v,v)));
     }
   }else{
-    const label=action==='browse'?'https://…':action==='store'?'App package':'Text for Android';
+    const label=action==='browse'?'https://…':action==='search'?'App name':action==='store'?'App package':'Text for Android';
     field.placeholder=label;field.setAttribute('aria-label',label);
     field.type=action==='browse'?'url':'text';
-    field.maxLength=action==='browse'?1000:action==='store'?180:256;
+    field.maxLength=action==='browse'?1000:action==='search'?120:action==='store'?180:256;
   }
-  $('#run-phone').textContent={open:'Open',install:'Install',browse:'Go',type:'Type',store:'View'}[action];
+  $('#run-phone').textContent={open:'Open',install:'Install',browse:'Go',type:'Type',store:'View',search:'Find'}[action];
   $('#run-phone').disabled=!!locked||!!(choices&&!packages.value);
 }
 function phoneControls(){
@@ -152,8 +352,25 @@ function phoneControls(){
     const approval=s.phoneApproval;
     if(approval&&(!allow||!s.paused))send('phone-approval',{id:approval.id,allow});
   }
+  $('#review-phone').onclick=()=>{
+    $('[data-tab=display]').click();
+    if(!s.phoneApproval)$('#phone-task').open=true;
+    $('#display').scrollTop=0;
+    (s.phoneApproval?$('#decline'):$('#goal-resume')).focus();
+  };
   $('#allow').onclick=()=>approve(true);
   $('#decline').onclick=()=>approve(false);
+  $('#goal-notes').onclick=()=>{
+    if(!s.phoneTask)return;
+    noteHistory.length=0;
+    noteQuery.value=s.phoneTask.goal.slice(0,80);
+    $('[data-tab=memory]').click();
+  };
+  for(const action of ['resume','cancel'])$('#goal-'+action).onclick=async()=>{
+    const id=s.phoneTask?.id;
+    if(id==null)return;
+    if(await send('phone-goal',{id,action}))notifyPhone(action==='cancel'?'Task cancelled.':s.paused?'Task ready. Resume the room to continue.':'Task resumed.');
+  };
   function control(target,input={},view=s.handset?.view){
     const h=s.handset;
     if(!s.paused||!h||h.busy||pendingPhone||!view)return;
@@ -176,9 +393,9 @@ function phoneControls(){
       return notifyPhone('Use printable ASCII text without %s.');
     if(target==='browse'&&!field.value.startsWith('https://'))
       return notifyPhone('Use a public HTTPS address.');
-    const input=target==='type'?{text:field.value}:target==='browse'?{url:field.value.trim()}:
+    const input=target==='type'?{text:field.value}:target==='search'?{text:field.value.trim()}:target==='browse'?{url:field.value.trim()}:
       {package:target==='store'?field.value.trim():$('#packages').value};
-    if(await control(target,input))field.value='';
+    if(await control(target==='search'?'store':target,input))field.value='';
   };
   let touch;
   img.oncontextmenu=e=>e.preventDefault();
@@ -200,8 +417,11 @@ function phoneControls(){
     else control(e.timeStamp-t>=500?'hold':'tap',{x,y},view);
   };
 }
+let threadRequest=0;
 async function thread(){
+  const n=++threadRequest;
   const items=await (await api('/api/thread')).json();
+  if(n!==threadRequest)return;
   const digest=JSON.stringify(items.map(m=>m.id));if(digest===latestThread)return;
   latestThread=digest;
   const pane=$('#conversation');
@@ -214,7 +434,10 @@ async function thread(){
     pane.append(msg);
     if(m.photo){
       const img=document.createElement('img');img.alt='Photo from her phone';msg.prepend(img);
-      img.src=await url('/api/image/'+m.id);
+      url('/api/image/'+m.id).then(src=>{
+        if(img.isConnected)img.src=src;
+        else URL.revokeObjectURL(src);
+      }).catch(()=>{img.alt='Photo unavailable'});
     }
   }
   pane.scrollTop=pane.scrollHeight;
@@ -262,6 +485,72 @@ function info(){
     }
   }
   row('Last',s.last);
+}
+// Messaging, the Android display and notes must still work during a long
+// private model download or when WebGL is unavailable on the owner's phone.
+let updateTexture,refreshRig;
+function sceneStatus(message){
+  $('#world-status').hidden=!message;
+  $('#world-status').textContent=message;
+}
+function clearScreen(){
+  if(screenUrl)URL.revokeObjectURL(screenUrl);
+  screenUrl=screenView=undefined;
+  if(!source){
+    $('#screen').hidden=true;$('#screen').removeAttribute('src');$('#disconnected').hidden=false;
+  }
+  updateTexture?.(null);
+}
+const canShow=()=>s.screen&&!s.handset?.sensitive;
+async function screen(){
+  while(true){
+    let u;
+    if(canShow())try{
+      const view=s.handset?.view;
+      const r=await api('/api/screen.png'),id=r.headers.get('X-View')||view;
+      u=URL.createObjectURL(await r.blob());
+      const img=new Image();img.src=u;await img.decode();
+      if(canShow()&&(!s.handset||id===s.handset.view)){
+        if(screenUrl)URL.revokeObjectURL(screenUrl);
+        screenUrl=u;screenView=id;
+        if(!source){$('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;refreshPhone()}
+        updateTexture?.(img);
+      }
+    }catch{clearScreen()}
+    finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
+    await wait(!source&&tab==='display'&&s.paused?450:1100);
+  }
+}
+async function nextState(){
+  s=await (await api('/api/state')).json();
+  if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
+}
+async function watchOwner(){
+  let lastUI=-1e4,pollingThread=false;
+  while(true){
+    const start=performance.now();
+    try{
+      await nextState();
+      refreshRig?.();
+      refreshPhone();
+      if(start-lastUI>650){
+        info();lastUI=start;
+        if(!pollingThread){
+          pollingThread=true;
+          thread().catch(()=>{$('#receipt').textContent='Refreshing messages…'}).finally(()=>{pollingThread=false});
+        }
+      }
+    }catch(e){
+      clearScreen();
+      if(e.message==='HTTP 401'){
+        localStorage.removeItem('paired');sessionStorage.removeItem(role);location.reload();return;
+      }
+      $('#action').textContent='Reconnecting';$('#detail').textContent='Last known view';
+      console.warn(e);await wait(1250);
+    }
+    const active=s.actionId&&!['sleep','wait'].includes(s.action);
+    await wait(Math.max(5,(active?55:300)-(performance.now()-start)));
+  }
 }
 async function mount(){
   const canvas=$('#view');
@@ -316,43 +605,20 @@ async function mount(){
   resize();
   if(!source)new ResizeObserver(resize).observe(canvas);
   const tex=new T.Texture();tex.colorSpace=T.SRGBColorSpace;tex.minFilter=T.LinearFilter;
-  function clearScreen(){
-    if(screenUrl)URL.revokeObjectURL(screenUrl);
-    screenUrl=screenView=undefined;
-    if(!source){
-      $('#screen').hidden=true;$('#screen').removeAttribute('src');$('#disconnected').hidden=false;
-    }
-    if(body.screen.material.map){
-      body.screen.material.map=null;body.screen.material.color.set(0x101116);body.screen.material.needsUpdate=true;
-      tex.image=null;
-    }
-  }
-  const canShow=()=>s.screen&&!s.handset?.sensitive;
-  async function screen(){
-    while(true){
-      let u;
-      if(canShow())try{
-        const view=s.handset?.view;
-        const r=await api('/api/screen.png'),id=r.headers.get('X-View')||view;
-        u=URL.createObjectURL(await r.blob());
-        const img=new Image();img.src=u;await img.decode();
-        if(canShow()&&(!s.handset||id===s.handset.view)){
-          if(screenUrl)URL.revokeObjectURL(screenUrl);
-          screenUrl=u;screenView=id;
-          if(!source){$('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;refreshPhone()}
-          tex.image=img;tex.needsUpdate=true;
-          body.screen.material.map=tex;body.screen.material.color.set(0xffffff);body.screen.material.needsUpdate=true;
-        }
-      }catch{clearScreen()}
-      finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
-      await wait(!source&&tab==='display'&&s.paused?450:1100);
-    }
-  }
+  updateTexture=img=>{
+    const mat=body.screen.material;
+    if(!img&&!mat.map)return;
+    tex.image=img;
+    if(img)tex.needsUpdate=true;
+    mat.map=img?tex:null;
+    mat.color.set(img?0xffffff:0x101116);
+    mat.needsUpdate=true;
+  };
   let portrait=null;
   async function loadPortrait(){
     const fingerprint=s.portraitDigest;
     if(!fingerprint)return;
-    if(!source)$('#action').textContent='Loading Portrait…';
+    if(!source)sceneStatus('Loading Portrait…');
     const compressed=await (await api('/model/portrait.gz')).arrayBuffer();
     const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',compressed));
     if(Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')!==fingerprint)
@@ -419,46 +685,43 @@ async function mount(){
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers:{'X-Room-Revision':revision,'X-Action':action,'X-Rig':rig.replace('·','-')}});
   }
-  let lastRevision,lastEye=-1e4,lastUI=-1e4,lastFrame=0;
+  let lastRevision,lastEye=-1e4,lastFrame=0;
   function display(t){
     requestAnimationFrame(display);
     if(!canvas.clientHeight)return;
     if(t-lastFrame<(s.actionId?30:90))return;
     lastFrame=t;draw(lens);
   }
-  screen();
-  if(s.portraitDigest){
+  while(s.portraitDigest&&!portrait){
     try{await loadPortrait()}
     catch(e){
       console.error(e);
-      if(!source)$('#action').textContent='Portrait unavailable · retrying';
-      setTimeout(()=>location.reload(),12000);
-      return;
+      if(source){setTimeout(()=>location.reload(),12000);return}
+      sceneStatus('3D view unavailable · retrying');
+      await wait(12000);
     }
   }
-  if(!source)requestAnimationFrame(display);
+  if(!source){
+    sceneStatus('');
+    refreshRig=dress;
+    dress();
+    requestAnimationFrame(display);
+    return;
+  }
   while(true){
     const start=performance.now();
     try{
-      s=await (await api('/api/state')).json();dress();
-      if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
-      if(!source)refreshPhone();
-      if(source){
-        await capture('phone');
-        if(start-lastEye>1800 || lastRevision!==s.roomRevision){
-          await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
-        }
-      }else if(start-lastUI>650){info();await thread();lastUI=start}
+      await nextState();dress();
+      await capture('phone');
+      if(start-lastEye>1800 || lastRevision!==s.roomRevision){
+        await capture('eyes');lastEye=start;lastRevision=s.roomRevision;
+      }
     }catch(e){
       clearScreen();
-      if(!source&&e.message==='HTTP 401'){
-        localStorage.removeItem('paired');sessionStorage.removeItem(role);location.reload();return;
-      }
-      if(!source){$('#action').textContent='Reconnecting';$('#detail').textContent='Last known view'}
-      console.warn(e);await wait(1250)
+      console.warn(e);await wait(1250);
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
-    await wait(Math.max(5,(source?(active?240:850):(active?55:300))-(performance.now()-start)));
+    await wait(Math.max(5,(active?240:850)-(performance.now()-start)));
   }
 }
 start();

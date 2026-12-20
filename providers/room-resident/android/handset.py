@@ -5,7 +5,7 @@ import re
 import shlex
 import struct
 import subprocess
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree as ET
 
 APP = "org.biomerte.room"
@@ -15,6 +15,10 @@ KEYS = {"back": "BACK", "home": "HOME", "enter": "ENTER", "recent": "APP_SWITCH"
 SECRET = re.compile(r"\bpassword\b|\bpasscode\b|one.time.(?:code|pin|password)|"
                     r"(?:verification|security|authenticator).?code|"
                     r"\b(?:pin|otp|cvv|cvc|2fa)\b|credit.card|card.number|recovery.phrase", re.I)
+AUTH = re.compile(r"accounts\.google\.com|email or phone|choose an account|"
+                  r"sign in (?:to|with) google|verify (?:it.s|that it.s) you", re.I)
+STATUS = re.compile(r"clock|status_bar|battery|mobile_signal|wifi_signal|system_icons|"
+                    r"statusIcons|network_speed|notification_icon|signal_cluster", re.I)
 
 
 class Declined(ValueError):
@@ -27,8 +31,8 @@ def packages(adb):
               "-c", "android.intent.category.LAUNCHER")
     names = {line.split("/", 1)[0].strip() for line in raw.decode(errors="replace").splitlines()
              if "/" in line}
-    return sorted((name for name in names if PACKAGE.fullmatch(name)),
-                  key=lambda name: (name not in (APP, PLAY), name))[:80]
+    return sorted((name for name in names if len(name)<=180 and PACKAGE.fullmatch(name)),
+                  key=lambda name: (name not in (APP, PLAY), name))[:200]
 
 
 def focus(adb):
@@ -38,6 +42,14 @@ def focus(adb):
         if match and PACKAGE.fullmatch(match[1].partition("/")[0]):
             return match[1]
     return ""
+
+
+def authentication(component):
+    package, _, activity = component.partition("/")
+    return (package in ("com.google.android.gsf.login", "com.google.android.setupwizard",
+                        "com.google.android.gms", "com.android.managedprovisioning")
+            or bool(re.search(r"ChooseAccount|AccountPicker|AddAccount|SignInActivity|"
+                              r"CredentialManager|ConfirmDeviceCredential|GrantCredentials", activity, re.I)))
 
 
 def hierarchy(xml, width, height):
@@ -56,12 +68,13 @@ def hierarchy(xml, width, height):
         ident = a.get("resource-id", "").split("/")[-1]
         if a.get("package") == APP:
             continue
-        if a.get("package") == "com.android.systemui" and (
-                "clock" in ident or "status_bar" in ident):
+        if a.get("package") == "com.android.systemui" and STATUS.search(ident):
             continue
-        label = (a.get("text") or a.get("content-desc") or ident).strip()
-        if a.get("password") == "true" or SECRET.search(
-                ' '.join([ident.replace('_', ' '), a.get("content-desc", ""), label])):
+        text = (a.get("text") or a.get("content-desc") or "").strip()
+        label = text or ident
+        detail = ' '.join([ident.replace('_', ' '), a.get("content-desc", ""), label])
+        if (a.get("password") == "true" or SECRET.search(detail) or AUTH.search(detail)
+                or authentication(a.get("package", ""))):
             return [], True
         if a.get("enabled") == "false" or a.get("visible-to-user") == "false":
             continue
@@ -69,7 +82,7 @@ def hierarchy(xml, width, height):
         if not label and (edit or a.get("clickable") == "true"):
             label = "Text field" if edit else "Button"
         bounds = re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", a.get("bounds", ""))
-        if not label or not bounds or len(rows) >= 48:
+        if not label or not bounds:
             continue
         l, t, r, b = map(int, bounds.groups())
         l, t, r, b = max(0, l), max(0, t), min(width, r), min(height, b)
@@ -78,26 +91,38 @@ def hierarchy(xml, width, height):
         x, y = round(500 * (l+r) / width), round(500 * (t+b) / height)
         label = " ".join(label.split())[:100]
         if (x, y, label) not in seen:
-            rows.append(dict(label=label, x=x, y=y, editable=edit, focused=a.get("focused") == "true"))
+            # Prefer actionable controls over internal layout identifiers.
+            rank=0 if edit or a.get("clickable") == "true" else 1 if text else 2
+            rows.append((rank,dict(label=label, x=x, y=y, editable=edit, focused=a.get("focused") == "true")))
             seen.add((x, y, label))
-    return rows, False
+    rows.sort(key=lambda pair:(pair[0], pair[1]["y"], pair[1]["x"], pair[1]["label"]))
+    return [row for _,row in rows[:48]], False
 
 
 def observation(adb, component, png):
+    package = component.partition("/")[0]
+    if authentication(component) or not package:
+        return dict(package=package, nodes=[], sensitive=True,
+                    blocked="authentication" if package else "unavailable",
+                    view=hashlib.sha256(component.encode()).hexdigest())
     width, height = struct.unpack(">II", png[16:24])
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
-    package = component.partition("/")[0]
-    nodes, sensitive = [], not package
-    if package and package != APP:
+    nodes, sensitive, blocked = [], False, ""
+    if package != APP:
         try:
             xml = adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
             nodes, sensitive = hierarchy(xml, width, height)
+            if sensitive:
+                blocked = "private"
         except (ValueError, ET.ParseError, RuntimeError, OSError, subprocess.TimeoutExpired):
             # Do not disclose a raw screen if we couldn't check for password fields.
             sensitive = True
-    stamp = json.dumps([component, width, height, nodes, sensitive], separators=(",", ":"))
+            blocked = "unavailable"
+    surface = hashlib.sha256(json.dumps([component, width, height]).encode()).hexdigest()
+    stamp = json.dumps([surface, nodes, sensitive, blocked], separators=(",", ":"))
     return dict(package=package, width=width, height=height, nodes=nodes, sensitive=sensitive,
+                surface=surface, blocked=blocked,
                 view=hashlib.sha256(stamp.encode()).hexdigest())
 
 
@@ -131,7 +156,7 @@ def validate(cmd, state):
         raise Declined("Invalid phone request")
     if cmd.get("view") != state["view"]:
         raise Declined("Screen changed, inspect it again")
-    if state["sensitive"] and cmd.get("target") not in ("back", "home", "recent", "open", "store", "browse", "install"):
+    if state["sensitive"] and cmd.get("target") not in ("back", "home"):
         raise Declined("Private or unavailable screen, owner input needed")
 
 
@@ -139,6 +164,7 @@ def perform(adb, cmd, state):
     """Dispatch fixed verbs. Reject stale views and any unknown verb before input."""
     validate(cmd, state)
     target, args = cmd.get("target"), cmd.get("input", {})
+    expected = None
     if target in KEYS:
         argv = ["input", "keyevent", "KEYCODE_" + KEYS[target]]
     elif target in ("tap", "swipe", "hold"):
@@ -169,21 +195,31 @@ def perform(adb, cmd, state):
         if len(choices) != 1:
             raise Declined("No unique Android launcher activity")
         argv = ["am", "start", "-W", *intent, "-n", choices[0]]
+        expected = name
     elif target in ("browse", "store"):
         argv = ["am", "start", "-W", "-a", "android.intent.action.VIEW"]
         if target == "store":
             name = args.get("package")
             if PLAY not in state["apps"]:
                 raise Declined("Google Play is not installed")
-            if not isinstance(name, str) or not PACKAGE.fullmatch(name):
-                raise Declined("Invalid Play package")
-            argv += ["-d", "market://details?id=" + name, "-p", PLAY]
+            if set(args) == {"text"}:
+                query = args["text"]
+                if not isinstance(query, str) or not query.isprintable() or not 1 <= len(query.strip()) <= 120:
+                    raise Declined("Invalid Play search")
+                url = "https://play.google.com/store/search?" + urlencode({"q":query.strip(), "c":"apps"})
+            elif set(args) == {"package"} and isinstance(name, str) and PACKAGE.fullmatch(name):
+                url = "market://details?id=" + name
+            else:
+                raise Declined("Supply the Play package or a search query")
+            argv += ["-d", url, "-p", PLAY]
+            expected = PLAY
         else:
             argv += ["-c", "android.intent.category.BROWSABLE", "-d", public_url(args.get("url"))]
             # The built-in WebView shell can ignore a second VIEW intent.
             # Use a full browser on the guest when installed. Leave USB defaults alone.
             if not state.get("physical") and "org.mozilla.fennec_fdroid" in state["apps"]:
                 argv += ["-p", "org.mozilla.fennec_fdroid"]
+                expected = "org.mozilla.fennec_fdroid"
     else:
         raise Declined("Unsupported phone request")
     # ADB shell joins arguments, even with shell=False. Quote once for Android's shell
@@ -191,3 +227,9 @@ def perform(adb, cmd, state):
     result = adb("shell", "sh", stdin=(shlex.join(argv)+"\n").encode(), timeout=16)
     if b"Error:" in result or b"Error type" in result or b"Status: timeout" in result:
         raise Declined("Android could not perform that action")
+    if target == "browse" and not expected:
+        # ActivityManager reports the app that actually handled the HTTPS intent.
+        activity = re.search(rb"(?m)^Activity:\s*([\w.]+)/", result)
+        if activity:
+            expected = activity[1].decode("ascii")
+    return expected
