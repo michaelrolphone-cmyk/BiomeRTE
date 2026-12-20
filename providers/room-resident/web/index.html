@@ -52,6 +52,7 @@
     <button data-style="clothes" aria-pressed="true">Wardrobe</button>
     <button data-style="expression" aria-pressed="false">Expression</button>
     <button data-style="makeup" aria-pressed="false">Makeup</button>
+    <button data-style="practice" aria-pressed="false">Practice</button>
   </div>
   <div id="style-options">
     <div id="style-clothes">
@@ -69,8 +70,40 @@
     </div>
     <div id="style-makeup" hidden>
       <div id="looks" class="style-choices"></div>
+      <h3>Ask her to do her makeup</h3>
+      <div id="self-makeup" class="style-choices">
+        <button value="coral">Coral</button><button value="berry">Berry</button><button value="none">Remove</button>
+      </div>
+      <h3>Fine adjustments</h3>
       <div id="cosmetics"></div>
       <div id="makeup-brush"></div>
+    </div>
+    <div id="style-practice" hidden>
+      <p id="practice-status" role="status"></p>
+      <form id="perform-movement">
+        <label class="style-row">Movement <select id="movement-list"></select></label>
+        <button type="submit">Perform</button>
+      </form>
+      <h3>Create and remember</h3>
+      <form id="learn-movement">
+        <label class="style-row">Explore <select id="movement-type">
+          <option value="yoga pose">Yoga pose</option><option value="yoga routine">Yoga routine</option>
+          <option value="gymnastics pose">Gymnastics pose</option><option value="gymnastics routine">Gymnastics routine</option>
+        </select></label>
+        <input id="movement-name" aria-label="Optional movement name" maxlength="40" placeholder="Name or let her choose" autocomplete="off">
+        <button type="submit">Try &amp; save</button>
+      </form>
+      <h3>Move an object</h3>
+      <form id="move-object">
+        <label class="style-row">Item <select id="object-list"></select></label>
+        <label class="style-row">Place <select id="object-destination">
+          <option value="">A nearby spot</option><option value="vanity">Vanity</option>
+          <option value="bed">Bed</option><option value="bench">Bench</option><option value="rug">Rug</option>
+          <option value="floor">Floor</option><option value="door">By the door</option>
+          <option value="window">By the window</option>
+        </select></label>
+        <button type="submit">Move</button>
+      </form>
     </div>
   </div>
   <p id="style-status" role="status"></p>

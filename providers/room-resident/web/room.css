@@ -249,3 +249,9 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 #makeup-brush canvas{position:static;display:block;height:auto;aspect-ratio:1;border-radius:12px;touch-action:none;cursor:crosshair;user-select:none;-webkit-touch-callout:none}
 #makeup-brush p{font-size:13px;line-height:1.35;margin:8px 0;color:var(--quiet)}
 #makeup-brush select{flex:0 1 70%}
+#style-pages button{min-width:0;font-size:clamp(11px,3.2vw,13px);padding-inline:1px;white-space:nowrap}
+#style-practice form{display:grid;gap:9px}
+#style-practice form button{border:1px solid #ffc8933b;color:var(--peach);min-height:42px}
+#style-practice h3{border-top:1px solid var(--line);margin-top:17px;padding-top:14px}
+#movement-name{min-width:0;width:100%;font-size:16px}
+#practice-status{font-size:13px;color:var(--quiet);margin-bottom:12px;overflow-wrap:anywhere}

@@ -462,7 +462,7 @@ function info(){
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Resume':'Pause';
   $('#action').textContent=s.paused?'Paused':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
-  $('#detail').textContent=s.phoneHeld?'Phone in hand':'Phone on vanity';
+  $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.objects?.phone?'Phone set down':'Phone on vanity';
   $('#receipt').textContent=!s.online?'Android offline · messages saved':s.unread?'Delivered · unread':'Android connected';
   $('#receipt').classList.toggle('off',!s.online);
   $('#intent').textContent=s.intent;
@@ -685,12 +685,15 @@ async function mount(){
   follow.enabled=false;follow.enablePan=false;
   follow.minDistance=.52;follow.maxDistance=5;
   follow.maxPolarAngle=1.69;follow.minPolarAngle=.35;
-  let centerFollow=true;
+  let centerFollow=true,wasPerforming=false;
   function track(){
     const at=body.eyes.getWorldPosition(new T.Vector3());
-    const performing=s.action==='dance'||s.action==='pose';
+    const performing=!!s.motionTrack||s.action==='dance'||s.action==='pose';
+    if(performing!==wasPerforming)centerFollow=true;
+    wasPerforming=performing;
     const distance=close.position.distanceTo(follow.target);
     at.y-=centerFollow?(performing ? .59 : .25):Math.min(.61,.2*distance);
+    if(s.motionTrack)at.set(s.x,.89+(s.platform||0),s.z);
     if(centerFollow){
       // Stay inside the wall at the full-length mirror and avoid the
       // cabinet when looking toward the far wall.

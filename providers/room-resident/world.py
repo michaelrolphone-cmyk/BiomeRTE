@@ -11,6 +11,9 @@ from copy import deepcopy
 from datetime import datetime
 
 import performance
+import grasp
+import repertoire
+import room_paths
 import camera_roll as roll
 import vault
 import phone_tasks as tasks
@@ -38,6 +41,22 @@ OUTFITS = ['rose','sage','indigo']
 MAKEUP = ['coral','berry']
 LOOK_ACTIONS = ('express', 'apply', 'remove')
 STYLE_ACTIONS = (*LOOK_ACTIONS, 'adjust', 'change', 'hair')
+PRACTICE = ('practice','routine','explore')
+HANDS = ('move_object','pick_up','put_down','apply','remove')
+
+
+def objects(s):
+    return {key:obj['name'] for key,obj in grasp.OBJECTS.items()
+            if obj.get('outfit')!=s['outfit']}
+
+
+def places(s):
+    if not s.get('objects'): return PLACES
+    layout={name:room_paths.anchored(s,name,point) for name,point in PLACES.items()}
+    layout['rug']=room_paths.clear_practice_spot(s,layout['rug'])
+    return layout
+
+
 def angle(a):
     return math.atan2(math.sin(a), math.cos(a))
 
@@ -77,8 +96,9 @@ def _physical(s,online=True,render=True):
         a['express'] = [*EXPRESSIONS, 'custom']
     if s.get('priorStyle'): a['style_room'].append('previous')
     if s['posture']=='lying': return a
+    layout=places(s)
     def turn(name):
-        x,z,h=PLACES[name]
+        x,z,h=layout[name]
         if math.hypot(x-s['x'],z-s['z'])>.1: h=math.atan2(x-s['x'],z-s['z'])
         return abs(angle(h-s['yaw']))>.025
     a['look']=[name for name in PLACES if turn(name)]
@@ -92,9 +112,15 @@ def _physical(s,online=True,render=True):
         if not s['phoneHeld']: a['lie']=[]
         return a
     def at(name):
-        x,z,h=PLACES[name]
+        x,z,h=layout[name]
         return math.hypot(s['x']-x,s['z']-z)<.07 and abs(angle(s['yaw']-h))<.12
     a['walk']=[name for name in PLACES if not at(name)]
+    if s.get('silk') and not s['phoneHeld']:
+        a.update(repertoire.choices(s),move_object=list(objects(s)))
+        a['apply']=[*MAKEUP,'custom']
+        if s['makeup']!='none' or s.get('makeupStrokes'): a['remove']=[]
+    if s.get('silk') and ('phone' in s.get('objects',{}) or at('vanity')):
+        a['put_down' if s['phoneHeld'] else 'pick_up']=[]
     if at('vanity'):
         a['put_down' if s['phoneHeld'] else 'pick_up']=[]
         a['switch_lamp']=[]
@@ -132,6 +158,7 @@ def affordances(s,online=True,render=True):
                  change=_changes(s),hair=_hair(s))
         if s['posture']!='sitting': a['sit']=[]
         if s.get('silk'):
+            a.update(repertoire.choices(s),move_object=list(objects(s)))
             a.update(adjust=performance.adjustments(s['outfit']),apply=[*MAKEUP,'custom'])
             if s['makeup']!='none' or s.get('makeupStrokes'): a['remove']=[]
     return a
@@ -142,63 +169,95 @@ def _routine(s,decision,now):
     k=decision['action']
     target=decision.get('target','') if k not in ('sit','remove') else ''
     sim=dict(s)
+    if s.get('silk'):
+        sim.update(objects=deepcopy(s['objects']),graspSkills=deepcopy(s['graspSkills']))
     phases=[]
     elapsed=0.
     # Only choreographed makeup changes take ownership of the cosmetics.
     # Other routines leave direct owner face edits intact across every phase.
     fields = _BODY + COSMETIC_FIELDS if k in ('apply','remove') else _BODY
+    if s.get('silk'):
+        fields+=('objects',)
+    completed, failed = {}, []
     def position():
         # Earlier phases inherit the live drawing. Store only the cleared
         # canvas after removal instead of saving all the points in every step.
-        return {name:sim[name] for name in fields
+        return {name:deepcopy(sim[name]) if name=='objects' else sim[name] for name in fields
                 if name!='makeupStrokes' or sim[name] is not s[name]}
-    def add(d):
+    def add(d,*,at=None):
         nonlocal elapsed
-        a=motion(sim,d,now+elapsed,_direct=True)
+        if failed: return
+        a=motion(sim,d,now+elapsed,_direct=True,_at=at)
         phases.append(dict(before=position(),motion=a))
         elapsed+=a['duration']
         sim['activity']=a
         reduce_motion(sim,now+elapsed)
+        if 'performed' in a:
+            completed['performed']=a['performed']
+        if a.get('failure'): failed.append(a['failure'])
         sim['activity']=None
     def go(place):
         if place in _physical(sim)['walk']: add(dict(action='walk',target=place))
+    def approach(key):
+        if failed: return
+        if not s.get('silk'):
+            go('vanity')
+            return
+        x,z,yaw=room_paths.approach(sim,key)
+        if math.hypot(sim['x']-x,sim['z']-z)>.005 or abs(angle(sim['yaw']-yaw))>.025:
+            add(dict(action='walk',target=key),at=(x,z,yaw))
     if k=='sit':
         if sim['posture']=='standing': go('bed')
         add(decision)
     else:
         if sim['posture']=='lying': add(dict(action='sit'))
         if sim['posture']=='sitting': add(dict(action='stand'))
-        if s['phoneHeld']:
-            go('vanity')
+        if s['phoneHeld'] and k!='put_down':
+            approach('phone')
             add(dict(action='put_down'))
         if k=='change':
+            # Bring a displaced outfit back to its hanging position before
+            # changing. Do not silently recall it from across the room.
+            garment='outfit_'+target.lower()
+            if sim.get('silk') and garment in sim['objects'] and garment not in grasp.supported(sim,'closet'):
+                approach(garment)
+                add(dict(action='move_object',target=garment,destination='closet'))
             go('closet')
             if not s['closetOpen']: add(dict(action='open_closet'))
-        elif k in ('hair','apply','remove'): go('vanity')
-        elif k=='dance': go('rug')
+        elif k in ('apply','remove'): approach('brush')
+        elif k=='hair': go('vanity')
+        elif k in ('pick_up','put_down'): approach('phone')
+        elif k=='move_object': approach(target)
+        elif k=='dance' or k in PRACTICE: go('rug')
         elif k=='pose' and 'pose' not in _physical(sim): go('mirror')
         add(decision)
         if k=='change' and not s['closetOpen']: add(dict(action='close_closet'))
-        if s['phoneHeld']:
-            go('vanity')
+        if s['phoneHeld'] and k!='put_down' and not (k=='move_object' and target=='phone'):
+            approach('phone')
             add(dict(action='pick_up'))
     # One durable ID for the whole intention. No phone commands, external
     # events or changes to the clock are allowed inside these phases.
+    end=position()
+    if s.get('silk'):
+        if sim['graspSkills']!=s['graspSkills']: end['graspSkills']=sim['graspSkills']
+        if sim['repertoire']!=s['repertoire']: end['repertoire']=sim['repertoire']
+    if failed: completed['failure']=failed[0]
     return dict(id=uuid.uuid4().hex,action=k,target=target,start=now,duration=elapsed,
-                text='',attach=False,issued=False,through=0,phases=phases,endState=position())
+                text='',attach=False,issued=False,through=0,phases=phases,endState=end,**completed)
 
-def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False):
+def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=None):
     legal=(_physical if _direct else affordances)(s,online,render)
     if ui and online and s['phoneHeld']: legal['phone']=android.targets(ui)
     if not isinstance(decision,dict): raise ValueError('expected one JSON object')
     k=decision.get('action')
+    if _at is not None and k=='walk': legal['walk']=[decision['target']]
     if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
     arg=decision.get('target','') if legal[k] else ''
     if k in roll.CAPTURES and arg=='': arg='front' if k=='video' else 'rear'
     style = plan_style(s, decision) if k == 'style_room' else {}
     if style: arg = style['target']
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
-    routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust','apply','remove'))
+    routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust',*PRACTICE,*HANDS))
     if not _direct and s.get('portrait') and routine:
         return _routine(s,decision,now)
     dur=DURATION.get(k,0)
@@ -213,6 +272,9 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False):
             if k=='remove': patch['makeupStrokes']=[]
             if 'makeupLayers' in decision: patch['makeupLayers']=decision['makeupLayers']
         style['lookTarget']=appearance_patch(s,patch)
+    elif k in PRACTICE:
+        dur,track,book,name=repertoire.plan(s,decision)
+        style.update(motionTrack=track,repertoire=book,performed=name)
     elif k=='change' and s.get('silk'):
         # Silk's garment rig uses the shared normalized progress and transfers
         # the outfit at .55. Leave time for the reach, pull and final smoothing.
@@ -232,24 +294,43 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False):
         style = android.plan(ui,decision)
         dur = {'tap':1.35,'hold':1.9,'swipe':1.65,'type':2.6}.get(arg,1.5)
     elif k=='walk':
-        tx,tz,th=PLACES[arg]
-        for nx,nz in route((x,z),(tx,tz)):
-            d=math.hypot(nx-x,nz-z)
-            if d<.005: continue
-            nh=math.atan2(nx-x,nz-z)
-            poses.append((x,z,nh,max(.06,abs(angle(nh-h))/2.9),0))
-            poses.append((nx,nz,nh,d/.82,d))
-            x,z,h=nx,nz,nh
-        poses.append((x,z,th,max(.18,abs(angle(th-h))/2.9),0))
+        goal=_at or places(s)[arg]
+        if s.get('silk'):
+            poses=room_paths.walk(s,goal)
+        else:
+            tx,tz,th=goal
+            for nx,nz in route((x,z),(tx,tz)):
+                d=math.hypot(nx-x,nz-z)
+                if d<.005: continue
+                nh=math.atan2(nx-x,nz-z)
+                poses.append((x,z,nh,max(.06,abs(angle(nh-h))/2.9),0))
+                poses.append((nx,nz,nh,d/.82,d))
+                x,z,h=nx,nz,nh
+            poses.append((x,z,th,max(.18,abs(angle(th-h))/2.9),0))
         dur=sum(p[3] for p in poses)
     elif k=='look':
-        tx,tz,th=PLACES[arg]
+        tx,tz,th=places(s)[arg]
         nh=math.atan2(tx-x,tz-z) if math.hypot(tx-x,tz-z)>.1 else th
         poses.append((x,z,nh,dur,0))
     elif k in ('sleep','wait'):
         limit=8*3600 if k=='sleep' else 180
         seconds=decision.get('seconds',dur)
         if type(seconds) in (float,int) and math.isfinite(seconds): dur=max(2,min(seconds,limit))
+    if s.get('silk') and k in HANDS:
+        mode={'pick_up':'pick','put_down':'release','move_object':'move'}.get(k,k)
+        key=arg if k=='move_object' else 'brush' if k in ('apply','remove') else 'phone'
+        dest,path=None,[]
+        if mode=='move':
+            dest=grasp.destination(s,key,decision.get('destination'))
+            if not grasp.heavy(key):
+                goal=room_paths.approach(s,key,dest)
+                path=[step[:4] for step in room_paths.walk(s,goal)]
+        planned=grasp.plan(s,key,dest,mode=mode,path=path,free=room_paths.free)
+        dur=planned['duration']
+        style['grasp']=planned['grasp']
+        if not planned['grasp']['passed']:
+            style.pop('lookTarget',None)
+            style['failure']=planned['grasp'].get('reason') or 'grip lost'
     msg=decision.get('text','') if k=='text' else ''
     if k=='text' and (not isinstance(msg,str) or not msg.strip() or len(msg)>1200):
         raise ValueError('text must contain 1–1200 characters')
@@ -272,8 +353,9 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire')}
     result['room'] = s['room'].copy()
+    if 'objects' in s: result['objects']=deepcopy(s['objects'])
     for key in ('faceChannels','makeupLayers','makeupStrokes'):
         if key in s: result[key]=deepcopy(s[key])
     result.pop('priorStyle', None)
@@ -284,7 +366,13 @@ def sample(s,now):
     review=s.get('pendingReview')
     if review and not review.get('approved'):
         result['phoneApproval']=dict(id=review['id'],summary=review['approval'])
-    if not a: return result
+    if not a:
+        if result.get('silk'):
+            result['platform']=grasp.platform(result,result['x'],result['z'])
+        return result
+    if 'motionTrack' in a:
+        result['motionTrack']=deepcopy(a['motionTrack'])
+        result['performed']=a['performed']
     if 'joints' in a: result['joints']=a['joints']
     if a['action']=='phone':
         result['touch']={k:v for k,v in a['input'].items() if k in android.COORDS}
@@ -300,6 +388,11 @@ def sample(s,now):
         result.update(lens=a['target'] or 'rear',captureKind=a['action'],
                       progress=min(1,elapsed/DURATION['photo']),
                       shutter=elapsed>=a['duration'])
+    if 'grasp' in a:
+        grasp.sample(result,a['grasp'],result['progress'])
+        if a.get('failure') and a['action'] in ('apply','remove'):
+            # A dropped applicator must never paint the face, even briefly.
+            result.update(action='move_object',target='brush')
     for x,z,h,d,m in a['poses']:
         t=min(1,elapsed/d)
         u=t if m else t*t*(3-2*t)
@@ -308,16 +401,21 @@ def sample(s,now):
                       distance=result['distance']+m*t,moving=bool(m and t<1))
         elapsed-=d
         if elapsed<=0: break
+    if result.get('silk'):
+        result['platform']=grasp.platform(result,result['x'],result['z'])
     return result
 
 def reduce_motion(s,now):
     a=s['activity']
-    k,t=a['action'],a['target']
+    k,t=a['action'],a.get('performed',a['target'])
     if a.get('phases'):
         s.update(a['endState'])
         return (k+' '+t).strip()
     p=sample(s,now)
     for name in ('x','z','yaw','distance'): s[name]=p[name]
+    if 'grasp' in a:
+        if not grasp.finish(s,a['grasp']): return k+' failed'
+    if 'repertoire' in a: s['repertoire']=a['repertoire']
     if k=='memory': return 'memory '+a.get('noteResult',t)
     if k in ('sit','stand','lie'):
         s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
@@ -364,6 +462,9 @@ class World:
         self.s['portrait']=portrait
         self.s['silk']=silk
         if silk:
+            self.s.setdefault('objects',{})
+            self.s.setdefault('graspSkills',{})
+            self.s.setdefault('repertoire',{})
             self.s.setdefault('expression','Rest')
             self.s.setdefault('expressionStrength',1.)
             self.s.setdefault('faceChannels',{})
@@ -473,11 +574,14 @@ class World:
                     self.persist()
                 return dict(ok=True,roomRevision=self.s['roomRevision'])
             action=data['action']
-            if action not in STYLE_ACTIONS:
+            if action not in (*STYLE_ACTIONS,*PRACTICE,'move_object'):
                 raise ValueError('Choose a styling action')
             allowed={'action','target'}
             if action=='express': allowed.update(('faceChannels','expressionStrength'))
             if action=='apply': allowed.add('makeupLayers')
+            if action in PRACTICE: allowed.add('seconds')
+            if action=='explore': allowed.update(('steps','joints','base','name'))
+            if action=='move_object': allowed.add('destination')
             if data.keys()-allowed:
                 raise ValueError('Unexpected styling action fields')
             if self.s['paused']:
@@ -540,10 +644,14 @@ class World:
             s['last']=s['activity']['action']+' failed — '+error
         else:
             s['last']=reduce_motion(s,now)
+            if s['activity'].get('failure'):
+                # A failed trial still has a measured endpoint and feedback.
+                error=s['activity']['failure']
+                s['last']=s['activity']['action']+' failed — '+error
             if s['activity'].get('limitedPose'):
                 s['last']+=' (joint limits applied)'
             if (s['activity']['action'] in ('style_room', 'switch_lamp')
-                    or (s.get('silk') and s['activity']['action'] in STYLE_ACTIONS)):
+                    or (s.get('silk') and s['activity']['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
                 s['roomRevision'] = s['activity']['id']
                 self.frame_seen = self.frame_action = None
         # The readable journal may use a display label such as "Android
@@ -556,7 +664,7 @@ class World:
                 tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):
             tasks.learn(s.get('phoneTask'),self.vault,now)
-        if not error and a['action'] in ('change','dance','hair','style_room','pose','adjust','apply','remove'):
+        if not error and a['action'] in ('change','dance','hair','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
         if a['action'] in roll.CAPTURES:
@@ -853,6 +961,9 @@ class World:
             p=sample(s,s['pauseTime'] if s['paused'] else now)
             if s['portrait']: p['wardrobe']=performance.WARDROBE.copy()
             if s['silk']:
+                p['repertoire']=repertoire.summary(s)
+                p['objectNames']=objects(p)
+                p['movements']=repertoire.choices(s)
                 p['expressionNames']=list(EXPRESSIONS)
                 p['adjustments']=performance.adjustments(p['outfit'])
             p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
@@ -862,6 +973,10 @@ class World:
     def observe(self,now):
         with self.lock:
             p=self.snapshot(now)
+            if p['silk']: p['graspSkills']=deepcopy(self.s['graspSkills'])
+            p.pop('movements',None)
+            p.pop('motionTrack',None)
+            p.pop('grip',None)
             strokes=p.pop('makeupStrokes',None)
             p.pop('makeupStrokesTarget',None)
             if strokes: p['makeupStrokeCount']=len(strokes)
@@ -872,7 +987,8 @@ class World:
             if ui and 'phone' in p['available']:
                 p['android']={k:v for k,v in ui.items() if k not in ('view','surface')}
             visible=[]
-            for name,(x,z,h) in PLACES.items():
+            layout=places(p)
+            for name,(x,z,h) in layout.items():
                 dx,dz=x-p['x'],z-p['z']
                 if math.hypot(dx,dz)<.2 or abs(angle(math.atan2(dx,dz)-p['yaw']))<.84:
                     visible.append(name)
@@ -893,10 +1009,10 @@ class World:
             words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from']=='owner']
             query=' '.join([*words[:1],task.get('goal',''),p['intent'],*words[1:]])
             p['memories']=self.vault.recall(query)
-            here=min(PLACES,key=lambda n:math.hypot(PLACES[n][0]-p['x'],PLACES[n][1]-p['z']))
+            here=min(layout,key=lambda n:math.hypot(layout[n][0]-p['x'],layout[n][1]-p['z']))
             p['near']=here
             p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])
-            p['phoneLocation']='in hand' if p['phoneHeld'] else 'on vanity'
+            p['phoneLocation']='in hand' if p['phoneHeld'] else ('at '+str(p['objects']['phone'][:3]) if 'phone' in p.get('objects',{}) else 'on vanity')
             latest=p.pop('photoId')
             p['photoReady']=bool(latest)
             media=roll.items(self.db,latest) if latest else None

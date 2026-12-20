@@ -1,7 +1,10 @@
 """Immutable shutter records. The Android receipt and its render request commit together."""
 from copy import deepcopy
 import json
+import os
 import re
+import stat
+import time
 from pathlib import Path
 
 CAPTURES = ('photo', 'video')
@@ -9,6 +12,7 @@ FPS = 24
 # Nothing from the conversation, screen, task or inference needs to leave the room.
 FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair',
           'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
+          'objects','grip','platform','motionTrack',
           'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes')
 
 
@@ -16,6 +20,7 @@ def exposure(frame, action, digest, models):
     kind = action['action']
     video = kind == 'video'
     state = {k:deepcopy(frame[k]) for k in FIELDS if k in frame}
+    state.setdefault('objects',{})
     if video:
         # The shutter receipt is for the final recorded frame. Replay the
         # interval at the simulation's clock, independent of viewfinder FPS.
@@ -54,6 +59,62 @@ def items(db,uid=None):
         row=db.execute('SELECT * FROM renders WHERE id=?',(uid,)).fetchone()
         return describe(row) if row else None
     return [describe(row) for row in db.execute('SELECT * FROM renders ORDER BY created DESC,rowid DESC LIMIT 24')]
+
+
+_TILES = re.compile(rb'\bRendered (\d{1,7})/(\d{1,7}) Tiles?\b')
+_SAMPLES = re.compile(rb'\bSample (\d{1,7})/(\d{1,7})\b')
+
+
+def _render_progress(data,item):
+    """Read only the tail of this capture's current worker log. Never expose log text."""
+    uid=item['id']
+    if not re.fullmatch('[a-f0-9]{32}',uid): return
+    root=gallery(data)
+    folder=root/'.frames'/uid
+    try:
+        if any(p.is_symlink() for p in (root,folder.parent,folder)):return
+        def log_reader(name,flags):
+            return os.open(name,flags|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with open(folder/'render.log','rb',opener=log_reader) as log:
+            info=os.fstat(log.fileno())
+            if not stat.S_ISREG(info.st_mode):return
+            # A retry may briefly see the old log before Blender starts.
+            plan=folder/'plan.json'
+            if plan.exists() and info.st_mtime_ns<plan.stat().st_mtime_ns:return
+            log.seek(max(0,info.st_size-16384))
+            tail=log.read(16384)
+    except OSError:
+        # Work is removed as soon as the master and poster have been published.
+        return
+    item['logAge']=max(0,int(time.time()-info.st_mtime))
+    if item['frames']!=1 or item['completed']:return
+    for line in reversed(tail.splitlines()):
+        tiles=_TILES.search(line)
+        sample=_SAMPLES.search(line)
+        if not (tiles or sample):continue
+        for match,key,total in ((tiles,'tilesDone','tilesTotal'),(sample,'sample','samples')):
+            if match:
+                n,m=map(int,match.groups())
+                if n<=m and m>0:
+                    item[key],item[total]=n,m
+        break
+
+
+def progress(db,data,items):
+    """Include captures outside the gallery page when reporting queue positions."""
+    queued={item['id']:item for item in items if item['status']=='queued'}
+    if queued:
+        # Match studio.claim, including its still-photo priority and tie breaker.
+        rows=db.execute("""SELECT id FROM renders WHERE status='queued'
+                    ORDER BY CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END,
+                             created,rowid""")
+        for rank,(uid,) in enumerate(rows,1):
+            if uid in queued:
+                queued.pop(uid)['queuePosition']=rank
+                if not queued:break
+    for item in items:
+        if item['status']=='rendering':_render_progress(data,item)
+    return items
 
 
 def retry(db,uid):

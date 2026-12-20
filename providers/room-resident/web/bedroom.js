@@ -1,6 +1,7 @@
 // Dimensions are metres. Local furniture coordinates face +Z. Keep contact points
 // in sync with the resident rig and navigation model when moving interaction props.
 import * as THREE from 'three';
+import catalog from './objects.json' with {type:'json'};
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -29,7 +30,19 @@ const rail = Object.keys(portrait);
 
 // The hand and the visible garment must follow the same curve. Pull along
 // the hanger first, then turn in the clear space in front of the cabinet.
-export function closetPose(name,t=0){
+export function closetPose(name,t=0,objects){
+  const slot=railPosition(name,t);
+  if(!objects||!name) return slot;
+  const outfit='outfit_'+name.toLowerCase();
+  const id=objects?.[outfit]?outfit:'closet';
+  const override=objects?.[id];
+  if(!override) return slot;
+  const [x,y,z,a=0]=override,[cx,cy,cz]=catalog[id].center;
+  const dx=slot.x-cx,dz=slot.z-cz;
+  return {x:x+dx*cos(a)+dz*sin(a), y:y+slot.y-cy,
+    z:z+dz*cos(a)-dx*sin(a),angle:slot.angle+a};
+}
+function railPosition(name,t){
   const i=rail.indexOf(name);
   const reach=ease((t-.305)/.245);
   if(i<0) return {x:({rose:1.24,sage:1.53,indigo:1.80})[name]??1.53,
@@ -59,7 +72,7 @@ function ellipse(ctx, x, y, a, b, angle, color) {
   ctx.fill();
 }
 
-function floorboards(ctx, w, h) {
+function floorboards(ctx, w, h, legacy) {
   let seed = 42;
   const rnd = () => (seed = 16807 * seed % 2147483647) / 2147483647;
   ctx.fillStyle = '#915944';
@@ -84,18 +97,20 @@ function floorboards(ctx, w, h) {
       }
     }
   }
-  // Diffuse contact shade stays attached to the heavy fixed furniture even
-  // on renderers with dynamic shadow maps disabled.
+  // For new rooms only the perimeter shade is painted into the floor. Furniture shadows
+  // follow the objects when someone rearranges the room.
   ctx.scale(w/6,h/5);
   ctx.translate(3,2.5);
-  for(const [x,z,a,b] of [[-1.88,-1.27,1.8,2.3],[.15,-2.23,1.7,.7],[1.96,-2.2,2,.86],
-                            [-2.79,1.22,.63,2.16],[2.99,.48,.22,1.15]]) {
-    ctx.shadowColor = '#3e140c99';
-    ctx.shadowBlur = w*.027;
-    ctx.fillStyle = '#582c171f';
-    ctx.fillRect(x-a/2,z-b/2,a,b);
+  if(legacy){
+    for(const [x,z,a,b] of [[-1.88,-1.27,1.8,2.3],[.15,-2.23,1.7,.7],[1.96,-2.2,2,.86],
+                              [-2.79,1.22,.63,2.16],[2.99,.48,.22,1.15]]) {
+      ctx.shadowColor = '#3e140c99';
+      ctx.shadowBlur = w*.027;
+      ctx.fillStyle = '#582c171f';
+      ctx.fillRect(x-a/2,z-b/2,a,b);
+    }
+    ctx.shadowBlur=0;
   }
-  ctx.shadowBlur=0;
   for(let i=0;i<4;i++) {
     ctx.rotate(PI/2);
     const z = i%2 ? -2.5 : -3;
@@ -199,7 +214,7 @@ function group(parent,x=0,y=0,z=0,angle=0) {
   return g;
 }
 
-export function buildBedroom(scene, renderer) {
+export function buildBedroom(scene, renderer, {legacy=false}={}) {
   const lite = ['1','true'].includes(renderer.domElement.dataset.lite);
   renderer.shadowMap.enabled=!lite;
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -208,6 +223,54 @@ export function buildBedroom(scene, renderer) {
 
   const root=group(scene), fixed=group(root);
   root.name='Bedroom';
+  // Keep the authored local transforms when splitting the room into movable
+  // assemblies. Each part is batched only with parts of the same assembly.
+  const source=new Map(),items=new Map();
+  function item(id,parent,...transform){
+    if(source.has(id)||!catalog[id])throw Error('Invalid room object '+id);
+    const node=group(parent,...transform);
+    source.set(id,node);
+    return node;
+  }
+  function movable(id,parent){
+    const {name,center}=catalog[id];
+    const pivot=group(parent,...center);
+    pivot.name=name;
+    pivot.userData.roomObject=id;
+    const parts=group(pivot,-center[0],-center[1],-center[2]);
+    items.set(id,{pivot,parts});
+    return parts;
+  }
+  // Samples are absolute. Resting contents inherit their support's motion
+  // only until the simulation supplies a separate pose for that object.
+  const order=[];
+  function register(id){
+    const o=items.get(id);
+    if(o.rest) return;
+    const {support,center}=catalog[id];
+    o.rest=vec(...center);
+    if(support){
+      register(support);
+      o.base=items.get(support);
+    }
+    order.push([id,o]);
+  }
+  function placeObjects(objects){
+    for(const [id,{pivot,rest,base}] of order){
+      const at=objects?.[id];
+      if(at){
+        pivot.position.fromArray(at);
+        pivot.rotation.set(at[4]??0,at[3]??0,0,'YXZ');
+      }else if(base){
+        pivot.quaternion.copy(base.pivot.quaternion);
+        pivot.position.copy(rest).sub(base.rest).applyQuaternion(pivot.quaternion)
+          .add(base.pivot.position);
+      }else{
+        pivot.position.copy(rest);
+        pivot.quaternion.identity();
+      }
+    }
+  }
   const solid = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.78});
   const brass = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.32,metalness:.44});
   const vanityGlow = new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xffc282});
@@ -358,7 +421,7 @@ export function buildBedroom(scene, renderer) {
 
   // Walls are single sided so the observer can see through the near wall.
   const wallHeight=2.94;
-  const groundMat=new THREE.MeshStandardMaterial({roughness:.59,map:paint(1536,1280,floorboards)});
+  const groundMat=new THREE.MeshStandardMaterial({roughness:.59,map:paint(1536,1280,(ctx,w,h)=>floorboards(ctx,w,h,legacy))});
   groundMat.name='Floorboards';
   part(fixed,new THREE.PlaneGeometry(6,5),groundMat,0,0,0).rotation.x=-PI/2;
   box(fixed,0,-.076,0,6.03,.148,5.03,walnut,.022);
@@ -377,7 +440,7 @@ export function buildBedroom(scene, renderer) {
     if(z===2.5) {
       part(wall,new THREE.PlaneGeometry(w,.96),tint('paneling',0xab6960,.85),0,.48,.006);
       part(wall,new THREE.PlaneGeometry(w,.055),cream,0,.968,.009);
-      part(wall,new THREE.PlaneGeometry(1.21,1.36),print,.12,1.91,.012);
+      part(item('print',root,-.12,0,2.488,PI),new THREE.PlaneGeometry(1.21,1.36),print,0,1.91,0);
       // Relief layers facing inward keep the entry visible from the resident's
       // perspective, including through the mirrors, and out of cutaway shots.
       const entry=group(wall,-2.03,0,.017);
@@ -401,15 +464,17 @@ export function buildBedroom(scene, renderer) {
       box(wall,0,y,d/2,w,h,d,c);
     }
   }
-  const carpet=part(fixed,new THREE.CircleGeometry(1,96).scale(1.84,1.425,1),panel(rug),.21,.009,.68);
+  const mat=item('rug',root);
+  const carpet=part(mat,new THREE.CircleGeometry(1,96).scale(1.84,1.425,1),panel(rug),.21,.009,.68);
   carpet.material.name='Rug';
   carpet.rotation.x=-PI/2;
-  cylinder(fixed,.21,.004,.68,1,.008,0xc48267,1,solid,72).scale.set(1.84,1,1.425);
+  cylinder(mat,.21,.004,.68,1,.008,0xc48267,1,solid,72).scale.set(1.84,1,1.425);
 
   // Keep the ceiling and walls out of the shadow-casting set so exterior
   // sun and moon lights can light the interior through the window.
   const architecture=group(root);
   while(fixed.children.length) architecture.add(fixed.children[0]);
+  architecture.name='Architecture';
   pack(architecture);
   architecture.children.forEach(o=>o.castShadow=false);
 
@@ -437,27 +502,28 @@ export function buildBedroom(scene, renderer) {
     return o;
   }
 
-  const bed=group(fixed,-1.88,0,0);
+  const bed=item('bed',fixed,-1.88,0,0);
   for(const x of [-.74,.74]) for(const z of [-2.26,-.29]) {
     cylinder(bed,x,.119,z,.056,.238,walnut,.042);
     cylinder(bed,x,.031,z,.048,.062,metal,.046,brass);
   }
   box(bed,0,.248,-1.28,1.72,.218,2.24,wood,.055);
   box(bed,0,.32,-1.28,1.716,.02,2.24,walnut,.008);
-  box(bed,0,.442,-1.27,1.654,.236,2.155,cream,.092);
+  box(item('mattress',bed),0,.442,-1.27,1.654,.236,2.155,cream,.092);
   box(bed,0,.64,-2.39,1.78,1.23,.12,walnut,.045);
   for(let i=0;i<9;i++){
     const x=(i-4)*.189,h=.77+.196*cos(1.8*x);
     box(bed,x,.39+h/2,-2.295,.193,h,.152,tint('bedding',0x438079,.8),.085);
   }
   for(const side of [-1,1]){
-    pillow(bed,side*.404,.735,-2.035,.774,.219,.534,cream,.79,side*.096);
-    pillow(bed,side*.31,.697,-1.791,.526,.225,.436,side<0 ? 0xe58779 : 0xf0bc86,1.036,side*-.203);
+    pillow(item(side<0?'pillow_1':'pillow_2',bed),side*.404,.735,-2.035,.774,.219,.534,cream,.79,side*.096);
+    pillow(item(side<0?'pillow_3':'pillow_4',bed),side*.31,.697,-1.791,.526,.225,.436,side<0 ? 0xe58779 : 0xf0bc86,1.036,side*-.203);
   }
-  pillow(bed,.015,.643,-1.556,.634,.179,.268,tint('bedding',0x376761,.65),.07,.054);
+  pillow(item('pillow',bed),.015,.643,-1.556,.634,.179,.268,tint('bedding',0x376761,.65),.07,.054);
 
   // Sample across the mattress and let the top quilt bend down over the foot.
   // Rows are folded independently, so the stripe and the edge share the folds.
+  const cover=item('quilt',bed);
   function quilt(t0,t1,height,color){
     const nx=lite?28:42,ny=max(1,Math.ceil((t1-t0)*(lite?24:38)));
     const geo=new THREE.PlaneGeometry(1,1,nx,ny);
@@ -475,7 +541,7 @@ export function buildBedroom(scene, renderer) {
       a.setXYZ(j*(nx+1)+i,x,y,z);
     }
     geo.computeVertexNormals();
-    const o=part(bed,geo,color,0,0,0);
+    const o=part(cover,geo,color,0,0,0);
     return o;
   }
   const sheet=tint('bedding',0xeac0a3,1,.55);
@@ -495,14 +561,14 @@ export function buildBedroom(scene, renderer) {
       pos.setXYZ(i,side*x,.55-v*(.196+.01*sin(24*u)),-.25-1.38*u);
     }
     a.computeVertexNormals();
-    part(bed,a,sheet,0,0,0);
+    part(cover,a,sheet,0,0,0);
   }
   for(let i=0;i<27;i++){
     const x=(i-13)*.063;
-    rod(bed,[x,.244+.016*sin(18*x),-.056],[x+.012*sin(i),.186+.011*sin(18*x),-.052],.006,cream);
+    rod(cover,[x,.244+.016*sin(18*x),-.056],[x+.012*sin(i),.186+.011*sin(18*x),-.052],.006,cream);
   }
-  picture(bed,-.375,2.06,-2.465,.67,.844);
-  const sun=group(bed,.424,2.04,-2.457);
+  picture(item('picture',bed),-.375,2.06,-2.465,.67,.844);
+  const sun=item('sunset',bed,.424,2.04,-2.457);
   box(sun,0,0,0,.664,.914,.044,walnut,.013);
   box(sun,0,0,.023,.627,.874,.01,cream);
   box(sun,0,0,.031,.55,.796,.01,0xffcf9d);
@@ -527,6 +593,7 @@ export function buildBedroom(scene, renderer) {
   rod(windowWall,[-1.165,2.723,.193],[1.165,2.723,.193],.021,metal,brass);
   for(const side of [-1,1]){
     oval(windowWall,side*1.169,2.723,.193,.083,.073,.077,gold,brass);
+    const drape=item(side<0?'curtain_1':'curtain_2',windowWall);
     const curtain=new THREE.PlaneGeometry(1,1,32,22);
     const a=curtain.attributes.position;
     for(let i=0;i<a.count;i++){
@@ -535,41 +602,51 @@ export function buildBedroom(scene, renderer) {
         2.675-1.87*v+.015*v*sin(u*35),.181+.052*sin(u*29+v)+.018*v);
     }
     curtain.computeVertexNormals();
-    part(windowWall,curtain,tint('curtains',0xd68370),0,0,0);
+    part(drape,curtain,tint('curtains',0xd68370),0,0,0);
     for(let i=0;i<6;i++) {
       const ring=new THREE.TorusGeometry(.035,.007,5,14);
-      part(windowWall,ring,gold,side*.89+(i-2.5)*.086,2.703,.194,brass).rotation.y=PI/2;
+      part(drape,ring,gold,side*.89+(i-2.5)*.086,2.703,.194,brass).rotation.y=PI/2;
     }
-    box(windowWall,side*.982,1.679,.244,.299,.094,.051,0xf8c098,.015);
+    box(drape,side*.982,1.679,.244,.299,.094,.051,0xf8c098,.015);
   }
-  box(windowWall,0,.21,.296,2.12,.416,.559,cream,.026);
+  const bench=item('bench',windowWall);
+  if(legacy){
+    box(bench,0,.21,.296,2.12,.416,.559,cream,.026);
+  }else{
+    box(bench,0,.21,.03,2.12,.416,.03,cream,.01);
+    for(const y of [.027,.389])box(bench,0,y,.296,2.12,.05,.559,cream,.016);
+    for(const x of [-1.03,-.335,.335,1.03])box(bench,x,.21,.296,.035,.36,.559,cream,.008);
+  }
   for(let i=-1;i<=1;i++){
-    box(windowWall,i*.671,.218,.582,.63,.31,.021,wood,.01);
-    box(windowWall,i*.671,.218,.595,.597,.276,.009,weave);
-    box(windowWall,i*.671,.29,.612,.15,.032,.028,walnut,.012);
+    const drawer=item('bench_drawer_'+(i+2),bench);
+    drawerCase(drawer,i*.671,.218,.07,.57,.62,.30);
+    box(drawer,i*.671,.218,.582,.63,.31,.021,wood,.01);
+    box(drawer,i*.671,.218,.595,.597,.276,.009,weave);
+    box(drawer,i*.671,.29,.612,.15,.032,.028,walnut,.012);
   }
-  box(windowWall,0,.45,.312,2.14,.118,.569,0xf1b499,.045);
-  pillow(windowWall,.656,.632,.28,.361,.173,.366,0x4b8579,1.081,-.315);
-  pillow(windowWall,-.65,.643,.28,.395,.174,.399,0xf7e3bf,1.136,.284);
-  flowers(windowWall,.536,.866,.151,.664,true);
+  box(item('cushion',bench),0,.45,.312,2.14,.118,.569,0xf1b499,.045);
+  pillow(item('green_pillow',bench),.656,.632,.28,.361,.173,.366,0x4b8579,1.081,-.315);
+  pillow(item('ivory_pillow',bench),-.65,.643,.28,.395,.174,.399,0xf7e3bf,1.136,.284);
+  flowers(item('window_plant',windowWall),.536,.866,.151,.664,true);
 
   // Books and keepsakes on a floating shelf outside the walkable floor.
-  const shelf=group(fixed,-2.985,1.54,-.936,PI/2);
+  const shelf=item('shelf',fixed,-2.985,1.54,-.936,PI/2);
   box(shelf,0,0,.117,1.226,.049,.247,wood,.012);
   for(const x of [-.416,.416]){
     rod(shelf,[x,-.24,.012],[x,-.022,.218],.013,metal,brass);
     rod(shelf,[x,-.24,.012],[x,-.014,.012],.012,metal,brass);
   }
-  flowers(shelf,.442,.022,.105,.864,true);
+  flowers(item('shelf_plant',shelf),.442,.022,.105,.864,true);
   for(let i=0;i<7;i++){
     const h=.287+.065*cos(6.42*i+1.38)+.027*sin(3.24*i);
     const x=-.16+i*.06, c=[moss,ink,shell,clay,walnut,cream,ink][i];
-    box(shelf,x,.024+h/2,.128,.052,h,.174,c,.003);
-    box(shelf,x,.079,.219,.052,.006,.004,gold);
-    box(shelf,x,.064,.219,.052,.006,.004,gold);
-    box(shelf,x,h-.022,.219,.037,.029,.004,c===cream ? clay : cream);
+    const book=item('book_'+(i+1),shelf);
+    box(book,x,.024+h/2,.128,.052,h,.174,c,.003);
+    box(book,x,.079,.219,.052,.006,.004,gold);
+    box(book,x,.064,.219,.052,.006,.004,gold);
+    box(book,x,h-.022,.219,.037,.029,.004,c===cream ? clay : cream);
   }
-  const bottle=group(shelf,-.406,.026,.122);
+  const bottle=item('vase',shelf,-.406,.026,.122);
   cylinder(bottle,0,.081,0,.095,.159,0xf1ba82,.069);
   cylinder(bottle,0,.185,0,.034,.053,0xf1ba82,.095);
   cylinder(bottle,0,.238,0,.031,.055,cream,.034);
@@ -580,7 +657,7 @@ export function buildBedroom(scene, renderer) {
   }
 
   // The hands run off the same local-time sample used by the decision loop.
-  const clock=group(fixed,2.98,1.952,-.984,-PI/2);
+  const clock=item('clock',fixed,2.98,1.952,-.984,-PI/2);
   disc(clock,0,0,.028,.289,.051,walnut);
   disc(clock,0,0,.057,.268,.016,gold,brass);
   disc(clock,0,0,.069,.251,.01,cream);
@@ -606,7 +683,7 @@ export function buildBedroom(scene, renderer) {
     s.lineTo(-r,0);
     return s;
   }
-  const dressing=group(fixed,2.9,.065,.48,-PI/2);
+  const dressing=item('mirror',fixed,2.9,.065,.48,-PI/2);
   for(const [w,h,y,z,c] of [[1.13,2.197,-.05,-.042,walnut],[1.099,2.173,-.039,-.024,gold],
                              [1.059,2.133,-.017,-.011,metal]]) {
     part(dressing,new THREE.ExtrudeGeometry(arch(w,h),{depth:.008,bevelEnabled:false}),
@@ -615,84 +692,115 @@ export function buildBedroom(scene, renderer) {
   mirror('Full length mirror',new THREE.ShapeGeometry(arch(1.02,2.10),30),2.9,.065,.48,-PI/2);
 
   // The vanity top remains clear at the phone, switch and lipstick anchors.
-  const vanity=group(fixed,.15,0,-1.88);
+  function drawerCase(parent,x,y,back,front,w,h){
+    if(legacy)return;
+    const z=(back+front)/2,d=front-back;
+    box(parent,x,y-h/2+.007,z,w,.014,d,wood);
+    box(parent,x,y,back+.007,w,h,.014,wood);
+    for(const side of [-1,1])box(parent,x+side*(w/2-.007),y,z,.014,h,d,wood);
+  }
+  const vanity=item('vanity',fixed,.15,0,-1.88);
   for(const x of [-.75,.75]) for(const z of [-.52,-.075]){
     cylinder(vanity,x,.327,z,.042,.654,walnut,.031);
     cylinder(vanity,x,.038,z,.039,.076,metal,.033,brass);
   }
-  box(vanity,0,.659,-.29,1.563,.167,.55,walnut,.026);
+  if(legacy){
+    box(vanity,0,.659,-.29,1.563,.167,.55,walnut,.026);
+  }else{
+    box(vanity,0,.659,-.553,1.563,.167,.024,walnut,.008);
+    box(vanity,0,.583,-.29,1.563,.015,.55,walnut,.007);
+    for(const x of [-.771,-.256,.256,.771])box(vanity,x,.66,-.29,.014,.15,.55,walnut,.006);
+  }
   for(let i=-1;i<=1;i++){
-    box(vanity,.513*i,.66,-.017,.499,.148,.045,wood,.01);
-    box(vanity,.513*i,.66,.007,.455,.115,.009,0xd9986d,.004);
-    oval(vanity,.513*i,.66,.029,.078,.047,.064,gold,brass);
+    const drawer=item('vanity_drawer_'+(i+2),vanity);
+    drawerCase(drawer,.513*i,.66,-.525,-.039,.489,.136);
+    box(drawer,.513*i,.66,-.017,.499,.148,.045,wood,.01);
+    box(drawer,.513*i,.66,.007,.455,.115,.009,0xd9986d,.004);
+    oval(drawer,.513*i,.66,.029,.078,.047,.064,gold,brass);
   }
   box(vanity,0,.752,-.298,1.65,.056,.596,cream,.021);
   box(vanity,0,.734,.001,1.591,.008,.004,metal,0,brass);
 
-  disc(vanity,0,1.432,-.529,.586,.076,walnut);
-  disc(vanity,0,1.432,-.486,.563,.021,metal,brass);
-  disc(vanity,0,1.432,-.469,.486,.018,gold,brass);
+  const round=item('vanity_mirror',vanity);
+  disc(round,0,1.432,-.529,.586,.076,walnut);
+  disc(round,0,1.432,-.486,.563,.021,metal,brass);
+  disc(round,0,1.432,-.469,.486,.018,gold,brass);
   mirror('Vanity mirror',new THREE.CircleGeometry(.465,72),.15,1.432,-2.335);
   for(let i=0;i<18;i++){
     const x=.526*sin(i*TAU/18),y=1.432+.526*cos(i*TAU/18);
-    disc(vanity,x,y,-.455,.042,.04,walnut);
-    oval(vanity,x,y,-.437,.07,.071,.072,cream,vanityGlow);
+    disc(round,x,y,-.455,.042,.04,walnut);
+    oval(round,x,y,-.437,.07,.071,.072,cream,vanityGlow);
   }
   const toggle=group(root,-.54,.801,-1.96);
   toggle.name='Lamp switch';
   cylinder(vanity,-.69,.79,-.08,.046,.02,metal,.049,brass);
   box(toggle,0,.011,0,.046,.025,.057,cream,.005);
 
-  flowers(vanity,-.675,.78,-.418,.763);
-  box(vanity,-.486,.8,-.207,.139,.044,.118,ink,.01);
+  flowers(item('flowers',vanity),-.675,.78,-.418,.763);
+  const palette=item('palette',vanity);
+  box(palette,-.486,.8,-.207,.139,.044,.118,ink,.01);
   for(let i=0;i<6;i++)
-    cylinder(vanity,-.531+(i%3)*.044,.826,-.228+Math.floor(i/3)*.044,.019,.009,
+    cylinder(palette,-.531+(i%3)*.044,.826,-.228+Math.floor(i/3)*.044,.019,.009,
       [0xa15136,0xdb786e,0xf0baa0,0x893d56,0xea9a81,0xd67b63][i]);
-  const compact=group(vanity,.045,.78,-.294);
+  const compact=item('compact',vanity,.045,.78,-.294);
   cylinder(compact,0,.019,0,.068,.038,metal,.068,brass);
   cylinder(compact,0,.039,0,.058,.007,0xf5958b);
   disc(compact,0,.083,-.066,.069,.014,gold,brass).rotation.x=1.36;
   disc(compact,0,.083,-.057,.058,.01,0xdedfd1).rotation.x=1.36;
-  box(vanity,.538,.793,-.284,.421,.026,.36,gold,.012,brass);
-  box(vanity,.538,.811,-.284,.402,.013,.343,0xd99078,.006);
+  const tray=item('tray',vanity);
+  box(tray,.538,.793,-.284,.421,.026,.36,gold,.012,brass);
+  box(tray,.538,.811,-.284,.402,.013,.343,0xd99078,.006);
 
+  let perfume=0;
   for(const [x,z,c,h] of [[.417,-.361,0xed905f,.121],[.387,-.218,cream,.089],[.527,-.18,0xe4b16b,.109]]){
-    box(vanity,x,.82+h/2,z,.083,h,.075,c,.017);
-    cylinder(vanity,x,.838+h,z,.027,.036,metal,.024,brass);
-    oval(vanity,x,.862+h,z,.054,.043,.054,0xf0dcc7);
-    box(vanity,x,.826+h/2,z+.038,.052,.036,.003,cream);
+    const flask=item('perfume_'+(++perfume),vanity);
+    box(flask,x,.82+h/2,z,.083,h,.075,c,.017);
+    cylinder(flask,x,.838+h,z,.027,.036,metal,.024,brass);
+    oval(flask,x,.862+h,z,.054,.043,.054,0xf0dcc7);
+    box(flask,x,.826+h/2,z+.038,.052,.036,.003,cream);
   }
-  cylinder(vanity,.634,.886,-.341,.072,.14,cream,.063);
-  cylinder(vanity,.634,.95,-.341,.072,.011,gold,.074,brass);
+  const cup=item('cup',vanity);
+  cylinder(cup,.634,.886,-.341,.072,.14,cream,.063);
+  cylinder(cup,.634,.95,-.341,.072,.011,gold,.074,brass);
   for(let i=0;i<7;i++){
-    const stem=group(vanity,.63,.91,-.34,i*.9);
+    const stem=item('brush_'+(i+1),vanity,.63,.91,-.34,i*.9);
     stem.rotateX(.23+i*.04);
     cylinder(stem,0,.087,0,.008,.174,i%2 ? clay : walnut);
     cylinder(stem,0,.175,0,.011,.054,gold,.009,brass);
     oval(stem,0,.213,0,.038,.056,.039,i%2 ? walnut : shell);
   }
 
-  const lipstick=group(root,.32,.78,-1.97);
+  // An upright, flat-ended handle lets the hand close around the shaft
+  // without passing through the vanity. Its bristle tip is 10 cm above centre.
+  if(!legacy){
+    const brush=item('brush',root,...catalog.brush.center);
+    cylinder(brush,0,-.036,0,.008,.128,ink,.009);
+    cylinder(brush,0,.042,0,.012,.034,gold,.008,brass);
+    oval(brush,0,.076,0,.035,.048,.035,walnut);
+  }
+  const lipstick=item('lipstick',root,.32,.78,-1.97);
   lipstick.name='Lipstick';
   cylinder(lipstick,0,.036,0,.014,.072,ink);
   cylinder(lipstick,0,.078,0,.013,.024,gold,.014,brass);
   cylinder(lipstick,0,.102,0,.01,.024,blush);
   oval(lipstick,0,.114,0,.02,.014,.02,blush).rotation.z=-.3;
-  const pad=group(root,.424,.818,-1.972);
+  const pad=item('pad',root,.424,.818,-1.972);
   pad.name='Cotton pad';
-  cylinder(vanity,.274,.795,-.092,.035,.03,cream);
+  cylinder(item('pads',vanity),.274,.795,-.092,.035,.03,cream);
   cylinder(pad,0,0,0,.033,.013,cream);
 
-  const closet=group(fixed,1.96,0,-1.82);
+  const closet=item('closet',fixed,1.96,0,-1.82);
   box(closet,0,1.189,-.62,1.85,2.378,.058,walnut,.012);
   for(const x of [-.893,.893]) box(closet,x,1.21,-.306,.064,2.416,.603,wood,.016);
   for(const [y,h,w] of [[.076,.146,1.84],[.436,.036,1.838],[1.928,.044,1.84],[2.385,.083,1.892]])
     box(closet,0,y,-.308,w,h,.624,wood,.011);
-  box(closet,0,.28,-.303,1.796,.265,.55,walnut,.012);
+  box(closet,0,.28,-.303,legacy?1.796:.02,.265,.55,walnut,legacy ? .012 : .006);
   for(const x of [-.435,.435]){
-    box(closet,x,.28,-.026,.849,.247,.066,0xd99662,.018);
-    box(closet,x,.28,.016,.206,.026,.039,gold,.009,brass);
-    const bin=group(closet,x,1.953,-.28);
+    const drawer=item(x<0?'closet_drawer_1':'closet_drawer_2',closet);
+    drawerCase(drawer,x,.28,-.575,-.059,.842,.24);
+    box(drawer,x,.28,-.026,.849,.247,.066,0xd99662,.018);
+    box(drawer,x,.28,.016,.206,.026,.039,gold,.009,brass);
+    const bin=item(x<0?'bin_1':'bin_2',closet,x,1.953,-.28);
     box(bin,0,.164,0,.68,.328,.431,x<0 ? 0xb6ae8f : 0xd08f79,.024);
     box(bin,0,.319,0,.688,.051,.445,x<0 ? 0xcfbfa3 : 0xeaa38f,.012);
     box(bin,0,.164,.216,.153,.064,.013,cream,.006);
@@ -760,15 +868,18 @@ export function buildBedroom(scene, renderer) {
     portraitRack=group(root);
     portraitRack.name='Portrait wardrobe';
     portraitClothes={};
-    const hangers=group(portraitRack);
     for(const [name,[top,pants,trim]] of Object.entries(portrait)){
       const {x,y,z,angle}=closetPose(name);
-      const hanger=group(hangers,x,y,z,angle);
+      const id='outfit_'+name.toLowerCase();
+      const railItem=movable(id,portraitRack);
+      register(id);
+      const hanger=group(railItem,x,y,z,angle);
       line(hanger,[[0,-.016,0],[0,.043,0],[.027,.077,0],[.015,.107,0],
         [-.02,.103,0],[-.027,.07,0]],.004,gold,brass);
       for(const s of [-1,1]) rod(hanger,[0,0,0],[s*.18,-.068,0],.011,wood);
       rod(hanger,[-.18,-.068,0],[.18,-.068,0],.006,walnut);
-      const garment=group(portraitRack,x,y,z,angle);
+      pack(hanger);
+      const garment=group(railItem,x,y,z,angle);
       garment.name='Outfit '+name;
       portraitClothes[name]={garment};
       const shorts=['Blush','Sport','Short','Studio'].includes(name);
@@ -844,7 +955,6 @@ export function buildBedroom(scene, renderer) {
       }
       pack(garment);
     }
-    pack(hangers);
   }
 
   function usePrivateWardrobe(model){
@@ -862,24 +972,54 @@ export function buildBedroom(scene, renderer) {
     }
   }
 
+  // Four 25 cm rises, with rubber feet and a hinged work platform. Its
+  // top surface is exactly one metre above the floor in the rest position.
+  if(!legacy){
+    const ladder=item('ladder',fixed,...catalog.ladder.center);
+    for(const x of [-.165,.165]){
+      for(const side of [-1,1]){
+        rod(ladder,[x,-.48,.185*side],[x,.461,.026*side],.016,wood);
+        cylinder(ladder,x,-.479,.185*side,.021,.042,ink,.024);
+      }
+      cylinder(ladder,x,.451,0,.026,.047,gold,.026,brass).rotation.z=PI/2;
+    }
+    for(let i=1;i<=4;i++){
+      const z=i===4?0:.215-.042*i, y=i*.25-.5;
+      box(ladder,0,y-.019,z,.344,.038,i===4?.266:.128,wood,.009);
+      for(const sign of [-1,1])box(ladder,0,y-.001,z+.028*sign,.304,.002,.009,moss);
+    }
+    for(const side of [-1,1])rod(ladder,[.163*side,-.361,-.166],[-.163*side,.378,-.04],.007,metal,brass);
+
+  }
   // A trailing plant and a strand of opal lights soften the back wall.
-  flowers(closet,.526,2.427,-.315,1.052,true);
-  const strand=[];
+  flowers(item('closet_plant',closet),.526,2.427,-.315,1.052,true);
+  const strand=[],lights=item('string_lights',fixed);
   for(let i=0;i<=28;i++){
     const t=i/28;
     const x=-2.904+5.815*t,y=2.735-.253*abs(sin(t*3*PI));
     const z=-2.319;
     strand.push([x,y,z]);
     if(x>1.96) continue;
-    rod(fixed,[x,y,z],[x,y-.045,z],.006,walnut);
-    oval(fixed,x,y-.064,z,.049,.061,.049,cream,stringGlow);
+    rod(lights,[x,y,z],[x,y-.045,z],.006,walnut);
+    oval(lights,x,y-.064,z,.049,.061,.049,cream,stringGlow);
   }
-  line(fixed,strand,.005,walnut);
+  line(lights,strand,.005,walnut);
+  // Extract all descendants before packing their supports. Accessories retain
+  // their independent animation (hands, lights, door, switch, reflected view).
+  for(const [id,node] of source) movable(id,root).attach(node);
+  source.clear();
+  for(const [id,{parts}] of items){
+    pack(parts);
+    register(id);
+  }
   pack(fixed);
   pack(door);
   pack(toggle);
-  pack(lipstick);
-  pack(pad);
+  items.get('clock').parts.add(hourHand,minuteHand);
+  items.get('mirror').parts.add(mirrors[0]);
+  items.get('vanity_mirror').parts.add(mirrors[1]);
+  items.get('vanity').parts.add(toggle);
+  items.get('closet').parts.add(door,originalRack);
 
   // Dynamic contact shade remains active in the small camera renderer.
   const contact=new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,
@@ -892,6 +1032,12 @@ export function buildBedroom(scene, renderer) {
   const shade=part(root,new THREE.PlaneGeometry(.84,.56),contact,0,.011,0);
   shade.rotation.x=-PI/2;
 
+  const shadows=legacy?[]:['bed','bench','closet','vanity','mirror'].map(id=>{
+    const [w,,d]=catalog[id].size;
+    const shadow=part(root,new THREE.PlaneGeometry(1.5*w+.24,1.5*d+.24),contact,0,.01,0);
+    shadow.rotation.x=-PI/2;
+    return {shadow,pivot:items.get(id).pivot};
+  });
   const ambient=new THREE.HemisphereLight(0xfffbef,0xffd8c0,1.45);
   const sunLight=new THREE.DirectionalLight(0xffdfb5,2.3);
   sunLight.name='window';
@@ -913,7 +1059,8 @@ export function buildBedroom(scene, renderer) {
       const light=new THREE.PointLight(base,0,radius,2);
       light.name=key;
       light.position.set(x,y,z);
-      root.add(light);
+      const mount=key==='vanity'?'vanity_mirror':key==='string'?'string_lights':null;
+      (mount?items.get(mount).parts:root).add(light);
       return light;
     });
     if(bulbs) bulbs.name=key+' bulbs';
@@ -991,6 +1138,11 @@ export function buildBedroom(scene, renderer) {
     fill.intensity=(.17+day*.35)*transmission+.57*indirect;
   }
   function update(state) {
+    placeObjects(state.objects);
+    for(const {shadow,pivot} of shadows){
+      shadow.position.set(pivot.position.x,.010,pivot.position.z);
+      shadow.rotation.z=pivot.rotation.y;
+    }
     const t=state.progress ?? 0,action=state.action;
     const sliding=ease((t-.18)/.62);
     const amount=action==='open_closet'?sliding : action==='close_closet'?1-sliding :
@@ -1007,8 +1159,11 @@ export function buildBedroom(scene, renderer) {
       garment.position.set(x,y,z);
       garment.rotation.y=angle;
     }
-    lipstick.visible=!(action==='apply' && t>=.25 && t<.80);
-    pad.visible=!(action==='remove' && t>=.25 && t<.80);
+    // Legacy casts draw a separate hand prop. Contact tracks instead keep
+    // one continuous mesh from rest through application and release.
+    const handProp=!state.grip && t>=.25 && t<.80;
+    items.get('lipstick').pivot.visible=!(handProp && action==='apply');
+    items.get('pad').pivot.visible=!(handProp && action==='remove');
     blush.color.set((action==='apply'?state.target:state.makeup)==='berry'?0x9c1945:0xd94439);
     shade.visible=Number.isFinite(state.x) && Number.isFinite(state.z) && state.posture!=='lying';
     if(shade.visible){
@@ -1040,5 +1195,6 @@ export function buildBedroom(scene, renderer) {
     sunLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, update, dispose, mirrors, usePrivateWardrobe};
+  return {root, update, dispose, mirrors, usePrivateWardrobe,
+    object:id=>items.get(id)?.pivot};
 }

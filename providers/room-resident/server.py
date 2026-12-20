@@ -282,7 +282,9 @@ class Handler(BaseHTTPRequestHandler):
                 with w.db:roll.retry(w.db,uid)
                 return self.reply()
             if verb!='GET':return self.reply(403)
-            if not part:return self.reply(200,item)
+            if not part:
+                roll.progress(w.db,self.server.resident.data,[item])
+                return self.reply(200,item)
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
                 return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
@@ -308,7 +310,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
         if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js',
-                         '/garments.js','/fit.js','/brush.js'):
+                         '/motion.js','/hands.js','/objects.json','/garments.js','/fit.js','/brush.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
@@ -442,7 +444,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
         if role=='owner':
             if get and p=='/api/roll':
-                with w.lock: items=roll.items(w.db)
+                with w.lock: items=roll.progress(w.db,service.data,roll.items(w.db))
                 return self.reply(200,items)
             match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|retry))?',p)
             if match:return self.media(w,*match.groups(),verb)

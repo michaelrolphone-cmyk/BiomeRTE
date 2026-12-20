@@ -237,7 +237,9 @@ export async function createStudio(job,load){
      !['front','rear'].includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(83,9/16,.012,35);
-  const room=buildBedroom(scene,{shadowMap:{},domElement:{dataset:{}}});
+  // Earlier shutter recipes predate the stepladder, brush and removable
+  // drawers. Recreate their recorded room even after a live upgrade.
+  const room=buildBedroom(scene,{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects});
   const body=buildBody(scene);
   await loadCast(body,room,job,load);
   const state={...job.state,action:'photo',progress:1,lens:job.lens,

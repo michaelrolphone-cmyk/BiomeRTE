@@ -150,6 +150,27 @@ A verified Silk kit adds physical fabric controls and a fully articulated face t
 - Styles survive a restart. A grip, its pointer coordinates and individual folds live in the active simulation only. Android streams the Mac simulation. Desktop WebGL simulates its own cloth. Changing models and large jumps in the animation clock reinitialize the solver. On interrupted mobile input a grip expires after three seconds, even when the video stream remains open.
 - Motion uses arm and finger targets, hand contact, a staged transfer and gravity-driven settling over a fitted base. It approximates changing clothes. It does not thread each limb through a separate opening. Tight bends and overlapping layers can still intersect. Original Portrait releases switch whole looks during the reach.
 
+#### Practice, learning and handling objects
+
+Open **Style → Practice** on a paired viewer. Perform an existing movement or choose a discipline and let her invent a pose or a routine. A name is optional. Her completed attempts appear under **Her poses** or **Her routines**. **Move an object** offers each present item and a destination. A nearby spot lets her choose a short displacement. **Style → Makeup** has separate controls for a direct preview and for asking her to use her brush.
+
+She can also choose these actions herself or respond to texts after the phone acknowledges a read. Try “Show me a handstand”, “Do a yoga routine”, “Invent a new gymnastics routine and remember it as Evening Line”, “Show me Evening Line again”, “Move the lipstick onto the bed” or “Do your own makeup”. Ambiguous and compound requests still use the local language model.
+
+- `practice` and `routine` play fitted joint targets. `explore` searches variations or transitions, accepts an optional base, and can take explicit joints or an ordered list of two to eight pose names. The world commits joint values or a sequence, timing and play count on completion. Pausing and restarting preserve the current phase. The movement repertoire lives in the private Room database.
+- The 10 yoga poses, seven gymnastics poses and six sequences include single-leg balances, floor positions, jumps and a handstand. The trainer fits joint offsets to this skeleton. Playback plants measured support points and uses ballistic flight for jumps. It does not learn dynamic balance or simulate recovery from falls.
+- `move_object` uses the same approach, hold and placement simulation as the handset and the makeup applicator. The resident rehearses a short tug, adjusts pressure and retains measured grip results per object. A fixed 120 Hz solver checks opposition, integrates the load separately under gravity and friction, and samples the result for the rig, mirrors and cameras. A missed or slipping grip can fail. The renderer fits the articulated fingers to the requested contacts. It does not drive the authoritative world from a client's frame rate.
+- The 76 entries in `web/objects.json` include the handset, hanging outfits, drawers, loose props, textiles and furniture. The current outfit uses the wardrobe controls instead. Heavy pieces slide with two hands. Some placements require clearing space first. The room shell and built-in features remain fixed. The physics uses approximate contact surfaces and support bounds. Large or crowded items, soft goods and extreme reaches can still intersect.
+- **Gallery** reports queue position, tile and sample counts when available, and delayed log updates. Older shutter records retain their original layout. Each new capture stores its own object transforms, without the private practice book or grip history.
+
+To refit against a separately enrolled private pack and exercise the dressed rig, run from this directory.
+
+```sh
+export PORTRAIT_PACK="$HOME/.local/share/biome-room/data/models/portrait.gz"
+node train_movement.mjs
+node --test --test-concurrency=1 tests/*.test.mjs
+python3 -m unittest discover -s tests
+```
+
 #### Prepare a private Tempo, Dance or Silk release
 
 Use a fresh private copy of the matching source and offline viewer. Verify the source checksums and review the scripts before running them. Use the source's Node dependencies, Python with NumPy and SciPy, and the Room provider checkout.

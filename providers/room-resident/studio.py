@@ -62,7 +62,7 @@ class FrameFeed(BaseHTTPRequestHandler):
     def static(self,root,name):
         path=(root/name).resolve()
         if root.resolve() not in path.parents or not path.is_file():return self.reply(404)
-        return self.reply(200,path.read_bytes(),'text/javascript')
+        return self.reply(200,path.read_bytes(),'application/json' if path.suffix=='.json' else 'text/javascript')
     def do_GET(self):
         s=self.server
         self.connection.settimeout(60)
@@ -70,7 +70,7 @@ class FrameFeed(BaseHTTPRequestHandler):
         if self.headers.get('Host')!='127.0.0.1:'+str(s.server_port):return self.reply(403)
         if self.command=='GET':
             if p=='/':return self.reply(200,PAGE,'text/html')
-            if p in ('/film.js','/optics.js','/bedroom.js','/body.js','/garments.js'):
+            if p in ('/film.js','/optics.js','/bedroom.js','/body.js','/motion.js','/hands.js','/objects.json','/garments.js'):
                 return self.static(HERE/'web',p[1:])
             if re.fullmatch(r'/three/[a-zA-Z0-9._/-]+\.js',p):
                 return self.static(HERE/'node_modules'/'three',p[7:])

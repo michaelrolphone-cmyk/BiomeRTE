@@ -303,12 +303,65 @@ function stylePanel(api,getState){
         status.textContent=patch.action?'Movement started.':'';
         return true;
       }catch(e){
-        status.textContent=e.message==='HTTP 409'?'Change unavailable. Check the look or wait for the current action to finish.':
+        status.textContent=e.message==='HTTP 409'&&!practice.hidden?
+          'Could not start. Check the name, space around the item, or current action.':e.message==='HTTP 409'?'Change unavailable. Check the look or wait for the current action to finish.':
           'Change unconfirmed. Check the connection.';
         return false;
       }finally{pending--}
     });
     return requests;
+  }
+  const practice=$('#style-practice'),list=$('#movement-list'),item=$('#object-list');
+  let lastMenu;
+  $('#perform-movement').onsubmit=e=>{
+    e.preventDefault();
+    const [action,target]=list.value.split('/');
+    if(target)send({action,target});
+  };
+  $('#learn-movement').onsubmit=async e=>{
+    e.preventDefault();
+    const [base,target]=$('#movement-type').value.split(' ');
+    const name=$('#movement-name').value.trim();
+    if(await send({action:'explore',target,base,...(name?{name}:{})}))$('#movement-name').value='';
+  };
+  $('#move-object').onsubmit=e=>{
+    e.preventDefault();
+    const destination=$('#object-destination').value;
+    send({action:'move_object',target:item.value,...(destination?{destination}:{})});
+  };
+  for(const b of document.querySelectorAll('#self-makeup button')){
+    b.onclick=()=>send(b.value==='none'?{action:'remove'}:{action:'apply',target:b.value});
+  }
+  function refreshPractice(state,busy){
+    for(const b of document.querySelectorAll('#self-makeup button')){
+      b.disabled=busy||(b.value==='none'&&state.makeup==='none'&&!state.makeupStrokes?.length);
+    }
+    if(practice.hidden)return;
+    const {movements,objectNames,repertoire}=state;
+    const key=JSON.stringify([movements,objectNames]);
+    if(movements&&objectNames&&lastMenu!==key){
+      lastMenu=key;
+      const selected=list.value,previous=item.value;
+      list.replaceChildren();item.replaceChildren();
+      for(const [kind,label,saved] of [['practice','Poses',false],['routine','Routines',false],
+            ['practice','Her poses',true],['routine','Her routines',true]]){
+        const group=document.createElement('optgroup');
+        group.label=label;
+        for(const name of movements[kind]){
+          if(Object.hasOwn(repertoire||{},name)!==saved)continue;
+          group.append(new Option(labelFor(name).replace(' ii',' II'),kind+'/'+name));
+        }
+        if(group.children.length)list.append(group);
+      }
+      for(const [id,name] of Object.entries(objectNames).sort((a,b)=>a[1].localeCompare(b[1]))){
+        item.add(new Option(name,id));
+      }
+      if([...list.options].some(o=>o.value===selected))list.value=selected;
+      if(previous in objectNames)item.value=previous;
+    }
+    $('#practice-status').textContent=state.paused?'Resume the Room to practice.':
+      busy?labelFor(state.sequence||state.action)+' in progress…':state.last;
+    for(const b of practice.querySelectorAll('button'))b.disabled=busy||!movements;
   }
   $('#look-save').onclick=async()=>{
     try{
@@ -411,6 +464,7 @@ function stylePanel(api,getState){
         target=>send({action:'adjust',target}));
     }
     const busy=state.paused||!!(state.actionId&&state.action!=='wait');
+    refreshPractice(state,busy);
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':
       busy?'She can move again after the current action.':'Choose a look or adjust the fit of her clothing.';
     for(const [id,active] of [['#outfits',state.outfit],['#hairstyles',state.hair],

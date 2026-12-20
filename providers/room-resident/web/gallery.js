@@ -12,11 +12,39 @@ function duration(item){
   const seconds=Math.round(item.frames/item.fps);
   return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
 }
-function phase(item){
-  if(item.status==='queued')return 'Queued';
+export function phase(item){
+  if(item.status==='queued')return item.queuePosition?'Queued #'+item.queuePosition:'Queued';
   if(item.status==='failed')return 'Render failed';
   if(item.status==='ready')return '';
-  return item.kind==='video'?'Rendering '+Math.floor(item.completed*100/item.frames)+'%':'Rendering';
+  if(item.completed===item.frames)return 'Saving';
+  if(item.kind==='video')return 'Rendering '+Math.floor(item.completed*100/item.frames)+'%';
+  if(item.tilesTotal)return item.tilesDone+'/'+item.tilesTotal+' tiles done';
+  if(item.samples)return 'Sample '+item.sample+'/'+item.samples;
+  return 'Rendering';
+}
+
+// A tile can take much longer than its neighbors. Show measured counts, never
+// extrapolate a finish time from Blender’s per-tile estimate.
+export function renderDetail(item){
+  const details=[];
+  if(item.status==='queued'){
+    return item.queuePosition?'Waiting in queue · Position '+item.queuePosition:'Queued';
+  }
+  if(item.status==='failed')return item.error||'Rendering failed.';
+  if(item.status!=='rendering')return '';
+  if(item.completed===item.frames)details.push('Saving original…');
+  else if(item.frames>1)details.push('Rendering frame '+(item.completed+1)+' of '+item.frames);
+  else {
+    details.push(item.tilesTotal?item.tilesDone+' of '+item.tilesTotal+' tiles done':'Rendering');
+    if(item.samples&&(!item.tilesTotal||item.tilesDone<item.tilesTotal))
+      details.push('Sample '+item.sample+' of '+item.samples);
+  }
+  const age=item.logAge;
+  if(Number.isFinite(age)){
+    const since=age<60?age+'s':Math.floor(age/60)+'m';
+    details.push(age<15?'Log just updated':'Last log update '+since+' ago');
+  }
+  return details.join(' · ');
 }
 
 export function mountGallery(api){
@@ -124,8 +152,10 @@ export function mountGallery(api){
       loadTile(tile);
     }
     empty.hidden=items.length>0;
-    const count=items.filter(pending).length;
-    status.textContent=count?count+' in progress · Tap a preview for details':'';
+    const waiting=items.filter(item=>item.status==='queued').length;
+    const running=items.filter(item=>item.status==='rendering').length;
+    status.textContent=[running&&running+' rendering',waiting&&waiting+' queued',
+      (running||waiting)&&'Tap a preview for details'].filter(Boolean).join(' · ');
   }
 
   async function refresh(){
@@ -226,12 +256,17 @@ export function mountGallery(api){
       $('media-meta').textContent=meta.join(' · ');
       retry.hidden=item.status!=='failed';
       retry.disabled=false;
-      notice.textContent=item.status==='failed'?(item.error||'Rendering failed.'):phase(item);
+      notice.textContent=renderDetail(item);
       progress.hidden=!pending(item);
       if(item.status==='rendering'&&item.frames>1){
         progress.max=item.frames;
         progress.value=item.completed;
-        notice.textContent='Rendering frame '+Math.min(item.completed+1,item.frames)+' of '+item.frames;
+      }else if(item.status==='rendering'&&item.tilesTotal){
+        progress.max=item.tilesTotal;
+        progress.value=item.tilesDone;
+      }else if(item.status==='rendering'&&item.samples){
+        progress.max=item.samples;
+        progress.value=item.sample;
       }else progress.removeAttribute('value');
       if(view.status!==item.status||!view.download){
         view.status=item.status;

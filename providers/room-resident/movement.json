@@ -1,0 +1,19 @@
+{
+  "mountain": {"joints":{"UpperArmL":[9,0,0],"UpperArmR":[9,0,0]}},
+  "chair": {"joints":{"UpperArmL":[152,12.25,0],"UpperArmR":[152,12.25,0],"ForearmL":[-0.25,0],"ForearmR":[-0.25,0],"Spine":[23.25,0,0],"Chest":[11.5,0,0],"Neck":[-14.75,0,0],"ThighL":[50.75,0,0],"ThighR":[50.75,0,0],"ShinL":[79.5],"ShinR":[79.5],"FootL":[-28.5,0,0],"FootR":[-28.5,0,0]}},
+  "tree": {"joints":{"UpperArmL":[154.75,0,45],"UpperArmR":[155,0,45],"ForearmL":[32,0],"ForearmR":[32,0],"Spine":[-2,0,-11.5],"Chest":[-0.75,0,-4.5],"ThighL":[1,-3.75,1.75],"ThighR":[34,28,45.75],"ShinR":[92],"FootL":[1,3.75,0],"FootR":[18,0,35]},"support":"L"},
+  "warrior_ii": {"joints":{"UpperArmL":[90,0,0],"UpperArmR":[90,0,0],"Head":[0,61,0],"Neck":[0,21,0],"ThighL":[26.75,26.75,16.75],"ShinL":[57],"FootL":[-23.25,-19,26],"ThighR":[1,34,-0.5],"FootR":[0,-26,0.5]}},
+  "goddess": {"joints":{"UpperArmL":[91,-0.25,80],"UpperArmR":[91,-0.25,80],"ForearmL":[88,0],"ForearmR":[88,0],"Spine":[-2.25,0,0],"Chest":[-1,0,0],"ThighL":[21.25,20,-28],"ThighR":[21.25,20,-28],"ShinL":[54],"ShinR":[54],"FootL":[-38.5,-26,0],"FootR":[-38.5,-26,0]}},
+  "triangle": {"joints":{"UpperArmL":[90,0,0],"UpperArmR":[90,0,0],"ThighL":[0,26,0],"ThighR":[0,26,0],"FootL":[0,-26,0],"FootR":[0,-26,0],"Spine":[0,0,-30],"Chest":[0,0,-30],"Neck":[0,-25,0],"Head":[0,-47,0]}},
+  "high_lunge": {"joints":{"UpperArmL":[155,2.25,0],"UpperArmR":[155,2.25,0],"Spine":[-14,0,0],"Chest":[-11,0,0],"ThighL":[53.5,1.25,1.5],"ShinL":[64],"FootL":[-10.75,0,0],"ThighR":[-43,16,2.5],"ShinR":[5],"FootR":[18.5,4,6]}},
+  "star": {"joints":{"UpperArmL":[135,0,0],"UpperArmR":[135,0,0],"ThighL":[0,25,0],"ThighR":[0,25,0],"FootL":[0,-25,0],"FootR":[0,-25,0]}},
+  "salute": {"joints":{"UpperArmL":[155,0,0],"UpperArmR":[155,0,0],"Head":[-10,0,0]}},
+  "scale": {"joints":{"UpperArmL":[90,0,0],"UpperArmR":[90,0,0],"ThighL":[3,-3,0],"ThighR":[-69,17.25,-3.75],"ShinR":[14],"FootL":[3,3,0],"FootR":[49,0,0],"Spine":[38,2,-14],"Chest":[38,0.75,-10],"Neck":[-22,0,-0.25],"Head":[-18,0,0]},"support":"L"},
+  "arabesque": {"joints":{"UpperArmL":[11,104,0],"UpperArmR":[90,0,0],"ThighL":[0.75,-7,0],"ThighR":[-54.5,5.5,0],"FootL":[0.75,7,0],"FootR":[52,0,0],"Spine":[15.75,-0.5,1.5],"Chest":[7.5,0,0],"Head":[-16,0,0]},"support":"L"},
+  "passe": {"joints":{"UpperArmL":[129.5,2.75,28],"UpperArmR":[131.25,3,28.25],"ForearmL":[35.75,0],"ForearmR":[36.25,0],"Spine":[-0.25,0.5,-14],"Chest":[-0.25,0.5,-7.25],"ThighL":[2,-2.5,7],"ThighR":[38,24.5,43.5],"ShinL":[0.5],"ShinR":[92],"FootL":[2,2.5,0],"FootR":[53,0,0]},"support":"L"},
+  "tuck": {"joints":{"UpperArmL":[16,79,0],"UpperArmR":[16,79,0],"ForearmL":[12,0],"ForearmR":[12,0],"Spine":[15,0,0],"Chest":[11,0,0],"ThighL":[97,5,0],"ThighR":[97,5,0],"ShinL":[92],"ShinR":[92],"FootL":[45,-5,0],"FootR":[45,-5,0]}},
+  "straddle": {"joints":{"UpperArmL":[72,36,0],"UpperArmR":[72,36,0],"ThighL":[37,60,0],"ThighR":[37,60,0],"ShinL":[3],"ShinR":[3],"FootL":[51,-5,0],"FootR":[51,-5,0]}},
+  "downward_dog": {"joints":{"UpperArmL":[155,-11,80],"UpperArmR":[155,-11,80],"ForearmL":[38,-34.5],"ForearmR":[38,-34.5],"ThighL":[100,0,0],"ThighR":[100,0,0],"FootL":[-37,0,0],"FootR":[-37,0,0],"HandL":[42.5,27.5,22],"HandR":[42.5,27.5,22]},"pitch":140,"support":"four"},
+  "plank": {"joints":{"UpperArmL":[8.5,62.25,21.25],"UpperArmR":[8.5,62.25,21.25],"ForearmL":[23.5,-8.75],"ForearmR":[23.5,-8.75],"FootL":[-7,0,0],"FootR":[-7,0,0],"HandL":[-74,32,-59.25],"HandR":[-74,32,-59.25]},"pitch":74.5,"support":"four"},
+  "handstand": {"joints":{"UpperArmL":[147.75,-5,73.5],"UpperArmR":[147.75,-5,73.5],"ForearmL":[58.75,-72.75],"ForearmR":[58.75,-72.75],"FootL":[51,0,0],"FootR":[51,0,0],"HandL":[-72.5,23,-39.5],"HandR":[-72.5,23,-39.5]},"pitch":180,"support":"hands"}
+}

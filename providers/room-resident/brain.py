@@ -10,6 +10,7 @@ import time
 
 from room_style import APPEARANCE_SCHEMA, ROOM_SCHEMA
 import performance
+import movement
 import phone_tasks as tasks
 import vault
 import phone_control as android
@@ -132,9 +133,138 @@ def _articulate(body,headers,decision,error):
     performance.plan_pose(result)
     return result
 
+def _words(value):
+    return ' '.join(re.sub(r'[_-]', ' ', value.casefold()).split())
+
+
+def _object(text, ids, labels):
+    wanted = re.sub(r'^(?:the|your|a|an) ', '', text)
+    matches = [i for i in ids if wanted in (_words(i), _words(labels.get(i, i)))]
+    return matches[0] if len(matches) == 1 else None
+
+
+def directed_movement(obs):
+    """Resolve a single explicit request just after Android confirms the read.
+
+    No screen, notebook or old conversation text can initiate a command.
+    Unclear or compound requests follow the normal local decision process.
+    """
+    available = obs['available']
+    last = obs.get('lastOutcome') or {}
+    messages = obs.get('conversation') or []
+    if obs.get('silk') and obs.get('unread') and obs.get('online') and not obs.get('previousError'):
+        # Approach the actual phone and obtain a real receipt first. No
+        # message text is available on the notification itself.
+        if obs.get('phoneHeld'):
+            step = 'read'
+        elif obs.get('posture') == 'lying':
+            step = 'sit'
+        elif obs.get('posture') == 'sitting':
+            step = 'stand'
+        elif 'pick_up' in available:
+            step = 'pick_up'
+        else:
+            step = 'walk'
+        target = 'vanity' if step == 'walk' else ''
+        if step in available and (not available[step] or target in available[step]):
+            return dict(action=step, target=target, text='', intent='Read the new message')
+    if (obs.get('unread') or obs.get('previousError') or not messages or
+            obs.get('last') != 'read' or last.get('action') != 'read' or not last.get('ok') or
+            messages[-1].get('from') != 'owner' or
+            messages[-1].get('id') != obs.get('readThrough')):
+        return
+    request = _words(messages[-1]['text'].strip(' .!?'))
+    request = re.sub(r'^(?:(?:can|could|would|will) you |please )+', '', request)
+    request = re.sub(r',? (?:please|for me)$', '', request)
+
+    def action(kind, target='', **args):
+        if kind in available and (target in available[kind] if available[kind] else not target):
+            return dict(action=kind, target=target, intent=request[:180], text='', **args)
+
+    show = re.fullmatch(r'(?:do|perform|practice|hold|repeat|show me|try|demonstrate|replay) '
+                        r'(?:(?:the|a|an|your) )?(.+?)(?: for (\d{1,2}) seconds?)?', request)
+    if show:
+        title, seconds = show.groups()
+        title = title.removesuffix(' again')
+        for category, names in (('yoga', movement.YOGA), ('gymnastics', movement.GYMNASTICS)):
+            if title == category+' pose':
+                options = [n for n in names if n in available.get('practice', ())]
+                if options:
+                    name = options[obs.get('turns', 0) % len(options)]
+                    return action('practice', name, **({'seconds': int(seconds)} if seconds else {}))
+        direct = {'yoga': 'yoga_flow', 'yoga routine': 'yoga_flow',
+                  'gymnastics': 'gymnastics_flow', 'gymnastics routine': 'gymnastics_flow',
+                  'warrior two': 'warrior_ii', 'warrior 2': 'warrior_ii'}
+        for kind, suffix in (('practice', ' pose'), ('routine', ' routine')):
+            label = title.removesuffix(suffix)
+            for name in available.get(kind, ()):
+                if (_words(name) in (title, label) or
+                        name in (direct.get(title), direct.get(label))):
+                    return action(kind, name, **({'seconds': int(seconds)} if seconds else {}))
+    explore = re.fullmatch(r'(?:invent|create|explore|make up|try|learn) (?:(?:a|an|your|own|new) )*'
+                           r'(?:(yoga|gymnastics) )?(pose|routine)'
+                           r'(?: (?:(?:and )?(?:call it|remember it as)|called|named) ([\w ]{1,40}))?', request)
+    if explore:
+        base, kind, name = explore.groups()
+        if name and re.search(r'\b(?:then|and|but)\b', name):
+            return
+        extra = {'name': name} if name else {}
+        if base:
+            extra['base'] = base
+        return action('explore', kind, **extra)
+    makeup = re.fullmatch(r'(?:apply|do|put on) (?:(?:some|your|own) )*(?:(coral|berry) )?make ?up', request)
+    if makeup:
+        # Alternate familiar looks if the request leaves the shade open.
+        shade = makeup[1] or ('berry' if obs.get('makeup') == 'coral' else 'coral')
+        return action('apply', shade)
+    if re.fullmatch(r'(?:remove|take off|wash off) (?:your )?make ?up', request):
+        return action('remove')
+    move = re.fullmatch(r'(?:move|pick up|grab|lift|put|place|carry) (.+?)(?: (?:to|on|onto|by) (.+))?', request)
+    if move:
+        labels = obs.get('objectNames', {})
+        item = _object(move[1], available.get('move_object', []), labels)
+        if not item:
+            return
+        if not move[2]:
+            if item == 'phone' and request.startswith(('pick up ', 'grab ', 'lift ')):
+                return action('pick_up')
+            return action('move_object', item)
+        destinations = {'floor', 'rug', 'bed', 'vanity', 'bench', 'window', 'door', 'closet', *labels}
+        dest = _object(move[2], destinations, labels)
+        if dest and dest != item:
+            return action('move_object', item, destination=dest)
+
+
+def _movement_controls(properties, available):
+    guide = ''
+    if 'explore' in available:
+        poses = available['practice']
+        properties.update(
+            name={'type': 'string'}, base={'type': 'string', 'enum': ['yoga', 'gymnastics'] + poses + available['routine']},
+            steps={'type': 'array', 'minItems': 2, 'maxItems': 8,
+                   'items': {'type': 'string', 'enum': poses}})
+        guide += ('\nYoga poses include ' + ', '.join(movement.YOGA) +
+                  '. Gymnastics poses include ' + ', '.join(movement.GYMNASTICS) + '.')
+        guide += """
+Use practice for a named yoga or gymnastics pose, routine for a sequence. yoga_flow and gymnastics_flow are full routines. Do a requested movement once, then check last. Never repeat a finished request unless asked again. You can practice on your own. When inspired, create a new movement with explore, target pose or routine. Set base to yoga or gymnastics to explore that discipline. Optional name is a fresh short title. Your repertoire remembers completed explorations automatically, including the exact poses and order. Recall them later with practice or routine. To refine one without losing it, explore using base set to its name and choose a new name.
+For explore pose, optionally give joints or let your body find a variation. For explore routine, specify steps as 2 to 8 exact practice targets, or leave them out to experiment with transitions. Example {"action":"explore","target":"routine","intent":"Build a balance series","text":"","name":"morning_balance","steps":["mountain","tree","salute"]}. Never use a text memory in place of a performed movement.
+"""
+    if 'move_object' in available:
+        properties['destination'] = {'type': 'string'}
+        guide += """
+Use move_object to physically grasp and relocate an item. Target an exact object ID. Optional destination is floor, rug, bed, vanity, bench, window, door, closet or another supporting object ID. Without a destination, choose a free spot automatically. Grip improves through trials. Hands can slip and heavy items move slowly. Check last for the actual outcome. graspSkills tracks attempts, successes and peakSlip in meters for each object. After a failure try a more accessible destination. Use apply or remove to do your own makeup, not move_object.
+"""
+    return guide
+
+
 def choose(config,observation,eyes=None,photo=None,screen=None):
     objective=observation.get('phoneTask') or {}
     focused=objective.get('status')=='active' and not observation.get('unread') and 'phone' in observation['available']
+    # A new, acknowledged room request can interrupt a previous Android
+    # objective. Leave that objective intact for the next device observation.
+    if not focused or objective.get('request', 0) != observation.get('readThrough'):
+        directed=directed_movement(observation)
+        if directed: return directed
     if focused:
         step=tasks.next_step(objective,observation.get('android'))
         if step and step['target'] in observation['available'].get(step['action'],()):return step
@@ -189,10 +319,12 @@ Use action photo with target front for a selfie. Use target rear for the view in
         schema['properties']['joints']=performance.JOINT_SCHEMA
         guide+="""
 Choose physical actions directly, including while holding your phone. Do the action before saying you did it. Walking, freeing your hands, opening the closet, and retrieving your phone happen automatically when needed.
-Use change with an exact wardrobe key to get dressed, hair for HairBraid or HairLoose, sit for the bed, dance with Dance for ten seconds or Steps for eight on your rug. Example {"action":"change","target":"Ivory","intent":"Try my ivory tank","text":""}. For poses you can set seconds from 2 to 30. Only pose takes joints. With a custom pose always give the joints after text.
+Use change with an exact wardrobe key to get dressed, hair for HairBraid or HairLoose, sit for the bed, dance with Dance for ten seconds or Steps for eight on your rug. Example {"action":"change","target":"Ivory","intent":"Try my ivory tank","text":""}. For poses you can set seconds from 2 to 30. Use joints for pose or to explore a new pose. With a custom pose always give the joints after text.
 """ + performance.JOINT_GUIDE
     elif not observation.get('portrait'):
         guide+=' Walk to closet, open, change, close with empty hands. Walk to mirror to pose.'
+    if 'explore' in actions or 'move_object' in actions:
+        guide+=_movement_controls(schema['properties'],observation['available'])
     if observation.get('silk') and 'express' in actions:
         schema['properties'].update(APPEARANCE_SCHEMA)
         guide+="""

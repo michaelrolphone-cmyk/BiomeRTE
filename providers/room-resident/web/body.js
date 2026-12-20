@@ -5,7 +5,10 @@ import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
+import {performTrack,plantTrack} from './motion.js';
+import {fitHands,articulate,postureFor} from './hands.js';
 import {closetPose} from './bedroom.js';
+import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareLining} from './garments.js';
 
@@ -262,10 +265,20 @@ export function buildBody(scene) {
     // The bed contact frame is fixed while a seated glance turns the upper body.
     const seatYaw=posture==='standing'?yaw:PI/2;
     const seatLook=T.MathUtils.clamp(Math.atan2(sin(yaw-seatYaw),cos(yaw-seatYaw)),-1.49,1.49);
-    setPose(root,V(x,0,z),rot(0,seatYaw));
+    setPose(root,V(x,state.platform??0,z),rot(0,seatYaw));
     const inv=root.quaternion.clone().invert();
     const local=(x,y,z)=>V(x,y,z).sub(root.position).applyQuaternion(inv);
-    const walk=a==='walk'&&state.moving!==false?envelope(0,.125,.875,1):0;
+    const fixture=(id,x,y,z)=>{
+      const pose=state.objects?.[id];
+      if(!pose)return local(x,y,z);
+      const [cx,cy,cz]=catalog[id].center;
+      const p=V(x-cx,y-cy,z-cz).applyQuaternion(rot(0,pose[3])).add(V(...pose));
+      return local(p.x,p.y,p.z);
+    };
+    const tools=fitHands(state,local,inv);
+    const stance=postureFor(tools,dims);
+    const phoneGrip=state.grip?.id==='phone'&&state.objects?.phone;
+    const walk=(a==='walk'||state.grip&&state.moving)&&state.moving!==false?envelope(0,.125,.875,1):0;
     const stride=(state.distance||0)/.92;
     const sitting=posture==='standing'?(a==='sit'?phase(.01,.94):0):(a==='stand'?1-phase(.05,.99):1);
     const lying=posture==='lying'?(a==='sit'?1-phase(.02,.98):1):(a==='lie'?phase(.02,.98):0);
@@ -278,9 +291,9 @@ export function buildBody(scene) {
     const change=a==='change', switching=a==='switch_lamp';
     const cosmetic=a==='apply'||a==='remove', pickup=a==='pick_up'||a==='put_down';
     const nearTable=pickup?(a==='pick_up'?1-phase(.30,.68):phase(.29,.67)):0;
-    const touch=cosmetic?envelope(.02,.25,.80,.98):0;
-    const face=cosmetic?envelope(.25,.44,.63,.80):0;
-    const held=pickup?1-nearTable:(state.phoneHeld?1:0);
+    const touch=cosmetic&&!state.grip?envelope(.02,.25,.80,.98):0;
+    const face=cosmetic&&!state.grip?envelope(.25,.44,.63,.80):0;
+    const held=phoneGrip?(state.grip.held??0):pickup?1-nearTable:(state.phoneHeld?1:0);
     const usingPhone=a==='phone'&&state.phoneHeld;
     const read=(usingPhone||a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'?phase(.01,.30):0;
     const selfie=state.lens==='front'?photo:0;
@@ -292,12 +305,12 @@ export function buildBody(scene) {
     const rackShift=change?(1.92-closetPose(choice).x)*.86*envelope(0,.25,.7,1):0;
     const slideShift=slide?-.56*door*envelope(0,.22,.80,1):0;
     const lampShift=switching?(state.phoneHeld ? .492 : .29)*envelope():0;
-    const side=rackShift+slideShift+lampShift;
-    const bend=(touch-face)*.54 + (pickup ? .52*envelope(.01,.25,.73,.99)*nearTable : 0)
+    const side=rackShift+slideShift+lampShift+stance.shift;
+    const bend=stance.bend+(touch-face)*.54 + (pickup&&!state.grip ? .52*envelope(.01,.25,.73,.99)*nearTable : 0)
       + (switching ? .57*envelope() : 0) + (change ? .19*envelope(.06,.28,.38,.53) : 0);
     const breath=sin(time*(a==='sleep'?1.12:1.62));
     const sway=.021*walk*sin(2*PI*stride)+.006*sin(time*.86)+pose*.062;
-    const pelvis=V(side+sway,(dims?.height??.89)-.019*walk*(1+cos(4*PI*stride))-.065*bend,-.065*bend);
+    const pelvis=V(side+sway,(dims?.height??.89)-.019*walk*(1+cos(4*PI*stride))-.065*bend-stance.squat,-.065*bend-.12*stance.squat);
     pelvis.lerp(V(0,.675,-.454),sitting);
     pelvis.lerp(V(.215,.704,-1.17),lying); pelvis.y+=.068*pivot;
     const pitch=.024+.009*breath+bend+.43*lowering+.078*sitting+.17*pivot;
@@ -320,13 +333,14 @@ export function buildBody(scene) {
     body.style(outfit,makeup);
     const handOut=change?envelope(.06,.30,.55,.67):0;
     // Follow the front sleeve as the selected garment moves off its rail.
-    const rack=closetPose(choice,t), width=rig?.wardrobe ? .175 : .193;
+    const rack=closetPose(choice,t,state.objects), width=rig?.wardrobe ? .175 : .193;
     const sleeve=local(rack.x-width*cos(rack.angle),rack.y-.23,rack.z+width*sin(rack.angle));
     const dress=change?envelope(.55,.65,.7,.90):0;
 
-    // At rest the phone is attached to the table in world space. The left
-    // palm, both lenses and Android surface share this transform throughout.
-    const table=local(-.10,.786,-2.04), flat=inv.clone().multiply(rot(-PI/2));
+    // Both lenses and Android surface share the integrated handset pose.
+    const restPhone=state.objects?.phone??catalog.phone.center;
+    const table=state.objects?.phone?local(...restPhone):fixture('vanity',...restPhone);
+    const flat=inv.clone().multiply(rot(-PI/2,restPhone[3]??state.objects?.vanity?.[3]??0));
     const routine=at(.121,.214+.009*breath,.267);
     const center=routine.lerp(at(.04,.397,.382),read).lerp(at(.036,.557,.403),photo);
     // Leave headroom for the taller bun on the built-in character.
@@ -338,8 +352,8 @@ export function buildBody(scene) {
     const aim=selfie?selfieAim(center,rig?.wardrobe?offset(neck,headQ,0,.057,.103):eyes.position):rot(0,PI+seatLook*.42*sitting);
     const pq=trunk.clone().multiply(rot(-.81+.21*read,PI)).slerp(aim,photo);
     if(recording)pq.multiply(rot(.006*breath,.007*sin(1.9*time),.008*sin(2.3*time)));
-    const gripMix=pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):held;
-    const carry=trajectory(table,center,held,.104);
+    const gripMix=phoneGrip?(state.grip.hands[0]?.weight??0):pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):held;
+    const carry=phoneGrip?table:trajectory(table,center,held,.104);
     setPose(phone,carry,flat.slerp(pq,held));
     const support=rig?.wardrobe?
       offset(carry,phone.quaternion,lerp(-.046,-.0645,held),-.082,lerp(.021,-.026,held)):
@@ -353,9 +367,9 @@ export function buildBody(scene) {
     const product=trajectory(tube,contact,face,.047);
     setPose(lipstick,product,tubeQ);
     lipstickColor.color.setHex(target==='berry'?0x9c1945:0xd94439);
-    lipstick.visible=a==='apply'&&t>=.25&&t<.80;
+    lipstick.visible=!state.grip&&a==='apply'&&t>=.25&&t<.80;
     setPose(pad,product,tubeQ);
-    pad.visible=a==='remove'&&t>=.25&&t<.80;
+    pad.visible=!state.grip&&a==='remove'&&t>=.25&&t<.80;
     if(pad.visible)pad.position.addScaledVector(up.clone().applyQuaternion(tubeQ),.053);
 
     for(const limb of limbs){
@@ -366,9 +380,10 @@ export function buildBody(scene) {
       const step=walk*(cycle<.5 ? .23-.92*cycle : lerp(-.23,.23,smooth(0,1,swing)));
       const lift=.088*walk*sin(PI*swing);
       const movingFoot=sin(4*PI*t)*s;
-      const sidestep=side+s*.12*sin(PI*t*4)*Math.abs(side);
+      const sidestep=side-stance.shift+s*.12*sin(PI*t*4)*Math.abs(side-stance.shift);
       const hip=pelvis.clone().add(V(s*(dims?.hip??.086),0,0).applyQuaternion(trunk));
-      const ankle=V(s*.105+sidestep,(dims?.ankle??.073)+lift+.1*Math.abs(side)*max(0,movingFoot),step+s*.038*pose);
+      const ankle=V(s*.105+sidestep,(dims?.ankle??.073)+lift+.1*Math.abs(side-stance.shift)*max(0,movingFoot),step+s*.038*pose);
+      if(s>0&&state.step)ankle.y+=state.step;
       ankle.lerp(V(s*.103,.155,-.023),sitting);
       const legsOut=trajectory(ankle,V(dims?-.521:-.596,.657,-1.17+s*.111),lying,.373);
       const kneeHint=V(.11*s,0,1).lerp(up,lying);
@@ -400,8 +415,8 @@ export function buildBody(scene) {
       intent(at(s*.117,.04,.142),V(-s*.47,-.87,0).applyQuaternion(trunk),lying);
       if((s===-1&&(slide||(switching&&state.phoneHeld)))||
          (s===1&&(change||(switching&&!state.phoneHeld)))){
-          const handle=slide?local(1.96+.815*door,1.15,-1.778):
-            switching?local(-.54,.80,-1.96):sleeve;
+          const handle=slide?fixture('closet',1.96+.815*door,1.15,-1.778):
+            switching?fixture('vanity',-.54,.80,-1.96):sleeve;
           const d=slide?V(-.09,.32,.76):switching?V(.32,-.61,.7):V(.08,.43,.93);
           d.normalize();
           const amount=slide?envelope(.01,.18,.80,.99):switching?envelope():handOut;
@@ -416,7 +431,7 @@ export function buildBody(scene) {
         // so the gesture also works seated or lying on the bed.
         if(gesture)intent(at(-.18-.15*phase(.28,.72),.34,.25),
           V(-.15,.81,.58).applyQuaternion(trunk),gesture);
-        if(cosmetic){
+        if(cosmetic&&!state.grip){
           const d=V(.18,-.81,.39).lerp(V(.37,.89,-.33),face).normalize();
           intent(product.clone().addScaledVector(d,-.088),d,touch);
         }
@@ -441,6 +456,11 @@ export function buildBody(scene) {
         }
       }
       intent(at(s*.106,.30,.215),V(-s*.59,.67,-.12),dress);
+      const contact=tools.find(h=>h.side===s);
+      limb.contact=contact;
+      if(contact){
+        intent(contact.wrist,V(0,-1,0).applyQuaternion(contact.rotation),contact.weight);
+      }
       const elbowHint=V(s*.55,-.91,-.64).applyQuaternion(trunk);
       if(groom)elbowHint.lerp(V(s,.06,.83).applyQuaternion(trunk),groom);
       const handAt=chain(shoulder,wrist,elbowHint,dims?.upper??.293,dims?.lower??.264,upper,lower);
@@ -662,6 +682,7 @@ function bindSkin(model,map,nativeHands=false) {
         const pointer=V(-l.s*.0075,-.124,.025).normalize().applyQuaternion(handQ);
         handQ.premultiply(Q().setFromUnitVectors(pointer,fingers));
       }
+      if(l.contact)handQ.slerp(base.clone().multiply(l.contact.rotation),l.contact.weight);
       pose(r.hand,handQ);
       r.curl?.(l.s===1?hold:tap);
       if(r.elbow)set(r.elbow,upper.clone().slerp(lower,.5));
@@ -837,11 +858,14 @@ async function bindPortrait(gltf,physics,kit){
     }
     try{
       fabric?.prepare(state,outfit,t);
+      const training=state.motionTrack&&performTrack(state.motionTrack,t,rest,editor.values);
+      articulate(body.limbs.map(l=>l.contact).filter(Boolean),edits);
       editor.apply();
       if(motion||pose)ground(joints,pose);
       // Preserve a planted hand through the shoulder-separation pass.
-      sim.contact=!(hold||tap||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
+      sim.contact=!(training||state.grip||hold||tap||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
       sim.pose(dt,reset,coat);
+      if(training)plantTrack(training,sim);
       sim.contact=true;
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
