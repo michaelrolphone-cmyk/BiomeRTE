@@ -2,6 +2,7 @@
 """Private Google Play Android phone for Apple Silicon. See PLAY.md."""
 import argparse
 from contextlib import contextmanager
+import errno
 import fcntl
 import hashlib
 import http.client
@@ -365,12 +366,19 @@ def command(a):
 
 
 def ensure_ports(a):
-    for port in (a.console_port, a.console_port+1):
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-            except OSError as exc:
-                raise RuntimeError("Emulator port is busy. Choose another --console-port.") from exc
+    # macOS can retain the previous emulator's console socket after a clean
+    # exit. Allow it to drain during verify -> install and private sign-in.
+    # Never replace a listener or connect to the previous ADB endpoint.
+    for attempt in range(46):
+        try:
+            for port in (a.console_port, a.console_port+1):
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", port))
+            return
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE or attempt == 45:
+                raise RuntimeError("Emulator port is unavailable. Check --console-port.") from exc
+            time.sleep(1)
 
 
 def selected(phone, a):
@@ -405,6 +413,25 @@ def check_play(phone):
                         "-p", handset.PLAY)
     if (handset.PLAY + "/").encode() not in handler:
         raise RuntimeError("Play Store cannot currently handle a market listing. Check owner setup.")
+
+
+def await_play(phone, a, proc, stop):
+    # On a real cold boot sys.boot_completed may precede PackageManager,
+    # including the Play launcher and its market handler. Retry read-only
+    # probes, never an install, and validate the emulator on each attempt.
+    deadline = time.monotonic()+75
+    while proc.poll() is None and not stop.is_set():
+        selected(phone, a)
+        try:
+            check_play(phone)
+            if phone.locked():
+                raise RuntimeError("Android is still locked. Finish setup in the private owner window.")
+            return
+        except TRANSPORT:
+            if time.monotonic() >= deadline:
+                raise
+            stop.wait(2)
+    raise RuntimeError("Android stopped while waiting for Google Play")
 
 
 def provision(phone, a):
@@ -497,6 +524,7 @@ def start(a):
             while proc.poll() is None and not stop.wait(.5):
                 pass
             return
+        await_play(phone, a, proc, stop)
         provision(phone, a)
         if a.action == "verify":
             a.receipt.write_text(json.dumps(manifest(a)))
@@ -573,8 +601,10 @@ def install(a):
         write_agent(plistlib.dumps(agent(a)))
         for _ in range(240):
             try:
-                seen = state(a).get("handset") or {}
-                if (seen.get("device") == "play" and handset.PLAY in seen.get("apps", [])
+                live = state(a)
+                seen = live.get("handset") or {}
+                if (live.get("appOnline") and live.get("screen")
+                        and seen.get("device") == "play" and handset.PLAY in seen.get("apps", [])
                         and bridge.APP in seen.get("apps", []) and not seen.get("physical")):
                     print("Play phone is online with the live resident.")
                     return

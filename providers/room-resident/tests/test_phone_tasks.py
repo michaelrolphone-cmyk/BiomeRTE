@@ -33,6 +33,14 @@ class Tasks(unittest.TestCase):
         return self.w.begin(dict(action='phone',target='tap',view=V,input=dict(x=321,y=444),
                                  task=dict(goal='Install news',kind='install',package=APP)),now)
 
+    def test_native_app_heartbeat_is_independent_of_screen_observation(self):
+        self.assertTrue(self.w.snapshot(1)['online'])
+        self.assertFalse(self.w.snapshot(1)['appOnline'])
+        self.w.phone(2)
+        self.assertTrue(self.w.snapshot(3)['appOnline'])
+        self.assertFalse(self.w.snapshot(14)['appOnline'])
+        self.assertTrue(self.w.snapshot(14)['online'])
+
     def test_parked_review_frees_the_resident_and_requires_one_approval(self):
         w=self.w
         first=self.tap()

@@ -51,6 +51,23 @@ class PlayTests(unittest.TestCase):
         with patch.object(play.sys, "stderr"), self.assertRaises(SystemExit):
             play.parse(["run", "--console-port", "5579"])
 
+    def test_waits_for_both_console_ports_and_never_displaces_a_listener(self):
+        busy = OSError(play.errno.EADDRINUSE, "busy")
+        with patch.object(play.socket, "socket") as sock, patch.object(play.time, "sleep") as sleep:
+            bind = sock.return_value.__enter__.return_value.bind
+            bind.side_effect = [None, busy, None, None]
+            play.ensure_ports(self.a)
+            self.assertEqual([c.args[0][1] for c in bind.call_args_list], [5580,5581,5580,5581])
+            sleep.assert_called_once_with(1)
+            bind.side_effect = busy
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                play.ensure_ports(self.a)
+            self.assertEqual(sleep.call_count, 46)
+            bind.side_effect = PermissionError()
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                play.ensure_ports(self.a)
+            self.assertEqual(sleep.call_count, 46)
+
     def test_environment_never_uses_remote_adb(self):
         with patch.dict(os.environ, {"ADB_SERVER_SOCKET":"tcp:host:5037", "ANDROID_SERIAL":"foreign"}), \
                 patch.object(play.bridge, "HOST_PORT", None):
@@ -186,10 +203,31 @@ class PlayTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "market listing"):
                 play.check_play(phone)
 
+    def test_cold_boot_waits_for_play_but_never_retries_wrong_device(self):
+        proc = Mock()
+        proc.poll.return_value = None
+        stop = Mock()
+        stop.is_set.return_value = False
+        phone = Mock()
+        with patch.object(play, "selected") as identity, patch.object(play, "check_play") as check:
+            phone.locked.side_effect = [True,False]
+            check.side_effect = [RuntimeError("starting"), None, None]
+            play.await_play(phone, self.a, proc, stop)
+            self.assertEqual(stop.wait.call_count, 2)
+            self.assertEqual(identity.call_count, 3)
+            identity.side_effect = RuntimeError("wrong device")
+            with self.assertRaisesRegex(RuntimeError, "wrong device"):
+                play.await_play(phone, self.a, proc, stop)
+            self.assertEqual(check.call_count, 3)
+            identity.side_effect = None
+            check.side_effect = RuntimeError("missing store")
+            with patch.object(play.time, "monotonic", side_effect=[0,80]), self.assertRaisesRegex(RuntimeError, "missing store"):
+                play.await_play(phone, self.a, proc, stop)
+
     def test_verify_and_owner_never_pair_or_start_the_relay(self):
         self.create_avd()
         proc = Mock()
-        with patch.object(play.signal, "signal"), patch.object(play, "booted"), \
+        with patch.object(play.signal, "signal"), patch.object(play, "booted"), patch.object(play, "await_play") as ready, \
                 patch.object(play, "ensure_ports"), patch.object(play, "serve") as serve, \
                 patch.object(play.physical, "secret") as token, patch.object(play, "provision") as install, \
                 patch.object(play.subprocess, "Popen", return_value=proc):
@@ -203,6 +241,7 @@ class PlayTests(unittest.TestCase):
             serve.assert_not_called()
             token.assert_not_called()
             install.assert_called_once()
+            ready.assert_called_once()
             self.apk.write_bytes(b"different version")
             self.assertFalse(play.verified(self.a))
 
@@ -241,9 +280,11 @@ class PlayTests(unittest.TestCase):
         a=self.a
         a.receipt.write_text(json.dumps(play.manifest(a)))
         with patch.object(play, "state", side_effect=[{},{"online":False},
-                {"handset":{"device":"play","apps":[play.handset.PLAY, play.bridge.APP]}}]), \
+                {"handset":{"device":"play","apps":[play.handset.PLAY, play.bridge.APP]}},
+                {"appOnline":True,"screen":True,"handset":{"device":"play","apps":[play.handset.PLAY, play.bridge.APP]}}]) as observed, \
                 patch.object(play,"launch",return_value=Mock(returncode=1)), patch.object(play, "unload"):
             play.install(a)
+            self.assertEqual(observed.call_count,4)
             loaded = plistlib.loads(self.plist.read_bytes())
             self.assertEqual(loaded["Label"], play.LABEL)
             self.assertEqual(loaded["ProgramArguments"][-4:],

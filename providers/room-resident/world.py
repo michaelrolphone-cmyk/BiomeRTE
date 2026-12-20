@@ -346,8 +346,11 @@ class World:
     def persist(self):
         self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(self.s,allow_nan=False),))
 
+    def app_online(self,now):
+        return self.phone_seen is not None and 0 <= now-self.phone_seen < 12
+
     def online(self,now):
-        return self.device.current(now) is not None or (self.phone_seen is not None and 0 <= now-self.phone_seen < 12)
+        return self.device.current(now) is not None or self.app_online(now)
 
     def fresh(self,now):
         return self.frame_seen is not None and 0 <= now-self.frame_seen < 5
@@ -676,7 +679,7 @@ class World:
             s=self.s
             p=sample(s,s['pauseTime'] if s['paused'] else now)
             if s['portrait']: p['wardrobe']=performance.WARDROBE.copy()
-            p.update(handset=self.device.public(now),online=self.online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
+            p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=self.choices(now) if not s['activity'] else {})
             return p
 

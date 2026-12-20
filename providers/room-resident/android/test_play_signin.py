@@ -20,7 +20,7 @@ class OwnerTests(unittest.TestCase):
         self.raw = plistlib.dumps(self.cfg)
         self.agent = self.data.parent/"phone.plist"
         self.agent.write_bytes(self.raw)
-        self.live = dict(online=True, paused=False, action="wait",
+        self.live = dict(online=True, appOnline=True, screen=True, paused=False, action="wait",
                          handset=dict(device="play", apps=[play.handset.PLAY, play.bridge.APP]))
         for obj, name, value in ((play, "PLIST", self.agent), (play.time, "sleep", Mock())):
             p = patch.object(obj, name, value)

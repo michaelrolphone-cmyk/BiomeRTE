@@ -89,7 +89,7 @@ def restore(a, original):
         try:
             state = play.state(a)
             ui = state.get("handset") or {}
-            if (state.get("online") and ui.get("device") == "play" and not ui.get("physical")
+            if (state.get("appOnline") and state.get("screen") and ui.get("device") == "play" and not ui.get("physical")
                     and play.handset.PLAY in ui.get("apps", []) and play.bridge.APP in ui.get("apps", [])):
                 return
         except play.TRANSPORT:
