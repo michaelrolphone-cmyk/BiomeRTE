@@ -79,6 +79,56 @@ export function fabricReplay(apply,report){
   return {read,expire,release};
 }
 
+// Compare small luminance images after global translation compensation.
+// Reject flat views. The camera pixels never enter the persistent policy.
+export function visualError(before,after){
+  const w=32,h=40;
+  let best=Infinity,contrast=0;
+  for(let dy=-3;dy<=3;dy++)for(let dx=-3;dx<=3;dx++){
+    let sum=0;
+    for(let y=3;y<h-3;y++)for(let x=3;x<w-3;x++){
+      const i=y*w+x;
+      sum+=Math.abs(after[i]-before[i+dx+w*dy]);
+      if(!dx&&!dy)contrast+=Math.abs(after[i]-after[i-1])+Math.abs(after[i]-after[i-w]);
+    }
+    best=Math.min(best,sum);
+  }
+  const count=(w-6)*(h-6);
+  return [Math.min(1,best/(count*128)),Math.min(1,contrast/(count*22))];
+}
+
+export function eyeFeedback(){
+  let last,pending,ctx;
+  return {
+    observe(canvas,state){
+      if(!state.motor||state.paused){last=pending=null;return}
+      try{
+        if(!ctx){
+          const tile=document.createElement('canvas');
+          tile.width=32;tile.height=40;
+          ctx=tile.getContext('2d',{willReadFrequently:true});
+        }
+        ctx.drawImage(canvas,0,0,32,40);
+        const pixels=ctx.getImageData(0,0,32,40).data,gray=new Uint8Array(1280);
+        for(let i=0;i<gray.length;i++)gray[i]=(pixels[i*4]+2*pixels[i*4+1]+pixels[i*4+2])/4;
+        const {clock,actionId}=state;
+        pending=null;
+        if(last?.actionId===actionId&&clock>last.clock&&clock-last.clock<3){
+          const metric=visualError(last.gray,gray);
+          if(metric[1]>.08)pending={actionId,clock,metric};
+        }
+        last={clock,actionId,gray};
+      }catch{last=pending=null}
+    },
+    take(state){
+      const value=pending;
+      pending=null;
+      if(value&&value.actionId===state.actionId&&state.clock>=value.clock&&state.clock-value.clock<1)
+        return value.metric;
+    }
+  };
+}
+
 export const renderedOutfit=s=>s.motor?.layer?(s.motor.incoming?s.target:s.outfit):s.action==='change'&&s.progress>=.55?s.target:s.outfit;
 
 // Slow JPEG encoding can skip an entire finger closure. Advance the
@@ -535,8 +585,9 @@ function stylePanel(api,getState){
       (m.incoming?'Putting on ':'Removing ')+m.layer+' garment · attempt '+m.attempt+
       (m.retry?' · adjusting grip':'')+' · '+Math.floor(state.progress*100)+'%':
       last?.name.startsWith('dress ')?last.error||'Finished · '+last.runs+' unassisted changes for this pair':'';
-    $('#motion-history').textContent=m?m.name+' · '+m.runs+' previous runs':
-      last?last.name+' · '+last.runs+' measured runs · '+last.phases+' learned phases':'';
+    $('#motion-history').textContent=m?m.name+' · '+(m.inferred?'Using model v'+m.version:'Learning from demonstration'):
+      last?last.name+' · '+last.runs+' measured runs'+(last.status?' · '+last.status+
+        (last.version?' · model v'+last.version:'')+(last.visual?' · '+last.visual+' visual checks':''):''):'';
     $('#assist-outfit').disabled=!!(state.sequence&&state.action!=='change'&&!state.sequence.startsWith('change '));
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':
       busy?'She can move again after the current action.':'Choose a look or adjust the fit of her clothing.';

@@ -1,5 +1,8 @@
 import * as T from 'three';
 
+export const motorBones=['Pelvis','Spine','Chest','Neck','Head',
+  ...['L','R'].flatMap(side=>['UpperArm','Forearm','Hand','Thigh','Shin','Foot'].map(k=>k+side))];
+
 const unit=.0024; // metres per Silk contact-space unit
 const vec=(...args)=>new T.Vector3(...args);
 const smooth=(a,b,t)=>T.MathUtils.smoothstep(t,a,b);
@@ -917,7 +920,7 @@ export function garmentControls(kit,sim){
       else transit.clear();
       barrier?.(transit);
       if(checkGrip)feedback=checkGrip();
-      if(m?.correction){
+      if(m?.phase!=null){
         const feet=['FootL','FootR'].map(k=>sim.joints[k].getWorldPosition(vec()));
         const drift=[0,0];
         if(stance?.id===state.actionId&&state.clock>stance.time&&state.clock-stance.time<.45){
@@ -928,9 +931,9 @@ export function garmentControls(kit,sim){
           }
         }
         stance={id:state.actionId,time:state.clock,feet};
-        const joints=['UpperArmL','ForearmL','UpperArmR','ForearmR','Spine','Chest']
-          .flatMap(k=>sim.joints[k].quaternion.toArray().map(n=>+n.toFixed(5)));
-        feedback={serial:m.serial,bin:m.bin,drift,joints};
+        const pose=motorBones.flatMap(k=>sim.joints[k].quaternion.toArray());
+        pose.push(...sim.joints.Pelvis.position.toArray());
+        feedback={serial:m.serial,bin:m.bin,phase:m.phase,drift,pose:pose.map(n=>+n.toFixed(6))};
       }else stance=null;
       if(!changing&&kit.wardrobe[outfit]){
         regions??=seamMap(sim,outfit,kit.wardrobe[outfit]);
@@ -964,7 +967,7 @@ function dressingPose(kit,sim,m){
       j['Shin'+side].rotateX(1.07*lift);
       j['Foot'+side].rotateX(-.53*lift);
     }
-    const goal=low?vec(sign*.114,.91,.082)
+    const goal=m.reach?vec().fromArray(m.reach,3*i):low?vec(sign*.114,.91,.082)
       .lerp(vec(sign*.166,.435,.202),smooth(4,11,p))
       .lerp(vec(sign*.166,.096,.121),smooth(11,15,p))
       .lerp(vec(sign*.14,.078,.326),smooth(15+4*i,19+4*i,p))
@@ -974,7 +977,7 @@ function dressingPose(kit,sim,m){
       .lerp(vec(sign*.15,1.675,.094),smooth(10,18,p))
       .lerp(vec(sign*.13,1.67,.308),smooth(18,23,p))
       .lerp(vec(sign*.125,1.19,.4),smooth(23,31,p));
-    if(m.onePiece)goal.lerp(vec(sign*.088,1.245,.106),1-smooth(4,13,m.point));
+    if(!m.reach&&m.onePiece)goal.lerp(vec(sign*.088,1.245,.106),1-smooth(4,13,m.point));
     goals.push(goal);
     const aim=goal.clone().add(vec().fromArray(m.bias,3*i));
     reach(j,side,aim,vec(sign,-.32,-.15),vec(-sign*.35,-1,.2),arm,closed);
@@ -1067,7 +1070,7 @@ function pullPattern(sim,m,goals,transit){
     for(let j=0;j<2;j++)if(nearest[j]>.022**2){
       for(let k=0;k<3;k++)errors[j*3+k]=touch[j].getComponent(k);
     }
-    return {serial:m.serial,error:errors,gap:Math.sqrt(Math.max(...nearest)),residual:Math.sqrt(sum/count)};
+    return {serial:m.serial,hands:goals.flatMap((g,i)=>g.clone().add(vec().fromArray(m.bias,i*3)).toArray()),error:errors,gap:Math.sqrt(Math.max(...nearest)),residual:Math.sqrt(sum/count)};
   };
 }
 

@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import appearance
+import motor
 import brain
 import performance
 from browser_page import owner_page
@@ -225,6 +226,7 @@ class Resident(LiveView):
         lip_rig=bool(self.silk and marker.is_file() and
                      hmac.compare_digest(self.portrait,marker.read_text().strip()))
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
+        if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
         self.stop=threading.Event()
         self.screen=self.eye=None
