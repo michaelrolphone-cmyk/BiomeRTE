@@ -214,3 +214,19 @@ def observe_phone(s,t):
         return
     if t['status']=='blocked' or t.get('stalled'):
         record(s,'No progress: '+t.get('step',''))
+
+
+def resolve_settings(s,d):
+    """Resolve an omitted optional power field only for an explicit lighting goal."""
+    if (d.get('action')!='ring_light' or d.get('target')!='set'
+            or not (s.get('purpose') or {}).get('lit')):return d
+    light=s.get('ringLight') or {}
+    result=dict(d)
+    result.setdefault('on',True)
+    if not light.get('brightness'):result.setdefault('brightness',65)
+    if not result['on'] or result.get('brightness',1)==0:
+        raise ValueError('The requested light must be on for this shot')
+    if all(light.get(key)==result.get(key,light.get(key)) for key in
+           ('on','brightness','height','pan','tilt','kelvin')):
+        raise ValueError('Lighting already matches. Check the front camera instead.')
+    return result

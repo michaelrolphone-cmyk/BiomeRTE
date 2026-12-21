@@ -722,6 +722,7 @@ class World:
         with self.lock,self.db:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
+            d=purpose.resolve_settings(s,d)
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='prefer_fit':

@@ -630,6 +630,9 @@ photo, target front. Use the phone in hand or mounted. Wait only if a sensor is 
 Choose your expression and framing, avoid repeating setup, and finish with one confirmed shot.
 Return JSON with action, target, intent, text (empty), remainingGoal and relevant input fields.'''
     if observation.get('purpose'):
+        if observation['purpose'].get('needed') and 'ring_light' in actions:
+            schema['required'].append('on')
+            guide+=' Include on as the desired ring light power state. For a lit selfie use true.'
         schema['properties']['remainingGoal']={'type':'string'}
         schema['required'].append('remainingGoal')
         guide+=' Give remainingGoal, the specific owner outcome still missing, under 180 characters. Leave empty only if observed results cover everything or this is just chat. Do not include personal details.'

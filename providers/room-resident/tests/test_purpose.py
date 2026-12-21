@@ -170,3 +170,13 @@ class Purpose(unittest.TestCase):
             self.w.db.execute("INSERT INTO renders(id,created,recipe,status) VALUES(?,?,?,?)",
                               (str(i),11+i,json.dumps(recipe),'queued'))
             self.assertEqual(purpose.captured(self.w,row),i==2)
+
+    def test_no_empty_light_action(self):
+        state=dict(ringLight=dict(on=False,brightness=65))
+        action=dict(action='ring_light',target='set')
+        self.assertIs(purpose.resolve_settings(state,action),action)
+        purpose.read(state,1,'Take a selfie with the ring light')
+        self.assertTrue(purpose.resolve_settings(state,action)['on'])
+        state['ringLight']['on']=True
+        with self.assertRaises(ValueError):purpose.resolve_settings(state,action)
+        self.assertEqual(purpose.resolve_settings(state,dict(action,brightness=50))['brightness'],50)
