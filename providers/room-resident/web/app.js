@@ -48,7 +48,7 @@ async function start(){
   screen();
   // Use the Mac's existing live renderer on Android. This path needs neither
   // WebGL nor the private model, decompressor or Web Crypto on the handset.
-  if(!source && (navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent)
+  if(!source && (key==='signed-in-site' || navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent)
       || !window.WebGL2RenderingContext || !window.crypto?.subtle || !window.DecompressionStream)){
     return observeRoom();
   }
@@ -57,6 +57,7 @@ async function start(){
   catch(e){
     console.error(e);
     if(!source)observeRoom();
+    else setTimeout(()=>location.reload(),5000);
   }
 }
 function controls(){
@@ -700,6 +701,31 @@ function sceneStatus(message){
   $('#world-status').textContent=message;
 }
 let observing=false;
+// A binary record survives arbitrary HTTP chunk boundaries and maps 1:1 to WS.
+function livePacket(data){
+  const wire=new DataView(data),n=wire.getUint32(4);
+  if(wire.getUint32(0)!==data.byteLength-4||n<2||n>4096||data.byteLength>1504104)throw Error('Live framing');
+  const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,n)));
+  const bytes=new Uint8Array(data,8+n);
+  if(meta.waiting?bytes.length!==0:(!meta.id||bytes[0]!==255||bytes[1]!==216))throw Error('Live payload');
+  return {meta,bytes};
+}
+async function readLive(reader,receive){
+  let buf=new Uint8Array(0);
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done){if(buf.length)throw Error('Incomplete stream');return}
+    const b=new Uint8Array(buf.length+value.length);
+    b.set(buf);b.set(value,buf.length);let pos=0;
+    while(b.length-pos>=4){
+      const size=new DataView(b.buffer,pos).getUint32(0)+4;
+      if(size<10||size>1504104)throw Error('Live size');
+      if(b.length-pos<size)break;
+      receive(b.buffer.slice(pos,pos+size));pos+=size;
+    }
+    buf=b.slice(pos);
+  }
+}
 async function observeRoom(){
   if(source||observing)return;
   observing=true;
@@ -802,9 +828,133 @@ async function observeRoom(){
     fingers.clear();
     if(document.hidden)clearFrame();else waiting();
   });
+  function present(next,decoded,id,view,requestedRevision,pose,cursor){
+    const old=frame;
+    frame=next;
+    generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
+    after=cursor;
+    clearTimeout(staleTimer);
+    staleTimer=setTimeout(()=>{
+      if(!safe())return waiting();
+      fit.frameGap();
+      sceneStatus('Last frame · Waiting for Mac');
+    },4000);
+    clearTimeout(deadline);
+    deadline=setTimeout(expire,8000);
+    image.src=frame;image.hidden=false;
+    fit.stream(id,pose,
+      decoded.naturalWidth/decoded.naturalHeight,requestedPose);
+    if(old)URL.revokeObjectURL(old);
+    sceneStatus('');
+  }
+  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect()});
+  let cooldown=0,socketRetry=0;
+  async function connected(useWS){
+    const abort=new AbortController();
+    let ws,ended=false,ready=false,timer,last,changing=false,pending,decoding=false;
+    let finish;
+    const closed=new Promise(resolve=>{finish=resolve});
+    function stop(){
+      if(ended)return;
+      ended=true;pending=null;clearTimeout(timer);
+      abort.abort();if(ws)ws.close();finish();
+    }
+    function activity(ms){
+      clearTimeout(timer);timer=setTimeout(stop,ms);
+    }
+    async function drain(){
+      if(decoding)return;
+      decoding=true;
+      try{
+        while(!ended&&pending){
+          const {meta,bytes}=pending;pending=null;
+          const ticket=epoch;
+          let next;
+          try{
+            next=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
+            const decoded=new Image();decoded.src=next;
+            await decoded.decode();
+            if(ended||document.hidden||epoch!==ticket||meta.lens!==lens||meta.revision!==s.roomRevision)continue;
+            if(meta.view&&(!canShow()||meta.view!==s.handset?.view))continue;
+            present(next,decoded,meta.id,meta.view,meta.revision,meta.pose);
+            next=undefined;
+          }finally{if(next)URL.revokeObjectURL(next)}
+        }
+      }catch{stop()}
+      finally{decoding=false}
+    }
+    function receive(data){
+      if(ended)return;
+      try{
+        const packet=livePacket(data),m=packet.meta;
+        ready=true;activity(6500);
+        if(ws&&ws.readyState===1)ws.send(JSON.stringify({ack:m.seq}));
+        if(document.hidden||m.lens!==lens||m.revision!==s.roomRevision)return;
+        if(m.waiting){
+          if(!m.id){pending=null;if(frame)waiting()}
+          else if(!m.current)gap(m.id,m.view,m);
+          return;
+        }
+        pending=packet;
+        void drain();
+      }catch{stop()}
+    }
+    function changed(){
+      if(ended||changing||!ready)return;
+      const c=controls(),encoded=JSON.stringify(c);
+      if(last===encoded)return;
+      last=encoded;
+      if(ws){
+        if(ws.readyState===1)ws.send(JSON.stringify({controls:c}));
+      }else{
+        changing=true;
+        api('/api/observer',{method:'POST',signal:abort.signal,headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({...c,waitForFrame:true,control:true})}).then(r=>r.json())
+          .catch(stop).finally(()=>{changing=false});
+      }
+    }
+    const interval=setInterval(changed,useWS?65:180);
+    document.addEventListener('visibilitychange',stop);
+    try{
+      activity(6500);
+      if(useWS){
+        ws=new WebSocket('wss://'+location.host+'/api/live');
+        ws.binaryType='arraybuffer';
+        ws.onopen=()=>{
+          const c=controls();last=JSON.stringify(c);
+          ws.send(JSON.stringify({auth:'Bearer '+key,controls:c}));
+        };
+        ws.onmessage=e=>receive(e.data);
+        ws.onerror=ws.onclose=stop;
+      }else{
+        const c=controls();last=JSON.stringify(c);
+        const r=await api('/api/observer',{method:'POST',signal:abort.signal,
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({...c,waitForFrame:true,stream:true})});
+        if(!r.headers.get('Content-Type')?.startsWith('application/x-room-stream')){
+          await r.body?.cancel();return false;
+        }
+        readLive(r.body.getReader(),receive).then(stop,stop);
+      }
+      await closed;
+      return ready;
+    }catch(e){
+      if(/^HTTP 40[13]$/.test(e.message))waiting();
+      return false;
+    }finally{
+      clearInterval(interval);document.removeEventListener('visibilitychange',stop);stop();
+      if(texture)waiting();
+      else if(frame)fit.frameGap();
+    }
+  }
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
     if(document.hidden){await wait(300);continue}
+    if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
+      const useWS=performance.now()>=socketRetry;
+      if(await connected(useWS)){await wait(120);continue}
+      if(useWS){socketRetry=performance.now()+30000;continue}
+      cooldown=performance.now()+15000;
+    }
     const ticket=epoch,start=performance.now(),requestedRevision=s.roomRevision;
     const aspect=displayAspect();
     let next;
@@ -833,23 +983,8 @@ async function observeRoom(){
           else waiting();
           continue;
         }
-        const old=frame;
-        frame=next;next=undefined;
-        generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
-        after=cursor;
-        clearTimeout(staleTimer);
-        staleTimer=setTimeout(()=>{
-          if(!safe())return waiting();
-          fit.frameGap();
-          sceneStatus('Last frame · Waiting for Mac');
-        },4000);
-        clearTimeout(deadline);
-        deadline=setTimeout(expire,8000);
-        image.src=frame;image.hidden=false;
-        fit.stream(id,r.headers.get('X-Observer-Pose'),
-          decoded.naturalWidth/decoded.naturalHeight,requestedPose);
-        if(old)URL.revokeObjectURL(old);
-        sceneStatus('');
+        present(next,decoded,id,view,requestedRevision,r.headers.get('X-Observer-Pose'),cursor);
+        next=undefined;
       }else{
         const ack=await r.json();
         if(ack.waiting&&ticket===epoch)gap(id,view,ack);
@@ -905,7 +1040,7 @@ async function watchOwner(){
       fit.refresh();
       refreshRig?.();
       refreshPhone();
-      if(start-lastUI>650){
+      if(start-lastUI>(observing?1500:650)){
         info();lastUI=start;
         if(!pollingThread){
           pollingThread=true;
@@ -922,7 +1057,7 @@ async function watchOwner(){
       console.warn(e);await wait(1250);
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
-    await wait(Math.max(5,(active?55:300)-(performance.now()-start)));
+    await wait(Math.max(5,(observing?(active?300:850):active?55:300)-(performance.now()-start)));
   }
 }
 // Only couple a camera frame to Android if the display is facing the
@@ -956,8 +1091,13 @@ async function mount(){
   const canvas=$('#view');
   if(source)canvas.dataset.lite='1';
   const renderer=new T.WebGLRenderer({canvas,antialias:!source,alpha:false,preserveDrawingBuffer:source});
+  // Keep the renderer's preview in one colour buffer. Captures still use
+  // the high quality pass. The media studio uses its own unmodified scene.
   const scene=new T.Scene();scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer),body=buildBody(scene);
+  const silver=new T.MeshStandardMaterial({color:0xb9c5cb,metalness:.18,roughness:.35});
+  const reflected=room.mirrors.map(m=>({mesh:m,paint:m.onBeforeRender,material:m.material}));
+  const skipMirror=()=>{};
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
   body.phone.add(phone);phone.position.set(-.023,.057,-.008);
@@ -1035,7 +1175,9 @@ async function mount(){
     const script=URL.createObjectURL(new Blob([pack.slice(p)],{type:'text/javascript'}));
     try{
       const [gltf,kit]=await Promise.all([new GLTFLoader().parseAsync(pack.slice(12,m),''),import(script)]);
-      await body.loadPortrait(gltf,pack.slice(m,p),kit);
+      // The strand atlas is an optional fine pass over the solved hair.
+      // Keep the actual moving hair surface, skeleton, face and clothing.
+      await body.loadPortrait(gltf,pack.slice(m,p),source?{...kit,surfaceFibres:null}:kit);
       paintPortrait=kit.portraitRenderer?.(renderer);
       room.usePrivateWardrobe('Portrait');
       portrait=fingerprint;
@@ -1133,7 +1275,13 @@ async function mount(){
     // Keep the direct path for wide views and letterboxed phone frames.
     // Under pressure, avoid allocating another multisample target for
     // each background preview. Preserve the full pass at the shutter.
-    const fine=!source||!s.observer||s.shutter||observerSize>640;
+    const fine=!source||!!s.shutter;
+    // Each live Reflector normally redraws the entire rig. Use silver glass
+    // during preview, and restore both reflections for actual photographs.
+    if(source)for(const {mesh,paint,material} of reflected){
+      mesh.material=fine?material:silver;
+      mesh.onBeforeRender=fine?paint:skipMirror;
+    }
     const paint=()=>fine && paintPortrait && (c===close || (c===phone&&w===canvas.width&&h===canvas.height))
       ? paintPortrait(scene,c,true) : renderer.render(scene,c);
     if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,paint);
@@ -1168,7 +1316,7 @@ async function mount(){
     c.position.copy(control.target).add(delta.setFromSpherical(polar));
     c.lookAt(control.target);c.aspect=aspect;c.updateProjectionMatrix();
   }
-  let observerSize=640,fastFrames=0;
+  let observerSize=448,fastFrames=0;
   async function observe(demand){
     if(!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
     try{
@@ -1179,12 +1327,12 @@ async function mount(){
       const w=Math.round(observerSize*Math.min(aspect,1)),h=Math.round(observerSize/Math.max(aspect,1));
       if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
       const view=draw(demand.lens,demand);
-      const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.86));
+      const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.78));
       const elapsed=performance.now()-start;
-      if(elapsed>500)observerSize=512;
+      if(elapsed>340)observerSize=384;
       fastFrames=elapsed<140?fastFrames+1:0;
-      if(fastFrames>=8){observerSize=observerSize<640?640:900;fastFrames=0}
-      if(!frame||s.observer?.id!==demand.id||s.roomRevision!==revision||renderedOutfit(s)!==garment||
+      if(fastFrames>=8){observerSize=observerSize<512?512:640;fastFrames=0}
+      if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
           (view&&(screenView!==view||!canShow())))return;
       await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(5500),
         headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
@@ -1246,7 +1394,7 @@ async function mount(){
       // Shutters and scene changes always receive their original priority.
       // Let the encoder copy the visible frame before resizing its shared
       // canvas for either background camera. A shutter still goes first.
-      if(s.observer&&!shutter&&!changed)await observe(s.observer);
+      if(s.observer&&!shutter)await observe(s.observer);
       if(s.roomRevision!==revision||s.actionId!==action)return;
       const split=s.observer&&!shutter&&!changed&&phoneDue&&eyeDue;
       const phoneFirst=lastPhone<=lastEye;
@@ -1259,7 +1407,7 @@ async function mount(){
       if(eyeDue&&(!split||!phoneFirst)){
         await capture('eyes');lastEye=start;lastRevision=revision;
       }
-      if(s.observer&&(shutter||changed))await observe(s.observer);
+      if(s.observer&&shutter)await observe(s.observer);
     }catch(e){
       console.warn(e);
     }finally{capturing=false}
@@ -1269,7 +1417,7 @@ async function mount(){
     try{
       await nextState();dress();
       replay.expire(s.observer?.id,performance.now());
-      if(s.silk&&!s.paused&&drawn!==s){
+      if(s.silk&&!s.paused&&drawn!==s&&(!capturing||s.fitMotion||s.fitDelta||s.fabric)){
         advance();
         void sense(start);
       }
@@ -1281,9 +1429,12 @@ async function mount(){
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const cadence=active?240:850;
-    const next=s.observer ? start+Math.max(150,Math.ceil(cadence/(active?2:8))) : lastPhone+cadence;
+    const next=s.observer ? start+100 : lastPhone+cadence;
     const physics=s.silk&&!s.paused?start+(s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric?50:active?85:180):Infinity;
-    const wake=capturing?Math.min(physics,start+cadence):Math.min(physics,next);
+    // Do not solve more full-body poses while a frame is being encoded.
+    // A drag or autonomous adjustment keeps its independent physics clock.
+    const movingFabric=s.fitMotion||s.fitDelta||s.fabric;
+    const wake=capturing?Math.min(movingFabric?physics:Infinity,start+(s.observer?85:cadence)):Math.min(physics,next);
     await wait(Math.max(5,wake-performance.now()));
   }
 }

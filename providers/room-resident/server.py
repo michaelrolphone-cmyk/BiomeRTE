@@ -9,7 +9,9 @@ import os
 import secrets
 import shutil
 import signal
+import struct
 import subprocess
+import tempfile
 import threading
 import sys
 import time
@@ -58,6 +60,7 @@ class LiveView:
         self.last_observed=0
         self.observer_window=8
         self.frame_cursor=None
+        self.stream_token=None
         self.observer_frame=None
         # A delivery gap retains only context, never expired pixels.
         self.observer_context=None
@@ -358,10 +361,13 @@ class Resident(LiveView):
             return
         while not self.stop.is_set():
             addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']
-            args=[exe,'--headless=new','--no-first-run','--no-default-browser-check',
+            # A surviving child from a previous release must not own the
+            # new renderer's singleton lock or inherit the new tab.
+            profile=tempfile.mkdtemp(prefix='render-session-',dir=self.data)
+            args=[exe,'--headless=new','--enable-gpu','--no-first-run','--no-default-browser-check',
                   '--disable-background-timer-throttling','--disable-renderer-backgrounding',
                   '--disable-backgrounding-occluded-windows','--disable-sync','--disable-extensions',
-                  '--user-data-dir='+str(self.data/'render-session'),addr]
+                  '--user-data-dir='+profile,addr]
             proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             launched=time.time()
             try:
@@ -372,6 +378,7 @@ class Resident(LiveView):
                     proc.terminate()
                     try: proc.wait(6)
                     except subprocess.TimeoutExpired: proc.kill();proc.wait()
+                shutil.rmtree(profile,ignore_errors=True)
             self.stop.wait(5)
 
 class Server(ThreadingHTTPServer):
@@ -449,6 +456,58 @@ class Handler(BaseHTTPRequestHandler):
         uid=w.inbox(obj['text'],nonce,now,sender=role)
         return self.reply(200,dict(id=uid,sender=role))
 
+    def live_stream(self,camera,token,seconds):
+        """Only the newest safe JPEG. No queued images, never block the world on I/O."""
+        self.close_connection=True
+        self.connection.settimeout(5)
+        self.send_response(200)
+        self.send_header('Content-Type','application/x-room-stream')
+        self.send_header('Cache-Control','private, no-store, no-transform')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Connection','close')
+        self.end_headers()
+        service=self.server.resident
+        w=service.world
+        heartbeat=0
+        seq=0
+        sent=last_context=None
+        end=time.monotonic()+seconds
+        while not service.stop.is_set() and time.monotonic()<end:
+            with w.lock:
+                demand=camera.observer_demand()
+                if not demand or camera.stream_token!=token:return
+                # A connected viewer has no reason to repost an unchanged camera.
+                now=time.monotonic()
+                camera.observer_until=now+8
+                service.studio_after=max(service.studio_after,now+15)
+                ready=camera.observer_ready
+                frame=camera.observer_frame
+                ctx=camera.observer_context
+                ctx_key=(demand['id'],w.s['roomRevision'],ctx[2] if ctx else None)
+                fresh=bool(frame and sent!=camera.frame_cursor)
+                if fresh or ctx_key!=last_context or now>=heartbeat:
+                    seq+=1
+                    meta=dict(seq=seq,id=demand['id'] if ctx else None,lens=demand['lens'],
+                              revision=w.s['roomRevision'],view=ctx[2] if ctx else '',
+                              pose=camera.observer_pose if ctx else None,waiting=not fresh)
+                    if fresh:
+                        sent=camera.frame_cursor
+                        jpeg=frame[3]
+                    else:
+                        jpeg=b''
+                        if frame:meta['current']=True
+                        if ctx and not ctx[2] and camera.observer_window==90:
+                            meta['stillFor']=max(0,min(15000,int(1000*(90-(now-ctx[0])))))
+                    last_context=ctx_key
+                    heartbeat=now+1
+                else:
+                    meta=None
+            if meta is not None:
+                head=json.dumps(meta,separators=(',',':')).encode()
+                self.wfile.write(struct.pack('!II',4+len(head)+len(jpeg),len(head))+head+jpeg)
+                jpeg=frame=None
+            ready.wait(max(.005,min(.25,heartbeat-time.monotonic(),end-time.monotonic())))
+
     def route(self):
         self.connection.settimeout(10)
         service=self.server.resident
@@ -496,16 +555,37 @@ class Handler(BaseHTTPRequestHandler):
                 wait=controls.pop('waitForFrame',False)
                 viewer=controls.pop('viewer',None)
                 after=controls.pop('after',None)
+                stream=controls.pop('stream',False)
+                control=controls.pop('control',False)
+                seconds=controls.pop('window',240) if stream else 0
+                if (type(stream)!=bool or type(control)!=bool or stream and control or
+                        (stream or control) and (not viewer or wait is not True or after is not None)
+                        or stream and (type(seconds)!=int or not 1<=seconds<=240)):
+                    raise ValueError('Invalid live request')
                 if after is not None and (not viewer or not isinstance(after,str) or
                         not re.fullmatch(r'[0-9a-f]{32}\.[0-9a-f]{64}',after)):
                     raise ValueError('Invalid frame cursor')
                 if type(wait) is not bool: raise ValueError('Invalid wait')
                 with w.lock:
+                    if control and viewer not in service.viewers:
+                        raise ValueError('Expired stream')
                     camera=service.viewer(viewer)
+                    if control and (not camera.stream_token or not camera.observer_demand()):
+                        raise ValueError('Expired stream')
                     frame=camera.observe(controls,wait=wait)
+                    if stream:
+                        camera.stream_token=token_id=secrets.token_hex(16)
+                    elif not control:
+                        camera.stream_token=None
                     generation=camera.observer['id']
                     ready=camera.observer_ready
                     duplicate=frame and after==camera.frame_cursor
+                if control:return self.reply()
+                if stream:
+                    try:return self.live_stream(camera,token_id,seconds)
+                    finally:
+                        with w.lock:
+                            if camera.stream_token==token_id:camera.stream_token=None
                 # Do not hold the world lock while waiting, or reapply a
                 # superseded camera control when the render finishes.
                 if wait and (not frame or duplicate):
@@ -752,7 +832,14 @@ def main():
     run(server.serve_forever)
     timer=run(app.clock)
     app.sensing=app.silk and not args.no_render
-    sensors=run(appearance.standby,app) if app.sensing else None
+    def standby():
+        # Cold loading two copies of the 36 MB compressed rig in parallel
+        # can starve Chrome. Let the camera do the sensing whenever ready.
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline and not app.stop.wait(.5):
+            if app.world.frame_seen or getattr(app.world,'renderer_fit_at',None):break
+        if not app.stop.is_set():appearance.standby(app)
+    sensors=run(standby) if app.sensing else None
     monitor=None if args.no_render else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
