@@ -13,13 +13,35 @@ def frame_extension(folder, frames=None):
     return '.png'
 
 
+def portrait_finish(folder, plan):
+    """Return lip pigment coverage, or None to preserve a previous movie's shader."""
+    # The studio can be upgraded while a shot is queued. Pin the shading at
+    # frame zero alongside the frames, even across a photo interruption.
+    if plan['frames'] > 1:
+        marker = folder/'portrait-finish-v3'
+        if not plan.get('renderProfile'):
+            return None
+        if plan['resume']:
+            if not marker.is_file():
+                return None
+        else:
+            marker.touch(mode=0o600)
+    state = plan.get('state', {})
+    layer = (state.get('makeupLayers') or {}).get('lips')
+    if layer is None:
+        # Standalone studio jobs can predate the six individual cosmetics.
+        return {'coral': .58, 'berry': .66}.get(state.get('makeup'), 0.)
+    return min(1., max(0., float(layer.get('amount', 0.))))
+
+
 def main(folder):
     from cycles_scene import Studio
     plan=json.loads((folder/'plan.json').read_bytes())
     frames=plan['frames']
     # Keep previously rendered frames and their continuation visually matched.
     legacy=bool(frames>1 and not plan.get('renderProfile'))
-    scene=Studio(plan['width'],plan['height'],plan['samples'],plan['device'],video=frames>1,legacy=legacy)
+    scene=Studio(plan['width'],plan['height'],plan['samples'],plan['device'],
+                 video=frames>1,legacy=legacy,lip_amount=portrait_finish(folder,plan))
     ext=frame_extension(folder,frames)
     if ext=='.png':
         # AgX has already mapped the scene to display RGB. Keep those values

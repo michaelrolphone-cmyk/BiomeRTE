@@ -57,30 +57,86 @@ def _textures(specs, data, folder):
     return images
 
 
-def _moisture(mesh, uv):
+_LIDS = ([33,246,161,160,159,158,157,173,133,155,154,153,145,144,163,7],
+         [362,398,384,385,386,387,388,466,263,249,390,373,374,380,381,382])
+_LIPS = [61,185,40,39,37,0,267,269,270,409,291,375,321,405,314,17,84,181,91,146]
+
+
+def _contour(uv, indices, feather=0.):
+    """Coverage inside a landmark loop, feathered toward its interior."""
+    x, y = uv.T
+    inside = np.zeros(len(uv), bool)
+    distance2 = np.full(len(uv), np.inf, dtype=np.float32)
+    x0, y0 = uv[indices[-1]]
+    for i in indices:
+        x1, y1 = uv[i]
+        dx, dy = x1-x0, y1-y0
+        if dy != 0:
+            inside ^= ((y0 > y) != (y1 > y)) & (x < dx*(y-y0)/dy+x0)
+        if feather and dx*dx+dy*dy > 1.e-14:
+            t = np.clip(((x-x0)*dx+(y-y0)*dy)/(dx*dx+dy*dy), 0., 1.)
+            distance2 = np.minimum(distance2, (x-x0-t*dx)**2+(y-y0-t*dy)**2)
+        x0, y0 = x1, y1
+    if not feather:
+        return inside
+    amount = np.clip(np.sqrt(distance2)/feather, 0., 1.)
+    return inside * amount**2 * (3.-2.*amount)
+
+
+def _field(mesh, name, values):
+    field = mesh.attributes.new(name, 'FLOAT', 'POINT')
+    field.data.foreach_set('value', np.ascontiguousarray(values, np.float32))
+
+
+def _moisture(mesh, uv, lip_amount=None):
     """Interpolated clearcoat on the actual lid and lip outlines of Portrait."""
     # Only this facial topology has the landmark layout. Other meshes keep
     # their authored base textures without any landmark assumptions.
     if len(uv) not in (7257, 13882):
         return False
-    values = np.zeros(len(uv), np.float32)
-    x, y = uv.T
-    for indices, weight in [
-        ([33,246,161,160,159,158,157,173,133,155,154,153,145,144,163,7], .64),
-        ([362,398,384,385,386,387,388,466,263,249,390,373,374,380,381,382], .64),
-        ([61,185,40,39,37,0,267,269,270,409,291,375,321,405,314,17,84,181,91,146], .18),
-    ]:
-        inside = np.zeros(len(uv), bool)
-        x0, y0 = uv[indices[-1]]
-        for i in indices:
-            x1, y1 = uv[i]
-            if y1 != y0:
-                inside ^= ((y0 > y) != (y1 > y)) & (x < (x1-x0)*(y-y0)/(y1-y0)+x0)
-            x0, y0 = x1, y1
-        values[inside] = weight
-    attr = mesh.attributes.new('wetness', 'FLOAT', 'POINT')
-    attr.data.foreach_set('value', values)
+    lids = _contour(uv, _LIDS[0]) | _contour(uv, _LIDS[1])
+    span = np.linalg.norm(uv[291]-uv[61])
+    if lip_amount is None or span <= 1.e-6:
+        values = np.where(lids, .64, 0.)
+        values[_contour(uv, _LIPS)] = .18
+        _field(mesh, 'wetness', values)
+        return True
+    # Use original, unflipped face UVs. The mouth lining, teeth and tongue
+    # have separate geometry. The outer loop includes the moving lip rim.
+    lip = _contour(uv, _LIPS, .029*span)
+    axis = uv[17]-uv[0]
+    lower = np.clip(((uv-uv[0]) @ axis)/max(float(axis @ axis), 1.e-10), 0., 1.)
+    def patch(index, width, height):
+        u, v = ((uv-uv[index])/span).T
+        return np.exp(-((u/width)**2 + (v/height)**2))
+    # A more reflective forehead and nose, softer cheeks, and a wet coat
+    # distinct from the colour of the applied cosmetics.
+    oil = np.maximum.reduce([patch(10,.62,.42),patch(168,.21,.56),patch(4,.29,.28)])
+    wet = np.maximum(.64*lids, lip*(.35+.48*lip_amount)*(.84+.16*lower))
+    _field(mesh, 'wetness', wet)
+    _field(mesh, 'skinRoughness', .51-.113*oil-.195*lip-.18*lids)
+    _field(mesh, 'filmRoughness', .25-.17*lids-lip*(.098+.055*lip_amount+.017*lower))
+    _field(mesh, 'skinDiffusion', .35+.10*patch(4,.32,.29)+.09*lip-.07*oil)
     return True
+
+
+def _thin_scatter(tree, shader, color, pigment, weight):
+    """Transmit a little warm diffuse light at thin tissue, never camera rays."""
+    new, link = tree.nodes.new, tree.links.new
+    tint = new('ShaderNodeMixRGB')
+    tint.blend_type = 'MULTIPLY'
+    tint.inputs[0].default_value = 1.
+    tint.inputs[1].default_value = color
+    if pigment is not None:
+        link(pigment, tint.inputs[1])
+    tint.inputs[2].default_value = (1., .35, .17, 1.)
+    back = new('ShaderNodeBsdfTranslucent')
+    link(tint.outputs[0], back.inputs['Color'])
+    mix = new('ShaderNodeMixShader')
+    mix.inputs[0].default_value = weight
+    link(shader.outputs[0], mix.inputs[1])
+    link(back.outputs[0], mix.inputs[2])
+    link(mix.outputs[0], tree.nodes.get('Material Output').inputs['Surface'])
 
 
 def _strand_uv(mesh, indices):
@@ -242,9 +298,10 @@ def _relief(tree, inputs, images, kind, pixel_angle, wetness):
     link(bump.outputs['Normal'], inputs['Normal'])
 
 
-def _material(spec, mesh, images, wet, kind=None, pixel_angle=None):
+def _material(spec, mesh, images, wet, kind=None, pixel_angle=None, lip_amount=None):
     m = spec['material']
     label = m['name'] or spec['name']
+    portrait = lip_amount is not None
     mat = bpy.data.materials.new(label)
     mat.use_nodes = True
     tree = mat.node_tree
@@ -332,6 +389,15 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None):
     if max(m['emissive']) > 0:
         assign('Emission Color', (*m['emissive'], 1))
         assign('Emission Strength', 1)
+        if portrait and label == 'Ring diffuser':
+            # The spot supplies diffuse illumination. Recover the small LED
+            # emitter's radiance on specular paths without a second fill light.
+            gain = new('ShaderNodeMath')
+            gain.operation = 'MULTIPLY_ADD'
+            gain.inputs[1].default_value = 11.
+            gain.inputs[2].default_value = 1.
+            link(new('ShaderNodeLightPath').outputs['Is Glossy Ray'], gain.inputs[0])
+            link(gain.outputs[0], inputs['Emission Strength'])
     if label == 'Wardrobe glass':
         # The sliding pane has thickness. Replace the preview's alpha blend
         # with a dielectric interface and retain the original subtle tint.
@@ -354,6 +420,17 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None):
     # vertex tint and authored smooth surfaces out of the woven-cloth finish.
     if label == 'Ivory jersey':
         layer = 'jersey'
+    if portrait and label.startswith(('Globe.', 'Upper waterline.', 'Lower waterline.')):
+        # A smooth curved tear film produces real reflections of the room.
+        # Keep the iris, pupil, sclera and lid pigment below it opaque.
+        globe = label.startswith('Globe.')
+        assign('IOR', 1.376)
+        assign('Specular IOR Level', .16 if globe else .28)
+        assign('Roughness', .32 if globe else .39)
+        assign('Coat IOR', 1.336)
+        assign('Coat Weight', 1. if globe else .78)
+        assign('Coat Roughness', .035 if globe else .094)
+        return mat
     if label.startswith(('Globe.', 'Upper waterline.', 'Lower waterline.')):
         assign('IOR', 1.376)
         assign('Roughness', .16)
@@ -388,9 +465,20 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None):
     if layer.startswith(('surface', 'skin', 'covered', 'arms', 'foundation')):
         assign('Roughness', .51)
         assign('IOR', 1.42)
-        assign('Subsurface Weight', .18)
-        assign('Subsurface Radius', (1., .49, .27))
-        assign('Subsurface Scale', .0016)
+        if portrait:
+            # Red spreads farther than blue. Keep the pigment and pore
+            # normals on the surface, with no self-emission or alpha fade.
+            ears = spec['name'].endswith('/Surface_Head')
+            fingers = spec['name'].endswith(('/Surface_HandL', '/Surface_HandR'))
+            assign('Subsurface Weight', .44 if ears else .32)
+            assign('Subsurface Radius', (1., .43, .22))
+            assign('Subsurface Scale', .0023 if ears else .00185)
+            if ears or fingers:
+                _thin_scatter(tree, shader, color, base, .115 if ears else .035)
+        else:
+            assign('Subsurface Weight', .18)
+            assign('Subsurface Radius', (1., .49, .27))
+            assign('Subsurface Scale', .0016)
         # Diffusion on the narrow facial patch avoids random walks into
         # unrelated shell layers where the character mesh is open.
         shader.subsurface_method = 'BURLEY'
@@ -399,16 +487,23 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None):
             mask.attribute_name = 'wetness'
             moisture = mask.outputs['Fac']
             link(mask.outputs['Fac'], inputs['Coat Weight'])
-            assign('Coat Roughness', .16)
-            assign('Coat IOR', 1.36)
-            # Smooth the tear film and the lips, while keeping the existing
-            # skin color, makeup and pore detail elsewhere.
-            surface = new('ShaderNodeMapRange')
-            surface.inputs['From Max'].default_value = .64
-            surface.inputs['To Min'].default_value = .51
-            surface.inputs['To Max'].default_value = .25
-            link(mask.outputs['Fac'], surface.inputs['Value'])
-            link(surface.outputs['Result'], inputs['Roughness'])
+            if portrait and 'skinRoughness' in mesh.attributes:
+                assign('Coat IOR', 1.43)
+                for name, socket in [('skinRoughness','Roughness'),
+                                     ('filmRoughness','Coat Roughness'),
+                                     ('skinDiffusion','Subsurface Weight')]:
+                    attr = new('ShaderNodeAttribute')
+                    attr.attribute_name = name
+                    link(attr.outputs['Fac'], inputs[socket])
+            else:
+                assign('Coat Roughness', .16)
+                assign('Coat IOR', 1.36)
+                surface = new('ShaderNodeMapRange')
+                surface.inputs['From Max'].default_value = .64
+                surface.inputs['To Min'].default_value = .51
+                surface.inputs['To Max'].default_value = .25
+                link(mask.outputs['Fac'], surface.inputs['Value'])
+                link(surface.outputs['Result'], inputs['Roughness'])
         scale, strength, depth = 380., .14, .000035
     elif label == 'Rug':
         assign('Sheen Weight', .33)
@@ -441,7 +536,7 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None):
     return mat
 
 
-def _mesh(spec, data, images, xyz, pixel_angle=None):
+def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None):
     mesh = bpy.data.meshes.new(spec['name'] or 'Part')
     indices = (_array(data, spec['index'], indices=True).ravel() if 'index' in spec
                else np.arange(len(xyz), dtype=np.int32))
@@ -469,7 +564,7 @@ def _mesh(spec, data, images, xyz, pixel_angle=None):
         uv = _array(data, spec['uv'], width=2).copy()
         if 'face.png' in m['name'] or (m.get('system') == 'Surface' and
                                       spec['name'].endswith('_Expression')):
-            wet = _moisture(mesh, uv)
+            wet = _moisture(mesh, uv, lip_amount)
         if not images[m['map']][1]:
             uv[:, 1] = 1 - uv[:, 1]
         layer = mesh.uv_layers.new(name='UVMap', do_init=False)
@@ -481,7 +576,7 @@ def _mesh(spec, data, images, xyz, pixel_angle=None):
         attr.data.foreach_set('vector', xyz.ravel())
     if kind:
         _finish_uv(mesh, spec, data, xyz, indices, kind)
-    mesh.materials.append(_material(spec, mesh, images, wet, kind, pixel_angle))
+    mesh.materials.append(_material(spec, mesh, images, wet, kind, pixel_angle, lip_amount))
     return mesh
 
 
@@ -676,7 +771,7 @@ def _frame_geometry(spec, data, patterns, index):
 class Studio:
     """One scene and one persistent BVH per job, with in-place frame updates."""
 
-    def __init__(self, width, height, samples, device, video=False, legacy=False):
+    def __init__(self, width, height, samples, device, video=False, legacy=False, lip_amount=None):
         if not bpy.app.background:
             raise RuntimeError("Launch the studio in an independent background process")
         self.scene = scene = bpy.data.scenes.new('Resident studio')
@@ -734,6 +829,7 @@ class Studio:
         print('Cycles device', self.device, 'OIDN', cycles.use_denoising, flush=True)
         self.objects = {}
         self.legacy = legacy
+        self.lip_amount = None if legacy else lip_amount
         self.patterns = {}
         self.grooms = {}
         self.camera = self._add('Handset', bpy.data.cameras.new('Handset'))
@@ -838,7 +934,7 @@ class Studio:
             if index == 0:
                 if key in self.objects or xyz is None:
                     raise ValueError("Missing or duplicated mesh")
-                mesh = _mesh(spec, data, images, xyz, pixel_angle)
+                mesh = _mesh(spec, data, images, xyz, pixel_angle, self.lip_amount)
                 self.objects[key] = self._add(spec['name'], mesh)
                 if 'strands' in spec:
                     self.grooms[key] = _Strands(self._add, spec['name']+' strands',
