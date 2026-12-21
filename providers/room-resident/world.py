@@ -15,6 +15,7 @@ import appearance
 import comfort
 import grasp
 import repertoire
+import motor
 import room_paths
 import ring_light
 import camera_roll as roll
@@ -266,8 +267,10 @@ def _routine(s,decision,now):
         if sim['graspSkills']!=s['graspSkills']: end['graspSkills']=sim['graspSkills']
         if sim['repertoire']!=s['repertoire']: end['repertoire']=sim['repertoire']
     if failed: completed['failure']=failed[0]
-    return dict(id=uuid.uuid4().hex,action=k,target=target,start=now,duration=elapsed,
+    routine=dict(id=uuid.uuid4().hex,action=k,target=target,start=now,duration=elapsed,
                 text='',attach=False,issued=False,through=0,phases=phases,endState=end,**completed)
+    motor.plan(s,routine)
+    return routine
 
 def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=None):
     legal=(_physical if _direct else affordances)(s,online,render)
@@ -302,8 +305,7 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         dur,track,book,name=repertoire.plan(s,decision)
         style.update(motionTrack=track,repertoire=book,performed=name)
     elif k=='change' and s.get('silk'):
-        # Silk's garment rig uses the shared normalized progress and transfers
-        # the outfit at .55. Leave time for the reach, pull and final smoothing.
+        # Nominal span in the routine. Only measured clearance releases it.
         dur=12.
     elif k=='video':
         seconds=decision.get('seconds',4)
@@ -385,6 +387,15 @@ def sample(s,now):
     a=s['activity']
     if a and a.get('phases'):
         elapsed=max(0,now-a['start'])
+        if motor.active(a,now):
+            m=a['motor']
+            progress,cmd=motor.command(s,a,now)
+            phase=a['phases'][m['index']]
+            part=phase['motion']
+            visible=dict(s,**phase['before'],activity=dict(part,start=now-progress*part['duration']))
+            result=sample(visible,now)
+            result.update(actionId=a['id'],sequence=m['name'],motor=cmd,progress=progress)
+            return result
         for phase in a['phases']:
             part=phase['motion']
             if elapsed<part['duration'] or phase is a['phases'][-1]: break
@@ -393,7 +404,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire','fitPreferences')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire','fitPreferences','motorSkills')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -569,6 +580,8 @@ class World:
                     adapt(phase['before'])
                     m=phase['motion']
                     if m['action']=='change': m['target']=mapping.get(m['target'],m['target'])
+        if silk and a and a['action']=='change' and 'motor' not in a:
+            motor.plan(self.s,a)
         self.fit=comfort.Fit()
         # Never replay a partially executed grip against a reinitialized mesh.
         if a and 'fitDelta' in a:
@@ -681,6 +694,22 @@ class World:
                 raise ValueError('Supply a look or a styling action')
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
+            if data.get('action')=='assist_outfit':
+                target=data.get('target')
+                if set(data)!={'action','target'} or target not in performance.OUTFITS:
+                    raise ValueError('Choose an outfit from the wardrobe')
+                if current in roll.CAPTURES:
+                    raise ValueError('Finish the capture first')
+                if current=='change':
+                    self.finish(now,'Owner assisted with the outfit')
+                elif (self.s['activity'] or {}).get('phases'):
+                    raise ValueError('Wait for this movement to finish')
+                self.fit.cancel(now)
+                self.fit=comfort.Fit(self.fit.history)
+                self.s.update(outfit=target,roomRevision=uuid.uuid4().hex)
+                self.frame_seen=self.frame_action=None
+                self.persist()
+                return dict(ok=True,roomRevision=self.s['roomRevision'])
             if data=={'action':'reset_item_locations'}:
                 if current in roll.CAPTURES:
                     raise ValueError('Finish the capture before resetting item locations')
@@ -719,7 +748,7 @@ class World:
                     self.persist()
                 return dict(ok=True,roomRevision=self.s['roomRevision'])
             action=data['action']
-            if action not in (*STYLE_ACTIONS,*PRACTICE,'move_object'):
+            if action not in (*STYLE_ACTIONS,*PRACTICE,'move_object','dance'):
                 raise ValueError('Choose a styling action')
             allowed={'action','target'}
             if action=='express': allowed.update(('faceChannels','expressionStrength'))
@@ -815,6 +844,9 @@ class World:
     def finish(self,now,error=None):
         s=self.s
         a=s['activity']
+        if a.get('motor',{}).get('dress') and not a['motor'].get('done'):
+            error=error or 'Movement incomplete'
+        motor.finish(s,a,error)
         previous_read=s['readThrough']
         if a['action']=='change':
             self.fit.cancel(now)
@@ -896,6 +928,12 @@ class World:
                 self.persist()
             resting=a and a['action']=='sleep'
             s['energy']=min(1,max(0,s['energy']+dt*(1/27000 if resting else -1/63000)))
+            if a and motor.active(a,now):
+                m=a['motor']
+                if m['dress']:
+                    if m.get('failed') or now-a['start']-m.get('last',m['offset'])>45:
+                        self.finish(now,m.get('failed','Lost clothing contact feedback'))
+                    return
             if a and now>=a['start']+a['duration']:
                 if a['action'] not in PHONE: self.finish(now)
                 elif a['action']=='phone':

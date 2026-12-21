@@ -771,6 +771,7 @@ export function garmentControls(kit,sim){
   let previousTension=null,tunedShorts=null;
   let measured=null,plan=null,regions=null,settling=0;
   const transit=new Map();
+  let goals,feedback,stance;
   const barrier=garmentBarrier(sim);
   const retain=barrier&&retainCloth(sim);
   const fittedPants=new WeakSet(),knits=new WeakSet();
@@ -781,7 +782,9 @@ export function garmentControls(kit,sim){
     c.drop();
   }
   return {
+    upperPanel,
     layers(state,key){
+      if(state.motor?.layer)return kit.wardrobe[key];
       if(state.action==='change'&&state.progress>=.55&&state.progress<.72&&separate(state)){
         return [kit.wardrobe[state.target][0],...kit.wardrobe[state.outfit].slice(1)];
       }
@@ -789,6 +792,7 @@ export function garmentControls(kit,sim){
     },
     get held(){return !!(grip&&c.pointer)},
     fit(){
+      if(feedback)return {motorReport:feedback};
       if(!measured||!measured.seams.size||changing||settling)return null;
       const result={offsets:measured.offsets,held:!!(grip&&c.pointer)};
       if(plan?.overlay){
@@ -869,7 +873,12 @@ export function garmentControls(kit,sim){
             target.endsWith('_trouser_cuff')&&state.action!=='wait'))plan.cancelled=true;
         plan.seam=measured?.seams.get(target);
       }else plan=null;
-      gesture(kit,sim,state,t,plan);
+      feedback=null;
+      if(state.motor?.layer){
+        c.intent={L:null,R:null};
+        c.reaching=true;
+        goals=dressingPose(kit,sim,state.motor);
+      }else gesture(kit,sim,state,t,plan);
     },
     finish(state,t,dt){
       // A reach alone does not establish contact. Retain the solver's
@@ -900,10 +909,29 @@ export function garmentControls(kit,sim){
         knits.add(top);
       }
       retain?.();
-      if(changing&&state.target!==state.outfit)
+      const m=state.motor;
+      let checkGrip;
+      if(m?.layer)checkGrip=pullPattern(sim,m,goals,transit);
+      else if(changing&&state.target!==state.outfit)
         transfer(kit,sim,transit,state,t,dt,separate(state));
       else transit.clear();
       barrier?.(transit);
+      if(checkGrip)feedback=checkGrip();
+      if(m?.correction){
+        const feet=['FootL','FootR'].map(k=>sim.joints[k].getWorldPosition(vec()));
+        const drift=[0,0];
+        if(stance?.id===state.actionId&&state.clock>stance.time&&state.clock-stance.time<.45){
+          const i=feet[0].y<feet[1].y?0:1,a=feet[i],b=stance.feet[i];
+          if(a.y<.091&&b.y<.091){
+            drift[0]=a.x-b.x;
+            drift[1]=a.z-b.z;
+          }
+        }
+        stance={id:state.actionId,time:state.clock,feet};
+        const joints=['UpperArmL','ForearmL','UpperArmR','ForearmR','Spine','Chest']
+          .flatMap(k=>sim.joints[k].quaternion.toArray().map(n=>+n.toFixed(5)));
+        feedback={serial:m.serial,bin:m.bin,drift,joints};
+      }else stance=null;
       if(!changing&&kit.wardrobe[outfit]){
         regions??=seamMap(sim,outfit,kit.wardrobe[outfit]);
         measured=measure(sim,regions);
@@ -913,10 +941,127 @@ export function garmentControls(kit,sim){
   };
 }
 
-// During a handoff a garment is between its hanging shape and its fitted
-// collision shell. Integrate the free panels with grip tension, gravity and
-// velocity damping. Follow the native solution as the fabric is released.
-// The native pattern, UVs and hand-contact particles stay in their own solver.
+// A movement command describes one waypoint. Never advance it locally:
+// only a measurement of both pinches and the collision-corrected cloth
+// can release the next waypoint in the resident's persistent controller.
+function upperPanel(it){
+  if(it.k==='Sport'||it.k==='Base')return it.labels.some(([name])=>name==='Studio jersey');
+  return ['Top','Pullover','BerryTop','Tee','Ivory'].includes(it.k);
+}
+
+function dressingPose(kit,sim,m){
+  const j=sim.joints,p=m.point,low=m.layer==='lower';
+  const crouch=low?on(4,15,23,31,p):0;
+  if(crouch)kit.poseReach(sim,1.2*crouch,'both','pants');
+  const arm=smooth(0,4,p),closed=smooth(2,4,p)*(1-.65*smooth(4,7,m.retry%8));
+  const goals=[];
+  for(const [i,side] of ['L','R'].entries()){
+    const sign=i?-1:1;
+    // Step out of one opening at a time while the other foot supports us.
+    const lift=low?on(14+4*i,16+4*i,18+4*i,20+4*i,p):0;
+    if(lift){
+      j['Thigh'+side].rotateX(-.54*lift);
+      j['Shin'+side].rotateX(1.07*lift);
+      j['Foot'+side].rotateX(-.53*lift);
+    }
+    const goal=low?vec(sign*.114,.91,.082)
+      .lerp(vec(sign*.166,.435,.202),smooth(4,11,p))
+      .lerp(vec(sign*.166,.096,.121),smooth(11,15,p))
+      .lerp(vec(sign*.14,.078,.326),smooth(15+4*i,19+4*i,p))
+      .lerp(vec(sign*.125,1.19,.4),smooth(23,31,p)):
+      vec(sign*.078,1.054,.095)
+      .lerp(vec(sign*.17,1.31,.18),smooth(4,10,p))
+      .lerp(vec(sign*.15,1.675,.094),smooth(10,18,p))
+      .lerp(vec(sign*.13,1.67,.308),smooth(18,23,p))
+      .lerp(vec(sign*.125,1.19,.4),smooth(23,31,p));
+    goals.push(goal);
+    const aim=goal.clone().add(vec().fromArray(m.bias,3*i));
+    reach(j,side,aim,vec(sign,-.32,-.15),vec(-sign*.35,-1,.2),arm,closed);
+    for(const finger of ['Index','Middle','Ring','Little'])
+      j.digitEdits[finger+side].splice(0,3,32*closed,55*closed,28*closed);
+    j.digitEdits['Thumb'+side].splice(0,2,32*closed,18*closed);
+  }
+  return goals;
+}
+
+function pullPattern(sim,m,goals,transit){
+  const hands=['L','R'].map(k=>sim.contact15.hands[k].pinch.clone().multiplyScalar(unit));
+  const low=m.layer==='lower',p=m.point,load=smooth(4,low?10:9,p);
+  const fold=smooth(low?19:18,25,p);
+  const active=new Set();
+  const errors=goals.flatMap((g,i)=>g.clone().sub(hands[i]).toArray());
+  for(const item of sim.list){
+    if(!item.cloth||!item.o.visible||!item.freeWorld||upperPanel(item)===low)continue;
+    active.add(item);
+    const g=item.o.geometry,attr=g.attributes.position,a=attr.array,src=item.source;
+    let sheet=transit.get(item);
+    if(!sheet){
+      sheet={p:a.slice(),v:new Float32Array(a.length),goal:a.slice()};
+      transit.set(item,sheet);
+    }
+    const {p:pos,v,goal}=sheet;
+    const before=sheet.before??=pos.slice();
+    before.set(pos);
+    // Gather the free length toward the held seam. Keep front and back
+    // on opposite sides of the head or legs until the opening is clear.
+    for(let i=0;i<a.length;i+=3){
+      const x=src[i],y=src[i+1],z=src[i+2],hand=hands[x>0?0:1];
+      const side=x>0?1:-1;
+      const spread=low?.65:1.36;
+      const axle=low?.095:0;
+      const gx=hand.x+(x-side*axle)*spread-side*(low?.028:.125);
+      const gy=hand.y+(low?Math.min(.04,y-.93):y-1.25)*(low?.36:.25);
+      const gz=hand.z+(z-.06)*(low?1.35:1.85);
+      const hang=hand.y-Math.abs((low?.94:1.34)-y)*.53;
+      const lerp=T.MathUtils.lerp;
+      goal[i]=lerp(a[i],lerp(gx,x*(low?.83:1.13),fold),load);
+      goal[i+1]=lerp(a[i+1],Math.max(.014,lerp(gy,hang,fold)),load);
+      goal[i+2]=lerp(a[i+2],lerp(gz,hand.z+z*.52,fold),load);
+      if(!sheet.ready&&m.incoming){
+        pos[i]=goal[i];pos[i+1]=goal[i+1];pos[i+2]=goal[i+2];
+      }
+      const dx=goal[i]-pos[i],dy=goal[i+1]-pos[i+1],dz=goal[i+2]-pos[i+2];
+      const gain=Math.min(.74,.036/Math.max(1e-6,Math.hypot(dx,dy,dz)));
+      for(let k=i;k<i+3;k++){
+        v[k]=v[k]*.14+(goal[k]-pos[k])*gain;
+        pos[k]+=v[k];
+      }
+    }
+    sheet.ready=true;
+    a.set(pos);
+    attr.needsUpdate=true;
+    g.boundingSphere=g.boundingBox=null;
+    g.computeVertexNormals();
+  }
+  for(const it of transit.keys())if(!active.has(it))transit.delete(it);
+  return ()=>{
+    const nearest=[Infinity,Infinity],touch=[vec(),vec()];
+    let sum=0,count=0;
+    for(const sheet of transit.values()){
+      // A pinned opening can settle against a knee without reaching its
+      // unconstrained destination. At release require the fitted mesh itself.
+      const {p}=sheet,goal=m.point<=4||m.point===31?sheet.goal:sheet.before;
+      for(let i=0;i<p.length;i+=3){
+        for(let j=0;j<2;j++){
+          const q=hands[j],d=(q.x-p[i])**2+(q.y-p[i+1])**2+(q.z-p[i+2])**2;
+          if(d<nearest[j]){
+            nearest[j]=d;
+            touch[j].fromArray(p,i).sub(q);
+          }
+        }
+        sum+=(goal[i]-p[i])**2+(goal[i+1]-p[i+1])**2+(goal[i+2]-p[i+2])**2;
+        count++;
+      }
+    }
+    // Re-aim at the closest reachable fold after loss of contact.
+    for(let j=0;j<2;j++)if(nearest[j]>.022**2){
+      for(let k=0;k<3;k++)errors[j*3+k]=touch[j].getComponent(k);
+    }
+    return {serial:m.serial,error:errors,gap:Math.sqrt(Math.max(...nearest)),residual:Math.sqrt(sum/count)};
+  };
+}
+
+// Compatibility with pre-motor recordings. Live Silk changes use pullPattern.
 function transfer(kit,sim,transit,state,t,dt,separate){
   const before=kit.wardrobe[state.outfit],after=kit.wardrobe[state.target];
   if(!before||!after)return;

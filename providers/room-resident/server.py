@@ -44,6 +44,8 @@ def live_motion(state):
             'outfit','hair','hairSet','phoneHeld','closetOpen','lamp','hour','makeup','paused','walkSegment',
             'ringLight','ringPhoneMix')
     pose={k:p[k] for k in fields if k in p}
+    if p['action']=='change' and p.get('motor'):
+        pose['motor']={k:p['motor'][k] for k in ('layer','incoming','point','shared','retry','bias')}
     if (p.get('grip') or {}).get('id')=='ring_light':
         pose['grip']=p['grip']
     if p['action'] in roll.CAPTURES:
@@ -279,6 +281,8 @@ class Resident(LiveView):
 
     def fitting(self):
         state=self.world.snapshot(time.time())
+        if state.get('motor',{}).get('layer'):
+            return state['target'] if state['motor']['incoming'] else state['outfit']
         if state['action']=='change' and state['progress']>=.55:
             return state['target']
         return state['outfit']
@@ -315,6 +319,8 @@ class Resident(LiveView):
                 or any(type(cmd[k]) not in (float,int) or not -1<=cmd[k]<=1 for k in ('x','y'))):
             raise ValueError('Invalid clothing gesture')
         if cmd['phase']=='start':
+            if (self.world.s['activity'] or {}).get('action')=='change':
+                raise ValueError('Wait for the change or use owner assist')
             # Steering retains the last JPEG while its replacement is in
             # flight. A pick must refer to the camera that drew those pixels.
             if (not camera.observer_frame or not camera.observer_pose or

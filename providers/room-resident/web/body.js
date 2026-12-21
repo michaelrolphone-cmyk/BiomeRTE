@@ -337,7 +337,7 @@ export function buildBody(scene,{preview=false}={}) {
     const gesture=a==='style_room'?envelope():0;
     const slide=a==='open_closet'||a==='close_closet';
     const door=a==='close_closet'?1-phase(.18,.80):phase(.18,.80);
-    const change=a==='change', switching=a==='switch_lamp';
+    const change=a==='change'&&!state.motor, switching=a==='switch_lamp';
     const cosmetic=a==='apply'||a==='remove', pickup=a==='pick_up'||a==='put_down';
     const nearTable=pickup?(a==='pick_up'?1-phase(.30,.68):phase(.29,.67)):0;
     const touch=cosmetic&&!state.grip?envelope(.02,.25,.80,.98):0;
@@ -426,7 +426,7 @@ export function buildBody(scene,{preview=false}={}) {
     setPose(eyes,offset(neck,headQ,0,.093,dims ? .113 : .138),headQ.clone().multiply(rot(0,PI)));
     blink.scale.y=a==='sleep' ? .04 : 1-.95*Math.pow(max(0,cos(1.37*time)),185);
     const makeup=cosmetic&&t>.54?(a==='remove'?'none':target):state.makeup;
-    const outfit=change&&t>=.55?choice:state.outfit;
+    const outfit=state.motor?.incoming?target:change&&t>=.55?choice:state.outfit;
     body.style(outfit,makeup);
     const handOut=change?envelope(.06,.30,.55,.67):0;
     // Follow the front sleeve as the selected garment moves off its rail.
@@ -992,7 +992,7 @@ async function bindPortrait(gltf,physics,kit){
     const style=state.action==='hair'&&state.progress>=.55?state.target:state.hair;
     const hair=style==='HairLoose'?'HairLoose':'HairBraid';
     const pieces=fabric?.layers(state,outfit)??wardrobe[outfit];
-    const layers=pieces.join('|');
+    const layers=pieces.join('|')+(state.motor?.layer==='lower'&&!state.motor.shared?'|lower':'');
     const change=layers!==currentLayers||hair!==currentHair;
     // The garment solvers initialize each newly visible pattern. A global
     // reset here would also discard the other layer's drape and velocity.
@@ -1004,7 +1004,8 @@ async function bindPortrait(gltf,physics,kit){
     previousProgress=state.progress;
     if(change){
       const visible=new Set([...whole,hair,...pieces]);
-      for(const {o,k} of list)o.visible=visible.has(k);
+      for(const it of list)it.o.visible=visible.has(it.k)&&
+        !(state.motor?.layer==='lower'&&!state.motor.shared&&it.cloth&&fabric.upperPanel(it));
       facial?.show();
       currentHair=hair;currentLayers=layers;
     }
@@ -1039,7 +1040,7 @@ async function bindPortrait(gltf,physics,kit){
       for(const name of fingers)setDigit(name+side,w,18,54,26,0);
     };
     if(action==='open_closet'||action==='close_closet')grasp('R',smooth(.15,.22,t)*(1-smooth(.76,.83,t)));
-    if(action==='change')grasp('L',smooth(.25,.32,t)*(1-smooth(.53,.62,t)));
+    if(action==='change'&&!state.motor)grasp('L',smooth(.25,.32,t)*(1-smooth(.53,.62,t)));
     if(action==='apply'||action==='remove')grasp('R',smooth(.2,.28,t)*(1-smooth(.75,.83,t)));
     if(action==='hair'){
       const comb=smooth(.13,.32,t)*(1-smooth(.7,.9,t)),gather=sin(PI*smooth(.3,.68,t));
@@ -1098,6 +1099,23 @@ async function bindPortrait(gltf,physics,kit){
         // Apply a short reach to the solved pose. This leaves the gait,
         // planted feet and the other arm's own motion on their original clock.
         fabric.prepare(state,outfit,t);
+        sim.root.updateMatrixWorld(true);
+        sim.skel.update();
+      }
+      if(state.motor?.correction){
+        const {correction,following,blend,joints:prior,nextJoints}=state.motor;
+        const weight=smooth(0,.08,t)*(1-smooth(.92,1,t));
+        if(prior&&nextJoints){
+          // Blend practiced upper-body trajectories with the intended clip.
+          // Keep the support chains under the foot solver's control.
+          const a=new T.Quaternion(),b=new T.Quaternion();
+          ['UpperArmL','ForearmL','UpperArmR','ForearmR','Spine','Chest'].forEach((key,i)=>{
+            a.fromArray(prior,4*i).normalize().slerp(b.fromArray(nextJoints,4*i).normalize(),blend);
+            joints[key].quaternion.slerp(a,weight*Math.min(.28,state.motor.runs*.055));
+          });
+        }
+        joints.Pelvis.position.x+=weight*T.MathUtils.lerp(correction[0],following[0],blend);
+        joints.Pelvis.position.z+=weight*T.MathUtils.lerp(correction[1],following[1],blend);
         sim.root.updateMatrixWorld(true);
         sim.skel.update();
       }
