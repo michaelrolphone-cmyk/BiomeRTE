@@ -44,6 +44,12 @@ def interrupt(s,ident,body,now):
     return True
 
 
+def correction(text):
+    return bool(re.search(r"\b(?:supposed to|i (?:asked|told|meant|said)|you forgot|you missed|"
+                          r"you were meant to|still haven't|that was wrong)\b",text,re.I)
+                and not re.search(r"\b(?:stop|cancel|pause|quit|forget|don't|do not|never)\b",text,re.I))
+
+
 def aside(text):
     return bool(re.match(r"^(?:why (?:did|are|have)|what (?:are|did|happened)|how (?:is|are|did)|"
                          r"are you (?:still|done)|did you|have you|thanks|okay|thank you|good job)\b",text,re.I)
@@ -60,7 +66,7 @@ def read(s, ident, body):
     social=bool(SOCIAL.search(text) and re.search(r'\btik[ -]?tok\b',text,re.I)
                 and not re.search(r"\b(?:don't|don’t|never|not|stop|avoid|quit|cancel)\b",text,re.I)
                 and not text.endswith('?'))
-    if old and (CONTINUE.search(text) or old['social'] and (social or DETAIL.search(text))):
+    if old and (correction(text) or CONTINUE.search(text) or old['social'] and (social or DETAIL.search(text))):
         old['ids']=[old['ids'][0],*(old['ids'][1:]+[ident])[-6:]]
         return
     if CONTINUE.search(text):
@@ -92,17 +98,20 @@ def captured(w,row):
 def restore(w):
     """Recover only an unfinished, receipt-bound task on the first upgrade."""
     s=w.s
-    if 'captureUpgrade' not in s and not s['activity']:
-        s['captureUpgrade']=True
-        if not s.get('purpose'):
-            rows=w.db.execute('''SELECT id,body,stamp FROM messages WHERE sender='owner'
-                       AND id<=? ORDER BY id DESC LIMIT 2''',(s['readThrough'],)).fetchall()
-            if (len(rows)==2 and aside(rows[0][1]) and room_request(rows[1][1])
-                    and re.search(r'\bselfie\b',rows[1][1],re.I)
-                    and 0<=s['time']-rows[1][2]<3600
-                    and not captured(w,rows[1])
-                    and not (s.get('phoneTask') or {}).get('status') in ('active','blocked','waiting')):
-                read(s,rows[1][0],rows[1][1])
+    if 'reviewedCorrections' not in s and not s['activity']:
+        s['reviewedCorrections']=True
+        g=s.get('purpose') or {}
+        if not g.get('social') and not g.get('room') and (s.get('phoneTask') or {}).get('status') not in ('active','blocked','waiting'):
+            rows=w.db.execute("""SELECT id,body,stamp FROM messages WHERE sender='owner'
+                       AND id<=? ORDER BY id DESC LIMIT 6""",(s['readThrough'],)).fetchall()
+            # Only cross questions and corrections, never a stop or another assignment.
+            for index,row in enumerate(rows):
+                if aside(row[1]) or correction(row[1]):continue
+                if (index and room_request(row[1]) and re.search(r'\bselfie\b',row[1],re.I)
+                        and 0<=s['time']-row[2]<3600 and not captured(w,row)):
+                    read(s,row[0],row[1])
+                    for ident,body,_ in reversed(rows[:index]):read(s,ident,body)
+                break
     if not s.get('purpose') and not s['activity']:
         task=s.get('phoneTask') or {}
         if task.get('status') in ('active','blocked') and not task.get('viewer'):

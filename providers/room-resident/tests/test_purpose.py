@@ -180,3 +180,17 @@ class Purpose(unittest.TestCase):
         state['ringLight']['on']=True
         with self.assertRaises(ValueError):purpose.resolve_settings(state,action)
         self.assertEqual(purpose.resolve_settings(state,dict(action,brightness=50))['brightness'],50)
+
+    def test_correction_does_not_replace_the_requested_outcome(self):
+        self.assign()
+        self.read('Take a selfie with the ring light')
+        self.screen(*clip())
+        self.read('Why did you move the mirror?')
+        self.screen(*clip())
+        self.read('That was a photo of a wall. You were supposed to use the ring light.')
+        self.assertTrue(self.w.s['purpose']['lit'])
+        self.assertEqual(len(purpose.context(self.w)['instructions']),2)
+        self.w.s.pop('reviewedCorrections',None)
+        self.w.s['purpose']=None
+        purpose.restore(self.w)
+        self.assertTrue(self.w.s['purpose']['lit'])
