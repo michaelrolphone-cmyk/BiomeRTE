@@ -692,6 +692,78 @@ function retainCloth(sim){
   };
 }
 
+// Reduce the relaxed circumference of the sewn cotton, leaving its
+// original material coordinates intact for picking and pressure sensing.
+function tensionKnit(pattern){
+  const {constraint,edges,ribbonStart}=pattern;
+  if(!constraint||!edges||constraint.length*5!==edges.length*6)return;
+  const springs=pattern.constraint=constraint.slice();
+  const lengths=pattern.edges=edges.slice();
+  for(let i=0,j=0;i<springs.length;i+=6,j+=5){
+    const span=Math.abs(springs[i]-springs[i+1])/3;
+    // A row wraps at 32 nodes. Leave shoulder-to-neckline stitches alone.
+    const ratio=i<ribbonStart?(span===1||span===31?.953:span%32===0?.979:.97)
+      :span<=7?.985:1;
+    springs[i+2]*=ratio;
+    lengths[j+2]*=ratio;
+  }
+}
+
+// The sewn meshes use rows for panels and cross sections for narrow
+// bindings. Diffuse bends along a tape, never across its width. Keep its
+// ends attached and let the final skin barrier resolve remaining contact.
+function knitRows(item,ix){
+  const rows=[];
+  let start=0;
+  for(const [name,,count] of item.labels??[]){
+    const first=start;
+    start+=count;
+    const tape=/^(Strap|Shoulder tape|Bound edge|Folded binding)/.test(name);
+    if(!tape&&!/^(Camisole|Ivory tank|Ruched cotton|Cotton singlet|Studio jersey|Halter front and lined sides|Bound neckline|Turned hem|Pullover body)$/.test(name))continue;
+    // Read the row pitch from the first pattern triangle, before trimming.
+    const i=ix.indexOf(first);
+    if(i<0)continue;
+    const j=i-i%3,width=Math.max(ix[j],ix[j+1],ix[j+2])-first;
+    if(width<3||count%width||count/width<3||start>item.o.geometry.attributes.position.count)continue;
+    rows.push({first:3*first,end:3*start,stride:3*width,tape});
+  }
+  return rows;
+}
+
+function relaxKnit(rows,p,temp,lift){
+  for(const {first,end,stride,tape} of rows){
+    // The wider stencil compensates for shrinkage at curved shoulders
+    // and around the chest. Never average across a pattern boundary.
+    const passes=tape?9:12;
+    for(let pass=0;pass<passes;pass++){
+      for(let i=first;i<end;i+=3){
+        const col=(i-first)%stride;
+        const along=i>=first+stride&&i<end-stride;
+        const across=along&&!tape&&col>0&&col<stride-3;
+        const u=across?.24:.30,v=.16;
+        const wide=across&&col>=6&&col<stride-6;
+        const crest=tape&&i>=first+2*stride&&i<end-2*stride;
+        for(let k=i;k<i+3;k++)temp[k]=p[k]+
+          (along?u*(p[k-stride]+p[k+stride]-2*p[k]):0)+
+          (across?v*(p[k-3]+p[k+3]-2*p[k]):0)-
+          (crest?.064*(p[k-2*stride]+p[k+2*stride]-2*p[k]):0)-
+          (wide?.038*(p[k-6]+p[k+6]-2*p[k]):0);
+      }
+      p.set(temp.subarray(first,end),first);
+      if(pass===1||pass===passes-4||pass===passes-1){
+        for(let i=first+stride;i<end-stride;i+=3){
+          const x=p[i],y=p[i+1],z=p[i+2];
+          if(!lift(i)||pass===passes-1)continue;
+          const dx=p[i]-x,dy=p[i+1]-y,dz=p[i+2]-z;
+          // Leave room to smooth over a contact cell on the next pass.
+          const extra=(tape?.001:.003)/Math.sqrt(dx*dx+dy*dy+dz*dz+1e-8);
+          p[i]+=dx*extra;p[i+1]+=dy*extra;p[i+2]+=dz*extra;
+        }
+      }
+    }
+  }
+}
+
 export function garmentControls(kit,sim){
   const c=sim.contact15;
   if(!c||!kit.dragPlane)return null;
@@ -701,7 +773,7 @@ export function garmentControls(kit,sim){
   const transit=new Map();
   const barrier=garmentBarrier(sim);
   const retain=barrier&&retainCloth(sim);
-  const fittedPants=new WeakSet();
+  const fittedPants=new WeakSet(),knits=new WeakSet();
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   function release(){
     if(grip)settleUntil=performance.now()+2200;
@@ -821,6 +893,11 @@ export function garmentControls(kit,sim){
           shorts.mat={...shorts.mat,mu:.75,band:.895};
           tunedShorts=shorts;
         }
+      }
+      const top=sim.weave?.upper?.active;
+      if(top&&!knits.has(top)){
+        tensionKnit(top);
+        knits.add(top);
       }
       retain?.();
       if(changing&&state.target!==state.outfit)
@@ -1155,6 +1232,13 @@ export function garmentBarrier(sim){
         ar[k]+=offset[k]*t;ar[k+1]+=offset[k+1]*t;ar[k+2]+=offset[k+2]*t;
         if(Math.abs(ar[k]-before[k])+Math.abs(ar[k+1]-before[k+1])+Math.abs(ar[k+2]-before[k+2])>.0002)moved[i]=1;
         for(let j=0;j<4;j++)if(!lift(k))break;
+      }
+    }
+    if(!carrying){
+      const rows=work.knit??=knitRows(item,ix);
+      if(rows.length){
+        relaxKnit(rows,ar,offset,lift);
+        touched=true;
       }
     }
     // Check the interior of each panel too. A long edge spanning a crease
