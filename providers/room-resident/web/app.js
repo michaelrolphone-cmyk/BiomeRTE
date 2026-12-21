@@ -739,8 +739,6 @@ function makeMotionPreview(world,image){
   scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer),body=buildBody(scene,{preview:s.silk||!!s.portraitDigest});
   if(s.silk||s.portraitDigest)room.usePrivateWardrobe('Portrait');
-  const silver=new T.MeshBasicMaterial({color:0x9caab1});
-  for(const m of room.mirrors){m.material=silver;m.onBeforeRender=()=>{}}
   const cam=new T.PerspectiveCamera(43,1,.03,65);
   const eyes=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eyes);body.phone.add(phone);phone.position.set(-.023,.057,-.008);
@@ -1179,9 +1177,6 @@ async function mount(){
   // the high quality pass. The media studio uses its own unmodified scene.
   const scene=new T.Scene();scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer),body=buildBody(scene);
-  const silver=new T.MeshStandardMaterial({color:0xb9c5cb,metalness:.18,roughness:.35});
-  const reflected=room.mirrors.map(m=>({mesh:m,paint:m.onBeforeRender,material:m.material}));
-  const skipMirror=()=>{};
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
   body.phone.add(phone);phone.position.set(-.023,.057,-.008);
@@ -1359,13 +1354,9 @@ async function mount(){
     // Keep the direct path for wide views and letterboxed phone frames.
     // Under pressure, avoid allocating another multisample target for
     // each background preview. Preserve the full pass at the shutter.
+    // Keep both one-bounce mirrors active for every camera, even at the
+    // smallest stream size. Only the extra portrait pass is optional.
     const fine=!source||!!s.shutter;
-    // Each live Reflector normally redraws the entire rig. Use silver glass
-    // during preview, and restore both reflections for actual photographs.
-    if(source)for(const {mesh,paint,material} of reflected){
-      mesh.material=fine?material:silver;
-      mesh.onBeforeRender=fine?paint:skipMirror;
-    }
     const paint=()=>fine && paintPortrait && (c===close || (c===phone&&w===canvas.width&&h===canvas.height))
       ? paintPortrait(scene,c,true) : renderer.render(scene,c);
     if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,paint);
