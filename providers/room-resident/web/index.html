@@ -17,6 +17,11 @@
 <main id="home" hidden>
 <header>
   <i class="mark"></i><h1>The room</h1><span id="time"></span>
+  <div id="room-layout" role="group" aria-label="Workspace layout">
+    <button type="button" data-layout="scene" aria-pressed="false">3D only</button>
+    <button type="button" data-layout="split" aria-pressed="true">Split</button>
+    <button type="button" data-layout="tools" aria-pressed="false">Tools only</button>
+  </div>
   <div id="silk-tools" hidden>
     <button id="fabric-toggle" aria-pressed="false" aria-controls="fabric-plane" title="Drag clothing to adjust the fit">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m8 3-6 3-1 5 5 1v9h12v-9l5-1-1-5-6-3a4 4 0 0 1-8 0Z"/><path d="M6 17q3-1.5 6 0t6 0"/></svg>

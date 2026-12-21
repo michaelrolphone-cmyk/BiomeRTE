@@ -82,6 +82,12 @@ PROBE = b"""<script>
 
 class MobileStream(unittest.TestCase):
     def test_frame_changes_steering_and_invalidation_on_one_socket(self):
+        self.exercise(False)
+
+    def test_layout_restores_live_camera(self):
+        self.exercise(True)
+
+    def exercise(self, switch):
         chrome = (os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
                   or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
         if not Path(chrome).is_file():
@@ -100,6 +106,19 @@ class MobileStream(unittest.TestCase):
         proxy = lan.OwnerServer(resident.data, *network)
         code = lan.invite(resident.data)
         probe = PROBE.replace(b'__INVITE__',json.dumps(code).encode())
+        if switch:
+            anchor = b"  Object.defineProperty(document,'hidden'"
+            probe = probe.replace(anchor, b"""
+  const layout = m=>document.querySelector('#room-layout [data-layout='+m+']').click();
+  layout('tools');
+  check(image.hidden && !image.hasAttribute('src'),'tools retained pixels');
+  await new Promise(resolve=>setTimeout(resolve,650));
+  layout('scene');
+  await until(()=>preview()?.offsetHeight,'no resumed preview');
+  await send('resumed','#00ff00',1);
+  layout('split');
+  check(!image.hidden,'split lost frame');
+""" + anchor)
         page = owner_page().replace(b'</body>',probe+b'</body>')
         bundle = patch.object(server,'owner_page',return_value=page)
         bundle.start()
@@ -165,7 +184,7 @@ class MobileStream(unittest.TestCase):
                 except queue.Empty:
                     self.fail(f'Browser did not finish, observed transports {paths}')
                 self.assertEqual(result,'ok',paths)
-                self.assertEqual(paths,['ws'])
+                self.assertEqual(paths,['ws'] * (2 if switch else 1))
             finally:
                 browser.terminate()
                 try:

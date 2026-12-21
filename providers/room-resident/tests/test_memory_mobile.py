@@ -32,6 +32,21 @@ frame.onload = async () => {
     await until(() => !find('#home').hidden, 'login');
     find('[data-tab="memory"]').click();
     await until(() => find('#notes .note-edit'), 'load-notes');
+    const mode=name=>find('#room-layout [data-layout='+name+']').click();
+    const world=find('#world'), tools=find('#workspace > aside'), area=find('#workspace');
+    for(const width of [360,1280,320]){
+      frame.style.width=width+'px';
+      await until(()=>w.innerWidth===width,'resize layout');
+      mode('tools');
+      check(!world.offsetWidth && tools.offsetHeight===area.offsetHeight && tools.offsetWidth===area.offsetWidth,'tools size '+width);
+      check(find('#room-layout').scrollWidth<=find('#room-layout').clientWidth,'switch overflow');
+      mode('scene');
+      check(!tools.offsetWidth && world.offsetHeight===area.offsetHeight && world.offsetWidth===area.offsetWidth,'scene size '+width);
+      mode('split');
+      check(world.offsetHeight && tools.offsetHeight && !find('#memory').hidden,'split restore');
+    }
+    frame.style.width='360px';
+    await until(()=>w.innerWidth===360,'restore width');
     find('#notes .note-edit').click();
     const dialog = find('#note-dialog'), fields = find('.note-fields');
     const body = find('#note-body'), save = find('#note-save');

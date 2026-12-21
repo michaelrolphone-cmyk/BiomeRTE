@@ -71,6 +71,7 @@ function controls(){
   phoneControls();
   memoryControls();
   resetControls();
+  layoutControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
     gallery.setActive(tab==='roll');
@@ -797,13 +798,14 @@ async function observeRoom(){
     clearTimeout(motionTimer);
     if(preview)preview.canvas.hidden=true;
   }
+  const viewHidden=()=>document.hidden||world.hidden;
   function previewMotion(m){
     if(failed||typeof window==='undefined'||!window.WebGL2RenderingContext)return;
     motion=m;
     if(drawJob)return;
     drawJob=requestAnimationFrame(()=>{
       drawJob=undefined;
-      if(document.hidden||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
+      if(viewHidden()||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
       try{
         preview??=makeMotionPreview(world,image);
         preview.draw(motion.motion,requestedPose());
@@ -845,7 +847,7 @@ async function observeRoom(){
     sceneStatus('Waiting for a fresh frame…');
   }
   function safe(){
-    return !document.hidden && revision===s.roomRevision &&
+    return !viewHidden() && revision===s.roomRevision &&
       (!texture || (canShow() && s.handset?.view===texture));
   }
   // A slow JPEG is not a disconnect. Keep the current camera on screen
@@ -905,9 +907,13 @@ async function observeRoom(){
     e.preventDefault();
     zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.4,3);
   };
+  world.addEventListener('roomvisibility',()=>{
+    fingers.clear();
+    if(world.hidden)clearFrame();else waiting();
+  });
   document.addEventListener('visibilitychange',()=>{
     fingers.clear();
-    if(document.hidden)clearFrame();else waiting();
+    if(viewHidden())clearFrame();else waiting();
   });
   function present(next,decoded,id,view,requestedRevision,pose,cursor){
     hideMotion();
@@ -956,7 +962,7 @@ async function observeRoom(){
             next=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
             const decoded=new Image();decoded.src=next;
             await decoded.decode();
-            if(ended||document.hidden||epoch!==ticket||meta.lens!==lens||meta.revision!==s.roomRevision)continue;
+            if(ended||viewHidden()||epoch!==ticket||meta.lens!==lens||meta.revision!==s.roomRevision)continue;
             if(meta.view&&(!canShow()||meta.view!==s.handset?.view))continue;
             present(next,decoded,meta.id,meta.view,meta.revision,meta.pose);
             next=undefined;
@@ -971,7 +977,7 @@ async function observeRoom(){
         const packet=livePacket(data),m=packet.meta;
         ready=true;activity(6500);
         if(ws&&ws.readyState===1)ws.send(JSON.stringify({ack:m.seq}));
-        if(document.hidden||m.lens!==lens||m.revision!==s.roomRevision)return;
+        if(viewHidden()||m.lens!==lens||m.revision!==s.roomRevision)return;
         if(m.waiting){
           if(!m.id){pending=null;if(frame)waiting()}
           else if(!m.current)gap(m.id,m.view,m);
@@ -998,6 +1004,7 @@ async function observeRoom(){
     }
     const interval=setInterval(changed,useWS?65:180);
     document.addEventListener('visibilitychange',stop);
+    world.addEventListener('roomvisibility',stop);
     try{
       activity(6500);
       if(useWS){
@@ -1024,6 +1031,7 @@ async function observeRoom(){
       if(/^HTTP 40[13]$/.test(e.message))waiting();
       return false;
     }finally{
+      world.removeEventListener('roomvisibility',stop);
       clearInterval(interval);document.removeEventListener('visibilitychange',stop);stop();
       if(texture||previewRev||drawJob)waiting();
       else if(frame)fit.frameGap();
@@ -1031,10 +1039,11 @@ async function observeRoom(){
   }
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
-    if(document.hidden){await wait(300);continue}
+    if(viewHidden()){await wait(300);continue}
     if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
       const useWS=performance.now()>=socketRetry;
       if(await connected(useWS)){await wait(120);continue}
+      if(viewHidden())continue;
       if(useWS){socketRetry=performance.now()+30000;continue}
       cooldown=performance.now()+15000;
     }
@@ -1058,7 +1067,7 @@ async function observeRoom(){
           cursor=id+'.'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
         }
         if(ticket!==epoch)continue;
-        if(!id||requestedRevision!==s.roomRevision||document.hidden){
+        if(!id||requestedRevision!==s.roomRevision||viewHidden()){
           waiting();continue;
         }
         if(view&&(!canShow()||s.handset?.view!==view)){
@@ -1576,4 +1585,32 @@ function resetControls(){
     status.textContent='Reset complete. Memory and model context cleared.';
     setTimeout(()=>$('[data-tab="memory"]').click(),0);
   }
+}
+
+function layoutControls(){
+  const workspace=$('#workspace'),world=$('#world'),tools=$('#workspace > aside');
+  const buttons=[...document.querySelectorAll('#room-layout button')];
+  const pref='room.workspace.layout';
+  function select(mode){
+    if(!buttons.some(b=>b.dataset.layout===mode))mode='split';
+    const wasHidden=world.hidden;
+    if(mode==='tools'&&!$('#fabric-plane').hidden)$('#fabric-done').click();
+    if(mode==='scene'&&!$('#style-panel').hidden)$('#style-close').click();
+    workspace.dataset.layout=mode;
+    world.hidden=mode==='tools';
+    tools.hidden=mode==='scene';
+    buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.layout===mode)));
+    gallery.setActive(!tools.hidden&&tab==='roll');
+    if(wasHidden!==world.hidden)world.dispatchEvent(new Event('roomvisibility'));
+    try{localStorage.setItem(pref,mode)}catch{}
+  }
+  for(const b of buttons)b.onclick=()=>select(b.dataset.layout);
+  // Reveal any pane needed by a tool launched from the persistent header.
+  $('#style-toggle').addEventListener('click',()=>{if(tools.hidden)select('split')},true);
+  for(const id of ['#fabric-toggle','#fit-now']){
+    $(id).addEventListener('click',()=>{if(world.hidden)select('split')},true);
+  }
+  let saved;
+  try{saved=localStorage.getItem(pref)}catch{}
+  select(saved);
 }

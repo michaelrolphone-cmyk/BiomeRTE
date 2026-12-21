@@ -288,3 +288,25 @@ body:has(#note-dialog[open]){overflow:hidden}
 #reset-resident:disabled{opacity:.6}
 #reset-progress{margin:8px 0;color:#ffe3d7;font-size:14px}
 #reset-progress:empty{display:none}
+
+/* The switch lives outside both collapsible panes. */
+#room-layout{display:flex;gap:2px;padding:3px;background:#171416;border:1px solid var(--line);border-radius:13px}
+#room-layout button{min-height:36px;padding:5px 13px;background:transparent;color:var(--quiet);border-radius:9px;font-size:14px;white-space:nowrap}
+#room-layout button:hover{background:#ffffff12;color:#fff}
+#room-layout button[aria-pressed=true]{background:var(--peach);color:#30221b;font-weight:600}
+#room-layout button:focus-visible{outline:2px solid white;outline-offset:1px}
+#home #workspace:is([data-layout=tools],[data-layout=scene]){
+  grid-template-columns:minmax(0,1fr)!important;
+  grid-template-rows:minmax(0,1fr)!important;
+}
+#workspace[data-layout=tools]>aside{border:0}
+@media(max-width:960px){
+  #home>header{flex-wrap:wrap;row-gap:5px}
+  #room-layout{order:10;flex:1 0 100%;max-width:100%}
+  #room-layout button{flex:1;padding-inline:4px;min-height:38px}
+}
+@media(max-height:480px){
+  #home{min-height:0}
+  #home>header{padding-block:4px}
+  #room-layout button{min-height:30px}
+}
