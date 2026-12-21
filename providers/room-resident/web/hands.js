@@ -2,6 +2,7 @@
 // Inputs are commanded pad centres, independent of the simulated object's
 // position. A slip must leave a gap, even when viewed by a second camera.
 import {Vector3,Quaternion,Matrix4,MathUtils} from 'three';
+import {sectionOf} from './portrait_hair.js';
 
 const v=(...p)=>new Vector3(...p), q=()=>new Quaternion();
 const {clamp,lerp}=MathUtils;
@@ -127,4 +128,108 @@ export function postureFor(hands,metrics){
     sum+=w;hinge+=r.bend*w;drop+=r.squat*w;
   }
   return {bend:weight*hinge/sum,squat:weight*drop/sum,shift:weight*shift};
+}
+
+// The Portrait rig deforms the finger surfaces without separate digit bones.
+// Use the same measured thumb/index pads as the cloth contacts after deform.
+// They are in solver units, before positioning the actor in the room.
+export function createGroomPoint(sim){
+  return side=>{
+    const key=side==='left'?'L':side==='right'?'R':side;
+    const hand=(key==='L'||key==='R')&&sim.contact15?.hands?.[key];
+    if(!hand?.thumb||!hand.index)return null;
+    const p=hand.thumb.clone().lerp(hand.index,.5).multiplyScalar(.0024);
+    return Number.isFinite(p.lengthSq())?p:null;
+  };
+}
+
+// Guide particles use the same head frame on a walk and on the pillow.
+// Acquire one reachable point on the requested section as the fingers
+// approach, then hold that start through the stroke so the hand never
+// chases its own pull. A cold seek starts from the reference pose.
+export function bindGroomReach(sim){
+  const h=sim.hair;
+  if(!h?.groups||!sim.joints?.Head?.matrixWorld||!sim.root?.matrixWorld)return;
+  const pivot=v().setFromMatrixPosition(sim.joints.Head.matrixWorld)
+    .applyMatrix4(sim.root.matrixWorld.clone().invert());
+  const p=v(),goal=v(),inv=q();
+  let pickup;
+  return (state,neck,headQ)=>{
+    const motion=state.hairMotion??(state.action==='groom'?state:null);
+    if(!motion||typeof motion.target!=='string'){pickup=null;return}
+    const key=state.actionId+'|'+motion.target, t=motion.progress;
+    if(pickup&&(pickup.key!==key||pickup.t>t))pickup=null;
+    if(t<.34&&(!pickup||t<=.26)){
+      const [side,area]=motion.target.split('_');
+      if(Object.hasOwn(sections,area)){
+        const s=side==='left'?1:-1;
+        goal.set(...sections[area]);goal.x*=s;
+        inv.copy(h.q).invert();
+        let best=Infinity;
+        for(const group of h.groups){
+          if(!group.on||!group.it.o.visible)continue;
+          for(const g of group.groom.guides){
+            const part=sectionOf(g);
+            if(g.parent||side!==part.side||!(area===part.section||
+                area==='length'&&part.section==='side'))continue;
+            let d=0;
+            for(let i=1;i<g.m;i++){
+              d+=g.len[i];
+              if(d<(area==='length'?44:10))continue;
+              p.fromArray(g.p,3*i).sub(h.o).applyQuaternion(inv).multiplyScalar(.0024).sub(pivot);
+              // Stay clear of the skull even if an inner layer is closer.
+              if(s*p.x<.069&&p.y>-.12||state.posture==='lying'&&p.z<-.068)continue;
+              const distance=p.distanceToSquared(goal);
+              if(distance<best){best=distance;pickup={key,t,point:p.clone()}}
+            }
+          }
+        }
+      }
+    }
+    if(pickup)pickup.t=t;
+    return fitGroom(state,neck,headQ,pickup?.point);
+  };
+}
+
+// Author the finger contact path relative to the neck so that the hand can
+// follow a turning head, including on the pillow. The two-link arm solver
+// in body.js still controls reach and every intermediate elbow position.
+const sections={
+  temple:[.088,.066,.046],side:[.098,-.002,.046],
+  length:[.114,-.153,.105],back:[.088,-.059,-.071]
+};
+export function fitGroom(state,neck,headQ,pickup){
+  const motion=state.hairMotion??(state.action==='groom'?state:null);
+  if(!motion)return;
+  const [side,section,gesture]=String(motion.target).split('_');
+  const s=side==='left'?1:side==='right'?-1:0;
+  if(!s||!Object.hasOwn(sections,section)||(s===1&&state.phoneHeld))return;
+  const t=motion.progress,step=(a,b)=>MathUtils.smoothstep(t,a,b);
+  const weight=step(.01,.26)*(1-step(.76,.99));
+  if(!(weight>0))return;
+  const grip=step(.26,.34)*(1-step(.69,.76)),move=step(.34,.69);
+  const ends={
+    tuck:[.091,.020,-.039],sweep:[.113,-.066,-.095],drape:[.119,-.126,.118],
+    lift:[.166,Math.min(.145,sections[section][1]+.109),section==='back'?-.038:.075]
+  };
+  const from=state.hairSet?.[side+'_'+section];
+  const start=v(...(ends[from]??sections[section]));
+  if(pickup)start.set(Math.abs(pickup.x),pickup.y,pickup.z);
+  const p=start.lerp(v(...(ends[gesture]??sections[section])),move);
+  // Route long transfers over the shoulder, outside the ear and skull.
+  const arc=Math.sin(Math.PI*move);
+  p.x=s*(p.x+arc*(section==='temple'?.014:.044));
+  p.y+=arc*(section==='length'||section==='back'?.078:.031);
+  if(state.posture==='lying')p.z=Math.max(-.068,p.z);
+  const turn=new Quaternion().setFromAxisAngle(v(1,0,0),2.59+.94*p.z);
+  const rotation=headQ.clone().multiply(turn);
+  const pose=profile(lerp(.047,.020,grip),s),[a,b,c,d,e]=pose.angles;
+  const center=pose.index.lerp(pose.thumb,.5).applyQuaternion(rotation);
+  const wrist=p.applyQuaternion(headQ).add(neck).sub(center);
+  const angles={Thumb:[d,e]};
+  for(const [i,name] of digits.entries()){
+    const curl=1-.135*i;
+    angles[name]=[a*curl,b*curl,c*curl,(1.5-i)*(2-grip)];
+  }
+  return {side:s,weight,wrist,rotation,angles};
 }

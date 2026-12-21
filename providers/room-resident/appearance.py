@@ -5,7 +5,21 @@ import select
 import subprocess
 import time
 
+GROOM_SECONDS = 2.6
 ZONES = ('leftFront', 'rightFront', 'leftBack', 'rightBack')
+
+
+def groom_targets(s):
+    # Sides are anatomical. Her left hand supports a held phone.
+    sides = ('right',) if s['phoneHeld'] else ('left','right')
+    return [f'{side}_{section}_{gesture}'
+            for side in sides for section in ('temple','side','length','back')
+            # The braid has one spine over the left shoulder. Both temples
+            # still have loose locks, even with the lengths tied together.
+            if s.get('hair')!='HairBraid' or section=='temple'
+            or (side=='left' and section in ('side','length'))
+            for gesture in ('tuck','sweep','drape','lift','release')
+            if gesture!='release' or f'{side}_{section}' in s.get('hairSet',{})]
 
 
 def standby_needed(world, now):
@@ -85,7 +99,7 @@ def geometry(world, now):
     """Pass only pose and wardrobe inputs to the local solver."""
     from world import sample
     state = sample(world.s, now)
-    keys = ('silk clock roomRevision outfit hair makeup action actionId target progress '
+    keys = ('silk clock roomRevision outfit hair hairSet hairMotion makeup action actionId target progress '
             'x z yaw distance posture objects platform phoneHeld step walkSegment moving '
             'grip touch lens captureKind joints motionTrack sequence paused').split()
     pose = {k: state[k] for k in keys if k in state}

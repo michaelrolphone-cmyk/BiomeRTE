@@ -10,7 +10,7 @@ from pathlib import Path
 CAPTURES = ('photo', 'video')
 FPS = 24
 # Nothing from the conversation, screen, task or inference needs to leave the room.
-FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair',
+FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair','hairSet',
           'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
           'objects','grip','platform','motionTrack','ringLight',
           'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes')

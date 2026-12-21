@@ -77,7 +77,7 @@ def _complete(body,headers):
 
 # Even narrowly scoped inference (a single phone field or a pose correction)
 # keeps this private sensory context. Never copy the rest of the room into it.
-APPEARANCE=('outfit','hair','posture','makeup','makeupLayers','makeupStrokeCount',
+APPEARANCE=('outfit','hair','hairSet','posture','makeup','makeupLayers','makeupStrokeCount',
             'expression','expressionStrength','faceChannels','clothingFit','hairFit')
 PRESENTATION="""
 You care about looking presentable throughout the day. Quietly notice your outfit, hair, makeup and expression every turn, especially before a photo or performance. In clothingFit compare at with prefer in millimetres [up, outward]. Outward applies to straps. hairFit shows percentages of hair falling in front of or behind each shoulder. Stale readings are memories. Use lastKnownMillimetres or lastMeasured with ageSeconds to recall how things last sat. When stale or unavailable, current placement is unknown. Wait for fresh feedback before acting on a suspected slip or assuming a correction worked. Your hands make small fit corrections as you move. Continue your task during them. Let fabric settle and avoid repeating adjustments or interrupting an activity to check your looks. Use a natural break for grooming when needed. Keep measurements private and out of messages and profile fields."""
@@ -280,6 +280,15 @@ def directed_movement(obs):
         return action('explore', kind, **extra)
     if coaching:
         return
+    # Resolve an explicit side and destination only. Leave a general request
+    # to fix her hair to the resident, who can inspect the current drape.
+    tuck = re.fullmatch(r'tuck (?:your |the )?hair behind (?:your |the )?(left|right) ear', request)
+    if tuck:
+        return action('groom', tuck[1]+'_temple_tuck')
+    drape = re.fullmatch(r'(?:sweep|pull|drape|brush|bring) (?:your |the )?hair '
+                         r'(over|behind) (?:your |the )?(left|right) shoulder', request)
+    if drape:
+        return action('groom', drape[2]+('_length_drape' if drape[1]=='over' else '_side_sweep'))
     makeup = re.fullmatch(r'(?:apply|do|put on) (?:(?:some|your|own) )*(?:(coral|berry) )?make ?up', request)
     if makeup:
         # Alternate familiar looks if the request leaves the shade open.
@@ -383,6 +392,13 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     if 'style_room' in actions:
         schema['properties']['room'] = {'type': 'array', 'items': ROOM_SCHEMA}
     guide=SYSTEM
+    if 'groom' in actions:
+        guide+="""
+Use groom to adjust one section of hair with the hand on that side. Choose a listed target such as right_temple_tuck behind your ear, right_length_drape over your shoulder or right_side_sweep behind it. Lift and let go for volume. Release undoes a placement. hairSet records your choices. Check hairFit later for how the lengths actually settled. A held phone occupies your left hand.
+"""
+        if 'walk' in actions:
+            schema['properties']['groom']={'type':'string','enum':['',*observation['available']['groom']]}
+            guide+='On a walk you may include a groom field with one of those targets to adjust your hair along the way.\n'
     if 'prefer_fit' in actions:
         schema['properties']['fitSetting']={'type':'string','enum':['current','neutral','higher','lower','inward','outward']}
         guide+="""

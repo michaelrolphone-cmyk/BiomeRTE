@@ -41,14 +41,17 @@ def live_motion(state):
     """Sample the body under the world lock. Never send the full state or arbitrary targets."""
     p=sample(state,state['pauseTime'] if state['paused'] else time.time())
     fields=('x','z','yaw','clock','distance','moving','progress','action','posture','platform',
-            'outfit','hair','phoneHeld','closetOpen','lamp','hour','makeup','paused','walkSegment',
+            'outfit','hair','hairSet','phoneHeld','closetOpen','lamp','hour','makeup','paused','walkSegment',
             'ringLight','ringPhoneMix')
     pose={k:p[k] for k in fields if k in p}
     if (p.get('grip') or {}).get('id')=='ring_light':
         pose['grip']=p['grip']
     if p['action'] in roll.CAPTURES:
         pose['lens']=p['lens']
-    if ((p['action']=='change' and (p['target'] in OUTFITS or p['target'] in performance.OUTFITS))
+    if p['action']=='walk' and 'hairMotion' in p and p['hairMotion']['target'] in appearance.groom_targets(p):
+        pose['hairMotion']=p['hairMotion']
+    if ((p['action']=='groom' and p['target'] in appearance.groom_targets(p))
+            or (p['action']=='change' and (p['target'] in OUTFITS or p['target'] in performance.OUTFITS))
             or (p['action']=='hair' and p['target'] in ('HairBraid','HairLoose'))):
         pose['target']=p['target']
     return pose

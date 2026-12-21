@@ -6,12 +6,12 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {performTrack,plantTrack} from './motion.js';
-import {fitHands,articulate,postureFor} from './hands.js';
+import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './hands.js';
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareLining} from './garments.js';
-import {preparePortraitHair,measureHair} from './portrait_hair.js';
+import {preparePortraitHair,measureHair,bindLocks} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -419,6 +419,7 @@ export function buildBody(scene,{preview=false}={}) {
       +(change?-.16*envelope():0)+.13*groom;
     const headQ=trunk.clone().multiply(rot(gaze+.02*sin(.77*time),seatLook*.58*sitting*(1-read)*(1-selfie)+.20*look*wave+.122*pose+.10*held+.26*gesture*(2*t-1),.085*pose));
     setPose(head,neck,headQ);
+    const gather=rig?.groomReach?.(state,neck,headQ);
     // The first-person camera sits out in front of the face to avoid
     // clipping through the hair. Focus photographs on the eyes themselves.
     eyes.userData.eyeRelief=rig?.wardrobe ? .040 : dims ? 0 : .022;
@@ -568,13 +569,19 @@ export function buildBody(scene,{preview=false}={}) {
         }
       }
       intent(at(s*.106,.30,.215),V(-s*.59,.67,-.12),dress);
-      const contact=tools.find(h=>h.side===s);
+      const gathering=gather?.side===s?gather:null;
+      const contact=tools.find(h=>h.side===s)??gathering;
       limb.contact=contact;
       if(contact){
         intent(contact.wrist,V(0,-1,0).applyQuaternion(contact.rotation),contact.weight);
       }
       const elbowHint=V(s*.55,-.91,-.64).applyQuaternion(trunk);
       if(groom)elbowHint.lerp(V(s,.06,.83).applyQuaternion(trunk),groom);
+      if(gathering){
+        const w=gathering.weight;
+        wrist.addScaledVector(V(s*.112,0,.136).applyQuaternion(trunk),4*w*(1-w));
+        elbowHint.lerp(V(s,-.18,.58).applyQuaternion(trunk),w);
+      }
       const handAt=chain(shoulder,wrist,elbowHint,dims?.upper??.293,dims?.lower??.264,upper,lower);
       if(fingers.lengthSq()<1e-6)fingers.set(0,-1,0);
       const handQ=align(fingers.normalize(),palm);
@@ -958,6 +965,7 @@ async function bindPortrait(gltf,physics,kit){
     if(!systems.has(key))throw Error('Missing Portrait mesh '+key);
   }
   const skin=bindSkin(model,{},true);
+  const followLace=prepareLining(kit,list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
   // Bind authored tissue anchors first. Mechanics restores each surface
   // from its source every frame, then samples it for clothing collisions.
@@ -972,12 +980,15 @@ async function bindPortrait(gltf,physics,kit){
   }
   if(face.material.map)face.material.map.anisotropy=4;
   const facial=await kit.createRoomFace?.({model,sim,list});
+  const groomPoint=createGroomPoint(sim);
+  const settleHair=bindLocks(sim,groomPoint);
   const refreshHair=preparePortraitHair(kit,model,list,facial);
   const fabric=garmentControls(kit,sim);
 
   let currentHair,previousTime,currentLayers,previousChange,previousProgress;
   function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
     if(!Object.hasOwn(wardrobe,outfit))outfit='Pink';
+    const hairState=state.hairMotion?{...state,action:'groom',...state.hairMotion}:state;
     const style=state.action==='hair'&&state.progress>=.55?state.target:state.hair;
     const hair=style==='HairLoose'?'HairLoose':'HairBraid';
     const pieces=fabric?.layers(state,outfit)??wardrobe[outfit];
@@ -1080,7 +1091,7 @@ async function bindPortrait(gltf,physics,kit){
       editor.apply();
       if(motion||pose)ground(joints,pose);
       // Preserve a planted hand through the shoulder-separation pass.
-      sim.contact=!(training||state.grip||hold||tap||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
+      sim.contact=!(training||state.grip||hold||tap||hairState.action==='groom'||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
       sim.pose(dt,reset,coat);
       if(training)plantTrack(training,sim);
       if(state.fitMotion&&fabric){
@@ -1094,6 +1105,8 @@ async function bindPortrait(gltf,physics,kit){
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
       sim.deform(true,coat);
+      followLace?.();
+      settleHair?.(hairState,dt,reset);
       facial?.apply(state,time);
       fabric?.finish(state,t,dt);
     }finally{
@@ -1110,5 +1123,5 @@ async function bindPortrait(gltf,physics,kit){
     const p=parent.worldToLocal(head.getWorldPosition(V()));
     setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
   }
-  return {...skin,wardrobe,apply,fabric,hairFit:()=>measureHair(list,joints,currentHair)};
+  return {...skin,wardrobe,apply,fabric,groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair)};
 }

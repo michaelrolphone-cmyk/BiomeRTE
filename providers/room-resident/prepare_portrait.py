@@ -129,7 +129,7 @@ def main():
             entry += 'import {bindMandible} from '+json.dumps(str(jaw_module))+'\n'
             oral_module=jaw_module.with_name('oral_contact.js')
             entry += 'import {createOralContact} from '+json.dumps(str(oral_module))+'\n'
-            for module, exports in [('chin','bindChin'), ('eyes','bindEyes'), ('nose','bindNose,softenNose'), ('skin','bindSkin,bindReplaySkin')]:
+            for module, exports in [('dermis','bindDermis'), ('chin','bindChin'), ('eyes','bindEyes'), ('nose','bindNose,softenNose'), ('skin','bindSkin,bindReplaySkin')]:
                 module_path=jaw_module.with_name(module+'.js')
                 entry += 'import {'+exports+'} from '+json.dumps(str(module_path))+'\n'
             entry += 'export {bindReplaySkin}\n'

@@ -11,6 +11,7 @@ export const roomOralContact=roomRigidJaw;
 export const roomPortrait28=roomRigidJaw && !!noseProfile?.length;
 export const roomPortrait29=roomPortrait28 && !!chinProfile;
 export const roomPortrait30=roomPortrait29 && chinProfile.version===2;
+export const roomPortrait31=roomPortrait30 && typeof bindDermis==='function';
 const controls=roomArc24?[...channels,...lipFields.map(k=>[k,k])]:channels;
 export const roomLipControls=roomArc24?lipFields:[];
 // Secondary contractions accompany the standard actions unless a user
@@ -141,6 +142,7 @@ export async function createRoomFace({model,sim,list}){
   if(roomRigidJaw)bindSkin(face,sim,list,model);
   const skin=face.objects[0];
   const chin=roomPortrait29?bindChin(skin,chinProfile,face.objects.find(o=>o.m.name==='Mouth lining')):null;
+  const dermis=roomPortrait31?bindDermis(skin,face.root):null;
   skin.o.userData.system='Surface';
   skin.mat.name='Silk face.png';
   for(const {o,mat} of face.objects)if(!mat.name)mat.name=o.name;
@@ -170,6 +172,7 @@ export async function createRoomFace({model,sim,list}){
       dirty=true;
     }
     if(dirty)paint.refresh();
+    dermis?.restore();
     chin?.restore();
     contact?.restore();
     face.render(values,true);
@@ -177,6 +180,7 @@ export async function createRoomFace({model,sim,list}){
     mandible?.(values);
     contact?.apply(values,pads);
     chin?.apply(values);
+    dermis?.apply(state);
     eyes?.(values);
   }
   show();

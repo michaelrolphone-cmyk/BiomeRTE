@@ -36,7 +36,7 @@ PLACES = {
 # Inflated footprint includes a 24 cm radius on each side.
 BED = (-3, -.78, -2.5, .08)
 DURATION = dict(prefer_fit=.4,memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
-                adjust=3.6, express=.5,
+                adjust=3.6, express=.5, groom=appearance.GROOM_SECONDS,
                 close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
 NATIVE = {'read', 'text', *roll.CAPTURES}
@@ -44,7 +44,7 @@ PHONE = NATIVE | {'phone'}
 OUTFITS = ['rose','sage','indigo']
 MAKEUP = ['coral','berry']
 LOOK_ACTIONS = ('express', 'apply', 'remove')
-STYLE_ACTIONS = (*LOOK_ACTIONS, 'adjust', 'change', 'hair')
+STYLE_ACTIONS = (*LOOK_ACTIONS, 'adjust', 'change', 'hair', 'groom')
 PRACTICE = ('practice','routine','explore')
 HANDS = ('move_object','pick_up','put_down','apply','remove')
 
@@ -102,6 +102,7 @@ def _physical(s,online=True,render=True):
     if s.get('silk'):
         a['express'] = [*EXPRESSIONS, 'custom']
         a['prefer_fit'] = comfort.regions(s['outfit'])
+        a['groom'] = appearance.groom_targets(s)
         a['ring_light']=['set','move','unmount' if ring_light.mounted(s) else 'mount']
         if ring_light.mounted(s) and online and render:
             a.update(photo=['front','rear'],video=['front','rear'])
@@ -191,6 +192,7 @@ def _routine(s,decision,now):
     fields = _BODY + COSMETIC_FIELDS if k in ('apply','remove') else _BODY
     if s.get('silk'):
         fields+=('objects','ringLight')
+        if k=='hair': fields+=('hairSet',)
     completed, failed = {}, []
     def position():
         # Earlier phases inherit the live drawing. Store only the cleared
@@ -332,6 +334,13 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
                 x,z,h=nx,nz,nh
             poses.append((x,z,th,max(.18,abs(angle(th-h))/2.9),0))
         dur=sum(p[3] for p in poses)
+        # A short walk can finish before the free hand has let go. Stay at
+        # the destination for its return without slowing any actual strides.
+        if decision.get('groom'):
+            if decision['groom'] not in legal.get('groom',()):
+                raise ValueError('choose a listed hair adjustment')
+            style['groom']=decision['groom']
+            dur=max(dur,DURATION['groom'])
     elif k=='look':
         tx,tz,th=places(s)[arg]
         nh=math.atan2(tx-x,tz-z) if math.hypot(tx-x,tz-z)>.1 else th
@@ -388,6 +397,7 @@ def sample(s,now):
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
+    if 'hairSet' in s: result['hairSet']=s['hairSet'].copy()
     for key in ('faceChannels','makeupLayers','makeupStrokes'):
         if key in s: result[key]=deepcopy(s[key])
     result.pop('priorStyle', None)
@@ -411,6 +421,8 @@ def sample(s,now):
         result.update({k+'Target':deepcopy(v) for k,v in a['lookTarget'].items()})
     elapsed=max(0,now-a['start'])
     result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
+    if 'groom' in a:
+        result['hairMotion']=dict(target=a['groom'],progress=min(1.,elapsed/DURATION['groom']))
     if 'fitDelta' in a:
         result.update(fitDelta=a['fitDelta'].copy(),fitHand=a['fitHand'])
     if a['action'] in roll.CAPTURES:
@@ -466,7 +478,15 @@ def reduce_motion(s,now):
         s['yaw']=PI/2
     elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
     elif k=='change': s['outfit']=t
-    elif k=='hair': s['hair']=t
+    elif k=='hair':
+        s['hair']=t
+        if 'hairSet' in s: s['hairSet']={}
+    elif k=='groom' or 'groom' in a:
+        section,gesture=a.get('groom',t).rsplit('_',1)
+        placement=dict(s.get('hairSet',{}))
+        if gesture in ('release','lift'): placement.pop(section,None)
+        else: placement[section]=gesture
+        s['hairSet']=placement
     elif 'lookTarget' in a: s.update(a['lookTarget'])
     elif k=='apply': s['makeup']=t
     elif k=='remove': s['makeup']='none'
@@ -526,6 +546,7 @@ class World:
             self.s.setdefault('graspSkills',{})
             self.s.setdefault('repertoire',{})
             self.s.setdefault('expression','Rest')
+            self.s.setdefault('hairSet',{})
             self.s.setdefault('expressionStrength',1.)
             self.s.setdefault('faceChannels',{})
             self.s.setdefault('makeupStrokes',[])
@@ -792,7 +813,11 @@ class World:
                 s['last']=s['activity']['action']+' failed — '+error
             if s['activity'].get('limitedPose'):
                 s['last']+=' (joint limits applied)'
-            if (s['activity']['action'] in ('style_room', 'switch_lamp','ring_light')
+            if a['action'] in ('groom','hair') or 'groom' in a:
+                # The last observation predates release. Wait for the solved
+                # drape with the new revision before reporting placement.
+                self.hair_sample=None
+            if ('groom' in a or s['activity']['action'] in ('style_room', 'switch_lamp','ring_light')
                     or (s.get('silk') and s['activity']['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
                 s['roomRevision'] = s['activity']['id']
                 self.frame_seen = self.frame_action = None
@@ -817,7 +842,7 @@ class World:
                     tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):
             tasks.learn(s.get('phoneTask'),self.vault,now)
-        if not error and a['action'] in ('change','dance','hair','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
+        if not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
         if a['action'] in roll.CAPTURES:

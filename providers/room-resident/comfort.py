@@ -2,6 +2,7 @@
 import math
 import uuid
 
+import appearance
 import performance
 
 
@@ -41,6 +42,8 @@ REACH_SECONDS = 2.5
 
 def _available(body, action, start, end):
     """Which hands can be borrowed over this interval of the foreground action?"""
+    if action.get('groom') and start < appearance.GROOM_SECONDS:
+        return set()
     kind = action.get('action')
     if body['posture'] == 'lying' or kind not in (None, 'wait', 'walk', 'look', 'express',
             'memory', 'dance', 'pose', 'practice', 'routine', 'explore'):

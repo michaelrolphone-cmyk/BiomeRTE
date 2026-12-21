@@ -46,6 +46,29 @@ export function preparePortraitHair(kit,model,list,face){
   for(const part of list)if(part.k.startsWith('Hair')){
     part.col=part.o.material;
     kit.hairLight(part,fromWorld,light);
+    // Pigment varies along, as well as across, the guide. Bound the
+    // directional boost on glancing locks so a folded strip cannot turn
+    // into a solid gold band. Keep the broader cylindrical lobe.
+    const material=part.col,compile=material.onBeforeCompile;
+    if(compile){
+      const key=material.customProgramCacheKey();
+      material.customProgramCacheKey=()=>key+'-drape31';
+      material.onBeforeCompile=function(shader,renderer){
+        compile.call(this,shader,renderer);
+        if(!shader.fragmentShader.includes('vStrandLine'))return;
+        shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+          float rootFade=smoothstep(.018,.35,vFibreCoord.y);
+          float lowlight=sin(.132*vStrandLine.w+1.52*vFibreCoord.y);
+          float shafts=.976+.094*lowlight+.036*sin(2.13*vStrandLine.w+4.1*vFibreCoord.y);
+          vec3 warm=vec3(.99,.89,.80);
+          vec3 strand=outgoingLight*warm*shafts*mix(.91,1.,rootFade);
+          float peak=max(strand.r,max(strand.g,strand.b));
+          strand/=1.+1.02*max(0.,peak-.18);
+          strand+=vec3(.025,.013,.008)*smoothstep(.0,.049,peak)*(1.-smoothstep(.03,.22,peak));
+          outgoingLight=mix(outgoingLight,strand,step(.5,vStrandLine.w));
+          #include <opaque_fragment>`);
+      };
+    }
   }
 
   // The standalone player writes world positions. Room solves in the
@@ -58,10 +81,15 @@ export function preparePortraitHair(kit,model,list,face){
   for(const mesh of fibres.children){
     const mat=mesh.material;
     mat.vertexShader=mat.vertexShader.replace(/\bviewMatrix\b/g,'modelViewMatrix');
+    // Vary the free ends, retaining the same atlas lookup, root and
+    // strand identity through pose changes. Keep the fine flyaways sparse.
+    mat.vertexShader=mat.vertexShader.replace('float height24=',`bend+=smoothstep(.18,.7,t)*(.42*sin(28.*t+2.*phase)+.16*cos(42.*t+phase));
+    float height24=`).replace('float excess=',`height24*=1.+.29*smoothstep(.24,.82,t);
+    float excess=`);
     mat.uniforms.roomHairTint=tint;
     mat.fragmentShader='uniform vec3 roomHairTint;\n'+mat.fragmentShader.replace(
       '#include <colorspace_fragment>',
-      'gl_FragColor.rgb*=roomHairTint;\n#include <tonemapping_fragment>\n#include <colorspace_fragment>');
+      'gl_FragColor.rgb*=roomHairTint*vec3(.93,.85,.76);gl_FragColor.a*=.82;\n#include <tonemapping_fragment>\n#include <colorspace_fragment>');
     // The float atlas is a uniform, not one of the material map slots
     // visited by releaseSkin. A cast swap must release its GPU allocation.
     const atlas=mat.uniforms.atlas24.value;
@@ -94,5 +122,336 @@ export function preparePortraitHair(kit,model,list,face){
         .add(direct.copy(windowLight.color).multiplyScalar(.18*windowLight.intensity));
     }
     update(true);
+  };
+}
+
+// The Silk solver owns the mass, inertia, air drag, strand neighbours and
+// body colliders. Add contact with the bed and hand-directed constraints on
+// its *guide particles*. The same guides skin the ribbons and fibre atlas.
+
+const unit=.0024;
+const sat=x=>Math.min(1,Math.max(0,x));
+function ease(a,b,x){const f=sat((x-a)/(b-a));return f*f*(3-2*f)}
+const mix=(a,b,t)=>a+(b-a)*t;
+const valid=new Set(['drape','sweep','tuck']);
+const range=(p,j)=>Math.hypot(p[j]-p[j-3],p[j+1]-p[j-2],p[j+2]-p[j-1]);
+
+export function sectionOf(g){
+  const side=g.rest[0]>=0?'left':'right';
+  return {side,section:g.type==='wisp'?'temple':g.type==='back'?'back':g.type==='tail'?'length':'side'};
+}
+
+// Anatomical sides, increasing distance from the scalp. Describe a smooth
+// path with slack rather than scaling a lock or pushing its free end through
+// a shoulder. Rear layers spread on a pillow, front layers meet the collar.
+function path(out,g,d,mode,down,bed,rank){
+  const s=g.rest[0]>=0?1:-1,x0=g.rest[0],y0=g.rest[1],z0=g.rest[2];
+  const wisp=g.type==='wisp',back=g.type==='back',braid=g.type==='braid';
+  const phase=g.id*2.39996+(back?1:0);
+  const w=ease(0,36,d),spread=ease(5,103,d),curl=Math.sin(.056*d+phase);
+  const sway=w*(2.7*curl+1.7*Math.sin(.097*d+phase*.35));
+  let x=x0,y=y0-d,z=z0;
+  if(mode==='sweep'||mode==='tuck'||back&&mode!=='drape'){
+    const tuck=mode==='tuck',fan=mode==='sweep'?1:tuck ? .28 : .68;
+    // Gather round the ear, then fan apart. The distal fibres have more
+    // freedom to spread than the shorter temple hairs.
+    const side=(tuck?34:35)+rank*(tuck?2:4);
+    x=mix(x0,s*side,ease(0,back?82:35,d)*(back&&!mode ? .19 : 1));
+    x+=s*(fan*(bed*(back?48:26)+10)*spread*(1+.22*rank)+sway);
+    y+=w*((back?4:2)+rank)+spread*bed*fan*(8+7*rank);
+    const drop=tuck?14:13;
+    z=mix(z0,-drop+rank*4,ease(-12,back?55:104,d));
+    z=mix(z,-42-11*bed+3*rank,ease(42,105,d))+sway*.51;
+  }else{
+    // A drape passes in front of the shoulder. Gravity pulls a raised
+    // length onto the chest, where friction holds the diagonal sweep.
+    const over=mode==='drape';
+    const cross=ease(14,120,d),wide=rank*(wisp?5:12);
+    x=mix(x0,s*((over?26:35)+wide),w);
+    x+=s*((over?-1:1)*(over?28+32*bed:bed*12)*cross+sway);
+    if(over)y+=cross*(11+10*bed)+w*(4+rank*4);
+    z=mix(z0,(over?40:32)+rank*3,ease(0,wisp?54:40,d));
+    z+=ease(49,118,d)*(5-8*bed)+1.25*sway;
+    if(over&&bed&&!back&&!braid){
+      const travel=Math.max(0,d-(wisp?26:0));
+      const bend=Math.sin(.078*d+.6*rank+1.4);
+      const curve=(.68*bend+.32*curl)*ease(8,45,d);
+      const across=travel*(.83-.122*rank)*ease(-20,25,travel);
+      const target=x0-s*(across*(1-.23*ease(55,162,d))+1.43*sway+5.5*curve);
+      x=mix(x,target,bed);
+      y=mix(y,y0-d+travel*(.434-.18*rank)*(1-.6*ease(68,160,d))+sway*1.2+3.7*curve,bed);
+      z=mix(z,mix(z0,34+3*rank,ease(0,32,travel))+sway+4*spread,bed);
+    }
+    if(braid)x+=s*10*cross;
+  }
+  const flow=spread*bed*(back?46:31);
+  out.set(x+flow*down.x,y+flow*.36*down.y,z);
+  return out;
+}
+
+function relax(p,len,reverse,split){
+  for(let j=reverse?len.length-1:1;j>0&&j<len.length;j+=reverse?-1:1){
+    const i=3*j,dist=range(p,i);
+    if(dist<1e-6)continue;
+    const delta=1-len[j]/dist,a=j===1?0:split*delta,b=delta-a;
+    for(let k=i;k<i+3;k++){
+      const v=p[k]-p[k-3];
+      p[k-3]+=a*v;p[k]-=b*v;
+    }
+  }
+}
+
+// Reconstruct the free part of each rendered ribbon with a smooth tangent
+// at the boundary between scalp weights and guide weights. Preserve the
+// cross-section. Never filter across two distinct ribbons or move a root.
+const profiles=new WeakMap();
+function fair(group,world){
+  const {groom,it}=group;
+  if(it.k==='HairBraid')return;
+  let paths=profiles.get(it);
+  if(!paths){
+    paths=[];profiles.set(it,paths);
+    const ix=it.o.geometry.index.array;
+    let j=0,f=0;
+    const record=(start,end,width)=>{
+      const n=(end-start)/width;
+      if(n<6||!Number.isInteger(n))return;
+      let lo=1;
+      while(lo<n-1&&!groom.which[start+width*lo])lo++;
+      if(lo>=n-1)return;
+      const a=Math.max(1,lo-4);
+      paths.push({start:start*3,step:3*width,n,a,lo,tmp:new Float32Array(n*3)});
+    };
+    for(const [name,faces,count] of it.labels){
+      if(name==='Fine flyaway groups'){
+        let first=j,last=j;
+        for(let k=f;k<f+3*faces;k+=6){
+          const row=Math.min(ix[k],ix[k+1],ix[k+2]);
+          if(row!==last){record(first,row,2);first=row}
+          last=row+2;
+        }
+        record(first,j+count,2);
+      }else if(/^(Loose |Temple wisp|Face framing lock)/.test(name)){
+        const width=Math.max(ix[f],ix[f+1],ix[f+2])-j;
+        if(width>1&&width<128)record(j,j+count,width);
+      }
+      j+=count;f+=faces*3;
+    }
+  }
+  for(const {start,step,n,a,lo,tmp} of paths){
+    const c=start+3*Math.floor(step/6);
+    for(let i=0;i<n;i++){
+      const k=c+i*step;
+      for(let j=0;j<3;j++)tmp[i*3+j]=world[k+j];
+    }
+    // A compact cubic filter on the axis, with the blur radius expressed
+    // in rows. The wider region at the pin prevents a visible elbow.
+    for(let i=a;i<n-1;i++){
+      const k=c+i*step,span=Math.min(i,n-i-1,i<lo+6?5:3);
+      const fade=ease(a-1,lo+1,i);
+      let dx=0,dy=0,dz=0,total=1;
+      for(let j=1;j<=span;j++){
+        const u=(i-j)*3,v=(i+j)*3,r=1-j/(span+1);
+        dx+=r*(tmp[u]+tmp[v]-2*world[k]);
+        dy+=r*(tmp[u+1]+tmp[v+1]-2*world[k+1]);
+        dz+=r*(tmp[u+2]+tmp[v+2]-2*world[k+2]);
+        total+=2*r;
+      }
+      const w=fade/total;
+      for(let m=start+i*step,end=m+step;m<end;m+=3){
+        world[m]+=dx*w;world[m+1]+=dy*w;world[m+2]+=dz*w;
+      }
+    }
+  }
+}
+
+// Rebuild the tangent of each displaced strip for anisotropic lighting.
+const steps=new WeakMap();
+function upload(group,hair){
+  const {it,groom}=group,geo=it.o.geometry,{position,normal,strandLine}=geo.attributes;
+  const world=groom.render(hair),p=position.array;
+  fair(group,world);
+  for(let j=0;j<p.length;j++)p[j]=world[j]*unit;
+  position.needsUpdate=true;
+  geo.boundingSphere=geo.boundingBox=null;
+  if(normal)hair.normals(geo,it.map?.seams);
+  if(!strandLine)return;
+  let strips=steps.get(geo);
+  if(!strips){
+    strips=[];let i=0,f=0;
+    const ix=geo.index.array;
+    for(const [name,faces,n] of it.labels){
+      const w=Math.max(ix[f],ix[f+1],ix[f+2])-i;
+      if(name!=='Fine flyaway groups'&&w>1&&w<128&&n%w===0&&2*(n/w-1)*(w-1)===faces)
+        strips.push([i,i+n,w]);
+      i+=n;f+=faces*3;
+    }
+    steps.set(geo,strips);
+  }
+  const dst=strandLine.array;
+  for(const [first,end,width] of strips)for(let j=first;j<end;j++){
+    const a=3*(j-width<first?j:j-width),b=3*(j+width>=end?j:j+width);
+    const x=p[b]-p[a],y=p[b+1]-p[a+1],z=p[b+2]-p[a+2],r=1/Math.sqrt(x*x+y*y+z*z+1e-18);
+    dst[4*j]=x*r;dst[4*j+1]=y*r;dst[4*j+2]=z*r;
+  }
+  strandLine.needsUpdate=true;
+}
+
+// One per actor. No shared gesture history between a live resident, an
+// appearance measurement, a camera recording or an out-of-order seek.
+export function bindLocks(sim,point){
+  const h=sim.hair;
+  if(!h?.groups||!h.contact?.project)return;
+  const a=new T.Vector3(),b=new T.Vector3(),down=new T.Vector3(),temp=new T.Vector3();
+  const cache=new WeakMap();
+  let grasp=null;
+  return (state,dt,reset)=>{
+    const {action,target,progress=0,hairSet={}}=state;
+    const active=action==='groom';
+    const [hand,area,move]=active?String(target).split('_'):[];
+    const grip=active?ease(.26,.34,progress)*(1-ease(.69,.76,progress)):0;
+    const transition=active?ease(.34,.72,progress):0;
+    const palm=grip&&point?.(hand);
+    const q=h.q.clone().invert();
+    down.set(0,-1,0).applyQuaternion(q);
+    const override=state.headGravity;
+    if(override?.length===3&&override.every(Number.isFinite)&&Math.hypot(...override)>.1)
+      down.fromArray(override).normalize();
+    const bedPose=state.posture==='lying'?(action==='sit'?1-ease(.02,.98,progress):1):
+      action==='lie'?ease(.02,.98,progress):0;
+    // Separate head turn from torso support. A turned head still lies on
+    // the same horizontal quilt. Do not activate a bed during a backflip.
+    const bed=bedPose*ease(.09,.63,-down.z);
+    const pins=Array.isArray(state.hairPins)?state.hairPins:[];
+    if(reset||!palm||grasp?.key!==target)grasp=null;
+    const resample=Array.isArray(state.hairPins);
+    if(!bed&&!active&&!resample&&!Object.keys(hairSet||{}).length){
+      h.stats.support={pressed:0,moving:0,stretched:0};
+      return;
+    }
+    // Work in the rig's 2.4 mm units with room yaw already removed.
+    const center=temp.set(0,610,0).applyQuaternion(h.q).add(h.o).y;
+    // The compressible support under the skull falls away toward the
+    // mattress. A roll of the head must not drag the whole bed with it.
+    const mattress=.602/(unit*(sim.root.parent?.scale?.y||1));
+    const floor=Math.max(mattress,center-53);
+    const contact=h.contact;
+    let stretched=0,pressed=0,moving=0;
+    const rate=reset?1:1-Math.exp(-Math.max(.001,dt)*11);
+    for(const group of h.groups){
+      if(!group.on||!group.it.o.visible)continue;
+      let dirty=false;
+      for(const g of group.groom.guides){
+        const {side,section}=sectionOf(g),{p,prev,len,m}=g;
+        const braid=g.type==='braid'||g.type==='tail';
+        const selected=side===hand&&(section===area||section==='side'&&area==='length'||braid&&area!=='temple');
+        const current=hairSet?.[side+'_'+section],low=section==='side'&&hairSet?.[side+'_length'];
+        const fixed=valid.has(current)?current:null,tip=valid.has(low)?low:null;
+        const pin=pins.find(v=>v?.layer===group.it.k&&v.guide===g.id&&v.xyz?.length===3&&
+          v.xyz.every(Number.isFinite)&&Number.isFinite(v.at));
+        if(!bed&&!fixed&&!tip&&!selected&&!pin&&!(g.parent&&dirty))continue;
+        let mem=cache.get(g);
+        if(!mem){mem={before:p.slice()};cache.set(g,mem)}
+        const {before}=mem;
+        before.set(p);
+        dirty=true;
+        const rank=braid?0:g.type==='front'?2*(g.id%10)/9-1:
+          g.type==='wisp'?2*(g.id%16)/15-1:2*((g.id-20)%16)/15-1;
+        // A braid is one spine with children. Follow the solved tie instead
+        // of moving each tuft to an independent absolute destination.
+        if(g.parent){
+          const parent=g.parent.p;
+          for(let k=0;k<3;k++){
+            const shift=parent[parent.length-3+k]-p[k];
+            for(let j=k;j<p.length;j+=3)p[j]+=shift;
+          }
+        }
+        let d=0;
+        for(let j=1;j<m;j++){
+          const i=3*j;d+=len[j];
+          const tail=ease(37,84,d);
+          const old=tip&&d>37?tip:fixed;
+          const w=tip&&!fixed&&d>37?tail:1;
+          const next=selected&&valid.has(move)?move:null;
+          const affected=selected?(area==='length'?tail:area==='side'&&tip?1-tail:1):0;
+          const blend=transition*affected;
+          const support=g.type==='back'?1:g.type==='wisp' ? .61 : .47;
+          let strength=mix(old?w:bed*support,next?1:bed*support,blend);
+          if(g.parent||g.type==='braid'&&!old&&!next)strength=0;
+          if(!strength)continue;
+          path(a,g,d,old,down,bed,rank);
+          if(tip&&d>37&&tail<1&&fixed)a.lerp(path(b,g,d,fixed,down,bed,rank),1-tail);
+          if(blend)a.lerp(path(b,g,d,next,down,bed,rank),blend);
+          a.applyQuaternion(h.q).add(h.o);
+          const k=rate*strength*ease(0,15,d);
+          for(let r=i;r<i+3;r++)p[r]+=k*(a.getComponent(r-i)-p[r]);
+        }
+        // Pin a nearby segment to the actual solved pad midpoint. Retain
+        // the segment during the stroke so the grasp does not slide to the
+        // tips. Give the surrounding locks a softer, distributed pull.
+        if(selected&&palm&&!g.parent){
+          if(!grasp)grasp={key:target,rows:new Map()};
+          temp.copy(palm).multiplyScalar(1/unit);
+          let pick=grasp.rows.get(g);
+          if(!pick){
+            let best=Infinity,id=1;
+            for(let j=1;j<m;j++){
+              const dist=a.fromArray(before,3*j).distanceTo(temp);
+              if(dist<best){best=dist;id=j}
+            }
+            pick={id,gain:1-ease(7,32,best)};grasp.rows.set(g,pick);
+          }
+          if(pick.gain>0){
+            const diff=a.copy(temp).sub(b.fromArray(p,3*pick.id)).clampLength(0,32);
+            for(let j=1;j<m;j++){
+              const f=grip*pick.gain*Math.exp(-.17*(j-pick.id)**2);
+              b.fromArray(p,3*j).addScaledVector(diff,f).toArray(p,3*j);
+            }
+            moving++;
+          }
+        }
+        const id=pin?Math.max(1,Math.round(sat(pin.at)*(m-1))):0;
+        if(pin)temp.fromArray(pin.xyz).applyQuaternion(h.q).add(h.o);
+        for(let pass=0;pass<(reset?7:3);pass++){
+          if(pin){
+            const pull=a.copy(temp).sub(b.fromArray(p,id*3)).clampLength(0,9);
+            b.addScaledVector(pull,.68).toArray(p,id*3);
+          }
+          relax(p,len,true,.5);relax(p,len,false,.4);
+          for(let j=1;j<m;j++){
+            const i=3*j,r=g.radius[j],level=mix(floor,mattress,ease(24,116,j*len[j]));
+            contact.project(p,i,r,1);
+            if(bed&&p[i+1]<level+r){
+              p[i+1]+=bed*(level+r-p[i+1]);
+              if(pass===0)pressed++;
+            }
+          }
+        }
+        // One root-to-tip solve makes every material segment inextensible.
+        // A supported point slides on the plane instead of losing length.
+        for(let j=1;j<m;j++){
+          const i=3*j;
+          a.fromArray(p,i-3);b.fromArray(p,i).sub(a);
+          if(b.lengthSq()<1e-12)b.copy(g.t[j]).applyQuaternion(h.q);
+          b.setLength(len[j]);
+          const level=mix(floor,mattress,ease(24,116,j*len[j]));
+          if(bed>.999&&a.y+b.y<level+g.radius[j]){
+            const dy=Math.min(len[j],Math.max(-len[j],level+g.radius[j]-a.y));
+            if(Math.hypot(b.x,b.z)<1e-7)b.x=1;
+            const f=Math.sqrt(Math.max(0,len[j]**2-dy**2))/Math.hypot(b.x,b.z);
+            b.set(b.x*f,dy,b.z*f);
+          }
+          a.add(b).toArray(p,i);
+          stretched=Math.max(stretched,Math.abs(range(p,i)/len[j]-1));
+          const friction=bed&&p[i+1]<level+g.radius[j]+1 ? .89 : .16;
+          for(let r=i;r<i+3;r++){
+            const velocity=reset?0:(before[r]-prev[r])*(1-friction);
+            prev[r]=p[r]-velocity;
+          }
+        }
+      }
+      if(dirty||resample)upload(group,h);
+    }
+    h.stats.support={pressed,moving,stretched};
   };
 }
