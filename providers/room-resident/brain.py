@@ -425,7 +425,12 @@ def deliberate(config,obs,service,frame):
           'room','energy','localTime','placement','near','phoneLocation','last','appGuidance','latestMedia','online','available') if k in obs}
     # Keep the planning pass about outcomes. Detailed tool parameters and
     # examples belong to the actuator pass, after the plan has been checked.
-    state['available']={k:v for k,v in obs['available'].items() if k in actions and len(v)<=10}
+    state['available']={k:v if len(v)<=10 else 'select a target during execution'
+                        for k,v in obs['available'].items() if k in actions}
+    state['available'].update({k:[] for k in actions if k not in state['available']})
+    if 'placement' in state:
+        state['placement']={key:entry for key,entry in state['placement'].items()
+                            if entry['on']!=entry['original'] or key in obs.get('objects',{})}
     state.pop('ringLightGuide',None)
     state.update(actions=actions,memories=[dict(title=m.get('title'),note=m.get('note','')[:130])
                                           for m in obs.get('memories',[])[:3]
@@ -464,6 +469,8 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         raise ValueError('Clip changed before the decision')
     if plan.get('phase')=='act' and plan['next']!='feed_choice':
         action=plan['next']
+        if action=='wait' and action in observation['available']:
+            return dict(action='wait',target='',seconds=3,intent=plan['goal'],text='')
         if action not in observation['available']:raise ValueError('Planned action no longer available')
         if action=='explore':
             observation=dict(observation,movementOptions=observation['available'])

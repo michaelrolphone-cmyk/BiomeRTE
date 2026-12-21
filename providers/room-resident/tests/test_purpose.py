@@ -269,3 +269,21 @@ class Purpose(unittest.TestCase):
         self.assertEqual(task['updated'],self.now)
         self.w.tick(self.now+181)
         self.assertEqual(task['status'],'blocked')
+
+    def test_whole_assignment_cannot_be_queued_twice(self):
+        message='Prepare the room'
+        p=self.proposal(later=[dict(goal=message,suggestions=[])])
+        g=dict(purpose.fresh(),incoming=[message])
+        self.assertIsNone(purpose.validate(g,p,['walk'],None))
+        self.assertFalse(p['later'])
+        p=self.proposal(change='append',later=[dict(goal=message,suggestions=[])])
+        g.update(goal='Organize music')
+        self.assertIsNone(purpose.validate(g,p,['walk'],None))
+        self.assertEqual(len(p['later']),1)
+
+    def test_wait_needs_new_evidence(self):
+        g=dict(purpose.fresh(),next='wait')
+        plan=self.proposal(change='continue',next='wait')
+        self.assertTrue(purpose.validate(g,plan,['walk','wait'],None))
+        g['media']=dict(status='rendering')
+        self.assertIsNone(purpose.validate(g,plan,['walk','wait'],None))
