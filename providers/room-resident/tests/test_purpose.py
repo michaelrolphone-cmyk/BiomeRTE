@@ -208,10 +208,15 @@ class Purpose(unittest.TestCase):
         svc.stop=fixtures.Mock()
         svc.stop.wait.side_effect=[False,True]
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
-                patch.object(brain,'_complete',return_value=dict(text='Still working on it.',feedFeedback='')) as infer:
+                patch.object(brain,'_complete',side_effect=[dict(text='I finished it.',feedFeedback=''),
+                                                          dict(text='Still working on it.')]) as infer:
             brain.loop(svc)
-        self.assertEqual(infer.call_count,1)
+        self.assertEqual(infer.call_count,2)
+        evidence=json.loads(infer.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(evidence['confirmedResults'],{})
+        self.assertEqual(evidence['draft'],'I finished it.')
         a=self.w.s['activity']
+        self.assertEqual(a['text'],'Still working on it.')
         self.assertEqual(a['action'],'text')
         self.now+=5
         self.w.phone(self.now)
@@ -430,3 +435,24 @@ class Purpose(unittest.TestCase):
         self.assertEqual(g['goal'],'Stay here. Play music.')
         self.assertEqual(g['later'],[])
         self.assertEqual(g['phase'],'plan')
+
+    def test_retry_does_not_invalidate_intake_but_results_do(self):
+        t=self.assign()
+        self.read('Try another way.')
+        before=brain.intake_version(self.w)
+        t['updated']+=3
+        purpose.record(self.w.s,'Checking again')
+        self.assertEqual(before,brain.intake_version(self.w))
+        purpose.outcome(self.w.s,'example',True)
+        self.assertNotEqual(before,brain.intake_version(self.w))
+
+    def test_refinement_keeps_owner_text_without_invented_queue(self):
+        self.assign()
+        self.read('Try a different approach.')
+        proposal=self.proposal(change='refine',later=[dict(goal='Clean up',suggestions=[])])
+        with patch.object(brain,'_complete',side_effect=[dict(settled=False),proposal,dict(approve=True,condition='Ready')]):
+            p,ok,_=brain.deliberate(dict(model='local',slot=False),self.w.observe(self.now),None,None)
+        self.assertTrue(ok)
+        self.assertEqual(p['later'],[])
+        purpose.apply(self.w.s,p,'Ready',self.now)
+        self.assertIn('Try a different approach.',purpose.context(self.w)['instructions'])

@@ -444,6 +444,7 @@ def planning_scope(obs,frame):
             goal.pop(key,None)
         frame=None
     if g.get('rejections'):
+        goal['lastRejection']=g.get('gap','')
         goal['events']=g.get('events',[])[-2:]
         goal.pop('condition',None)
         goal.pop('experiences',None)
@@ -531,12 +532,16 @@ def deliberate(config,obs,service,frame):
             spec['properties']['next']['enum']=actions
         if g.get('rejections',0)>=2:
             # Reset the proposal, never the assignment or effect receipts.
-            for key in ('steps','checks','failedStep','next'):
+            for key in ('steps','checks'):
                 g.pop(key,None)
             state['recovery']='Propose a different feasible step based on current observations. Resolve the last rejection.'
         if obs.get('deviceFocus') and (g.get('rejections') or g.get('incoming')):
             state['focus']='Address the owner request on the active device. Use device_routine when it matches. Separate room actions from app controls.'
         p=ask('plan',purpose.PLAN,spec,650)
+        if p['change']=='refine':
+            # Keep the full correction in instructions. Guesses about later
+            # assignments cannot hold the correction hostage or enter its queue.
+            p['later']=[item for item in p.get('later',[]) if purpose.quoted(item['goal'],g['incoming'])]
         issue=purpose.validate(g,p,actions,frame)
         if issue:return p,False,issue
         if p['change']=='cancel':
@@ -569,10 +574,11 @@ def owner_reply(config,observation,service):
     context.update(purpose={key:goal[key] for key in ('instructions','incoming','verified') if key in goal},persona=str(config.get('personality',''))[:1000],
                    conversation=[m for m in observation['conversation'] if m['from'] in ('owner','resident')][-4:],
                    task={k:objective[k] for k in ('goal','status','recent') if k in objective},
-                   memories=observation.get('memories',[])[:4])
+                   memories=[m for m in observation.get('memories',[]) if m.get('kind')=='preference'][:4])
     spec=dict(type='object',properties=dict(text=dict(type='string'),feedFeedback=dict(type='string')),
               required=['text','feedFeedback'],additionalProperties=False)
-    context['lastFeedExperience']=observation.get('lastFeedExperience',[])
+    context['confirmedResults']=goal.get('verified',{})
+    context['currentStep']=objective.get('step','')
     with slot as instance:
         body=dict(model=instance,temperature=.55,max_tokens=200,stream=False,reasoning_effort='none',
                   response_format=dict(type='json_schema',json_schema=dict(name='owner_reply',schema=spec)))
@@ -584,6 +590,23 @@ def owner_reply(config,observation,service):
             'preferences. Then summarize only their feedback in under 180 characters. Resolve references to '
             'the last experience when clear. Never include handles, private details, temporary commands or guesses.',
             context,'reply',service)
+        if service and (goal.get('incoming') or objective):
+            # Review just the proposed communication against receipts. Never let
+            # the checker direct actions, credit a plan, or generate a retry loop.
+            review_spec=purpose.schema(text=purpose.STRING)
+            check=dict(model=instance,temperature=0,max_tokens=150,stream=False,reasoning_effort='none',
+                       response_format=dict(type='json_schema',json_schema=dict(name='reply_check',schema=review_spec)))
+            evidence=dict(owner=context['conversation'][-1]['text'],draft=result['text'],
+                          confirmedResults=context['confirmedResults'],currentStep=context['currentStep'],
+                          status=objective.get('status'),recent=objective.get('recent',[]))
+            checked=_infer(check,headers,
+                'Edit the draft as a brief first-person answer to the owner. Keep its voice. '
+                'Only confirmedResults proves successful actions. An empty object means none are confirmed. '
+                'Current step and recent events indicate attempts only. Remove unsupported claims of progress, '
+                'specific results, invented details and excuses. Express intentions as intentions. '
+                'If nothing remains, acknowledge the request in your own words. Return JSON with text only.',
+                evidence,'reply',service)
+            result['text']=checked['text']
     reply_action=dict(action='text',target='',text=result['text'],intent=observation.get('intent',''))
     if result.get('feedFeedback'):reply_action['feedFeedback']=result['feedFeedback']
     return reply_action
@@ -960,6 +983,16 @@ def task_version(world):
     return task.get('id'),task.get('status'),task.get('updated'),g.get('revision'),world.s.get('roomRevision')
 
 
+def intake_version(world):
+    # A refresh or retry timestamp does not change the meaning of a message.
+    # Owner changes, new results, a replaced task or a changed room still do.
+    g=world.s.get('purpose') or {}
+    t=world.s.get('phoneTask') or {}
+    return (t.get('id'),t.get('status'),t.get('request'),world.s.get('roomRevision'),
+            g.get('phase'),g.get('goal'),tuple(g.get('ids',())),tuple(g.get('incoming',())),
+            g.get('attempts'),dict(g.get('verified',{})),g.get('closed'))
+
+
 def loop(service):
     """The simulation and camera never block on model loading or inference."""
     world=service.world
@@ -1001,8 +1034,6 @@ def loop(service):
                 obs['routine']=bool(task.get('routine') and task.get('status')=='active')
                 feed_choice=resident_feed.pending(world,now) if ('phone' in obs['available']
                     and (planning or g.get('next')=='feed_choice')) else None
-                if replying:
-                    obs['lastFeedExperience']=resident_feed.recall(world.vault,{})['experience'][:2]
                 if feed_choice:
                     obs['feedChoice']=feed_choice
                     obs['feedMemory']=resident_feed.recall(world.vault,obs['android'])
@@ -1015,6 +1046,7 @@ def loop(service):
                 # Cancelled tasks are hidden from the model. Compare the same
                 # authoritative source on both sides of a slow inference.
                 goal_state=task_version(world)
+                intake=intake_version(world) if planning and g.get('incoming') else None
                 screen=service.display(now) if device and device['package']!=android.ROOM else None
                 epoch=service.epoch
             if 'wardrobe' in config and not obs.get('portrait'):
@@ -1040,7 +1072,11 @@ def loop(service):
                     continue
                 if replying:
                     if not reply_due(world.observe(now),intake=True):continue
-                elif goal_state!=task_version(world):continue
+                elif goal_state!=task_version(world):
+                    # Accept only a high-level revision for the same request.
+                    # Actual controls are observed and checked on a fresh turn.
+                    if (not intake or intake!=intake_version(world) or
+                            proposal.get('change') not in ('refine','append','aside')):continue
                 if planning:
                     with world.db:
                         if approved:purpose.apply(world.s,proposal,condition,now,world.vault)
