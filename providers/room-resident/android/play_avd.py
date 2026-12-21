@@ -471,7 +471,7 @@ def serve(phone, a, proc, stop):
         relay.token, relay.camera = phone.token, None
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
-            with phone.tunnel(relay.server_port), live_capture.session(phone,a):
+            with phone.tunnel(relay.server_port), live_capture.session(phone,a) as ensure_stream:
                 selected(phone, a)
                 phone.activate()
                 print("Play handset paired. Check Android in the room.", flush=True)
@@ -486,6 +486,7 @@ def serve(phone, a, proc, stop):
                             if not phone.owns_tunnel():
                                 phone.connect()
                             check=time.monotonic()+5
+                        ensure_stream()
                         if phone.capture_stream or not phone.locked():
                             phone.poll()
                         last = time.monotonic()

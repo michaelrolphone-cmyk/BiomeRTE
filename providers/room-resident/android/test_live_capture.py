@@ -61,3 +61,30 @@ class CaptureTests(unittest.TestCase):
                 phone.owner_gesture(dict(gesture,**change),*args[1:])
         phone.locked.return_value=True
         with self.assertRaises(bridge.handset.Declined):phone.owner_gesture(*args)
+
+    def test_retry_after_failed_launch_and_lost_stream(self):
+        phone=Mock()
+        first,second=Mock(),Mock()
+        with patch.object(live,"build",return_value="jar"), \
+             patch.object(live,"Capture",side_effect=[OSError(),first,second]) as start, \
+             patch.object(live.time,"monotonic",return_value=0) as clock:
+            with live.session(phone,Mock(root=live.Path("."))) as ensure:
+                self.assertIsNone(phone.capture_stream)
+                clock.return_value=14
+                ensure()
+                self.assertEqual(start.call_count,1)
+                clock.return_value=15
+                ensure()
+                self.assertIs(phone.capture_stream,first)
+                first.close()
+                phone.capture_stream=None
+                ensure()
+                self.assertIsNone(phone.capture_stream)
+                clock.return_value=30
+                ensure()
+                self.assertIs(phone.capture_stream,second)
+                clock.return_value=90
+                ensure()
+                self.assertEqual(start.call_count,3)
+            second.close.assert_called_once()
+            self.assertIsNone(phone.capture_stream)

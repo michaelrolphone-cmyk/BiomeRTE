@@ -98,14 +98,25 @@ class Capture:
 @contextlib.contextmanager
 def session(phone,a):
     phone.capture_stream=None
-    try:
+    retry_at=0.0
+
+    def ensure_stream():
+        nonlocal retry_at
+        if phone.capture_stream is not None or time.monotonic()<retry_at:
+            return
         try:
             jar=build(a.sdk,a.root/"capture")
             phone.capture_stream=Capture(phone,jar)
             print("Persistent Play capture started",flush=True)
         except (ValueError,RuntimeError,subprocess.SubprocessError,OSError) as error:
             print("Play capture fallback",type(error).__name__,flush=True)
-        yield
+        finally:
+            # A broken child may start successfully and exit on its first frame.
+            retry_at=time.monotonic()+15
+
+    try:
+        ensure_stream()
+        yield ensure_stream
     finally:
         if phone.capture_stream:phone.capture_stream.close()
         phone.capture_stream=None
