@@ -41,6 +41,10 @@ def focus(adb):
     for key in ("mCurrentFocus", "mFocusedApp"):
         match = re.search(r"\b" + key + r"=[^\n]*?\bu\d+\s+([\w.]+/[\w.$]+)", windows)
         if match and PACKAGE.fullmatch(match[1].partition("/")[0]):
+            # Match ComponentName.flattenToShortString from the Play stream.
+            package, _, activity = match[1].partition("/")
+            if activity.startswith(package + "."):
+                return package + "/" + activity[len(package):]
             return match[1]
     return ""
 

@@ -28,3 +28,9 @@ class CaptureTests(unittest.TestCase):
             phone.poll()
             payload=call.call_args.args[3]
             self.assertEqual(payload[4+int.from_bytes(payload[:4],"big"):],b"pixels" if name.startswith(bridge.handset.APP) else b"")
+
+    def test_window_focus_matches_stream_component(self):
+        for activity in (".Home", "com.example.Home", "com.other.Home"):
+            adb=Mock(return_value=f"mCurrentFocus=Window{{abc u0 com.example/{activity}}}".encode())
+            expected=activity if activity.startswith("com.other.") else ".Home"
+            self.assertEqual(bridge.handset.focus(adb),"com.example/"+expected)
