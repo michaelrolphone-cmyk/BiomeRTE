@@ -230,7 +230,7 @@ class Purpose(unittest.TestCase):
 
     def test_unattributed_work_and_invented_suggestion(self):
         g=dict(purpose.fresh(),incoming=['Try the bench. Then stretch your back.'])
-        p=self.proposal(later=[dict(goal='Review old selfie',suggestions=[])])
+        p=self.proposal(goal='Try the bench',later=[dict(goal='Review old selfie',suggestions=[])])
         self.assertTrue(purpose.validate(g,p,['walk'],None))
         p['later'][0]['goal']='stretch your back'
         self.assertIsNone(purpose.validate(g,p,['walk'],None))
@@ -363,3 +363,19 @@ class Purpose(unittest.TestCase):
         self.assertEqual(g['phase'],'plan')
         self.assertNotIn('next',g)
         self.assertEqual(g['history'][0]['by'],'owner')
+
+    def test_invented_prerequisite_cannot_displace_requested_sequence(self):
+        g=dict(purpose.fresh(),incoming=['Practice first. Record a video.'])
+        p=self.proposal(goal='Check outfit',later=[dict(goal='Record a video.',suggestions=[])])
+        self.assertTrue(purpose.validate(g,p,['walk'],None))
+        p['goal']='Practice first.'
+        self.assertIsNone(purpose.validate(g,p,['walk'],None))
+
+    def test_resume_original_followup_after_false_precondition(self):
+        g=dict(purpose.fresh(),ids=[7],goal='Inspect sleeve',excerpts={'7':'Stay here. Play music.'},
+               later=[dict(purpose.fresh(),ids=[7],goal='Play music.')],phase='act',next='look')
+        self.w.s['purpose']=g
+        purpose.restore(self.w)
+        self.assertEqual(g['goal'],'Stay here. Play music.')
+        self.assertEqual(g['later'],[])
+        self.assertEqual(g['phase'],'plan')

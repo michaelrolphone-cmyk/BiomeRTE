@@ -21,6 +21,8 @@ that suspends it. Reserve replace for supersession or when free. For new work pu
 first outcome in goal and all subsequent assignments in later, ordered by explicit order,
 dependencies and priority. For append, list ALL additions in later.
 For one assignment, later MUST be empty. Never queue a copy of the current assignment.
+Constraints or suggestions are not separate assignments. When later is nonempty,
+goal must also quote the first actual assignment verbatim from incoming.
 Each later.goal must be a distinct verbatim excerpt of incoming describing that extra assignment.
 Each suggestion must quote an actual method offered in incoming exactly. Otherwise use [].
 Never queue past goals from memory or add your own ideas as owner assignments. Never drop an unfinished
@@ -180,12 +182,21 @@ def restore(w):
         if old.get('later') and not old.get('history') and not old.get('attempts') and not w.s.get('activity'):
             old.update(phase='plan',incoming=old['ids']+old['incoming'],ids=[],later=[],suggestions=[])
         old['grounded']=True
+    if old and not old.get('closed') and len(old.get('ids',[]))==1:
+        source=old.get('excerpts',{}).get(str(old['ids'][0]))
+        # Reparse a mis-split follow-up if its first goal was invented and
+        # the remaining goals are untouched fragments of this same message.
+        if (source and old.get('later') and not old.get('incoming')
+                and not quoted(old.get('goal',''),[source])
+                and all(a.get('ids')==old['ids'] and not a.get('updated')
+                        and quoted(a['goal'],[source]) for a in old['later'])):
+            old['later']=[]
     if old and not old.get('closed') and len(old.get('ids',[]))==1 and not old.get('later'):
         # Earlier releases sometimes substituted a preparatory step for the
         # remaining assignment after accepting an external completion.
         source=old.get('excerpts',{}).get(str(old['ids'][0]))
-        if source and old.get('goal')!=source and not old.get('sourceChecked'):
-            old.update(goal=source,phase='plan',sourceChecked=True,revision=old['revision']+1)
+        if source and not quoted(old.get('goal',''),[source]) and not old.get('sourceChecked'):
+            old.update(goal=source,phase='plan',events=[],attempts=0,trace=[],sourceChecked=True,revision=old['revision']+1)
             for key in ('steps','tests','condition','gap','checks','next','failedStep'):
                 old.pop(key,None)
             w.s['intent']='Continue the current assignment'
@@ -347,6 +358,9 @@ def validate(g,p,actions,frame):
             return 'Only quote distinct additional assignments from incoming in later. Otherwise use [].'
         if p['change']!='append':
             p['later']=remove_echoes(p.get('later',[]),g['incoming'])
+            if p['later'] and p['change'] in ('replace','interrupt'):
+                if not quoted(p['goal'],g['incoming']) or quoted(p['goal'],[a['goal'] for a in p['later']]):
+                    return 'Quote the distinct first requested outcome in goal. Put preparatory actions only in steps.'
     if p['change']=='append':
         if not p.get('later') or not g.get('goal') or g.get('closed'):return 'Use replace to start a new assignment'
         return
