@@ -30,6 +30,15 @@ frame.onload = async () => {
     const d = frame.contentDocument, w = frame.contentWindow;
     const find = s => d.querySelector(s);
     await until(() => !find('#home').hidden, 'login');
+    find('[data-tab="info"]').click();
+    find('#open-log').click();
+    await until(()=>find('#log-content').textContent.includes('Example input'),'log input');
+    find('#log-out').click();
+    await until(()=>find('#log-content').textContent.includes('Example output'),'log output');
+    find('#log-raw').click();
+    await until(()=>find('#log-content').textContent==='{"reply":"Example output"}','exact raw');
+    check(find('#llm-log').scrollWidth<=find('#llm-log').clientWidth,'log overflow');
+    find('#log-close').click();
     find('[data-tab="memory"]').click();
     await until(() => find('#notes .note-edit'), 'load-notes');
     const mode=name=>find('#room-layout [data-layout='+name+']').click();
@@ -117,6 +126,11 @@ class MobileMemory(unittest.TestCase):
             with world.lock, world.db:
                 world.vault.owner_edit(dict(op='save', title='Dance plan',
                                             body='Practice weekly', kind='goal'), time.time())
+            import model_log
+            with world.db:
+                model_log.init(world.db)
+                world.db.execute('INSERT INTO model_calls(started,kind,model,request,response,elapsed,status) VALUES(?,?,?,?,?,?,?)',
+                    (1,'decision','fixture',b'{"prompt":"Example input"}',b'{"reply":"Example output"}',12,200))
             app = owner_page()
             probe = PROBE.replace('__TEST_OWNER__', json.dumps(resident.keys['owner'])).encode()
 

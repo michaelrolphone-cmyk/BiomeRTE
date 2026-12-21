@@ -22,6 +22,8 @@ def clear_history(data):
     try:
         db.execute('PRAGMA secure_delete=ON')
         db.execute('BEGIN IMMEDIATE')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='model_calls'").fetchone():
+            db.execute('DELETE FROM model_calls')
         state = json.loads(db.execute('SELECT data FROM state WHERE id=1').fetchone()[0])
         for name in TABLES:
             if name == 'vault_fts' and not db.execute(

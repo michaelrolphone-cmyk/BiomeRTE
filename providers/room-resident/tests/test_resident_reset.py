@@ -37,6 +37,43 @@ class ResetTest(unittest.TestCase):
         with urlopen(Request(url, json.dumps(body).encode(), headers), timeout=5) as r:
             return json.load(r)
 
+    def test_model_log(self):
+        import brain
+        import model_log
+        import base64
+        import io
+        def call(data):
+            with patch.object(brain.LOCAL,'open',return_value=io.BytesIO(data)) as client:
+                brain._infer({'model':'fixture'}, {'Authorization':'Bearer header-only'},
+                             'test system', {'intent':'x'*210000}, 'decision', self.app)
+                return client.call_args.args[0].data
+        def read(row,field):
+            length = row['inputBytes' if field=='request' else 'outputBytes']
+            result = b''
+            while len(result)<length:
+                part = self.post(operation='model-log',field=field,id=row['id'],offset=len(result))
+                result += base64.b64decode(part['bytes'])
+            return result
+        reply = b' { "choices": [{"message":{"content":"{}"}}] } '
+        payload = call(reply)
+        row = self.post(operation='model-log')['calls'][0]
+        self.assertEqual(read(row,'request'),payload)
+        self.assertNotIn(b'header-only',payload)
+        self.assertEqual(read(row,'response'),reply)
+        for role in ('coach','phone','renderer'):
+            with self.assertRaises(HTTPError):
+                self.post(role,operation='model-log')
+        with self.assertRaises(ValueError):
+            call(b'not JSON')
+        row = self.post(operation='model-log')['calls'][0]
+        self.assertEqual(read(row,'response'),b'not JSON')
+        self.assertTrue(row['error'])
+        with patch.object(model_log,'LIMIT',1):
+            call(reply)
+        self.assertEqual(len(self.post(operation='model-log')['calls']),1)
+        reset.clear_history(self.data)
+        self.assertEqual(self.post(operation='model-log')['calls'],[])
+
     def test_owner_restart(self):
         w = self.app.world
         with w.db:

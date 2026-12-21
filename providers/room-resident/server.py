@@ -790,6 +790,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,matches)
             if verb=='POST' and p=='/api/memory':
                 edit=self.data(8192)
+                if edit.get('operation')=='model-log':
+                    import model_log
+                    return self.reply(200,model_log.review(service.data,edit))
                 if edit.get('operation') in ('reset-status','reset-resident'):
                     return self.reply(200,resident_reset.handle(service,edit))
                 editor=edit.get('format')=='editor-v2'
@@ -855,6 +858,9 @@ def main():
     owner_page()
     resident_reset.resume(args.data.resolve())
     app=Resident(args.data)
+    with app.world.db as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='model_calls'").fetchone():
+            db.execute("UPDATE model_calls SET error='Interrupted' WHERE elapsed IS NULL")
     server=Server(app,args.port)
     if not args.no_brain:
         from biome_cycle import Cycle

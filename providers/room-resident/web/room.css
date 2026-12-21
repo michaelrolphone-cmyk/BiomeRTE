@@ -310,3 +310,17 @@ body:has(#note-dialog[open]){overflow:hidden}
   #home>header{padding-block:4px}
   #room-layout button{min-height:30px}
 }
+
+#open-log{width:100%;margin:8px 0;color:var(--peach);border:1px solid var(--line)}
+#llm-log{width:min(1020px,96vw);height:94dvh;max-height:96dvh;max-width:98vw;box-sizing:border-box;background:#282326;color:inherit;border:1px solid var(--line);border-radius:16px;padding:clamp(10px,2vw,22px);overscroll-behavior:contain}
+#llm-log[open]{display:flex;flex-direction:column;gap:9px}
+#llm-log::backdrop{background:#120e10cf}
+#llm-log .log-bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#log-title{margin:0 auto 0 0;font:24px Georgia,serif}
+#llm-log button,#log-picker{padding:8px clamp(7px,1vw,14px);min-height:40px;font-size:13px}
+#llm-log button[aria-pressed=true]{background:var(--peach);color:#271f20}
+#log-save{margin-left:auto}
+#log-picker{width:100%;color:inherit;background:#181517;border:1px solid var(--line);border-radius:10px}
+#log-state,#llm-log small{font-size:12px;color:var(--quiet);overflow-wrap:anywhere}
+#log-content{margin:0;flex:1;min-height:90px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#181517;border-radius:10px;padding:12px;font:13px/1.55 monospace;user-select:text;overscroll-behavior:contain}
+#llm-log>*:not(pre){flex-shrink:0}

@@ -71,6 +71,7 @@ function controls(){
   phoneControls();
   memoryControls();
   resetControls();
+  modelLogControls();
   layoutControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
@@ -1553,7 +1554,7 @@ function resetControls(){
     status.textContent='Reset unconfirmed. Refresh to check before trying again.';
   }
   button.onclick=async()=>{
-    if(!confirm('Reset the resident? This permanently clears all Room messages, memories, learned routines, pending actions and model context. The room, appearance, photos, phone and accounts stay intact. This cannot be undone.'))return;
+    if(!confirm('Reset the resident? This permanently clears all Room messages, memories, LLM logs, learned routines, pending actions and model context. The room, appearance, photos, phone and accounts stay intact. This cannot be undone.'))return;
     button.disabled=true;
     let ticket;
     try{
@@ -1613,4 +1614,118 @@ function layoutControls(){
   let saved;
   try{saved=localStorage.getItem(pref)}catch{}
   select(saved);
+}
+
+function modelLogControls(){
+  const modal=$('#llm-log'),picker=$('#log-picker'),out=$('#log-content'),status=$('#log-state');
+  const save=$('#log-save'),raw=$('#log-raw'),refresh=$('#log-refresh');
+  let calls=[],field='request',exact=false,revision=0,session=0;
+  const call=async(args={})=>(await api('/api/memory',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'model-log',...args})})).json();
+  const label=c=>[new Date(c.started*1000).toLocaleString(),c.kind,
+    c.error|| (c.elapsed==null?'Running':c.status+' · '+c.elapsed+' ms')].join(' · ');
+  async function read(c,field,valid){
+    const length=field==='request'?c.inputBytes:c.outputBytes;
+    if(length==null)return null;
+    const data=new Uint8Array(length);
+    for(let offset=0;offset<length;){
+      if(!valid())throw Error('Cancelled');
+      const r=await call({id:c.id,field,offset});
+      if(!r.bytes)throw Error('Expired');
+      const bytes=atob(r.bytes);
+      for(let i=0;i<bytes.length;i++)data[offset++]=bytes.charCodeAt(i);
+    }
+    return new TextDecoder().decode(data);
+  }
+  function readable(text){
+    try{
+      return JSON.stringify(JSON.parse(text),(k,v)=>{
+        if(typeof v!=='string')return v;
+        if(v.startsWith('data:image/'))return '[Image embedded · switch to Raw for full data]';
+        if(k==='content'||k==='text'){
+          try{return JSON.parse(v)}catch{}
+        }
+        return v;
+      },2);
+    }catch{return text}
+  }
+  async function show(){
+    const ticket=++revision,valid=()=>ticket===revision&&modal.open;
+    const c=calls.find(c=>String(c.id)===picker.value);
+    out.textContent='';
+    if(!c){status.textContent='No calls recorded yet. Refresh after the next model request.';return}
+    status.textContent='Loading…';
+    try{
+      const text=await read(c,field,valid);
+      if(!valid())return;
+      status.textContent=c.model+' · '+(c.inputBytes||0)+' bytes in · '+(c.outputBytes||0)+' bytes out'+
+        (c.error?' · '+c.error:'')+(c.status?' · HTTP '+c.status:'');
+      out.textContent=text==null?(c.error?'No response body received.':'Waiting for response. Refresh to check.'):
+        exact?text:readable(text);
+      out.scrollTop=0;
+    }catch{if(valid())status.textContent='Could not load this entry. Refresh the list.'}
+  }
+  async function load(){
+    const current=++session;
+    ++revision;
+    refresh.disabled=true;
+    save.disabled=true;
+    status.textContent='Loading calls…';
+    try{
+      const previous=picker.value, result=await call();
+      if(current!==session)return;
+      calls=result.calls;
+      picker.replaceChildren(...calls.map(c=>new Option(label(c),String(c.id))));
+      if(calls.some(c=>String(c.id)===previous))picker.value=previous;
+      save.disabled=!calls.length;
+      void show();
+    }catch{if(current===session)status.textContent='Unable to load the LLM log.'}
+    finally{if(current===session)refresh.disabled=false}
+  }
+
+  function choose(next){
+    field=next;
+    $('#log-in').setAttribute('aria-pressed',String(next==='request'));
+    $('#log-out').setAttribute('aria-pressed',String(next==='response'));
+    void show();
+  }
+  $('#open-log').onclick=()=>{modal.showModal();void load()};
+  $('#log-close').onclick=()=>modal.close();
+  modal.onclose=()=>{
+    ++session;++revision;calls=[];picker.replaceChildren();out.textContent=status.textContent='';
+    save.textContent='Save JSONL';
+  };
+  refresh.onclick=load;
+  picker.onchange=show;
+  $('#log-in').onclick=()=>choose('request');
+  $('#log-out').onclick=()=>choose('response');
+  raw.onclick=()=>{
+    exact=!exact;
+    raw.setAttribute('aria-pressed',String(exact));
+    void show();
+  };
+  save.onclick=async()=>{
+    const current=session,valid=()=>modal.open&&session===current;
+    refresh.disabled=save.disabled=true;
+    try{
+      const lines=[];
+      for(const c of [...calls].reverse()){
+        save.textContent=(lines.length+1)+' / '+calls.length;
+        const request=await read(c,'request',valid),response=await read(c,'response',valid);
+        if(!valid())return;
+        lines.push(new Blob([JSON.stringify({...c,request,response})+'\n']));
+      }
+      const a=document.createElement('a');
+      a.download='Room-LLM-'+Date.now()+'.jsonl';
+      const href=URL.createObjectURL(new Blob(lines,{type:'application/x-ndjson'}));
+      a.href=href;document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(href),60000);
+    }catch{if(valid())status.textContent='Export incomplete. Refresh and try again.'}
+    finally{
+      if(valid()){
+        save.textContent='Save JSONL';
+        refresh.disabled=save.disabled=false;
+      }
+    }
+  };
 }

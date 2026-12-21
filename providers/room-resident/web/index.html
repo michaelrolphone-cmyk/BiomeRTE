@@ -227,7 +227,7 @@
   </div>
   <div id="notes"></div>
 </section>
-<section id="info" hidden><dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small></section>
+<section id="info" hidden><button id="open-log" type="button">Open LLM log</button><dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small></section>
 </aside>
 </div>
 </main>
@@ -311,4 +311,19 @@
   }
   bootRoom().catch(()=>{document.getElementById('load-error').hidden=false});
 </script>
+<dialog id="llm-log" aria-labelledby="log-title">
+  <div class="log-bar"><h2 id="log-title">LLM log</h2>
+    <button id="log-refresh">Refresh</button><button id="log-close">Close</button></div>
+  <small>Owner only · Last 250 calls or 128 MiB. Includes private messages and images. Reset clears this log.</small>
+  <select id="log-picker" aria-label="Model call"></select>
+  <div class="log-bar">
+    <button id="log-in" aria-pressed="true">Input</button>
+    <button id="log-out" aria-pressed="false">Output</button>
+    <button id="log-raw" aria-pressed="false">Raw</button>
+    <button id="log-save">Save JSONL</button>
+  </div>
+  <div id="log-state" role="status"></div>
+  <pre id="log-content" tabindex="0"></pre>
+</dialog>
+
 </body></html>

@@ -71,9 +71,12 @@ def read_config(data):
 def _complete(body,headers):
     req=Request('http://127.0.0.1:1234/v1/chat/completions',headers=headers,
                 data=json.dumps(body).encode())
-    with LOCAL.open(req,timeout=95) as response: result=json.load(response)
-    if result.get('model',body['model'])!=body['model']: raise ValueError('unexpected instance')
-    return parse(result['choices'][0]['message']['content'])
+    import model_log
+    def decode(raw):
+        result=json.loads(raw)
+        if result.get('model',body['model'])!=body['model']: raise ValueError('unexpected instance')
+        return parse(result['choices'][0]['message']['content'])
+    return model_log.complete(LOCAL,req,body['model'],decode)
 
 # Even narrowly scoped inference (a single phone field or a pose correction)
 # keeps this private sensory context. Never copy the rest of the room into it.
@@ -109,7 +112,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     body['messages']=[dict(role='system',content=guide+PRESENTATION),
                       dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
     if service:
-        # Only counts and measurement availability survive this request.
+        # Public telemetry contains only counts and measurement availability.
         # Record a submission separately from a completed model response.
         counts=service.brain.get('appearance',{})
         regions=len(fit.get('millimetres',{}))
@@ -120,7 +123,12 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
             measuredHair=counts.get('measuredHair',0)+measured,
             last=dict(time=time.time(),kind=kind,regions=regions,hairMeasured=measured,
                       adjusting=fit.get('status')=='adjusting',fitStatus=fit.get('status')))
-    reply=_complete(body,headers)
+    import model_log
+    token=model_log.context.set((getattr(service,'data',None),kind))
+    try:
+        reply=_complete(body,headers)
+    finally:
+        model_log.context.reset(token)
     if service:
         service.brain['appearance']['completed']+=1
     return reply
