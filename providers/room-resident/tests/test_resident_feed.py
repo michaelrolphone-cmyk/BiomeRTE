@@ -96,3 +96,17 @@ class PersonalFeed(unittest.TestCase):
         self.assertIn('Sophia',compact[0]['content'])
         self.assertEqual(compact[1]['content'][1]['type'],'image_url')
         self.assertEqual(json.loads(compact[1]['content'][0]['text'])['conversation'],[7,8,9,10,11])
+
+    def test_live_like_receipt(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))
+        self.run_step('tap')
+        self.screen(*(n for n in clip() if n['label']!='Like'),node('Video liked',925,426),node('gl_',925,426))
+        self.run_step()
+        self.assertEqual(self.run_step('tap')['y'],345)
+
+    def test_uncertain_receipt_does_not_repeat_or_lose_other_choices(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))
+        feed.advance(self.w,self.w.s['phoneTask'],self.now,'Unconfirmed like',True)
+        self.assertEqual(self.run_step('tap')['y'],345)

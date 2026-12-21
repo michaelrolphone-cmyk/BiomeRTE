@@ -310,7 +310,7 @@ def _search(r, nodes):
 # Keep the accepted controls tight. E.g. Save video downloads a file, and
 # "likes" is a statistic. Neither is a request to change a feed toggle.
 ACTIONS = {
-    'like': (r'like(?: (?:this )?video)?', r'liked|unlike(?: video)?|remove like'),
+    'like': (r'like(?: (?:this )?video)?', r'video liked|liked|unlike(?: video)?|remove like'),
     'save': (r'add to favou?rites|favou?rite|bookmark', r'saved|bookmarked|favou?rited|'
              r'remove from favou?rites|remove bookmark'),
     'follow': (r'follow(?: back| creator| user)?', r'following|unfollow|requested|friends'),

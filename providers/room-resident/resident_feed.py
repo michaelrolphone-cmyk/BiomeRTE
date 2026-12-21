@@ -88,6 +88,14 @@ def apply_choice(w,now,seen,result):
 
 def advance(w,t,now,outcome,failed=False):
     w.journal(now,'For You · '+outcome)
+    # An uncertain receipt consumes just that choice. A different helper
+    # still needs a live matching video and its own unambiguous control.
+    if failed and t['remaining']:
+        ui=w.device.current(now)
+        current=options(ui)
+        if current and current['item']==t['routine']['item'] and current['package']==t['package']:
+            t['remaining']=[r for r in t['remaining'] if r['kind'] in current['controls']]
+            failed=False
     if not failed and t['remaining']:
         t['routine']=t['remaining'].pop(0)
         for key in ('waitSince','proof','due','uncertainInput','verifyOnly'):t.pop(key,None)
