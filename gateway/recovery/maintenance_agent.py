@@ -29,7 +29,8 @@ def exchange(body):
     request = Request(CONF['origin'] + '/maintenance/device', json.dumps(body).encode(),
                       {'Authorization':'Bearer ' + KEY, 'Content-Type':'application/json',
                        'User-Agent':'BiomeRTE-Independent-Maintenance/1'})
-    with urlopen(request) as response:
+    # Bound socket inactivity, including response reads. Command runtime is unlimited.
+    with urlopen(request, timeout=10) as response:
         return json.loads(response.read())
 
 
@@ -75,19 +76,46 @@ def start_job(job):
     return True
 
 
-while True:
-    try:
-        with LOCK:
-            completed = list(DB.execute("SELECT id,result FROM commands WHERE state IN ('succeeded','failed','uncertain')"))
-        for identifier, result in completed:
-            exchange({'operation':'complete','id':identifier,'result':json.loads(result)})
+def poll():
+    for job in exchange({'operation':'poll'})['jobs']:
+        # A lost reply may cause the gateway to deliver a claimed ID again.
+        start_job(job)
+
+
+def report_completed():
+    with LOCK:
+        pending = list(DB.execute("SELECT id FROM commands WHERE state IN ('succeeded','failed','uncertain')"))
+    for (identifier,) in pending:
+        try:
+            with LOCK:
+                saved, = DB.execute('SELECT result FROM commands WHERE id=?',(identifier,)).fetchone()
+            result = json.loads(saved)
+            canonical = json.dumps(result, sort_keys=True, separators=(',', ':'),
+                                   ensure_ascii=True, allow_nan=False).encode('ascii')
+            ack = exchange({'operation':'complete','id':identifier,'result':result})
+            if (ack.get('accepted') is not True or ack.get('id') != identifier
+                    or ack.get('host') != CONF['host']
+                    or ack.get('result_sha256') != hashlib.sha256(canonical).hexdigest()):
+                raise ValueError('Maintenance result acknowledgement mismatch')
             with LOCK:
                 DB.execute("UPDATE commands SET state='reported' WHERE id=?",(identifier,))
                 DB.commit()
-        jobs = exchange({'operation':'poll'})['jobs']
-        for job in jobs:
-            start_job(job)
-    except Exception as error:
-        # Never print credentials, request bodies or command output to launchd logs.
-        print('maintenance transport retry: '+type(error).__name__,flush=True)
-    time.sleep(1)
+        except Exception as error:
+            # Retry this exact saved result on the next pass. Keep other IDs moving.
+            print('maintenance result retry: '+type(error).__name__,flush=True)
+
+
+def run_forever(action):
+    while True:
+        try:
+            action()
+        except Exception as error:
+            # Never print credentials, request bodies or command output to launchd logs.
+            print('maintenance transport retry: '+type(error).__name__,flush=True)
+        time.sleep(1)
+
+
+if __name__ == '__main__':
+    # A slow or rejected result must never block polling for recovery commands.
+    threading.Thread(target=run_forever, args=(report_completed,), daemon=True).start()
+    run_forever(poll)

@@ -6,6 +6,7 @@ simulated; no controller, enrollment, network or physical service is contacted.
 import ast
 import base64
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.request import Request
 
 ROOT = Path(__file__).resolve().parents[1]
 RECOVERY = ROOT/'gateway'/'recovery'
@@ -46,13 +48,14 @@ class MaintenanceAgentTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.home = Path(self.folder.name)
-        self.db = sqlite3.connect(':memory:')
+        self.db = sqlite3.connect(':memory:', check_same_thread=False)
         self.db.execute('CREATE TABLE commands(id TEXT PRIMARY KEY,state TEXT,result TEXT)')
         self.popen = Mock(side_effect=self.process)
         tree = ast.parse(AGENT.read_text())
-        functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)
-                                     and n.name in ('execute', 'save_result', 'start_job')], type_ignores=[])
+        functions = ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef)], type_ignores=[])
         self.scope = dict(HOME=self.home, DB=self.db, LOCK=threading.RLock(), hashlib=hashlib,
+                          CONF={'origin':'https://example.invalid', 'host':'mac'}, KEY='a'*64,
+                          Request=Request, urlopen=Mock(),
                           json=json, subprocess=SimpleNamespace(Popen=self.popen),
                           threading=SimpleNamespace(Thread=InlineThread))
         exec(compile(functions, str(AGENT), 'exec'), self.scope)
@@ -110,6 +113,96 @@ class MaintenanceAgentTests(unittest.TestCase):
             self.db.execute('INSERT INTO commands VALUES(?,?,?)', (state, state, '{}'))
             self.assertFalse(self.scope['start_job']({'id': state, 'argv': ['/bin/echo', 'test']}))
         self.popen.assert_not_called()
+
+    @staticmethod
+    def ack(body):
+        canonical = json.dumps(body['result'], sort_keys=True, separators=(',', ':')).encode('ascii')
+        return {'accepted': True, 'host': 'mac', 'id': body['id'],
+                'result_sha256': hashlib.sha256(canonical).hexdigest()}
+
+    def test_socket_timeout_reconnects_and_redelivery_does_not_reexecute(self):
+        job = {'id': 'job', 'argv': ['/bin/echo', 'test']}
+        operations = []
+
+        def send(request, *, timeout):
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 30)
+            body = json.loads(request.data)
+            operations.append(body['operation'])
+            if len(operations) == 1:
+                raise TimeoutError('poll stalled')
+            reply = {'jobs':[job]} if body['operation'] == 'poll' else self.ack(body)
+            return BytesIO(json.dumps(reply).encode())
+
+        self.scope['urlopen'].side_effect = send
+        self.scope['time'] = SimpleNamespace(sleep=Mock(side_effect=[None, StopIteration]))
+        with patch('builtins.print') as log, self.assertRaises(StopIteration):
+            self.scope['run_forever'](self.scope['poll'])
+        self.assertNotIn('poll stalled', str(log.call_args_list))
+        self.scope['poll']()
+        self.scope['report_completed']()
+        self.assertEqual(operations, ['poll', 'poll', 'poll', 'complete'])
+        self.assertEqual(self.result()[0], 'reported')
+        self.popen.assert_called_once()
+
+    def test_hung_result_does_not_hold_poll_lock_and_lost_ack_retries_only_result(self):
+        pending, release = threading.Event(), threading.Event()
+        self.db.execute("INSERT INTO commands VALUES('old','uncertain',?)",
+                        (json.dumps({'state':'uncertain', 'reason':'incomplete 🗂'}),))
+        jobs = [{'id': identifier, 'argv': ['/bin/echo', 'test']} for identifier in ('old', 'new')]
+        reports = []
+
+        def send(body):
+            if body['operation'] == 'poll':
+                return {'jobs':jobs}
+            reports.append(body)
+            if len(reports) == 1:
+                pending.set()
+                if not release.wait(3):
+                    return self.ack(body)
+                raise TimeoutError('lost ack')
+            return self.ack(body)
+
+        self.scope['exchange'] = send
+        worker = threading.Thread(target=self.scope['report_completed'])
+        with patch('builtins.print') as log:
+            worker.start()
+            try:
+                self.assertTrue(pending.wait(3))
+                self.scope['poll']()
+                self.assertEqual(self.result('new')[0], 'succeeded')
+            finally:
+                release.set()
+                worker.join(3)
+            self.assertFalse(worker.is_alive())
+            self.assertNotIn('lost ack', str(log.call_args_list))
+        self.assertEqual(self.result('old')[0], 'uncertain')
+        self.scope['poll']()
+        self.scope['report_completed']()
+        self.assertEqual([r for r in reports if r['id']=='old'], [reports[0], reports[0]])
+        for identifier in ('old', 'new'):
+            self.assertEqual(self.result(identifier)[0], 'reported')
+        self.popen.assert_called_once()
+
+    def test_bad_result_ack_preserves_original_and_later_completions_progress(self):
+        for identifier in ('first', 'second'):
+            self.scope['start_job']({'id':identifier, 'argv':['/bin/echo', 'test']})
+        original = self.result('first')
+        for mismatched in ({'accepted':False}, {'id':'other'}, {'host':'other'}, {'result_sha256':'0'*64}):
+            with self.subTest(mismatched=mismatched), patch('builtins.print'):
+                def send(body):
+                    ack = self.ack(body)
+                    if body['id'] == 'first':
+                        ack.update(mismatched)
+                    return ack
+                self.scope['exchange'] = send
+                self.scope['report_completed']()
+                self.assertEqual(self.result('first'), original)
+                self.assertEqual(self.result('second')[0], 'reported')
+        self.scope['exchange'] = self.ack
+        self.scope['report_completed']()
+        self.assertEqual(self.result('first'), ('reported', original[1]))
+        self.assertEqual(self.popen.call_count, 2)
 
     def test_restart_marks_only_running_rows_uncertain_without_launching_a_command(self):
         (self.home/'config.json').write_text(json.dumps({'origin': 'https://example.invalid', 'host': 'mac'}))
