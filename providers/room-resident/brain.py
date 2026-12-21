@@ -460,6 +460,15 @@ def deliberate(config,obs,service,frame):
             body=dict(model=instance,temperature=.2,max_tokens=tokens,stream=False,reasoning_effort='none',
                       response_format=dict(type='json_schema',json_schema=dict(name=name,schema=spec)))
             return _infer(body,headers,guide,state,name,service,images)
+        if g.get('goal') and g.get('incoming') and not g.get('closed'):
+            # Classify owner evidence separately from old attempts, app state
+            # and action selection. It can end work but never issue an action.
+            body=dict(model=instance,temperature=0,max_tokens=320,stream=False,reasoning_effort='none',
+                      response_format=dict(type='json_schema',json_schema=dict(name='owner_report',schema=purpose.REPORT_SCHEMA)))
+            report=_infer(body,headers,purpose.OWNER_REPORT,
+                          {k:g.get(k) for k in ('goal','instructions','incoming')},'owner_report',service)
+            settled=purpose.owner_report(g,report)
+            if settled:return settled,True,'Owner confirmed completion'
         p=ask('plan',purpose.PLAN,purpose.plan_schema(actions,g['incoming']),650)
         issue=purpose.validate(g,p,actions,frame)
         if issue:return p,False,issue
@@ -891,7 +900,7 @@ def loop(service):
                 seen=world.latest()
                 current=world.s.get('purpose') or {}
                 if seen==world.s['readThrough'] and (not current or current['phase'] in ('done','cancelled')):
-                    autonomous=purpose.fresh()
+                    autonomous=dict(purpose.fresh(),history=current.get('history',[])[-12:])
                     prior=current if current.get('ids') else current.get('previous')
                     if prior:autonomous['previous']=prior
                     world.s['purpose']=autonomous

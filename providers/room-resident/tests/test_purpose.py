@@ -298,3 +298,49 @@ class Purpose(unittest.TestCase):
         self.assertEqual(context['measuredSupportsNow'],dict(item='rug'))
         self.assertNotIn('conversation',context)
         self.assertNotIn('old guess',str(context))
+
+    def test_owner_handled_without_attempt_and_new_assignment(self):
+        self.assign()
+        s=self.w.s
+        g=s['purpose']
+        g['goal']='Set up the room'
+        g['attempts']=0
+        self.read('I took care of the room. Practice balance now.')
+        obs=self.w.observe(self.now)
+        report=dict(settled=True,quote='I took care of the room.',more=True)
+        with patch.object(brain,'_complete',return_value=report) as call:
+            p,approved,reason=brain.deliberate(dict(model='local',slot=False),obs,None,b'unrelated')
+        self.assertEqual(call.call_count,1)
+        self.assertTrue(approved)
+        purpose.apply(s,p,reason,self.now,self.w.vault)
+        view=purpose.context(self.w)
+        self.assertEqual(view['incoming'],['Practice balance now.'])
+        self.assertEqual(view['history'][-1]['by'],'owner')
+        self.assertNotIn('goal',view)
+        self.assertEqual(view['instructions'],[])
+        self.apply()
+        self.assertEqual(purpose.context(self.w)['instructions'],['Practice balance now.'])
+
+    def test_settlement_preserves_queue_and_new_phone_controller(self):
+        g=dict(purpose.fresh(),goal='First',ids=[1],incoming=[2],later=[dict(purpose.fresh(),goal='Second',ids=[1])])
+        s=dict(purpose=g,phoneTask=dict(status='active',request=2))
+        purpose.apply(s,dict(change='settled',index=0,remainder='New work'),'',10)
+        self.assertEqual(s['purpose']['goal'],'Second')
+        self.assertEqual(s['phoneTask']['status'],'active')
+        self.assertEqual(s['purpose']['incoming'],[2])
+
+    def test_owner_only_retires_stale_retry_without_claiming_success(self):
+        g=dict(purpose.fresh(),goal='First',ids=[1],incoming=[2])
+        s=dict(purpose=g,phoneTask=dict(status='blocked',request=1,proof={'id':3}))
+        purpose.apply(s,dict(change='settled',index=0,remainder=''),'',10)
+        self.assertEqual(s['purpose']['phase'],'done')
+        self.assertEqual(s['purpose']['ids'],[])
+        self.assertEqual(s['phoneTask']['status'],'cancelled')
+        self.assertNotIn('proof',s['phoneTask'])
+        self.assertFalse(s['purpose']['verified'])
+
+    def test_unattributed_or_partial_report_does_not_close(self):
+        g=dict(incoming=['I only did the first part.'])
+        self.assertIsNone(purpose.owner_report(g,dict(settled=False)))
+        with self.assertRaises(ValueError):
+            purpose.owner_report(g,dict(settled=True,quote='I finished it',more=False))
