@@ -507,7 +507,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     if (observation.get('purpose') or {}).get('avoid'):
         rejected=observation['purpose']['avoid']
         options=observation['available']
-        if rejected in options and len(options)>1 and rejected not in ('phone','read','phone_result','wait'):
+        if rejected in options and len(options)>1 and rejected not in ('phone','read','phone_result','wait','ring_light'):
             observation=dict(observation,available={k:v for k,v in options.items() if k!=rejected})
     content=[]
     if config['vision'] and eyes:
@@ -632,6 +632,9 @@ Return JSON with action, target, intent, text (empty), remainingGoal and relevan
     if observation.get('purpose'):
         if observation['purpose'].get('needed') and 'ring_light' in actions:
             schema['required'].append('on')
+            schema['properties'].pop('support',None)
+            if observation['purpose'].get('lightReady') and 'photo' in actions:
+                guide+=' Light is already on. Use the front camera now if framing is ready.'
             guide+=' Include on as the desired ring light power state. For a lit selfie use true.'
         schema['properties']['remainingGoal']={'type':'string'}
         schema['required'].append('remainingGoal')

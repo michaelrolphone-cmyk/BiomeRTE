@@ -230,7 +230,9 @@ def resolve_settings(s,d):
     if (d.get('action')!='ring_light' or d.get('target')!='set'
             or not (s.get('purpose') or {}).get('lit')):return d
     light=s.get('ringLight') or {}
-    result=dict(d)
+    # 'set' changes parameters only. Optional placement fields belong to
+    # 'move'; a decoder emitting them must not move the light or lose power.
+    result={k:v for k,v in d.items() if k not in ('support','x','z')}
     result.setdefault('on',True)
     if not light.get('brightness'):result.setdefault('brightness',65)
     if not result['on'] or result.get('brightness',1)==0:

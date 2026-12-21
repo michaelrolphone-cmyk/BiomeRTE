@@ -194,3 +194,9 @@ class Purpose(unittest.TestCase):
         self.w.s['purpose']=None
         purpose.restore(self.w)
         self.assertTrue(self.w.s['purpose']['lit'])
+
+    def test_decoder_emits_move_fields_on_set(self):
+        state=dict(ringLight=dict(on=False,brightness=65))
+        purpose.read(state,1,'Take a selfie with the ring light')
+        action=dict(action='ring_light',target='set',on=True,brightness=65,support='floor',x=1,z=1)
+        self.assertEqual(purpose.resolve_settings(state,action),dict(action='ring_light',target='set',on=True,brightness=65))
