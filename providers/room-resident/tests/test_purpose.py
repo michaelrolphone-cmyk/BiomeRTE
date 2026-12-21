@@ -195,9 +195,60 @@ class Purpose(unittest.TestCase):
         self.assertEqual(g['later'][0]['goal'],'Practice')
         self.assertEqual(g['goal'],'Build friendships')
 
+    def test_reply_gets_a_turn_despite_repeated_rejections(self):
+        self.w.s['phoneTask']=None
+        self.read('Any progress?')
+        g=self.w.s['purpose']
+        purpose.rejected(self.w.s,dict(action='look'),'Missing evidence')
+        before=json.loads(json.dumps(g))
+        svc=self.service
+        svc.data=self.folder
+        svc.eye_revision=None
+        svc.display=lambda now:None
+        svc.stop=fixtures.Mock()
+        svc.stop.wait.side_effect=[False,True]
+        with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
+                patch.object(brain,'_complete',return_value=dict(text='Still working on it.',feedFeedback='')) as infer:
+            brain.loop(svc)
+        self.assertEqual(infer.call_count,1)
+        a=self.w.s['activity']
+        self.assertEqual(a['action'],'text')
+        self.now+=5
+        self.w.phone(self.now)
+        self.w.ack(dict(id=a['id'],ok=True,text=a['text']),self.now)
+        self.assertEqual(before,g)
+        self.assertFalse(brain.reply_due(self.w.observe(self.now)))
+
+    def test_clarification_preserves_controller_and_discards_obsolete_preview(self):
+        t=self.assign()
+        self.read('Try a different approach.')
+        g=self.w.s['purpose']
+        g.update(media=dict(id='old'),condition='obsolete')
+        obs,frame=brain.planning_scope(self.w.observe(self.now),b'old')
+        self.assertIsNone(frame)
+        self.assertNotIn('media',obs['purpose'])
+        self.assertNotIn('condition',obs['purpose'])
+        self.assertIn('media',g)
+        self.apply(change='refine',next='look')
+        self.assertEqual(t['status'],'active')
+        self.assertIs(t,self.w.s['phoneTask'])
+
+    def test_bad_completion_extraction_cannot_block_or_cancel_work(self):
+        self.assign()
+        self.read('I said keep trying.')
+        obs=self.w.observe(self.now)
+        report=dict(settled=True,quote='I said keep trying.',more=True)
+        with patch.object(brain,'_complete',side_effect=[report,self.proposal(change='cancel'),
+                          dict(stop=False,quote='')]) as call:
+            p,ok,reason=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+        self.assertFalse(ok)
+        self.assertIn('withdrawal',reason)
+        self.assertEqual(call.call_count,3)
+        self.assertIsNone(purpose.owner_report(obs['purpose'],dict(report,speechAct='instruction',more=False)))
+
     def test_rejected_plan_never_reaches_actuator(self):
         self.w.s['phoneTask']=None
-        self.read('Let’s do something for balance.')
+        self.read('Let’s do something for balance. Do not reply.')
         svc=self.service
         svc.data=self.folder
         svc.eye_revision=None
