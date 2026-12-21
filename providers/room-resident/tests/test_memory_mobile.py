@@ -68,6 +68,18 @@ frame.onload = async () => {
     write(revised);
     hitSave().click();
     await until(() => !dialog.open && find('#notes article p')?.textContent === revised, 'save-readback');
+    const reset = find('#reset-resident');
+    reset.scrollIntoView({block:'center'});
+    const box = reset.getBoundingClientRect();
+    check(d.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===reset, 'reset-covered');
+    let asked=0;
+    w.confirm=()=>{asked++;return false};
+    reset.click();
+    check(asked===1 && !reset.disabled, 'reset-cancel');
+    w.confirm=()=>true;
+    reset.click();
+    await until(()=>w.sessionStorage.getItem('room-reset-ticket'), 'reset-request');
+    await until(()=>find('#reset-progress').textContent.includes('Restarting'), 'reset-progress');
     document.body.dataset.result = 'mobile-memory-passed';
   } catch (e) { document.body.dataset.result = String(e.message).slice(0,100); }
 };
@@ -123,6 +135,8 @@ class MobileMemory(unittest.TestCase):
                     httpd.shutdown()
             marker = result.stdout.partition(b'data-result="')[2].partition(b'"')[0]
             self.assertEqual(marker, b'mobile-memory-passed')
+            self.assertTrue(resident.stop.is_set())
+            self.assertEqual(json.loads((resident.data/'reset.json').read_text())['status'], 'pending')
             with world.lock:
                 self.assertEqual([n['note'] for n in world.vault.search()],
                                  ['in 2026 reach 1000 followers'])

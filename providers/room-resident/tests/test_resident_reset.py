@@ -1,0 +1,101 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch, MagicMock
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import server
+import resident_reset as reset
+
+
+class ResetTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.data = Path(temp.name)
+        self.start()
+
+    def start(self):
+        self.app = server.Resident(self.data)
+        self.http = server.Server(self.app, 0)
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.http.shutdown()
+        self.http.server_close()
+        self.app.world.db.close()
+
+    def post(self, role='owner', **body):
+        url = 'http://127.0.0.1:%s/api/memory' % self.http.server_port
+        headers = {'Authorization': 'Bearer ' + self.app.keys[role],
+                   'Content-Type': 'application/json'}
+        with urlopen(Request(url, json.dumps(body).encode(), headers), timeout=5) as r:
+            return json.load(r)
+
+    def test_owner_restart(self):
+        w = self.app.world
+        with w.db:
+            w.s.update(turns=4, intent='old', phoneTask={'old': True}, readThrough=1)
+            w.persist()
+            w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','old',1)")
+            w.db.execute("INSERT INTO journal(note,stamp) VALUES('old',1)")
+            w.db.execute("INSERT INTO memories(note,stamp) VALUES('old',1)")
+            w.db.execute("INSERT INTO photos VALUES('kept',X'01','renderer')")
+            w.vault._remember('old memory', 1)
+        w.vault.export()
+        ticket = self.post(operation='reset-status')['challenge']
+        body = dict(operation='reset-resident', confirm=ticket)
+        for role in ('coach','renderer','phone'):
+            with self.assertRaises(HTTPError):
+                self.post(role, **body)
+        self.assertEqual('invalid', self.post(operation='reset-resident')['status'])
+        self.assertFalse(self.app.stop.is_set())
+        self.assertEqual('pending', self.post(**body)['status'])
+        self.assertTrue(self.app.stop.is_set())
+        self.tearDown()
+        with patch.object(reset, 'cold_start') as cold:
+            reset.resume(self.data)
+            reset.resume(self.data)
+            cold.assert_called_once()
+        self.start()
+        self.assertEqual('complete', self.post(operation='reset-status')['status'])
+        self.assertEqual('invalid', self.post(**body)['status'])
+        w = self.app.world
+        for t in reset.TABLES:
+            if t != 'vault_files':
+                self.assertFalse(w.db.execute('SELECT 1 FROM '+t).fetchone(), t)
+        self.assertEqual((0,0,''), (w.s['turns'],w.s['readThrough'],w.s['intent']))
+        self.assertFalse(w.s.get('phoneTask'))
+        self.assertTrue(w.db.execute('SELECT 1 FROM photos').fetchone())
+        self.assertFalse(list((self.data/'Memory').glob('Note-*.md')))
+
+
+    def test_cold_start(self):
+        runtime = MagicMock()
+        module = MagicMock()
+        module.ModelRuntime.return_value = runtime
+        runtime.slot.return_value.__enter__.return_value = 'qwen3.5-9b'
+        runtime.models.models.return_value = []
+        with patch.dict(sys.modules, model_runtime=module), patch.object(sys, 'path', sys.path.copy()):
+            reset.cold_start(self.data)
+            runtime.models.lm.assert_called_once_with('/api/v1/models/unload', {'instance_id':'qwen3.5-9b'})
+            runtime.models.select.assert_called_once_with('qwen3.5-9b')
+            runtime.models.models.return_value = [{'loaded_instances':[{'id':'qwen3.5-9b'}]}]
+            with self.assertRaises(RuntimeError):
+                reset.cold_start(self.data)
+
+    def test_failure(self):
+        reset.record(self.data, 'test', 'pending')
+        with patch.object(reset, 'cold_start', side_effect=RuntimeError), patch.object(reset, 'clear_history') as wipe, patch('traceback.print_exc'):
+            reset.resume(self.data)
+            wipe.assert_not_called()
+        self.assertEqual('failed', reset.read(self.data)['status'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -283,3 +283,8 @@ body:has(#note-dialog[open]){overflow:hidden}
 #style-practice h3{border-top:1px solid var(--line);margin-top:17px;padding-top:14px}
 #movement-name{min-width:0;width:100%;font-size:16px}
 #practice-status{font-size:13px;color:var(--quiet);margin-bottom:12px;overflow-wrap:anywhere}
+
+#reset-resident{margin-top:8px;background:transparent;color:#ffb5ac;border:1px solid #995954;min-height:42px}
+#reset-resident:disabled{opacity:.6}
+#reset-progress{margin:8px 0;color:#ffe3d7;font-size:14px}
+#reset-progress:empty{display:none}

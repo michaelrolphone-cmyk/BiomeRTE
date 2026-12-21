@@ -70,6 +70,7 @@ function controls(){
   playControls();
   phoneControls();
   memoryControls();
+  resetControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
     gallery.setActive(tab==='roll');
@@ -1514,3 +1515,65 @@ async function mount(){
   }
 }
 start();
+
+function resetControls(){
+  const button=$('#reset-resident'), status=$('#reset-progress');
+  const call=async payload=>(await api('/api/memory',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
+  })).json();
+  const check=()=>call({operation:'reset-status'});
+  const marker='room-reset-ticket';
+  async function watch(ticket){
+    button.disabled=true;
+    status.textContent='Restarting the resident and reloading the model…';
+    for(let n=0;n<90;n++){
+      await wait(1500);
+      let job;
+      try{job=await check()}catch{continue}
+      if(job.ticket!==ticket || job.status==='pending')continue;
+      sessionStorage.removeItem(marker);
+      if(job.status==='complete'){
+        sessionStorage.setItem('room-reset-done','1');
+        location.reload();
+        return;
+      }
+      status.textContent='Reset failed. Some data may remain. Check the Mac and retry.';
+      button.disabled=false;
+      return;
+    }
+    status.textContent='Reset unconfirmed. Refresh to check before trying again.';
+  }
+  button.onclick=async()=>{
+    if(!confirm('Reset the resident? This permanently clears all Room messages, memories, learned routines, pending actions and model context. The room, appearance, photos, phone and accounts stay intact. This cannot be undone.'))return;
+    button.disabled=true;
+    let ticket;
+    try{
+      const job=await check();
+      ticket=job.status==='pending'?job.ticket:job.challenge;
+      if(!ticket)throw Error();
+      sessionStorage.setItem(marker,ticket);
+      if(job.status!=='pending'){
+        const result=await call({operation:'reset-resident',confirm:ticket});
+        if(result.status!=='pending'){
+          sessionStorage.removeItem(marker);
+          ticket=null;
+          throw Error();
+        }
+      }
+    }catch{
+      if(!ticket){
+        status.textContent='Reset could not start. Refresh and try again.';
+        button.disabled=false;
+        return;
+      }
+    }
+    await watch(ticket);
+  };
+  const pending=sessionStorage.getItem(marker);
+  if(pending)void watch(pending);
+  if(sessionStorage.getItem('room-reset-done')){
+    sessionStorage.removeItem('room-reset-done');
+    status.textContent='Reset complete. Memory and model context cleared.';
+    setTimeout(()=>$('[data-tab="memory"]').click(),0);
+  }
+}

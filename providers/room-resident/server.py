@@ -21,6 +21,7 @@ from urllib.parse import urlsplit, parse_qs
 
 import appearance
 import brain
+import resident_reset
 import performance
 from browser_page import owner_page
 import camera_roll as roll
@@ -789,6 +790,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,matches)
             if verb=='POST' and p=='/api/memory':
                 edit=self.data(8192)
+                if edit.get('operation') in ('reset-status','reset-resident'):
+                    return self.reply(200,resident_reset.handle(service,edit))
                 editor=edit.get('format')=='editor-v2'
                 if editor: del edit['format']
                 try:
@@ -850,6 +853,7 @@ def main():
         webbrowser.open('http://127.0.0.1:%d/#owner='%args.port+token(args.data,'owner'))
         return
     owner_page()
+    resident_reset.resume(args.data.resolve())
     app=Resident(args.data)
     server=Server(app,args.port)
     if not args.no_brain:
