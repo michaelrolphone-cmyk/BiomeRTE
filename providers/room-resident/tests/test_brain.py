@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 from pathlib import Path
-from threading import Lock, RLock
+from threading import RLock
 from types import SimpleNamespace
 import tempfile
 
@@ -94,48 +94,6 @@ class AppearanceTest(unittest.TestCase):
         self.assertEqual(counts['last']['kind'],'articulation')
         self.assertEqual(counts['last']['regions'],0)
         self.assertNotIn('Private intent',json.dumps(counts))
-
-    def test_sensor_refresh_leaves_world_free_and_uses_new_style_before_thinking(self):
-        w=self.service.world
-        w.lock=Lock()
-        self.obs.update(clothingFit={'status':'stale'},hairFit={'status':'unavailable'})
-        self.look=dict(outfit='Berry',hair='HairBraid',makeup='berry',expression='Rest')
-        hair=dict(self.measured['hairFit'],style='HairBraid')
-        def refresh():
-            self.assertTrue(w.lock.acquire(blocking=False))
-            try:
-                w.appearance.assert_not_called()
-                w.s.update(self.look,makeupStrokes=[{},{}])
-                w.appearance.return_value=dict(self.measured,hairFit=hair)
-            finally:
-                w.lock.release()
-        self.service.sense_ready=Mock(side_effect=refresh)
-        with patch.object(brain,'_complete',return_value=dict(action='wait')) as model:
-            brain.choose(self.cfg,self.obs,service=self.service)
-        self.service.sense_ready.assert_called_once_with()
-        prompt=self.payload(model.call_args)
-        self.assertEqual(prompt['hairFit'],hair)
-        self.assertEqual(prompt['clothingFit'],self.measured['clothingFit'])
-        self.assertEqual(prompt['makeupStrokeCount'],2)
-        self.assertEqual(prompt['outfitDescription'],brain.performance.WARDROBE['Berry'])
-
-    def test_sensor_timeout_keeps_only_last_known_readings_and_continues(self):
-        self.service.sense_ready=Mock(return_value=False)
-        stale=dict(clothingFit=dict(status='stale',ageSeconds=7,lastKnownMillimetres={'waist':{'at':[-10,0]}}),
-                   hairFit=dict(status='unavailable',ageSeconds=7,lastMeasured=self.measured['hairFit']))
-        self.service.world.appearance.return_value=stale
-        with patch.object(brain,'_complete',return_value=dict(action='wait')) as model:
-            brain.choose(self.cfg,self.obs,service=self.service)
-        self.service.sense_ready.assert_called_once_with()
-        model.assert_called_once()
-        prompt=self.payload(model.call_args)
-        guide=model.call_args.args[0]['messages'][0]['content']
-        for field in ('lastKnownMillimetres','lastMeasured','ageSeconds'):
-            self.assertIn(field,guide)
-        for field in stale:
-            self.assertEqual(prompt[field],stale[field])
-        counts=self.service.brain['appearance']
-        self.assertEqual((counts['completed'],counts['measuredFit'],counts['measuredHair']),(1,0,0))
 
     def test_failed_model_request_and_background_motion_do_not_cancel_other_work(self):
         self.service.world.s['silk']=True

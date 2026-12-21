@@ -20,7 +20,6 @@ class Echo(BaseHTTPRequestHandler):
         pass
 
     def handle_body(self):
-        self.server.participants.append(self.headers.get("X-Room-Participants"))
         self.server.requests.append((self.command, self.path, self.headers.get("X-Camera-Source"),
                                      self.rfile.read(int(self.headers.get("Content-Length", 0)))))
         self.send_response(200)
@@ -73,18 +72,14 @@ class PhoneTests(unittest.TestCase):
               relay,
               ThreadingHTTPServer(("127.0.0.1", 0), bridge.PhoneAPI) as phone):
             api.requests = []
-            api.participants = []
             relay.room_port = api.server_port
             phone.token, phone.camera = self.token, None
             for server in (api, relay, phone):
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 self.addCleanup(server.shutdown)
-            def fetch(method, path, data=None, token=self.token, participants=None):
+            def fetch(method, path, data=None, token=self.token):
                 c = http.client.HTTPConnection("127.0.0.1", phone.server_port, timeout=3)
-                headers = {"Authorization": "Bearer " + token, "X-Camera-Source": "renderer"}
-                if participants is not None:
-                    headers["X-Room-Participants"] = participants
-                c.request(method, path, data, headers)
+                c.request(method, path, data, {"Authorization": "Bearer " + token, "X-Camera-Source": "renderer"})
                 response = c.getresponse()
                 response.read()
                 c.close()
@@ -94,15 +89,12 @@ class PhoneTests(unittest.TestCase):
             self.assertEqual(fetch("GET", "/api/image/../secret"), 404)
             self.assertEqual(fetch("PUT", "/api/screen.png", b"fake"), 404)
             self.assertEqual(fetch("GET", "/api/phone"), 200)
-            self.assertEqual(fetch("PUT", "/api/capture/p1", b"image" * 70000, participants="1"), 200)
-            self.assertEqual(fetch("POST", "/api/ack", b"{}", participants="1"), 200)
-            self.assertEqual(fetch("GET", "/api/image/p1", participants="1"), 200)
-            self.assertEqual(fetch("GET", "/api/phone", participants="0"), 200)
-            self.assertEqual(fetch("GET", "/api/phone", participants="1"), 200)
+            self.assertEqual(fetch("PUT", "/api/capture/p1", b"image" * 70000), 200)
+            self.assertEqual(fetch("POST", "/api/ack", b"{}"), 200)
             phone.camera = bridge.Camera(self.token)
             self.assertEqual(fetch("GET", "/api/camera.jpg"), 503)
             self.assertEqual(fetch("PUT", "/api/capture/p2", b"stale"), 503)
-            self.assertEqual(api.participants, [None, None, None, None, None, "1"])
+            self.assertEqual(len(api.requests), 3)
             self.assertEqual(api.requests[1], ("PUT", "/api/capture/p1", "renderer", b"image" * 70000))
 
     def test_truncated_screen_cannot_be_published(self):

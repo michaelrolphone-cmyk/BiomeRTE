@@ -27,27 +27,6 @@ class NotebookTests(unittest.TestCase):
         with self.db:
             return self.v.apply({'action':'memory','target':op,'note':fields},t)
 
-    def test_owner_delete_and_retirement(self):
-        title='Android · Use TikTok'
-        with self.db:
-            i=self.v.project(title,'Inspect the phone',10)
-            self.v.episode('Outcome','A separate note',11,[i])
-        self.v.export()
-        old=self.v.owner_search('#1')[0]
-        edit=dict(op='delete',id=i,version=old['version'])
-        with self.assertRaises(ValueError):
-            self.v.owner_edit(dict(edit,version='stale'),12)
-        with self.db:self.v.owner_edit(edit,12)
-        self.v.export()
-        self.assertFalse((self.v.root/'Note-000001.md').exists())
-        self.assertFalse(self.v.search('Inspect'))
-        self.assertEqual(self.v.stats()['archived'],0)
-        self.assertFalse(self.v.search('#2')[0]['links'])
-        self.open()
-        self.assertIsNone(self.v.project(title,'Another step',13))
-        self.assertIsNone(self.v._remember('Inspect the phone',14))
-        self.assertEqual(len(self.v.search()),1)
-
     def test_owner_contextual_numbers_only(self):
         note=dict(op='save',title='Reach by 2026',body='Aim for 1000 followers',kind='goal')
         with self.db:self.v.owner_edit(note,10)

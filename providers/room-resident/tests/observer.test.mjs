@@ -9,12 +9,11 @@ const src=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
 const loop=src.slice(src.indexOf('function sceneStatus('),src.indexOf('function clearScreen()'));
 function player(){
   const img={removeAttribute(){this.src=null}}, status={}, view={},camera={dataset:{view:'follow'},classList:{toggle(){}}};
-  const world=Object.assign(new EventTarget(),{clientWidth:400,clientHeight:680,hidden:false});
   let listener,request,timer,seq=0;
   const revoked=[],gaps=[];
   const ctx={crypto:webcrypto,source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
     document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
-    $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':world})[id],
+    $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':{clientWidth:400,clientHeight:680}})[id],
     fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,
     performance:{now:()=>0},setTimeout:fn=>{timer=fn},clearTimeout:()=>{timer=null},
     URL:{createObjectURL:()=>String(++seq),revokeObjectURL:u=>revoked.push(u)},

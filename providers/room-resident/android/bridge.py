@@ -64,7 +64,7 @@ class API(http.client.HTTPConnection):
         self.sock.connect(ENDPOINT)
 
 
-def call(token, method, path, data=None, mime=None, source=None, view=None, participants=False):
+def call(token, method, path, data=None, mime=None, source=None, view=None):
     headers = {"Authorization": "Bearer " + token, "Connection": "close"}
     if mime:
         headers["Content-Type"] = mime
@@ -72,10 +72,6 @@ def call(token, method, path, data=None, mime=None, source=None, view=None, part
         headers["X-Camera-Source"] = source
     if view:
         headers["X-View"] = view
-    # Only the message poll negotiates native sender labels. Older APKs
-    # rely on the service to add labels to their display copy.
-    if participants and method == "GET" and path == "/api/phone":
-        headers["X-Room-Participants"] = "1"
     with contextlib.closing(API("127.0.0.1", timeout=6)) as conn:
         conn.request(method, path, body=data, headers=headers)
         result = conn.getresponse()
@@ -109,8 +105,7 @@ class PhoneAPI(BaseHTTPRequestHandler):
                 if not camera.fresh():
                     return self.send_error(503, "Waiting for room camera")
             status, mime, body = call(self.server.token, self.command, self.path, data,
-                                      self.headers.get("Content-Type"), self.headers.get("X-Camera-Source"),
-                                      participants=self.headers.get_all("X-Room-Participants") == ["1"])
+                                      self.headers.get("Content-Type"), self.headers.get("X-Camera-Source"))
         except (OSError, ValueError, http.client.HTTPException):
             return self.send_error(502)
         self.send_response(status)

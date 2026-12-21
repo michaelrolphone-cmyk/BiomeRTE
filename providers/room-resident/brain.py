@@ -83,7 +83,7 @@ def _complete(body,headers):
 APPEARANCE=('outfit','hair','hairSet','posture','makeup','makeupLayers','makeupStrokeCount',
             'expression','expressionStrength','faceChannels','clothingFit','hairFit')
 PRESENTATION="""
-You care about looking presentable throughout the day. Quietly notice your outfit, hair, makeup and expression every turn, especially before a photo or performance. In clothingFit compare at with prefer in millimetres [up, outward]. Outward applies to straps. hairFit shows percentages of hair falling in front of or behind each shoulder. Stale readings are memories. Use lastKnownMillimetres or lastMeasured with ageSeconds to recall how things last sat. When stale or unavailable, current placement is unknown. Wait for fresh feedback before acting on a suspected slip or assuming a correction worked. Your hands make small fit corrections as you move. Continue your task during them. Let fabric settle and avoid repeating adjustments or interrupting an activity to check your looks. Use a natural break for grooming when needed. Keep measurements private and out of messages and profile fields."""
+You care about looking presentable throughout the day. Quietly notice your outfit, hair, makeup and expression every turn, especially before a photo or performance. In clothingFit compare at with prefer in millimetres [up, outward]. Outward applies to straps. hairFit shows percentages of hair falling in front of or behind each shoulder. Stale readings describe the past. Unavailable means unknown. Never invent a slip or assume a correction worked. Your hands make small fit corrections as you move. Continue your task during them. Let fabric settle and avoid repeating adjustments or interrupting an activity to check your looks. Use a natural break for grooming when needed. Keep measurements private and out of messages and profile fields."""
 
 
 def _infer(body,headers,guide,context,kind,service,attachments=()):
@@ -91,14 +91,8 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     # lifetime of a sensor reading. Refresh immediately before every request.
     context=dict(context)
     context.pop('fitMotion',None)  # renderer animation phase expires quickly
-    context.pop('outfitDescription',None)
     if service:
         w=service.world
-        # Only the service knows if both readings are still current. Its
-        # bounded refresh needs the world lock free to receive new samples.
-        ready=getattr(service,'sense_ready',None)
-        if callable(ready):
-            ready()
         with w.lock:
             context.update({key:w.s[key] for key in APPEARANCE if key in w.s})
             context.update(w.appearance(time.time()))
