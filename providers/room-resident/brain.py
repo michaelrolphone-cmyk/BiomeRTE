@@ -414,10 +414,17 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
             observation['intent']=observation['purpose']['instructions'][-1][:220]
             observation['recent']=observation['purpose']['recentOutcomes']
             if observation['purpose'].get('needed') and 'ring_light' in observation['available']:
-                observation['available'].pop('style_room',None)
-                observation['available'].pop('switch_lamp',None)
-                observation['available']['photo']=['front'] if 'photo' in observation['available'] else []
-                if not observation['available']['photo']:observation['available'].pop('photo')
+                # The resident still chooses lighting, positioning and timing.
+                # An unrelated prop or editor cannot satisfy a camera request.
+                observation['available']={k:v for k,v in observation['available'].items()
+                    if k in ('ring_light','pick_up','photo','walk','stand','sit','express','pose','wait','look','unmount')}
+                if 'photo' in observation['available']:
+                    observation['available']['photo']=['front']
+                observation['conversation']=[]
+                observation['memories']=[]
+                observation['last']=observation['purpose']['recentOutcomes'][-1:] or ['Check current lighting']
+                observation['purpose'].pop('remainingEstimate',None)
+                eyes=photo=None
                 observation['purpose']=dict(observation['purpose'],tools={
                     'ring_light':'target set, on true, brightness 1 to 100 for the portable light. Mount optional.',
                     'photo':'target front is the selfie shutter. A handheld phone also works.'})
@@ -615,6 +622,13 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                         'use your own chosen virtual identity, never the account owner’s personal details. '
                         'Choose a short plain ASCII username, display name or bio within the indicated length. '
                         'An unavailable name needs a different variant. Do not open the post creator.')
+    if (observation.get('purpose') or {}).get('needed') and not observation.get('unread'):
+        guide=purpose.GUIDE+''' You are framing your own selfie. Choose one useful action from available.
+Use the actual ringLight.on and brightness. A mirror is unnecessary. The portable light uses
+action ring_light, target set, on true and your chosen brightness. A front photo uses action
+photo, target front. Use the phone in hand or mounted. Wait only if a sensor is unavailable.
+Choose your expression and framing, avoid repeating setup, and finish with one confirmed shot.
+Return JSON with action, target, intent, text (empty), remainingGoal and relevant input fields.'''
     if observation.get('purpose'):
         schema['properties']['remainingGoal']={'type':'string'}
         schema['required'].append('remainingGoal')

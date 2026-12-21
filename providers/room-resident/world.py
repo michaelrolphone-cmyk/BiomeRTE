@@ -396,7 +396,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -868,7 +868,9 @@ class World:
                         tasks.update(old,now,'done','Installed package verified')
                         old.pop('proof',None)
                 prior=old.get('resumeFeed') or old
-                if (s.get('purpose') or {}).get('social') and (not saved or prior.get('mode')=='friendship'):
+                if purpose.aside(incoming['body']) and s.get('purpose'):
+                    if prior.get('mode')=='friendship':s['phoneTask']=prior
+                elif (s.get('purpose') or {}).get('social') and (not saved or prior.get('mode')=='friendship'):
                     # A refinement changes the criteria, not the goal or authority.
                     if (prior.get('mode')=='friendship' and prior.get('status') in ('active','blocked')
                             and prior.get('request') in s['purpose']['ids']):

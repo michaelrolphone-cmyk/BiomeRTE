@@ -44,9 +44,16 @@ def interrupt(s,ident,body,now):
     return True
 
 
+def aside(text):
+    return bool(re.match(r"^(?:why (?:did|are|have)|what (?:are|did|happened)|how (?:is|are|did)|"
+                         r"are you (?:still|done)|did you|have you|thanks|okay|thank you|good job)\b",text,re.I)
+                and not re.search(r"\b(?:stop|cancel|instead|pause|quit|don't|do not|never|forget)\b",text,re.I))
+
+
 def read(s, ident, body):
     text=' '.join(body.split())
     old=s.get('purpose') or {}
+    if old and aside(text):return
     if STOP.search(text):
         s['purpose']=None
         return
@@ -74,6 +81,17 @@ def read(s, ident, body):
 def restore(w):
     """Recover only an unfinished, receipt-bound task on the first upgrade."""
     s=w.s
+    if 'asideUpgrade' not in s and not s['activity']:
+        s['asideUpgrade']=True
+        if not s.get('purpose'):
+            rows=w.db.execute('''SELECT id,body,stamp FROM messages WHERE sender='owner'
+                       AND id<=? ORDER BY id DESC LIMIT 2''',(s['readThrough'],)).fetchall()
+            if (len(rows)==2 and aside(rows[0][1]) and room_request(rows[1][1])
+                    and re.search(r'\bselfie\b',rows[1][1],re.I)
+                    and 0<=s['time']-rows[1][2]<3600
+                    and not w.db.execute('SELECT 1 FROM renders WHERE created>=?',(rows[1][2],)).fetchone()
+                    and not (s.get('phoneTask') or {}).get('status') in ('active','blocked','waiting')):
+                read(s,rows[1][0],rows[1][1])
     if not s.get('purpose') and not s['activity']:
         task=s.get('phoneTask') or {}
         if task.get('status') in ('active','blocked') and not task.get('viewer'):

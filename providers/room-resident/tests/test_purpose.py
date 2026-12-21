@@ -151,3 +151,14 @@ class Purpose(unittest.TestCase):
         self.assertNotIn('style_room',ctx['available'])
         self.assertEqual(ctx['available']['photo'],['front'])
         self.assertNotIn('make friends',str(ctx['conversation']))
+
+    def test_question_preserves_outstanding_goal(self):
+        self.assign()
+        self.read('Take a selfie with the ring light')
+        self.screen(*clip())
+        self.read('Why did you move your mirror?')
+        self.assertTrue(self.w.s['purpose']['lit'])
+        self.assertEqual(purpose.context(self.w)['instructions'],['Take a selfie with the ring light'])
+        self.screen(*clip())
+        self.read('Cancel that')
+        self.assertIsNone(self.w.s['purpose'])
