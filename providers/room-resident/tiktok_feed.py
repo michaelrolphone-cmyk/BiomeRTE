@@ -508,3 +508,50 @@ def recovery(r, ui, attempt):
         return route('launch', 'open', 'Reopen the unresponsive TikTok app',
                      data=dict(package=package), opened=True)
     return None
+
+
+def discovery(task, ui):
+    """Only general creator discovery. Explicit tabs and named searches keep their routes."""
+    if (not ui or ui.get('sensitive') or ui.get('physical') or ui.get('package') not in nav.TIKTOK
+            or task.get('routine') or task.get('checking') or not task.get('directed')):
+        return False
+    text=' '.join(task.get('requestText','').casefold().split())
+    if re.search(r'@|\b(?:friends (?:tab|page|feed)|search for|following tab|inbox)\b',text):
+        return False
+    return bool(re.search(r'\b(?:make|meet|discover|find|look for|follow) (?:some |more |new |other |girl |interesting |potential )*(?:friends|people|creators|users|accounts|profiles)\b',text))
+
+
+def discovery_step(task, ui, proposal=None):
+    if not discovery(task,ui):return
+    nodes=ui['nodes']
+    top=[n for n in nodes if n['y']<230]
+    bottom=[n for n in nodes if n['y']>850]
+    home=next((n for n in bottom if _label(n)=='home'),None)
+    feed=next((n for n in top if _label(n)=='for you'),None)
+    fields=[n for n in nodes if n.get('editable')]
+    if not home and any(_label(n)=='search' for n in top) and (
+            any(_label(n) in ('you may like','refresh','ask tako','recent searches') for n in nodes)
+            or any(n.get('hint','').lower().startswith('search') for n in top)):
+        if all(n['y']<230 for n in fields):
+            return nav._action('back','Leave TikTok search for the For You feed')
+    if fields or not home:return
+    if not feed:
+        if any(_selected(n) and _label(n)=='friends' for n in bottom+top):
+            return nav._action('tap','Return from Friends to Home',x=home['x'],y=home['y'])
+        return
+    if not any(_selected(n) and _label(n)=='for you' for n in top):
+        if any(_selected(n) and _label(n) in ('following','friends','shop','live','stem','community') for n in top):
+            return nav._action('tap','Select For You',x=feed['x'],y=feed['y'])
+    if not proposal or proposal.get('action')!='phone':return
+    verb=proposal.get('target')
+    data=proposal.get('input') or {}
+    if verb=='tap':
+        x,y=data.get('x'),data.get('y')
+        if not isinstance(x,int) or not isinstance(y,int):return
+        # Preserve deliberate creator and engagement controls on the right rail.
+        if 230<=y<885 and (x>=800 or any(abs(n['x']-x)<25 and abs(n['y']-y)<25
+                and (_label(n).endswith(' profile') or _label(n).startswith(('@','follow ')) or
+                     any(_label(p)==_label(n)+' profile' for p in nodes)) for n in nodes)):
+            return
+    elif verb not in ('swipe','open','back','home'):return
+    return nav._action('swipe','Discover the next For You video',x=455,y=740,x2=455,y2=270)

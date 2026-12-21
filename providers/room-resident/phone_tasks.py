@@ -166,6 +166,8 @@ def next_step(t,ui):
     if not t.get('directed') or not ui or ui['sensitive'] or t.get('checking'):return
     if ui['package'] in android.PERMISSION_APPS and t.get('requestText'):
         return permission_step(ui,t)
+    discovery=tiktok.feed.discovery_step(t,ui)
+    if discovery:return discovery
     route=nav.route(t.get('requestText'),ui['apps'],t.get('package') or ui['package'])
     if not route:return
     if route['mode']=='profile_setup':
