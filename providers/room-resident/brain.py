@@ -406,6 +406,21 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         observation['available'].pop('phone',None)
         observation.pop('android',None)
         observation.pop('appGuidance',None)
+        # Keep the local model focused on the current request. Previous chat and
+        # rejected actions otherwise dominate the small model's decision.
+        if not reply_due(observation):
+            observation['conversation']=[m for m in observation.get('conversation',[])
+                                         if m.get('from')=='owner' and m.get('id')==observation.get('ownerReadThrough')]
+            observation['intent']=observation['purpose']['instructions'][-1][:220]
+            observation['recent']=observation['purpose']['recentOutcomes']
+            if observation['purpose'].get('needed') and 'ring_light' in observation['available']:
+                observation['available'].pop('style_room',None)
+                observation['available'].pop('switch_lamp',None)
+                observation['available']['photo']=['front'] if 'photo' in observation['available'] else []
+                if not observation['available']['photo']:observation['available'].pop('photo')
+                observation['purpose']=dict(observation['purpose'],tools={
+                    'ring_light':'target set, on true, brightness 1 to 100 for the portable light. Mount optional.',
+                    'photo':'target front is the selfie shutter. A handheld phone also works.'})
         screen=None
     reply=reply_due(observation)
     focused=not reply and objective.get('status')=='active' and not observation.get('unread') and 'phone' in observation['available']
@@ -482,6 +497,11 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
                 verb for verb in observation['available']['phone'] if verb not in ('store','install')])
         observation['available']={k:v for k,v in observation['available'].items()
                                   if k in ('phone','phone_result','wait')}
+    if (observation.get('purpose') or {}).get('avoid'):
+        rejected=observation['purpose']['avoid']
+        options=observation['available']
+        if rejected in options and len(options)>1 and rejected not in ('phone','read','phone_result','wait'):
+            observation=dict(observation,available={k:v for k,v in options.items() if k!=rejected})
     content=[]
     if config['vision'] and eyes:
         for frame in [eyes,photo]:
@@ -841,7 +861,13 @@ def loop(service):
                         decision['view']=android.decision_view(device,ui,decision)
                     elif decision.get('target')=='complete' and (not ui or not device or ui['view']!=device['view']):
                         raise ValueError('View changed. Check the result again.')
-                world.begin(decision,now)
+                try:
+                    world.begin(decision,now)
+                except ValueError:
+                    if not world.s['activity'] and world.s.get('purpose'):
+                        purpose.rejected(world.s,decision)
+                        with world.db:world.persist()
+                    raise
                 if replying and decision.get('feedFeedback'):
                     with world.db:
                         resident_feed.learn_feedback(world.vault,obs['conversation'][-1],decision['feedFeedback'],now)

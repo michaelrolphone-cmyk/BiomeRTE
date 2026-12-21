@@ -126,6 +126,7 @@ def context(w):
         out['needed']='A confirmed front photo'+(' with the ring light lit' if g['lit'] else '')
         light=w.s.get('ringLight') or {}
         out['lightReady']=bool(light.get('on') and light.get('brightness'))
+    if g.get('rejectedCount',0)>=2:out['avoid']=g['rejectedAction']
     if g.get('next'):out['remainingEstimate']=g['next']
     if g['social']:
         out.update(aim='Find people with shared interests and build genuine friendships',
@@ -138,7 +139,9 @@ def context(w):
 def record(s,event,progress=False):
     g=s.get('purpose')
     if not g:return
-    if progress:g['evidence']=True
+    if progress:
+        g['evidence']=True
+        g.pop('rejectedCount',None)
     g['unchanged']=0 if progress else g['unchanged']+1
     g['events']=(g['events']+[event[:130]])[-6:]
 
@@ -150,10 +153,20 @@ def outcome(s,kind,verified):
     record(s,kind+(' verified' if verified else ' unconfirmed; do not repeat on this clip'),verified)
 
 
+def rejected(s,decision):
+    g=s['purpose']
+    action=decision.get('action')
+    if not isinstance(action,str) or not re.fullmatch('[a-z_]{1,30}',action):return
+    g['rejectedCount']=1+(g.get('rejectedCount',0) if action==g.get('rejectedAction') else 0)
+    g['rejectedAction']=action
+    record(s,action+' rejected, no change. Recheck available tools.')
+
+
 def reflect(s,decision):
     """One short outstanding result, never an instruction or proof of completion."""
     g=s.get('purpose')
     if not g:return
+    g.pop('rejectedCount',None)
     text=decision.get('remainingGoal')
     if not isinstance(text,str):return
     text=' '.join(text.split())

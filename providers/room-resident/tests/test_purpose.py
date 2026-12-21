@@ -134,3 +134,20 @@ class Purpose(unittest.TestCase):
         self.read('You decide.')
         self.assertIsNone(purpose.context(self.w))
         self.assertNotEqual(self.w.s['phoneTask']['status'],'active')
+
+    def test_rejection_goes_back_to_goal(self):
+        self.assign()
+        self.read('Take a selfie with the ring light')
+        self.w.s['last']='Android tap'
+        for _ in range(2):purpose.rejected(self.w.s,dict(action='style_room'))
+        obs=self.w.observe(self.now)
+        obs['available'].pop('text',None)
+        obs['available'].update(ring_light=['set','mount'],photo=['front','rear'])
+        with patch.object(brain,'_complete',return_value=dict(action='ring_light',target='set',on=True)) as call:
+            brain.choose(dict(model='local',slot=False,vision=False,personality=''),obs)
+        ctx=json.loads(call.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(ctx['purpose']['avoid'],'style_room')
+        self.assertIn('ring_light',ctx['purpose']['tools'])
+        self.assertNotIn('style_room',ctx['available'])
+        self.assertEqual(ctx['available']['photo'],['front'])
+        self.assertNotIn('make friends',str(ctx['conversation']))
