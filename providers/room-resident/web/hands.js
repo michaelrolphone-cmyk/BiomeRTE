@@ -154,7 +154,21 @@ export function bindGroomReach(sim){
     .applyMatrix4(sim.root.matrixWorld.clone().invert());
   const p=v(),goal=v(),inv=q();
   let pickup;
+  const prior=v();
+  let sampled=false;
   return (state,neck,headQ)=>{
+    // A seek may skip the sit and stand clips entirely. Reset only the
+    // hair integrator if the base of the skull crosses more than a whole
+    // head in one sample. Carrying the old velocity would fling the ends
+    // out of reach. Continuous turns, walking and slow frames keep inertia.
+    const jump=sampled&&prior.distanceToSquared(neck)>.32*.32;
+    prior.copy(neck);
+    sampled=true;
+    if(jump){
+      h.forceReset=true;
+      pickup=null;
+      return fitGroom(state,neck,headQ);
+    }
     const motion=state.hairMotion??(state.action==='groom'?state:null);
     if(!motion||typeof motion.target!=='string'){pickup=null;return}
     const key=state.actionId+'|'+motion.target, t=motion.progress;

@@ -39,8 +39,9 @@ test('actual opposed fingertips acquire moving guides on either side, including 
     if(!sim.hair?.groups||!sim.contact15)return;
     const pinch=createGroomPoint(sim);
     for(const [posture,hair,target] of [
-      ['standing','HairLoose','right_side_sweep'],
       ['lying','HairLoose','left_temple_tuck'],
+      // An abrupt seek back to standing must discard old guide velocities.
+      ['standing','HairLoose','right_side_sweep'],
       ['standing','HairBraid','left_length_lift']
     ]){
       const state={posture,hair,target,action:'groom',yaw:Math.PI/2,outfit:'Ivory',silk:true};
