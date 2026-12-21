@@ -52,8 +52,12 @@ def command(s, a, now):
         route, step = divmod(m['step'], STEPS)
         layer, incoming = m['routes'][route]
         point = STEPS-1-step if incoming else step
+        one_piece = (a['target'] if incoming else s['outfit'])=='Swim'
+        if one_piece and point>=4:
+            # Additional height along the torso, before gathering at the hips.
+            point = point if point<=13 else 13+(point-13)*27/18
         key = str(m['step'])
-        cmd.update(layer=layer, shared=m['shared'], incoming=incoming, point=point,
+        cmd.update(layer=layer, onePiece=one_piece, shared=m['shared'], incoming=incoming, point=point,
                    attempt=m['attempt'], retry=m['misses'], bias=skill.get('bins',{}).get(key,[0]*6))
         progress = m['step']/(len(m['routes'])*STEPS)
     else:
@@ -117,7 +121,7 @@ def report(world, data, now):
                 skill['retries'] += 1
                 m['attempt'] += 1
                 m['retries'] += 1
-            if m['misses']>=40:
+            if m['misses']>=64:
                 m['failed']='Could not hold or clear the '+command(s,a,now)[1]['layer']+' garment'
         else:
             m['step'] += 1

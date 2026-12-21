@@ -78,6 +78,22 @@ class MotorTests(unittest.TestCase):
         self.assertEqual(self.w.s['outfit'],'Short')
         self.assertEqual(self.w.s['lastPractice']['runs'],1)
 
+    def test_one_piece_keeps_its_straps_attached_to_the_lower_panel(self):
+        self.start(target='Swim')
+        for _ in range(64):
+            self.sense()
+        # The same garment must travel all the way from feet to shoulders.
+        points=[]
+        for _ in range(32):
+            cmd=appearance.geometry(self.w,self.t)['motor']
+            self.assertTrue(cmd['onePiece'] and cmd['incoming'])
+            self.assertEqual(cmd['layer'],'lower')
+            points.append(cmd['point'])
+            self.sense()
+        self.assertEqual(points[:1]+points[-1:],[40,0])
+        self.assertEqual(points,sorted(points,reverse=True))
+        self.assertTrue(self.m['done'])
+
     def test_dance_uses_measured_poses_and_drift_after_reload(self):
         self.start('dance','Steps')
         for i in range(24):

@@ -950,10 +950,10 @@ function upperPanel(it){
 }
 
 function dressingPose(kit,sim,m){
-  const j=sim.joints,p=m.point,low=m.layer==='lower';
+  const j=sim.joints,p=m.onePiece?Math.max(4,m.point-9):m.point,low=m.layer==='lower';
   const crouch=low?on(4,15,23,31,p):0;
   if(crouch)kit.poseReach(sim,1.2*crouch,'both','pants');
-  const arm=smooth(0,4,p),closed=smooth(2,4,p)*(1-.65*smooth(4,7,m.retry%8));
+  const arm=smooth(0,4,m.point),closed=smooth(2,4,m.point)*(1-.65*smooth(4,7,m.retry%8));
   const goals=[];
   for(const [i,side] of ['L','R'].entries()){
     const sign=i?-1:1;
@@ -974,6 +974,7 @@ function dressingPose(kit,sim,m){
       .lerp(vec(sign*.15,1.675,.094),smooth(10,18,p))
       .lerp(vec(sign*.13,1.67,.308),smooth(18,23,p))
       .lerp(vec(sign*.125,1.19,.4),smooth(23,31,p));
+    if(m.onePiece)goal.lerp(vec(sign*.088,1.245,.106),1-smooth(4,13,m.point));
     goals.push(goal);
     const aim=goal.clone().add(vec().fromArray(m.bias,3*i));
     reach(j,side,aim,vec(sign,-.32,-.15),vec(-sign*.35,-1,.2),arm,closed);
@@ -986,7 +987,8 @@ function dressingPose(kit,sim,m){
 
 function pullPattern(sim,m,goals,transit){
   const hands=['L','R'].map(k=>sim.contact15.hands[k].pinch.clone().multiplyScalar(unit));
-  const low=m.layer==='lower',p=m.point,load=smooth(4,low?10:9,p);
+  const low=m.layer==='lower',p=m.onePiece?Math.max(4,m.point-9):m.point;
+  const load=smooth(4,low?10:9,p),gather=m.onePiece?smooth(4,13,m.point):0;
   const fold=smooth(low?19:18,25,p);
   const active=new Set();
   const errors=goals.flatMap((g,i)=>g.clone().sub(hands[i]).toArray());
@@ -1012,11 +1014,19 @@ function pullPattern(sim,m,goals,transit){
       const gx=hand.x+(x-side*axle)*spread-side*(low?.028:.125);
       const gy=hand.y+(low?Math.min(.04,y-.93):y-1.25)*(low?.36:.25);
       const gz=hand.z+(z-.06)*(low?1.35:1.85);
-      const hang=hand.y-Math.abs((low?.94:1.34)-y)*.53;
+      const hang=hand.y-Math.abs((low&&!m.onePiece?.94:1.34)-y)*.53;
       const lerp=T.MathUtils.lerp;
       goal[i]=lerp(a[i],lerp(gx,x*(low?.83:1.13),fold),load);
       goal[i+1]=lerp(a[i+1],Math.max(.014,lerp(gy,hang,fold)),load);
       goal[i+2]=lerp(a[i+2],lerp(gz,hand.z+z*.52,fold),load);
+      if(m.onePiece&&y>.9){
+        // Slide the back down the back, retaining the front/back separation
+        // of the fitted pattern until both shoulder straps reach the hips.
+        const gatherAtWaist=gather*(1-load)*smooth(.9,1.09,y);
+        goal[i]+=gatherAtWaist*(x*1.35-a[i]);
+        goal[i+1]+=gatherAtWaist*(.92+.1*(y-1.28)-a[i+1]);
+        goal[i+2]+=gatherAtWaist*(z*1.5-a[i+2]);
+      }
       if(!sheet.ready&&m.incoming){
         pos[i]=goal[i];pos[i+1]=goal[i+1];pos[i+2]=goal[i+2];
       }
@@ -1040,7 +1050,7 @@ function pullPattern(sim,m,goals,transit){
     for(const sheet of transit.values()){
       // A pinned opening can settle against a knee without reaching its
       // unconstrained destination. At release require the fitted mesh itself.
-      const {p}=sheet,goal=m.point<=4||m.point===31?sheet.goal:sheet.before;
+      const {p}=sheet,goal=m.point<=4||p===31?sheet.goal:sheet.before;
       for(let i=0;i<p.length;i+=3){
         for(let j=0;j<2;j++){
           const q=hands[j],d=(q.x-p[i])**2+(q.y-p[i+1])**2+(q.z-p[i+2])**2;

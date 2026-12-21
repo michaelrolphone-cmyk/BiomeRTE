@@ -45,7 +45,7 @@ def live_motion(state):
             'ringLight','ringPhoneMix')
     pose={k:p[k] for k in fields if k in p}
     if p['action']=='change' and p.get('motor'):
-        pose['motor']={k:p['motor'][k] for k in ('layer','incoming','point','shared','retry','bias')}
+        pose['motor']={k:p['motor'][k] for k in ('layer','incoming','point','shared','retry','bias','onePiece')}
     if (p.get('grip') or {}).get('id')=='ring_light':
         pose['grip']=p['grip']
     if p['action'] in roll.CAPTURES:
