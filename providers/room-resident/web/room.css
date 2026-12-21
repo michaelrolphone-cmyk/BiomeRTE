@@ -18,7 +18,8 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 .phone-status,#phone-result,#disconnected{font-size:13px;color:var(--quiet)}
 #foreground{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 #glass{flex:1;min-height:195px;position:relative;text-align:center;display:grid;place-items:center}
-#screen{position:absolute;inset:0;object-fit:contain;width:100%;height:100%;user-select:none;-webkit-touch-callout:none}
+#owner-display{touch-action:none;cursor:pointer;z-index:2;background:#111}
+#owner-display,#screen{position:absolute;inset:0;object-fit:contain;width:100%;height:100%;user-select:none;-webkit-touch-callout:none}
 #screen.interactive{touch-action:none;cursor:pointer}
 #phone-result{overflow-wrap:anywhere;text-align:center}
 #phone-result:empty{display:none}
@@ -79,6 +80,8 @@ body:has(#note-dialog[open]){overflow:hidden}
 .note-actions button{min-height:44px;padding:8px 10px}
 #note-save{flex:1;background:var(--peach);color:#33241e;font-weight:600}
 #note-archive{color:var(--quiet)}
+#note-delete{color:#ffb4a9;border:1px solid #a55850}
+@media(max-width:390px){.note-actions button{font-size:13px;padding-inline:6px}.note-actions{gap:4px}}
 #note-editor button:disabled{opacity:.6}
 .note-edit{margin:6px 0}
 #notes article{padding:16px 0 20px;overflow-wrap:anywhere}
@@ -283,3 +286,44 @@ body:has(#note-dialog[open]){overflow:hidden}
 #style-practice h3{border-top:1px solid var(--line);margin-top:17px;padding-top:14px}
 #movement-name{min-width:0;width:100%;font-size:16px}
 #practice-status{font-size:13px;color:var(--quiet);margin-bottom:12px;overflow-wrap:anywhere}
+
+#reset-resident{margin-top:8px;background:transparent;color:#ffb5ac;border:1px solid #995954;min-height:42px}
+#reset-resident:disabled{opacity:.6}
+#reset-progress{margin:8px 0;color:#ffe3d7;font-size:14px}
+#reset-progress:empty{display:none}
+
+/* The switch lives outside both collapsible panes. */
+#room-layout{display:flex;gap:2px;padding:3px;background:#171416;border:1px solid var(--line);border-radius:13px}
+#room-layout button{min-height:36px;padding:5px 13px;background:transparent;color:var(--quiet);border-radius:9px;font-size:14px;white-space:nowrap}
+#room-layout button:hover{background:#ffffff12;color:#fff}
+#room-layout button[aria-pressed=true]{background:var(--peach);color:#30221b;font-weight:600}
+#room-layout button:focus-visible{outline:2px solid white;outline-offset:1px}
+#home #workspace:is([data-layout=tools],[data-layout=scene]){
+  grid-template-columns:minmax(0,1fr)!important;
+  grid-template-rows:minmax(0,1fr)!important;
+}
+#workspace[data-layout=tools]>aside{border:0}
+@media(max-width:960px){
+  #home>header{flex-wrap:wrap;row-gap:5px}
+  #room-layout{order:10;flex:1 0 100%;max-width:100%}
+  #room-layout button{flex:1;padding-inline:4px;min-height:38px}
+}
+@media(max-height:480px){
+  #home{min-height:0}
+  #home>header{padding-block:4px}
+  #room-layout button{min-height:30px}
+}
+
+#open-log{width:100%;margin:8px 0;color:var(--peach);border:1px solid var(--line)}
+#llm-log{width:min(1020px,96vw);height:94dvh;max-height:96dvh;max-width:98vw;box-sizing:border-box;background:#282326;color:inherit;border:1px solid var(--line);border-radius:16px;padding:clamp(10px,2vw,22px);overscroll-behavior:contain}
+#llm-log[open]{display:flex;flex-direction:column;gap:9px}
+#llm-log::backdrop{background:#120e10cf}
+#llm-log .log-bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#log-title{margin:0 auto 0 0;font:24px Georgia,serif}
+#llm-log button,#log-picker{padding:8px clamp(7px,1vw,14px);min-height:40px;font-size:13px}
+#llm-log button[aria-pressed=true]{background:var(--peach);color:#271f20}
+#log-save{margin-left:auto}
+#log-picker{width:100%;color:inherit;background:#181517;border:1px solid var(--line);border-radius:10px}
+#log-state,#llm-log small{font-size:12px;color:var(--quiet);overflow-wrap:anywhere}
+#log-content{margin:0;flex:1;min-height:90px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#181517;border-radius:10px;padding:12px;font:13px/1.55 monospace;user-select:text;overscroll-behavior:contain}
+#llm-log>*:not(pre){flex-shrink:0}

@@ -17,6 +17,11 @@
 <main id="home" hidden>
 <header>
   <i class="mark"></i><h1>The room</h1><span id="time"></span>
+  <div id="room-layout" role="group" aria-label="Workspace layout">
+    <button type="button" data-layout="scene" aria-pressed="false">3D only</button>
+    <button type="button" data-layout="split" aria-pressed="true">Split</button>
+    <button type="button" data-layout="tools" aria-pressed="false">Tools only</button>
+  </div>
   <div id="silk-tools" hidden>
     <button id="fabric-toggle" aria-pressed="false" aria-controls="fabric-plane" title="Drag clothing to adjust the fit">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m8 3-6 3-1 5 5 1v9h12v-9l5-1-1-5-6-3a4 4 0 0 1-8 0Z"/><path d="M6 17q3-1.5 6 0t6 0"/></svg>
@@ -169,6 +174,10 @@
       <button type="button" data-tt-current="save" aria-label="Save this video to favorites">Save</button>
       <button type="button" data-tt-current="follow" aria-label="Follow this creator">Follow</button>
     </div>
+    <div class="phone-row" id="tt-comment-row" hidden>
+      <input id="tt-comment" maxlength="100" autocomplete="off" aria-label="Comment on the current video" placeholder="Comment on this video">
+      <button type="button" id="tt-send-comment" disabled>Post comment</button>
+    </div>
     <div class="phone-row">
       <input id="tt-query" type="search" maxlength="100" autocomplete="off" autocapitalize="none" enterkeyhint="search" aria-label="Search TikTok or enter a handle" placeholder="Topic or @creator">
       <button type="button" id="tt-search">Search</button>
@@ -218,11 +227,14 @@
       <button id="note-refresh" aria-label="Refresh notes">↻</button>
     </div>
     <button id="note-new" type="button">Add memory</button>
+    <button id="note-tiktok" type="button">TikTok criteria</button>
+    <button id="reset-resident" type="button">Reset resident</button>
+    <p id="reset-progress" role="status" aria-live="polite"></p>
     <p id="note-status" role="status"></p>
   </div>
   <div id="notes"></div>
 </section>
-<section id="info" hidden><dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small></section>
+<section id="info" hidden><button id="open-log" type="button">Open LLM log</button><dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small></section>
 </aside>
 </div>
 </main>
@@ -246,6 +258,7 @@
       <div class="note-actions">
         <button id="note-save" type="submit">Save</button>
         <button id="note-cancel" type="button">Cancel</button>
+        <button id="note-delete" type="button" hidden>Delete</button>
         <button id="note-archive" type="button" hidden>Archive</button>
       </div>
     </form>
@@ -306,4 +319,19 @@
   }
   bootRoom().catch(()=>{document.getElementById('load-error').hidden=false});
 </script>
+<dialog id="llm-log" aria-labelledby="log-title">
+  <div class="log-bar"><h2 id="log-title">LLM log</h2>
+    <button id="log-refresh">Refresh</button><button id="log-close">Close</button></div>
+  <small>Owner only · Last 250 calls or 128 MiB. Includes private messages and images. Reset clears this log.</small>
+  <select id="log-picker" aria-label="Model call"></select>
+  <div class="log-bar">
+    <button id="log-in" aria-pressed="true">Input</button>
+    <button id="log-out" aria-pressed="false">Output</button>
+    <button id="log-raw" aria-pressed="false">Raw</button>
+    <button id="log-save">Save JSONL</button>
+  </div>
+  <div id="log-state" role="status"></div>
+  <pre id="log-content" tabindex="0"></pre>
+</dialog>
+
 </body></html>

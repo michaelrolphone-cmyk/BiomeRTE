@@ -5,6 +5,7 @@ import re
 import uuid
 
 import phone_control as android
+import app_notes
 import phone_navigation as nav
 import tiktok
 from vault import _clean
@@ -15,7 +16,7 @@ TASK_SCHEMA = {'type':'object','additionalProperties':False,'properties':{
     'feed':{'type':'string','enum':['For You','Following']},
     'videos':{'type':'integer','minimum':1,'maximum':30}}}
 GUIDE = """
-When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. It cannot like, follow or post. A caption match is only a topic signal. Never infer a creator's age or identity from it. Do not seek out or engage children for social contact. Do not retry a cancelled goal.
+When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. For You gives you a separate choice to like, follow, comment or skip each clip. Use that choice instead of raw taps. A caption match is only a topic signal. Never infer a creator's age or identity from it. Do not seek out or engage children for social contact. Do not retry a cancelled goal.
 Use task.goal to describe the whole phone objective in a few words on the first phone action.
 Use task.kind "open" or "install" ONLY if that alone would satisfy the request, and task.package
 for its exact Android package when known. Otherwise use "use". Keep the goal through interruptions.
@@ -166,6 +167,14 @@ def next_step(t,ui):
     if not t.get('directed') or not ui or ui['sensitive'] or t.get('checking'):return
     if ui['package'] in android.PERMISSION_APPS and t.get('requestText'):
         return permission_step(ui,t)
+    if t.get('mode')=='friendship':
+        return tiktok.feed.discovery_step(t,ui)
+    discovery=tiktok.feed.discovery_step(t,ui)
+    if discovery:return discovery
+    if (t.get('mode')=='app_use' and not t.get('attempts') and
+            ui['package'] in (android.ROOM,android.PLAY,*nav.LAUNCHERS)
+            and t['package'] in ui['apps']):
+        return nav._action('open','Open installed app',package=t['package'])
     route=nav.route(t.get('requestText'),ui['apps'],t.get('package') or ui['package'])
     if not route:return
     if route['mode']=='profile_setup':
@@ -258,15 +267,17 @@ def public(t):
     return result
 
 def learn(t,vault,now):
-    if not t: return
+    # Progress, failures and cancellations belong to the live task only.
+    if not t or t['status']!='done': return
     text=t['status'].capitalize()+'. '+t['step']+'. '+t['reason']
     note=vault.project('Android · '+t['goal'][:80],text.strip(),now)
-    if t['status']=='done' or t['status']=='blocked' and t.get('retryCount',0)<=1:
-        vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
+    vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
 
 def valid_result(t,d,ui):
     if t.get('routine'):raise ValueError('Wait for the verified TikTok outcome')
     if d.get('target')=='help': return
+    if t.get('mode')=='friendship':
+        raise ValueError('One screen cannot verify an ongoing friendship goal')
     if t['kind'] in ('install','open'):
         if t['kind']=='install' and not t['package'] and ui and not ui['sensitive'] and t['attempts']:
             spec=d.get('task') or {}
@@ -307,6 +318,9 @@ def begin(s,d,a,ui,now):
         a['goalId']=t['id']
         return
     if a['action']!='phone': return
+    if (t and t.get('status')=='active' and t.get('mode')=='app_use'
+            and t.get('package') in ui['apps'] and a['target'] in ('store','install')):
+        raise ValueError('Use the installed app for the current request')
     spec=d.get('task') if isinstance(d.get('task'),dict) else {}
     kind=spec.get('kind','use')
     if kind not in ('install','open','use'): kind='use'
@@ -517,27 +531,19 @@ def interrupt(t,now):
     """A manual edit or new instruction breaks continuity with a pending editor."""
     if t and t.get('routine') and t['status'] in ('active','blocked'):
         r=t['routine']
+        if t.get('residentChoice'):
+            update(t,now,'cancelled','Personal feed decision interrupted')
+            t.pop('proof',None)
+            return
+        if r.get('kind')=='comment' and r.get('drawer'):
+            update(t,now,'cancelled','Comment panel interrupted. Check the thread before starting again.')
+            t.pop('proof',None)
+            return
         if r.get('composed') and not r.get('submitted'):
             t['unsafeResume']=True
             block(t,now,'TikTok editor interrupted. Check the draft and start a new request.')
         elif t['status']=='active':
             block(t,now,'Interrupted. Inspect the TikTok screen before resuming.')
-
-
-def targeted_contact(message, in_tiktok=False):
-    """A people-targeting request is not a failed gesture to retry."""
-    text=' '.join(message.casefold().split())
-    if not (in_tiktok or re.search(r'\b(?:tik[ -]?tok|fyp)\b',text)):
-        return False
-    return (tiktok.feed.targets_children(text) and
-            bool(re.search(r'\b(?:find|identify|seek|look for|search|meet|befriend|friends?|'
-                           r'profiles?|follow|contact|message|reach out|dm|like|chat|connect)\b',text)))
-
-
-def decline_contact(t,now):
-    update(t,now,'cancelled','Cannot target children for social contact')
-    for key in ('retryAt','proof','waitSince'):
-        t.pop(key,None)
 
 
 def request(s,message,now,ui=None,*,db=None,anchor=None):
@@ -548,12 +554,6 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
     """
     text=message.casefold().strip()
     t=s.get('phoneTask')
-    here=(anchor or ui or {}).get('package')
-    context=here in nav.TIKTOK or (t or {}).get('package') in nav.TIKTOK
-    if targeted_contact(text,context):
-        t=s['phoneTask']=fresh(now,'TikTok',request=s['readThrough'])
-        decline_contact(t,now)
-        return True
     if t and t['status'] in ('blocked','active','waiting'):
         if re.search(r'^(?:please )?(?:stop|never mind|nevermind|cancel)(?:[.! ]|$)',text):
             update(t,now,'cancelled','Cancelled by owner')
@@ -564,6 +564,17 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
             if t['status']=='blocked':
                 resume(t,now)
                 t['request']=s['readThrough']
+            return True
+    # A no-contact-sync clause limits discovery. It does not negate an
+    # independent instruction to browse. Keep the original message for the planner.
+    if (re.search(r'\b(?:tik[ -]?tok|fyp)\b',text) and
+            re.search(r'\b(?:browse|make (?:new )?friends)\b',text)):
+        scoped=re.sub(r"\b(?:do not|don.t|never) sync (?:my |your |the )?contacts(?: to find friends)?\b",
+                      '',text)
+        if (scoped!=text and not re.search(r"\b(?:don.t|do not|never|stop|why did|did you|have you|are you)\b",scoped)
+                and re.search(r'\b(?:browse|make (?:new )?friends)\b',scoped)):
+            s['phoneTask']=fresh(now,'Use TikTok','use',request=s['readThrough'])
+            s['phoneTask']['directed']=True
             return True
     if re.search(r"\b(?:don.t|do not|never|stop|why did|why can.t|did you|have you|are you)\b",text):return False
     # Keep the built-in camera actions visible to the planner. "Use your
@@ -592,6 +603,15 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
             if key in route:task[key]=route[key]
         if route['mode']=='search':task['queryProof']=digest(route['query'])
         if route['mode']=='profile_setup':task['profile']=new_profile(text)
+        return True
+    package,named=app_notes.resolve(text,ui,t or {},(anchor or {}).get('package',''))
+    if (package and not app_notes.SETUP.search(text) and (app_notes.ACTION.search(text) or
+            re.match(r'^(?:in|on|with) (?:it|this app|that app|the app)[, ]+', text))
+            and (named or app_notes.REFERENCE.search(text) or
+                 (t or {}).get('kind')=='install' and package==(t or {}).get('package')
+                 and re.search(r'\b(?:account|profile|settings|tab|button|login|sign up)\b',text))):
+        task=s['phoneTask']=fresh(now,'Use '+package,'use',package,s['readThrough'])
+        task.update(directed=True,mode='app_use')
         return True
     if not re.search(r'\b(?:open|install|download|search|visit|launch|use|look up|go to|create|make|find|browse|check|watch|post|upload|follow|like|share|send|scroll|swipe|tap|click|edit|change|update|set|allow|grant|enable|comment|reply|play)\b',text):return False
     if not re.search(r'\b(?:android|app|phone|browser|tik[ -]?tok|play store|google play|f-droid|calculator|website|chrome|firefox|clock|download|install|settings|youtube|gmail|maps|alarm|notifications?|permissions?)\b',text):return False

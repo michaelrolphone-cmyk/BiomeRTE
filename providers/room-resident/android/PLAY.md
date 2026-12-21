@@ -61,7 +61,14 @@ To run temporarily with the other phone supervisor already stopped, use `python3
 
 ## Sign in after a Play phone is already running
 
-Run the local shortcut for Google Play sign-in or the following command from the same Mac user's desktop. On a headless Mac, use your existing trusted Screen Sharing connection.
+On the web portal, use Android and Take control. Sign in directly by tapping
+the Android keyboard, then use Return control. On the managed Play emulator
+the active owner tab can see authentication screens while paused. Private
+frames are held in memory apart from the regular screen and renderer. Android
+may still protect some surfaces from capture. The optional Mac window below
+also works when the app prevents screen capture.
+
+For the Mac window, run the local shortcut for Google Play sign-in or the following command from the same Mac user's desktop. On a headless Mac, use your existing trusted Screen Sharing connection.
 
 ```sh
 python3 play_signin.py
@@ -81,3 +88,13 @@ python3 install.py
 ```
 
 The launcher's hardware-independent tests run with `python3 -m unittest discover -s android -p 'test_play*.py'` from the resident directory. For official guidance see [Android virtual device setup](https://developer.android.com/studio/run/managing-avds), [SDK packages and licenses](https://developer.android.com/tools/sdkmanager), [AVD creation](https://developer.android.com/tools/avdmanager) and [emulator startup options](https://developer.android.com/studio/run/emulator-commandline).
+
+### Live display
+
+The Play supervisor builds RoomCapture.java with javac and SDK d8, then runs
+one UiAutomation session over the selected emulator's ADB pipe. The bridge
+retains only the newest JPEG and hierarchy pair. It sends checked pixels and
+controls together, clearing the viewer for unavailable or private surfaces.
+No extra network listener is needed. A stopped capture process falls back to
+checked snapshots until the next supervised bridge restart. Check the phone
+supervisor log for "Persistent Play capture started" or a fallback notice.

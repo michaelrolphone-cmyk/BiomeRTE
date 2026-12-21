@@ -82,6 +82,15 @@ PROBE = b"""<script>
 
 class MobileStream(unittest.TestCase):
     def test_frame_changes_steering_and_invalidation_on_one_socket(self):
+        self.exercise(False)
+
+    def test_layout_restores_live_camera(self):
+        self.exercise(True)
+
+    def test_android_pixels_and_private_clear(self):
+        self.exercise(False,android=True)
+
+    def exercise(self, switch, android=False):
         chrome = (os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
                   or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
         if not Path(chrome).is_file():
@@ -100,6 +109,41 @@ class MobileStream(unittest.TestCase):
         proxy = lan.OwnerServer(resident.data, *network)
         code = lan.invite(resident.data)
         probe = PROBE.replace(b'__INVITE__',json.dumps(code).encode())
+        if android:
+            probe=probe.replace(b"  Object.defineProperty(document,'hidden'", b'''
+  document.querySelector('[data-tab=display]').click();
+  const phone=document.querySelector('#screen');
+  for(const index of [0,1]){
+    ctx.fillStyle=index?'#00ff00':'#ff0000';ctx.fillRect(0,0,36,60);
+    await test('phone',await new Promise(resolve=>canvas.toBlob(resolve,index?'image/jpeg':'image/png')));
+    await until(()=>{
+      if(phone.hidden||!phone.complete||!phone.naturalWidth)return false;
+      ctx.drawImage(phone,0,0);
+      return ctx.getImageData(10,10,1,1).data[index]>220;
+    },'missing Android pixels');
+  }
+  await test('private','');
+  await until(()=>phone.hidden&&!phone.hasAttribute('src'),'private screen retained');
+  await test('manual',await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg')));
+  const owner=document.querySelector('#owner-display');
+  await until(()=>!owner.hidden&&owner.naturalWidth&&owner.offsetHeight,'missing manual Android');
+  check(phone.hidden&&!phone.hasAttribute('src'),'shared display got owner pixels');
+  await test('resume','');
+  await until(()=>owner.hidden&&!owner.hasAttribute('src'),'retained owner frame');
+  Object.defineProperty(document,'hidden' ''')
+        if switch:
+            anchor = b"  Object.defineProperty(document,'hidden'"
+            probe = probe.replace(anchor, b"""
+  const layout = m=>document.querySelector('#room-layout [data-layout='+m+']').click();
+  layout('tools');
+  check(image.hidden && !image.hasAttribute('src'),'tools retained pixels');
+  await new Promise(resolve=>setTimeout(resolve,650));
+  layout('scene');
+  await until(()=>preview()?.offsetHeight,'no resumed preview');
+  await send('resumed','#00ff00',1);
+  layout('split');
+  check(!image.hidden,'split lost frame');
+""" + anchor)
         page = owner_page().replace(b'</body>',probe+b'</body>')
         bundle = patch.object(server,'owner_page',return_value=page)
         bundle.start()
@@ -121,6 +165,30 @@ class MobileStream(unittest.TestCase):
                 op = self.path.split('/')[-1]
                 if op == 'result':
                     reports.put(body.decode())
+                elif op in ('manual','resume'):
+                    with resident.world.lock:
+                        resident.world.s['paused']=op=='manual'
+                        resident.world.s['pauseTime']=time.time()
+                        resident.world.device.ui['blocked']='authentication'
+                        resident.world.device.seen=time.time()
+                    if op=='manual':
+                        for _ in range(100):
+                            with resident.world.lock:
+                                owner=resident.owner_touch
+                                if owner.ticket:
+                                    owner.publish(resident.world,owner.ticket,body)
+                                    break
+                            time.sleep(.035)
+                elif op in ('phone','private'):
+                    with resident.world.lock:
+                        dev=resident.world.device
+                        dev.seen=resident.screen_at=time.time()
+                        resident.screen_view=hashlib.sha256(body).hexdigest()
+                        dev.ui=dict(view=resident.screen_view,sensitive=op=='private',package='app',
+                                    device='play',apps=[],nodes=[],physical=False,blocked='')
+                        resident.screen=body
+                        resident.phone_ready.set()
+                        resident.phone_ready=threading.Event()
                 elif op == 'revision':
                     with resident.world.lock:
                         resident.world.s['roomRevision'] = 'next'
@@ -165,7 +233,7 @@ class MobileStream(unittest.TestCase):
                 except queue.Empty:
                     self.fail(f'Browser did not finish, observed transports {paths}')
                 self.assertEqual(result,'ok',paths)
-                self.assertEqual(paths,['ws'])
+                self.assertEqual(paths,['ws'] * (2 if switch or android else 1))
             finally:
                 browser.terminate()
                 try:

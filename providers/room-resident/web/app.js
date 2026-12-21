@@ -38,7 +38,7 @@ async function start(){
     }
     s=await (await api('/api/state')).json();
   }catch{
-    if(source){setTimeout(start,1000);return}
+    if(source||sessionStorage.getItem('room-reset-ticket')){setTimeout(start,1500);return}
     return showLogin('Could not open this room.')
   }
   $('#login').hidden=true;
@@ -70,6 +70,9 @@ function controls(){
   playControls();
   phoneControls();
   memoryControls();
+  resetControls();
+  modelLogControls();
+  layoutControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
     gallery.setActive(tab==='roll');
@@ -204,12 +207,28 @@ function memoryControls(){
   };
   $('#note-refresh').onclick=()=>loadNotes();
   $('#note-new').onclick=()=>editMemory(null);
+  $('#note-tiktok').onclick=async()=>{
+    try{
+      const notes=await (await api('/api/memory?q=TikTok%20criteria')).json();
+      const item=notes.find(n=>n.title.toLowerCase()==='tiktok criteria');
+      editMemory(item||null);
+      if(!item){
+        $('#note-title').value='TikTok criteria';
+        $('#note-kind').value='preference';
+      }
+      $('#note-edit-status').textContent='Describe your audience, who to follow, videos to like and comment style.';
+      $('#note-body').focus();
+    }catch{$('#note-status').textContent='Could not open TikTok criteria. Try again.'}
+  };
   $('#note-cancel').onclick=()=>closeMemoryEditor();
   $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
   window.addEventListener('resize',sizeEditor);
   window.visualViewport?.addEventListener('resize',sizeEditor);
   window.visualViewport?.addEventListener('scroll',sizeEditor);
   $('#note-editor').onsubmit=e=>{e.preventDefault();void saveMemory(false)};
+  $('#note-delete').onclick=()=>{
+    if(editingMemory&&confirm('Permanently delete “'+editingMemory.title+'” from her notebook? This cannot be undone.'))void saveMemory('delete');
+  };
   $('#note-archive').onclick=()=>{
     if(editingMemory&&confirm('Archive this memory? She will no longer recall it.'))void saveMemory(true);
   };
@@ -232,7 +251,7 @@ function editMemory(item){
   $('#note-kind').value=item?.kind||'fact';
   $('#note-body').value=item?.note||'';
   $('#note-edit-status').textContent='';
-  $('#note-archive').hidden=!item;
+  $('#note-delete').hidden=$('#note-archive').hidden=!item;
   $('#note-conflict').hidden=true;
   $('#note-conflict').open=false;
   $('#note-save').textContent='Save';
@@ -250,16 +269,22 @@ function closeMemoryEditor(){
 async function saveMemory(archive){
   if(memorySaving||!$('#note-dialog').open)return;
   const item=editingMemory, fields={title:$('#note-title').value.trim(),body:$('#note-body').value.trim(),kind:$('#note-kind').value};
-  const payload=archive?{op:'archive',id:item.id,version:item.version}:
+  const deleting=archive==='delete';
+  const payload=archive?{op:deleting?'delete':'archive',id:item.id,version:item.version}:
     item?{op:'revise',id:item.id,version:item.version,...fields}:{op:'save',...fields};
   if(!archive&&(!fields.title||!fields.body)){ $('#note-edit-status').textContent='Enter a title and a memory.';return; }
   memorySaving=true;
   const controls=Array.from($('#note-editor').elements),status=$('#note-edit-status');
   for(const field of controls)field.disabled=true;
-  status.textContent=archive?'Archiving…':'Saving…';
+  status.textContent=deleting?'Deleting…':archive?'Archiving…':'Saving…';
   try{
     const reply=await (await api('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({...payload,format:'editor-v2'})})).json();
+    if(reply.error==='changed'&&deleting){
+      status.textContent='Memory changed. Close and reopen it before deleting.';
+      $('#note-delete').hidden=true;
+      return;
+    }
     if(reply.error==='changed'&&item){
       const [latest]=await (await api('/api/memory?q=%23'+item.id)).json();
       if(!latest||latest.id!==item.id){status.textContent='This memory was archived. Your draft is still here.';return}
@@ -283,7 +308,7 @@ async function saveMemory(archive){
     memorySaving=false; closeMemoryEditor();
     if(!item||archive)noteQuery.value='';
     else noteQuery.value='#'+item.id;
-    void loadNotes(0,archive?'Archived':'Saved');
+    void loadNotes(0,deleting?'Deleted':archive?'Archived':'Saved');
   }catch(e){
     $('#note-edit-status').textContent=e.message==='HTTP 409'?
       'Memory changed or is invalid. Cancel, refresh and check your text before trying again.':
@@ -375,7 +400,85 @@ function notifyPhone(msg){
   noticeTimer=setTimeout(()=>{phoneNotice='';refreshPhone()},4000);
   refreshPhone();
 }
+// Paint directly into the Android panel. This image never becomes a scene texture.
+function ownerDisplay(api,state,point,notice){
+  const tab=Array.from(crypto.getRandomValues(new Uint8Array(24)),n=>n.toString(16).padStart(2,'0')).join('');
+  const img=document.createElement('img');
+  img.id='owner-display';img.alt='Android';img.hidden=true;img.draggable=false;
+  document.querySelector('#glass').append(img);
+  const current=()=>{
+    const s=state(),h=s?.handset;
+    return !document.hidden&&s?.paused&&h?.sensitive&&h.device==='play'&&!h.physical&&
+      ['private','authentication'].includes(h.blocked)&&h.view;
+  };
+  let active,object,touch,generation=0,running=false,busy=false,lastFrame=0;
+  function clear(){
+    generation++;active=touch=null;
+    img.hidden=true;img.removeAttribute('src');
+    if(object)URL.revokeObjectURL(object);
+    object=null;
+  }
+  const request=(view,target,input)=>api('/api/phone-control',{
+    method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ownerDisplay:true,view,tab,target,input})
+  });
+  async function poll(){
+    running=true;
+    while(current()){
+      const view=current(),epoch=generation;
+      let url;
+      try{
+        const r=await request(view,'display');
+        if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
+          url=URL.createObjectURL(await r.blob());
+          const frame=new Image();frame.src=url;await frame.decode();
+          if(epoch===generation&&view===current()){
+            if(object)URL.revokeObjectURL(object);
+            img.src=object=url;active=view;img.hidden=false;lastFrame=performance.now();
+          }
+        }else if(!active)await new Promise(resolve=>setTimeout(resolve,100));
+      }catch{
+        clear();
+        await new Promise(resolve=>setTimeout(resolve,600));
+      }finally{if(url&&url!==object)URL.revokeObjectURL(url)}
+      await new Promise(resolve=>setTimeout(resolve,90));
+    }
+    clear();running=false;
+  }
+  function sync(){
+    if(active&&(current()!==active||performance.now()-lastFrame>3000))clear();
+    if(current()&&!running)poll();
+  }
+  document.addEventListener('visibilitychange',sync);
+  window.addEventListener('pagehide',clear);
+  img.oncontextmenu=e=>e.preventDefault();
+  img.onpointerdown=e=>{
+    if(busy||!e.isPrimary||e.button!==0||!active||active!==current())return;
+    const project=point(img),start=project?.(e);
+    if(!start?.inside)return;
+    img.setPointerCapture(e.pointerId);
+    touch={view:active,id:e.pointerId,project,start,t:e.timeStamp,left:e.clientX,top:e.clientY};
+  };
+  img.onpointercancel=img.onlostpointercapture=()=>{touch=null};
+  img.onpointerup=async e=>{
+    if(!touch||touch.id!==e.pointerId)return;
+    const {view,project,start:{x,y},t,left,top}=touch;
+    touch=null;
+    if(!active||view!==current()||busy)return;
+    const end=project(e),swipe=Math.hypot(e.clientX-left,e.clientY-top)>7;
+    busy=true;
+    try{
+      await request(view,swipe?'swipe':e.timeStamp-t>=500?'hold':'tap',
+        swipe?{x,y,x2:end.x,y2:end.y}:{x,y});
+    }catch{notice('Check the Android screen before trying again.')}
+    finally{busy=false}
+  };
+  return sync;
+}
+
+let refreshOwnerDisplay;
 function refreshPhone(){
+  refreshOwnerDisplay?.();
   const h=s.handset,manual=!!(s.paused&&h);
   const locked=pendingPhone||h?.busy,inRoom=h?.package==='org.biomerte.room';
   phoneProgress();
@@ -386,9 +489,9 @@ function refreshPhone(){
   $('#device-kind').textContent=h?[h.physical?'Device':h.device==='play'?'Emulator':'Android',play?'Play Store':'',h.internet?'Online':'Local'].filter(Boolean).join(' · '):'Offline';
   $('#manual').hidden=!manual;
   $('#screen').classList.toggle('interactive',!!(manual&&!locked&&!h.sensitive&&!inRoom&&screenView===h.view));
-  $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':'Private Android screen.'):'Waiting for the Android display';
+  $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':(h.device==='play'?(manual?'Connecting to Android…':'Take control to use this screen.'):'Private Android screen.')):'Waiting for the Android display';
   $('#phone-result').textContent=phoneNotice||(!manual?'':locked?'Waiting for Android…':
-    h.sensitive?'Use Back or Home to leave this screen.':h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
+    h.sensitive?(h.device==='play'&&h.blocked!=='unavailable'?'Use the Android keyboard to sign in.':'Use Back or Home to leave this screen.'):h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
   const tools=$('#phone-tools');
   if(!manual||h.sensitive){
     tools.hidden=true;$('#phone-value').value='';
@@ -432,7 +535,18 @@ function tikTokControls(send){
   const count=$('#tt-count'),query=$('#tt-query'),follow=$('#tt-follow');
   const media=$('#tt-media'),preview=$('#tt-preview'),caption=$('#tt-caption'),status=$('#tt-media-status');
   const packages=['com.zhiliaoapp.musically','com.ss.android.ugc.trill'];
-  let waiting,previewUrl,ticket=0;
+  const comment=$('#tt-comment'),postComment=$('#tt-send-comment');
+  let waiting,previewUrl,ticket=0,draftItem;
+  comment.oninput=()=>{
+    if(!comment.value)draftItem=null;
+    else if(!draftItem&&visible())draftItem=s.handset?.videoItem;
+    refreshTikTok();
+  };
+  postComment.onclick=()=>{
+    refreshTikTok();
+    if(postComment.disabled||!visible()||!draftItem||draftItem!==s.handset?.videoItem)return;
+    run({kind:'comment',text:comment.value.trim()});
+  };
   function reason(){
     if(s.paused)return 'You have control.';
     if(pendingPhone||waiting||s.handset?.busy)return 'Waiting for Android…';
@@ -452,6 +566,16 @@ function tikTokControls(send){
     $('#tt-browse').disabled=busy;
     current.hidden=!packages.includes(h.package);
     for(const b of current.children)b.disabled=busy||!visible();
+    $('#tt-comment-row').hidden=current.hidden;
+    const stale=!!draftItem&&draftItem!==h.videoItem;
+    const text=comment.value.trim();
+    comment.disabled=busy||current.hidden;
+    postComment.disabled=busy||current.hidden||!visible()||!draftItem||stale||!text||!printable(text)||text.includes('  ');
+    if(!why&&comment.value){
+      if(stale)$('#tt-status').textContent='Video changed. Clear the draft to comment on another video.';
+      else if(!draftItem)$('#tt-status').textContent='Wait for a visible video, then edit your comment.';
+      else if(!printable(text)||text.includes('  '))$('#tt-status').textContent='Use plain ASCII text with single spaces and no %s.';
+    }
     $('#tt-search').disabled=busy||!query.value.trim();
     follow.hidden=!handle();
     follow.disabled=busy;
@@ -466,7 +590,10 @@ function tikTokControls(send){
   async function run(routine){
     if(panel.hidden||!panel.open||reason())return;
     const before=s.phoneTask?.id;
-    if(!await send('phone-goal',{action:'tiktok',view:s.handset.view,routine}))return;
+    const request={action:'tiktok',view:s.handset.view,routine};
+    if(routine.kind==='comment')request.item=draftItem;
+    if(!await send('phone-goal',request))return;
+    if(routine.kind==='comment'&&comment.value.trim()===routine.text){comment.value='';draftItem=null}
     // Keep the controls locked between the POST response and the state poll.
     waiting={id:before};
     if(routine.media){caption.value='';create.open=false}
@@ -555,6 +682,7 @@ function tikTokControls(send){
   };
 }
 function phoneControls(){
+  if(!source)refreshOwnerDisplay=ownerDisplay(api,()=>tab==='display'?s:null,displayPoint,notifyPhone);
   const img=$('#screen'),tools=$('#phone-tools'),field=$('#phone-value');
   async function send(path,payload){
     if(pendingPhone)return false;
@@ -672,7 +800,7 @@ function info(){
     }
     list.append(dt,dd);
   }
-  const summary={Mind:s.brain.model||'Offline',Inference:s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
+  const summary={Mind:s.brain.model||(s.brain.status==='off'?'Offline':'Starting'),Inference:s.paused?'Paused · manual control':s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
   for(const [k,v] of Object.entries(summary))row(k,v);
   if(s.portrait){
     row('Hair',s.hair==='HairLoose'?'Loose':'Braid');
@@ -713,7 +841,7 @@ function livePacket(data){
   if(meta.waiting?bytes.length!==0:(!meta.id||bytes[0]!==255||bytes[1]!==216))throw Error('Live payload');
   return {meta,bytes};
 }
-async function readLive(reader,receive){
+async function readLive(reader,receive,maxSize=1504104){
   let buf=new Uint8Array(0);
   for(;;){
     const {value,done}=await reader.read();
@@ -722,7 +850,7 @@ async function readLive(reader,receive){
     b.set(buf);b.set(value,buf.length);let pos=0;
     while(b.length-pos>=4){
       const size=new DataView(b.buffer,pos).getUint32(0)+4;
-      if(size<10||size>1504104)throw Error('Live size');
+      if(size<10||size>maxSize)throw Error('Live size');
       if(b.length-pos<size)break;
       receive(b.buffer.slice(pos,pos+size));pos+=size;
     }
@@ -796,13 +924,14 @@ async function observeRoom(){
     clearTimeout(motionTimer);
     if(preview)preview.canvas.hidden=true;
   }
+  const viewHidden=()=>document.hidden||world.hidden;
   function previewMotion(m){
     if(failed||typeof window==='undefined'||!window.WebGL2RenderingContext)return;
     motion=m;
     if(drawJob)return;
     drawJob=requestAnimationFrame(()=>{
       drawJob=undefined;
-      if(document.hidden||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
+      if(viewHidden()||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
       try{
         preview??=makeMotionPreview(world,image);
         preview.draw(motion.motion,requestedPose());
@@ -844,7 +973,7 @@ async function observeRoom(){
     sceneStatus('Waiting for a fresh frame…');
   }
   function safe(){
-    return !document.hidden && revision===s.roomRevision &&
+    return !viewHidden() && revision===s.roomRevision &&
       (!texture || (canShow() && s.handset?.view===texture));
   }
   // A slow JPEG is not a disconnect. Keep the current camera on screen
@@ -904,9 +1033,13 @@ async function observeRoom(){
     e.preventDefault();
     zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.4,3);
   };
+  world.addEventListener('roomvisibility',()=>{
+    fingers.clear();
+    if(world.hidden)clearFrame();else waiting();
+  });
   document.addEventListener('visibilitychange',()=>{
     fingers.clear();
-    if(document.hidden)clearFrame();else waiting();
+    if(viewHidden())clearFrame();else waiting();
   });
   function present(next,decoded,id,view,requestedRevision,pose,cursor){
     hideMotion();
@@ -955,7 +1088,7 @@ async function observeRoom(){
             next=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
             const decoded=new Image();decoded.src=next;
             await decoded.decode();
-            if(ended||document.hidden||epoch!==ticket||meta.lens!==lens||meta.revision!==s.roomRevision)continue;
+            if(ended||viewHidden()||epoch!==ticket||meta.lens!==lens||meta.revision!==s.roomRevision)continue;
             if(meta.view&&(!canShow()||meta.view!==s.handset?.view))continue;
             present(next,decoded,meta.id,meta.view,meta.revision,meta.pose);
             next=undefined;
@@ -970,7 +1103,7 @@ async function observeRoom(){
         const packet=livePacket(data),m=packet.meta;
         ready=true;activity(6500);
         if(ws&&ws.readyState===1)ws.send(JSON.stringify({ack:m.seq}));
-        if(document.hidden||m.lens!==lens||m.revision!==s.roomRevision)return;
+        if(viewHidden()||m.lens!==lens||m.revision!==s.roomRevision)return;
         if(m.waiting){
           if(!m.id){pending=null;if(frame)waiting()}
           else if(!m.current)gap(m.id,m.view,m);
@@ -997,6 +1130,7 @@ async function observeRoom(){
     }
     const interval=setInterval(changed,useWS?65:180);
     document.addEventListener('visibilitychange',stop);
+    world.addEventListener('roomvisibility',stop);
     try{
       activity(6500);
       if(useWS){
@@ -1023,6 +1157,7 @@ async function observeRoom(){
       if(/^HTTP 40[13]$/.test(e.message))waiting();
       return false;
     }finally{
+      world.removeEventListener('roomvisibility',stop);
       clearInterval(interval);document.removeEventListener('visibilitychange',stop);stop();
       if(texture||previewRev||drawJob)waiting();
       else if(frame)fit.frameGap();
@@ -1030,10 +1165,11 @@ async function observeRoom(){
   }
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
-    if(document.hidden){await wait(300);continue}
+    if(viewHidden()){await wait(300);continue}
     if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
       const useWS=performance.now()>=socketRetry;
       if(await connected(useWS)){await wait(120);continue}
+      if(viewHidden())continue;
       if(useWS){socketRetry=performance.now()+30000;continue}
       cooldown=performance.now()+15000;
     }
@@ -1057,7 +1193,7 @@ async function observeRoom(){
           cursor=id+'.'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
         }
         if(ticket!==epoch)continue;
-        if(!id||requestedRevision!==s.roomRevision||document.hidden){
+        if(!id||requestedRevision!==s.roomRevision||viewHidden()){
           waiting();continue;
         }
         if(view&&(!canShow()||s.handset?.view!==view)){
@@ -1090,8 +1226,85 @@ function clearScreen(){
   updateTexture?.(null);
 }
 const canShow=()=>s.screen&&!s.handset?.sensitive;
+let pushedAt=0;
+const phoneVisible=()=>!source&&tab==='display'&&!document.hidden;
+async function phoneStream(websocket){
+  const abort=new AbortController();
+  let socket,timer,finish,closed=false,received=false,decoding=false,queued,serial=0;
+  const ended=new Promise(resolve=>{finish=resolve});
+  function stop(){
+    if(closed)return;
+    closed=true;clearInterval(timer);abort.abort();socket?.close();finish();
+  }
+  let expires=performance.now()+4000;
+  timer=setInterval(()=>{if(!phoneVisible()||performance.now()>expires)stop()},150);
+  async function paint(){
+    decoding=true;
+    while(!closed&&queued){
+      const {bytes,view,at,number,meta}=queued;queued=null;
+      const u=URL.createObjectURL(new Blob([bytes],{type:bytes[0]===255?'image/jpeg':'image/png'}));
+      try{
+        const img=new Image();img.src=u;await img.decode();
+        if(closed||number!==serial||!phoneVisible()||s.handset?.sensitive||
+           (s.snapshotAt>=at&&(!canShow()||view!==s.handset?.view)))continue;
+        if(screenUrl)URL.revokeObjectURL(screenUrl);
+        screenUrl=u;screenView=view;pushedAt=at;
+        if(s.handset&&meta.package===s.handset.package&&at>=s.snapshotAt){
+          Object.assign(s.handset,{view,videoItem:meta.videoItem,busy:meta.busy});
+          s.screen=true;
+        }
+        $('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;
+        refreshPhone();updateTexture?.(img);
+      }catch{stop()}
+      finally{if(u!==screenUrl)URL.revokeObjectURL(u)}
+    }
+    decoding=false;
+  }
+  function receive(data){
+    if(closed)return;
+    try{
+      const wire=new DataView(data),n=wire.getUint32(4);
+      if(wire.getUint32(0)!==data.byteLength-4||n<2||n>4096||data.byteLength>4504104)throw Error();
+      const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,n)));
+      if(meta.android!==true||!Number.isFinite(meta.at))throw Error();
+      received=true;expires=performance.now()+4000;
+      if(!meta.view){serial++;queued=null;clearScreen();return}
+      if(meta.waiting)return;
+      const bytes=new Uint8Array(data,8+n);
+      if(!/^[a-f0-9]{64}$/.test(meta.view)||!((bytes[0]===137&&bytes[1]===80)||(bytes[0]===255&&bytes[1]===216)))throw Error();
+      queued={bytes,view:meta.view,at:meta.at,number:serial,meta};
+      if(!decoding)paint();
+    }catch{stop()}
+  }
+  try{
+    if(websocket){
+      socket=new WebSocket('wss://'+location.host+'/api/live');
+      socket.binaryType='arraybuffer';
+      socket.onopen=()=>socket.send(JSON.stringify({auth:'Bearer '+key,controls:{android:true}}));
+      socket.onmessage=e=>receive(e.data);
+      socket.onerror=socket.onclose=stop;
+    }else{
+      const r=await api('/api/observer',{method:'POST',signal:abort.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({android:true,stream:true})});
+      if(!r.headers.get('Content-Type')?.startsWith('application/x-room-stream'))throw Error();
+      readLive(r.body.getReader(),receive,4504104).then(stop,stop);
+    }
+    await ended;
+  }catch{}finally{stop()}
+  return received;
+}
 async function screen(){
+  let retry=0,retryWS=0;
   while(true){
+    if(phoneVisible()&&performance.now()>=retry){
+      if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=retryWS){
+        if(await phoneStream(true))continue;
+        retryWS=performance.now()+30000;
+      }
+      if(!phoneVisible())continue;
+      if(await phoneStream(false))continue;
+      retry=performance.now()+20000;
+    }
     let u;
     if(canShow()&&(!observing||tab==='display'))try{
       const view=s.handset?.view;
@@ -1106,12 +1319,12 @@ async function screen(){
       }
     }catch{clearScreen()}
     finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
-    await wait(!source&&tab==='display'&&s.paused?450:1100);
+    await wait(phoneVisible()?250:(!source&&observing?120:900));
   }
 }
 async function nextState(){
   s=await (await api('/api/state')).json();
-  if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
+  if(s.handset?.sensitive||(!(s.snapshotAt<pushedAt)&&(!canShow()||(s.handset&&screenView!==s.handset.view))))clearScreen();
 }
 async function watchOwner(){
   let lastUI=-1e4,pollingThread=false;
@@ -1514,3 +1727,220 @@ async function mount(){
   }
 }
 start();
+
+function resetControls(){
+  const button=$('#reset-resident'), status=$('#reset-progress');
+  const call=async payload=>(await api('/api/memory',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)
+  })).json();
+  const check=()=>call({operation:'reset-status'});
+  const marker='room-reset-ticket';
+  async function watch(ticket){
+    button.disabled=true;
+    status.textContent='Restarting the resident and reloading the model…';
+    for(let n=0;sessionStorage.getItem(marker)===ticket;n++){
+      await wait(1500);
+      let job;
+      try{job=await check()}catch{
+        if(n>8)status.textContent='Reconnecting to The Room…';
+        continue;
+      }
+      if(job.ticket===ticket&&job.status==='model'){
+        status.textContent='History cleared. The Room is online. Waiting for the model to restart…';
+        continue;
+      }
+      if(job.ticket!==ticket&&n>10){
+        sessionStorage.removeItem(marker);
+        status.textContent='Reset request could not be verified.';
+        button.disabled=false;
+        return;
+      }
+      if(job.ticket!==ticket || job.status==='pending')continue;
+      sessionStorage.removeItem(marker);
+      if(job.status==='complete'){
+        sessionStorage.setItem('room-reset-done','1');
+        location.reload();
+        return;
+      }
+      status.textContent='Reset failed. Some data may remain. Check the Mac and retry.';
+      button.disabled=false;
+      return;
+    }
+
+  }
+  button.onclick=async()=>{
+    if(!confirm('Reset the resident? This permanently clears all Room messages, memories, LLM logs, learned routines, pending actions and model context. The room, appearance, photos, phone and accounts stay intact. This cannot be undone.'))return;
+    button.disabled=true;
+    let ticket;
+    try{
+      const job=await check();
+      ticket=['pending','model'].includes(job.status)?job.ticket:job.challenge;
+      if(!ticket)throw Error();
+      sessionStorage.setItem(marker,ticket);
+      if(!['pending','model'].includes(job.status)){
+        const result=await call({operation:'reset-resident',confirm:ticket});
+        if(result.status!=='pending'){
+          sessionStorage.removeItem(marker);
+          ticket=null;
+          throw Error();
+        }
+      }
+    }catch{
+      if(!ticket){
+        status.textContent='Reset could not start. Refresh and try again.';
+        button.disabled=false;
+        return;
+      }
+    }
+    await watch(ticket);
+  };
+  const pending=sessionStorage.getItem(marker);
+  if(pending)void watch(pending);
+  if(sessionStorage.getItem('room-reset-done')){
+    sessionStorage.removeItem('room-reset-done');
+    status.textContent='Reset complete. Memory and model context cleared.';
+    setTimeout(()=>$('[data-tab="memory"]').click(),0);
+  }
+}
+
+function layoutControls(){
+  const workspace=$('#workspace'),world=$('#world'),tools=$('#workspace > aside');
+  const buttons=[...document.querySelectorAll('#room-layout button')];
+  const pref='room.workspace.layout';
+  function select(mode){
+    if(!buttons.some(b=>b.dataset.layout===mode))mode='split';
+    const wasHidden=world.hidden;
+    if(mode==='tools'&&!$('#fabric-plane').hidden)$('#fabric-done').click();
+    if(mode==='scene'&&!$('#style-panel').hidden)$('#style-close').click();
+    workspace.dataset.layout=mode;
+    world.hidden=mode==='tools';
+    tools.hidden=mode==='scene';
+    buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.layout===mode)));
+    gallery.setActive(!tools.hidden&&tab==='roll');
+    if(wasHidden!==world.hidden)world.dispatchEvent(new Event('roomvisibility'));
+    try{localStorage.setItem(pref,mode)}catch{}
+  }
+  for(const b of buttons)b.onclick=()=>select(b.dataset.layout);
+  // Reveal any pane needed by a tool launched from the persistent header.
+  $('#style-toggle').addEventListener('click',()=>{if(tools.hidden)select('split')},true);
+  for(const id of ['#fabric-toggle','#fit-now']){
+    $(id).addEventListener('click',()=>{if(world.hidden)select('split')},true);
+  }
+  let saved;
+  try{saved=localStorage.getItem(pref)}catch{}
+  select(saved);
+}
+
+function modelLogControls(){
+  const modal=$('#llm-log'),picker=$('#log-picker'),out=$('#log-content'),status=$('#log-state');
+  const save=$('#log-save'),raw=$('#log-raw'),refresh=$('#log-refresh');
+  let calls=[],field='request',exact=false,revision=0,session=0;
+  const call=async(args={})=>(await api('/api/memory',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({operation:'model-log',...args})})).json();
+  const label=c=>[new Date(c.started*1000).toLocaleString(),c.kind,
+    c.error|| (c.elapsed==null?'Running':c.status+' · '+c.elapsed+' ms')].join(' · ');
+  async function read(c,field,valid){
+    const length=field==='request'?c.inputBytes:c.outputBytes;
+    if(length==null)return null;
+    const data=new Uint8Array(length);
+    for(let offset=0;offset<length;){
+      if(!valid())throw Error('Cancelled');
+      const r=await call({id:c.id,field,offset});
+      if(!r.bytes)throw Error('Expired');
+      const bytes=atob(r.bytes);
+      for(let i=0;i<bytes.length;i++)data[offset++]=bytes.charCodeAt(i);
+    }
+    return new TextDecoder().decode(data);
+  }
+  function readable(text){
+    try{
+      return JSON.stringify(JSON.parse(text),(k,v)=>{
+        if(typeof v!=='string')return v;
+        if(v.startsWith('data:image/'))return '[Image embedded · switch to Raw for full data]';
+        if(k==='content'||k==='text'){
+          try{return JSON.parse(v)}catch{}
+        }
+        return v;
+      },2);
+    }catch{return text}
+  }
+  async function show(){
+    const ticket=++revision,valid=()=>ticket===revision&&modal.open;
+    const c=calls.find(c=>String(c.id)===picker.value);
+    out.textContent='';
+    if(!c){status.textContent='No calls recorded yet. Refresh after the next model request.';return}
+    status.textContent='Loading…';
+    try{
+      const text=await read(c,field,valid);
+      if(!valid())return;
+      status.textContent=c.model+' · '+(c.inputBytes||0)+' bytes in · '+(c.outputBytes||0)+' bytes out'+
+        (c.error?' · '+c.error:'')+(c.status?' · HTTP '+c.status:'');
+      out.textContent=text==null?(c.error?'No response body received.':'Waiting for response. Refresh to check.'):
+        exact?text:readable(text);
+      out.scrollTop=0;
+    }catch{if(valid())status.textContent='Could not load this entry. Refresh the list.'}
+  }
+  async function load(){
+    const current=++session;
+    ++revision;
+    refresh.disabled=true;
+    save.disabled=true;
+    status.textContent='Loading calls…';
+    try{
+      const previous=picker.value, result=await call();
+      if(current!==session)return;
+      calls=result.calls;
+      picker.replaceChildren(...calls.map(c=>new Option(label(c),String(c.id))));
+      if(calls.some(c=>String(c.id)===previous))picker.value=previous;
+      save.disabled=!calls.length;
+      void show();
+    }catch{if(current===session)status.textContent='Unable to load the LLM log.'}
+    finally{if(current===session)refresh.disabled=false}
+  }
+
+  function choose(next){
+    field=next;
+    $('#log-in').setAttribute('aria-pressed',String(next==='request'));
+    $('#log-out').setAttribute('aria-pressed',String(next==='response'));
+    void show();
+  }
+  $('#open-log').onclick=()=>{modal.showModal();void load()};
+  $('#log-close').onclick=()=>modal.close();
+  modal.onclose=()=>{
+    ++session;++revision;calls=[];picker.replaceChildren();out.textContent=status.textContent='';
+    save.textContent='Save JSONL';
+  };
+  refresh.onclick=load;
+  picker.onchange=show;
+  $('#log-in').onclick=()=>choose('request');
+  $('#log-out').onclick=()=>choose('response');
+  raw.onclick=()=>{
+    exact=!exact;
+    raw.setAttribute('aria-pressed',String(exact));
+    void show();
+  };
+  save.onclick=async()=>{
+    const current=session,valid=()=>modal.open&&session===current;
+    refresh.disabled=save.disabled=true;
+    try{
+      const lines=[];
+      for(const c of [...calls].reverse()){
+        save.textContent=(lines.length+1)+' / '+calls.length;
+        const request=await read(c,'request',valid),response=await read(c,'response',valid);
+        if(!valid())return;
+        lines.push(new Blob([JSON.stringify({...c,request,response})+'\n']));
+      }
+      const a=document.createElement('a');
+      a.download='Room-LLM-'+Date.now()+'.jsonl';
+      const href=URL.createObjectURL(new Blob(lines,{type:'application/x-ndjson'}));
+      a.href=href;document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(href),60000);
+    }catch{if(valid())status.textContent='Export incomplete. Refresh and try again.'}
+    finally{
+      if(valid()){
+        save.textContent='Save JSONL';
+        refresh.disabled=save.disabled=false;
+      }
+    }
+  };
+}

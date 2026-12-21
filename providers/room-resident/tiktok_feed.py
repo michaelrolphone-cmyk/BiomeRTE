@@ -5,7 +5,6 @@ Progress across videos and engagement results require a new observation.
 """
 import hashlib
 import re
-import unicodedata
 
 import phone_navigation as nav
 
@@ -44,6 +43,12 @@ def parse(text, current=''):
     cmd = re.sub(r' (?:on|in) tiktok$', '', cmd)
     if not explicit:
         return _browse_request(cmd)
+    # A paired instruction refers only to the video present at inbox time.
+    if re.fullmatch(r'(?:(?:that|this) (?:girl|boy|woman|man|creator) is (?:cute|great|funny|cool)[.!] )?'
+                    r'(?:please )?follow (?:her|him|them|this creator) and like (?:her|his|their|this|the) video', cmd):
+        return dict(kind='like',thenFollow=True)
+    if re.fullmatch(r'follow (?:her|him|them|the creator of this video)',cmd):return dict(kind='follow')
+    if re.fullmatch(r'like (?:her|his|their) video',cmd):return dict(kind='like')
     follow = re.fullmatch(r'follow ('+HANDLE+r')', cmd)
     if follow:
         return dict(kind='follow', handle=follow[1])
@@ -56,10 +61,6 @@ def parse(text, current=''):
         return dict(kind='save')
 
     return _browse_request(cmd)
-
-
-def targets_children(text):
-    return False
 
 
 def topic_matches(nodes, topic):
@@ -137,7 +138,7 @@ def _browse_request(cmd):
 def _label(node):
     if 'not selected' in node['label'].lower():
         node = dict(node, label=re.sub(r',? not selected\b', '', node['label'], flags=re.I))
-    label = nav._label(node)
+    label = nav._label(node).strip('\u200e\u200f')
     return 'for you' if label in ('for you page', 'fyp') else label
 
 
@@ -190,7 +191,7 @@ def _video(nodes):
 
 def bind(r, ui):
     """Pin a context-dependent request without storing any screen strings."""
-    if (r.get('kind') in ('like', 'follow', 'save') and not r.get('handle') and not r.get('item')
+    if (r.get('kind') in ('like', 'follow', 'save', 'comment') and not r.get('handle') and not r.get('item')
             and ui and ui.get('package') in nav.TIKTOK and not ui.get('sensitive')):
         nodes = ui.get('nodes', ())
         profile = _profile(nodes) if r['kind'] == 'follow' else None
@@ -309,7 +310,7 @@ def _search(r, nodes):
 # Keep the accepted controls tight. E.g. Save video downloads a file, and
 # "likes" is a statistic. Neither is a request to change a feed toggle.
 ACTIONS = {
-    'like': (r'like(?: (?:this )?video)?', r'liked|unlike(?: video)?|remove like'),
+    'like': (r'like(?: (?:this )?video)?', r'video liked|liked|unlike(?: video)?|remove like'),
     'save': (r'add to favou?rites|favou?rite|bookmark', r'saved|bookmarked|favou?rited|'
              r'remove from favou?rites|remove bookmark'),
     'follow': (r'follow(?: back| creator| user)?', r'following|unfollow|requested|friends'),
@@ -321,6 +322,8 @@ def _state(n, kind, handle):
     label = _label(n)
     label = re.sub(r'(?:,? (?:button|not selected|not liked|[\d,.]+[kmb]?(?: likes?| favou?rites?)?))+$',
                    '', label)
+    if kind=='like':
+        label=re.sub(r'^(like video|unlike video|liked)\.$',r'\1',label)
     if kind == 'follow' and (re.search(r'\btab\b', n['label'], re.I)
                              or re.search(r'\d', _label(n).split('@')[0])):
         # A Following statistic or a tab is never a relationship receipt.
@@ -357,6 +360,14 @@ def _engage(r, nodes):
         return dict(wait='Waiting for the current video identity.')
     if r.get('item') and r['item'] != item:
         return dict(blocked='The TikTok item changed. Check the current item.')
+    # TikTok also labels the rail controls "Follow <display name>" and
+    # "Like video. 1,234 likes". Require a matching creator profile label.
+    if not profile and kind=='follow':
+        names={_label(n)[:-8] for n in controls if _label(n).endswith(' profile')}
+        if len(names)==1:
+            name=next(iter(names))
+            controls=[dict(n,label=_label(n).removesuffix(' '+name))
+                      if _label(n) in ('follow '+name,'following '+name) else n for n in controls]
     candidates = [(n, _state(n, kind, profile)) for n in controls]
     hit = _one(pair for pair in candidates if pair[1] is not None)
     if hit and hit[1]:
@@ -381,6 +392,13 @@ def step(r, ui):
             or (labels & _DISMISS and any(_OPTIONAL.search(label) for label in labels))
             or (not _feed(nodes) and any(_UNSAFE.search(label) for label in labels))):
         return dict(blocked='TikTok is showing a prompt or editor.')
+    # TikTok exposes the same rail control twice, once with its accessible
+    # description and once as the layout id gl_. Keep competing real labels.
+    if r.get('kind') in ('like','comment') and _feed(nodes):
+        rail={(n['x'],n['y']) for n in nodes if n['x']>=765 and n.get('clickable')
+              and _label(n).startswith(('like video','unlike video','read or add comments'))}
+        nodes=[n for n in nodes if n['label']!='gl_' or (n['x'],n['y']) not in rail]
+    if r.get('kind') == 'comment':return _comment(r,nodes)
     if r.get('kind') == 'browse':
         return _browse(r, nodes)
     if isinstance(r.get('handle'), str):
@@ -497,3 +515,110 @@ def recovery(r, ui, attempt):
         return route('launch', 'open', 'Reopen the unresponsive TikTok app',
                      data=dict(package=package), opened=True)
     return None
+
+
+def discovery(task, ui):
+    """Only general creator discovery. Explicit tabs and named searches keep their routes."""
+    if (not ui or ui.get('sensitive') or ui.get('physical') or ui.get('package') not in nav.TIKTOK
+            or task.get('routine') or task.get('checking') or not task.get('directed')):
+        return False
+    if task.get('mode')=='friendship':return True
+    text=' '.join(task.get('requestText','').casefold().split())
+    if re.search(r'@|\b(?:friends (?:tab|page|feed)|search for|following tab|inbox)\b',text):
+        return False
+    return bool(re.search(r'\b(?:make|meet|discover|find|look for|follow) (?:some |more |new |other |girl |interesting |potential )*(?:friends|people|creators|users|accounts|profiles)\b',text))
+
+
+def discovery_step(task, ui, proposal=None):
+    if not discovery(task,ui):return
+    if task.get('mode')=='friendship' and any(n.get('editable') for n in ui['nodes']):
+        if sum('back · no visible change' in h for h in task.get('recent',[])[-2:])>=2:
+            return
+        if not any(_label(n) in ('discard','confirm','save draft','delete') for n in ui['nodes']):
+            return nav._action('back','Leave the unverified editor without sending')
+    nodes=ui['nodes']
+    top=[n for n in nodes if n['y']<230]
+    bottom=[n for n in nodes if n['y']>850]
+    home=next((n for n in bottom if _label(n)=='home'),None)
+    feed=next((n for n in top if _label(n)=='for you'),None)
+    fields=[n for n in nodes if n.get('editable')]
+    if not home and any(_label(n)=='search' for n in top) and (
+            any(_label(n) in ('you may like','refresh','ask tako','recent searches') for n in nodes)
+            or any(n.get('hint','').lower().startswith('search') for n in top)):
+        if all(n['y']<230 for n in fields):
+            return nav._action('back','Leave TikTok search for the For You feed')
+    if fields or not home:return
+    if not feed:
+        if any(_selected(n) and _label(n)=='friends' for n in bottom+top):
+            return nav._action('tap','Return from Friends to Home',x=home['x'],y=home['y'])
+        return
+    if not any(_selected(n) and _label(n)=='for you' for n in top):
+        if any(_selected(n) and _label(n) in ('following','friends','shop','live','stem','community') for n in top):
+            return nav._action('tap','Select For You',x=feed['x'],y=feed['y'])
+    if not proposal or proposal.get('action')!='phone':return
+    verb=proposal.get('target')
+    data=proposal.get('input') or {}
+    if verb=='tap':
+        x,y=data.get('x'),data.get('y')
+        if not isinstance(x,int) or not isinstance(y,int):return
+        # Preserve deliberate creator and engagement controls on the right rail.
+        if 230<=y<885 and (x>=800 or any(abs(n['x']-x)<25 and abs(n['y']-y)<25
+                and (_label(n).endswith(' profile') or _label(n).startswith(('@','follow ')) or
+                     any(_label(p)==_label(n)+' profile' for p in nodes)) for n in nodes)):
+            return
+    elif verb not in ('swipe','open','back','home'):return
+    return nav._action('swipe','Discover the next For You video',x=455,y=740,x2=455,y2=270)
+
+
+def _comment(r, nodes):
+    """Open only the pinned video's drawer. Never send a reply or replace a draft."""
+    labels = {_label(n) for n in nodes}
+    body = r['text']
+    if labels & {'discard','cancel','confirm','allow','not now','log in','sign up','send message'}:
+        return dict(blocked='Close the prompt before commenting.')
+    if not r.get('drawer'):
+        if not _feed(nodes) or _video(nodes) != r.get('item') or any(n.get('editable') for n in nodes):
+            return dict(blocked='Return to the original TikTok video.')
+        button = _one(n for n in nodes if n['x']>=765 and 200<n['y']<875
+                      and re.fullmatch(r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?', _label(n)))
+        if not button:return dict(wait='Looking for the comments button.')
+        return _tap(nodes,button,'Open comments on this video',drawer=True)
+    header = any(re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',label)
+                 for label in labels)
+    def composer(n):
+        return any(re.fullmatch(r'(?:add|write|leave) (?:a )?comment[. …]*',v.strip().casefold())
+                   for v in (n.get('hint',''),n['label']))
+    if not header or any(v.startswith(('reply to ','replying to ')) for v in labels):
+        return dict(wait='Waiting for the original video comments panel.')
+    if _feed(nodes) and _video(nodes) != r['item']:
+        return dict(blocked='Video changed while commenting.')
+    fields = [n for n in nodes if n.get('editable')]
+    field = _one(fields)
+    # Android may expose the same text in a focused overlay and an inert copy.
+    if len(fields)==2:
+        active=_one(n for n in fields if n.get('focused') and n.get('clickable'))
+        if active and all(n is active or (not n.get('focused') and not n.get('clickable')
+                and n['label']==active['label'] and n['y']>active['y']) for n in fields):
+            field=active
+    present = any(not n.get('editable') and n['label']==body for n in nodes)
+    if r.get('submitted'):
+        if present and field and composer(field) and field.get('textUnits',0)==0 and field['label']!=body:
+            return dict(done='Comment visible in the thread')
+        return dict(wait='Comment submitted once. Waiting for visible confirmation.')
+    if present:return dict(blocked='Matching comment already visible. No duplicate sent.')
+    if not r.get('typed'):
+        if not fields:
+            field = _one(n for n in nodes if n['y']>450 and composer(n))
+        if not field or not composer(field) or field.get('textUnits',0)>0:
+            return dict(wait='Waiting for an empty comment box.')
+        if not field.get('editable') or not field.get('focused'):
+            if r.get('focusing'):return dict(wait='Waiting for comment focus.')
+            return _tap(nodes,field,'Focus the comment box',focusing=True)
+        return dict(target='type',input=dict(text=body),step='Enter the requested comment',after=dict(typed=True))
+    if (not field or field['label']!=body or field.get('textUnits',len(body))!=len(body)
+            or not field.get('focused')):
+        return dict(wait='Checking exact comment text.')
+    send=_one(n for n in nodes if not n.get('editable') and _label(n) in ('send','post','post comment','send comment')
+              and n['x']>field['x'] and abs(n['y']-field['y'])<85)
+    if not send:return dict(wait='Looking for one comment send button.')
+    return _tap(nodes,send,'Post the verified comment',submitted=True)

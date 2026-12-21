@@ -20,8 +20,11 @@ import ring_light
 import camera_roll as roll
 import vault
 import phone_tasks as tasks
+import purpose
+import resident_feed
 import tiktok
 import phone_control as android
+import app_notes
 from room_style import (COSMETIC_FIELDS, EXPRESSION_FIELDS, EXPRESSIONS, ORIGINAL,
                         PALETTES, appearance_patch, apply_style, palette, plan_style)
 
@@ -393,7 +396,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire','fitPreferences')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -584,6 +587,8 @@ class World:
         # Retire a parked gesture without executing stale coordinates.
         pending=self.s.pop('pendingReview',None)
         previous=self.s.get('phoneTask') or {}
+        if previous.get('residentChoice') or (previous.get('routine') or {}).get('kind')=='comment':
+            tasks.interrupt(previous,now)
         if previous.get('status')=='waiting' or pending and previous.get('id')==pending.get('goalId'):
             tasks.block(previous,now,'Replanning from the current screen.')
         # A reattributed kickoff cannot keep an inherited authorization.
@@ -597,14 +602,9 @@ class World:
             if a and a.get('ownerRequest')==previous['request'] and not a.get('issued'):
                 self.s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=False)
                 self.s['activity']=a=None
+        self.review_after_activity=bool(a and not self.s.get("purpose"))
+        purpose.restore(self)
         self.device=android.Handset()
-        # An old generic TikTok objective can be in a retry loop from before
-        # the task classifier existed. Check its own acknowledged request only.
-        if (previous.get('status') in ('active','blocked') and previous.get('directed')
-                and not previous.get('viewer') and not previous.get('routine') and
-                tasks.targeted_contact(self.phone_instruction(previous),
-                                       previous.get('package') in tiktok.nav.TIKTOK)):
-            tasks.decline_contact(previous,now)
         self.inbox_context=None
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
@@ -748,6 +748,7 @@ class World:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
+            purpose.guard(s,d,a)
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='prefer_fit':
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
@@ -768,6 +769,9 @@ class World:
                 if a['target']=='compose' and not (running and task.get('routine')):
                     raise ValueError('Choose one synced capture with a TikTok routine')
                 if running:
+                    if task.get('mode')=='friendship' and ui['package'] in tiktok.nav.TIKTOK:
+                        if any(n.get('editable') for n in ui['nodes']) and a['target'] not in ('back','home','open'):
+                            raise ValueError('Leave the unverified draft untouched and reconsider the video')
                     if task.get('routine'):
                         tiktok.authorize(task,ui,a,now,self.db)
                     elif a['approval'] and android.instructed(ui,a,task,self.phone_instruction(task)):
@@ -787,6 +791,8 @@ class World:
             if note: a['noteResult']=note
             if a['action']=='pose' and d.get('limitedAxes'):
                 a['limitedPose']=True
+            if a['action']=='move_object' and isinstance(d.get('destination'),str):
+                a['destinationLabel']=d['destination']
             tasks.begin(s,d,a,self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
@@ -862,10 +868,33 @@ class World:
                 if anchor and anchor['id']<=s['readThrough']:self.inbox_context=None
                 if anchor and anchor['id']!=incoming['id']:anchor=None
                 request_state=dict(s,readThrough=incoming['id'])
-                if tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                saved=False
+                for owner_note in self.db.execute("SELECT id,body FROM messages WHERE sender='owner' AND id>? AND id<=? ORDER BY id",
+                                                  (previous_read,s['readThrough'])).fetchall():
+                    saved=resident_feed.record_feedback(self.vault,owner_note,now)
+                    if not saved:
+                        pkg,named=app_notes.resolve(owner_note['body'],self.device.current(now) or {},
+                            s.get('phoneTask') or {},(anchor or {}).get('package',''))
+                        body=owner_note['body']
+                        if named or app_notes.REFERENCE.search(body) or app_notes.APP_LESSON.search(body):
+                            saved=app_notes.teach(self.vault,body,pkg,now)
+                    purpose.read(s,owner_note['id'])
+                old=s.get('phoneTask') or {}
+                if (old.get('kind')=='install' and old.get('status') in ('active','blocked','waiting')
+                        and not old.get('viewer')):
+                    apps=(self.device.current(now) or {}).get('apps',())
+                    added=[pkg for pkg in old.get('newPackages',()) if pkg in apps]
+                    if not old.get('package') and len(added)==1 and app_notes.REFERENCE.search(incoming['body']):
+                        old['package']=added[0]
+                    if old.get('package') in apps:
+                        tasks.update(old,now,'done','Installed package verified')
+                        old.pop('proof',None)
+                if not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
                     s['phoneTask']=request_state.get('phoneTask')
                     tasks.learn(s.get('phoneTask'),self.vault,now)
+        purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):
+            purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
         if not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
@@ -874,6 +903,9 @@ class World:
             self.db.execute('DELETE FROM shutter WHERE id=?',(a['id'],))
             self.frame_recipe=self.frame_jpeg=None
         s['activity']=None
+        if self.review_after_activity:
+            self.review_after_activity=False
+            purpose.restore(self)
         self.persist()
 
     def tick(self,now):
@@ -890,7 +922,11 @@ class World:
                 tasks.block(t,now,'Waiting for a fresh screen after input.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
-            if t and t['status']=='active' and not a and now-t['updated']>180:
+            # The idle timeout measures time available to the phone controller.
+            # A slow plan plus its review can outlast the timeout. Blocking and
+            # resuming mid-review would invalidate that same plan forever.
+            planning=(s.get('purpose') or {}).get('phase')=='plan'
+            if t and t['status']=='active' and not a and not planning and now-t['updated']>180:
                 tasks.block(t,now,'Replanning after no progress.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
@@ -966,9 +1002,11 @@ class World:
             # from the prior screen, never interpret an unread instruction.
             ui=self.device.current(now)
             self.inbox_context=None
+            if ui and not ui.get('sensitive') and ui['package'] not in (android.ROOM,android.PLAY):
+                self.inbox_context=dict(id=i,package=ui['package'])
             if ui and ui['package'] in tiktok.nav.TIKTOK:
                 self.inbox_context=dict(id=i,package=ui['package'])
-                for kind in ('like','save','follow'):
+                for kind in ('like','save','follow','comment'):
                     self.inbox_context[kind]=tiktok.feed.bind(dict(kind=kind),ui).get('item')
             self.persist()
             return i
@@ -1000,6 +1038,8 @@ class World:
                 if tiktok.current_item(r):
                     if data.get('view')!=ui['view']:raise ValueError('The visible TikTok changed. Check it first.')
                     r=tiktok.feed.bind(r,ui)
+                    if r['kind']=='comment' and (not r.get('item') or data.get('item')!=r['item']):
+                        raise ValueError('The video changed. Check the comment and video first.')
                 if t and t.get('routine') and t['status']=='active' and all(
                         t['routine'].get(k)==v for k,v in r.items()):
                     return  # coalesce duplicate clicks while this request is underway
@@ -1056,6 +1096,7 @@ class World:
                     and self.latest()==self.s['readThrough'] and tasks.inspect(t,dev.ui,now)):
                 if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
                     self.finish(now)
+                purpose.observe_phone(self.s,t)
                 tasks.learn(t,self.vault,now)
                 self.persist()
             if self.s['paused']:
@@ -1146,6 +1187,8 @@ class World:
                     p['fitMotion']=self.fit.sample(now)
             p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=self.choices(now) if not s['activity'] else {})
+            if p.get('handset') and p['handset']['package'] in tiktok.nav.TIKTOK:
+                p['handset']['videoItem']=tiktok.feed.bind(dict(kind='comment'),self.device.current(now)).get('item')
             return p
 
     def appearance(self,now):
@@ -1158,6 +1201,15 @@ class World:
             if p['silk']:
                 p['graspSkills']=deepcopy(self.s['graspSkills'])
                 p['ringLightGuide']=ring_light.GUIDE
+                # Describe observed supports, including objects moved away from
+                # their authored locations. A move receipt alone proves no placement.
+                p['placement']={}
+                for key in objects(self.s):
+                    if key=='phone' and self.s['phoneHeld']:continue
+                    entry=grasp.OBJECTS[key]
+                    if key not in self.s.get('objects',{}) and not entry.get('support'):continue
+                    base=next((b for b in grasp.OBJECTS if b!=key and grasp._supports(self.s,b,key)),None)
+                    p['placement'][key]=dict(on=base or 'unresolved',original=entry.get('support'))
             p.update(self.appearance(now))
             p.pop('movements',None)
             p.pop('motionTrack',None)
@@ -1181,8 +1233,14 @@ class World:
             p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
             p['conversation']=self.thread(True)[-16:]
             p['ownerReadThrough']=self.owner_read()
+            goal=purpose.context(self)
+            if goal and not p['unread']:p['purpose']=goal
             task=self.s.get('phoneTask') or {}
+            if task.get('status')=='cancelled':
+                p.pop('phoneTask',None)
+                task={}
             if task:
+                p['phoneTask']['request']=task.get('request',0)
                 p['phoneTask']['recent']=task.get('history',[])
                 p['phoneTask']['checking']=bool(task.get('proof'))
                 if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
@@ -1192,7 +1250,17 @@ class World:
             # Index only authored notes and milestones. The incoming message
             # becomes a query only after Android acknowledges the read.
             words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from'] in ('owner','coach')]
-            query=' '.join([*words[:1],task.get('goal',''),p['intent'],*words[1:]])
+            active=task.get('status')=='active'
+            query=' '.join([*words[:1],task.get('goal','') if active else ''])
+            package=task.get('package') if active else None
+            if ui and not ui.get('sensitive'):
+                package=package or ui.get('package')
+                if package in ui.get('apps',()):
+                    p['appGuidance']=app_notes.guidance(self.vault,package)
+            if task and task.get('status')=='done' and task.get('kind')=='install':
+                if self.owner_read()!=task.get('request') or p['conversation'] and p['conversation'][-1]['from']=='resident':
+                    p['conversation']=[m for m in p['conversation'] if m['id']!=task.get('request')]
+                if app_notes.SETUP.search(p['intent']):p['intent']=''
             p['memories']=self.vault.recall(query)
             here=min(layout,key=lambda n:math.hypot(layout[n][0]-p['x'],layout[n][1]-p['z']))
             p['near']=here

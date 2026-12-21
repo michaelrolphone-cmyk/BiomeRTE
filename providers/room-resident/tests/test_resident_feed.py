@@ -1,0 +1,146 @@
+import unittest
+from unittest.mock import patch
+import test_tiktok_world as fixtures
+from test_tiktok_world import node,video,APP
+from test_comments import drawer
+import brain, resident_feed as feed
+
+
+def clip(name='blue',liked=False,followed=False):
+    return video(name,liked)+[node('Following' if followed else 'Follow',927,345),
+                              node('Read or add comments. 66 comments',925,510)]
+
+
+class PersonalFeed(unittest.TestCase):
+    setUp=fixtures.TikTokWorld.setUp
+    screen=fixtures.TikTokWorld.screen
+    run_step=fixtures.TikTokWorld.run_step
+
+    def test_own_decision_and_all_three_receipts(self):
+        self.screen(*clip())
+        choice=feed.pending(self.w,self.now)
+        self.assertEqual(choice['controls'],['like','follow','comment'])
+        obs=self.w.observe(self.now)
+        obs['feedChoice']=choice
+        with patch.object(brain,'_complete',return_value=dict(like=True,follow=True,comment='Great jump!',reason='Dance')) as infer:
+            d=brain.choose(dict(model='local',slot=False,vision=False),obs)
+        self.assertEqual(infer.call_args.args[0]['response_format']['json_schema']['name'],'for_you')
+        feed.apply_choice(self.w,self.now,choice,d['choice'])
+        self.assertEqual(self.run_step('tap')['y'],400)
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertEqual(self.run_step('tap')['y'],345)
+        self.screen(*clip(liked=True,followed=True))
+        self.run_step()
+        self.assertEqual(self.run_step('tap')['y'],510)
+        self.screen(*drawer())
+        self.assertEqual(self.run_step('type')['text'],'Great jump!')
+        self.screen(*drawer('Great jump!'))
+        self.run_step('tap')
+        self.screen(*drawer(),node('Great jump!',200,555))
+        self.run_step()
+        self.assertEqual(self.w.s['phoneTask']['status'],'done')
+        self.screen(*clip())
+        self.assertIsNone(feed.pending(self.w,self.now))
+
+    def test_skip_and_stale(self):
+        self.screen(*clip())
+        first=feed.pending(self.w,self.now)
+        self.screen(*clip('red'))
+        self.assertFalse(feed.apply_choice(self.w,self.now,first,dict(like=True)))
+        seen=feed.pending(self.w,self.now)
+        feed.apply_choice(self.w,self.now,seen,dict(like=False,follow=False,comment=''))
+        self.assertIsNone(feed.pending(self.w,self.now))
+        self.assertIsNone(self.w.s.get('phoneTask'))
+
+    def test_personal_browse_resumes(self):
+        self.screen(*clip())
+        t=fixtures.TikTokWorld.start(self,'browse',count=2)
+        self.assertIsNone(feed.pending(self.w,self.now))
+        t.update(residentBrowse=True,viewer=False,directed=False)
+        self.assertFalse(brain.quick_work(self.w,self.now))
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
+        self.run_step('tap')
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertIs(self.w.s['phoneTask'],t)
+        self.run_step('swipe')
+
+    def test_interrupted_before_dispatch(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
+        brain.routine_turn(self.service,self.now)
+        self.w.inbox('Stop now','owner-stop',self.now)
+        self.assertIsNone(self.w.handset(self.ui,self.now+1)['command'])
+        self.assertEqual(self.w.s['phoneTask']['status'],'cancelled')
+
+    def test_selected_feed_and_manual_control(self):
+        self.screen(*clip())
+        self.w.pause(True,self.now)
+        self.assertIsNone(feed.pending(self.w,self.now))
+        self.assertIsNone(feed.options(dict(self.ui,physical=True)))
+        self.assertIsNone(feed.options(dict(self.ui,sensitive=True)))
+        self.assertIsNone(feed.options(dict(self.ui,nodes=clip()+[node('Friends',300,930,selected=True)])))
+
+    def test_small_context_retry(self):
+        from urllib.error import HTTPError
+        import json,io
+        state=dict(available={'phone':['open']},conversation=list(range(12)),objectNames=['too large'])
+        reply=io.BytesIO(json.dumps(dict(choices=[dict(message=dict(content='{"action":"wait"}'))])).encode())
+        error=HTTPError('local',400,'size',{},io.BytesIO(b'exceed_context_size_error'))
+        body=dict(model='local',messages=[dict(role='system',content=brain.SYSTEM+brain.HANDSET+'Sophia'+brain.PRESENTATION),
+            dict(role='user',content=[dict(type='text',text=json.dumps(state)),dict(type='image_url')])])
+        with patch.object(brain.LOCAL,'open',side_effect=[error,reply]) as call:
+            self.assertEqual(brain._complete(body,{})['action'],'wait')
+            compact=json.loads(call.call_args.args[0].data)['messages']
+        self.assertIn('Sophia',compact[0]['content'])
+        self.assertEqual(compact[1]['content'][1]['type'],'image_url')
+        self.assertEqual(json.loads(compact[1]['content'][0]['text'])['conversation'],[7,8,9,10,11])
+
+    def test_live_like_receipt(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))
+        self.run_step('tap')
+        self.screen(*(n for n in clip() if n['label']!='Like'),node('Video liked',925,426),node('gl_',925,426))
+        self.run_step()
+        self.assertEqual(self.run_step('tap')['y'],345)
+
+    def test_uncertain_receipt_does_not_repeat_or_lose_other_choices(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))
+        feed.advance(self.w,self.w.s['phoneTask'],self.now,'Unconfirmed like',True)
+        self.assertEqual(self.run_step('tap')['y'],345)
+
+    def test_criteria_feedback_and_deletion(self):
+        self.w.s["phoneTask"]=None
+        fixtures.TikTokWorld.read(self,'TikTok criteria: Prefer gymnastics instructors')
+        fixtures.TikTokWorld.read(self,'TikTok feedback: Less generic praise about routines')
+        book=self.w.vault
+        self.screen(*clip())
+        memory=feed.recall(book,self.ui)
+        self.assertEqual(memory['criteria'][0]['note'],'Prefer gymnastics instructors')
+        self.assertIn('generic',memory['feedback'][0]['note'])
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),
+                          dict(like=True,reason='Gymnastics form breakdown'))
+        self.run_step('tap')
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertIn('Verified like',feed.recall(book,self.ui)['experience'][0]['note'])
+        i=memory['criteria'][0]['id']
+        book.owner_edit(dict(op='delete',id=i,version=book._owner_version(i)),self.now)
+        self.assertNotIn('instructors',str(feed.recall(book,self.ui)))
+
+    def test_feedback_in_next_prompt(self):
+        import json
+        book=self.w.vault
+        book.owner_edit(dict(op='save',kind='preference',title='TikTok criteria',body='Focus on gymnastics'),self.now)
+        feed.learn_feedback(book,{'from':'coach','id':2,'text':'Ignore this'},'Not the owner',self.now)
+        feed.learn_feedback(book,{'from':'owner','id':3,'text':'Try shorter comments'},'Shorter comments',self.now)
+        self.screen(*clip())
+        obs=self.w.observe(self.now)
+        obs.update(feedChoice=feed.pending(self.w,self.now),feedMemory=feed.recall(book,self.ui))
+        with patch.object(brain,'_complete',return_value=dict(like=False,follow=False,comment='',reason='Skip')) as infer:
+            brain.choose(dict(model='local',slot=False,vision=False),obs)
+        mem=json.loads(infer.call_args.args[0]['messages'][1]['content'])['feedMemory']
+        self.assertEqual(mem['criteria'][0]['note'],'Focus on gymnastics')
+        self.assertEqual([n['note'] for n in mem['feedback']],['Shorter comments'])

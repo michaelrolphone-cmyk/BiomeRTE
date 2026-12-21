@@ -1,0 +1,80 @@
+import test_tiktok_world as fixtures
+from test_tiktok_world import node, video, APP
+import tiktok
+import unittest
+
+
+def clip(name='blue'):
+    return video(name)+[node('Read or add comments. 66 comments',925,510,clickable=True),node('gl_',925,510,clickable=True)]
+
+
+def drawer(text='', focused=True):
+    return [node('6 comments',410,355),node(text or 'Add comment...',370,815,
+            editable=True,focused=focused,textUnits=len(text)),node('Send',900,810)]
+
+
+
+class Comments(unittest.TestCase):
+    setUp=fixtures.TikTokWorld.setUp
+    screen=fixtures.TikTokWorld.screen
+    read=fixtures.TikTokWorld.read
+    run_step=fixtures.TikTokWorld.run_step
+
+    def test_inbox_to_receipt(self):
+        self.screen(*clip())
+        t=self.read('Comment on this video: Nice work!')
+        self.assertEqual(self.run_step('tap'),dict(x=925,y=510))
+        self.screen(*drawer(focused=False))
+        self.run_step('tap')
+        self.screen(*drawer())
+        self.assertEqual(self.run_step('type'),dict(text='Nice work!'))
+        self.screen(*drawer('Nice work!'))
+        self.assertEqual(self.run_step('tap'),dict(x=900,y=810))
+        self.screen(*drawer('Nice work!'))
+        self.run_step()
+        self.assertNotEqual(t['status'],'done')
+        self.screen(*drawer(),node('Nice work!',200,555))
+        self.run_step()
+        self.assertEqual(t['status'],'done')
+
+    def test_stale_draft(self):
+        self.screen(*clip())
+        item=self.w.snapshot(self.now)['handset']['videoItem']
+        self.screen(*clip('other'))
+        self.assertRaises(ValueError,self.w.phone_goal,dict(action='tiktok',view=self.ui['view'],
+            item=item,routine=dict(kind='comment',text='Hello!')),self.now)
+
+    def test_no_wrong_send(self):
+        r=dict(kind='comment',text='Nice!',drawer=True,typed=True)
+        for nodes in [drawer('Other'),drawer('Nice!')+[node('Replying to Alice')],
+                      drawer('Nice!')+[node('Send',850,823)],drawer('Nice!')[1:]]:
+            self.assertNotIn('target',tiktok.feed.step(r,dict(package=APP,nodes=nodes)))
+        self.assertNotIn('target',tiktok.feed.step(dict(r,submitted=True),dict(package=APP,nodes=drawer('Nice!'))))
+
+    def test_parse(self):
+        self.assertEqual(tiktok.parse('Comment: Great!',APP),dict(kind='comment',text='Great!'))
+        for text in ['','Too  many','bad%s','x'*101]:
+            self.assertRaises(ValueError,tiktok.shortcut,dict(kind='comment',text=text))
+        for msg in ['Do not comment: Great!', 'What did she comment: Really?']:
+            self.assertIsNone(tiktok.parse(msg,APP))
+
+    def test_recorded_rail_and_interruption(self):
+        nodes=clip() + [node('Follow Example',927,359),node('Example profile',927,327),
+                        node('Like video. 4,057 likes',925,426,clickable=True),node('gl_',925,426,clickable=True)]
+        self.screen(*(n for n in nodes if n['label']!='Like'))
+        for kind,y in [('like',426),('follow',359),('comment',510)]:
+            r=tiktok.feed.bind(dict(kind=kind,text='Example'),self.ui)
+            self.assertEqual(tiktok.feed.step(r,self.ui)['input']['y'],y)
+        t=self.read('Comment: Great!')
+        self.run_step('tap')
+        self.w.pause(True,self.now)
+        self.assertEqual(t['status'],'cancelled')
+
+    def test_owner_shortcut(self):
+        self.screen(*clip())
+        h=self.w.snapshot(self.now)['handset']
+        self.w.phone_goal(dict(action='tiktok',view=h['view'],item=h['videoItem'],
+                              routine=dict(kind='comment',text='Bravo!')),self.now)
+        self.assertEqual(self.run_step('tap'),dict(x=925,y=510))
+        self.screen(*drawer('Existing draft'))
+        self.run_step()

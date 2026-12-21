@@ -41,6 +41,10 @@ def focus(adb):
     for key in ("mCurrentFocus", "mFocusedApp"):
         match = re.search(r"\b" + key + r"=[^\n]*?\bu\d+\s+([\w.]+/[\w.$]+)", windows)
         if match and PACKAGE.fullmatch(match[1].partition("/")[0]):
+            # Match ComponentName.flattenToShortString from the Play stream.
+            package, _, activity = match[1].partition("/")
+            if activity.startswith(package + "."):
+                return package + "/" + activity[len(package):]
             return match[1]
     return ""
 
@@ -141,19 +145,19 @@ def supports_replace(adb):
     return phone._can_replace
 
 
-def observation(adb, component, png):
+def observation(adb, component, png, *, capture=None):
     package = component.partition("/")[0]
     if authentication(component) or not package:
         return dict(package=package, nodes=[], sensitive=True,
                     blocked="authentication" if package else "unavailable",
                     view=hashlib.sha256(component.encode()).hexdigest())
-    width, height = struct.unpack(">II", png[16:24])
+    width, height = capture[1:3] if capture else struct.unpack(">II", png[16:24])
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
     nodes, sensitive, blocked = [], False, ""
-    if package != APP:
+    if package != APP or (capture and b'password="true"' in capture[3]):
         try:
-            xml = adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
+            xml = capture[3] if capture else adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
             nodes, sensitive = hierarchy(xml, width, height)
             if sensitive:
                 blocked = "private"
@@ -226,7 +230,8 @@ def select_field(adb, state, field):
     # A successful key event does not establish that the app honored Ctrl+A.
     # Recheck privacy and the focused field, then extract just the two numeric
     # selection offsets on-device. Never transfer a raw input-method dump.
-    xml = adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
+    stream=getattr(getattr(adb,"__self__",None),"capture_stream",None)
+    xml = stream.selection(component) if stream else adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
     nodes, private = hierarchy(xml, state["width"], state["height"])
     if private or [n for n in nodes if n["editable"] and n["focused"]] != [field]:
         raise Declined("The selected field changed")

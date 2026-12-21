@@ -1,0 +1,300 @@
+import json
+import unittest
+from unittest.mock import patch
+import brain, purpose, resident_feed, phone_tasks, tiktok_feed
+import test_tiktok_world as fixtures
+from test_tiktok_world import node,APP
+from test_resident_feed import clip
+from test_comments import drawer
+
+THREAD=['Go back to making friends on tiktok with people into dance and gymnastics',
+        'Comment on their videos telling them what you liked about their videos.',
+        'I said to go make friends on tiktok','You decide.']
+
+
+class Purpose(unittest.TestCase):
+    setUp=fixtures.TikTokWorld.setUp
+    screen=fixtures.TikTokWorld.screen
+    read=fixtures.TikTokWorld.read
+    run_step=fixtures.TikTokWorld.run_step
+
+    def proposal(self,**overrides):
+        return dict(dict(change='replace',goal='Practice balance',steps=['Stand on rug','Balance'],
+                  tests=['Stable pose'],checks=[],next='walk',gap='',result='proceed',
+                  suggestions=['Try the bench','Then the rug'],later=[]),**overrides)
+
+    def apply(self,**kwargs):
+        purpose.apply(self.w.s,self.proposal(**kwargs),'clear path',self.now,self.w.vault)
+        return self.w.s['purpose']
+
+    def assign(self):
+        self.screen(*clip())
+        self.w.s['phoneTask']=None
+        for msg in THREAD:
+            self.read(msg)
+            self.screen(*clip())
+        self.apply(goal='Build friendships',next='feed_choice')
+        task=phone_tasks.fresh(self.now,'Build friendships',request=self.w.s['purpose']['ids'][0])
+        task.update(mode='friendship',directed=True)
+        self.w.s['phoneTask']=task
+        return task
+
+    def test_overnight(self):
+        task=self.assign()
+        self.assertNotIn('purpose',self.w.snapshot(self.now))
+        self.screen(*drawer('Garbled fragments'))
+        obs=self.w.observe(self.now)
+        self.assertEqual(obs['purpose']['instructions'],THREAD)
+        self.assertEqual(phone_tasks.next_step(obs['phoneTask'],obs['android'])['target'],'back')
+        with self.assertRaises(ValueError):
+            self.w.begin(dict(action='phone',target='type',input=dict(text='More'),view=self.ui['view']),self.now)
+        with self.assertRaises(ValueError):
+            phone_tasks.valid_result(task,dict(target='complete'),self.ui)
+
+    def test_followthrough(self):
+        task=self.assign()
+        choice=resident_feed.pending(self.w,self.now)
+        obs=self.w.observe(self.now)
+        obs['available'].pop('text',None)
+        obs.update(feedChoice=choice)
+        with patch.object(brain,'_complete',return_value=dict(like=True,follow=True,comment='That’s a clean turn!',reason='Dance')) as call:
+            d=brain.choose(dict(model='local',slot=False,vision=False),obs)
+        ctx=json.loads(call.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(ctx['purpose']['instructions'],THREAD)
+        resident_feed.apply_choice(self.w,self.now,choice,d['choice'])
+        self.assertFalse(purpose.context(self.w)['verified'])
+        self.run_step('tap')
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertEqual(purpose.context(self.w)['verified'],{'like':1})
+        self.run_step('tap')
+        self.screen(*clip(liked=True,followed=True))
+        self.run_step()
+        self.run_step('tap')
+        self.screen(*drawer())
+        comment=self.run_step('type')['text']
+        self.assertEqual(comment,"That's a clean turn!")
+        self.screen(*drawer(comment))
+        self.run_step('tap')
+        self.assertNotIn('comment',purpose.context(self.w)['verified'])
+        self.screen(*drawer(),node(comment,200,555))
+        self.run_step()
+        self.assertIs(self.w.s['phoneTask'],task)
+        self.assertEqual(purpose.context(self.w)['verified'],dict(like=1,follow=1,comment=1))
+        self.screen(*clip('second'))
+        self.assertTrue(resident_feed.pending(self.w,self.now))
+        self.read('Stop now')
+        self.apply(change='cancel')
+        self.assertIsNone(purpose.context(self.w))
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+
+    def test_mirror_and_wrong_draft(self):
+        r=dict(kind='comment',text='Nice spin!',typed=True,drawer=True)
+        def step(body):
+            fields=[node('\u200e1,163 comments'),node(body,522,332,editable=True,focused=True,clickable=True),
+                    node(body,498,905,editable=True),node('Send',901,341)]
+            return tiktok_feed.step(r,dict(package=APP,nodes=fields))
+        self.assertEqual(step('Nice spin!')['target'],'tap')
+        self.assertNotIn('target',step('Someone else'))
+
+    def test_new_goal_cannot_reuse_the_old_controller(self):
+        old=self.assign()
+        self.read('A little balance practice would be nice')
+        self.assertFalse(brain.routine_allowed(self.w))
+        g=self.apply()
+        self.assertEqual(old['status'],'cancelled')
+        self.assertEqual(purpose.context(self.w)['instructions'],['A little balance practice would be nice'])
+        self.assertEqual(g['next'],'walk')
+
+    def test_interruption_and_sequence_survive_restart(self):
+        self.assign()
+        self.read('Practice balance, then stretch')
+        self.apply(later=[dict(goal='Stretch',suggestions=[])])
+        self.screen(*clip())
+        self.read('First check the clock')
+        g=self.apply(change='interrupt',goal='Check clock')
+        self.assertEqual([a['goal'] for a in g['later']],['Practice balance','Stretch'])
+        self.w.persist()
+        self.w.db.commit()
+        w=fixtures.World(self.folder/'room.sqlite',self.now,portrait=True)
+        self.addCleanup(w.db.close)
+        self.assertEqual(purpose.context(w)['later'],['Practice balance','Stretch'])
+        purpose.apply(w.s,self.proposal(change='continue',result='finish'),'',self.now)
+        self.assertEqual(w.s['purpose']['phase'],'plan')
+        self.assertEqual(w.s['purpose']['goal'],'Practice balance')
+        self.assertEqual(w.s['purpose']['history'][-1]['goal'],'Check clock')
+        self.assertEqual(w.s['purpose']['later'][0]['goal'],'Stretch')
+
+    def test_revise_without_rewriting_suggestions_then_recall(self):
+        self.assign()
+        self.read('Practice balance')
+        g=self.apply()
+        purpose.finished(self.w.s,dict(action='walk',target='bench'),'blocked')
+        p=self.proposal(change='continue')
+        self.assertIn('different',purpose.validate(g,p,['walk'],None))
+        self.apply(change='continue',suggestions=[],steps=['Try rug'],result='revise',gap='Bench blocked')
+        self.assertEqual(g['suggestions'],['Try the bench','Then the rug'])
+        purpose.finished(self.w.s,dict(action='pose',target='Balance'),None)
+        self.apply(change='continue',result='finish',checks=[dict(passed=True,evidence='Stable pose')])
+        self.assertIsNone(purpose.context(self.w))
+        self.screen(*clip())
+        self.read('Balance practice again')
+        history=purpose.context(self.w)['experiences']
+        self.assertIn('Bench blocked',str(history))
+        self.assertIn('pose Balance',str(history))
+        self.assertIn('verified',str(history))
+        self.assertFalse(brain.routine_allowed(self.w))
+
+    def test_receipt_missing_frame_and_partial_evidence(self):
+        self.assign()
+        g=self.w.s['purpose']
+        g['tests']=['Subject visible','In focus']
+        self.w.s['last']='Capture accepted'
+        purpose.finished(self.w.s,dict(action='photo',target='rear',id='a'*32),None)
+        self.assertEqual(g['phase'],'plan')
+        p=self.proposal(change='continue',result='finish',checks=[dict(passed=True,evidence='visible')])
+        self.assertTrue(purpose.validate(g,p,[],b'photo'))
+        p['checks'].append(dict(passed=True,evidence='clear'))
+        g['media']['status']='ready'
+        self.assertTrue(purpose.validate(g,p,[],None))
+        g['media']['status']='queued'
+        self.assertTrue(purpose.validate(g,p,[],b'preview'))
+        g['media']['status']='ready'
+        self.assertIsNone(purpose.validate(g,p,[],b'photo'))
+
+    def test_review_can_veto_and_sees_output(self):
+        self.assign()
+        obs=self.w.observe(self.now)
+        g=obs['purpose']
+        g.update(attempts=1,tests=['Face visible'],media=dict(status='ready'))
+        p=self.proposal(change='continue',result='finish',checks=[dict(passed=True,evidence='visible')])
+        with patch.object(brain,'_complete',side_effect=[p,dict(approve=False,condition='Blank wall')]) as call:
+            result=brain.deliberate(dict(model='local',slot=False),obs,None,b'frame')
+        self.assertFalse(result[1])
+        self.assertEqual(call.call_count,2)
+        for req in call.call_args_list:
+            self.assertEqual(req.args[0]['messages'][1]['content'][-1]['type'],'image_url')
+
+    def test_feedback_reopens_but_cancellation_does_not(self):
+        self.assign()
+        self.apply(change='continue',result='finish')
+        self.read('That missed my point')
+        g=self.apply(change='refine',gap='wrong subject')
+        self.assertEqual(g['attempts'],0)
+        self.assertEqual(purpose.context(self.w)['instructions'][-1],'That missed my point')
+        self.apply(change='cancel')
+        purpose.read(self.w.s,99)
+        self.assertTrue(purpose.validate(self.w.s['purpose'],self.proposal(change='refine'),['walk'],None))
+
+    def test_aside_and_append(self):
+        self.assign()
+        self.read('How are you?')
+        g=self.apply(change='aside')
+        self.assertEqual(g['goal'],'Build friendships')
+        self.apply(change='append',later=[dict(goal='Practice',suggestions=['Stretch'])])
+        self.assertEqual(g['later'][0]['goal'],'Practice')
+        self.assertEqual(g['goal'],'Build friendships')
+
+    def test_rejected_plan_never_reaches_actuator(self):
+        self.w.s['phoneTask']=None
+        self.read('Let’s do something for balance.')
+        svc=self.service
+        svc.data=self.folder
+        svc.eye_revision=None
+        svc.display=lambda now:None
+        svc.stop=fixtures.Mock()
+        svc.stop.wait.side_effect=[False,True]
+        with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
+                patch.object(brain,'_complete',side_effect=[self.proposal(),dict(approve=False,condition='Obstruction')]) as infer:
+            brain.loop(svc)
+        self.assertEqual(infer.call_count,2)
+        self.assertIsNone(self.w.s['activity'])
+        self.assertEqual(self.w.s['purpose']['gap'],'Obstruction')
+        svc.cycle.record.assert_not_called()
+
+    def test_physical_routine_does_not_grant_device_control(self):
+        self.assign()
+        self.apply(change='continue',next='routine')
+        self.assertFalse(brain.routine_allowed(self.w))
+        self.w.s['purpose']['next']='device_routine'
+        self.assertTrue(brain.routine_allowed(self.w))
+
+    def test_measured_support_is_distinct_from_home(self):
+        w=fixtures.World(self.folder/'layout.sqlite',self.now,portrait=True,silk=True)
+        self.addCleanup(w.db.close)
+        self.assertEqual(w.observe(self.now)['placement']['vanity_mirror']['on'],'vanity')
+        w.s['objects']['vanity_mirror']=[.2,.586,1.65,0]
+        result=w.observe(self.now)['placement']['vanity_mirror']
+        self.assertEqual(result['original'],'vanity')
+        self.assertNotEqual(result['on'],'vanity')
+
+    def test_unattributed_work_and_invented_suggestion(self):
+        g=dict(purpose.fresh(),incoming=['Try the bench. Then stretch your back.'])
+        p=self.proposal(later=[dict(goal='Review old selfie',suggestions=[])])
+        self.assertTrue(purpose.validate(g,p,['walk'],None))
+        p['later'][0]['goal']='stretch your back'
+        self.assertIsNone(purpose.validate(g,p,['walk'],None))
+        self.assertEqual(p['suggestions'],['Try the bench'])
+
+    def test_repeat_compares_inputs_instead_of_wording(self):
+        s=dict(purpose=dict(purpose.fresh(),phase='act'),last='receipt',x=0)
+        for action,target in [('photo','rear'),('walk','rug'),('move_object','brush')]:
+            d=dict(action=action,target=target,intent='first')
+            a=dict(d)
+            purpose.guard(s,d,a)
+            purpose.finished(s,a,'failed')
+            s['purpose']['phase']='act'
+            s['clock']=23
+            with self.assertRaises(ValueError):
+                purpose.guard(s,dict(d,intent='another explanation'),{})
+            purpose.guard(dict(s,x=1),d,{})
+            purpose.guard(s,dict(d,target='other'),{})
+
+    def test_blank_result_requires_revision(self):
+        g=dict(purpose.fresh(),media=dict(status='ready'),goal='Portrait',tests=['Face visible'])
+        p=self.proposal(change='continue',next='photo',checks=[dict(passed=False,evidence='No subject')])
+        self.assertTrue(purpose.validate(g,p,['photo'],b'frame'))
+        p.update(result='revise',gap='No subject, change viewpoint')
+        self.assertIsNone(purpose.validate(g,p,['photo'],b'frame'))
+
+    def test_slow_review_cannot_starve_the_goal(self):
+        task=self.assign()
+        g=self.w.s['purpose']
+        g['phase']='plan'
+        version=brain.task_version(self.w)
+        self.now+=300
+        self.w.tick(self.now)
+        self.assertEqual(brain.task_version(self.w),version)
+        self.apply(change='continue',next='phone')
+        self.assertEqual(task['updated'],self.now)
+        self.w.tick(self.now+181)
+        self.assertEqual(task['status'],'blocked')
+
+    def test_whole_assignment_cannot_be_queued_twice(self):
+        message='Prepare the room'
+        p=self.proposal(later=[dict(goal=message,suggestions=[])])
+        g=dict(purpose.fresh(),incoming=[message])
+        self.assertIsNone(purpose.validate(g,p,['walk'],None))
+        self.assertFalse(p['later'])
+        p=self.proposal(change='append',later=[dict(goal=message,suggestions=[])])
+        g.update(goal='Organize music')
+        self.assertIsNone(purpose.validate(g,p,['walk'],None))
+        self.assertEqual(len(p['later']),1)
+
+    def test_wait_needs_new_evidence(self):
+        g=dict(purpose.fresh(),next='wait')
+        plan=self.proposal(change='continue',next='wait')
+        self.assertTrue(purpose.validate(g,plan,['walk','wait'],None))
+        g['media']=dict(status='rendering')
+        self.assertIsNone(purpose.validate(g,plan,['walk','wait'],None))
+
+    def test_actuator_uses_measured_state_without_obsolete_images(self):
+        obs=dict(purpose=dict(phase='act',next='look',goal='Observe',condition='old guess'),
+                 available=dict(look=['rug'],wait=[]),conversation=[dict(text='old request')],
+                 placement=dict(item=dict(on='rug',original='shelf')))
+        with patch.object(brain,'_complete',return_value=dict(action='look',target='rug')) as model:
+            brain.choose(dict(model='local',slot=False,vision=True,personality=''),obs,b'eyes',b'photo')
+        context=json.loads(model.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(context['measuredSupportsNow'],dict(item='rug'))
+        self.assertNotIn('conversation',context)
+        self.assertNotIn('old guess',str(context))

@@ -20,7 +20,9 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import appearance
+from owner_touch import OwnerTouch
 import brain
+import resident_reset
 import performance
 from browser_page import owner_page
 import camera_roll as roll
@@ -228,6 +230,8 @@ class Resident(LiveView):
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
         self.screen_view=None
+        self.phone_ready=threading.Event()
+        self.owner_touch=OwnerTouch()
         self.screen_at=self.eye_at=0
         self.eye_revision=None
         super().__init__(self)
@@ -539,6 +543,44 @@ class Handler(BaseHTTPRequestHandler):
                 jpeg=frame=None
             ready.wait(max(.005,min(.25,heartbeat-time.monotonic(),end-time.monotonic())))
 
+    def android_stream(self):
+        """Publish only the latest matched screenshot. Never hold world.lock for I/O."""
+        self.close_connection=True
+        self.connection.settimeout(5)
+        self.send_response(200)
+        self.send_header('Content-Type','application/x-room-stream')
+        self.send_header('Cache-Control','private, no-store, no-transform')
+        self.send_header('Connection','close')
+        self.end_headers()
+        service=self.server.resident
+        w=service.world
+        end=time.monotonic()+240
+        last=None
+        heartbeat=0
+        while not service.stop.is_set() and time.monotonic()<end:
+            with w.lock:
+                ready=service.phone_ready
+                now=time.time()
+                ui=w.device.current(now)
+                frame=service.display(now) if ui and not ui.get('sensitive') and not ui.get('blocked') else None
+                view=service.screen_view if frame else None
+                if not view or view!=ui['view']:frame=view=None
+                stamp=(view,service.screen_at if view else 0)
+                changed=stamp!=last
+                meta=dict(android=True,view=view,at=now,waiting=not (changed and frame))
+                if changed and view:
+                    import tiktok
+                    meta.update(package=ui['package'],busy=bool(w.device.manual or w.device.await_next))
+                    if ui['package'] in tiktok.nav.TIKTOK:
+                        meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),ui).get('item')
+            if changed or now>=heartbeat:
+                data=frame if changed and frame else b''
+                head=json.dumps(meta,separators=(',',':')).encode()
+                self.wfile.write(struct.pack('!II',4+len(head)+len(data),len(head))+head+data)
+                last=stamp
+                heartbeat=now+1
+            ready.wait(.25)
+
     def route(self):
         self.connection.settimeout(10)
         service=self.server.resident
@@ -583,6 +625,7 @@ class Handler(BaseHTTPRequestHandler):
         if p=='/api/observer':
             if role=='owner' and verb=='POST':
                 controls=self.data()
+                if controls=={'android':True,'stream':True}:return self.android_stream()
                 wait=controls.pop('waitForFrame',False)
                 viewer=controls.pop('viewer',None)
                 after=controls.pop('after',None)
@@ -658,7 +701,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
             with w.lock:
                 screen,view=service.display(now),service.screen_view
-            if screen: return self.reply(200,screen,'image/png',view)
+            if screen: return self.reply(200,screen,'image/jpeg' if screen.startswith(b'\xff\xd8') else 'image/png',view)
             return self.reply(404,{'error':'display asleep'})
         if get and p=='/api/camera.jpg':
             with w.lock:
@@ -686,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
-                state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
+                state.update(snapshotAt=now,portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
@@ -734,8 +777,37 @@ class Handler(BaseHTTPRequestHandler):
                             w.frame_action=a['id']
             return self.reply()
         if role=='phone':
+            if verb=='POST' and p=='/api/owner-preview':
+                frame=self.body(4500000)
+                with w.lock:
+                    service.owner_touch.publish(w,self.headers.get('X-View'),frame)
+                return self.reply()
             if verb=='POST' and p=='/api/handset':
-                return self.reply(200,w.handset(json.loads(self.body(65536)),time.time()))
+                paired=self.headers.get_content_type()=='application/x-room-android'
+                if paired:
+                    payload=self.body(4565540)
+                    size=int.from_bytes(payload[:4],'big')
+                    if not 2<=size<=65536:raise ValueError('Invalid Android metadata')
+                    state=json.loads(payload[4:4+size])
+                    jpeg=payload[4+size:]
+                    if (not isinstance(state,dict) or state.get('device')!='play' or state.get('physical') is not False
+                            or not state.get('view') or len(jpeg)>4500000
+                            or (jpeg and (state.get('sensitive') is not False or state.get('blocked')
+                                          or not jpeg.startswith(b'\xff\xd8') or not jpeg.endswith(b'\xff\xd9')))):
+                        raise ValueError('Invalid Play capture')
+                else:
+                    state=self.data(65536)
+                with w.lock:
+                    at=time.time()
+                    result=w.handset(state,at)
+                    service.owner_touch.poll(w,result)
+                    if paired:
+                        service.screen=jpeg or None
+                        service.screen_view=state['view'] if jpeg else None
+                        service.screen_at=at
+                    service.phone_ready.set()
+                    service.phone_ready=threading.Event()
+                return self.reply(200,result)
             if get and p=='/api/phone':
                 payload=w.phone(now)
                 if self.headers.get('X-Room-Participants')!='1':
@@ -763,6 +835,9 @@ class Handler(BaseHTTPRequestHandler):
                     service.screen=b
                     service.screen_view=view
                     service.screen_at=now
+                    if not view or (w.device.current(now) or {}).get('view')==view:
+                        service.phone_ready.set()
+                        service.phone_ready=threading.Event()
                 return self.reply()
         if role in ('owner','phone') and get and p.startswith('/api/image/'):
             with w.lock:
@@ -789,6 +864,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,matches)
             if verb=='POST' and p=='/api/memory':
                 edit=self.data(8192)
+                if edit.get('operation')=='model-log':
+                    import model_log
+                    return self.reply(200,model_log.review(service.data,edit))
+                if edit.get('operation') in ('reset-status','reset-resident'):
+                    return self.reply(200,resident_reset.handle(service,edit))
                 editor=edit.get('format')=='editor-v2'
                 if editor: del edit['format']
                 try:
@@ -820,7 +900,17 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/thread':
                 return self.post_message(w,'owner',now)
             if verb=='POST' and p=='/api/phone-control':
-                w.manual(self.data(),time.time())
+                action=self.data()
+                if action.get('ownerDisplay') is True:
+                    with w.lock:
+                        result=service.owner_touch.request(w,action)
+                    if isinstance(result,bytes):
+                        return self.reply(200,result,'image/jpeg')
+                    if result is not None:
+                        event=result[1]
+                        if not event.wait(2) or not getattr(event,'accepted',False):raise ValueError
+                    return self.reply()
+                w.manual(action,time.time())
                 return self.reply()
             if verb=='POST' and p=='/api/pause':
                 paused=self.data().get('paused')
@@ -828,6 +918,7 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     service.epoch+=1
                     w.pause(paused,now)
+                    if not paused:service.owner_touch.clear()
                 return self.reply()
         return self.reply(403,{'error':'not allowed'})
     def do_GET(self):
@@ -850,11 +941,16 @@ def main():
         webbrowser.open('http://127.0.0.1:%d/#owner='%args.port+token(args.data,'owner'))
         return
     owner_page()
+    resident_reset.resume(args.data.resolve())
     app=Resident(args.data)
+    with app.world.db as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='model_calls'").fetchone():
+            db.execute("UPDATE model_calls SET error='Interrupted' WHERE elapsed IS NULL")
     server=Server(app,args.port)
     if not args.no_brain:
         from biome_cycle import Cycle
         app.cycle=Cycle(app.data)
+        app.brain.update(status='starting',model=brain.read_config(app.data)['model'])
     signal.signal(signal.SIGTERM,lambda *a:app.stop.set())
     def run(f,*a):
         thread=threading.Thread(target=f,args=a,daemon=True)
@@ -874,8 +970,7 @@ def main():
     monitor=None if args.no_render else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
-    shortcuts=None if args.no_brain else run(brain.shortcuts,app)
-    worker=None if args.no_brain else run(brain.loop,app)
+    shortcuts,worker=(None,None) if args.no_brain else resident_reset.start_workers(app,run,brain)
     try:
         while not app.stop.wait(1):
             if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors)):raise RuntimeError('worker stopped')

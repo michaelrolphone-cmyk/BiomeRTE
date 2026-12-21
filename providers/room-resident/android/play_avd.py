@@ -26,6 +26,7 @@ import zipfile
 
 import bridge
 import handset
+import live_capture
 import physical
 
 HERE = Path(__file__).resolve().parent
@@ -470,19 +471,22 @@ def serve(phone, a, proc, stop):
         relay.token, relay.camera = phone.token, None
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
-            with phone.tunnel(relay.server_port):
+            with phone.tunnel(relay.server_port), live_capture.session(phone,a):
                 selected(phone, a)
                 phone.activate()
                 print("Play handset paired. Check Android in the room.", flush=True)
                 last = time.monotonic()
-                while not stop.wait(.5):
+                check=0
+                while not stop.wait(.001 if phone.capture_stream else .5):
                     if proc.poll() is not None:
                         raise RuntimeError("Play emulator exited")
                     try:
-                        selected(phone, a)
-                        if not phone.owns_tunnel():
-                            phone.connect()
-                        if not phone.locked():
+                        if not phone.capture_stream or time.monotonic()>=check:
+                            selected(phone,a)
+                            if not phone.owns_tunnel():
+                                phone.connect()
+                            check=time.monotonic()+5
+                        if phone.capture_stream or not phone.locked():
                             phone.poll()
                         last = time.monotonic()
                     except TRANSPORT:
