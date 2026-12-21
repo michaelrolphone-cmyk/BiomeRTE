@@ -162,3 +162,11 @@ class Purpose(unittest.TestCase):
         self.screen(*clip())
         self.read('Cancel that')
         self.assertIsNone(self.w.s['purpose'])
+
+    def test_photo_evidence(self):
+        row=(1,'Take a selfie with the ring light',10)
+        for i,(lens,on) in enumerate([('rear',True),('front',False),('front',True)]):
+            recipe=dict(kind='photo',lens=lens,state=dict(ringLight=dict(on=on,brightness=65)))
+            self.w.db.execute("INSERT INTO renders(id,created,recipe,status) VALUES(?,?,?,?)",
+                              (str(i),11+i,json.dumps(recipe),'queued'))
+            self.assertEqual(purpose.captured(self.w,row),i==2)

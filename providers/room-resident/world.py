@@ -396,7 +396,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()

@@ -78,18 +78,29 @@ def read(s, ident, body):
             s['purpose']['lit']=bool(re.search(r'\b(?:with|using) (?:the |your |a )?ring light',text,re.I))
 
 
+def captured(w,row):
+    """A rear image or unlit shot does not meet a lit selfie request."""
+    if not re.search(r'\bselfie\b',row[1],re.I):
+        return bool(w.db.execute('SELECT 1 FROM renders WHERE created>=?',(row[2],)).fetchone())
+    lit=bool(re.search(r'\b(?:with|using) (?:the |your |a )?ring light',row[1],re.I))
+    return bool(w.db.execute("""SELECT 1 FROM renders WHERE created>=? AND json_valid(recipe)
+                    AND json_extract(recipe,'$.kind')='photo' AND json_extract(recipe,'$.lens')='front'
+                    AND (?=0 OR (json_extract(recipe,'$.state.ringLight.on')=1
+                    AND json_extract(recipe,'$.state.ringLight.brightness')>0))""",(row[2],lit)).fetchone())
+
+
 def restore(w):
     """Recover only an unfinished, receipt-bound task on the first upgrade."""
     s=w.s
-    if 'asideUpgrade' not in s and not s['activity']:
-        s['asideUpgrade']=True
+    if 'captureUpgrade' not in s and not s['activity']:
+        s['captureUpgrade']=True
         if not s.get('purpose'):
             rows=w.db.execute('''SELECT id,body,stamp FROM messages WHERE sender='owner'
                        AND id<=? ORDER BY id DESC LIMIT 2''',(s['readThrough'],)).fetchall()
             if (len(rows)==2 and aside(rows[0][1]) and room_request(rows[1][1])
                     and re.search(r'\bselfie\b',rows[1][1],re.I)
                     and 0<=s['time']-rows[1][2]<3600
-                    and not w.db.execute('SELECT 1 FROM renders WHERE created>=?',(rows[1][2],)).fetchone()
+                    and not captured(w,rows[1])
                     and not (s.get('phoneTask') or {}).get('status') in ('active','blocked','waiting')):
                 read(s,rows[1][0],rows[1][1])
     if not s.get('purpose') and not s['activity']:
@@ -99,7 +110,7 @@ def restore(w):
                               (s['readThrough'],)).fetchone()
             if last and task.get('request',0)<last[0] and room_request(last[1]):
                 if interrupt(s,last[0],last[1],s['time']):
-                    if not w.db.execute('SELECT 1 FROM renders WHERE created>=?',(last[2],)).fetchone():
+                    if not captured(w,last):
                         read(s,last[0],last[1])
                     return
     if 'purpose' in s:return
