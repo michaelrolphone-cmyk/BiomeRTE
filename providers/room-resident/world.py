@@ -681,6 +681,31 @@ class World:
                 raise ValueError('Supply a look or a styling action')
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
+            if data=={'action':'reset_item_locations'}:
+                if current in roll.CAPTURES:
+                    raise ValueError('Finish the capture before resetting item locations')
+                s=self.s
+                a=s['activity'] or {}
+                # Choreography carries its own endState, including old placements.
+                # Give it a terminal receipt before it can restore the stale layout.
+                if 'phases' in a or 'grasp' in a or 'ringTarget' in a or current=='walk':
+                    self.finish(now,'Item locations reset by owner')
+                s['objects']={}
+                light=ring_light.initial(initial(now))
+                for key in ('on','brightness','kelvin'):
+                    light[key]=s['ringLight'][key]
+                s['ringLight']=light
+                # Keep an in-flight Android action and its handset together.
+                if current not in PHONE:
+                    s['phoneHeld']=False
+                if s['posture'] in ('sitting','lying'):
+                    s['x'],s['z'],s['yaw']=PLACES['bed']
+                elif not room_paths.free(s,s['x'],s['z']):
+                    s['x'],s['z'],s['yaw']=places(s)['rug']
+                s['roomRevision']=uuid.uuid4().hex
+                self.frame_seen=self.frame_action=None
+                self.persist()
+                return dict(ok=True,roomRevision=s['roomRevision'])
             if 'action' not in data:
                 patch=appearance_patch(self.s,data)
                 if (current in roll.CAPTURES or

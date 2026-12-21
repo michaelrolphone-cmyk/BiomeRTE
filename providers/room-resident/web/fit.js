@@ -344,10 +344,13 @@ function stylePanel(api,getState){
       try{
         await api('/api/style',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify(patch)});
-        status.textContent=patch.action?'Movement started.':'';
+        status.textContent=patch.action==='reset_item_locations'?'Item locations reset.':
+          patch.action?'Movement started.':'';
         return true;
       }catch(e){
-        status.textContent=e.message==='HTTP 409'&&!practice.hidden?
+        status.textContent=patch.action==='reset_item_locations'?
+          'Reset unconfirmed. Finish any photo or video capture and try again.':
+          e.message==='HTTP 409'&&!practice.hidden?
           'Could not start. Check the name, space around the item, or current action.':e.message==='HTTP 409'?'Change unavailable. Check the look or wait for the current action to finish.':
           'Change unconfirmed. Check the connection.';
         return false;
@@ -367,6 +370,12 @@ function stylePanel(api,getState){
     const [base,target]=$('#movement-type').value.split(' ');
     const name=$('#movement-name').value.trim();
     if(await send({action:'explore',target,base,...(name?{name}:{})}))$('#movement-name').value='';
+  };
+  const resetItems=$('#reset-item-locations');
+  resetItems.onclick=async()=>{
+    resetItems.disabled=true;
+    try{await send({action:'reset_item_locations'})}
+    finally{resetItems.disabled=false}
   };
   $('#move-object').onsubmit=e=>{
     e.preventDefault();
@@ -405,7 +414,9 @@ function stylePanel(api,getState){
     }
     $('#practice-status').textContent=state.paused?'Resume the Room to practice.':
       busy?labelFor(state.sequence||state.action)+' in progress…':state.last;
-    for(const b of practice.querySelectorAll('button'))b.disabled=busy||!movements;
+    for(const b of practice.querySelectorAll('button')){
+      if(b!==resetItems)b.disabled=busy||!movements;
+    }
   }
   $('#look-save').onclick=async()=>{
     try{
