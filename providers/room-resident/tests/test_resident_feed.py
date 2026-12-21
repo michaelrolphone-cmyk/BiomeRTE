@@ -1,0 +1,83 @@
+import unittest
+from unittest.mock import patch
+import test_tiktok_world as fixtures
+from test_tiktok_world import node,video,APP
+from test_comments import drawer
+import brain, resident_feed as feed
+
+
+def clip(name='blue',liked=False,followed=False):
+    return video(name,liked)+[node('Following' if followed else 'Follow',927,345),
+                              node('Read or add comments. 66 comments',925,510)]
+
+
+class PersonalFeed(unittest.TestCase):
+    setUp=fixtures.TikTokWorld.setUp
+    screen=fixtures.TikTokWorld.screen
+    run_step=fixtures.TikTokWorld.run_step
+
+    def test_own_decision_and_all_three_receipts(self):
+        self.screen(*clip())
+        choice=feed.pending(self.w,self.now)
+        self.assertEqual(choice['controls'],['like','follow','comment'])
+        obs=self.w.observe(self.now)
+        obs['feedChoice']=choice
+        with patch.object(brain,'_complete',return_value=dict(like=True,follow=True,comment='Great jump!',reason='Dance')) as infer:
+            d=brain.choose(dict(model='local',slot=False,vision=False),obs)
+        self.assertEqual(infer.call_args.args[0]['response_format']['json_schema']['name'],'for_you')
+        feed.apply_choice(self.w,self.now,choice,d['choice'])
+        self.assertEqual(self.run_step('tap')['y'],400)
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertEqual(self.run_step('tap')['y'],345)
+        self.screen(*clip(liked=True,followed=True))
+        self.run_step()
+        self.assertEqual(self.run_step('tap')['y'],510)
+        self.screen(*drawer())
+        self.assertEqual(self.run_step('type')['text'],'Great jump!')
+        self.screen(*drawer('Great jump!'))
+        self.run_step('tap')
+        self.screen(*drawer(),node('Great jump!',200,555))
+        self.run_step()
+        self.assertEqual(self.w.s['phoneTask']['status'],'done')
+        self.screen(*clip())
+        self.assertIsNone(feed.pending(self.w,self.now))
+
+    def test_skip_and_stale(self):
+        self.screen(*clip())
+        first=feed.pending(self.w,self.now)
+        self.screen(*clip('red'))
+        self.assertFalse(feed.apply_choice(self.w,self.now,first,dict(like=True)))
+        seen=feed.pending(self.w,self.now)
+        feed.apply_choice(self.w,self.now,seen,dict(like=False,follow=False,comment=''))
+        self.assertIsNone(feed.pending(self.w,self.now))
+        self.assertIsNone(self.w.s.get('phoneTask'))
+
+    def test_personal_browse_resumes(self):
+        self.screen(*clip())
+        t=fixtures.TikTokWorld.start(self,'browse',count=2)
+        self.assertIsNone(feed.pending(self.w,self.now))
+        t.update(residentBrowse=True,viewer=False,directed=False)
+        self.assertFalse(brain.quick_work(self.w,self.now))
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
+        self.run_step('tap')
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertIs(self.w.s['phoneTask'],t)
+        self.run_step('swipe')
+
+    def test_interrupted_before_dispatch(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
+        brain.routine_turn(self.service,self.now)
+        self.w.inbox('Stop now','owner-stop',self.now)
+        self.assertIsNone(self.w.handset(self.ui,self.now+1)['command'])
+        self.assertEqual(self.w.s['phoneTask']['status'],'cancelled')
+
+    def test_selected_feed_and_manual_control(self):
+        self.screen(*clip())
+        self.w.pause(True,self.now)
+        self.assertIsNone(feed.pending(self.w,self.now))
+        self.assertIsNone(feed.options(dict(self.ui,physical=True)))
+        self.assertIsNone(feed.options(dict(self.ui,sensitive=True)))
+        self.assertIsNone(feed.options(dict(self.ui,nodes=clip()+[node('Friends',300,930,selected=True)])))

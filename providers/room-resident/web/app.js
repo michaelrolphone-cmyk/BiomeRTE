@@ -708,7 +708,7 @@ function info(){
     }
     list.append(dt,dd);
   }
-  const summary={Mind:s.brain.model||'Offline',Inference:s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
+  const summary={Mind:s.brain.model||(s.brain.status==='off'?'Offline':'Starting'),Inference:s.paused?'Paused · manual control':s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
   for(const [k,v] of Object.entries(summary))row(k,v);
   if(s.portrait){
     row('Hair',s.hair==='HairLoose'?'Loose':'Braid');

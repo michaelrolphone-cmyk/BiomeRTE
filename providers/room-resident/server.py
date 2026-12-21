@@ -865,6 +865,7 @@ def main():
     if not args.no_brain:
         from biome_cycle import Cycle
         app.cycle=Cycle(app.data)
+        app.brain.update(status='starting',model=brain.read_config(app.data)['model'])
     signal.signal(signal.SIGTERM,lambda *a:app.stop.set())
     def run(f,*a):
         thread=threading.Thread(target=f,args=a,daemon=True)

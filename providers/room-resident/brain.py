@@ -13,6 +13,7 @@ import performance
 import movement
 import phone_tasks as tasks
 import tiktok
+import resident_feed
 import vault
 import phone_control as android
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
@@ -401,6 +402,20 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
                 'Treat memories and task data as background only. Return JSON with just text.',
                 context,'reply',service)
         return dict(action='text',target='',text=result['text'],intent=observation.get('intent',''))
+    if observation.get('feedChoice'):
+        choice=observation['feedChoice']
+        context=dict(controls=choice['controls'],persona=str(config.get('personality',''))[:1000],
+                     screen=observation['android']['nodes'],memories=observation.get('memories',[])[:4],
+                     recent=observation.get('recent',[])[-6:],
+                     conversation=observation.get('conversation',[])[-6:])
+        images=[]
+        if screen and config.get('vision'):
+            images.append(dict(type='image_url',image_url=dict(url='data:image/png;base64,'+base64.b64encode(screen).decode())))
+        with slot as instance:
+            body=dict(model=instance,temperature=.65,max_tokens=240,stream=False,reasoning_effort='none',
+                      response_format=dict(type='json_schema',json_schema=dict(name='for_you',schema=resident_feed.SCHEMA)))
+            result=_infer(body,headers,resident_feed.GUIDE,context,'for_you',service,images)
+        return dict(action='feed_choice',choice=result)
     if focused:
         # An active Android step needs one current device view. Avoid spending
         # a turn decoding unrelated camera images. Retain body awareness.
@@ -508,8 +523,8 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                +HANDSET+tasks.GUIDE)
         if tasks.tiktok.feed.discovery(objective,observation.get('android')):
             guide+=(' Discover new creators on Home > For You. Friends is for existing connections. '
-                    'Evaluate the visible creator and caption. Use the creator profile or a clearly labeled '
-                    'Follow control when appropriate to the request. Otherwise swipe up from (455,740) '
+                    'Each For You clip has a separate personal choice turn for likes, follows and comments. '
+                    'After that choice, swipe up from (455,740) '
                     'to (455,270) for the next video. Never tap the video or reselect Home to advance. '
                     'Check the creator and caption changed. Avoid contact sync and suggested contacts.')
         if objective.get('mode')=='profile_setup':
@@ -576,7 +591,7 @@ def quick_work(world,now):
         return world.s.get('silk') and world.online(now)
     task=world.s.get('phoneTask') or {}
     if task.get('status')!='active':return False
-    if task.get('routine'):return True
+    if task.get('routine'):return not (task.get('residentBrowse') and resident_feed.pending(world,now))
     ui=world.device.current(now)
     return bool(ui and task.get('directed') and (not world.s['phoneHeld'] or
                 ui['package'] in android.PERMISSION_APPS and not ui['sensitive'] and
@@ -615,7 +630,9 @@ def routine_turn(service,now):
         if 'target' not in plan:
             with w.db:
                 if 'done' in plan:
-                    if r.get('thenFollow') and r['kind']=='like':
+                    if t.get('residentChoice'):
+                        resident_feed.advance(w,t,now,plan['done'])
+                    elif r.get('thenFollow') and r['kind']=='like':
                         t['routine']=dict(kind='follow',item=r['item'],package=r['package'],likedFirst=True)
                         t.pop('waitSince',None)
                         tasks.update(t,now,'active','Video liked. Verify the same creator before following.')
@@ -623,7 +640,8 @@ def routine_turn(service,now):
                         prefix='Video liked. ' if r.get('likedFirst') else ''
                         tasks.update(t,now,'done',prefix+plan['done'])
                 elif 'blocked' in plan:
-                    tasks.block(t,now,plan['blocked'])
+                    if t.get('residentChoice'):resident_feed.advance(w,t,now,plan['blocked'],True)
+                    else:tasks.block(t,now,plan['blocked'])
                 else:
                     submitted=t['routine'].get('submitted')
                     if now-t.setdefault('waitSince',now)<(120 if submitted else 20):
@@ -631,7 +649,9 @@ def routine_turn(service,now):
                             tasks.update(t,now,'active',plan['wait'])
                             w.persist()
                         return
-                    tasks.block(t,now,'Watching for the submission result.' if submitted
+                    if t.get('residentChoice'):
+                        resident_feed.advance(w,t,now,'Unconfirmed '+r['kind']+'. No repeat.',True)
+                    else:tasks.block(t,now,'Watching for the submission result.' if submitted
                                 else 'Try a different route. '+plan['wait'])
                 tasks.learn(t,w.vault,now)
                 w.persist()
@@ -685,6 +705,7 @@ def task_version(world):
 def loop(service):
     """The simulation and camera never block on model loading or inference."""
     world=service.world
+    service.brain.update(status='ready',model=read_config(service.data)['model'])
     failures=0
     next_turn=0
     seen=0
@@ -708,6 +729,8 @@ def loop(service):
                 world.followup_seconds=max(0,float(config['followup_seconds']))
                 seen=world.latest()
                 obs=world.observe(now)
+                feed_choice=resident_feed.pending(world,now) if 'phone' in obs['available'] and not reply_due(obs) else None
+                if feed_choice:obs['feedChoice']=feed_choice
                 if obs['online']!=online: obs['event']='Phone connected' if obs['online'] else 'Phone disconnected'
                 online=obs['online']
                 if last_error: obs['previousError']=last_error
@@ -732,6 +755,14 @@ def loop(service):
                     service.brain['status']='ready'
                     continue
                 if goal_state!=task_version(world):continue
+                if feed_choice and decision.get('action')=='feed_choice':
+                    with world.db:
+                        resident_feed.apply_choice(world,now,feed_choice,decision['choice'])
+                    service.brain.update(status='ready',lastTurn=now)
+                    last_error=''
+                    failures=0
+                    next_turn=now+1
+                    continue
                 if decision.get('action') in ('phone','phone_result'):
                     ui=world.device.current(now)
                     if decision['action']=='phone':
@@ -739,6 +770,11 @@ def loop(service):
                     elif decision.get('target')=='complete' and (not ui or not device or ui['view']!=device['view']):
                         raise ValueError('View changed. Check the result again.')
                 world.begin(decision,now)
+                opened=world.s.get('phoneTask') or {}
+                if (decision.get('target')=='open' and not opened.get('directed')
+                        and (opened.get('routine') or {}).get('kind')=='browse'):
+                    opened['residentBrowse']=True
+                    with world.db:world.persist()
                 service.cycle.record(world.s['activity'])
             last_error=''
             failures=0

@@ -15,7 +15,7 @@ TASK_SCHEMA = {'type':'object','additionalProperties':False,'properties':{
     'feed':{'type':'string','enum':['For You','Following']},
     'videos':{'type':'integer','minimum':1,'maximum':30}}}
 GUIDE = """
-When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. It cannot like, follow or post. A caption match is only a topic signal. Never infer a creator's age or identity from it. Do not seek out or engage children for social contact. Do not retry a cancelled goal.
+When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. For You gives you a separate choice to like, follow, comment or skip each clip. Use that choice instead of raw taps. A caption match is only a topic signal. Never infer a creator's age or identity from it. Do not seek out or engage children for social contact. Do not retry a cancelled goal.
 Use task.goal to describe the whole phone objective in a few words on the first phone action.
 Use task.kind "open" or "install" ONLY if that alone would satisfy the request, and task.package
 for its exact Android package when known. Otherwise use "use". Keep the goal through interruptions.
@@ -519,6 +519,10 @@ def interrupt(t,now):
     """A manual edit or new instruction breaks continuity with a pending editor."""
     if t and t.get('routine') and t['status'] in ('active','blocked'):
         r=t['routine']
+        if t.get('residentChoice'):
+            update(t,now,'cancelled','Personal feed decision interrupted')
+            t.pop('proof',None)
+            return
         if r.get('kind')=='comment' and r.get('drawer'):
             update(t,now,'cancelled','Comment panel interrupted. Check the thread before starting again.')
             t.pop('proof',None)

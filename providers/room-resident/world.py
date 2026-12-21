@@ -393,7 +393,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire','fitPreferences')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -584,7 +584,7 @@ class World:
         # Retire a parked gesture without executing stale coordinates.
         pending=self.s.pop('pendingReview',None)
         previous=self.s.get('phoneTask') or {}
-        if (previous.get('routine') or {}).get('kind')=='comment':
+        if previous.get('residentChoice') or (previous.get('routine') or {}).get('kind')=='comment':
             tasks.interrupt(previous,now)
         if previous.get('status')=='waiting' or pending and previous.get('id')==pending.get('goalId'):
             tasks.block(previous,now,'Replanning from the current screen.')
