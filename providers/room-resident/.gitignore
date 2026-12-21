@@ -1,0 +1,12 @@
+__pycache__/
+node_modules/
+*.sqlite*
+*.token
+*.glb
+*.apk
+*.jks
+*.pem
+*.key
+*.p12
+.env
+data/

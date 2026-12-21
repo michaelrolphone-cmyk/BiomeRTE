@@ -1,0 +1,387 @@
+"""Offline capture worker. Chrome supplies current 3D geometry, Cycles integrates
+the light for each frame. Only the winning attempt may publish the master.
+"""
+import contextlib
+import fcntl
+from fractions import Fraction
+import hashlib
+import hmac
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+
+import camera_roll as roll
+from cycles_batch import frame_extension
+
+HERE=Path(__file__).resolve().parent
+CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+BLENDER=Path('Blender.app/Contents/MacOS/Blender')
+LIMIT=128*1024*1024
+PACKETS=3
+PAGE=b"""<!doctype html><meta charset=utf-8>
+<script type=importmap>{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type=module>
+const key=location.hash.slice(1);
+history.replaceState(null,'','/');
+async function api(path,opts={}) {
+ const res=await fetch(path,{...opts,headers:{Authorization:'Bearer '+key}});
+ if(!res.ok)throw Error('studio transport');
+ return res;
+}
+try{
+ const {createStudio}=await import('/film.js');
+ const job=await (await api('/job')).json();
+ const scene=await createStudio(job,async path=>(await api(path)).arrayBuffer());
+ for(let i=0;i<job.frames;i++){
+  while((await api('/capacity')).status===202)await new Promise(r=>setTimeout(r,500));
+  await api('/frame/'+i,{method:'POST',body:await scene.frame(i)});
+ }
+}catch(e){await api('/failed',{method:'POST',body:'failure'})}
+</script>"""
+
+class FrameFeed(BaseHTTPRequestHandler):
+    """Short-lived loopback endpoint. Has no routes to chat, phone input or account data."""
+    def log_message(self,*args): pass
+    def full(self):
+        # Cycles consumes packets in order and unlinks each after use.
+        s=self.server
+        return s.index>=PACKETS and (s.folder/f'{s.index-PACKETS}.bin').exists()
+    def reply(self,status=200,body=b'',mime='application/octet-stream'):
+        self.send_response(status)
+        self.send_header('Content-Length',str(len(body)))
+        self.send_header('Content-Type',mime)
+        self.send_header('Cache-Control','no-store')
+        self.send_header('Content-Security-Policy',"default-src 'self'; connect-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; img-src 'self' blob: data:; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+    def static(self,root,name):
+        path=(root/name).resolve()
+        if root.resolve() not in path.parents or not path.is_file():return self.reply(404)
+        return self.reply(200,path.read_bytes(),'application/json' if path.suffix=='.json' else 'text/javascript')
+    def do_GET(self):
+        s=self.server
+        self.connection.settimeout(60)
+        p=self.path
+        if self.headers.get('Host')!='127.0.0.1:'+str(s.server_port):return self.reply(403)
+        if self.command=='GET':
+            if p=='/':return self.reply(200,PAGE,'text/html')
+            if p in ('/film.js','/optics.js','/bedroom.js','/body.js','/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js'):
+                return self.static(HERE/'web',p[1:])
+            if re.fullmatch(r'/three/[a-zA-Z0-9._/-]+\.js',p):
+                return self.static(HERE/'node_modules'/'three',p[7:])
+        if not hmac.compare_digest(self.headers.get('Authorization',''),'Bearer '+s.key):
+            return self.reply(403)
+        if self.command=='GET':
+            if p=='/job':return self.reply(200,json.dumps(s.plan).encode(),'application/json')
+            if p=='/capacity':return self.reply(202 if self.full() else 204)
+            if p=='/model/portrait.gz' and s.plan['portraitDigest']:
+                return self.reply(200,(s.models/'portrait.gz').read_bytes())
+            if p.startswith('/model/') and p[7:] in [x+'.glb' for x in s.plan['models']]:
+                return self.reply(200,(s.models/p[7:]).read_bytes())
+        elif p=='/failed':s.failed.set();return self.reply(204)
+        elif p=='/frame/'+str(s.index) and s.index<s.plan['frames']:
+            size=int(self.headers.get('Content-Length',-1))
+            if not 4<size<=LIMIT:return self.reply(413)
+            with s.lock:
+                if p!='/frame/'+str(s.index) or self.full():return self.reply(409)
+                tmp=s.folder/'receiving'
+                with tmp.open('wb') as out:
+                    while size:
+                        chunk=self.rfile.read(min(size,512*1024))
+                        if not chunk:raise IOError('Partial geometry')
+                        out.write(chunk)
+                        size-=len(chunk)
+                tmp.replace(s.folder/f'{s.index}.bin')
+                s.index+=1
+                if s.index==1:s.ready.set()
+            return self.reply(204)
+        return self.reply(404)
+    do_POST=do_GET
+
+
+@contextlib.contextmanager
+def feed(folder,plan,models):
+    with ThreadingHTTPServer(('127.0.0.1',0),FrameFeed) as server:
+        server.key=secrets.token_urlsafe(32)
+        server.index=0
+        server.failed=threading.Event()
+        server.ready=threading.Event()
+        server.lock=threading.Lock()
+        server.folder,server.plan,server.models=folder,plan,models
+        threading.Thread(target=server.serve_forever,args=(.05,),daemon=True).start()
+        try:yield server
+        finally:server.shutdown()
+
+
+class Interrupted(Exception):pass
+
+class CameraError(Exception):
+    """User-facing error, never include private file paths or input data."""
+
+
+def capture_models(models,digest):
+    """A queued exposure keeps the private model it had at the shutter."""
+    if digest is None:
+        return models
+    if isinstance(digest,str) and re.fullmatch('[0-9a-f]{64}',digest):
+        for folder in (models,models/'releases'/digest):
+            cast=folder/'portrait.gz'
+            if cast.is_file() and hmac.compare_digest(hashlib.sha256(cast.read_bytes()).hexdigest(),digest):
+                return folder
+    raise CameraError('The original 3D model release is unavailable. Restore that release to retry.')
+
+
+@contextlib.contextmanager
+def child(argv,log):
+    proc=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True)
+    try:
+        # Give the interactive renderer precedence over studio export.
+        if hasattr(os,'setpriority') and hasattr(os,'PRIO_PROCESS'):
+            with contextlib.suppress(OSError):
+                os.setpriority(os.PRIO_PROCESS,proc.pid, max(10,os.getpriority(os.PRIO_PROCESS,proc.pid)))
+        yield proc
+    finally:
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):os.killpg(proc.pid,signal.SIGTERM)
+            try:proc.wait(3)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):os.killpg(proc.pid,signal.SIGKILL)
+                proc.wait()
+
+
+def command(name,paths=()):
+    for candidate in paths:
+        if candidate and Path(candidate).is_file():return str(candidate)
+    exe=shutil.which(name)
+    if not exe:raise CameraError('Missing '+name+' on the rendering host.')
+    return exe
+
+
+def encode(folder,plan):
+    """Encode display-referred sRGB and verify the stream before publication."""
+    run=lambda args,limit:subprocess.run(args,capture_output=True,check=True,timeout=limit).stdout
+    ff=command('ffmpeg')
+    base=[ff,'-nostdin','-v','error','-y','-threads','2','-filter_threads','2']
+    video=plan['frames']>1
+    ext=frame_extension(folder,plan['frames'])
+    if progress_count(folder,ext=ext)!=plan['frames']:
+        raise CameraError('Incomplete frame set.')
+    # PNG is full-range RGB. Legacy Blender JPEGs use full-range JFIF
+    # coefficients. Decode those to RGB before applying the HD video matrix.
+    # libswscale is bundled with FFmpeg and does not need the zscale plugin.
+    rgb=('scale=in_color_matrix=bt601:in_range=full:out_range=full,format=rgb24,'
+         if ext=='.jpg' else '')
+    master=folder/('movie.mp4' if video else '000000.jpg')
+    if video:
+        # Convert the matrix and range, retaining the sRGB transfer of the
+        # rendered image. Signalling a BT.709 transfer here shifts shadows.
+        convert=(rgb+'scale=in_range=full:out_range=limited:out_color_matrix=bt709:flags=bicubic+accurate_rnd,'
+                 'format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=iec61966-2-1')
+        run([*base,'-framerate',str(plan['fps']),'-start_number','0','-i',str(folder/('%06d'+ext)),
+             '-vf',convert,'-color_primaries','bt709','-colorspace','bt709',
+             '-color_trc','iec61966-2-1','-color_range','tv',
+             '-frames:v',str(plan['frames']),'-an','-c:v','libx264','-preset','medium','-crf','16',
+             '-threads','3','-pix_fmt','yuv420p','-movflags','+faststart',str(master)],1200)
+    stream=json.loads(run([command('ffprobe'),'-v','error','-count_frames','-select_streams','v:0',
+        '-show_entries','stream=width,height,codec_name,nb_read_frames,duration,avg_frame_rate,'
+                        'pix_fmt,color_range,color_space,color_primaries,color_transfer',
+        '-of','json',str(master)],180))['streams'][0]
+    if (stream['width']!=plan['width'] or stream['height']!=plan['height'] or
+        int(stream['nb_read_frames'])!=plan['frames'] or stream['codec_name']!=('h264' if video else 'mjpeg')
+        or video and (abs(float(stream['duration'])-plan['frames']/plan['fps'])>.5/plan['fps']
+                      or Fraction(stream['avg_frame_rate'])!=plan['fps']
+                      or stream.get('pix_fmt')!='yuv420p' or stream.get('color_range')!='tv'
+                      or stream.get('color_space')!='bt709' or stream.get('color_primaries')!='bt709'
+                      or stream.get('color_transfer')!='iec61966-2-1')):
+        raise CameraError('Output validation failed. The phone preview is still available.')
+    poster=folder/'poster.jpg'
+    # Produce the poster directly from the first render, never from the MP4.
+    thumbnail=rgb+r'scale=min(540\,iw):-2:in_range=full:out_range=full:out_color_matrix=bt601:flags=lanczos+accurate_rnd'
+    run([*base,'-i',str(folder/('000000'+ext)),'-frames:v','1','-vf',thumbnail,
+         '-pix_fmt','yuvj444p','-color_range','pc','-q:v','2',str(poster)],45)
+    return master,poster
+
+
+def progress_count(work,i=0,ext=None):
+    if ext is None:
+        ext=frame_extension(work)
+    while (work/f'{i:06d}{ext}').is_file():i+=1
+    return i
+
+
+def render(data,plan,work,stop,progress):
+    """Replay the real solver on a fixed timebase. Hold at most three packets
+    ahead. A resumed movie rebuilds the cloth solver without retracing frames."""
+    work.mkdir(parents=True,exist_ok=True,mode=0o700)
+    chrome=command('chromium',[os.getenv('CHROME'),CHROME,shutil.which('google-chrome')])
+    blender=command('blender',[os.getenv('ROOM_BLENDER'),data.parent/'studio'/BLENDER,Path('/Applications')/BLENDER])
+    for name in ('ffmpeg','ffprobe'):command(name)
+    models=capture_models(data/'models',plan.get('portraitDigest'))
+    ext=frame_extension(work,plan['frames'])
+    count=progress_count(work,ext=ext)
+    if count==plan['frames']:return True
+    frame_bytes=plan['width']*plan['height']*3+65536 if ext=='.png' else 3_000_000
+    if shutil.disk_usage(work).free < 500_000_000 + frame_bytes*(plan['frames']-count):
+        raise CameraError('Free some space on the Mac before retrying.')
+    for old in work.glob('*.bin'):old.unlink()
+    (work/'yield').unlink(missing_ok=True)
+    settings=dict(plan,resume=count,device=os.environ.get('ROOM_STUDIO_DEVICE','AUTO'))
+    (work/'plan.json').write_text(json.dumps(settings))
+    with feed(work,plan,models) as channel, tempfile.TemporaryDirectory(dir=work,ignore_cleanup_errors=True) as profile, \
+         (work/'render.log').open('wb') as log:
+        web=[chrome,'--headless=new','--no-first-run','--disable-extensions','--disable-gpu','--disable-accelerated-2d-canvas','--disable-software-rasterizer',
+             '--no-default-browser-check','--disable-sync','--disable-background-networking',
+             '--disable-background-timer-throttling','--disable-renderer-backgrounding',
+             '--user-data-dir='+profile,f'http://127.0.0.1:{channel.server_port}/#'+channel.key]
+        trace=[blender,'--background','--factory-startup','--disable-autoexec','-t','3',
+               '--python-exit-code','9','--python',str(HERE/'cycles_batch.py'),'--',str(work)]
+        with contextlib.ExitStack() as workers:
+            browser=workers.enter_context(child(web,log))
+            before=time.monotonic()+120
+            # Frame zero is a complete scene. Start the one Cycles worker
+            # as soon as it is committed, overlapping import and tracing
+            # with the next two solves. Still captures release Chrome first.
+            while True:
+                ready=channel.ready.wait(.2)
+                if stop.wait(0):raise Interrupted()
+                if (time.monotonic()>before or channel.failed.is_set() or
+                        (browser.poll() is not None and channel.index<plan['frames'])):
+                    raise CameraError('Could not reconstruct the captured scene.')
+                if ready:break
+            if channel.index==plan['frames']:
+                workers.close()
+            process=workers.enter_context(child(trace,log))
+            until=time.monotonic()+3600
+            yielding=False
+            while process.poll() is None:
+                if stop.wait(.5): raise Interrupted()
+                if channel.index==plan["frames"] and browser.poll() is None:browser.terminate()
+                if channel.failed.is_set() or (browser.poll() is not None and channel.index < plan['frames']):
+                    raise CameraError('Could not reconstruct the captured scene.')
+                if time.monotonic()>until:raise CameraError('This frame timed out. Retry after checking the renderer.')
+                new=progress_count(work,count,ext)
+                if new!=count:
+                    until=time.monotonic()+3600
+                    count=new
+                    if progress(count) and count<plan['frames']:
+                        (work/'yield').touch()
+                        yielding=True
+            if process.returncode:
+                raise CameraError('Cycles stopped before finishing. Check the local render log and retry.')
+            done=progress_count(work,ext=ext)
+            progress(done)
+            if done!=plan['frames'] and not yielding:raise CameraError('Incomplete frame set.')
+            return done==plan['frames']
+
+
+def claim(world):
+    row=world.db.execute("""SELECT * FROM renders WHERE status='queued'
+                 ORDER BY CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END, created,rowid LIMIT 1""").fetchone()
+    if row:
+        world.db.execute("UPDATE renders SET status='rendering' WHERE id=?",(row['id'],))
+    return row
+
+
+def publish(world,data,row,master,poster):
+    """Caller holds lock and transaction. Never replace the preview or change
+    the active photo pointer. Promote matching outputs together or neither."""
+    uid=row['id']
+    if not world.db.execute("""SELECT 1 FROM renders JOIN photos USING(id)
+                            WHERE id=? AND attempt=? AND status='rendering'""",
+                            (uid,row['attempt'])).fetchone():return False
+    item=roll.describe(row)
+    poster.replace(roll.path(data,item,True))
+    master.replace(roll.path(data,item))
+    world.db.execute("UPDATE renders SET status='ready',completed=?,error='' WHERE id=?",
+                     (item['frames'],uid))
+    return True
+
+
+def develop(world,data,row,stop):
+    uid,attempt=row['id'],row['attempt']
+    plan=json.loads(row['recipe'])
+    work=roll.gallery(data)/'.frames'/uid
+    def update(number,status='rendering',error=''):
+        with world.lock,world.db:
+            changed=world.db.execute("""UPDATE renders SET completed=?,status=?,error=?
+                 WHERE id=? AND attempt=? AND status='rendering'""",(number,status,error,uid,attempt))
+            if not changed.rowcount:raise Interrupted()
+            return bool(plan['frames']>1 and world.db.execute("""SELECT 1 FROM renders WHERE status='queued'
+                                  AND json_extract(recipe,'$.frames')=1 LIMIT 1""").fetchone())
+    try:
+        if not render(data,plan,work,stop,update):
+            update(progress_count(work),'queued')
+            return
+        master,poster=encode(work,plan)
+        if stop.is_set():raise Interrupted()
+        with world.lock,world.db:
+            if not publish(world,data,row,master,poster):return
+        shutil.rmtree(work,ignore_errors=True)
+    except Interrupted:
+        with contextlib.suppress(Interrupted):update(progress_count(work),'queued')
+    except Exception as exc:
+        error=str(exc) if isinstance(exc,CameraError) else 'Processing failed. Check the local media tools and retry.'
+        logging.warning('Camera render failed (%s)',type(exc).__name__)
+        with contextlib.suppress(Interrupted):update(progress_count(work),'failed',error)
+
+
+class RenderStop:
+    """Use normal checkpoint/requeue on a sustained live camera stall."""
+    def __init__(self,stop,busy):
+        self.stop=stop
+        self.busy=busy
+
+    def wait(self,seconds):
+        return self.stop.wait(seconds) or self.busy(running=True)
+
+    def is_set(self):
+        # Once a frame is complete, allow encoding and atomic publication.
+        return self.stop.is_set()
+
+
+def worker(world,data,stop,busy=None):
+    folder=roll.gallery(data)
+    folder.mkdir(mode=0o700,exist_ok=True)
+    with (folder/'.worker').open('a') as lock:
+        while not stop.is_set():
+            try:
+                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                break
+            except BlockingIOError:stop.wait(1)
+        if stop.is_set():return
+        with world.lock,world.db:
+            world.db.execute("UPDATE renders SET status='queued',attempt=attempt+1 WHERE status='rendering'")
+        render_stop=RenderStop(stop,busy) if busy else stop
+        while not stop.is_set():
+            if busy and busy():
+                stop.wait(1)
+                continue
+            with world.lock,world.db:row=claim(world)
+            if row:develop(world,data,row,render_stop)
+            else:stop.wait(1)
+
+
+def sync_album(world,data,stop):
+    from phone_album import publish as copy
+    while not stop.wait(5):
+        with world.lock,world.db:
+            if world.s.get('paused') or (world.device.current(time.time()) or {}).get('device')!='play':continue
+            row=world.db.execute("""SELECT * FROM renders WHERE status='ready' AND phone=0 AND next_copy<=?
+                                     ORDER BY created LIMIT 1""",(time.time(),)).fetchone()
+            if not row:continue
+            world.db.execute('UPDATE renders SET next_copy=? WHERE id=?',(time.time()+300,row['id']))
+        try:
+            if copy(data,row['id'],roll.path(data,roll.describe(row))):
+                with world.lock,world.db:world.db.execute("UPDATE renders SET phone=1 WHERE id=?",(row['id'],))
+        except Exception as exc:
+            logging.warning('Phone album unavailable (%s)',type(exc).__name__)

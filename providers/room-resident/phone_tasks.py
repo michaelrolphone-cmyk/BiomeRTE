@@ -1,0 +1,608 @@
+"""Durable phone objectives. An Android receipt is evidence of input, not of a result."""
+import hashlib
+import json
+import re
+import uuid
+
+import phone_control as android
+import phone_navigation as nav
+import tiktok
+from vault import _clean
+
+TASK_SCHEMA = {'type':'object','additionalProperties':False,'properties':{
+    'goal':{'type':'string'}, 'kind':{'type':'string','enum':['open','install','use']},
+    'package':{'type':'string'}, 'evidence':{'type':'string'},
+    'feed':{'type':'string','enum':['For You','Following']},
+    'videos':{'type':'integer','minimum':1,'maximum':30}}}
+GUIDE = """
+When you want to browse TikTok, open its installed package with task.feed "For You" or "Following" and task.videos from 1 to 30. This runs one bounded browsing session. It cannot like, follow or post. A caption match is only a topic signal. Never infer a creator's age or identity from it. Do not seek out or engage children for social contact. Do not retry a cancelled goal.
+Use task.goal to describe the whole phone objective in a few words on the first phone action.
+Use task.kind "open" or "install" ONLY if that alone would satisfy the request, and task.package
+for its exact Android package when known. Otherwise use "use". Keep the goal through interruptions.
+Example {"action":"phone","target":"store","input":{"text":"Maps"},"task":{"goal":"Install Maps","kind":"install"},"intent":"Search Play","text":""}.
+For Play use store with input.text for an app name or input.package for a listing. Check the title
+and developer. Only request a free installation. Never buy anything. Carry out the owner's authorized steps directly.
+A tap or opening a listing proves neither installation nor account creation. Observe the next screen.
+If you searched Play by app name for an installation and a new package appeared, verify its listing now shows Open or launch that app. Then use phone_result complete with task.package set to its exact package.
+Installed apps and the foreground are verified automatically when package is known. On a general
+task use phone_result with target complete and task.evidence set to an exact short label from the
+current screen proving the requested result. Work through failures independently. Change strategy,
+dismiss irrelevant prompts, revisit the right screen or wait for a fresh observation. If the phone
+cannot proceed use phone_result help to schedule background recovery. Never ask the owner to audit
+steps or operate the phone. Do not redo an uncertain submission or invent success.
+"""
+def summary(value,default='Use Android'):
+    try: return _clean(value,96)
+    except ValueError: return default
+
+
+def digest(value):
+    return hashlib.sha256(' '.join(value.casefold().split()).encode()).hexdigest()
+
+
+def search_results(ui):
+    labels={nav._label(n) for n in ui.get('nodes',())}
+    return bool(labels & {'search results','no results found'} or
+                {'top','videos'}<=labels and labels & {'users','accounts'})
+
+
+FIELDS={'username':('username','user name','change username','edit username'),
+        'name':('name','nickname','display name','edit name','change name'),
+        'bio':('bio','add bio','edit bio','add a bio')}
+
+
+def new_profile(text):
+    fields=[]
+    if re.search(r'\buser ?name\b|\bhandle\b',text):fields.append('username')
+    if re.search(r'\b(?:display name|nickname|name)\b',re.sub(r'\buser name\b','',text)):
+        fields.append('name')
+    if re.search(r'\bbio\b',text) or (re.search(r'\bprofile\b',text) and
+            re.search(r'\b(?:set ?up|set|up|complete|fill|finish|create)\b',text)
+            and not re.search(r'\b(?:only|photo|picture|avatar|image)\b',text)):
+        fields.append('bio')
+    return {'fields':fields,'verified':[]}
+
+
+def remaining(profile):
+    return [k for k in profile['fields'] if k not in profile['verified']]
+
+
+def profile_complete(t):
+    profile=t.get('profile') or {}
+    return bool(profile.get('fields')) and not remaining(profile)
+
+
+def editor(ui,field):
+    nodes=ui.get('nodes',[])
+    edits=[n for n in nodes if n.get('editable')]
+    if len(edits)!=1:return None
+    row=edits[0]
+    labels={nav._label(n) for n in nodes if not n.get('editable')}
+    if labels & {'search','send','post','comment','reply'}:return None
+    if not (labels.intersection(FIELDS[field]) or
+            row.get('hint','').casefold() in FIELDS[field]):return None
+    return row
+
+
+def profile_action(t,ui,a):
+    """Checkpoint only facts from the focused field and a successful receipt."""
+    p=t['profile']
+    if ui['package'] not in nav.TIKTOK or not remaining(p):return
+    field=remaining(p)[0]
+    focus=editor(ui,field)
+    verb=a['target']
+    if verb in ('type','replace'):
+        if not focus or not focus['focused']:raise ValueError('Open the requested profile field first')
+        value=a['input']['text'].strip()
+        if field=='username' and not re.fullmatch(r'[A-Za-z0-9_.]{1,23}[A-Za-z0-9_]',value):
+            raise ValueError('Choose a short username using letters, numbers, periods or underscores')
+        if len(value)>{'name':30,'bio':80,'username':24}[field]:raise ValueError('Shorten the profile field')
+        if not value:raise ValueError('A profile value is required')
+        a['profileStep']=dict(draft=digest(value),submitted=False,confirmed=False)
+    if verb=='tap':
+        hit=android.control(ui,verb,a['input'])
+        label=nav._label(hit) if hit else ''
+        if label in ('save','done') and focus:
+            if not p.get('draft') or digest(focus['label'])!=p['draft']:
+                raise ValueError('Check the exact typed profile value before saving')
+            if p.get('submitted'):raise ValueError('Wait for the previous save result')
+            a['profileStep']={'submitted':True}
+        if label in ('confirm','change username','set username') and p.get('submitted'):
+            a['profileStep']={'confirmed':True}
+
+
+def verify_profile(t,ui,now):
+    p=t['profile']
+    if not p.get('submitted') or not remaining(p):return False
+    field=remaining(p)[0]
+    if any(n['editable'] for n in ui['nodes']):return False
+    labels={nav._label(n) for n in ui['nodes']}
+    # The confirmation sheet may repeat the draft. Only the profile or its
+    # field list counts as readback. Never persist the actual text here.
+    if not (labels & {'edit profile','profile menu','change photo','profile photo','edit photo or avatar'}
+            or {'name','username','bio'}<=labels):return False
+    if not any(digest(n['label'].lstrip('@') if field=='username' else n['label'])==p.get('draft')
+               for n in ui['nodes']):return False
+    p['verified'].append(field)
+    for k in ('draft','submitted','confirmed'):p.pop(k,None)
+    t.pop('proof',None)
+    t['stalled']=t['errors']=0
+    if remaining(p):update(t,now,'active','Verified '+field+' · update '+remaining(p)[0])
+    else:update(t,now,'done','Profile verified · '+', '.join(p['verified']))
+    return True
+
+
+def profile_choice(ui,t):
+    p=t.get('profile') or {}
+    if not p.get('fields') or not remaining(p) or ui['package'] not in nav.TIKTOK:return
+    field=remaining(p)[0]
+    nodes=ui['nodes']
+    def tap(names):
+        hits=[n for n in nodes if nav._label(n) in names and not n.get('editable')]
+        if len(hits)==1:
+            return nav._action('tap','Update profile '+field,x=hits[0]['x'],y=hits[0]['y'])
+    row=editor(ui,field)
+    if p.get('submitted'):
+        if (not p.get('confirmed') and field=='username' and
+                any('username' in n['label'].casefold() for n in nodes)):
+            return tap(('confirm','change username','set username'))
+        return
+    if row:
+        if p.get('draft')==digest(row['label']):
+            return tap(('save','done'))
+        if not row['focused']:
+            return nav._action('tap','Focus '+field,x=row['x'],y=row['y'])
+        return
+    if any(n.get('editable') for n in nodes):return
+    if nav.editing_profile(ui):return tap(FIELDS[field])
+    if field=='bio' and any(nav._label(n)=='profile menu' for n in nodes):
+        return tap(('add bio','add a bio'))
+    if any(nav._label(n)=='close' for n in nodes) and not any(
+            nav._label(n)=='profile' for n in nodes):
+        return tap(('close',))
+
+
+def next_step(t,ui):
+    if not t.get('directed') or not ui or ui['sensitive'] or t.get('checking'):return
+    if ui['package'] in android.PERMISSION_APPS and t.get('requestText'):
+        return permission_step(ui,t)
+    route=nav.route(t.get('requestText'),ui['apps'],t.get('package') or ui['package'])
+    if not route:return
+    if route['mode']=='profile_setup':
+        d=profile_choice(ui,t)
+        if d:return d
+    if (ui['package']==android.ROOM and route.get('package') in ui['apps']
+            and not t.get('step','').startswith('open · no visible change')):
+        return nav._action('open',route['goal'],package=route['package'])
+    return nav.choose(route,ui,t)
+
+
+def permission_step(ui,t):
+    """Prefer the smallest relevant Android permission and decline distractions."""
+    if ui['physical'] or ui['sensitive'] or not t.get('directed'):return
+    prompt=' '.join(n['label'] for n in ui['nodes']).casefold()
+    choices={nav._label(n).replace('’',"'"):n for n in ui['nodes']}
+    request=t['requestText'].casefold()
+    needed=android.permission_needed(prompt,request)
+    labels=(('select photos and videos','select photos','only this time','while using the app',
+             'while using this app','allow') if needed else
+            ("don't allow",'deny','not now','skip'))
+    for label in labels:
+        node=choices.get(label)
+        if node:
+            return nav._action('tap','Handle Android permission for the requested action',x=node['x'],y=node['y'])
+
+def fingerprint(ui):
+    # Ignore clocks, animation and transient counters. Never store the actual screen.
+    rows=[(re.sub(r'\b\d{1,2}:\d{2}\b','',n['label']),n['editable'],n['focused'],n.get('selected'),n.get('checked'))
+          for n in ui.get('nodes',[]) if n.get('y',100)>32]
+    return hashlib.sha256(json.dumps([ui.get('device'),ui['package'],rows,ui.get('sensitive')]).encode()).hexdigest()[:24]
+
+def fresh(now,goal,kind='use',package='',request=0):
+    return dict(id=uuid.uuid4().hex,goal=summary(goal),status='active',step='Inspect the phone',reason='',
+                updated=now,attempts=0,kind=kind,package=package,history=[],request=request)
+
+def update(t,now,status,step,reason=''):
+    t.update(updated=now,status=status,step=step,reason=reason)
+
+def block(t,now,reason):
+    # "blocked" is the durable legacy representation of a scheduled retry.
+    # Keep the objective, cursor, item identity and settled effects across restarts.
+    n=t['retryCount']=t.get('retryCount',0)+1
+    t['retryAt']=now+min(240,4*2**min(n-1,6))
+    update(t,now,'blocked','Rechecking in the background',reason)
+    t.pop('proof',None)
+
+
+def input_key(a,ui):
+    node=android.control(ui,a['target'],a['input'])
+    return digest(json.dumps([ui['package'],a['target'],nav._label(node) if node else a['input']],
+                             sort_keys=True))
+
+
+def recover(t,ui,now):
+    if ui['sensitive'] or ui.get('blocked') or play_signin(ui):return False
+    if t.get('unsafeResume'):
+        r=t.get('routine') or {}
+        if (r.get('kind') not in tiktok.MEDIA or r.get('submitted') or now<t.get('retryAt',0)
+                or ui['package'] not in (*nav.LAUNCHERS,android.ROOM)):
+            return False
+        # A new exact-media intent from outside the editor restores provenance.
+        for key in ('composed','advanced','focusedCaption','typed','keyboardDismissed'):
+            r.pop(key,None)
+        t.pop('unsafeResume',None)
+    public_again=t.get('blockedView') and fingerprint(ui)!=t['blockedView']
+    if not public_again and now<t.get('retryAt',t['updated']+4):
+        return False
+    t.setdefault('retryCount',1)
+    resume(t,now)
+    t['device']=ui.get('device','')
+    t['step']='Try another route from the current screen'
+    return True
+
+def resume(t,now):
+    if t.get('routine'):
+        if t.get('unsafeResume'):return
+        t.pop('waitSince',None)
+    for k in ['proof','blockedView','retryAt','errors','idle','stalled','trace','lastInput']:
+        t.pop(k,None)
+    update(t,now,'active','Inspect the current screen before continuing')
+    t['attempts']=0
+
+def public(t):
+    if not t: return None
+    result={k:t[k] for k in ('id','goal','status','step','updated','attempts','kind','package')}
+    if t['status']=='blocked':
+        result.update(status='retrying',step='Checking the outcome' if t.get('unsafeResume')
+                      else 'Trying another approach',retryAt=t.get('retryAt'))
+    return result
+
+def learn(t,vault,now):
+    if not t: return
+    text=t['status'].capitalize()+'. '+t['step']+'. '+t['reason']
+    note=vault.project('Android · '+t['goal'][:80],text.strip(),now)
+    if t['status']=='done' or t['status']=='blocked' and t.get('retryCount',0)<=1:
+        vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
+
+def valid_result(t,d,ui):
+    if t.get('routine'):raise ValueError('Wait for the verified TikTok outcome')
+    if d.get('target')=='help': return
+    if t['kind'] in ('install','open'):
+        if t['kind']=='install' and not t['package'] and ui and not ui['sensitive'] and t['attempts']:
+            spec=d.get('task') or {}
+            pkg=spec.get('package') if isinstance(spec,dict) else None
+            if (pkg and pkg in ui['apps'] and pkg not in t.get('installedBefore',ui['apps'])
+                    and (pkg==ui['package'] or ui['package']==android.PLAY and
+                         any(n['label'].lower()=='open' for n in ui['nodes']))):
+                return
+        raise ValueError('Wait for the package or foreground check')
+    evidence=(d.get('task') or {}).get('evidence') if isinstance(d.get('task'),dict) else None
+    if t.get('package') and (not ui or t['package']!=ui['package']):
+        raise ValueError('Observe the requested application first')
+    if t.get('mode')=='profile_setup' and t.get('profile',{}).get('fields') and not profile_complete(t):
+        raise ValueError('Verify saved fields in Edit profile first')
+    if t.get('mode') in ('swipe','feed','tab','home','back') or t.get('navigation'):
+        expected=nav.choose(t,ui,t)
+        if not expected or expected.get('target')!='complete' or expected['task']['evidence']!=evidence:
+            raise ValueError('Verify the requested destination or gesture')
+    if t.get('mode') in ('create','upload','use') and (not t.get('navigation') and
+            (str(evidence).casefold() in ('home','for you','friends','inbox','profile','search','post','upload')
+             or t.get('step','').startswith('open · '))):
+        raise ValueError('Opening the app or seeing a control does not finish this task')
+    if t.get('mode')=='search' and (not t.get('queryProof') or
+            not isinstance(evidence,str) or digest(evidence)!=t['queryProof'] or
+            not search_results(ui)):
+        raise ValueError('Wait for results for the requested search')
+    if (not ui or ui['sensitive'] or ui['package']==android.ROOM or not t['attempts'] or t.get('proof')
+            or not isinstance(evidence,str) or not 1<=len(evidence.strip())<=90
+            or not any(n['label'].casefold()==evidence.strip().casefold() for n in ui['nodes'])):
+        raise ValueError('A result needs a currently visible matching label, or choose help')
+
+def begin(s,d,a,ui,now):
+    t=s.get('phoneTask')
+    if a['action']=='phone_result':
+        valid_result(t,d,ui)
+        if d['target']=='complete' and t['kind']=='install':
+            t['package']=d['task']['package']
+        a['goalId']=t['id']
+        return
+    if a['action']!='phone': return
+    spec=d.get('task') if isinstance(d.get('task'),dict) else {}
+    kind=spec.get('kind','use')
+    if kind not in ('install','open','use'): kind='use'
+    verb=a['target']
+    pkg=spec.get('package') or ''
+    if not isinstance(pkg,str) or not android.PACKAGE.fullmatch(pkg) or len(pkg)>180: pkg=''
+    if (not t or t['status'] in ('done','cancelled')) and verb=='open' and 'feed' in spec:
+        name=a['input'].get('package')
+        if name not in nav.TIKTOK or ui['device']!='play' or ui['physical']:
+            raise ValueError('Use the installed TikTok on the Room Play phone.')
+        r=tiktok.shortcut(dict(kind='browse',tab=spec['feed'],count=spec.get('videos',5)))
+        r['package']=name
+        t=s['phoneTask']=fresh(now,tiktok.GOALS['browse'],package=name,request=s['readThrough'])
+        t.update(directed=False,mode='tiktok',device='play',routine=r)
+        a.update(routineLabel='Open TikTok',routineStep=dict(opened=True),ownerRequest=t['id'])
+    if not t or t['status'] in ('done','cancelled','blocked','waiting'):
+        if not spec and verb in ('install','open'): kind=verb
+        t=s['phoneTask']=fresh(now,spec.get('goal') or d.get('intent') or ('Android '+verb),
+                              kind,pkg,s['readThrough'])
+        t['directed']=False
+    if t.get('request') and not t.get('directed') and not t['attempts'] and spec.get('goal'):
+        t['goal']=summary(spec['goal'],t['goal'])
+    if not t['package'] and (verb==t['kind'] or verb=='store' and t['kind']=='install'):
+        t['package']=a['input'].get('package','')
+    if not t['package'] and t['kind'] in ('open','install') and pkg: t['package']=pkg
+    if (not t['package'] and verb=='open' and t['kind']=='use' and t.get('directed')
+            and t.get('mode') not in ('home','back')):
+        t['package']=a['input']['package']
+    t['device']=ui.get('device','')
+    t['idle']=0
+    a.update(goalId=t['id'],priorScreen=fingerprint(ui))
+    if t.get('mode')=='profile_setup':
+        profile_action(t,ui,a)
+    if verb in ('store','install') or t['kind']=='install':
+        t.setdefault('installedBefore',list(ui['apps']))
+    if t.get('routine'):
+        update(t,now,'active',a['routineLabel'])
+        return
+    a['inputKey']=input_key(a,ui)
+    update(t,now,'active','Trying '+verb+' in '+ui['package'])
+
+def finish(s,a,now,error):
+    t=s.get('phoneTask')
+    if not t or a.get('goalId')!=t['id'] or t['status']=='cancelled':return False
+    if a['action']=='phone_result':
+        if error or a['target']=='help':
+            block(t,now,'Reconsider the last approach after a new observation.')
+        else:
+            update(t,now,'done','Installed package verified · '+t['package'] if t['kind']=='install'
+                   else 'Matched the reported result on the Android screen')
+        return True
+    t['attempts']+=1
+    verb=a['target']
+    if t.get('routine'):
+        if error and a.get('issued') and verb=='open' and not error.startswith('paused'):
+            # A cold launch may outlive am start -W. Inspect the next foreground
+            # without replaying the launch or treating an error as completion.
+            t['routine']['opened']=True
+            t['proof']=dict(id=a['id'],before=a.get('priorScreen',''),verb=verb,at=now)
+            update(t,now,'active','Checking whether TikTok opened')
+            return True
+        if error and a.get('issued'):
+            patch=a['routineStep']
+            if patch.get('submitted') or patch.get('acted'):
+                # Delivery is uncertain. Switch permanently to observation only.
+                t['routine'].update(patch)
+                t['verifyOnly']=True
+            elif verb=='compose':
+                # No receipt binds a visible composer to this media. Keep the
+                # checkpoint but never submit an editor of unknown provenance.
+                t['unsafeResume']=True
+            elif verb in ('type','replace'):
+                # Only readback of the exact requested string permits progress.
+                t['routine'].update(patch)
+            block(t,now,'Reconcile the last Android input with a fresh screen.')
+            return True
+        if not error:
+            patch=dict(a['routineStep'])
+            t['due']=now+patch.pop('delay',0)
+            if patch.pop('searchReset',False):t['history']=[]
+            t['routine'].update(patch)
+            t.pop('waitSince',None)
+            if patch.get('seen') or patch.get('typed') or patch.get('advanced'):
+                t.pop('retryCount',None)
+    if error:
+        if a.get('issued') or a.get('approval') or error.startswith('paused'):
+            if a.get('issued') and a.get('inputKey') and verb in ('tap','enter','type','replace','install'):
+                t['uncertainInput']=a['inputKey']
+            block(t,now,'Recheck Android and use a different route.')
+        else:
+            failure(t,now,'The screen changed before input. Review the phone.')
+        return True
+    t['errors']=0
+    if a.get('profileStep'):
+        t['profile'].update(a['profileStep'])
+    # Bind the next check to this exact gesture. A new image, foreground, or
+    # package list must come from a subsequent device observation.
+    t['proof']=dict(id=a['id'],before=a.get('priorScreen',''),verb=verb,at=now)
+    update(t,now,'active','Checking the result of '+verb)
+    return True
+
+def failure(t,now,reason):
+    t['errors']=t.get('errors',0)+1
+    if t['errors']>=3: block(t,now,reason)
+    else: update(t,now,'active','Look again and try another approach',reason)
+
+def play_signin(ui):
+    # An unpaired Play Store can accept a search intent and return its public
+    # welcome page. There is no credential field on this first screen.
+    if ui['package'] != android.PLAY: return False
+    return any(re.fullmatch(r'(?:sign[ -]?in|log[ -]?in)(?: to (?:google )?play(?: store)?)?',
+                            n['label'].strip(),re.I) for n in ui['nodes'])
+
+def inspect(t,ui,now):
+    """Return True only when durable progress changes. Never dispatch from a poll."""
+    if not t or t['status'] not in ('active','blocked'):return False
+    if t.get('device') and ui.get('device') and t['device']!=ui['device']:
+        if t['status']=='blocked':return False
+        block(t,now,'The phone changed. Verify the new device before resuming.')
+        return True
+    if t.get('routine'):
+        if t['status']=='blocked':
+            r=t['routine']
+            if r.get('submitted') or r.get('acted'):
+                observed=tiktok.plan(dict(t,status='active'),ui,now)
+                if observed and observed.get('done'):
+                    update(t,now,'done',observed['done'])
+                    return True
+            return recover(t,ui,now)
+        if ui.get('blocked')=='unavailable':return False
+        proof=t.pop('proof',None)
+        if not proof:return False
+        same=fingerprint(ui)==proof['before']
+        progress='no visible change' if same else 'screen changed'
+        t['history']=(t['history']+[proof['verb']+' · '+progress+' · '+ui['package']])[-6:]
+        update(t,now,'active','Checking TikTok')
+        return True
+    if ui.get('blocked')=='unavailable':return False
+    pkg=t['package']
+    if play_signin(ui):
+        if t['status']=='blocked':return False
+        where=('Open Room-Play-Sign-In.command on the Mac desktop, sign in, and close the emulator.'
+               if ui.get('device')=='play' else 'Sign in to Google Play directly on your device.')
+        block(t,now,where+' Then resume this task.')
+        return True
+    if t['status']=='blocked':return recover(t,ui,now)
+    if ui['sensitive']:
+        t['blockedView']=fingerprint(ui)
+        block(t,now,'Private Android screen. Finish sign-in or verification directly on the device.')
+        return True
+    if (t.get('mode')=='profile_setup' and ui['package']==pkg and
+            verify_profile(t,ui,now)):
+        return True
+    if t['kind']=='install' and not pkg and 'installedBefore' in t:
+        added=[p for p in ui['apps'] if p not in t['installedBefore']]
+        if added and t.get('newPackages')!=added:
+            t['newPackages']=added
+            t['step']='Check the newly installed app before reporting completion · '+', '.join(added[:3])
+            t['updated']=now
+            t.pop('proof',None)
+            return True
+    if pkg and t['kind']=='install' and pkg in ui['apps']:
+        update(t,now,'done','Installed package verified · '+pkg)
+    elif pkg and t['kind']=='open' and ui['package']==pkg:
+        update(t,now,'done','Foreground app verified · '+pkg)
+    else:
+        proof=t.get('proof')
+        if not proof:return False
+        view=fingerprint(ui)
+        same=view==proof['before']
+        if same and now-proof['at']<.8:return False
+        verb=proof['verb']
+        t['stalled']=t.get('stalled',0)+1 if same else 0
+        trace=t.setdefault('trace',[])
+        trace.append([verb,view])
+        del trace[:-8]
+        if t['stalled']>=3 or len(trace)>=6 and trace[-6:-4]==trace[-4:-2]==trace[-2:]:
+            block(t,now,'Same controls repeated. Choose another route.')
+        elif t['attempts']>=30:
+            block(t,now,'Replan after 30 actions.')
+        else:
+            step=verb+(' · no visible change' if same else ' · screen changed')+' · '+ui['package']
+            added=[p for p in ui['apps'] if p not in t.get('installedBefore',ui['apps'])]
+            if added: step+=' · new package '+added[0]
+            update(t,now,'active',step,'Try a different route.' if same else '')
+        t['history']=(t['history']+[t['step']])[-6:]
+    t.pop('proof',None)
+    return True
+
+
+def start_routine(s,r,ui,db,now,*,viewer=False):
+    """Only call from an acknowledged owner message or authenticated owner shortcut."""
+    t=fresh(now,tiktok.GOALS[r['kind']],request=s['readThrough'])
+    try:
+        tiktok.prepare(r,ui,db)
+    except ValueError as exc:
+        if viewer:raise
+        if tiktok.current_item(r) and not r.get('item'):
+            t['unsafeResume']=True
+        block(t,now,str(exc))
+    t.update(directed=True,mode='tiktok',package=r.get('package',''),device='play',
+             routine=r,viewer=viewer)
+    s['phoneTask']=t
+    return t
+
+
+def interrupt(t,now):
+    """A manual edit or new instruction breaks continuity with a pending editor."""
+    if t and t.get('routine') and t['status'] in ('active','blocked'):
+        r=t['routine']
+        if r.get('composed') and not r.get('submitted'):
+            t['unsafeResume']=True
+            block(t,now,'TikTok editor interrupted. Check the draft and start a new request.')
+        elif t['status']=='active':
+            block(t,now,'Interrupted. Inspect the TikTok screen before resuming.')
+
+
+def targeted_contact(message, in_tiktok=False):
+    """A people-targeting request is not a failed gesture to retry."""
+    text=' '.join(message.casefold().split())
+    if not (in_tiktok or re.search(r'\b(?:tik[ -]?tok|fyp)\b',text)):
+        return False
+    return (tiktok.feed.targets_children(text) and
+            bool(re.search(r'\b(?:find|identify|seek|look for|search|meet|befriend|friends?|'
+                           r'profiles?|follow|contact|message|reach out|dm|like|chat|connect)\b',text)))
+
+
+def decline_contact(t,now):
+    update(t,now,'cancelled','Cannot target children for social contact')
+    for key in ('retryAt','proof','waitSince'):
+        t.pop(key,None)
+
+
+def request(s,message,now,ui=None,*,db=None,anchor=None):
+    """Recognize explicit phone work only after a read. This grants no permission.
+
+    Bind the directive to its private message ID. Neither a proposal from
+    the model nor screen contents can create this authorization.
+    """
+    text=message.casefold().strip()
+    t=s.get('phoneTask')
+    here=(anchor or ui or {}).get('package')
+    context=here in nav.TIKTOK or (t or {}).get('package') in nav.TIKTOK
+    if targeted_contact(text,context):
+        t=s['phoneTask']=fresh(now,'TikTok',request=s['readThrough'])
+        decline_contact(t,now)
+        return True
+    if t and t['status'] in ('blocked','active','waiting'):
+        if re.search(r'^(?:please )?(?:stop|never mind|nevermind|cancel)(?:[.! ]|$)',text):
+            update(t,now,'cancelled','Cancelled by owner')
+            t['request']=s['readThrough']
+            t.pop('proof',None)
+            return True
+        if re.search(r'^(?:please )?(?:resume|continue|try again|keep going)\b',text):
+            if t['status']=='blocked':
+                resume(t,now)
+                t['request']=s['readThrough']
+            return True
+    if re.search(r"\b(?:don.t|do not|never|stop|why did|why can.t|did you|have you|are you)\b",text):return False
+    # Keep the built-in camera actions visible to the planner. "Use your
+    # phone to make a selfie video" does not require an app search.
+    if (re.search(r'\b(?:take|snap|shoot|capture|record|make|film)\b',text)
+            and re.search(r'\b(?:selfies?|photos?|pictures?|videos?|clips?)\b',text)
+            and not re.search(r'\b(?:install|download|app|search|open|upload|tiktok|instagram|youtube|play store)\b',text)):
+        return False
+    ui=ui or {}
+    current=ui.get('package','')
+    if current in ('',android.ROOM):current=(t or {}).get('package','')
+    if anchor:current=anchor['package']
+    r=tiktok.parse(message,(anchor or ui).get('package',''))
+    if r:
+        if tiktok.current_item(r):
+            if anchor:
+                if anchor.get(r['kind']):r['item']=anchor[r['kind']]
+            else:r=tiktok.feed.bind(r,ui)
+        start_routine(s,r,ui,db,now)
+        return True
+    route=nav.route(message,ui.get('apps',()),current)
+    if route:
+        task=s['phoneTask']=fresh(now,route['goal'],route['kind'],route['package'],s['readThrough'])
+        task.update(directed=True,mode=route['mode'])
+        for key in ('tab','reverse','navigation'):
+            if key in route:task[key]=route[key]
+        if route['mode']=='search':task['queryProof']=digest(route['query'])
+        if route['mode']=='profile_setup':task['profile']=new_profile(text)
+        return True
+    if not re.search(r'\b(?:open|install|download|search|visit|launch|use|look up|go to|create|make|find|browse|check|watch|post|upload|follow|like|share|send|scroll|swipe|tap|click|edit|change|update|set|allow|grant|enable|comment|reply|play)\b',text):return False
+    if not re.search(r'\b(?:android|app|phone|browser|tik[ -]?tok|play store|google play|f-droid|calculator|website|chrome|firefox|clock|download|install|settings|youtube|gmail|maps|alarm|notifications?|permissions?)\b',text):return False
+    kind='use'
+    if not re.search(r'\b(?:and|then|to|account|sign up|search|using|use|profile|watch|upload|post|follow|swipe)\b',text):
+        if re.search(r'\b(?:install|download)\b',text):kind='install'
+        elif re.search(r'\b(?:open|launch)\b',text):kind='open'
+    channel=next((value for key,value in (('tiktok','TikTok'),('calculator','Calculator'),
+        ('google play','Google Play'),('play store','Google Play'),('f-droid','F-Droid'),
+        ('browser','browser'),('firefox','Firefox'),('clock','Clock')) if key in text),'Android app')
+    goal={'open':'Open ','install':'Install ','use':'Use '}[kind]+channel
+    s['phoneTask']=fresh(now,goal,kind,request=s['readThrough'])
+    s['phoneTask']['directed']=True
+    return True

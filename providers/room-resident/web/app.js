@@ -1,0 +1,1516 @@
+import * as T from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { buildBedroom } from './bedroom.js';
+import { buildBody } from './body.js';
+import { setLens } from './optics.js';
+import { mountGallery } from './gallery.js';
+import { mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
+let gallery,fit;
+
+const $=s=>document.querySelector(s);
+const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
+const role=source?'render':'owner';
+let key=hash.get(role)||sessionStorage.getItem(role)||(!source&&localStorage.getItem('paired'))||'';
+if(location.hash)history.replaceState(null,'','/');
+async function api(path,opts={}){
+  const signal=path.startsWith('/api/')?AbortSignal.timeout?.(12000):undefined;
+  const result=await fetch(path,{signal,...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
+  if(!result.ok)throw new Error('HTTP '+result.status);
+  return result;
+}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const url=async path=>URL.createObjectURL(await (await api(path)).blob());
+const human=v=>String(v).replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
+const stamp=n=>new Date(n*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+let s,screenUrl,screenView,tab='thread',lens='room',rig='stand-in',latestThread='',pendingId;
+function showLogin(error=''){
+  $('#login').hidden=false;$('#error').textContent=error;
+  $('#unlock').onsubmit=e=>{e.preventDefault();key=e.target.key.value.trim();start()};
+}
+async function start(){
+  if(!key)return showLogin();
+  try{
+    if(!source&&/^[a-f0-9]{16}$/i.test(key)){
+      const r=await fetch('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:key.toLowerCase()})});
+      if(!r.ok)return showLogin('This code is invalid, expired or already used.');
+      key=(await r.json()).key;localStorage.setItem('paired',key);
+    }
+    s=await (await api('/api/state')).json();
+  }catch{
+    if(source){setTimeout(start,1000);return}
+    return showLogin('Could not open this room.')
+  }
+  $('#login').hidden=true;
+  sessionStorage.setItem(role,key);$('#unlock').reset();
+  if(!source){
+    $('#home').hidden=false;
+    controls();
+    watchOwner();
+  }
+  screen();
+  // Use the Mac's existing live renderer on Android. This path needs neither
+  // WebGL nor the private model, decompressor or Web Crypto on the handset.
+  if(!source && (key==='signed-in-site' || navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent)
+      || !window.WebGL2RenderingContext || !window.crypto?.subtle || !window.DecompressionStream)){
+    return observeRoom();
+  }
+  if(!source)$('#view').addEventListener('webglcontextlost',observeRoom,{once:true});
+  try{await mount()}
+  catch(e){
+    console.error(e);
+    if(!source)observeRoom();
+    else setTimeout(()=>location.reload(),5000);
+  }
+}
+function controls(){
+  gallery=mountGallery(api);
+  fit=mountFit(api,()=>s,()=>lens);
+  fit.refresh();
+  playControls();
+  phoneControls();
+  memoryControls();
+  for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
+    tab=b.dataset.tab;
+    gallery.setActive(tab==='roll');
+    for(const t of document.querySelectorAll('[data-tab]')){
+      t.setAttribute('aria-pressed',String(t===b));
+      t.classList.toggle('selected',t===b);$('#'+t.dataset.tab).hidden=t!==b;
+    }
+    refreshPhone();
+    if(tab==='thread')$('#conversation').scrollTop=$('#conversation').scrollHeight;
+    if(tab==='memory')loadNotes();
+    else{noteRequest++;clearTimeout(noteDebounce);$('#notes').replaceChildren()}
+  };
+  $('#pause').onclick=async()=>{
+    try{await api('/api/pause',{method:'POST',body:JSON.stringify({paused:!s.paused})})}
+    catch(e){
+      const msg=e.message==='HTTP 409'?'Control is changing hands.':'Check your connection and try again.';
+      $('#action').textContent=msg;notifyPhone(msg);
+    }
+  };
+  $('#compose').onsubmit=async e=>{
+    e.preventDefault();
+    const el=$('textarea'),text=el.value.trim();
+    if(!text||el.disabled)return;
+    if(!pendingId||pendingId.text!==text)pendingId={id:Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),text};
+    el.disabled=true;
+    try{await api('/api/thread',{method:'POST',body:JSON.stringify(pendingId)});el.value='';pendingId=null;await thread()}
+    catch{$('#receipt').textContent='Send unconfirmed. Retry to check.'}
+    finally{el.disabled=false;el.focus()}
+  };
+  $('textarea').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#compose').requestSubmit()}};
+}
+
+// Owner-only. Bind the separate agreement review and install click to the
+// same revision. A cancelled review, failed fetch or changed offer resets it.
+let refreshPlay;
+function playControls(){
+  const setup=$('#play-setup'),review=$('#play-review'),status=$('#play-state');
+  const dialog=$('#play-dialog'),terms=$('#play-terms'),error=$('#play-error');
+  const accept=$('#play-accept'),install=$('#play-install'),close=$('#play-close');
+  let ticket=0,version=null,sending=false;
+  const offer=()=>s.handset?.apps?.includes('com.android.vending')?null:s.playSetup;
+  const canReview=p=>!!p?.version&&['ready','failed'].includes(p.state);
+  function reset(){
+    ticket++;version=null;
+    accept.checked=false;
+    accept.disabled=install.disabled=true;
+  }
+  refreshPlay=()=>{
+    const p=offer();
+    setup.hidden=!p;
+    review.hidden=!canReview(p);
+    review.disabled=sending;
+    const label={ready:'',installing:'Installing Google Play',failed:'Setup failed',active:'Google Play is active'}[p?.state];
+    const message=[label,p?.message].filter(Boolean).join(' · ');
+    if(status.textContent!==message)status.textContent=message;
+    if(dialog.open&&(!canReview(p)||p.version!==version)){
+      reset();
+      dialog.close();
+    }
+  };
+  close.onclick=()=>dialog.close();
+  dialog.onclose=()=>{reset();terms.textContent=error.textContent=''};
+  review.onclick=async()=>{
+    const p=offer();
+    if(!canReview(p)||sending||dialog.open)return;
+    reset();
+    const request=ticket;
+    version=p.version;
+    terms.textContent='Loading both agreements…';
+    error.textContent='';
+    dialog.showModal();
+    dialog.scrollTop=0;
+    try{
+      const response=await api('/api/play-terms',{cache:'no-store'});
+      const text=await response.text();
+      if(request!==ticket||!dialog.open)return;
+      if(!response.headers.get('Content-Type')?.startsWith('text/plain')||!text.trim())throw Error('Missing terms');
+      terms.textContent=text;
+      terms.scrollTop=0;
+      accept.disabled=false;
+    }catch{
+      if(request!==ticket)return;
+      terms.textContent='';
+      error.textContent='Couldn’t load the agreements. Close this window and try again.';
+    }
+  };
+  accept.onchange=()=>{install.disabled=!accept.checked||accept.disabled||sending};
+  install.onclick=async()=>{
+    const p=offer();
+    if(!dialog.open||sending||!canReview(p)||version!==p.version||accept.disabled||!accept.checked)return;
+    sending=true;
+    install.disabled=accept.disabled=true;
+    close.textContent='Close';
+    try{
+      await api('/api/play-setup',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({accept:true,version})});
+      dialog.close();
+      notifyPhone('Setup request accepted. Check progress here.');
+    }catch{
+      accept.checked=false;
+      const msg='Setup unconfirmed. Check the Android tab before trying again.';
+      if(dialog.open)error.textContent=msg;
+      else notifyPhone(msg);
+    }finally{
+      sending=false;
+      close.textContent='Not now';
+      refreshPlay();
+    }
+  };
+}
+
+const noteQuery=$('#note-query'),noteHistory=[];
+let noteDebounce,noteRequest=0;
+function shortDate(value){
+  if(value==null)return '';
+  const d=new Date(typeof value==='number'?value*1000:value);
+  if(!Number.isFinite(d.getTime()))return '';
+  return d.toLocaleString([],{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
+}
+function memoryControls(){
+  noteQuery.oninput=()=>{
+    noteHistory.length=0;noteRequest++;
+    $('#note-back').hidden=true;
+    clearTimeout(noteDebounce);
+    noteDebounce=setTimeout(()=>loadNotes(),240);
+  };
+  $('#note-back').onclick=()=>{
+    const previous=noteHistory.pop();
+    if(!previous)return;
+    noteQuery.value=previous.query;
+    loadNotes(previous.scroll);
+  };
+  $('#note-refresh').onclick=()=>loadNotes();
+  $('#note-new').onclick=()=>editMemory(null);
+  $('#note-cancel').onclick=()=>closeMemoryEditor();
+  $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
+  window.addEventListener('resize',sizeEditor);
+  window.visualViewport?.addEventListener('resize',sizeEditor);
+  window.visualViewport?.addEventListener('scroll',sizeEditor);
+  $('#note-editor').onsubmit=e=>{e.preventDefault();void saveMemory(false)};
+  $('#note-archive').onclick=()=>{
+    if(editingMemory&&confirm('Archive this memory? She will no longer recall it.'))void saveMemory(true);
+  };
+}
+let editingMemory=null,memorySaving=false;
+function sizeEditor(){
+  const dialog=$('#note-dialog');
+  if(!dialog.open)return;
+  const v=window.visualViewport,h=v?.height||window.innerHeight;
+  dialog.style.setProperty('--note-space',h+'px');
+  dialog.style.setProperty('--note-center',((v?.offsetTop||0)+h/2)+'px');
+  const field=document.activeElement;
+  if(field?.closest('.note-fields'))field.scrollIntoView({block:'nearest'});
+}
+function editMemory(item){
+  if(memorySaving)return;
+  editingMemory=item;
+  $('#note-editor-title').textContent=item?'Edit memory':'Add memory';
+  $('#note-title').value=item?.title||'';
+  $('#note-kind').value=item?.kind||'fact';
+  $('#note-body').value=item?.note||'';
+  $('#note-edit-status').textContent='';
+  $('#note-archive').hidden=!item;
+  $('#note-conflict').hidden=true;
+  $('#note-conflict').open=false;
+  $('#note-save').textContent='Save';
+  $('#note-dialog').showModal();
+  sizeEditor();
+  $('.note-fields').scrollTop=0;
+}
+function closeMemoryEditor(){
+  if(memorySaving)return;
+  editingMemory=null;
+  $('#note-dialog').close();
+  $('#note-editor').reset();
+  $('#note-conflict p').textContent='';
+}
+async function saveMemory(archive){
+  if(memorySaving||!$('#note-dialog').open)return;
+  const item=editingMemory, fields={title:$('#note-title').value.trim(),body:$('#note-body').value.trim(),kind:$('#note-kind').value};
+  const payload=archive?{op:'archive',id:item.id,version:item.version}:
+    item?{op:'revise',id:item.id,version:item.version,...fields}:{op:'save',...fields};
+  if(!archive&&(!fields.title||!fields.body)){ $('#note-edit-status').textContent='Enter a title and a memory.';return; }
+  memorySaving=true;
+  const controls=Array.from($('#note-editor').elements),status=$('#note-edit-status');
+  for(const field of controls)field.disabled=true;
+  status.textContent=archive?'Archiving…':'Saving…';
+  try{
+    const reply=await (await api('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...payload,format:'editor-v2'})})).json();
+    if(reply.error==='changed'&&item){
+      const [latest]=await (await api('/api/memory?q=%23'+item.id)).json();
+      if(!latest||latest.id!==item.id){status.textContent='This memory was archived. Your draft is still here.';return}
+      editingMemory=latest;
+      const conflict=$('#note-conflict');
+      $('#note-conflict p').textContent=latest.title+' · '+human(latest.kind)+' — '+latest.note;
+      conflict.hidden=false;conflict.open=true;
+      $('#note-save').textContent='Save my edit';
+      status.textContent='It changed. Review the saved version before replacing it.';
+      $('.note-fields').scrollTop=$('.note-fields').scrollHeight;
+      return;
+    }
+    if(reply.error){
+      status.textContent=({private:'Remove codes, credentials, contact details, links or markup.',
+        duplicate:'That title exists. Choose another or edit the existing memory.',
+        missing:'This memory was archived. Your draft is still here.'})[reply.error]||
+        'Check the title (1–96 characters), memory (1–700) and type.';
+      return;
+    }
+    if(!reply.result)throw Error('Unconfirmed');
+    memorySaving=false; closeMemoryEditor();
+    if(!item||archive)noteQuery.value='';
+    else noteQuery.value='#'+item.id;
+    void loadNotes(0,archive?'Archived':'Saved');
+  }catch(e){
+    $('#note-edit-status').textContent=e.message==='HTTP 409'?
+      'Memory changed or is invalid. Cancel, refresh and check your text before trying again.':
+      'Could not confirm the change. Refresh before retrying.';
+  }finally{memorySaving=false;for(const field of controls)field.disabled=false;}
+}
+function linkedNotes(article,label,items){
+  if(!items?.length)return;
+  const row=document.createElement('div');
+  row.className='connections';
+  const caption=document.createElement('small');
+  caption.textContent=label;
+  row.append(caption);
+  for(const item of items){
+    const button=document.createElement('button');
+    button.textContent=item.title;
+    button.onclick=()=>{
+      noteHistory.push({query:noteQuery.value,scroll:$('#memory').scrollTop});
+      if(noteHistory.length>50)noteHistory.shift();
+      noteQuery.value='#'+item.id;
+      loadNotes();
+    };
+    row.append(button);
+  }
+  article.append(row);
+}
+async function loadNotes(scroll=0,confirmation=''){
+  clearTimeout(noteDebounce);
+  const n=++noteRequest,query=noteQuery.value.trim(),status=$('#note-status');
+  $('#note-back').hidden=!noteHistory.length;
+  $('#notes').replaceChildren();
+  status.textContent='Looking through her notes…';
+  try{
+    const items=await (await api('/api/memory?q='+encodeURIComponent(query))).json();
+    if(n!==noteRequest||tab!=='memory')return;
+    status.textContent=!items.length?(query?'No matching notes.':'She hasn’t written any notes yet.'):
+      (query?'Matches':'Recent notes')+' · '+items.length;
+    if(confirmation)status.textContent=confirmation+' · '+status.textContent;
+    for(const item of items){
+      const article=document.createElement('article');
+      const meta=document.createElement('small'),title=document.createElement('h2'),note=document.createElement('p');
+      meta.textContent=[human(item.kind||'note'),shortDate(item.when)].filter(Boolean).join(' · ');
+      title.textContent=item.title;
+      // All note contents, including wiki text, are inert in the owner view.
+      note.textContent=item.note;
+      article.append(meta,title,note);
+      if(item.version){
+        const edit=document.createElement('button');
+        edit.type='button';edit.className='note-edit';edit.textContent='Edit';
+        edit.onclick=()=>editMemory(item);
+        article.append(edit);
+      }
+      linkedNotes(article,'Links',item.links);
+      linkedNotes(article,'Linked from',item.backlinks);
+      $('#notes').append(article);
+    }
+    $('#memory').scrollTop=scroll;
+  }catch(e){
+    if(n===noteRequest)status.textContent=(confirmation?confirmation+'. ':'')+'Her notes are unavailable. Tap refresh to retry.';
+  }
+}
+
+// The screenshot is aspect fitted. Both letterbox margins are outside Android.
+function displayPoint(img){
+  const rect=img.getBoundingClientRect();
+  const scale=Math.min(rect.width/img.naturalWidth,rect.height/img.naturalHeight);
+  const width=img.naturalWidth*scale,height=img.naturalHeight*scale;
+  if(!width||!height)return;
+  const left=rect.left+(rect.width-width)/2,top=rect.top+(rect.height-height)/2;
+  const unit=n=>Math.round(Math.max(0,Math.min(1,n))*1000);
+  return e=>({x:unit((e.clientX-left)/width),y:unit((e.clientY-top)/height),
+    inside:e.clientX>=left&&e.clientX<=left+width&&e.clientY>=top&&e.clientY<=top+height});
+}
+let pendingPhone=false,phoneNotice='',noticeTimer;
+function phoneProgress(){
+  const task=s.phoneTask,line=$('#phone-progress'),label=$('#phone-state'),stop=$('#phone-stop');
+  line.hidden=!task;
+  if(!task)return;
+  const running=['active','retrying','waiting','blocked'].includes(task.status);
+  const step=typeof task.step==='number'?'Step '+task.step:task.step;
+  const message=[human(task.status),task.goal,step].filter(Boolean).join(' · ');
+  if(label.textContent!==message)label.textContent=message;
+  stop.hidden=!running;
+  stop.disabled=pendingPhone;
+}
+function notifyPhone(msg){
+  clearTimeout(noticeTimer);
+  phoneNotice=msg;
+  noticeTimer=setTimeout(()=>{phoneNotice='';refreshPhone()},4000);
+  refreshPhone();
+}
+function refreshPhone(){
+  const h=s.handset,manual=!!(s.paused&&h);
+  const locked=pendingPhone||h?.busy,inRoom=h?.package==='org.biomerte.room';
+  phoneProgress();
+  refreshPlay();
+  refreshTikTok();
+  $('#foreground').textContent=h?.package||'Android';
+  const play=h?.apps?.includes('com.android.vending');
+  $('#device-kind').textContent=h?[h.physical?'Device':h.device==='play'?'Emulator':'Android',play?'Play Store':'',h.internet?'Online':'Local'].filter(Boolean).join(' · '):'Offline';
+  $('#manual').hidden=!manual;
+  $('#screen').classList.toggle('interactive',!!(manual&&!locked&&!h.sensitive&&!inRoom&&screenView===h.view));
+  $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':'Private Android screen.'):'Waiting for the Android display';
+  $('#phone-result').textContent=phoneNotice||(!manual?'':locked?'Waiting for Android…':
+    h.sensitive?'Use Back or Home to leave this screen.':h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
+  const tools=$('#phone-tools');
+  if(!manual||h.sensitive){
+    tools.hidden=true;$('#phone-value').value='';
+    $('#tools').setAttribute('aria-expanded','false');
+  }
+  $('#tools').hidden=$('[data-key=recent]').hidden=!!h?.sensitive;
+  for(const b of document.querySelectorAll('[data-key]'))b.disabled=!!locked;
+  if(tools.hidden)return;
+  const mode=$('#phone-mode'),field=$('#phone-value'),packages=$('#packages');
+  const available=(h.catalog||[]).filter(p=>!h.apps.includes(p));
+  mode.querySelector('[value=type]').hidden=inRoom;
+  mode.querySelector('[value=browse]').hidden=!h.internet;
+  mode.querySelector('[value=search]').hidden=mode.querySelector('[value=store]').hidden=!h.internet||!play;
+  mode.querySelector('[value=install]').hidden=!h.internet||h.physical||!available.length;
+  $('[data-key=enter]').hidden=$('[data-key=delete]').hidden=inRoom;
+  if(mode.selectedOptions[0]?.hidden){mode.value='open';field.value=''}
+  const action=mode.value,choices=action==='open'?h.apps:action==='install'?available:null;
+  packages.hidden=!choices;
+  field.hidden=!!choices;
+  field.disabled=!!choices;
+  if(choices){
+    const digest=JSON.stringify([action,choices]);
+    if(packages.dataset.items!==digest){
+      packages.dataset.items=digest;
+      packages.replaceChildren(new Option('Choose an app',''),...choices.map(v=>new Option(v,v)));
+    }
+  }else{
+    const label=action==='browse'?'https://…':action==='search'?'App name':action==='store'?'App package':'Text for Android';
+    field.placeholder=label;field.setAttribute('aria-label',label);
+    field.type=action==='browse'?'url':'text';
+    field.maxLength=action==='browse'?1000:action==='search'?120:action==='store'?180:256;
+  }
+  $('#run-phone').textContent={open:'Open',install:'Install',browse:'Go',type:'Type',store:'View',search:'Find'}[action];
+  $('#run-phone').disabled=!!locked||!!(choices&&!packages.value);
+}
+// A shortcut starts one resident task. Its receipts and cancellation belong
+// to the existing phone panel, including after the viewer reconnects.
+let refreshTikTok;
+function tikTokControls(send){
+  const panel=$('#tiktok'),create=$('#tt-create'),current=$('#tt-current');
+  const count=$('#tt-count'),query=$('#tt-query'),follow=$('#tt-follow');
+  const media=$('#tt-media'),preview=$('#tt-preview'),caption=$('#tt-caption'),status=$('#tt-media-status');
+  const packages=['com.zhiliaoapp.musically','com.ss.android.ugc.trill'];
+  let waiting,previewUrl,ticket=0;
+  function reason(){
+    if(s.paused)return 'You have control.';
+    if(pendingPhone||waiting||s.handset?.busy)return 'Waiting for Android…';
+    return '';
+  }
+  const visible=()=>screenView&&screenView===s.handset?.view&&!$('#screen').hidden;
+  const handle=()=>/^@[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?$/i.test(query.value.trim());
+  refreshTikTok=()=>{
+    const h=s.handset;
+    if(waiting&&waiting.id!==s.phoneTask?.id)waiting=null;
+    panel.hidden=!h||h.sensitive||h.physical||h.device!=='play'||!packages.some(id=>h.apps?.includes(id));
+    create.hidden=panel.hidden||!h.canCompose;
+    if(create.hidden)create.open=false;
+    if(panel.hidden||!panel.open)return;
+    const why=reason(),busy=!!why;
+    if($('#tt-status').textContent!==why)$('#tt-status').textContent=why;
+    $('#tt-browse').disabled=busy;
+    current.hidden=!packages.includes(h.package);
+    for(const b of current.children)b.disabled=busy||!visible();
+    $('#tt-search').disabled=busy||!query.value.trim();
+    follow.hidden=!handle();
+    follow.disabled=busy;
+    const label='Follow '+query.value.trim();
+    if(!follow.hidden&&follow.textContent!==label)follow.textContent=label;
+    $('#tt-draft').disabled=$('#tt-post').disabled=busy||!previewUrl||!media.value;
+  };
+  panel.ontoggle=()=>{
+    if(!panel.open)create.open=false;
+    refreshTikTok();
+  };
+  async function run(routine){
+    if(panel.hidden||!panel.open||reason())return;
+    const before=s.phoneTask?.id;
+    if(!await send('phone-goal',{action:'tiktok',view:s.handset.view,routine}))return;
+    // Keep the controls locked between the POST response and the state poll.
+    waiting={id:before};
+    if(routine.media){caption.value='';create.open=false}
+    notifyPhone('TikTok task requested.');
+    $('#display').scrollTop=0;
+  }
+  $('#tt-browse').onclick=()=>{
+    if(count.reportValidity())run({kind:'browse',tab:$('#tt-feed').value,count:count.valueAsNumber});
+  };
+  for(const button of current.children){
+    let pressed;
+    button.onpointerdown=()=>{pressed=screenView};
+    button.onclick=e=>{
+      if(current.hidden||!visible()||(e.detail&&pressed!==screenView))return notifyPhone('Check the current TikTok screen and try again.');
+      run({kind:button.dataset.ttCurrent});
+    };
+  }
+  query.oninput=refreshTikTok;
+  query.onkeydown=e=>{
+    if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('#tt-search').click()}
+  };
+  const printable=text=>/^[ -~]{0,100}$/.test(text)&&!text.includes('%s');
+  $('#tt-search').onclick=()=>{
+    const text=query.value.trim();
+    if(!printable(text))return notifyPhone('Use printable ASCII without %s.');
+    if(text)run({kind:'search',query:text});
+  };
+  follow.onclick=()=>{if(handle())run({kind:'follow',handle:query.value.trim().toLowerCase()})};
+
+  // Never preselect the most recent capture. Invalidate the previous choice
+  // immediately, even if its preview is still loading.
+  function clearPreview(){
+    ++ticket;
+    if(previewUrl)URL.revokeObjectURL(previewUrl);
+    previewUrl=null;preview.removeAttribute('src');$('#tt-selected').hidden=true;
+    status.textContent='';
+    refreshTikTok();
+    return ticket;
+  }
+  async function loadMedia(){
+    const token=clearPreview();
+    media.replaceChildren(new Option('Loading…',''));
+    try{
+      const items=await (await api('/api/roll')).json();
+      if(token!==ticket)return;
+      const synced=items.filter(item=>item.status==='ready'&&item.phone===true&&
+        /^[a-f0-9]{32}$/.test(item.id)&&['photo','video'].includes(item.kind));
+      media.replaceChildren(new Option('Choose a photo or video',''),...synced.map(item=>{
+        const name=item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
+        return new Option(name+' · '+shortDate(item.created),item.id+(item.kind==='video'?'.mp4':'.jpg'));
+      }));
+      if(!synced.length)status.textContent='Only finished photos and videos synced to Android appear here.';
+    }catch{
+      if(token!==ticket)return;
+      media.replaceChildren(new Option('Unavailable',''));
+      status.textContent='Couldn’t load Gallery. Tap refresh to retry.';
+    }
+  }
+  create.ontoggle=()=>{if(create.open)loadMedia();else clearPreview()};
+  $('#tt-refresh').onclick=loadMedia;
+  media.onchange=async()=>{
+    const token=clearPreview();
+    if(!media.value)return;
+    status.textContent='Loading preview…';
+    let blob;
+    try{
+      blob=await url('/api/roll/'+media.value.slice(0,32)+'/preview');
+      if(token!==ticket)return;
+      preview.src=blob;
+      await preview.decode();
+      if(token!==ticket)return;
+      previewUrl=blob;$('#tt-selected').hidden=false;
+      status.textContent='Posting uses the current TikTok account and audience settings.';
+      refreshTikTok();
+    }catch{
+      if(token===ticket)status.textContent='Preview unavailable. Refresh and select the item again.';
+    }finally{if(blob&&blob!==previewUrl)URL.revokeObjectURL(blob)}
+  };
+  for(const kind of ['draft','post'])$('#tt-'+kind).onclick=()=>{
+    if(create.hidden||!create.open||!previewUrl||!media.value)return;
+    const text=caption.value.trim();
+    if(!printable(text)||text.includes('  ')){
+      status.textContent='Use printable ASCII with single spaces and no %s.';return;
+    }
+    run({kind,media:media.value,caption:text});
+  };
+}
+function phoneControls(){
+  const img=$('#screen'),tools=$('#phone-tools'),field=$('#phone-value');
+  async function send(path,payload){
+    if(pendingPhone)return false;
+    pendingPhone=true;phoneNotice='';refreshPhone();
+    try{
+      await api('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      return true;
+    }catch(e){
+      notifyPhone(e.message==='HTTP 409'?'Phone state changed. Check the display before retrying.':'Action unconfirmed. Check the phone.');
+      return false;
+    }finally{pendingPhone=false;refreshPhone()}
+  }
+  tikTokControls(send);
+  $('#phone-stop').onclick=()=>{
+    const id=s.phoneTask?.id;
+    if(id!=null)send('phone-goal',{id,action:'cancel'});
+  };
+  function control(target,input={},view=s.handset?.view){
+    const h=s.handset;
+    if(!s.paused||!h||h.busy||pendingPhone||!view)return;
+    if(h.sensitive&&!['back','home'].includes(target))return;
+    if(h.view!==view)return notifyPhone('The screen changed. Try again.');
+    return send('phone-control',{view,target,input});
+  }
+  for(const b of document.querySelectorAll('[data-key]'))b.onclick=()=>control(b.dataset.key);
+  $('#tools').onclick=()=>{
+    tools.hidden=!tools.hidden;field.value='';
+    $('#tools').setAttribute('aria-expanded',String(!tools.hidden));
+    refreshPhone();
+  };
+  $('#phone-mode').onchange=()=>{field.value='';refreshPhone()};
+  $('#packages').onchange=refreshPhone;
+  tools.onsubmit=async e=>{
+    e.preventDefault();
+    const target=$('#phone-mode').value;
+    if(target==='type'&&(!/^[ -~]{1,256}$/.test(field.value)||field.value.includes('%s')))
+      return notifyPhone('Use printable ASCII text without %s.');
+    if(target==='browse'&&!field.value.startsWith('https://'))
+      return notifyPhone('Use a public HTTPS address.');
+    const input=target==='type'?{text:field.value}:target==='search'?{text:field.value.trim()}:target==='browse'?{url:field.value.trim()}:
+      {package:target==='store'?field.value.trim():$('#packages').value};
+    if(await control(target==='search'?'store':target,input))field.value='';
+  };
+  let touch;
+  img.oncontextmenu=e=>e.preventDefault();
+  img.onpointerdown=e=>{
+    if(!e.isPrimary||e.button!==0||!img.classList.contains('interactive'))return;
+    const point=displayPoint(img),start=point?.(e);
+    if(!start?.inside)return;
+    img.setPointerCapture(e.pointerId);
+    touch={id:e.pointerId,view:screenView,point,start,t:e.timeStamp,left:e.clientX,top:e.clientY};
+  };
+  img.onpointercancel=img.onlostpointercapture=()=>{touch=null};
+  img.onpointerup=e=>{
+    if(!touch||touch.id!==e.pointerId)return;
+    const {view,point,start:{x,y},t,left,top}=touch;
+    touch=null;
+    if(!screenView||screenView!==view||img.hidden)return;
+    const end=point(e);
+    if(Math.hypot(e.clientX-left,e.clientY-top)>7)control('swipe',{x,y,x2:end.x,y2:end.y},view);
+    else control(e.timeStamp-t>=500?'hold':'tap',{x,y},view);
+  };
+}
+let threadRequest=0;
+async function thread(){
+  const n=++threadRequest;
+  const items=await (await api('/api/thread')).json();
+  if(n!==threadRequest)return;
+  const digest=JSON.stringify(items.map(m=>[m.id,m.from,m.text,m.quality]));if(digest===latestThread)return;
+  latestThread=digest;
+  const pane=$('#conversation');
+  for(const img of pane.querySelectorAll('img')) URL.revokeObjectURL(img.src);
+  pane.replaceChildren();
+  for(const m of items){
+    const msg=document.createElement('div'),sender=document.createElement('strong');
+    msg.className='bubble';
+    sender.className='sender';
+    switch(m.from){
+      case 'owner': msg.classList.add('mine');sender.textContent='You';break;
+      case 'coach': msg.classList.add('coach');sender.textContent='Routine Coach';break;
+      case 'resident': sender.textContent='Sophia';break;
+      default: sender.textContent='Unknown sender';
+    }
+    msg.append(sender,m.text);
+    const when=document.createElement('time');when.textContent=stamp(m.time);msg.append(when);
+    pane.append(msg);
+    if(m.photo){
+      const img=document.createElement('img');img.alt='Shared photo';sender.after(img);
+      if(m.mediaId)gallery.link(img,m.mediaId,m.kind);
+      url('/api/image/'+m.id).then(src=>{
+        if(img.isConnected)img.src=src;
+        else URL.revokeObjectURL(src);
+      }).catch(()=>{img.alt='Photo unavailable'});
+    }
+  }
+  pane.scrollTop=pane.scrollHeight;
+}
+function info(){
+  $('#time').textContent=stamp(Date.now()/1000);
+  $('#pause').textContent=s.paused?'Return control':'Take control';
+  $('#action').textContent=s.paused?'Manual control':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
+  $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.ringLight?.mounted?'Phone on ring light':s.objects?.phone?'Phone set down':'Phone on vanity';
+  $('#receipt').textContent=!s.online?'Android offline · messages saved':s.unread?'Delivered · unread':'Android connected';
+  $('#receipt').classList.toggle('off',!s.online);
+  $('#intent').textContent=s.intent;
+  const list=$('dl');
+  list.replaceChildren();
+  function row(label,value,color){
+    const dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=value;
+    if(color && color!=='original'){
+      const dot=document.createElement('span');
+      dot.className='swatch';dot.style.backgroundColor=color;
+      dd.prepend(dot);
+    }
+    list.append(dt,dd);
+  }
+  const summary={Mind:s.brain.model||'Offline',Inference:s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
+  for(const [k,v] of Object.entries(summary))row(k,v);
+  if(s.portrait){
+    row('Hair',s.hair==='HairLoose'?'Loose':'Braid');
+    row('Wardrobe',s.wardrobe?.[s.outfit]??s.outfit);
+    row('Articulation','27 groups · 81 angles');
+    if(s.joints)for(const [joint,axis] of Object.entries(s.joints))row(joint,axis.join('°, ')+'°');
+    if(s.sequence)row('Sequence',s.sequence);
+  }
+  const room=s.roomTarget??s.room;
+  if(room){
+    const power=s.lampTarget??s.lamp;
+    row(s.roomTarget?'Adjusting':'Lights',power?'On':'Off');
+    for(const k of ['ceiling','vanity','string']){
+      const tint=room[k+'Color'];
+      row(human(k),tint+' · '+room[k]+'%',tint);
+    }
+    row('Daylight',room.daylight+'%');
+    for(const k of ['walls','paneling','bedding','curtains','rug']){
+      row(human(k),room[k]==='original'?'Original':room[k],room[k]);
+    }
+  }
+  row('Last',s.last);
+}
+// Messaging, the Android display and notes must still work during a long
+// private model download or when WebGL is unavailable on the owner's phone.
+let updateTexture,refreshRig;
+function sceneStatus(message){
+  $('#world-status').hidden=!message;
+  $('#world-status').textContent=message;
+}
+let observing=false;
+// A binary record survives arbitrary HTTP chunk boundaries and maps 1:1 to WS.
+function livePacket(data){
+  const wire=new DataView(data),n=wire.getUint32(4);
+  if(wire.getUint32(0)!==data.byteLength-4||n<2||n>4096||data.byteLength>1504104)throw Error('Live framing');
+  const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,n)));
+  const bytes=new Uint8Array(data,8+n);
+  if(meta.waiting?bytes.length!==0:(!meta.id||bytes[0]!==255||bytes[1]!==216))throw Error('Live payload');
+  return {meta,bytes};
+}
+async function readLive(reader,receive){
+  let buf=new Uint8Array(0);
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done){if(buf.length)throw Error('Incomplete stream');return}
+    const b=new Uint8Array(buf.length+value.length);
+    b.set(buf);b.set(value,buf.length);let pos=0;
+    while(b.length-pos>=4){
+      const size=new DataView(b.buffer,pos).getUint32(0)+4;
+      if(size<10||size>1504104)throw Error('Live size');
+      if(b.length-pos<size)break;
+      receive(b.buffer.slice(pos,pos+size));pos+=size;
+    }
+    buf=b.slice(pos);
+  }
+}
+// The renderer can be loading the private model even when the connection is
+// healthy. The small rig uses only live motion, never a private phone texture.
+function makeMotionPreview(world,image){
+  const canvas=document.createElement('canvas');
+  canvas.id='motion-preview';canvas.dataset.lite='1';canvas.hidden=true;
+  const renderer=new T.WebGLRenderer({canvas,antialias:false,alpha:false});
+  const scene=new T.Scene();
+  scene.background=new T.Color(0x35292a);
+  const room=buildBedroom(scene,renderer),body=buildBody(scene,{preview:s.silk||!!s.portraitDigest});
+  if(s.silk||s.portraitDigest)room.usePrivateWardrobe('Portrait');
+  const cam=new T.PerspectiveCamera(43,1,.03,65);
+  const eyes=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
+  body.eyes.add(eyes);body.phone.add(phone);phone.position.set(-.023,.057,-.008);
+  for(const name of ['pointerdown','pointerup','pointermove','pointercancel','lostpointercapture','wheel']){
+    canvas['on'+name]=image['on'+name];
+  }
+  world.prepend(canvas);
+  return {canvas,draw(motion,[yaw,pitch,zoom,aspect]){
+    const state={...s,target:undefined,ringPhoneMix:undefined,grip:undefined,lens:undefined,...motion};
+    body.update(state,state.clock);room.update(state,state.clock);
+    const eye=lens==='eyes',selfie=lens==='phone',follow=lens==='follow';
+    const camera=eye?eyes:selfie?phone:cam;
+    if(selfie){setLens(phone,body,state);aspect=phone.aspect}
+    if(eye)aspect=eyes.aspect;
+    if(camera===cam){
+      const at=new T.Vector3(0,1.08,-.25);
+      if(follow){
+        body.eyes.getWorldPosition(at);at.y-=.43;
+        const bearing=state.z<-.95?.45:state.x>1.1?.35:state.yaw;
+        cam.position.set(Math.sin(bearing),.13,Math.cos(bearing)).multiplyScalar(2.2).add(at);
+      }else cam.position.set(-.67,2.88,Math.max(5.95,7.12/aspect));
+      const p=new T.Spherical().setFromVector3(cam.position.sub(at));
+      p.theta+=yaw;
+      p.phi=T.MathUtils.clamp(p.phi-pitch,follow?.35:.01,follow?1.69:1.53);
+      const max=follow?5:11;
+      p.radius=T.MathUtils.clamp(Math.min(max,p.radius)/zoom,follow?.52:1.5,max);
+      cam.position.setFromSpherical(p).add(at);cam.lookAt(at);
+      cam.fov=follow?39:43;cam.aspect=aspect;cam.updateProjectionMatrix();
+    }
+    const w=Math.round(384*Math.min(aspect,1)),h=Math.round(384/Math.max(aspect,1));
+    if(w!==canvas.width||h!==canvas.height)renderer.setSize(w,h,false);
+    renderer.render(scene,camera);
+  }};
+}
+async function observeRoom(){
+  if(source||observing)return;
+  observing=true;
+  refreshRig=updateTexture=undefined;
+  rig=s.silk?'Silk · Mac':'Mac · Live';
+  const image=$('#observer'),world=$('#world');
+  // A per-document scheduling key, never an authorization credential.
+  const viewer=Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    b=>b.toString(16).padStart(2,'0')).join('');
+  $('#view').hidden=true;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const fingers=new Map();
+  let yaw=0,pitch=0,zoom=1,frame,epoch=0;
+  const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
+  const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
+  let generation,texture,revision,deadline,shownAt,after,staleTimer;
+  let preview,previewRev,motionTimer,drawJob,motion,failed=false;
+  function hideMotion(){
+    if(drawJob)cancelAnimationFrame(drawJob);
+    drawJob=motion=previewRev=undefined;
+    clearTimeout(motionTimer);
+    if(preview)preview.canvas.hidden=true;
+  }
+  function previewMotion(m){
+    if(failed||typeof window==='undefined'||!window.WebGL2RenderingContext)return;
+    motion=m;
+    if(drawJob)return;
+    drawJob=requestAnimationFrame(()=>{
+      drawJob=undefined;
+      if(document.hidden||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
+      try{
+        preview??=makeMotionPreview(world,image);
+        preview.draw(motion.motion,requestedPose());
+        if(frame)clearFrame(false);
+        previewRev=s.roomRevision;
+        if(preview.canvas.hidden){
+          preview.canvas.hidden=false;
+          sceneStatus('Motion preview');
+        }
+        clearTimeout(motionTimer);
+        motionTimer=setTimeout(waiting,3200);
+      }catch{
+        failed=true;
+        hideMotion();
+        if(!frame)sceneStatus('Waiting for a fresh frame…');
+      }
+    });
+  }
+  function clearFrame(invalidate=true){
+    if(invalidate)hideMotion();
+    clearTimeout(deadline);
+    clearTimeout(staleTimer);
+    generation=texture=revision=after=undefined;
+    fit.stream(null);
+    if(invalidate)epoch++;
+    image.hidden=true;
+    image.removeAttribute('src');
+    if(frame)URL.revokeObjectURL(frame);
+    frame=undefined;
+  }
+  function waiting(){
+    clearFrame();
+    sceneStatus('Connecting to the Mac’s live view…');
+  }
+  function expire(){
+    // The display deadline belongs to the old pixels. A replacement
+    // already in flight still belongs to this camera and must be checked.
+    clearFrame(false);
+    sceneStatus('Waiting for a fresh frame…');
+  }
+  function safe(){
+    return !document.hidden && revision===s.roomRevision &&
+      (!texture || (canShow() && s.handset?.view===texture));
+  }
+  // A slow JPEG is not a disconnect. Keep the current camera on screen
+  // while suspending picking. Never hold it through a privacy change.
+  refreshRig=()=>{if((frame&&!safe())||(previewRev&&previewRev!==s.roomRevision))waiting()};
+  function gap(id,view,ack){
+    if(!frame)return;
+    if(!generation||id!==generation||view!==texture||!safe())return waiting();
+    if(ack?.current&&after){after=undefined;return}
+    fit.frameGap();
+    const age=performance.now()-shownAt;
+    if(age>4000)sceneStatus(ack?.stillFor?'Last frame · Waiting for Mac':'Updating…');
+    // Only the server can extend a safe, screen-free shot. A network
+    // failure never extends the deadline and an old frame cannot be picked.
+    if(ack&&!texture&&movable()&&Number.isFinite(ack.stillFor)){
+      clearTimeout(deadline);
+      const lease=Math.min(15000,ack.stillFor,90000-age);
+      if(lease<=0)return expire();
+      deadline=setTimeout(expire,lease);
+    }else if(ack&&!texture&&movable()&&age<20000){
+      clearTimeout(deadline);
+      deadline=setTimeout(expire,Math.min(8000,20000-age));
+    }
+  }
+  waiting();
+  for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
+    lens=b.dataset.view;
+    yaw=pitch=0;zoom=1;fingers.clear();
+    for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
+    waiting();
+  };
+  const movable=()=>lens==='room'||lens==='follow';
+  function distance(){
+    const [a,b]=fingers.values();
+    return Math.max(1,Math.hypot(a.x-b.x,a.y-b.y));
+  }
+  image.onpointerdown=e=>{
+    if(!movable()||fingers.size>=2)return;
+    (e.currentTarget||image).setPointerCapture(e.pointerId);
+    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  };
+  image.onpointermove=e=>{
+    const last=fingers.get(e.pointerId);
+    if(!last)return;
+    const before=fingers.size===2?distance():0;
+    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(before)zoom=clamp(zoom*distance()/before,.4,3);
+    else{
+      yaw-=(e.clientX-last.x)*Math.PI*2/(e.currentTarget||image).clientWidth;
+      yaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));
+      pitch=clamp(pitch+(e.clientY-last.y)*Math.PI/(e.currentTarget||image).clientHeight,-1.5,1.5);
+    }
+  };
+  image.onpointerup=image.onpointercancel=image.onlostpointercapture=e=>fingers.delete(e.pointerId);
+  image.onwheel=e=>{
+    if(!movable())return;
+    e.preventDefault();
+    zoom=clamp(zoom*Math.exp(-e.deltaY*.001),.4,3);
+  };
+  document.addEventListener('visibilitychange',()=>{
+    fingers.clear();
+    if(document.hidden)clearFrame();else waiting();
+  });
+  function present(next,decoded,id,view,requestedRevision,pose,cursor){
+    hideMotion();
+    const old=frame;
+    frame=next;
+    generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
+    after=cursor;
+    clearTimeout(staleTimer);
+    staleTimer=setTimeout(()=>{
+      if(!safe())return waiting();
+      fit.frameGap();
+      sceneStatus('Last frame · Waiting for Mac');
+    },4000);
+    clearTimeout(deadline);
+    deadline=setTimeout(expire,8000);
+    image.src=frame;image.hidden=false;
+    fit.stream(id,pose,
+      decoded.naturalWidth/decoded.naturalHeight,requestedPose);
+    if(old)URL.revokeObjectURL(old);
+    sceneStatus('');
+  }
+  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect()});
+  let cooldown=0,socketRetry=0;
+  async function connected(useWS){
+    const abort=new AbortController();
+    let ws,ended=false,ready=false,timer,last,changing=false,pending,decoding=false;
+    let finish;
+    const closed=new Promise(resolve=>{finish=resolve});
+    function stop(){
+      if(ended)return;
+      ended=true;pending=null;clearTimeout(timer);
+      abort.abort();if(ws)ws.close();finish();
+    }
+    function activity(ms){
+      clearTimeout(timer);timer=setTimeout(stop,ms);
+    }
+    async function drain(){
+      if(decoding)return;
+      decoding=true;
+      try{
+        while(!ended&&pending){
+          const {meta,bytes}=pending;pending=null;
+          const ticket=epoch;
+          let next;
+          try{
+            next=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}));
+            const decoded=new Image();decoded.src=next;
+            await decoded.decode();
+            if(ended||document.hidden||epoch!==ticket||meta.lens!==lens||meta.revision!==s.roomRevision)continue;
+            if(meta.view&&(!canShow()||meta.view!==s.handset?.view))continue;
+            present(next,decoded,meta.id,meta.view,meta.revision,meta.pose);
+            next=undefined;
+          }finally{if(next)URL.revokeObjectURL(next)}
+        }
+      }catch{stop()}
+      finally{decoding=false}
+    }
+    function receive(data){
+      if(ended)return;
+      try{
+        const packet=livePacket(data),m=packet.meta;
+        ready=true;activity(6500);
+        if(ws&&ws.readyState===1)ws.send(JSON.stringify({ack:m.seq}));
+        if(document.hidden||m.lens!==lens||m.revision!==s.roomRevision)return;
+        if(m.waiting){
+          if(!m.id){pending=null;if(frame)waiting()}
+          else if(!m.current)gap(m.id,m.view,m);
+          if(m.motion)previewMotion(m);
+          return;
+        }
+        pending=packet;
+        void drain();
+      }catch{stop()}
+    }
+    function changed(){
+      if(ended||changing||!ready)return;
+      const c=controls(),encoded=JSON.stringify(c);
+      if(last===encoded)return;
+      last=encoded;
+      if(ws){
+        if(ws.readyState===1)ws.send(JSON.stringify({controls:c}));
+      }else{
+        changing=true;
+        api('/api/observer',{method:'POST',signal:abort.signal,headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({...c,waitForFrame:true,control:true})}).then(r=>r.json())
+          .catch(stop).finally(()=>{changing=false});
+      }
+    }
+    const interval=setInterval(changed,useWS?65:180);
+    document.addEventListener('visibilitychange',stop);
+    try{
+      activity(6500);
+      if(useWS){
+        ws=new WebSocket('wss://'+location.host+'/api/live');
+        ws.binaryType='arraybuffer';
+        ws.onopen=()=>{
+          const c=controls();last=JSON.stringify(c);
+          ws.send(JSON.stringify({auth:'Bearer '+key,controls:c}));
+        };
+        ws.onmessage=e=>receive(e.data);
+        ws.onerror=ws.onclose=stop;
+      }else{
+        const c=controls();last=JSON.stringify(c);
+        const r=await api('/api/observer',{method:'POST',signal:abort.signal,
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({...c,waitForFrame:true,stream:true})});
+        if(!r.headers.get('Content-Type')?.startsWith('application/x-room-stream')){
+          await r.body?.cancel();return false;
+        }
+        readLive(r.body.getReader(),receive).then(stop,stop);
+      }
+      await closed;
+      return ready;
+    }catch(e){
+      if(/^HTTP 40[13]$/.test(e.message))waiting();
+      return false;
+    }finally{
+      clearInterval(interval);document.removeEventListener('visibilitychange',stop);stop();
+      if(texture||previewRev||drawJob)waiting();
+      else if(frame)fit.frameGap();
+    }
+  }
+  // Keep one request in flight. Switching cameras discards late frames.
+  while(true){
+    if(document.hidden){await wait(300);continue}
+    if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
+      const useWS=performance.now()>=socketRetry;
+      if(await connected(useWS)){await wait(120);continue}
+      if(useWS){socketRetry=performance.now()+30000;continue}
+      cooldown=performance.now()+15000;
+    }
+    const ticket=epoch,start=performance.now(),requestedRevision=s.roomRevision;
+    const aspect=displayAspect();
+    let next;
+    try{
+      const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({viewer,after,lens,yaw,pitch,zoom,aspect,waitForFrame:true})});
+      if(ticket!==epoch)continue;
+      const id=r.headers.get('X-Observer'),view=r.headers.get('X-View')||'';
+      if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
+        const blob=await r.blob();
+        next=URL.createObjectURL(blob);
+        const decoded=new Image();decoded.src=next;
+        await decoded.decode();
+        // A cursor is optional. A viewer without Web Crypto still works.
+        let cursor;
+        if(!view&&crypto.subtle&&blob.arrayBuffer){
+          const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+          cursor=id+'.'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+        }
+        if(ticket!==epoch)continue;
+        if(!id||requestedRevision!==s.roomRevision||document.hidden){
+          waiting();continue;
+        }
+        if(view&&(!canShow()||s.handset?.view!==view)){
+          if(frame&&!texture)gap(id,'');
+          else waiting();
+          continue;
+        }
+        present(next,decoded,id,view,requestedRevision,r.headers.get('X-Observer-Pose'),cursor);
+        next=undefined;
+      }else{
+        const ack=await r.json();
+        if(ack.waiting&&ticket===epoch)gap(id,view,ack);
+      }
+    }catch(error){
+      if(ticket===epoch){
+        if(frame&&!texture&&!/^HTTP 40[13]$/.test(error.message))gap(generation,texture);
+        else{clearFrame();sceneStatus('Reconnecting to the Mac’s live view…')}
+      }
+      await wait(650);
+    }finally{if(next)URL.revokeObjectURL(next)}
+    await wait(Math.max(10,180-(performance.now()-start)));
+  }
+}
+function clearScreen(){
+  if(screenUrl)URL.revokeObjectURL(screenUrl);
+  screenUrl=screenView=undefined;
+  if(!source){
+    $('#screen').hidden=true;$('#screen').removeAttribute('src');$('#disconnected').hidden=false;
+  }
+  updateTexture?.(null);
+}
+const canShow=()=>s.screen&&!s.handset?.sensitive;
+async function screen(){
+  while(true){
+    let u;
+    if(canShow()&&(!observing||tab==='display'))try{
+      const view=s.handset?.view;
+      const r=await api('/api/screen.png'),id=r.headers.get('X-View')||view;
+      u=URL.createObjectURL(await r.blob());
+      const img=new Image();img.src=u;await img.decode();
+      if(canShow()&&(!s.handset||id===s.handset.view)){
+        if(screenUrl)URL.revokeObjectURL(screenUrl);
+        screenUrl=u;screenView=id;
+        if(!source){$('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;refreshPhone()}
+        updateTexture?.(img);
+      }
+    }catch{clearScreen()}
+    finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
+    await wait(!source&&tab==='display'&&s.paused?450:1100);
+  }
+}
+async function nextState(){
+  s=await (await api('/api/state')).json();
+  if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
+}
+async function watchOwner(){
+  let lastUI=-1e4,pollingThread=false;
+  while(true){
+    const start=performance.now();
+    try{
+      await nextState();
+      fit.refresh();
+      refreshRig?.();
+      refreshPhone();
+      if(start-lastUI>(observing?1500:650)){
+        info();lastUI=start;
+        if(!pollingThread){
+          pollingThread=true;
+          thread().catch(()=>{$('#receipt').textContent='Refreshing messages…'}).finally(()=>{pollingThread=false});
+        }
+      }
+    }catch(e){
+      fit.finish();
+      clearScreen();
+      if(e.message==='HTTP 401'){
+        localStorage.removeItem('paired');sessionStorage.removeItem(role);location.reload();return;
+      }
+      $('#action').textContent='Reconnecting';$('#detail').textContent='Last known view';
+      console.warn(e);await wait(1250);
+    }
+    const active=s.actionId&&!['sleep','wait'].includes(s.action);
+    await wait(Math.max(5,(observing?(active?300:850):active?55:300)-(performance.now()-start)));
+  }
+}
+// Only couple a camera frame to Android if the display is facing the
+// camera and large enough to see. Otherwise actually render the dark glass
+// before encoding, so a screen update cannot invalidate the entire room.
+function observerDisplay(screen,glass,camera,w,h,view,paint){
+  function readable(){
+    if(!view||!screen.material.map)return false;
+    for(let a=screen;a;a=a.parent)if(!a.visible)return false;
+    camera.updateWorldMatrix(true,false);
+    const {width,height}=screen.geometry.parameters;
+    const project=(x,y)=>screen.localToWorld(new T.Vector3(x*width,y*height,0)).project(camera);
+    const p=project(-.5,-.5),q=project(.5,-.5),r=project(-.5,.5),t=project(.5,.5);
+    const pts=[p,q,r,t];
+    if(pts.some(v=>!(v.z>=-1&&v.z<=1)))return false;
+    for(const axis of ['x','y']){
+      if(pts.every(v=>v[axis]<-1)||pts.every(v=>v[axis]>1))return false;
+    }
+    // Signed projected pixel area also excludes the back of the handset.
+    return ((t.x-p.x)*(r.y-q.y)-(t.y-p.y)*(r.x-q.x))*w*h/8>=40*80;
+  }
+  const original=screen.material;
+  const live=readable();
+  try{
+    if(!live)screen.material=glass;
+    paint();
+    return live?view:'';
+  }finally{screen.material=original}
+}
+async function mount(){
+  const canvas=$('#view');
+  if(source)canvas.dataset.lite='1';
+  const renderer=new T.WebGLRenderer({canvas,antialias:!source,alpha:false,preserveDrawingBuffer:source});
+  // Keep the renderer's preview in one colour buffer. Captures still use
+  // the high quality pass. The media studio uses its own unmodified scene.
+  const scene=new T.Scene();scene.background=new T.Color(0x35292a);
+  const room=buildBedroom(scene,renderer),body=buildBody(scene);
+  const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
+  body.eyes.add(eye);
+  body.phone.add(phone);phone.position.set(-.023,.057,-.008);
+  // Align the field of view with the hardware lens, never the observer's orbit.
+  const orbit=new OrbitControls(cam,canvas);
+  orbit.target.set(0,1.08,-.25);orbit.minDistance=1.5;orbit.maxDistance=11;
+  orbit.maxPolarAngle=1.53;orbit.enableDamping=true;
+  // The close observer camera has independent framing. Neither zooming nor
+  // following the animated head can change the resident's vision or lens.
+  const close=new T.PerspectiveCamera(39,1,.025,40);
+  const follow=new OrbitControls(close,canvas);
+  follow.enabled=false;follow.enablePan=false;
+  follow.minDistance=.52;follow.maxDistance=5;
+  follow.maxPolarAngle=1.69;follow.minPolarAngle=.35;
+  let centerFollow=true,wasPerforming=false;
+  function track(){
+    const at=body.eyes.getWorldPosition(new T.Vector3());
+    const performing=!!s.motionTrack||s.action==='dance'||s.action==='pose';
+    if(performing!==wasPerforming)centerFollow=true;
+    wasPerforming=performing;
+    const distance=close.position.distanceTo(follow.target);
+    at.y-=centerFollow?(performing ? .59 : .25):Math.min(.61,.2*distance);
+    if(s.motionTrack)at.set(s.x,.89+(s.platform||0),s.z);
+    if(centerFollow){
+      // Stay inside the wall at the full-length mirror and avoid the
+      // cabinet when looking toward the far wall.
+      const bearing=s.z<-.95 ? .45 : s.x>1.1 ? .35 : s.yaw;
+      const radius=performing ? 3.25 : 1.46;
+      close.position.copy(at).addScaledVector(new T.Vector3(Math.sin(bearing),.13,Math.cos(bearing)),radius);
+      centerFollow=false;
+    }else{
+      const delta=at.clone().sub(follow.target).multiplyScalar(.28);
+      close.position.add(delta);
+      at.copy(follow.target).add(delta);
+    }
+    follow.target.copy(at);
+    follow.update();
+  }
+  function resize(){
+    if(source){renderer.setSize(360,640,false);return}
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    if(!w||!h)return;
+    cam.aspect=close.aspect=w/h;close.updateProjectionMatrix();
+    cam.position.set(-.67,2.88,Math.max(5.95,7.12/cam.aspect));
+    cam.updateProjectionMatrix();orbit.update();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.6));renderer.setSize(w,h,false);
+  }
+  resize();
+  if(!source)new ResizeObserver(resize).observe(canvas);
+  const glass=new T.MeshBasicMaterial({color:0x101116,toneMapped:false});
+  const tex=new T.Texture();tex.colorSpace=T.SRGBColorSpace;tex.minFilter=T.LinearFilter;
+  updateTexture=img=>{
+    const mat=body.screen.material;
+    if(!img&&!mat.map)return;
+    tex.image=img;
+    if(img)tex.needsUpdate=true;
+    mat.map=img?tex:null;
+    mat.color.set(img?0xffffff:0x101116);
+    mat.needsUpdate=true;
+  };
+  let portrait=null,paintPortrait;
+  async function loadPortrait(){
+    const fingerprint=s.portraitDigest;
+    if(!fingerprint)return;
+    if(!source)sceneStatus(s.silk?'Loading Silk…':'Loading Portrait…');
+    const compressed=await (await api('/model/portrait.gz')).arrayBuffer();
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',compressed));
+    if(Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('')!==fingerprint)
+      throw Error('The installed Portrait release changed');
+    const stream=new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const pack=await new Response(stream).arrayBuffer();
+    const header=new DataView(pack);
+    const m=12+header.getUint32(0,true),p=m+header.getUint32(4,true);
+    if(p+header.getUint32(8,true)!==pack.byteLength)throw Error('Incomplete Portrait data');
+    const script=URL.createObjectURL(new Blob([pack.slice(p)],{type:'text/javascript'}));
+    try{
+      const [gltf,kit]=await Promise.all([new GLTFLoader().parseAsync(pack.slice(12,m),''),import(script)]);
+      // The strand atlas is an optional fine pass over the solved hair.
+      // Keep the actual moving hair surface, skeleton, face and clothing.
+      await body.loadPortrait(gltf,pack.slice(m,p),source?{...kit,surfaceFibres:null}:kit);
+      paintPortrait=kit.portraitRenderer?.(renderer);
+      room.usePrivateWardrobe('Portrait');
+      portrait=fingerprint;
+    }finally{URL.revokeObjectURL(script)}
+  }
+  let outfit='',busy=false;
+  async function dress(){
+    const chosen=renderedOutfit(s);
+    if(s.portraitDigest!==undefined&&s.portraitDigest!==portrait){
+      location.reload();return;
+    }
+    if(portrait){
+      rig=(s.silk?'Silk':'Portrait')+' · '+chosen;
+      return;
+    }
+    if(busy||!s.models.includes(chosen)||outfit===chosen)return;
+    busy=true;
+    let u;
+    try{
+      u=await url('/model/'+chosen+'.glb');
+      if(await body.loadModel(u)){
+        rig='29-joint · '+chosen;outfit=chosen;room.usePrivateWardrobe();
+      }
+    }catch(e){rig='Load failed';console.error(e);await wait(12000)}
+    finally{if(u)URL.revokeObjectURL(u);busy=false}
+  }
+  for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
+    lens=b.dataset.view;orbit.enabled=lens==='room';
+    follow.enabled=lens==='follow';centerFollow=true;
+    for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
+  };
+  let drawn,clothUntil=0;
+  function fabric(command){
+    const which=source?command.lens:lens;
+    const camera=which==='follow'?close:cam;
+    if(!body.fabric)return false;
+    // Use the current pose and actual viewport, including camera parents.
+    camera.updateWorldMatrix(true,false);
+    scene.updateMatrixWorld();
+    const hit=body.fabric({...command,width:canvas.width,height:canvas.height},
+      camera,scene.children.filter(obj=>obj!==body.root));
+    if(hit||command.phase==='end')clothUntil=performance.now()+2200;
+    return hit;
+  }
+  const replay=fabricReplay(command=>fabric({...command,lens:s.observer?.lens}),message=>{
+    void api('/api/fabric',{method:'PUT',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(message)}).catch(()=>{});
+  });
+  function advance(){
+    if((s.fitMotion||s.fitDelta)&&!body.fabricHeld){
+      for(const step of pinchSteps(drawn,s))body.update(step,step.clock);
+    }
+    body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
+    room.update(s,s.clock);setLens(phone,body,s);drawn=s;
+  }
+  // Send body-relative measurements straight from the last solver step.
+  // There is only one authoritative rig and no queue of stale readings.
+  let sensing=false,lastSense=-Infinity;
+  async function sense(start){
+    if(!s.silk||s.paused||sensing||drawn!==s)return;
+    if(!s.fitMotion&&start-lastSense<180)return;
+    sensing=true;
+    try{
+      const reading=body.clothingFit?.(),hair=body.hairFit?.();
+      if(!reading&&!hair)return;
+      lastSense=start;
+      await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...reading,hair,clock:s.clock,revision:s.roomRevision,
+          outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''})});
+    }catch(e){
+      // A new sample supersedes this one. Never retry a previous pose.
+      if(e.name!=='TimeoutError')console.warn(e);
+    }finally{sensing=false}
+  }
+  function draw(which,demand){
+    const c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
+    const aspect=canvas.width/canvas.height;
+    const w=which==='phone'?Math.min(canvas.width,canvas.height*9/16):canvas.width;
+    const h=which==='phone'?Math.min(canvas.height,canvas.width*16/9):canvas.height;
+    if(c===eye){c.aspect=aspect;c.updateProjectionMatrix()}
+    orbit.update();
+    if(drawn!==s||(!source&&(body.fabricHeld||performance.now()<clothUntil))){
+      advance();
+    }
+    if(demand)observerPose(demand,aspect);else if(c===close)track();
+    if(demand&&['room','follow'].includes(which)){
+      replay.read(s.fabric,demand.id,performance.now());
+    }
+    const d=renderer.getPixelRatio();
+    renderer.setViewport(0,0,canvas.width/d,canvas.height/d);
+    renderer.setScissorTest(false);renderer.clear();
+    renderer.setViewport((canvas.width-w)/2/d,(canvas.height-h)/2/d,w/d,h/d);
+    // Use the private kit's fine strand and skin pass on close-ups.
+    // Keep the direct path for wide views and letterboxed phone frames.
+    // Under pressure, avoid allocating another multisample target for
+    // each background preview. Preserve the full pass at the shutter.
+    // Keep both one-bounce mirrors active for every camera, even at the
+    // smallest stream size. Only the extra portrait pass is optional.
+    const fine=!source||!!s.shutter;
+    const paint=()=>fine && paintPortrait && (c===close || (c===phone&&w===canvas.width&&h===canvas.height))
+      ? paintPortrait(scene,c,true) : renderer.render(scene,c);
+    if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,paint);
+    paint();
+  }
+  async function capture(which){
+    // Observer frames share the WebGL context, never the phone's framing.
+    if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
+    draw(which);
+    const revision=s.roomRevision;
+    const action=s.shutter?s.actionId:'';
+    const clock=s.clock;
+    const headers={'X-Room-Revision':revision,'X-Action':action,'X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')};
+    const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
+    await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
+  }
+  function observerPose(demand,aspect){
+    if(demand.lens!=='room'&&demand.lens!=='follow')return;
+    const face=demand.lens==='follow',c=face?close:cam,control=face?follow:orbit;
+    // Offsets are absolute relative to the current, animated subject.
+    // Rebuild the starting orbit so holding a drag does not accumulate spin.
+    if(face){centerFollow=true;track()}
+    else c.position.set(-.67,2.88,Math.max(5.95,7.12/aspect));
+    const delta=c.position.clone().sub(control.target);
+    const polar=new T.Spherical().setFromVector3(delta);
+    const clamp=T.MathUtils.clamp;
+    polar.theta+=demand.yaw||0;
+    polar.phi=clamp(polar.phi-(demand.pitch||0),control.minPolarAngle,control.maxPolarAngle);
+    polar.makeSafe();
+    polar.radius=clamp(Math.min(control.maxDistance,polar.radius)/(demand.zoom||1),
+      control.minDistance,control.maxDistance);
+    c.position.copy(control.target).add(delta.setFromSpherical(polar));
+    c.lookAt(control.target);c.aspect=aspect;c.updateProjectionMatrix();
+  }
+  let observerSize=448,fastFrames=0;
+  async function observe(demand){
+    if(!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
+    try{
+      if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
+      const revision=s.roomRevision,garment=renderedOutfit(s);
+      const aspect=T.MathUtils.clamp(demand.aspect||1,.45,2.5);
+      const start=performance.now();
+      const w=Math.round(observerSize*Math.min(aspect,1)),h=Math.round(observerSize/Math.max(aspect,1));
+      if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
+      const view=draw(demand.lens,demand);
+      const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.78));
+      const elapsed=performance.now()-start;
+      if(elapsed>340)observerSize=384;
+      fastFrames=elapsed<140?fastFrames+1:0;
+      if(fastFrames>=8){observerSize=observerSize<512?512:640;fastFrames=0}
+      if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
+          (view&&(screenView!==view||!canShow())))return;
+      await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(5500),
+        headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
+          'X-Observer-Outfit':garment,
+          'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect])}});
+    }catch(e){
+      // Expired demands and owner disconnects must never stall a shutter.
+      if(!['HTTP 409','HTTP 404'].includes(e.message))console.warn(e);
+    }
+  }
+  let lastRevision,lastEye=-1e4,lastFrame=0,lastPhone=-1e4,lastShutter;
+  function display(t){
+    if(observing)return;
+    requestAnimationFrame(display);
+    if(!canvas.clientHeight)return;
+    if(t-lastFrame<(s.actionId?30:90))return;
+    lastFrame=t;
+    try{draw(lens)}catch(e){console.error(e);observeRoom()}
+  }
+  while(s.portraitDigest&&!portrait){
+    try{await loadPortrait()}
+    catch(e){
+      console.error(e);
+      if(source){setTimeout(()=>location.reload(),12000);return}
+      return observeRoom();
+    }
+  }
+  if(!source){
+    if(observing)return;
+    sceneStatus('');
+    fit.local(fabric);
+    // A desktop preview has its own cloth. For hands-on fitting use the
+    // resident's solver so she can feel a drag after the tab closes.
+    for(const id of ['#fabric-toggle','#fit-now']){
+      $(id).addEventListener('click',()=>{
+        if(s.silk&&s.rendering&&!observing)void observeRoom();
+      },{capture:true});
+    }
+    refreshRig=dress;
+    dress();
+    requestAnimationFrame(display);
+    return;
+  }
+  // Serialize uses of the shared canvas only. A slow toBlob or upload must
+  // not occupy the simulation loop, delay a pinch or freeze proprioception.
+  let capturing=false;
+  async function cameras(start){
+    capturing=true;
+    try{
+      const revision=s.roomRevision,action=s.actionId;
+      const active=s.actionId&&!['sleep','wait'].includes(s.action);
+      const changed=lastRevision!==s.roomRevision;
+      const shutter=s.shutter&&s.actionId!==lastShutter;
+      const eyeDue=start-lastEye>1800||changed;
+      const slow=s.observer&&observerSize<640;
+      const phoneDue=start-lastPhone>=(slow?1100:active?240:850)||changed||shutter;
+      // Start the visible snapshot before background captures. If both
+      // internal cameras are behind, alternate them between viewer frames.
+      // Shutters and scene changes always receive their original priority.
+      // Let the encoder copy the visible frame before resizing its shared
+      // canvas for either background camera. A shutter still goes first.
+      if(s.observer&&!shutter)await observe(s.observer);
+      if(s.roomRevision!==revision||s.actionId!==action)return;
+      const split=s.observer&&!shutter&&!changed&&phoneDue&&eyeDue;
+      const phoneFirst=lastPhone<=lastEye;
+      if(phoneDue&&(!split||phoneFirst)){
+        const shot=s.shutter;
+        await capture('phone');lastPhone=start;
+        if(shot)lastShutter=action;
+      }
+      if(s.roomRevision!==revision||s.actionId!==action)return;
+      if(eyeDue&&(!split||!phoneFirst)){
+        await capture('eyes');lastEye=start;lastRevision=revision;
+      }
+      if(s.observer&&shutter)await observe(s.observer);
+    }catch(e){
+      console.warn(e);
+    }finally{capturing=false}
+  }
+  while(true){
+    const start=performance.now();
+    try{
+      await nextState();dress();
+      replay.expire(s.observer?.id,performance.now());
+      if(s.silk&&!s.paused&&drawn!==s&&(!capturing||s.fitMotion||s.fitDelta||s.fabric)){
+        advance();
+        void sense(start);
+      }
+      if(!capturing)void cameras(start);
+    }catch(e){
+      replay.release();
+      clearScreen();
+      console.warn(e);await wait(1250);
+    }
+    const active=s.actionId&&!['sleep','wait'].includes(s.action);
+    const cadence=active?240:850;
+    const next=s.observer ? start+100 : lastPhone+cadence;
+    const physics=s.silk&&!s.paused?start+(s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric?50:active?85:180):Infinity;
+    // Do not solve more full-body poses while a frame is being encoded.
+    // A drag or autonomous adjustment keeps its independent physics clock.
+    const movingFabric=s.fitMotion||s.fitDelta||s.fabric;
+    const wake=capturing?Math.min(movingFabric?physics:Infinity,start+(s.observer?85:cadence)):Math.min(physics,next);
+    await wait(Math.max(5,wake-performance.now()));
+  }
+}
+start();

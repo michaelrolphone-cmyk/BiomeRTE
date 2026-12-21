@@ -1,0 +1,1190 @@
+"""Deterministic meter-scale world, motion planning and durable action receipts."""
+import hashlib
+import json
+import math
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from copy import deepcopy
+from datetime import datetime
+
+import performance
+import appearance
+import comfort
+import grasp
+import repertoire
+import room_paths
+import ring_light
+import camera_roll as roll
+import vault
+import phone_tasks as tasks
+import tiktok
+import phone_control as android
+from room_style import (COSMETIC_FIELDS, EXPRESSION_FIELDS, EXPRESSIONS, ORIGINAL,
+                        PALETTES, appearance_patch, apply_style, palette, plan_style)
+
+# x,z,yaw in metres and radians. Local +Z is forward.
+PI = math.pi
+PLACES = {
+    'vanity': (.12, -1.54, PI), 'closet': (1.92, -1.40, PI),
+    'mirror': (1.54, .48, PI/2), 'bed': (-.70, -.95, PI/2),
+    'window': (-1.90, 1.22, -PI/2), 'rug': (0, .76, -.5),
+    'door': (2.03, 1.85, -2.40), 'foot': (-1.72, .40, PI)
+}
+# Inflated footprint includes a 24 cm radius on each side.
+BED = (-3, -.78, -2.5, .08)
+DURATION = dict(prefer_fit=.4,memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2.2, pick_up=2.2, put_down=2.3, open_closet=2.4,
+                adjust=3.6, express=.5, groom=appearance.GROOM_SECONDS,
+                close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
+                read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
+NATIVE = {'read', 'text', *roll.CAPTURES}
+PHONE = NATIVE | {'phone'}
+OUTFITS = ['rose','sage','indigo']
+MAKEUP = ['coral','berry']
+LOOK_ACTIONS = ('express', 'apply', 'remove')
+STYLE_ACTIONS = (*LOOK_ACTIONS, 'adjust', 'change', 'hair', 'groom')
+PRACTICE = ('practice','routine','explore')
+HANDS = ('move_object','pick_up','put_down','apply','remove')
+
+
+def objects(s):
+    return {key:obj['name'] for key,obj in grasp.OBJECTS.items()
+            if obj.get('outfit')!=s['outfit'] and not (key=='phone' and ring_light.mounted(s))}
+
+
+def places(s):
+    if not s.get('objects') and not s.get('ringLight'): return PLACES
+    layout={name:room_paths.anchored(s,name,point) for name,point in PLACES.items()}
+    layout['rug']=room_paths.clear_practice_spot(s,layout['rug'])
+    if ring_light.mounted(s):
+        x,z,_=layout['rug']
+        layout['rug']=(x,z,ring_light.facing(s,x,z))
+    return layout
+
+
+def angle(a):
+    return math.atan2(math.sin(a), math.cos(a))
+
+def free(x,z):
+    return -2.08 <= x <= 2.32 and -1.55 <= z <= 2.07 and not (x < BED[1] and z < BED[3])
+
+def clear(a,b):
+    # Clip segment to interior of the forbidden rectangle (open on both axes).
+    lo, hi = 0., 1.
+    for u,v,edge in zip(a,b,(BED[1],BED[3])):
+        if abs(v-u)<1e-8:
+            if u >= edge: return True
+        elif v > u: hi=min(hi,(edge-u)/(v-u))
+        else: lo=max(lo,(edge-u)/(v-u))
+    return lo >= hi
+
+def route(a,b):
+    if not free(*a) or not free(*b): raise ValueError('unreachable point')
+    if clear(a,b): return [b]
+    corner=(-.69,.18)
+    if clear(a,corner) and clear(corner,b): return [corner,b]
+    raise ValueError('blocked path')
+
+def initial(t):
+    return dict(x=.22,z=.54,yaw=.34,distance=0.,posture='standing',phoneHeld=False,
+                closetOpen=False,outfit='rose',makeup='none',lamp=True,energy=.76,
+                room=ORIGINAL.copy(),roomRevision="base",activity=None,readThrough=0,time=t,clock=0.,intent='',last='Arrived in the room.',
+                photoId=None,paused=False,turns=0)
+
+def _physical(s,online=True,render=True):
+    a={'wait':[], 'look':list(PLACES)} if s['posture']!='lying' else {'sleep':[],'sit':[]}
+    # A room gesture is available anywhere, even when the phone is offline.
+    a['memory']=vault.OPS
+    if (s.get('phoneTask') or {}).get('status')=='active': a['phone_result']=['complete','help']
+    a['style_room'] = ['custom', 'original']
+    if s.get('silk'):
+        a['express'] = [*EXPRESSIONS, 'custom']
+        a['prefer_fit'] = comfort.regions(s['outfit'])
+        a['groom'] = appearance.groom_targets(s)
+        a['ring_light']=['set','move','unmount' if ring_light.mounted(s) else 'mount']
+        if ring_light.mounted(s) and online and render:
+            a.update(photo=['front','rear'],video=['front','rear'])
+    if s.get('priorStyle'): a['style_room'].append('previous')
+    if s['posture']=='lying': return a
+    layout=places(s)
+    def turn(name):
+        x,z,h=layout[name]
+        if math.hypot(x-s['x'],z-s['z'])>.1: h=math.atan2(x-s['x'],z-s['z'])
+        return abs(angle(h-s['yaw']))>.025
+    a['look']=[name for name in PLACES if turn(name)]
+    if s['phoneHeld'] and online:
+        a.update(read=[],text=[])
+        if render:
+            a['photo']=['rear','front']
+            a['video']=['front','rear']
+    if s['posture']=='sitting':
+        a['stand']=[]
+        if not s['phoneHeld']: a['lie']=[]
+        return a
+    def at(name):
+        x,z,h=layout[name]
+        return math.hypot(s['x']-x,s['z']-z)<.07 and abs(angle(s['yaw']-h))<.12
+    a['walk']=[name for name in PLACES if not at(name)]
+    if s.get('silk') and not s['phoneHeld']:
+        a.update(repertoire.choices(s),move_object=list(objects(s)))
+        a['apply']=[*MAKEUP,'custom']
+        if s['makeup']!='none' or s.get('makeupStrokes'): a['remove']=[]
+    if s.get('silk') and ('phone' in s.get('objects',{}) or at('vanity')):
+        a['put_down' if s['phoneHeld'] else 'pick_up']=[]
+    if at('vanity'):
+        a['put_down' if s['phoneHeld'] else 'pick_up']=[]
+        a['switch_lamp']=[]
+        if not s['phoneHeld']:
+            a['apply']=[*MAKEUP,'custom'] if s.get('silk') else MAKEUP
+            if s['makeup']!='none' or (s.get('silk') and s.get('makeupStrokes')): a['remove']=[]
+    if ring_light.mounted(s):
+        a.pop('pick_up',None)
+    if s.get('portrait'):
+        if not s['phoneHeld']:
+            if s.get('silk'): a['adjust']=performance.adjustments(s['outfit'])
+            if at('mirror') or at('rug'): a['pose']=performance.POSES
+            if at('rug'): a['dance']=list(performance.DANCES)
+            if at('vanity'): a['hair']=_hair(s)
+    elif at('mirror'): a['pose']=[]
+    if at('bed'): a['sit']=[]
+    if at('closet') and not s['phoneHeld']:
+        if s['closetOpen']:
+            a['close_closet']=[]
+            a['change']=_changes(s)
+        else: a['open_closet']=[]
+    return a
+
+def _changes(s):
+    wardrobe=performance.OUTFITS if s.get('portrait') else OUTFITS
+    return [x for x in wardrobe if x!=s['outfit']]
+
+def _hair(s):
+    return [x for x in ('HairBraid','HairLoose') if x!=s['hair']]
+
+def affordances(s,online=True,render=True):
+    a=_physical(s,online,render)
+    if s.get('portrait'):
+        # Offer goals as well as elementary interactions. The planner still
+        # checks each step, including occupancy and both hands, before moving.
+        a.update(pose=performance.POSES,dance=list(performance.DANCES),
+                 change=_changes(s),hair=_hair(s))
+        if s['posture']!='sitting': a['sit']=[]
+        if s.get('silk'):
+            a.update(repertoire.choices(s),move_object=list(objects(s)))
+            a.update(adjust=performance.adjustments(s['outfit']),apply=[*MAKEUP,'custom'])
+            if s['makeup']!='none' or s.get('makeupStrokes'): a['remove']=[]
+    return a
+
+_BODY=('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair')
+
+def _routine(s,decision,now):
+    k=decision['action']
+    target=decision.get('target','') if k not in ('sit','remove') else ''
+    sim=dict(s)
+    if s.get('silk'):
+        sim.update(objects=deepcopy(s['objects']),graspSkills=deepcopy(s['graspSkills']))
+    phases=[]
+    elapsed=0.
+    # Only choreographed makeup changes take ownership of the cosmetics.
+    # Other routines leave direct owner face edits intact across every phase.
+    fields = _BODY + COSMETIC_FIELDS if k in ('apply','remove') else _BODY
+    if s.get('silk'):
+        fields+=('objects','ringLight')
+        if k=='hair': fields+=('hairSet',)
+    completed, failed = {}, []
+    def position():
+        # Earlier phases inherit the live drawing. Store only the cleared
+        # canvas after removal instead of saving all the points in every step.
+        return {name:deepcopy(sim[name]) if name in ('objects','ringLight') else sim[name] for name in fields
+                if name!='makeupStrokes' or sim[name] is not s[name]}
+    def add(d,*,at=None):
+        nonlocal elapsed
+        if failed: return
+        a=motion(sim,d,now+elapsed,_direct=True,_at=at)
+        phases.append(dict(before=position(),motion=a))
+        elapsed+=a['duration']
+        sim['activity']=a
+        reduce_motion(sim,now+elapsed)
+        if 'performed' in a:
+            completed['performed']=a['performed']
+        if a.get('failure'): failed.append(a['failure'])
+        sim['activity']=None
+    def go(place):
+        if place in _physical(sim)['walk']: add(dict(action='walk',target=place))
+    def approach(key):
+        if failed: return
+        if not s.get('silk'):
+            go('vanity')
+            return
+        x,z,yaw=room_paths.approach(sim,key)
+        if math.hypot(sim['x']-x,sim['z']-z)>.005 or abs(angle(sim['yaw']-yaw))>.025:
+            add(dict(action='walk',target=key),at=(x,z,yaw))
+    if k=='ring_light':
+        if sim['posture']=='lying': add(dict(action='sit'))
+        if sim['posture']=='sitting': add(dict(action='stand'))
+        if target=='mount' and not sim['phoneHeld']:
+            approach('phone')
+            add(dict(action='pick_up'))
+        if not failed and target!='set':
+            add(dict(action='walk',target='ring_light'),at=ring_light.stance(sim,sim['ringLight']))
+        add(decision)
+    elif k=='sit':
+        if sim['posture']=='standing': go('bed')
+        add(decision)
+    else:
+        if sim['posture']=='lying': add(dict(action='sit'))
+        if sim['posture']=='sitting': add(dict(action='stand'))
+        if s['phoneHeld'] and k!='put_down':
+            approach('phone')
+            add(dict(action='put_down'))
+        if k=='change':
+            # Bring a displaced outfit back to its hanging position before
+            # changing. Do not silently recall it from across the room.
+            garment='outfit_'+target.lower()
+            if sim.get('silk') and garment in sim['objects'] and garment not in grasp.supported(sim,'closet'):
+                approach(garment)
+                add(dict(action='move_object',target=garment,destination='closet'))
+            go('closet')
+            if not s['closetOpen']: add(dict(action='open_closet'))
+        elif k in ('apply','remove'): approach('brush')
+        elif k=='hair': go('vanity')
+        elif k in ('pick_up','put_down'): approach('phone')
+        elif k=='move_object': approach(target)
+        elif k=='dance' or k in PRACTICE: go('rug')
+        elif k=='pose' and 'pose' not in _physical(sim): go('mirror')
+        add(decision)
+        if k=='change' and not s['closetOpen']: add(dict(action='close_closet'))
+        if s['phoneHeld'] and k!='put_down' and not (k=='move_object' and target=='phone'):
+            approach('phone')
+            add(dict(action='pick_up'))
+    # One durable ID for the whole intention. No phone commands, external
+    # events or changes to the clock are allowed inside these phases.
+    end=position()
+    if s.get('silk'):
+        if sim['graspSkills']!=s['graspSkills']: end['graspSkills']=sim['graspSkills']
+        if sim['repertoire']!=s['repertoire']: end['repertoire']=sim['repertoire']
+    if failed: completed['failure']=failed[0]
+    return dict(id=uuid.uuid4().hex,action=k,target=target,start=now,duration=elapsed,
+                text='',attach=False,issued=False,through=0,phases=phases,endState=end,**completed)
+
+def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=None):
+    legal=(_physical if _direct else affordances)(s,online,render)
+    if ui and online and s['phoneHeld']: legal['phone']=android.targets(ui)
+    if not isinstance(decision,dict): raise ValueError('expected one JSON object')
+    k=decision.get('action')
+    if _at is not None and k=='walk': legal['walk']=[decision['target']]
+    if not isinstance(k,str) or k not in legal: raise ValueError('action unavailable here')
+    arg=decision.get('target','') if legal[k] else ''
+    if k in roll.CAPTURES and arg=='': arg='front' if k=='video' else 'rear'
+    style = plan_style(s, decision) if k == 'style_room' else {}
+    if style: arg = style['target']
+    if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
+    routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust','ring_light',*PRACTICE,*HANDS))
+    if not _direct and s.get('portrait') and routine:
+        return _routine(s,decision,now)
+    dur=DURATION.get(k,0)
+    poses=[]
+    x,z,h=s['x'],s['z'],s['yaw']
+    if s.get('silk') and k in LOOK_ACTIONS:
+        if k=='express':
+            patch={key:decision[key] for key in ('faceChannels','expressionStrength') if key in decision}
+            if arg!='custom': patch['expression']=arg
+        else:
+            patch={'makeup':'none' if k=='remove' else arg}
+            if k=='remove': patch['makeupStrokes']=[]
+            if 'makeupLayers' in decision: patch['makeupLayers']=decision['makeupLayers']
+        style['lookTarget']=appearance_patch(s,patch)
+    elif k=='ring_light':
+        dur,poses,style['ringTarget']=ring_light.plan(s,decision)
+    elif k in PRACTICE:
+        dur,track,book,name=repertoire.plan(s,decision)
+        style.update(motionTrack=track,repertoire=book,performed=name)
+    elif k=='change' and s.get('silk'):
+        # Silk's garment rig uses the shared normalized progress and transfers
+        # the outfit at .55. Leave time for the reach, pull and final smoothing.
+        dur=12.
+    elif k=='video':
+        seconds=decision.get('seconds',4)
+        if type(seconds)!=int: raise ValueError('Use a whole number of seconds')
+        style={'seconds':max(1,min(30,seconds))}
+        dur=DURATION['photo']+style['seconds']
+    elif k=='dance':
+        dur=performance.DANCES[arg]
+    elif k=='pose' and s.get('portrait'):
+        style={'joints':performance.plan_pose(decision)}
+        if type(decision.get('seconds')) is int: dur=max(2,min(30,decision['seconds']))
+    elif k=='hair': dur=3.8
+    elif k=='phone':
+        style = android.plan(ui,decision)
+        dur = {'tap':1.35,'hold':1.9,'swipe':1.65,'type':2.6}.get(arg,1.5)
+    elif k=='walk':
+        goal=_at or places(s)[arg]
+        if s.get('silk'):
+            poses=room_paths.walk(s,goal)
+        else:
+            tx,tz,th=goal
+            for nx,nz in route((x,z),(tx,tz)):
+                d=math.hypot(nx-x,nz-z)
+                if d<.005: continue
+                nh=math.atan2(nx-x,nz-z)
+                poses.append((x,z,nh,max(.06,abs(angle(nh-h))/2.9),0))
+                poses.append((nx,nz,nh,d/.82,d))
+                x,z,h=nx,nz,nh
+            poses.append((x,z,th,max(.18,abs(angle(th-h))/2.9),0))
+        dur=sum(p[3] for p in poses)
+        # A short walk can finish before the free hand has let go. Stay at
+        # the destination for its return without slowing any actual strides.
+        if decision.get('groom'):
+            if decision['groom'] not in legal.get('groom',()):
+                raise ValueError('choose a listed hair adjustment')
+            style['groom']=decision['groom']
+            dur=max(dur,DURATION['groom'])
+    elif k=='look':
+        tx,tz,th=places(s)[arg]
+        nh=math.atan2(tx-x,tz-z) if math.hypot(tx-x,tz-z)>.1 else th
+        poses.append((x,z,nh,dur,0))
+    elif k in ('sleep','wait'):
+        limit=8*3600 if k=='sleep' else 180
+        seconds=decision.get('seconds',dur)
+        if type(seconds) in (float,int) and math.isfinite(seconds): dur=max(2,min(seconds,limit))
+    if k in roll.CAPTURES and arg=='front' and ring_light.mounted(s) and s['posture']=='standing':
+        # The pre-shutter delay permits a natural turn without touching the
+        # camera or rotating the stand away from its selected composition.
+        yaw=ring_light.facing(s,x,z)
+        poses.append((x,z,yaw,max(.25,abs(angle(yaw-h))/2.9),0.))
+    if s.get('silk') and k in HANDS:
+        mode={'pick_up':'pick','put_down':'release','move_object':'move'}.get(k,k)
+        key=arg if k=='move_object' else 'brush' if k in ('apply','remove') else 'phone'
+        dest,path=None,[]
+        if mode=='move':
+            if key=='cushion' and s['ringLight']['support']=='bench':
+                raise ValueError('Move the light before lifting the cushion')
+            dest=grasp.destination(s,key,decision.get('destination'))
+            if not grasp.heavy(key):
+                goal=room_paths.approach(s,key,dest)
+                path=[step[:4] for step in room_paths.walk(s,goal)]
+        planned=grasp.plan(s,key,dest,mode=mode,path=path,free=room_paths.free)
+        dur=planned['duration']
+        style['grasp']=planned['grasp']
+        if not planned['grasp']['passed']:
+            style.pop('lookTarget',None)
+            style['failure']=planned['grasp'].get('reason') or 'grip lost'
+    msg=decision.get('text','') if k=='text' else ''
+    if k=='text' and (not isinstance(msg,str) or not msg.strip() or len(msg)>1200):
+        raise ValueError('text must contain 1–1200 characters')
+    if k=='text': dur+=min(len(msg)/14,7)
+    result = dict(id=uuid.uuid4().hex,action=k,target=arg,text=msg,
+                attach=k=='text' and decision.get('attach') is True and bool(s['photoId']),
+                start=now,duration=dur,poses=poses,issued=False,through=0)
+    result.update(style)
+    return result
+
+def sample(s,now):
+    a=s['activity']
+    if a and a.get('phases'):
+        elapsed=max(0,now-a['start'])
+        for phase in a['phases']:
+            part=phase['motion']
+            if elapsed<part['duration'] or phase is a['phases'][-1]: break
+            elapsed-=part['duration']
+        visible=dict(s,**phase['before'],activity=dict(part,start=now-elapsed))
+        result=sample(visible,now)
+        result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
+        return result
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire','fitPreferences')}
+    result['room'] = s['room'].copy()
+    if 'objects' in s: result['objects']=deepcopy(s['objects'])
+    if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
+    if 'hairSet' in s: result['hairSet']=s['hairSet'].copy()
+    for key in ('faceChannels','makeupLayers','makeupStrokes'):
+        if key in s: result[key]=deepcopy(s[key])
+    result.pop('priorStyle', None)
+    dt=datetime.fromtimestamp(now).astimezone()
+    result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
+                  action='wait',target='',progress=0.,actionId='',moving=False)
+    result['phoneTask']=tasks.public(s.get('phoneTask'))
+    if not a:
+        if result.get('silk'):
+            result['platform']=grasp.platform(result,result['x'],result['z'])
+        return result
+    if 'motionTrack' in a:
+        result['motionTrack']=deepcopy(a['motionTrack'])
+        result['performed']=a['performed']
+    if 'joints' in a: result['joints']=a['joints']
+    if a['action']=='phone':
+        result['touch']={k:v for k,v in a['input'].items() if k in android.COORDS}
+    if a['action'] == 'style_room':
+        result.update(roomTarget=a['roomTarget'].copy(), lampTarget=a['lampTarget'])
+    if 'lookTarget' in a:
+        result.update({k+'Target':deepcopy(v) for k,v in a['lookTarget'].items()})
+    elapsed=max(0,now-a['start'])
+    result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
+    if 'groom' in a:
+        result['hairMotion']=dict(target=a['groom'],progress=min(1.,elapsed/DURATION['groom']))
+    if 'fitDelta' in a:
+        result.update(fitDelta=a['fitDelta'].copy(),fitHand=a['fitHand'])
+    if a['action'] in roll.CAPTURES:
+        result.update(lens=a['target'] or 'rear',captureKind=a['action'],
+                      progress=min(1,elapsed/DURATION['photo']),
+                      shutter=elapsed>=a['duration'])
+    if 'grasp' in a:
+        grasp.sample(result,a['grasp'],result['progress'])
+        if a.get('failure') and a['action'] in ('apply','remove'):
+            # A dropped applicator must never paint the face, even briefly.
+            result.update(action='move_object',target='brush')
+    for x,z,h,d,m in a['poses']:
+        t=min(1,elapsed/d)
+        u=t if m else t*t*(3-2*t)
+        result.update(x=result['x']+(x-result['x'])*u,z=result['z']+(z-result['z'])*u,
+                      yaw=angle(result['yaw']+angle(h-result['yaw'])*u),
+                      distance=result['distance']+m*t,moving=bool(m and t<1))
+        # The action clock includes turns. Give the renderer the current
+        # straight segment so a step can finish before the next turn.
+        if a['action']=='walk' and m and t<1:
+            result['walkSegment']={'length':m,'travel':m*t}
+        elapsed-=d
+        if elapsed<=0: break
+    if 'ringTarget' in a:
+        ring_light.sample(result,a)
+    elif 'grasp' in a and 'ringLight' in s:
+        ring_light.follow(s,result,a['grasp'])
+    if result.get('silk'):
+        result['platform']=grasp.platform(result,result['x'],result['z'])
+    return result
+
+def reduce_motion(s,now):
+    a=s['activity']
+    k,t=a['action'],a.get('performed',a['target'])
+    if a.get('phases'):
+        s.update(a['endState'])
+        return (k+' '+t).strip()
+    p=sample(s,now)
+    for name in ('x','z','yaw','distance'): s[name]=p[name]
+    if 'ringLight' in p: s['ringLight']=p['ringLight']
+    if 'ringTarget' in a:
+        s['ringLight']=a['ringTarget']
+        if t in ('mount','unmount'): s['phoneHeld']=t=='unmount'
+    if 'grasp' in a:
+        if not grasp.finish(s,a['grasp']): return k+' failed'
+    if 'repertoire' in a: s['repertoire']=a['repertoire']
+    if k=='prefer_fit':
+        s.setdefault('fitPreferences',{}).setdefault(s['outfit'],{})[t]=a['fitGoal']
+        return 'Preferred fit saved for '+t
+    if k=='memory': return 'memory '+a.get('noteResult',t)
+    if k in ('sit','stand','lie'):
+        s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
+        s['yaw']=PI/2
+    elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
+    elif k=='change': s['outfit']=t
+    elif k=='hair':
+        s['hair']=t
+        if 'hairSet' in s: s['hairSet']={}
+    elif k=='groom' or 'groom' in a:
+        section,gesture=a.get('groom',t).rsplit('_',1)
+        placement=dict(s.get('hairSet',{}))
+        if gesture in ('release','lift'): placement.pop(section,None)
+        else: placement[section]=gesture
+        s['hairSet']=placement
+    elif 'lookTarget' in a: s.update(a['lookTarget'])
+    elif k=='apply': s['makeup']=t
+    elif k=='remove': s['makeup']='none'
+    elif k == 'style_room': return apply_style(s, a)
+    elif k=='switch_lamp': s['lamp']=not s['lamp']
+    elif k in ('pick_up','put_down'): s['phoneHeld']=k=='pick_up'
+    elif k=='phone':
+        return ('Android '+t+' '+a['input'].get('package','')).strip()
+    elif k=='read': s['readThrough']=a['through']
+    return (k+' '+t).strip()
+
+# Reserved delivery IDs from the original Mac coaching integration.
+# Normal owner messages use random numeric IDs. Never infer a speaker
+# from the wording of their message.
+COACH_PREFIXES=('sophia-coaching-','sophia-coach-','routine-coach-')
+
+class World:
+    """All mutations are serialized. The receipt and its effect share a transaction."""
+    def __init__(self,path,now=None,*,portrait=False,silk=False,lip_rig=False):
+        self.lock=threading.RLock()
+        self.db=sqlite3.connect(path,check_same_thread=False)
+        self.db.row_factory=sqlite3.Row
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, data TEXT);
+            CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY, stamp REAL, note TEXT);
+            CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, sender TEXT, body TEXT,
+                stamp REAL, photo TEXT, nonce TEXT UNIQUE);
+            CREATE TABLE IF NOT EXISTS photos(id TEXT PRIMARY KEY, image BLOB, source TEXT);
+            CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY, digest TEXT);
+            CREATE TABLE IF NOT EXISTS memories(id INTEGER PRIMARY KEY, stamp REAL, note TEXT);
+        """)
+        # Correct attributed legacy deliveries in place, keeping the
+        # original ID, timestamp, read receipt and chronological order.
+        with self.db:
+            for prefix in COACH_PREFIXES:
+                self.db.execute("""UPDATE OR IGNORE messages SET sender='coach',
+                    nonce='coach/'||substr(nonce,7) WHERE sender='owner' AND nonce GLOB ?""",
+                    ('owner/'+prefix+'*',))
+        roll.init(self.db)
+        now=now if now is not None else time.time()
+        row=self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
+        self.s=json.loads(row[0]) if row else initial(now)
+        # Older databases may have an active movement or pending phone receipt.
+        # Add only the room settings, retaining that action and its original ID.
+        self.s.setdefault('room', ORIGINAL.copy())
+        self.s.setdefault('roomRevision', 'base')
+        portrait=portrait or silk
+        self.s['portrait']=portrait
+        self.s['silk']=silk
+        # Always derive the capability from the enrolled package, including rollback.
+        self.s['lipRig']=bool(silk and lip_rig)
+        if silk:
+            self.s.setdefault('objects',{})
+            if 'ringLight' not in self.s:
+                self.s['ringLight']=ring_light.initial(self.s)
+            self.s.setdefault('graspSkills',{})
+            self.s.setdefault('repertoire',{})
+            self.s.setdefault('expression','Rest')
+            self.s.setdefault('hairSet',{})
+            self.s.setdefault('expressionStrength',1.)
+            self.s.setdefault('faceChannels',{})
+            self.s.setdefault('makeupStrokes',[])
+            if 'makeupLayers' not in self.s:
+                self.s['makeupLayers']=palette(self.s['makeup'] if self.s['makeup'] in PALETTES else 'none')
+        self.s.setdefault('hair','HairBraid')
+        # Carry the existing wardrobe across a private model upgrade or rollback.
+        mapping=({'rose':'Pink','sage':'Blush','indigo':'Stripe'} if portrait else
+                 {name:('sage' if name=='Blush' else 'indigo' if name in ('Stripe','Ivory','Swim') else 'rose')
+                  for name in performance.OUTFITS})
+        def adapt(state):
+            state['outfit']=mapping.get(state['outfit'],state['outfit'])
+        adapt(self.s)
+        a=self.s['activity']
+        if a:
+            if a['action']=='change': a['target']=mapping.get(a['target'],a['target'])
+            if 'phases' in a:
+                adapt(a['endState'])
+                for phase in a['phases']:
+                    adapt(phase['before'])
+                    m=phase['motion']
+                    if m['action']=='change': m['target']=mapping.get(m['target'],m['target'])
+        self.fit=comfort.Fit()
+        # Never replay a partially executed grip against a reinitialized mesh.
+        if a and 'fitDelta' in a:
+            self.s['lastOutcome']=dict(id=a['id'],action='adjust',ok=False)
+            self.s['activity']=None
+            self.fit.release(now)
+            a=None
+        self.vault=vault.Vault(self.db,path)
+        if a and a['action']=='phone' and not self.s.get('phoneTask'):
+            # Retain an outstanding pre-upgrade decision. Never reissue it.
+            t=self.s['phoneTask']=tasks.fresh(now,'Continue phone activity',request=self.s['readThrough'])
+            a['goalId']=t['id']
+        # Retire a parked gesture without executing stale coordinates.
+        pending=self.s.pop('pendingReview',None)
+        previous=self.s.get('phoneTask') or {}
+        if previous.get('status')=='waiting' or pending and previous.get('id')==pending.get('goalId'):
+            tasks.block(previous,now,'Replanning from the current screen.')
+        # A reattributed kickoff cannot keep an inherited authorization.
+        # Preserve issued Android receipts and unrelated owner work.
+        if (previous.get('directed') and not previous.get('viewer')
+                and previous.get('status') in ('active','blocked','waiting')
+                and self.db.execute("SELECT 1 FROM messages WHERE id=? AND sender='coach'",
+                                    (previous.get('request'),)).fetchone()):
+            tasks.update(previous,now,'cancelled','Coaching message reattributed')
+            previous.pop('proof',None)
+            if a and a.get('ownerRequest')==previous['request'] and not a.get('issued'):
+                self.s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=False)
+                self.s['activity']=a=None
+        self.device=android.Handset()
+        # An old generic TikTok objective can be in a retry loop from before
+        # the task classifier existed. Check its own acknowledged request only.
+        if (previous.get('status') in ('active','blocked') and previous.get('directed')
+                and not previous.get('viewer') and not previous.get('routine') and
+                tasks.targeted_contact(self.phone_instruction(previous),
+                                       previous.get('package') in tiktok.nav.TIKTOK)):
+            tasks.decline_contact(previous,now)
+        self.inbox_context=None
+        self.phone_seen=self.frame_seen=None
+        self.followup_seconds=4*3600
+        self.frame_action=None
+        self.frame_recipe=None
+        self.frame_jpeg=None
+        if a and a.get('issued') and a.get('recipe'):
+            frozen=self.db.execute("SELECT image FROM shutter WHERE id=?",(a['id'],)).fetchone()
+            if frozen:
+                self.frame_action,self.frame_jpeg,self.frame_seen=a['id'],frozen[0],now
+        self.last_save=now
+        self.persist()
+        self.db.commit()
+
+    def persist(self):
+        self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(self.s,allow_nan=False),))
+
+    def app_online(self,now):
+        return self.phone_seen is not None and 0 <= now-self.phone_seen < 12
+
+    def online(self,now):
+        return self.device.current(now) is not None or self.app_online(now)
+
+    def fresh(self,now):
+        return self.frame_seen is not None and 0 <= now-self.frame_seen < 5
+
+    def latest(self):
+        return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender IN ('owner','coach')").fetchone()[0]
+
+    def owner_read(self):
+        """The last owner instruction is independent of the shared read receipt."""
+        return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender='owner' AND id<=?",
+                               (self.s['readThrough'],)).fetchone()[0]
+
+    def journal(self,now,note):
+        self.db.execute('INSERT INTO journal(stamp,note) VALUES(?,?)',(now,note))
+        self.db.execute('DELETE FROM journal WHERE id <= (SELECT max(id)-384 FROM journal)')
+
+    def choices(self,now):
+        a=affordances(self.s,self.online(now),self.fresh(now))
+        if 'prefer_fit' in a:
+            if self.fit.fresh(self.s,now) and not self.fit.held and not self.fit.motion and now>=self.fit.rest_until:
+                a['prefer_fit']=list(self.fit.offsets)
+            else:
+                del a['prefer_fit']
+        ui=self.device.current(now)
+        t=self.s.get('phoneTask') or {}
+        held=t.get('status') in ('blocked','waiting','cancelled') and t.get('request',0)>=self.owner_read()
+        if (ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual
+                and not held and not t.get('proof')):
+            a['phone']=android.targets(ui)
+        if 'text' in a:
+            # Conversation is turn-based. Let the other person reply before
+            # a new spontaneous check-in. Incoming messages lift this immediately.
+            last=self.db.execute('SELECT sender,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
+            if last and last[0]=='resident' and now-last[1]<self.followup_seconds:
+                a.pop('text')
+            if self.latest()>self.s['readThrough']: a.pop('text',None)
+            else: a.pop('read',None)
+        return a
+
+    def phone_instruction(self,t):
+        """Only an acknowledged owner message can direct emulator controls."""
+        if not t or not 0<t.get('request',0)<=self.s['readThrough']:return ''
+        row=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(t['request'],)).fetchone()
+        return row[0] if row else ''
+
+    def style(self,data,now,*,cycle=None):
+        """Apply owner controls directly, or start a validated physical gesture."""
+        with self.lock,self.db:
+            if not self.s['silk']:
+                raise ValueError('These controls require the Silk model')
+            if not isinstance(data,dict):
+                raise ValueError('Supply a look or a styling action')
+            self.tick(now)
+            current=(self.s['activity'] or {}).get('action')
+            if 'action' not in data:
+                patch=appearance_patch(self.s,data)
+                if (current in roll.CAPTURES or
+                        current=='express' and 'expression' in patch or
+                        current in ('apply','remove') and patch.keys() & set(COSMETIC_FIELDS)):
+                    raise ValueError('Wait for the current capture or styling action to finish')
+                if any(self.s[k]!=v for k,v in patch.items()):
+                    self.s.update(patch)
+                    self.s['roomRevision']=uuid.uuid4().hex
+                    self.frame_seen=self.frame_action=None
+                    self.persist()
+                return dict(ok=True,roomRevision=self.s['roomRevision'])
+            action=data['action']
+            if action not in (*STYLE_ACTIONS,*PRACTICE,'move_object'):
+                raise ValueError('Choose a styling action')
+            allowed={'action','target'}
+            if action=='express': allowed.update(('faceChannels','expressionStrength'))
+            if action=='apply': allowed.add('makeupLayers')
+            if action in PRACTICE: allowed.add('seconds')
+            if action=='explore': allowed.update(('steps','joints','base','name'))
+            if action=='move_object': allowed.add('destination')
+            if data.keys()-allowed:
+                raise ValueError('Unexpected styling action fields')
+            if self.s['paused']:
+                raise ValueError('Resume the room to start a movement')
+            if current and current!='wait':
+                raise ValueError('Wait for the current action to finish')
+            if current=='wait':
+                # An invalid request must not interrupt the existing activity.
+                motion(self.s,data,now)
+                self.finish(now)
+            if cycle and not cycle.ready(self):
+                raise ValueError('The previous action is still settling')
+            uid=self.begin(data,now)
+            if cycle: cycle.record(self.s['activity'])
+            return dict(ok=True,actionId=uid)
+
+    def begin(self,d,now):
+        with self.lock,self.db:
+            s=self.s
+            if s['activity'] or s['paused']: raise ValueError('busy')
+            a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
+            if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
+            if a['action']=='prefer_fit':
+                a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
+            if a['action']=='text':
+                last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
+                if last and last[0]=='resident' and last[1]==a['text'] and now-last[2]<3600:
+                    raise ValueError('already sent that message')
+            if a['action']=='text' and d.get('attach') and not s['photoId']:
+                raise ValueError('take a photo before attaching one')
+            if a['action']=='phone_result':
+                tasks.valid_result(s['phoneTask'],d,self.device.current(now))
+            if a['action']=='phone':
+                task=s.get('phoneTask')
+                if self.latest()>s['readThrough']:raise ValueError('Read the new phone instruction first')
+                ui=self.device.current(now)
+                running=task and task['status']=='active' and (task.get('directed') or
+                    (task.get('routine') or {}).get('kind')=='browse')
+                if a['target']=='compose' and not (running and task.get('routine')):
+                    raise ValueError('Choose one synced capture with a TikTok routine')
+                if running:
+                    if task.get('routine'):
+                        tiktok.authorize(task,ui,a,now,self.db)
+                    elif a['approval'] and android.instructed(ui,a,task,self.phone_instruction(task)):
+                        a['approval']=''
+                    if not a['approval']:
+                        a['duration']=.4 if a['target'] in ('tap','back','home','open','enter') else .7
+                        a['ownerRequest']=task['request'] or task['id']
+                if a['approval']:
+                    # Refuse this candidate only. The planner can choose another
+                    # route immediately without parking a gesture or waiting on a person.
+                    raise ValueError('Choose a different control within the current phone objective.')
+                if task and task.get('uncertainInput') and tasks.input_key(a,ui)==task['uncertainInput']:
+                    raise ValueError('Inspect the result instead of repeating an uncertain input.')
+            # An incidental note from a model cannot derail a phone command.
+            # Phone outcomes are recorded from the receipt in tasks.learn.
+            note=None if a['action'] in ('phone','phone_result') else self.vault.apply(d,now)
+            if note: a['noteResult']=note
+            if a['action']=='pose' and d.get('limitedAxes'):
+                a['limitedPose']=True
+            tasks.begin(s,d,a,self.device.current(now),now)
+            if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
+            s['turns']+=1
+            s['activity']=a
+            self.fit.tick(s,now)  # A new grasp or support pose takes priority.
+            s["lastStarted"]={"id":a["id"],"action":a["action"]}
+            intent=d.get('intent')
+            if isinstance(intent,str) and intent.strip(): s['intent']=intent[:220]
+            self.persist()
+            return a['id']
+
+    def comfort_turn(self,now,cycle=None):
+        # The foreground keeps its BPMN choice, receipt, duration and intent.
+        # A small reflex only borrows the free hand of the live rig.
+        with self.lock:
+            s=self.s
+            plan=self.fit.plan(s,now)
+            if (not plan or self.device.manual or
+                    (not s['activity'] and self.latest()>s['readThrough']) or
+                    (s['phoneHeld'] and self.device.current(now) and
+                     (self.device.await_next or (s.get('phoneTask') or {}).get('proof')))):
+                return False
+            self.fit.begin(s,now,plan)
+            return True
+
+    def finish(self,now,error=None):
+        s=self.s
+        a=s['activity']
+        previous_read=s['readThrough']
+        if a['action']=='change':
+            self.fit.cancel(now)
+            self.fit=comfort.Fit(self.fit.history)
+        elif a['action']=='prefer_fit':
+            self.fit.for_wear.pop(a['target'],None)
+            self.fit.cooldown.pop(a['target'],None)
+            self.fit.misses.pop(a['target'],None)
+            self.fit.release(now)
+        elif a['action']=='adjust':
+            self.fit.release(now)
+            # A deliberate sleeve roll or cuff pull should stay in place.
+            self.fit.expect_adjustment(s,a,now)
+        if error:
+            s['last']=s['activity']['action']+' failed — '+error
+        else:
+            s['last']=reduce_motion(s,now)
+            if s['activity'].get('failure'):
+                # A failed trial still has a measured endpoint and feedback.
+                error=s['activity']['failure']
+                s['last']=s['activity']['action']+' failed — '+error
+            if s['activity'].get('limitedPose'):
+                s['last']+=' (joint limits applied)'
+            if a['action'] in ('groom','hair') or 'groom' in a:
+                # The last observation predates release. Wait for the solved
+                # drape with the new revision before reporting placement.
+                self.hair_sample=None
+            if ('groom' in a or s['activity']['action'] in ('style_room', 'switch_lamp','ring_light')
+                    or (s.get('silk') and s['activity']['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
+                s['roomRevision'] = s['activity']['id']
+                self.frame_seen = self.frame_action = None
+        # The readable journal may use a display label such as "Android
+        # browse". Bind workflow completion to the same durable ID instead.
+        a=s['activity']
+        s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
+        if a['action']=='read' and not error:
+            # One Android read may cover both speakers. Only a newly read
+            # owner message can create a phone task. Preserve its exact ID
+            # even if a coach message is the last bubble in this batch.
+            incoming=self.db.execute("""SELECT id,body FROM messages
+                WHERE sender='owner' AND id>? AND id<=? ORDER BY id DESC LIMIT 1""",
+                (previous_read,s['readThrough'])).fetchone()
+            if incoming:
+                anchor=self.inbox_context
+                if anchor and anchor['id']<=s['readThrough']:self.inbox_context=None
+                if anchor and anchor['id']!=incoming['id']:anchor=None
+                request_state=dict(s,readThrough=incoming['id'])
+                if tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                    s['phoneTask']=request_state.get('phoneTask')
+                    tasks.learn(s.get('phoneTask'),self.vault,now)
+        if tasks.finish(s,a,now,error):
+            tasks.learn(s.get('phoneTask'),self.vault,now)
+        if not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
+            self.vault.episode('In my room',s['last'],now)
+        self.journal(now,s['last'])
+        if a['action'] in roll.CAPTURES:
+            self.db.execute('DELETE FROM shutter WHERE id=?',(a['id'],))
+            self.frame_recipe=self.frame_jpeg=None
+        s['activity']=None
+        self.persist()
+
+    def tick(self,now):
+        with self.lock,self.db:
+            s=self.s
+            dt=max(0,now-s['time'])
+            s['time']=now
+            a=s['activity']
+            if s['paused']: return
+            s['clock']+=dt
+            self.fit.tick(s,now)
+            t=s.get('phoneTask')
+            if t and t.get('proof') and now-t['proof']['at']>25:
+                tasks.block(t,now,'Waiting for a fresh screen after input.')
+                tasks.learn(t,self.vault,now)
+                self.persist()
+            if t and t['status']=='active' and not a and now-t['updated']>180:
+                tasks.block(t,now,'Replanning after no progress.')
+                tasks.learn(t,self.vault,now)
+                self.persist()
+            resting=a and a['action']=='sleep'
+            s['energy']=min(1,max(0,s['energy']+dt*(1/27000 if resting else -1/63000)))
+            if a and now>=a['start']+a['duration']:
+                if a['action'] not in PHONE: self.finish(now)
+                elif a['action']=='phone':
+                    timeout=300 if a['target']=='install' else 45
+                    if a.get('approval') and not a['issued']:
+                        self.finish(now,'Replan the old Android decision')
+                    elif now > a['start']+a['duration']+timeout:
+                        self.finish(now,'Android confirmation timed out. Check the screen.')
+                elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
+                elif not a['issued'] and (a['action'] not in roll.CAPTURES or (self.fresh(now) and self.frame_action==a['id'])):
+                    if a['action'] in roll.CAPTURES and self.frame_recipe and self.frame_recipe[0]==a['id']:
+                        a['recipe']=self.frame_recipe[1]
+                        if self.frame_jpeg:
+                            self.db.execute('INSERT INTO shutter VALUES(?,?)',(a['id'],self.frame_jpeg))
+                    a.update(issued=True,through=self.latest())
+                    self.persist()
+            if now-self.last_save>=5:
+                self.persist()
+                self.last_save=now
+
+    def pause(self,paused,now):
+        with self.lock,self.db:
+            self.tick(now)
+            if self.s['paused']==paused: return
+            a=self.s['activity']
+            if not paused and self.device.manual:
+                if self.device.manual['issued'] and now < self.device.manual['expires']:
+                    raise ValueError('Wait for Android to finish')
+                self.device.complete('Manual control ended')
+            if paused:
+                if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
+                self.fit.cancel(now)
+                self.fit.release(now)
+                tasks.interrupt(self.s.get('phoneTask'),now)
+                self.s['pauseTime']=now
+            else:
+                elapsed=max(0,now-self.s['pauseTime'])
+                if a:a['start']+=elapsed
+                t=self.s.get('phoneTask') or {}
+                if t.get('status')=='active':
+                    t['updated']=min(now,t['updated']+elapsed)
+                    if t.get('proof'):t['proof']['at']=min(now,t['proof']['at']+elapsed)
+            self.s['paused']=paused
+            self.persist()
+
+    def inbox(self,text,nonce,now,*,sender='owner'):
+        if sender not in ('owner','coach'):raise ValueError('invalid sender')
+        if not isinstance(text,str) or not 0<len(text.strip())<=2000 or len(text)>2000: raise ValueError('invalid message')
+        if not isinstance(nonce,str) or not 8<=len(nonce)<=120: raise ValueError('invalid message ID')
+        with self.lock,self.db:
+            key=sender+'/'+nonce
+            row=self.db.execute('SELECT id,body FROM messages WHERE nonce=?',(key,)).fetchone()
+            if row:
+                if row['body']!=text: raise ValueError('message conflict')
+                return row['id']
+            i=self.db.execute("INSERT INTO messages(sender,body,stamp,nonce) VALUES(?,?,?,?)",
+                              (sender,text,now,key)).lastrowid
+            a=self.s['activity']
+            if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
+            if sender=='coach':
+                # Coaching can wake the conversation but cannot replace a
+                # device request or take ownership of a pending gesture.
+                return i
+            if a and a.get('ownerRequest') and not a['issued']:
+                self.finish(now,'Owner interrupted before dispatch')
+            tasks.interrupt(self.s.get('phoneTask'),now)
+            # Reading returns Android to Room. Remember only content fingerprints
+            # from the prior screen, never interpret an unread instruction.
+            ui=self.device.current(now)
+            self.inbox_context=None
+            if ui and ui['package'] in tiktok.nav.TIKTOK:
+                self.inbox_context=dict(id=i,package=ui['package'])
+                for kind in ('like','save','follow'):
+                    self.inbox_context[kind]=tiktok.feed.bind(dict(kind=kind),ui).get('item')
+            self.persist()
+            return i
+
+    def thread(self,read_only=False):
+        top=self.s['readThrough'] if read_only else 2**62
+        rows=self.db.execute("""SELECT id,sender,body,stamp,photo FROM messages
+                WHERE sender='resident' OR id<=? ORDER BY id DESC LIMIT 60""",(top,)).fetchall()
+        return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],'photo':bool(r[4])} for r in reversed(rows)]
+
+    def coach_thread(self):
+        first=self.db.execute("SELECT min(id) FROM messages WHERE sender='coach'").fetchone()[0]
+        if first is None:return []
+        return [{k:m[k] for k in ('id','from','text','time')} for m in self.thread() if m['id']>=first]
+
+    def phone_goal(self,data,now):
+        with self.lock,self.db:
+            self.tick(now)
+            t=self.s.get('phoneTask')
+            a=self.s['activity']
+            if data.get('action')=='tiktok':
+                ui=self.device.current(now)
+                if (self.s['paused'] or self.device.manual or self.device.await_next
+                        or self.latest()>self.s['readThrough'] or (a and a['action'] in PHONE|{'phone_result'}
+                        and (a['action']!='phone' or a['issued']))):
+                    raise ValueError('Android is currently handling another input.')
+                if not ui or ui['sensitive']:raise ValueError('Check the Android display first.')
+                r=tiktok.shortcut(data.get('routine'))
+                if tiktok.current_item(r):
+                    if data.get('view')!=ui['view']:raise ValueError('The visible TikTok changed. Check it first.')
+                    r=tiktok.feed.bind(r,ui)
+                if t and t.get('routine') and t['status']=='active' and all(
+                        t['routine'].get(k)==v for k,v in r.items()):
+                    return  # coalesce duplicate clicks while this request is underway
+                t=tasks.start_routine(self.s,r,ui,self.db,now,viewer=True)
+                if a and a['action']=='phone':self.finish(now,'Replaced by newer owner shortcut')
+                if a and a['action'] in ('wait','sleep'):self.finish(now)
+                tasks.learn(t,self.vault,now)
+                self.persist()
+                return
+            if not t or data.get('id')!=t['id'] or data.get('action')!='cancel':
+                raise ValueError('Expired phone objective')
+            if t['status'] in ('done','cancelled'): raise ValueError('Goal finished')
+            tasks.update(t,now,'cancelled','Cancelled by owner')
+            t.pop('proof',None)
+            t['request']=self.s['readThrough']
+            if a and a.get('goalId')==t['id'] and not a['issued']: self.finish(now,'Owner cancelled')
+            if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
+            tasks.learn(t,self.vault,now)
+            self.persist()
+
+    def manual(self, data, now):
+        with self.lock:
+            if not self.s['paused']: raise ValueError('Use Take control for manual gestures')
+            self.device.queue(data,now)
+
+    def handset(self, data, now):
+        # The app and the device have independent heartbeats. Only the
+        # sidecar can pull gestures. An issued touch must never be replayed.
+        with self.lock,self.db:
+            self.tick(now)
+            dev=self.device
+            dev.update(data,now)
+            a=self.s['activity']
+            t=self.s.get('phoneTask')
+            stale=(t and t['status']=='blocked' and
+                   t.get('reason')=='No recent progress. Check the phone and resume when ready.')
+            if (t and (t.get('status')=='active' or stale) and 'directed' not in t and not a
+                    and t.get('request')==self.owner_read() and self.s['readThrough']==self.latest() and not self.s['paused']
+                    and not t.get('proof') and not dev.ui['sensitive']):
+                # Upgrade an in-flight legacy objective from its original
+                # read receipt. Never restore a declined, issued or parked tap.
+                trial=dict(self.s,phoneTask=None)
+                if tasks.request(trial,self.phone_instruction(t),now,dev.ui):
+                    route=trial.get('phoneTask') or {}
+                    if route.get('routine'):
+                        route={}  # Never upgrade old phone goals into authority to run an effect.
+                    if stale and route.get('mode')=='profile_setup' and t.get('device')==dev.ui['device']:
+                        tasks.resume(t,now)
+                    for key in ('directed','mode','kind','goal','package','profile','queryProof','tab','reverse','navigation'):
+                        if key in route and route[key]: t[key]=route[key]
+                t.setdefault('directed',False)
+                self.persist()
+            if (not self.s['paused'] and (not a or a['action'] not in PHONE|{'phone_result'})
+                    and self.latest()==self.s['readThrough'] and tasks.inspect(t,dev.ui,now)):
+                if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
+                    self.finish(now)
+                tasks.learn(t,self.vault,now)
+                self.persist()
+            if self.s['paused']:
+                a=dev.manual
+            elif a and a['action'] in NATIVE:
+                if dev.ui['package'] != android.ROOM: return dict(command=dict(action='return'))
+                return dict(command=None)
+            if a and a['action']=='phone' and not a['issued']:
+                manual=a is dev.manual
+                if dev.ui.get('blocked')=='unavailable' and a['target'] not in ('back','home'):
+                    return dict(command=None)
+                if not android.rebind(a,dev.ui):
+                    if manual: dev.complete('Screen changed. Try again.')
+                    else: self.finish(now,'Android view changed. Look again.')
+                elif not a['approval'] and (manual or now>=a['start']+a['duration']):
+                    a['issued']=True
+                    if not manual: self.persist()
+                    return dict(command=dev.dispatch(a))
+            return dict(command=None)
+
+    def phone(self,now):
+        with self.lock:
+            self.phone_seen=now
+            self.tick(now)
+            a=self.s['activity']
+            cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] and a['action'] in NATIVE else None
+            # Android owns the shutter and confirms the recorded interval's
+            # poster. The full video is produced from the room simulation.
+            if cmd and cmd['action']=='video': cmd['action']='photo'
+            if cmd and cmd["attach"]: cmd["photoId"]=self.s["photoId"]
+            return dict(messages=self.thread(),command=cmd)
+
+    def ack(self,data,now,image=None,source=None):
+        if not isinstance(data,dict) or not isinstance(data.get('id'),str) or type(data.get('ok'))!=bool:
+            raise ValueError('invalid acknowledgement')
+        if image is not None and (not image.startswith(b'\xff\xd8') or not image.endswith(b'\xff\xd9') or source not in ('camera2','renderer')):
+            raise ValueError('invalid camera data')
+        digest=hashlib.sha256(json.dumps([data,source],sort_keys=True).encode()+(image or b'')).hexdigest()
+        uid=data['id']
+        with self.lock,self.db:
+            self.tick(now)
+            old=self.db.execute('SELECT digest FROM receipts WHERE id=?',(uid,)).fetchone()
+            if old:
+                if old[0]!=digest: raise ValueError('receipt conflict')
+                return
+            manual=self.device.manual
+            if manual and manual['id']==uid and manual['issued'] and image is None:
+                self.device.complete(('Android accepted '+manual['target']) if data['ok'] else str(data.get('error','Declined'))[:160])
+                return
+            a=self.s['activity']
+            if not a or a['id']!=uid or not a['issued']: raise ValueError('expired command')
+            k=a['action']
+            if (image is not None)!=(k in roll.CAPTURES and data['ok']): raise ValueError('wrong receipt type')
+            if k=='video' and data['ok'] and (source!='renderer' or not a.get('recipe')):
+                raise ValueError('Video needs a room lens')
+            if source=='renderer' and a.get('recipe') and self.frame_jpeg and image!=self.frame_jpeg:
+                raise ValueError('Shutter frame mismatch')
+            if data['ok']:
+                if k=='text':
+                    if data.get('text')!=a['text']: raise ValueError('composer mismatch')
+                    self.db.execute("INSERT INTO messages(sender,body,stamp,photo,nonce) VALUES('resident',?,?,?,?)",
+                                    (a['text'],now,self.s['photoId'] if a['attach'] else None,uid))
+                elif k in roll.CAPTURES:
+                    self.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,image,source))
+                    if source=='renderer' and a.get('recipe'):
+                        roll.enqueue(self.db,uid,now,a['recipe'])
+                    self.s.update(photoId=uid,photoSource=source)
+                    self.db.execute('''DELETE FROM photos WHERE id != ? AND id NOT IN
+                                     (SELECT photo FROM messages WHERE photo IS NOT NULL)
+                                     AND id NOT IN (SELECT id FROM renders)''',(uid,))
+            if k=='phone':
+                self.device.await_next=True
+            self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
+            self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160])
+
+    def snapshot(self,now):
+        with self.lock:
+            s=self.s
+            p=sample(s,s['pauseTime'] if s['paused'] else now)
+            if s['portrait']: p['wardrobe']=performance.WARDROBE.copy()
+            if s['silk']:
+                p['repertoire']=repertoire.summary(s)
+                p['objectNames']=objects(p)
+                p['movements']=repertoire.choices(s)
+                p['expressionNames']=list(EXPRESSIONS)
+                p['adjustments']=performance.adjustments(p['outfit'])
+                if self.fit.motion:
+                    p['fitMotion']=self.fit.sample(now)
+            p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
+                     available=self.choices(now) if not s['activity'] else {})
+            return p
+
+    def appearance(self,now):
+        with self.lock:
+            return dict(clothingFit=self.fit.observe(self.s,now),hairFit=appearance.hair(self,now))
+
+    def observe(self,now):
+        with self.lock:
+            p=self.snapshot(now)
+            if p['silk']:
+                p['graspSkills']=deepcopy(self.s['graspSkills'])
+                p['ringLightGuide']=ring_light.GUIDE
+            p.update(self.appearance(now))
+            p.pop('movements',None)
+            p.pop('motionTrack',None)
+            p.pop('grip',None)
+            strokes=p.pop('makeupStrokes',None)
+            p.pop('makeupStrokesTarget',None)
+            if strokes: p['makeupStrokeCount']=len(strokes)
+            p.pop('roomRevision')
+            p.pop('handset',None)
+            ui=self.device.current(now)
+            if ui and 'phone' in p['available']:
+                p['android']={k:v for k,v in ui.items() if k not in ('view','surface')}
+            visible=[]
+            layout=places(p)
+            for name,(x,z,h) in layout.items():
+                dx,dz=x-p['x'],z-p['z']
+                if math.hypot(dx,dz)<.2 or abs(angle(math.atan2(dx,dz)-p['yaw']))<.84:
+                    visible.append(name)
+            p['view']=visible
+            p['localTime']=datetime.fromtimestamp(now).astimezone().isoformat(timespec='minutes')
+            p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
+            p['conversation']=self.thread(True)[-16:]
+            p['ownerReadThrough']=self.owner_read()
+            task=self.s.get('phoneTask') or {}
+            if task:
+                p['phoneTask']['recent']=task.get('history',[])
+                p['phoneTask']['checking']=bool(task.get('proof'))
+                if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
+                    if not task.get('viewer'):p['phoneTask']['requestText']=self.phone_instruction(task)
+                    for key in ('mode','directed','profile','tab','reverse','navigation'):
+                        if key in task:p['phoneTask'][key]=json.loads(json.dumps(task[key]))
+            # Index only authored notes and milestones. The incoming message
+            # becomes a query only after Android acknowledges the read.
+            words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from'] in ('owner','coach')]
+            query=' '.join([*words[:1],task.get('goal',''),p['intent'],*words[1:]])
+            p['memories']=self.vault.recall(query)
+            here=min(layout,key=lambda n:math.hypot(layout[n][0]-p['x'],layout[n][1]-p['z']))
+            p['near']=here
+            p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])
+            p['phoneLocation']='in hand' if p['phoneHeld'] else ('at '+str(p['objects']['phone'][:3]) if 'phone' in p.get('objects',{}) else 'on vanity')
+            if ring_light.mounted(p): p['phoneLocation']='mounted on the ring light'
+            latest=p.pop('photoId')
+            p['photoReady']=bool(latest)
+            media=roll.items(self.db,latest) if latest else None
+            if media:
+                p['latestMedia']={k:media[k] for k in ('kind','lens','status','phone')}
+            p['notification']='No unread texts'
+            if p['unread']:
+                senders={r[0] for r in self.db.execute("""SELECT DISTINCT sender FROM messages
+                         WHERE id>? AND sender IN ('owner','coach')""",(p['readThrough'],))}
+                who='owner and Routine Coach' if len(senders)>1 else ('Routine Coach' if 'coach' in senders else 'owner')
+                step='Unmount the phone' if ring_light.mounted(p) else 'Hold the phone'
+                p['notification']='Unread message from '+who+'. '+step+' and read.'
+            p['phoneService']='available' if p['online'] else 'offline, cannot text or read now'
+            return p

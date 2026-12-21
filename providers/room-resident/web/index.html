@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#241f22">
+<title>The room · Biome</title>
+<!-- ROOM_STYLE -->
+</head>
+<body>
+<main id="load-error" hidden role="alert" style="margin:20vh auto;width:min(84vw,320px)">
+  <i class="mark"></i>
+  <h1>The room couldn’t load</h1>
+  <p style="margin:16px 0">Room didn’t start. Check that you’re on the Mac’s Wi-Fi and reload.</p>
+  <button class="selected" onclick="location.reload()">Reload room</button>
+</main>
+<main id="login" hidden><form id="unlock" method="post"><i class="mark"></i><h1>The room</h1><label>Pairing code or private access key<input type="password" name="key" required autocomplete="current-password"></label><button>Open</button><small id="error"></small></form></main>
+<main id="home" hidden>
+<header>
+  <i class="mark"></i><h1>The room</h1><span id="time"></span>
+  <div id="silk-tools" hidden>
+    <button id="fabric-toggle" aria-pressed="false" aria-controls="fabric-plane" title="Drag clothing to adjust the fit">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m8 3-6 3-1 5 5 1v9h12v-9l5-1-1-5-6-3a4 4 0 0 1-8 0Z"/><path d="M6 17q3-1.5 6 0t6 0"/></svg>
+      Fabric
+    </button>
+    <button id="style-toggle" aria-expanded="false" aria-controls="style-panel">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h9m6 0h3"/><circle cx="10" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+      Style
+    </button>
+  </div>
+  <button id="pause">Take control</button>
+</header>
+<div id="workspace">
+<section id="world" aria-label="Live bedroom">
+<canvas id="view"></canvas>
+<img id="observer" alt="Live view of the room" draggable="false" hidden>
+<div id="fabric-plane" hidden><span id="fabric-pin" hidden></span></div>
+<p id="world-status" role="status" hidden></p>
+<nav aria-label="Camera"><button class="selected" data-view="room">Room</button><button data-view="follow">Follow</button><button data-view="eyes">Her view</button><button data-view="phone">Phone lens</button></nav>
+<div class="caption"><span id="action"></span><span id="detail"></span></div>
+<div id="fabric-hint" hidden><span id="fabric-status" role="status"></span><button id="fabric-done">Done</button></div>
+</section>
+<aside>
+<section id="style-panel" hidden aria-labelledby="style-title">
+  <div id="style-bar">
+    <h2 id="style-title">Style</h2>
+    <button id="look-save" title="Download expression and makeup as JSON">Save look</button>
+    <button id="look-load" title="Load an expression and makeup file">Load look</button>
+    <input id="look-file" type="file" accept=".json,application/json" hidden>
+    <button id="style-close" aria-label="Close style panel">×</button>
+  </div>
+  <div id="style-pages" role="group" aria-label="Style settings">
+    <button data-style="clothes" aria-pressed="true">Wardrobe</button>
+    <button data-style="expression" aria-pressed="false">Expression</button>
+    <button data-style="makeup" aria-pressed="false">Makeup</button>
+    <button data-style="practice" aria-pressed="false">Practice</button>
+  </div>
+  <div id="style-options">
+    <div id="style-clothes">
+      <p id="style-help"></p>
+      <h3>Outfit</h3><div class="style-choices" id="outfits"></div>
+      <h3>Hair</h3><div class="style-choices" id="hairstyles"></div>
+      <h3>Ask her to adjust</h3><div class="style-choices" id="adjustments"></div>
+      <button id="fit-now">Adjust fabric by hand</button>
+    </div>
+    <div id="style-expression" hidden>
+      <label class="style-row">Expression <select id="expression-name"></select></label>
+      <label class="style-amount">Intensity <input type="range" id="expression-strength" min="0" max="100"><output for="expression-strength"></output></label>
+      <details id="face-details"><summary>Fine adjustments</summary><div id="face-sliders"></div></details>
+      <button id="expression-reset">Reset expression</button>
+    </div>
+    <div id="style-makeup" hidden>
+      <div id="looks" class="style-choices"></div>
+      <h3>Ask her to do her makeup</h3>
+      <div id="self-makeup" class="style-choices">
+        <button value="coral">Coral</button><button value="berry">Berry</button><button value="none">Remove</button>
+      </div>
+      <h3>Fine adjustments</h3>
+      <div id="cosmetics"></div>
+      <div id="makeup-brush"></div>
+    </div>
+    <div id="style-practice" hidden>
+      <p id="practice-status" role="status"></p>
+      <form id="perform-movement">
+        <label class="style-row">Movement <select id="movement-list"></select></label>
+        <button type="submit">Perform</button>
+      </form>
+      <h3>Create and remember</h3>
+      <form id="learn-movement">
+        <label class="style-row">Explore <select id="movement-type">
+          <option value="yoga pose">Yoga pose</option><option value="yoga routine">Yoga routine</option>
+          <option value="gymnastics pose">Gymnastics pose</option><option value="gymnastics routine">Gymnastics routine</option>
+        </select></label>
+        <input id="movement-name" aria-label="Optional movement name" maxlength="40" placeholder="Name or let her choose" autocomplete="off">
+        <button type="submit">Try &amp; save</button>
+      </form>
+      <h3>Move an object</h3>
+      <form id="move-object">
+        <label class="style-row">Item <select id="object-list"></select></label>
+        <label class="style-row">Place <select id="object-destination">
+          <option value="">A nearby spot</option><option value="vanity">Vanity</option>
+          <option value="bed">Bed</option><option value="bench">Bench</option><option value="rug">Rug</option>
+          <option value="floor">Floor</option><option value="door">By the door</option>
+          <option value="window">By the window</option>
+        </select></label>
+        <button type="submit">Move</button>
+      </form>
+    </div>
+  </div>
+  <p id="style-status" role="status"></p>
+</section>
+<div class="tabs">
+  <button class="selected" data-tab="thread" aria-pressed="true">Messages</button>
+  <button data-tab="display" aria-pressed="false">Android</button>
+  <button data-tab="roll" aria-pressed="false">Gallery</button>
+  <button data-tab="memory" aria-pressed="false">Memory</button>
+  <button data-tab="info" aria-pressed="false">Activity</button>
+</div>
+<section id="thread">
+<div id="conversation" role="log" aria-label="Room messages" aria-live="polite"></div>
+<div id="receipt"></div>
+<form id="compose"><textarea rows="1" placeholder="Message the room…" aria-label="Message the room" maxlength="2000" required></textarea><button aria-label="Send message">↑</button></form>
+</section>
+<section id="display" hidden aria-label="Android handset">
+<div class="phone-status"><span id="foreground">Android</span><span id="device-kind"></span></div>
+<div id="play-setup" hidden>
+  <button id="play-review" aria-haspopup="dialog">Set up Google Play</button>
+  <p id="play-state" role="status"></p>
+</div>
+<div id="phone-progress" hidden>
+  <span id="phone-state"></span>
+  <button id="phone-stop" type="button" hidden>Stop task</button>
+</div>
+<div id="glass"><img id="screen" draggable="false" hidden alt="Live Android screen"><p id="disconnected">Waiting for the Android display</p></div>
+<p id="phone-result" role="status"></p>
+<div id="manual" hidden>
+  <div class="phone-row">
+    <button data-key="back">Back</button><button data-key="home">Home</button><button data-key="recent">Recent</button>
+    <button id="tools" aria-expanded="false" aria-controls="phone-tools">Tools</button>
+  </div>
+  <form id="phone-tools" hidden autocomplete="off">
+    <div class="phone-row">
+      <select id="phone-mode" aria-label="Action">
+        <option value="type">Type text</option><option value="open">Open app</option>
+        <option value="install">Install app</option><option value="browse">Open link</option>
+        <option value="search">Search Play</option><option value="store">Play listing</option>
+      </select>
+      <button type="button" data-key="delete">Delete</button><button type="button" data-key="enter">Enter</button>
+    </div>
+    <div class="phone-row">
+      <input id="phone-value" aria-label="Text for Android" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" required>
+      <select id="packages" hidden aria-label="App package"></select>
+      <button id="run-phone">Type</button>
+    </div>
+  </form>
+</div>
+<details id="tiktok" hidden>
+  <summary>TikTok <small>Quick actions</small></summary>
+  <div id="tt-controls">
+    <p id="tt-status" role="status"></p>
+    <div class="phone-row">
+      <select id="tt-feed" aria-label="TikTok feed"><option>For You</option><option>Following</option></select>
+      <input id="tt-count" type="number" min="1" max="30" value="5" aria-label="Videos to watch" inputmode="numeric" required>
+      <button type="button" id="tt-browse">Browse</button>
+    </div>
+    <div class="phone-row" id="tt-current" role="group" aria-label="On screen" hidden>
+      <button type="button" data-tt-current="like" aria-label="Like this video">Like</button>
+      <button type="button" data-tt-current="save" aria-label="Save this video to favorites">Save</button>
+      <button type="button" data-tt-current="follow" aria-label="Follow this creator">Follow</button>
+    </div>
+    <div class="phone-row">
+      <input id="tt-query" type="search" maxlength="100" autocomplete="off" autocapitalize="none" enterkeyhint="search" aria-label="Search TikTok or enter a handle" placeholder="Topic or @creator">
+      <button type="button" id="tt-search">Search</button>
+    </div>
+    <button type="button" id="tt-follow" hidden></button>
+    <details id="tt-create" hidden>
+      <summary>Create from Gallery</summary>
+      <div class="phone-row">
+        <select id="tt-media" aria-label="Synced photo or video"></select>
+        <button type="button" id="tt-refresh" aria-label="Refresh synced photos and videos">↻</button>
+      </div>
+      <p id="tt-media-status" role="status"></p>
+      <div class="phone-row" id="tt-selected" hidden>
+        <img alt="Selected TikTok media" id="tt-preview">
+        <input type="text" id="tt-caption" maxlength="100" placeholder="Caption (optional)" aria-label="Caption for TikTok" autocomplete="off">
+      </div>
+      <div class="phone-row">
+        <button type="button" id="tt-draft" disabled>Save draft</button>
+        <button type="button" id="tt-post" disabled>Post to TikTok</button>
+      </div>
+    </details>
+  </div>
+</details>
+</section>
+<section id="roll" aria-labelledby="roll-title" hidden>
+  <div id="roll-head">
+    <h2 id="roll-title">Camera roll</h2>
+    <button id="roll-refresh" aria-label="Refresh camera roll">↻</button>
+  </div>
+  <p id="roll-status" role="status"></p>
+  <div id="roll-empty" hidden>
+    <svg width="56" height="56" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+      <rect x="9" y="15" width="31" height="34" rx="5" transform="rotate(-11 24 32)"/>
+      <rect x="17" y="7" width="32" height="37" rx="5" fill="#282326"/>
+      <path d="m17 34 8-9q2-2 4 0l4 4 5-6q2-2 4 0l7 8"/><circle cx="27" cy="17" r="3.4"/>
+    </svg>
+    <p>Her photos and videos will appear here.</p>
+    <small>Ask her for a selfie in Messages.</small>
+  </div>
+  <div id="roll-grid"></div>
+</section>
+<section id="memory" aria-label="Her private memory" hidden>
+  <div class="note-header">
+    <div class="note-tools">
+      <button id="note-back" aria-label="Back to previous notes" hidden>←</button>
+      <input type="search" id="note-query" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Search her memory" placeholder="Search her memory">
+      <button id="note-refresh" aria-label="Refresh notes">↻</button>
+    </div>
+    <button id="note-new" type="button">Add memory</button>
+    <p id="note-status" role="status"></p>
+  </div>
+  <div id="notes"></div>
+</section>
+<section id="info" hidden><dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small></section>
+</aside>
+</div>
+</main>
+<dialog id="note-dialog" aria-labelledby="note-editor-title">
+    <form id="note-editor">
+      <h2 id="note-editor-title" tabindex="-1" autofocus>Edit memory</h2>
+      <div class="note-fields">
+      <label for="note-title">Title</label>
+      <input id="note-title" maxlength="96" required autocomplete="off">
+      <label for="note-kind">Type</label>
+      <select id="note-kind">
+        <option value="fact">Fact</option><option value="person">Person</option>
+        <option value="preference">Preference</option><option value="project">Project</option>
+        <option value="goal">Goal</option><option value="skill">Skill</option><option value="episode">Episode</option>
+      </select>
+      <label for="note-body">Memory</label>
+      <textarea id="note-body" maxlength="700" rows="4" required></textarea>
+      <details id="note-conflict" hidden><summary>Current saved memory</summary><p></p></details>
+      </div>
+      <p id="note-edit-status" role="status"></p>
+      <div class="note-actions">
+        <button id="note-save" type="submit">Save</button>
+        <button id="note-cancel" type="button">Cancel</button>
+        <button id="note-archive" type="button" hidden>Archive</button>
+      </div>
+    </form>
+</dialog>
+<dialog id="media-dialog" aria-labelledby="media-title">
+  <div id="media-top">
+    <div>
+      <h2 id="media-title"></h2>
+      <p id="media-date"></p>
+    </div>
+    <button id="media-zoom" aria-pressed="false" hidden>Actual size</button>
+    <button id="media-close" aria-label="Close viewer" autofocus>×</button>
+  </div>
+  <div id="media-stage">
+    <img id="media-photo" alt="" hidden>
+    <video id="media-video" controls playsinline hidden></video>
+    <p id="media-placeholder"></p>
+  </div>
+  <div id="media-bottom">
+    <div id="media-caption">
+      <div>
+        <p id="media-quality"></p>
+        <p id="media-meta"></p>
+      </div>
+      <a id="media-save" hidden>Download</a>
+      <button id="media-retry" hidden>Retry render</button>
+    </div>
+    <progress id="media-progress" aria-label="Rendering progress" hidden></progress>
+    <p id="media-status" role="status"></p>
+    <button id="media-refresh" hidden>Reload</button>
+  </div>
+</dialog>
+<dialog id="play-dialog" aria-labelledby="play-title">
+  <h2 id="play-title">Set up Google Play</h2>
+  <p>The Android SDK agreements cover development and testing. Review both agreements before continuing.</p>
+  <p>The emulator needs several GB on your Mac. It uses a new Android profile with normal network access and a separate Google sign-in. Your Docker phone stays active until checks pass, and its data is preserved.</p>
+  <pre id="play-terms" tabindex="0" aria-label="Android SDK agreements"></pre>
+  <p id="play-error" role="alert"></p>
+  <label><input id="play-accept" type="checkbox" autocomplete="off" disabled>
+    <span>I accept both SDK agreements and authorize installation and switchover</span>
+  </label>
+  <div class="phone-row">
+    <button id="play-close">Not now</button>
+    <button id="play-install" disabled>Install and switch</button>
+  </div>
+</dialog>
+<script type="text/plain" id="room-bundle"><!-- ROOM_APP --></script>
+<script>
+  async function bootRoom(){
+    const source=document.getElementById('room-bundle');
+    const url=URL.createObjectURL(new Blob([source.textContent],{type:'text/javascript'}));
+    source.remove();
+    const map=document.createElement('script');
+    map.type='importmap';
+    map.textContent=JSON.stringify({imports:{three:url}});
+    document.head.append(map);
+    await import('three');
+  }
+  bootRoom().catch(()=>{document.getElementById('load-error').hidden=false});
+</script>
+</body></html>

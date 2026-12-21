@@ -1,0 +1,893 @@
+"""Private resident service. Run as a user, independently of the primary controller."""
+import argparse
+import hmac
+import hashlib
+import json
+import mimetypes
+import re
+import os
+import secrets
+import shutil
+import signal
+import struct
+import subprocess
+import tempfile
+import threading
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
+
+import appearance
+import brain
+import performance
+from browser_page import owner_page
+import camera_roll as roll
+import studio
+from play_setup import Setup
+from vault import NoteError
+from world import World, OUTFITS, COACH_PREFIXES, sample
+
+HERE=Path(__file__).resolve().parent
+DEFAULT=Path.home()/'.local/share/biome-room/data'
+CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+OBSERVER_LIMITS={'yaw':(-3.142,3.142),'pitch':(-1.5,1.5),'zoom':(.4,3),'aspect':(.45,2.5)}
+
+def camera_pose(controls):
+    return [controls[key] for key in OBSERVER_LIMITS]
+
+def live_motion(state):
+    """Sample the body under the world lock. Never send the full state or arbitrary targets."""
+    p=sample(state,state['pauseTime'] if state['paused'] else time.time())
+    fields=('x','z','yaw','clock','distance','moving','progress','action','posture','platform',
+            'outfit','hair','hairSet','phoneHeld','closetOpen','lamp','hour','makeup','paused','walkSegment',
+            'ringLight','ringPhoneMix')
+    pose={k:p[k] for k in fields if k in p}
+    if (p.get('grip') or {}).get('id')=='ring_light':
+        pose['grip']=p['grip']
+    if p['action'] in roll.CAPTURES:
+        pose['lens']=p['lens']
+    if p['action']=='walk' and 'hairMotion' in p and p['hairMotion']['target'] in appearance.groom_targets(p):
+        pose['hairMotion']=p['hairMotion']
+    if ((p['action']=='groom' and p['target'] in appearance.groom_targets(p))
+            or (p['action']=='change' and (p['target'] in OUTFITS or p['target'] in performance.OUTFITS))
+            or (p['action']=='hair' and p['target'] in ('HairBraid','HairLoose'))):
+        pose['target']=p['target']
+    return pose
+
+def token(data,name):
+    path=data/(name+'.token')
+    if not path.exists():
+        with path.open('x') as f:
+            path.chmod(0o600)
+            f.write(secrets.token_urlsafe(32))
+    result=path.read_text().strip()
+    if len(result)<24: raise ValueError('invalid '+name+' token')
+    return result
+
+class LiveView:
+    """One page's camera. All access is serialized by the resident world lock."""
+    def __init__(self,service):
+        self.service=service
+        self.last_turn=0
+        self.grip_generation=None
+        # Observer pixels belong only to the current owner view, never to
+        # the phone camera, model input, shutter records or saved world.
+        self.observer=None
+        self.observer_until=0
+        self.observer_since=0
+        self.last_observed=0
+        self.healthy_since=None
+        self.observer_window=8
+        self.frame_cursor=None
+        self.stream_token=None
+        self.observer_frame=None
+        # A delivery gap retains only context, never expired pixels.
+        self.observer_context=None
+        self.observer_ready=threading.Event()
+        self.observer_pose=None
+        self.observer_outfit=None
+
+    def owns_grip(self):
+        return (self.service.fabric and
+                self.service.fabric[0]['observer']==self.grip_generation)
+
+    def observer_demand(self):
+        now=time.monotonic()
+        if now>=self.observer_until:
+            self.observer=self.observer_frame=self.observer_context=None
+        elif self.observer_context:
+            at,revision,view=self.observer_context
+            if now-at>(8 if view else self.observer_window) or not self.service.observer_safe(revision,view):
+                self.observer_frame=self.observer_context=None
+            elif now-at>2:
+                self.observer_frame=None
+        if self.owns_grip() and (not self.observer or now>=self.service.fabric_until
+                or camera_pose(self.observer)!=json.loads(self.service.fabric[0]['pose'])
+                or self.service.fabric_look!=self.service.look()):
+            self.service.drop_fabric()
+        return self.observer
+
+    def observe(self,controls,*,wait=False):
+        if (controls.keys()!=OBSERVER_LIMITS.keys()|{'lens'} or
+                controls['lens'] not in ('room','follow','eyes','phone')):
+            raise ValueError('Invalid observer')
+        for key,(low,high) in OBSERVER_LIMITS.items():
+            if type(controls[key]) not in (int,float) or not low<=controls[key]<=high:
+                raise ValueError('Invalid observer control')
+        current=self.observer_demand()
+        # A drag changes the requested pose faster than a JPEG can arrive.
+        # Retain the generation while steering, but never cross camera lenses.
+        if not current or current['lens']!=controls['lens']:
+            if not current:self.observer_since=time.monotonic()
+            if self.owns_grip():self.service.drop_fabric()
+            self.observer_frame=self.observer_context=None
+            self.observer_ready.set()
+            self.observer_ready=threading.Event()
+            generation=secrets.token_hex(16)
+        else:
+            generation=current['id']
+        self.observer=dict(controls,id=generation)
+        self.grip_generation=generation
+        # Allow a full remote round trip plus a brief scheduler stall.
+        # The JPEG and interaction timeouts stay independent and short.
+        remote=wait and controls['lens'] in ('room','follow')
+        self.observer_until=time.monotonic()+((20 if self is not self.service else 10) if remote else 3)
+        self.service.studio_after=max(self.service.studio_after,self.observer_until+15)
+        # Only the per-page protocol can acknowledge a last-known still.
+        # Pixels still expire in two seconds and phone context in eight.
+        self.observer_window=(90 if self is not self.service else 20) if remote else 8
+        return self.observer_frame[3] if self.observer_frame else None
+
+    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None):
+        current=self.observer_demand()
+        if (not current or current['id']!=generation or
+                not self.service.observer_safe(revision,view)):
+            raise ValueError('Expired observer frame')
+        if pose is not None:
+            values=json.loads(pose) if len(pose)<=160 else None
+            if (not isinstance(values,list) or len(values)!=4 or
+                    any(type(v) not in (int,float) or not lo<=v<=hi
+                        for v,(lo,hi) in zip(values,OBSERVER_LIMITS.values()))):
+                raise ValueError('Invalid observer pose')
+            pose=json.dumps(values,separators=(',',':'))
+        self.observer_pose=pose
+        self.observer_outfit=outfit
+        self.observer_context=(time.monotonic(),revision,view)
+        if (self.healthy_since is None or self.last_observed<self.observer_since
+                or self.observer_context[0]-self.last_observed>2):
+            self.healthy_since=self.observer_context[0]
+        self.last_observed=self.observer_context[0]
+        self.service.observer_at=time.time()
+        self.observer_frame=(*self.observer_context,frame)
+        self.frame_cursor=generation+'.'+hashlib.sha256(frame).hexdigest()
+        self.observer_ready.set()
+        self.observer_ready=threading.Event()
+
+
+class Resident(LiveView):
+    # The inherited camera serves old clients without a per-page identifier.
+    def cameras(self):
+        for key,camera in list(self.viewers.items()):
+            if not camera.observer_demand():
+                camera.observer_ready.set()
+                del self.viewers[key]
+        self.observer_demand()
+        return [self,*self.viewers.values()]
+
+    def viewer(self,key):
+        if key is None:return self
+        if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{32}',key):
+            raise ValueError('Invalid viewer')
+        self.cameras()
+        if key not in self.viewers:
+            if len(self.viewers)>=4:raise ValueError('Too many open views')
+            self.viewers[key]=LiveView(self)
+        return self.viewers[key]
+
+    def camera_for(self,generation):
+        for camera in self.cameras():
+            if camera.observer and camera.observer['id']==generation:return camera
+        raise ValueError('Expired observer')
+
+    def render_demand(self):
+        active=[c for c in self.cameras() if c.observer]
+        if not active:return None
+        # A grip stays with its original solver until released or expired.
+        camera=next((c for c in active if c.owns_grip()),None)
+        if camera is None:camera=min(active,key=lambda c:c.last_turn)
+        camera.last_turn=time.monotonic()
+        return camera.observer
+
+    def __init__(self,data):
+        self.data=data
+        data.mkdir(exist_ok=True,parents=True,mode=0o700)
+        self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
+        self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
+        self.portrait = None
+        model=data/'models'/'portrait.gz'
+        manifest=model.with_suffix('.sha256')
+        if model.is_file() and manifest.is_file():
+            # The private archive includes executable rig code. Only load a
+            # release whose digest was enrolled separately on this machine.
+            digest=hashlib.sha256(model.read_bytes()).hexdigest()
+            if hmac.compare_digest(digest,manifest.read_text().strip()):
+                self.portrait=digest
+            else:
+                print('Portrait integrity check failed. Using prior wardrobe.',flush=True)
+        marker=model.with_name('silk.sha256')
+        self.silk=bool(self.portrait and marker.is_file() and
+                       hmac.compare_digest(self.portrait,marker.read_text().strip()))
+        marker=model.with_name('lips.sha256')
+        lip_rig=bool(self.silk and marker.is_file() and
+                     hmac.compare_digest(self.portrait,marker.read_text().strip()))
+        self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
+        self.epoch=0
+        self.stop=threading.Event()
+        self.screen=self.eye=None
+        self.frame=self.world.frame_jpeg
+        self.screen_view=None
+        self.screen_at=self.eye_at=0
+        self.eye_revision=None
+        super().__init__(self)
+        self.viewers={}
+        self.observer_at=0
+        self.studio_after=time.monotonic()+45
+        # One owner, one live grasp. Keep a start, the latest destination
+        # and a release until the renderer polls. Never journal pointer data.
+        self.fabric=[]
+        self.fabric_seq=0
+        self.fabric_until=0
+        self.fabric_hit=None
+        self.fabric_look=None
+        self.brain={'status':'off'}
+        self.sensing=False
+        self.rig='waiting'
+        self.cycle=None
+    def sense_ready(self):
+        if not self.sensing:return
+        w=self.world
+        # Allow the enrolled model to warm up once. During normal operation
+        # never wait on a camera, and never block another activity or input.
+        end=time.monotonic()+(3 if getattr(w,'fit_samples',0) else 14)
+        while not self.stop.is_set():
+            with w.lock:
+                now=time.time()
+                if w.s['paused'] or (w.fit.fresh(w.s,now) and
+                        appearance.hair(w,now)['status']=='measured'):
+                    return
+            if time.monotonic()>=end:return
+            self.stop.wait(.08)
+
+    def display(self,now):
+        ui=self.world.device.current(now)
+        if self.screen and now-self.screen_at<12:
+            if not self.screen_view or (ui and self.screen_view==ui['view'] and not ui['sensitive']):
+                return self.screen
+        return None
+
+    # The caller holds world.lock. A blank view means the renderer used no
+    # Android texture. A textured frame must still match the current safe UI.
+    def observer_safe(self,revision,view):
+        return revision==self.world.s['roomRevision'] and (
+            not view or (view==self.screen_view and self.display(time.time()) is not None))
+
+    def look(self):
+        s=self.world.s
+        return (s['roomRevision'],s['outfit'])
+
+    def fitting(self):
+        state=self.world.snapshot(time.time())
+        if state['action']=='change' and state['progress']>=.55:
+            return state['target']
+        return state['outfit']
+
+    def drop_fabric(self):
+        self.fabric=[]
+        self.fabric_hit=None
+        self.fabric_until=0
+        if self.world.fit.held:
+            self.world.fit.held=False
+            self.world.fit.release(time.time())
+
+    def handle_fabric(self,cmd,report=False):
+        self.cameras()
+        key=self.fabric[0]['observer'] if report and self.fabric else cmd.get('observer')
+        camera=self.camera_for(key)
+        current=camera.observer
+        if not self.silk or not current or current['lens'] not in ('room','follow'):
+            raise ValueError('No active clothing view')
+        start=self.fabric[0] if self.fabric else None
+        if report:
+            if (cmd.keys()!={'seq','hit','id'} or type(cmd['hit'])!=bool
+                or type(cmd['seq'])!=int or not start or cmd['seq']!=start['seq']
+                or cmd['id']!=start['id']):
+                raise ValueError('Unknown grip')
+            self.fabric_hit=dict(cmd)
+            return
+        fields={'phase','x','y','id','observer'}
+        if cmd.get('phase')=='start': fields.add('pose')
+        if (cmd.keys()!=fields
+                or cmd['phase'] not in ('start','move','end')
+                or current['id']!=cmd['observer']
+                or not isinstance(cmd['id'],str) or not re.fullmatch('[a-f0-9]{32}',cmd['id'])
+                or any(type(cmd[k]) not in (float,int) or not -1<=cmd[k]<=1 for k in ('x','y'))):
+            raise ValueError('Invalid clothing gesture')
+        if cmd['phase']=='start':
+            # Steering retains the last JPEG while its replacement is in
+            # flight. A pick must refer to the camera that drew those pixels.
+            if (not camera.observer_frame or not camera.observer_pose or
+                    cmd['pose']!=camera.observer_pose or
+                    json.loads(camera.observer_pose)!=camera_pose(current) or
+                    self.fitting()!=camera.observer_outfit or
+                    (start and cmd['id']==start['id'])):
+                raise ValueError('Expired clothing pick')
+            self.drop_fabric()
+            self.fabric_look=self.look()
+            self.world.fit.cancel(time.time())
+            a=self.world.s['activity']
+            if a and 'fitDelta' in a:
+                with self.world.db: self.world.finish(time.time(),'Viewer took the fabric')
+        elif not start or cmd['id']!=start['id'] or self.fabric[-1]['phase']=='end':
+            raise ValueError('Expired clothing grip')
+        elif cmd['phase']=='move':
+            del self.fabric[1:]
+        self.fabric_seq+=1
+        self.world.fit.release(time.time())
+        self.fabric.append(dict(cmd,seq=self.fabric_seq))
+        self.fabric_until=time.monotonic()+3
+
+    def clock(self):
+        export_at=0
+        while not self.stop.wait(.05):
+            self.world.tick(time.time())
+            if self.observer or self.viewers:
+                with self.world.lock: self.cameras()
+            if time.monotonic()>=export_at:
+                with self.world.lock: self.world.vault.export()
+                export_at=time.monotonic()+4
+    def wait_for_camera(self,started):
+        # Avoid two concurrent cold loads of the private rig. Let queued
+        # exports run even if the camera is unavailable for a long time.
+        if time.monotonic()-started>=150:return False
+        with self.world.lock:
+            if self.world.frame_seen is None:return True
+            return any(time.monotonic()<v.observer_until and v.observer_frame is None
+                       for v in [self,*self.viewers.values()])
+
+    def camera_busy(self,*,running=False):
+        # An open socket renews studio_after on every poll. Permit a start
+        # once all active feeds have delivered fresh frames for 15 seconds.
+        with self.world.lock:
+            now=time.monotonic()
+            if not running and now>=self.studio_after:return False
+            live=[c for c in self.cameras() if now<c.observer_until]
+            if running:
+                return any(now-max(c.observer_since,c.last_observed)>5 for c in live)
+            return not live or any(c.healthy_since is None or now-c.last_observed>2
+                or now-max(c.healthy_since,c.observer_since)<15 for c in live)
+
+    def develop_offline(self):
+        started=time.monotonic()
+        while self.wait_for_camera(started):
+            if self.stop.wait(1):return
+        if not self.stop.is_set():studio.worker(self.world,self.data,self.stop,self.camera_busy)
+
+    def restart_camera(self,launched,now):
+        # A large model may need longer on a cold system. Keep the original
+        # watchdog once this browser has reported a frame.
+        last=max(self.world.frame_seen or 0,self.eye_at,self.observer_at)
+        if not last or last<launched:return now-launched>150
+        return now-last>65
+
+    def monitor(self,port):
+        exe=os.environ.get('CHROME') or (str(CHROME) if CHROME.exists() else shutil.which('chromium') or shutil.which('google-chrome'))
+        if not exe:
+            print('Chrome missing. No eye or camera service.',flush=True)
+            return
+        while not self.stop.is_set():
+            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']
+            # A surviving child from a previous release must not own the
+            # new renderer's singleton lock or inherit the new tab.
+            profile=tempfile.mkdtemp(prefix='render-session-',dir=self.data)
+            args=[exe,'--headless=new','--enable-gpu','--no-first-run','--no-default-browser-check',
+                  '--disable-background-timer-throttling','--disable-renderer-backgrounding',
+                  '--disable-backgrounding-occluded-windows','--disable-sync','--disable-extensions',
+                  '--user-data-dir='+profile,addr]
+            proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            launched=time.time()
+            try:
+                while not self.stop.wait(4) and proc.poll() is None:
+                    if self.restart_camera(launched,time.time()):break
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try: proc.wait(6)
+                    except subprocess.TimeoutExpired: proc.kill();proc.wait()
+                shutil.rmtree(profile,ignore_errors=True)
+            self.stop.wait(5)
+
+class Server(ThreadingHTTPServer):
+    daemon_threads=True
+    request_queue_size=32
+    def __init__(self,resident,port):
+        self.resident=resident
+        super().__init__(('127.0.0.1',port),Handler)
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None):
+        result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
+        self.send_response(status)
+        for k,v in [('Content-Type',mime),('Content-Length',str(len(result))),('Cache-Control','no-store'),
+                    ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
+                    ('Content-Security-Policy',"default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; worker-src 'self' blob:")]:
+            self.send_header(k,v)
+        if view: self.send_header('X-View',view)
+        if observer: self.send_header('X-Observer',observer)
+        if pose: self.send_header('X-Observer-Pose',pose)
+        self.end_headers()
+        self.wfile.write(result)
+    def body(self,limit=16384):
+        n=int(self.headers.get('Content-Length',-1))
+        if n<1 or n>limit: raise ValueError('body length')
+        raw=self.rfile.read(n)
+        if len(raw)!=n: raise ValueError('incomplete message')
+        return raw
+    def data(self,limit=16384):
+        obj=json.loads(self.body(limit))
+        if type(obj)!=dict: raise ValueError('object required')
+        json.dumps(obj,ensure_ascii=False).encode()
+        return obj
+    def file(self,root,name):
+        file=(root/name).resolve()
+        if root.resolve() not in file.parents or not file.is_file():
+            return self.reply(404,{'error':'missing file'})
+        return self.reply(200,file.read_bytes(),mimetypes.guess_type(name)[0] or 'application/octet-stream')
+    def media(self,w,uid,part,verb):
+        with w.lock:
+            item=roll.items(w.db,uid)
+            if not item:return self.reply(404)
+            if verb=='POST' and part=='retry':
+                if self.data()!={}:raise ValueError('Invalid retry')
+                with w.db:roll.retry(w.db,uid)
+                return self.reply()
+            if verb!='GET':return self.reply(403)
+            if not part:
+                roll.progress(w.db,self.server.resident.data,[item])
+                return self.reply(200,item)
+            if part=='preview' and item['status']!='ready':
+                row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
+                return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
+        if part not in ('preview','master') or item['status']!='ready':return self.reply(404)
+        path=roll.path(self.server.resident.data,item,part=='preview')
+        if not path.is_file() or path.is_symlink():return self.reply(404)
+        self.connection.settimeout(120)
+        with path.open('rb') as src:
+            self.send_response(200)
+            self.send_header('Content-Type','video/mp4' if path.suffix=='.mp4' else 'image/jpeg')
+            self.send_header('Content-Length',str(os.fstat(src.fileno()).st_size))
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Cache-Control','private, no-store')
+            self.end_headers()
+            shutil.copyfileobj(src,self.wfile)
+    def post_message(self,w,role,now):
+        obj=self.data()
+        if set(obj)!={'id','text'}:raise ValueError('Use only id and text')
+        # The original coaching client used the owner endpoint and a
+        # dedicated delivery namespace. A retry must retain its true source.
+        nonce=obj['id']
+        if role=='owner' and isinstance(nonce,str) and nonce.startswith(COACH_PREFIXES):
+            role='coach'
+        uid=w.inbox(obj['text'],nonce,now,sender=role)
+        return self.reply(200,dict(id=uid,sender=role))
+
+    def live_stream(self,camera,token,seconds):
+        """Only the newest safe JPEG. No queued images, never block the world on I/O."""
+        self.close_connection=True
+        self.connection.settimeout(5)
+        self.send_response(200)
+        self.send_header('Content-Type','application/x-room-stream')
+        self.send_header('Cache-Control','private, no-store, no-transform')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Connection','close')
+        self.end_headers()
+        service=self.server.resident
+        w=service.world
+        heartbeat=0
+        seq=0
+        sent=last_context=None
+        end=time.monotonic()+seconds
+        while not service.stop.is_set() and time.monotonic()<end:
+            with w.lock:
+                demand=camera.observer_demand()
+                if not demand or camera.stream_token!=token:return
+                # A connected viewer has no reason to repost an unchanged camera.
+                now=time.monotonic()
+                camera.observer_until=now+8
+                service.studio_after=max(service.studio_after,now+15)
+                ready=camera.observer_ready
+                frame=camera.observer_frame
+                ctx=camera.observer_context
+                ctx_key=(demand['id'],w.s['roomRevision'],ctx[2] if ctx else None)
+                fresh=bool(frame and sent!=camera.frame_cursor)
+                if fresh or ctx_key!=last_context or now>=heartbeat:
+                    seq+=1
+                    meta=dict(seq=seq,id=demand['id'] if ctx else None,lens=demand['lens'],
+                              revision=w.s['roomRevision'],view=ctx[2] if ctx else '',
+                              pose=camera.observer_pose if ctx else None,waiting=not fresh)
+                    if fresh:
+                        sent=camera.frame_cursor
+                        jpeg=frame[3]
+                    else:
+                        jpeg=b''
+                        if frame:meta['current']=True
+                        if ctx and not ctx[2] and camera.observer_window==90:
+                            meta['stillFor']=max(0,min(15000,int(1000*(90-(now-ctx[0])))))
+                    last_context=ctx_key
+                    if not ctx or now-ctx[0]>=1.5:
+                        if not fresh:meta['motion']=live_motion(w.s)
+                        heartbeat=now+1/7
+                    else:
+                        heartbeat=min(now+1,ctx[0]+1.5)
+                else:
+                    meta=None
+            if meta is not None:
+                head=json.dumps(meta,separators=(',',':')).encode()
+                self.wfile.write(struct.pack('!II',4+len(head)+len(jpeg),len(head))+head+jpeg)
+                jpeg=frame=None
+            ready.wait(max(.005,min(.25,heartbeat-time.monotonic(),end-time.monotonic())))
+
+    def route(self):
+        self.connection.settimeout(10)
+        service=self.server.resident
+        w=service.world
+        p=urlsplit(self.path).path
+        verb=self.command
+        get=verb=='GET'
+        if get and p=='/':
+            return self.reply(200,owner_page(),'text/html; charset=utf-8')
+        if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js',
+                         '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/fit.js','/brush.js'):
+            return self.file(HERE/'web',p[1:])
+        if get and p.startswith('/three/') and p.endswith('.js'):
+            return self.file(HERE/'node_modules'/'three',p[7:])
+        auth=self.headers.get('Authorization','')
+        role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)
+        if not role: return self.reply(401,{'error':'sign in'})
+        now=time.time()
+        # Resolve the credential before any camera, model or owner routes.
+        # The coach sees shared text only, starting at its first contribution.
+        if role=='coach':
+            if p!='/api/coach/thread':return self.reply(403,{'error':'chat only'})
+            if get:
+                with w.lock: thread=w.coach_thread()
+                return self.reply(200,thread)
+            if verb=='POST':
+                return self.post_message(w,'coach',now)
+            return self.reply(403,{'error':'not allowed'})
+        if p=='/api/appearance':
+            if role!='renderer' or verb!='PUT': return self.reply(403,{'error':'renderer only'})
+            data=self.data(2048)
+            with w.lock:
+                accepted=appearance.receive(w,data,time.time())
+            return self.reply(200,dict(accepted=accepted))
+        if p=='/api/fabric':
+            if (role,verb) not in (('owner','POST'),('renderer','PUT')):
+                return self.reply(403,{'error':'not allowed'})
+            cmd=self.data()
+            with w.lock:
+                service.handle_fabric(cmd,role=='renderer')
+            return self.reply()
+        if p=='/api/observer':
+            if role=='owner' and verb=='POST':
+                controls=self.data()
+                wait=controls.pop('waitForFrame',False)
+                viewer=controls.pop('viewer',None)
+                after=controls.pop('after',None)
+                stream=controls.pop('stream',False)
+                control=controls.pop('control',False)
+                seconds=controls.pop('window',240) if stream else 0
+                if (type(stream)!=bool or type(control)!=bool or stream and control or
+                        (stream or control) and (not viewer or wait is not True or after is not None)
+                        or stream and (type(seconds)!=int or not 1<=seconds<=240)):
+                    raise ValueError('Invalid live request')
+                if after is not None and (not viewer or not isinstance(after,str) or
+                        not re.fullmatch(r'[0-9a-f]{32}\.[0-9a-f]{64}',after)):
+                    raise ValueError('Invalid frame cursor')
+                if type(wait) is not bool: raise ValueError('Invalid wait')
+                with w.lock:
+                    if control and viewer not in service.viewers:
+                        raise ValueError('Expired stream')
+                    camera=service.viewer(viewer)
+                    if control and (not camera.stream_token or not camera.observer_demand()):
+                        raise ValueError('Expired stream')
+                    frame=camera.observe(controls,wait=wait)
+                    if stream:
+                        camera.stream_token=token_id=secrets.token_hex(16)
+                    elif not control:
+                        camera.stream_token=None
+                    generation=camera.observer['id']
+                    ready=camera.observer_ready
+                    duplicate=frame and after==camera.frame_cursor
+                if control:return self.reply()
+                if stream:
+                    try:return self.live_stream(camera,token_id,seconds)
+                    finally:
+                        with w.lock:
+                            if camera.stream_token==token_id:camera.stream_token=None
+                # Do not hold the world lock while waiting, or reapply a
+                # superseded camera control when the render finishes.
+                if wait and (not frame or duplicate):
+                    ready.wait(.65)
+                with w.lock:
+                    current=camera.observer_demand()
+                    same=current and current['id']==generation
+                    latest=camera.observer_frame if same else None
+                    context=camera.observer_context if same else None
+                    pose=camera.observer_pose
+                    unchanged=bool(latest and after==camera.frame_cursor)
+                    gap={'waiting':True}
+                    if unchanged:gap['current']=True
+                    if context and not context[2] and camera.observer_window==90:
+                        age=time.monotonic()-context[0]
+                        gap['stillFor']=max(0,min(15000,int(1000*(90-age))))
+                # Only an authenticated, still-valid context can authorize
+                # the viewer to keep the last decoded image during a gap.
+                if latest and not unchanged:
+                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose)
+                return self.reply(200,gap,view=context[2] if context else None,
+                                  observer=generation if context else None)
+            if role=='renderer' and verb=='PUT':
+                view=self.headers.get('X-View','')
+                if (len(self.headers.get_all('X-View',[]))>1 or
+                        any(len(self.headers.get_all(k,[]))!=1 for k in ('X-Observer','X-Room-Revision')) or
+                        (view and not re.fullmatch('[0-9a-f]{64}',view))):
+                    raise ValueError('Invalid observer frame headers')
+                frame=self.body(1500000)
+                if not frame.startswith(b'\xff\xd8') or not frame.endswith(b'\xff\xd9'):
+                    raise ValueError('JPEG required')
+                with w.lock:
+                    camera=service.camera_for(self.headers['X-Observer'])
+                    camera.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
+                                            view,frame,self.headers.get('X-Observer-Pose'),
+                                            self.headers.get('X-Observer-Outfit'))
+                return self.reply()
+            return self.reply(403,{'error':'not allowed'})
+        if get and p=='/api/screen.png' and role in ('renderer','owner'):
+            with w.lock:
+                screen,view=service.display(now),service.screen_view
+            if screen: return self.reply(200,screen,'image/png',view)
+            return self.reply(404,{'error':'display asleep'})
+        if get and p=='/api/camera.jpg':
+            with w.lock:
+                frame = service.frame if w.fresh(now) else None
+            if frame: return self.reply(200,frame,'image/jpeg')
+            return self.reply(503,{'error':'no fresh camera frame'})
+        if role in ('owner','renderer'):
+            if role=='owner' and get and p=='/model/face.png' and service.silk:
+                return self.file(service.data/'models','face.png')
+            if get and p=='/model/portrait.gz' and service.portrait:
+                self.connection.settimeout(90)
+                return self.file(service.data/'models','portrait.gz')
+            if get and p.startswith('/model/') and p[7:] in [x+'.glb' for x in OUTFITS]:
+                return self.file(service.data/'models',p[7:])
+            if get and p=='/api/state':
+                state=w.snapshot(now)
+                if role=='renderer':
+                    with w.lock:
+                        demand=service.render_demand()
+                        if demand: state['observer']=demand
+                        if service.fabric: state['fabric']=list(service.fabric)
+                if role=='owner':
+                    with w.lock:
+                        service.cameras()
+                        if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
+                        if service.fabric_hit: state['fabricHit']=service.fabric_hit
+                if role=='owner' and service.play: state['playSetup']=service.play.public()
+                state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
+                             models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
+                return self.reply(200,state)
+        if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
+            b=self.body(1500000)
+            if not b.startswith(b'\xff\xd8') or not b.endswith(b'\xff\xd9'): raise ValueError('JPEG required')
+            with w.lock:
+                # JPEG encoding runs asynchronously. Discard late frames
+                # captured before the current room change settled.
+                revision = self.headers.get('X-Room-Revision', 'base')
+                if revision != w.s['roomRevision']: return self.reply()
+                service.rig=self.headers.get('X-Rig','stand-in')[:40]
+                if p=='/api/eye':
+                    service.eye=b
+                    service.eye_at=now
+                    service.eye_revision=revision
+                else:
+                    a=w.s['activity']
+                    # Only the revision-matched renderer owns cloth feedback.
+                    # A bad reading must never lose a shutter.
+                    fit=self.headers.get('X-Clothing-Fit','')
+                    if fit and len(fit)<=1024 and len(self.headers.get_all('X-Clothing-Fit'))==1:
+                        try:
+                            sample=json.loads(fit)
+                            if isinstance(sample,dict):
+                                appearance.receive(w,dict(sample,revision=revision),time.time())
+                        except (ValueError,OverflowError,RecursionError):
+                            pass
+                    # Freeze the phone JPEG paired to the issued shutter until
+                    # the native Android app returns its durable receipt.
+                    if a and a['action'] in roll.CAPTURES and a['issued'] and w.frame_action==a['id']:
+                        w.frame_seen=now
+                        return self.reply()
+                    service.frame=b
+                    w.frame_seen=now
+                    w.frame_action=w.frame_recipe=w.frame_jpeg=None
+                    if (a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
+                            and now>=a['start']+a['duration']):
+                        frame=w.snapshot(now)
+                        clock=float(self.headers.get('X-Shutter-Clock',frame['clock']))
+                        if abs(clock-frame['clock'])<5:
+                            frame['clock']=clock
+                            models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()]
+                            w.frame_recipe=(a['id'],roll.exposure(frame,a,service.portrait,models))
+                            w.frame_jpeg=b
+                            w.frame_action=a['id']
+            return self.reply()
+        if role=='phone':
+            if verb=='POST' and p=='/api/handset':
+                return self.reply(200,w.handset(json.loads(self.body(65536)),time.time()))
+            if get and p=='/api/phone':
+                payload=w.phone(now)
+                if self.headers.get('X-Room-Participants')!='1':
+                    # Pre-group Android versions draw only a single contact
+                    # and the text. Label their display copy, never storage.
+                    payload['ownerName']='The Room'
+                    for row in payload['messages']:
+                        label={'owner':'Owner','coach':'Routine Coach'}.get(row['from'])
+                        if label:row['text']=label+'\n'+row['text']
+                return self.reply(200,payload)
+            if verb=='POST' and p=='/api/ack':
+                w.ack(self.data(),time.time())
+                return self.reply()
+            if verb=='PUT' and p.startswith('/api/capture/'):
+                b=self.body(5500000)
+                w.ack(dict(id=p.split('/')[-1],ok=True),time.time(),b,self.headers.get('X-Camera-Source'))
+                return self.reply()
+            if verb=='PUT' and p=='/api/screen.png':
+                b=self.body(4500000)
+                if not b.startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError('PNG required')
+                view=self.headers.get('X-View')
+                if view and (len(view)!=64 or any(c not in '0123456789abcdef' for c in view)):
+                    raise ValueError('Invalid screen reference')
+                with w.lock:
+                    service.screen=b
+                    service.screen_view=view
+                    service.screen_at=now
+                return self.reply()
+        if role in ('owner','phone') and get and p.startswith('/api/image/'):
+            with w.lock:
+                row=w.db.execute('SELECT image FROM photos JOIN messages ON messages.photo=photos.id WHERE messages.id=?',(int(p.split('/')[-1]),)).fetchone()
+            return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
+        if role=='owner':
+            if get and p=='/api/roll':
+                with w.lock: items=roll.progress(w.db,service.data,roll.items(w.db))
+                return self.reply(200,items)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|retry))?',p)
+            if match:return self.media(w,*match.groups(),verb)
+            if service.play and service.play.version:
+                if get and p=='/api/play-terms':
+                    if service.play.version!=service.play.digest(): raise ValueError('Setup changed')
+                    return self.reply(200,service.play.terms.read_bytes(),'text/plain; charset=utf-8')
+                if verb=='POST' and p=='/api/play-setup':
+                    service.play.request(self.data())
+                    return self.reply()
+            if get and p=='/api/memory':
+                qs=parse_qs(urlsplit(self.path).query,keep_blank_values=True,max_num_fields=1)
+                term=qs.get('q',[''])[0]
+                if len(term)>120 or set(qs)-{'q'}: raise ValueError('Use a short search')
+                with w.lock: matches=w.vault.owner_search(term)
+                return self.reply(200,matches)
+            if verb=='POST' and p=='/api/memory':
+                edit=self.data(8192)
+                editor=edit.get('format')=='editor-v2'
+                if editor: del edit['format']
+                try:
+                    with w.lock:
+                        with w.db:
+                            result=w.vault.owner_edit(edit,time.time())
+                        service.epoch+=1
+                except ValueError as exc:
+                    # Both relays strip non-200 bodies. Only the opt-in owner
+                    # editor understands these domain errors. Never echo input.
+                    if not editor: raise
+                    return self.reply(200,{'error':exc.code if isinstance(exc,NoteError) else 'invalid'})
+                return self.reply(200,{'result':result})
+            if verb=='POST' and p=='/api/phone-goal':
+                decision=self.data()
+                with w.lock:
+                    w.phone_goal(decision,time.time())
+                    service.epoch+=1
+                return self.reply()
+            if verb=='POST' and p=='/api/style':
+                decision=self.data(65536)
+                with w.lock:
+                    result=w.style(decision,time.time(),cycle=service.cycle)
+                    service.epoch+=1
+                return self.reply(200,result)
+            if get and p=='/api/thread':
+                with w.lock: thread=roll.thread(w.db,w.thread())
+                return self.reply(200,thread)
+            if verb=='POST' and p=='/api/thread':
+                return self.post_message(w,'owner',now)
+            if verb=='POST' and p=='/api/phone-control':
+                w.manual(self.data(),time.time())
+                return self.reply()
+            if verb=='POST' and p=='/api/pause':
+                paused=self.data().get('paused')
+                if type(paused)!=bool: raise ValueError('boolean required')
+                with w.lock:
+                    service.epoch+=1
+                    w.pause(paused,now)
+                return self.reply()
+        return self.reply(403,{'error':'not allowed'})
+    def do_GET(self):
+        try: self.route()
+        except (ValueError,TypeError,UnicodeError,OverflowError): self.reply(409,{'error':'invalid or expired request'})
+        except (BrokenPipeError,ConnectionResetError,TimeoutError): return
+    do_PUT=do_POST=do_GET
+
+def main():
+    os.umask(0o077)
+    ap=argparse.ArgumentParser()
+    ap.add_argument('--data',type=Path,default=DEFAULT)
+    ap.add_argument('--port',type=int,default=18765)
+    ap.add_argument('--no-render',action='store_true')
+    ap.add_argument('--no-brain',action='store_true')
+    ap.add_argument('--open',action='store_true',help='open owner view in the local browser')
+    args=ap.parse_args()
+    if args.open:
+        import webbrowser
+        webbrowser.open('http://127.0.0.1:%d/#owner='%args.port+token(args.data,'owner'))
+        return
+    owner_page()
+    app=Resident(args.data)
+    server=Server(app,args.port)
+    if not args.no_brain:
+        from biome_cycle import Cycle
+        app.cycle=Cycle(app.data)
+    signal.signal(signal.SIGTERM,lambda *a:app.stop.set())
+    def run(f,*a):
+        thread=threading.Thread(target=f,args=a,daemon=True)
+        thread.start()
+        return thread
+    run(server.serve_forever)
+    timer=run(app.clock)
+    app.sensing=app.silk and not args.no_render
+    def standby():
+        # Cold loading two copies of the 36 MB compressed rig in parallel
+        # can starve Chrome. Let the camera do the sensing whenever ready.
+        deadline=time.monotonic()+45
+        while time.monotonic()<deadline and not app.stop.wait(.5):
+            if app.world.frame_seen or getattr(app.world,'renderer_fit_at',None):break
+        if not app.stop.is_set():appearance.standby(app)
+    sensors=run(standby) if app.sensing else None
+    monitor=None if args.no_render else run(app.monitor,args.port)
+    studio_worker=None if args.no_render else run(app.develop_offline)
+    if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
+    shortcuts=None if args.no_brain else run(brain.shortcuts,app)
+    worker=None if args.no_brain else run(brain.loop,app)
+    try:
+        while not app.stop.wait(1):
+            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors)):raise RuntimeError('worker stopped')
+    except KeyboardInterrupt: pass
+    finally:
+        app.stop.set()
+        if sensors:sensors.join(3)
+        if studio_worker:studio_worker.join(9)
+        if monitor: monitor.join(9)
+        server.shutdown()
+        server.server_close()
+        with app.world.lock,app.world.db: app.world.persist()
+        with app.world.lock: app.world.vault.export()
+
+if __name__=='__main__': main()
