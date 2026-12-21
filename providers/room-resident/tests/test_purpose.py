@@ -194,3 +194,44 @@ class Purpose(unittest.TestCase):
         self.apply(change='append',later=[dict(goal='Practice',suggestions=['Stretch'])])
         self.assertEqual(g['later'][0]['goal'],'Practice')
         self.assertEqual(g['goal'],'Build friendships')
+
+    def test_rejected_plan_never_reaches_actuator(self):
+        self.w.s['phoneTask']=None
+        self.read('Let’s do something for balance.')
+        svc=self.service
+        svc.data=self.folder
+        svc.eye_revision=None
+        svc.display=lambda now:None
+        svc.stop=fixtures.Mock()
+        svc.stop.wait.side_effect=[False,True]
+        with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
+                patch.object(brain,'_complete',side_effect=[self.proposal(),dict(approve=False,condition='Obstruction')]) as infer:
+            brain.loop(svc)
+        self.assertEqual(infer.call_count,2)
+        self.assertIsNone(self.w.s['activity'])
+        self.assertEqual(self.w.s['purpose']['gap'],'Obstruction')
+        svc.cycle.record.assert_not_called()
+
+    def test_physical_routine_does_not_grant_device_control(self):
+        self.assign()
+        self.apply(change='continue',next='routine')
+        self.assertFalse(brain.routine_allowed(self.w))
+        self.w.s['purpose']['next']='device_routine'
+        self.assertTrue(brain.routine_allowed(self.w))
+
+    def test_measured_support_is_distinct_from_home(self):
+        w=fixtures.World(self.folder/'layout.sqlite',self.now,portrait=True,silk=True)
+        self.addCleanup(w.db.close)
+        self.assertEqual(w.observe(self.now)['placement']['vanity_mirror']['on'],'vanity')
+        w.s['objects']['vanity_mirror']=[.2,.586,1.65,0]
+        result=w.observe(self.now)['placement']['vanity_mirror']
+        self.assertEqual(result['original'],'vanity')
+        self.assertNotEqual(result['on'],'vanity')
+
+    def test_unattributed_work_and_invented_suggestion(self):
+        g=dict(purpose.fresh(),incoming=['Try the bench. Then stretch your back.'])
+        p=self.proposal(later=[dict(goal='Review old selfie',suggestions=[])])
+        self.assertTrue(purpose.validate(g,p,['walk'],None))
+        p['later'][0]['goal']='stretch your back'
+        self.assertIsNone(purpose.validate(g,p,['walk'],None))
+        self.assertEqual(p['suggestions'],['Try the bench'])

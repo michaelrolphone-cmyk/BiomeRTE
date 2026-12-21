@@ -16,7 +16,10 @@ or corrective feedback (including on a finished result), aside for conversation,
 Use append for additional work after the current assignment, interrupt for more urgent work
 that suspends it. Reserve replace for supersession or when free. For new work put just the
 first outcome in goal and all subsequent assignments in later, ordered by explicit order,
-dependencies and priority. For append, list ALL additions in later. Never drop an unfinished
+dependencies and priority. For append, list ALL additions in later.
+Each later.goal must be a distinct verbatim excerpt of incoming describing that extra assignment.
+Each suggestion must quote an actual method offered in incoming exactly. Otherwise use [].
+Never queue past goals from memory or add your own ideas as owner assignments. Never drop an unfinished
 assignment. Separate user-suggested methods (suggestions, in original order) from required
 outcomes. Try that method first when feasible. Adapt steps on evidence of problems and
 summarize deviations in gap. Check prior steps against observations, retain confirmed progress.
@@ -33,7 +36,7 @@ Inspect the labeled output for subject, quality and composition. Device acceptan
 a proposed action, or your own assertion is not proof. Never assume a pending result.
 Use finish only if ALL tests pass. Otherwise use proceed or revise. On failure identify the
 gap and change the approach. Don't replay uncertain effects. Choose next from available
-action names, or routine for an existing matching phone routine, feed_choice to evaluate
+action names, or device_routine for an existing matching phone routine, feed_choice to evaluate
 a current clip. Prefer minimal reversible steps. Do not move unrelated objects.
 """
 
@@ -68,7 +71,14 @@ def plan_schema(actions,incoming):
 
 
 def fresh():
-    return dict(phase='plan',later=[],history=[],ids=[],incoming=[],events=[],verified={},attempts=0,revision=0)
+    return dict(phase='plan',grounded=True,later=[],history=[],ids=[],incoming=[],events=[],verified={},attempts=0,revision=0)
+
+
+def quoted(words,messages):
+    def normalize(text):
+        return ' '.join(text.casefold().split())
+    term=normalize(words)
+    return bool(term) and any(isinstance(msg,str) and term in normalize(msg) for msg in messages)
 
 
 def restore(w):
@@ -76,6 +86,11 @@ def restore(w):
     if old and 'phase' not in old:
         # Only migrate an open assignment. Never scan history for things to repeat.
         w.s['purpose']=dict(fresh(),incoming=old.get('ids',[]))
+    elif old and not old.get('grounded') and old.get('ids'):
+        # Re-evaluate any ungrounded proposal before acting on it.
+        if old.get('later') and not old.get('history') and not old.get('attempts') and not w.s.get('activity'):
+            old.update(phase='plan',incoming=old['ids']+old['incoming'],ids=[],later=[],suggestions=[])
+        old['grounded']=True
 
 
 def read(s,ident):
@@ -98,6 +113,7 @@ def context(w):
     view.pop('previous',None)
     view['later']=[item['goal'] for item in g['later']]
     view['instructions']=messages(g['ids'])
+    view['trace']=view.get('trace',[])[-8:]
     view['incoming']=messages(g['incoming'])
     query=' '.join([*view['incoming'],g.get('goal',''),*view['instructions']])
     view['experiences']=[dict(result=n['title'],sequence=n['note'],when=n['when'])
@@ -115,6 +131,8 @@ def trace(g,action,status,now):
 def experience(book,g,result,now):
     if not book or not g.get('goal') or not g.get('trace'):return
     route=' → '.join(i['action']+' ['+i['status']+']' for i in g['trace'])
+    if result=='verified':
+        route=' → '.join(i['action'] for i in g['trace'] if i['status'] in ('verified','observed','done'))
     evidence=' / '.join(c['evidence'] for c in g.get('checks',[]) if c['passed'])
     detail=evidence if result=='verified' else g.get('gap','')
     book.episode('Experience · '+result+' · '+g['goal'][:58],
@@ -150,8 +168,10 @@ def observe_phone(s,t):
 def finished(s,a,error):
     g=s.get('purpose')
     if not g or g['phase'] in ('done','cancelled') or a['action']=='read':return
-    if a['action']!='phone':
-        trace(g,(a['action']+' '+str(a.get('target',''))).strip(),'failed' if error else 'observed',s.get('time'))
+    label=(a['action']+' '+str(a.get('target',''))).strip()
+    if a.get('destinationLabel'):label+=' to '+a['destinationLabel']
+    status='failed' if error else 'accepted' if a['action']=='phone' else 'observed'
+    trace(g,label,status,s.get('time'))
     if error:
         record(s,a['action']+' failed: '+str(error))
         return
@@ -186,7 +206,13 @@ def validate(g,p,actions,frame):
     if p['change'] not in (('replace','refine','aside','cancel','append','interrupt') if g['incoming'] else ('continue',)):
         return 'Classify only new incoming messages'
     if p['change'] in ('aside','cancel'):return
-    if any(not item['goal'].strip() for item in p.get('later',[])):return 'Name every subsequent outcome'
+    if g['incoming']:
+        # Suggested methods are optional. A guessed method can still appear in
+        # the model's steps, but must never be remembered as owner advice.
+        for item in [p,*p.get('later',[])]:
+            item['suggestions']=[m for m in item.get('suggestions',[]) if quoted(m,g['incoming'])]
+        if any(not quoted(item['goal'],g['incoming']) for item in p.get('later',[])):
+            return 'Only quote distinct additional assignments from incoming in later. Otherwise use [].'
     if p['change']=='append':
         if not p.get('later') or not g.get('goal') or g.get('closed'):return 'Use replace to start a new assignment'
         return
@@ -208,7 +234,7 @@ def validate(g,p,actions,frame):
     if p['change']=='continue' and g.get('tests'):
         p['tests']=g['tests']
         p['goal']=g['goal']
-    if p['change']=='continue' and g.get('failedStep')==p['steps'][0] and g.get('next')==p['next']:
+    if p['change']=='continue' and p['next']!='wait' and g.get('failedStep')==p['steps'][0] and g.get('next')==p['next']:
         return 'Choose a different approach'
 
 
@@ -229,7 +255,7 @@ def apply(s,p,condition,now,book=None):
     ids=g['incoming']
     t=s.get('phoneTask') or {}
     if change in ('cancel','replace','interrupt','refine') and t and not t.get('viewer'):
-        stale=t.get('request') not in ids and (change!='refine' or p['next'] not in ('routine','feed_choice','phone','phone_result'))
+        stale=t.get('request') not in ids and (change!='refine' or p['next'] not in ('device_routine','feed_choice','phone','phone_result'))
         if (change=='cancel' or stale) and t['status'] in ('active','blocked','waiting'):
             t.update(status='cancelled',updated=now,step='Superseded by owner')
             t.pop('proof',None)
@@ -260,10 +286,17 @@ def apply(s,p,condition,now,book=None):
         g['attempts']=0
         g['trace']=[]
         if 'media' in g:g['rejectedOutput']=g.pop('media')['id']
+    if change=='refine' and g.get('later'):
+        # The existing queue is already durable. An unchanged tail in a
+        # reformulated response must not duplicate a later assignment.
+        prior={item['goal'].casefold() for item in g['later']}
+        later=[item for item in later if item['goal'].casefold() not in prior]
     g['later']=later+g['later']
     g['ids']+=ids
     if p.get('suggestions'):g['suggestions']=p['suggestions']
     g.update(condition=condition[:180],checks=p['checks'],updated=now)
+    if p['result']=='revise' and g.get('trace'):
+        g['trace'][-1]['status']='insufficient'
     if p['result']=='finish':
         g.update(phase='done',closed='done')
         experience(book,g,'verified',now)

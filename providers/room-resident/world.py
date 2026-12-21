@@ -765,6 +765,8 @@ class World:
             if note: a['noteResult']=note
             if a['action']=='pose' and d.get('limitedAxes'):
                 a['limitedPose']=True
+            if a['action']=='move_object' and isinstance(d.get('destination'),str):
+                a['destinationLabel']=d['destination']
             tasks.begin(s,d,a,self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
@@ -1169,6 +1171,15 @@ class World:
             if p['silk']:
                 p['graspSkills']=deepcopy(self.s['graspSkills'])
                 p['ringLightGuide']=ring_light.GUIDE
+                # Describe observed supports, including objects moved away from
+                # their authored locations. A move receipt alone proves no placement.
+                p['placement']={}
+                for key in objects(self.s):
+                    if key=='phone' and self.s['phoneHeld']:continue
+                    entry=grasp.OBJECTS[key]
+                    if key not in self.s.get('objects',{}) and not entry.get('support'):continue
+                    base=next((b for b in grasp.OBJECTS if b!=key and grasp._supports(self.s,b,key)),None)
+                    p['placement'][key]=dict(on=base or 'unresolved',original=entry.get('support'))
             p.update(self.appearance(now))
             p.pop('movements',None)
             p.pop('motionTrack',None)

@@ -417,11 +417,19 @@ def deliberate(config,obs,service,frame):
     actions=list(obs['available'])
     t=obs.get('phoneTask') or {}
     if obs.get('routine'):
-        actions=[a for a in actions if a not in ('phone','phone_result')]+['routine']
-    if obs.get('feedChoice'):actions.append('feed_choice')
+        actions=[a for a in actions if a not in ('phone','phone_result')]+['device_routine']
+    if obs.get('feedChoice'):
+        actions.append('feed_choice')
+        if 'device_routine' in actions:actions.remove('device_routine')
     state={k:obs[k] for k in ('purpose','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
-          'room','energy','localTime','last','appGuidance','latestMedia','online','available') if k in obs}
-    state.update(actions=actions,memories=obs.get('memories',[])[:4],
+          'room','energy','localTime','placement','near','phoneLocation','last','appGuidance','latestMedia','online','available') if k in obs}
+    # Keep the planning pass about outcomes. Detailed tool parameters and
+    # examples belong to the actuator pass, after the plan has been checked.
+    state['available']={k:v for k,v in obs['available'].items() if k in actions and len(v)<=10}
+    state.pop('ringLightGuide',None)
+    state.update(actions=actions,memories=[dict(title=m.get('title'),note=m.get('note','')[:130])
+                                          for m in obs.get('memories',[])[:3]
+                                          if m.get('kind') in ('skill','preference','fact')],
                  phone={k:t[k] for k in ('status','step','goal','attempts','request') if k in t},
                  persona=str(config.get('personality',''))[:500])
     ui=obs.get('android') or {}
@@ -443,6 +451,8 @@ def deliberate(config,obs,service,frame):
         if issue:return p,False,issue
         if p['change']=='cancel':return p,True,'Owner stopped work'
         state['proposal']=p
+        state.pop('memories',None)
+        state.pop('persona',None)
         review=ask('preflight',purpose.CHECK,purpose.CHECK_SCHEMA,120)
         return p,review['approve'] is True,review['condition']
 
@@ -455,6 +465,8 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     if plan.get('phase')=='act' and plan['next']!='feed_choice':
         action=plan['next']
         if action not in observation['available']:raise ValueError('Planned action no longer available')
+        if action=='explore':
+            observation=dict(observation,movementOptions=observation['available'])
         observation=dict(observation,available={action:observation['available'][action]})
         if action not in ('phone','phone_result'):
             screen=None
@@ -586,7 +598,7 @@ Use change with an exact wardrobe key to get dressed, hair for HairBraid or Hair
     elif not observation.get('portrait'):
         guide+=' Walk to closet, open, change, close with empty hands. Walk to mirror to pose.'
     if 'explore' in actions or 'move_object' in actions:
-        guide+=_movement_controls(schema['properties'],observation['available'])
+        guide+=_movement_controls(schema['properties'],observation.pop('movementOptions',observation['available']))
     if observation.get('silk') and 'express' in actions:
         schema['properties'].update(appearance_schema(observation.get('lipRig')))
         guide+="""
@@ -785,7 +797,7 @@ def routine_allowed(w):
     g=w.s.get('purpose')
     t=w.s.get('phoneTask') or {}
     return (not g or w.latest()>w.s['readThrough'] or t.get('viewer') or
-            bool(g and g['phase']=='act' and g['next']=='routine'))
+            bool(g and g['phase']=='act' and g['next']=='device_routine'))
 
 
 def shortcuts(service):
@@ -878,7 +890,7 @@ def loop(service):
                 obs['wardrobe']=config['wardrobe']
             service.brain.update(status='thinking',model=config['model'],vision=bool(eyes and config['vision']))
             replying=reply_due(obs)
-            if not planning and g.get('next')=='routine':
+            if not planning and g.get('next')=='device_routine':
                 raise ValueError('Routine is no longer ready')
             if planning:
                 proposal,approved,condition=deliberate(config,obs,service,frame)
@@ -947,7 +959,9 @@ def loop(service):
                         and epoch==service.epoch and seen==world.latest() and goal_state==task_version(world)):
                     purpose.rejected(world.s,dict(action=g.get('next')),str(e))
                     world.persist()
-                if not planning and not replying and task and not task.get('routine') and task['status']=='active' and isinstance(e,ValueError) and not world.s['activity']:
+                if (not planning and not replying and task and not task.get('routine') and task['status']=='active'
+                        and isinstance(e,ValueError) and not world.s['activity'] and epoch==service.epoch
+                        and seen==world.latest() and g.get('next') in ('phone','phone_result')):
                     tasks.failure(task,time.time(),'The phone step could not be verified. Check the current screen.')
                     tasks.learn(task,world.vault,time.time())
                     world.persist()
