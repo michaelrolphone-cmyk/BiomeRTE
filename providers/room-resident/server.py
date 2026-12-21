@@ -566,6 +566,11 @@ class Handler(BaseHTTPRequestHandler):
                 stamp=(view,service.screen_at if view else 0)
                 changed=stamp!=last
                 meta=dict(android=True,view=view,at=now,waiting=not (changed and frame))
+                if changed and view:
+                    import tiktok
+                    meta.update(package=ui['package'],busy=bool(w.device.manual or w.device.await_next))
+                    if ui['package'] in tiktok.nav.TIKTOK:
+                        meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),ui).get('item')
             if changed or now>=heartbeat:
                 data=frame if changed and frame else b''
                 head=json.dumps(meta,separators=(',',':')).encode()
@@ -694,7 +699,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
             with w.lock:
                 screen,view=service.display(now),service.screen_view
-            if screen: return self.reply(200,screen,'image/png',view)
+            if screen: return self.reply(200,screen,'image/jpeg' if screen.startswith(b'\xff\xd8') else 'image/png',view)
             return self.reply(404,{'error':'display asleep'})
         if get and p=='/api/camera.jpg':
             with w.lock:
@@ -771,8 +776,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply()
         if role=='phone':
             if verb=='POST' and p=='/api/handset':
-                result=w.handset(json.loads(self.body(65536)),time.time())
+                paired=self.headers.get_content_type()=='application/x-room-android'
+                if paired:
+                    payload=self.body(4565540)
+                    size=int.from_bytes(payload[:4],'big')
+                    if not 2<=size<=65536:raise ValueError('Invalid Android metadata')
+                    state=json.loads(payload[4:4+size])
+                    jpeg=payload[4+size:]
+                    if (not isinstance(state,dict) or state.get('device')!='play' or state.get('physical') is not False
+                            or not state.get('view') or len(jpeg)>4500000
+                            or (jpeg and (state.get('sensitive') is not False or state.get('blocked')
+                                          or not jpeg.startswith(b'\xff\xd8') or not jpeg.endswith(b'\xff\xd9')))):
+                        raise ValueError('Invalid Play capture')
+                else:
+                    state=self.data(65536)
                 with w.lock:
+                    at=time.time()
+                    result=w.handset(state,at)
+                    if paired:
+                        service.screen=jpeg or None
+                        service.screen_view=state['view'] if jpeg else None
+                        service.screen_at=at
                     service.phone_ready.set()
                     service.phone_ready=threading.Event()
                 return self.reply(200,result)

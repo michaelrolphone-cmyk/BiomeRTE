@@ -115,7 +115,7 @@ class MobileStream(unittest.TestCase):
   const phone=document.querySelector('#screen');
   for(const index of [0,1]){
     ctx.fillStyle=index?'#00ff00':'#ff0000';ctx.fillRect(0,0,36,60);
-    await test('phone',await new Promise(resolve=>canvas.toBlob(resolve,'image/png')));
+    await test('phone',await new Promise(resolve=>canvas.toBlob(resolve,index?'image/jpeg':'image/png')));
     await until(()=>{
       if(phone.hidden||!phone.complete||!phone.naturalWidth)return false;
       ctx.drawImage(phone,0,0);

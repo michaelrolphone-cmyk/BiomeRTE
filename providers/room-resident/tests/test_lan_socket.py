@@ -202,6 +202,32 @@ class LiveSocket(unittest.TestCase):
             with svc.world.lock:
                 dev.seen=svc.screen=svc.screen_view=None
 
+    def test_paired_play_capture(self):
+        svc=self.resident
+        jpeg=b'\xff\xd8sample\xff\xd9'
+        def send(private,pixels):
+            meta=json.dumps(dict(device='play',physical=False,package='example',view='b'*64,
+                                 sensitive=private,nodes=[])).encode()
+            from contextlib import closing
+            with closing(http.client.HTTPConnection(*lan.UPSTREAM,timeout=4)) as conn:
+                conn.request('POST','/api/handset',struct.pack('>I',len(meta))+meta+pixels,
+                             {'Authorization':'Bearer '+svc.keys['phone'],'Content-Type':'application/x-room-android'})
+                res=conn.getresponse()
+                res.read()
+                return res.status
+        try:
+            self.assertEqual(send(False,jpeg),200)
+            self.connect()
+            self.send(dict(auth='Bearer '+svc.keys['owner'],controls={'android':True}))
+            self.assertEqual(self.read()[1],jpeg)
+            self.assertEqual(send(True,jpeg),409)
+            self.assertEqual(send(True,b''),200)
+            self.assertIsNone(self.read()[0]['view'])
+            self.assertIsNone(svc.screen)
+        finally:
+            with svc.world.lock:
+                svc.world.device.seen=svc.screen=svc.screen_view=None
+
     def test_phone_cannot_subscribe(self):
         self.connect()
         self.send(dict(auth='Bearer '+self.resident.keys['phone'],controls={'android':True}))

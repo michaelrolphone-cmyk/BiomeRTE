@@ -81,3 +81,13 @@ python3 install.py
 ```
 
 The launcher's hardware-independent tests run with `python3 -m unittest discover -s android -p 'test_play*.py'` from the resident directory. For official guidance see [Android virtual device setup](https://developer.android.com/studio/run/managing-avds), [SDK packages and licenses](https://developer.android.com/tools/sdkmanager), [AVD creation](https://developer.android.com/tools/avdmanager) and [emulator startup options](https://developer.android.com/studio/run/emulator-commandline).
+
+### Live display
+
+The Play supervisor builds RoomCapture.java with javac and SDK d8, then runs
+one UiAutomation session over the selected emulator's ADB pipe. The bridge
+retains only the newest JPEG and hierarchy pair. It sends checked pixels and
+controls together, clearing the viewer for unavailable or private surfaces.
+No extra network listener is needed. A stopped capture process falls back to
+checked snapshots until the next supervised bridge restart. Check the phone
+supervisor log for "Persistent Play capture started" or a fallback notice.

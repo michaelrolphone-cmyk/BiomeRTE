@@ -356,12 +356,38 @@ class Handset:
             self.installing = None
             self.refresh_at = 0
             self.acknowledge()
-        component = handset.focus(self.adb)
+        stream=getattr(self,"capture_stream",None)
         if time.monotonic() >= self.refresh_at:
             self.inventory = handset.packages(self.adb)
             # A store tap starts a download. Observe the installed launcher
             # independently instead of reporting the tap as an installation.
-            self.refresh_at = time.monotonic() + (3 if component.startswith(handset.PLAY + "/") else 20)
+            self.refresh_at = time.monotonic() + 20
+        if stream:
+            try:
+                capture=stream.take(getattr(self,"after_input",0))
+            except EOFError:
+                stream.close()
+                self.capture_stream=None
+                print("Persistent capture stopped, reverting to checked snapshots",flush=True)
+                return
+            component=capture[0]
+            state=handset.observation(self.adb,component,None,capture=capture)
+            frame=b"" if state['sensitive'] else capture[4]
+            state.update(apps=self.inventory,physical=False,device='play',internet=os.getenv("ROOM_INTERNET")=="1",
+                         canCompose=not state["sensitive"] and any(p in self.inventory for p in handset.TIKTOK),
+                         catalog=catalog.apps() if catalog else [])
+            if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
+            meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
+            payload=len(meta).to_bytes(4,"big")+meta+frame
+            code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
+            if code!=200:raise OSError("Room rejected Android snapshot")
+            cmd=json.loads(data).get("command")
+            if cmd:
+                try:self.dispatch(cmd,state,component)
+                finally:self.after_input=time.monotonic()+.08
+            return
+        component = handset.focus(self.adb)
+        if component.startswith(handset.PLAY + "/"):self.refresh_at=min(self.refresh_at,time.monotonic()+3)
         png = self.capture() if component and not handset.authentication(component) else None
         state = handset.observation(self.adb, component, png)
         if handset.focus(self.adb) != component:

@@ -1162,14 +1162,18 @@ async function phoneStream(websocket){
   async function paint(){
     decoding=true;
     while(!closed&&queued){
-      const {bytes,view,at,number}=queued;queued=null;
-      const u=URL.createObjectURL(new Blob([bytes],{type:'image/png'}));
+      const {bytes,view,at,number,meta}=queued;queued=null;
+      const u=URL.createObjectURL(new Blob([bytes],{type:bytes[0]===255?'image/jpeg':'image/png'}));
       try{
         const img=new Image();img.src=u;await img.decode();
         if(closed||number!==serial||!phoneVisible()||s.handset?.sensitive||
            (s.snapshotAt>=at&&(!canShow()||view!==s.handset?.view)))continue;
         if(screenUrl)URL.revokeObjectURL(screenUrl);
         screenUrl=u;screenView=view;pushedAt=at;
+        if(s.handset&&meta.package===s.handset.package&&at>=s.snapshotAt){
+          Object.assign(s.handset,{view,videoItem:meta.videoItem,busy:meta.busy});
+          s.screen=true;
+        }
         $('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;
         refreshPhone();updateTexture?.(img);
       }catch{stop()}
@@ -1188,8 +1192,8 @@ async function phoneStream(websocket){
       if(!meta.view){serial++;queued=null;clearScreen();return}
       if(meta.waiting)return;
       const bytes=new Uint8Array(data,8+n);
-      if(!/^[a-f0-9]{64}$/.test(meta.view)||bytes[0]!==137||bytes[1]!==80)throw Error();
-      queued={bytes,view:meta.view,at:meta.at,number:++serial};
+      if(!/^[a-f0-9]{64}$/.test(meta.view)||!((bytes[0]===137&&bytes[1]===80)||(bytes[0]===255&&bytes[1]===216)))throw Error();
+      queued={bytes,view:meta.view,at:meta.at,number:serial,meta};
       if(!decoding)paint();
     }catch{stop()}
   }
