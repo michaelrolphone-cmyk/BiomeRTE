@@ -615,7 +615,13 @@ def routine_turn(service,now):
         if 'target' not in plan:
             with w.db:
                 if 'done' in plan:
-                    tasks.update(t,now,'done',plan['done'])
+                    if r.get('thenFollow') and r['kind']=='like':
+                        t['routine']=dict(kind='follow',item=r['item'],package=r['package'],likedFirst=True)
+                        t.pop('waitSince',None)
+                        tasks.update(t,now,'active','Video liked. Verify the same creator before following.')
+                    else:
+                        prefix='Video liked. ' if r.get('likedFirst') else ''
+                        tasks.update(t,now,'done',prefix+plan['done'])
                 elif 'blocked' in plan:
                     tasks.block(t,now,plan['blocked'])
                 else:

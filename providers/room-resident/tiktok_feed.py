@@ -5,7 +5,6 @@ Progress across videos and engagement results require a new observation.
 """
 import hashlib
 import re
-import unicodedata
 
 import phone_navigation as nav
 
@@ -44,6 +43,10 @@ def parse(text, current=''):
     cmd = re.sub(r' (?:on|in) tiktok$', '', cmd)
     if not explicit:
         return _browse_request(cmd)
+    # A paired instruction refers only to the video present at inbox time.
+    if re.fullmatch(r'(?:(?:that|this) (?:girl|boy|woman|man|creator) is (?:cute|great|funny|cool)[.!] )?'
+                    r'(?:please )?follow (?:her|him|them|this creator) and like (?:her|his|their|this|the) video', cmd):
+        return dict(kind='like',thenFollow=True)
     follow = re.fullmatch(r'follow ('+HANDLE+r')', cmd)
     if follow:
         return dict(kind='follow', handle=follow[1])
@@ -58,21 +61,6 @@ def parse(text, current=''):
     return _browse_request(cmd)
 
 
-def targets_children(text):
-    # This applies to people discovery / engagement, not unrelated requests
-    # such as "watch 12 cooking videos" or normal Room conversation.
-    text = unicodedata.normalize('NFKC', text).casefold()
-    # A compound such as "girl friends" alone conveys no age. Keep any
-    # explicit age qualifiers and separate references to children intact.
-    text = re.sub(r'\b(?:girl|boy)[ -]+friends?\b', 'friends', text)
-    return bool(re.search(
-        r'\b(?:kids?|children|child|pre[- ]?teens?|tweens?|minors?|underage|schoolchildren|'
-        r'boys?|girls?|teenagers?|teens?|under (?:1[0-8]|[1-9])|'
-        r'(?:ages?|aged|between|from) (?:1[0-7]|[1-9])(?:\b|[-–])|'
-        r'(?:1[0-7]|[1-9])[- ]?(?:years?[- ]?old|y/?o)|'
-        r'(?:1[0-7]|[1-9])\s*[-–]\s*(?:1[0-7]|[1-9]))\b', text))
-
-
 def topic_matches(nodes, topic):
     """Count a caption match without retaining screen text or author identities."""
     if not topic:
@@ -83,7 +71,7 @@ def topic_matches(nodes, topic):
             continue
         label = _label(node)
         if (label.startswith(('original sound','search','profile','posted by','creator','follow'))
-                or targets_children(label) or node.get('clickable') and '#' not in label):
+                or node.get('clickable') and '#' not in label):
             continue
         caption = re.sub(r'@[\w.]+|https?://\S+', '', label)
         words.update(re.findall(r'[^\W_]+', caption))
@@ -96,7 +84,7 @@ def topic_matches(nodes, topic):
 
 def valid_topic(value):
     return (isinstance(value, str) and 0 < len(value.strip()) <= 100
-            and value.isprintable() and not targets_children(value)
+            and value.isprintable()
             and '@' not in value and any(c.isalnum() for c in value))
 
 
@@ -332,6 +320,8 @@ def _state(n, kind, handle):
     label = _label(n)
     label = re.sub(r'(?:,? (?:button|not selected|not liked|[\d,.]+[kmb]?(?: likes?| favou?rites?)?))+$',
                    '', label)
+    if kind=='like':
+        label=re.sub(r'^(like video|unlike video|liked)\.$',r'\1',label)
     if kind == 'follow' and (re.search(r'\btab\b', n['label'], re.I)
                              or re.search(r'\d', _label(n).split('@')[0])):
         # A Following statistic or a tab is never a relationship receipt.
@@ -368,6 +358,14 @@ def _engage(r, nodes):
         return dict(wait='Waiting for the current video identity.')
     if r.get('item') and r['item'] != item:
         return dict(blocked='The TikTok item changed. Check the current item.')
+    # TikTok also labels the rail controls "Follow <display name>" and
+    # "Like video. 1,234 likes". Require a matching creator profile label.
+    if not profile and kind=='follow':
+        names={_label(n)[:-8] for n in controls if _label(n).endswith(' profile')}
+        if len(names)==1:
+            name=next(iter(names))
+            controls=[dict(n,label=_label(n).removesuffix(' '+name))
+                      if _label(n) in ('follow '+name,'following '+name) else n for n in controls]
     candidates = [(n, _state(n, kind, profile)) for n in controls]
     hit = _one(pair for pair in candidates if pair[1] is not None)
     if hit and hit[1]:

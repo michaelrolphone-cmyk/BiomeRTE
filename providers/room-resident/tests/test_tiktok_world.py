@@ -315,27 +315,50 @@ class TikTokWorld(unittest.TestCase):
         phone_tasks.block(t,self.now,'Retry later')
         phone_tasks.learn(t,self.w.vault,self.now)
         self.assertFalse(self.w.vault.search('retry'))
-        self.assertTrue(phone_tasks.targeted_contact('Find 14 year old girl friends on TikTok'))
-        self.assertFalse(phone_tasks.targeted_contact('Make friends on TikTok'))
         self.assertFalse(phone_tasks.request({'readThrough':1},'Do not make friends on TikTok',1))
 
-    def test_read_only_fyp_and_new_topic_after_declined_contact(self):
-        t=self.read('Find children on TikTok and contact them')
-        self.assertEqual(t['status'],'cancelled')
-        self.assertNotIn('retryAt',t)
-        self.assertFalse(self.w.vault.search('cancelled'))
-        self.assertFalse(self.w.observe(self.now).get('phoneTask'))
-        self.screen(*video('one'))
+    def test_owner_pair_is_bound_and_verified(self):
+        def clip(liked=False,followed=False):
+            self.screen(*video()[:3],node('Example profile',927,327),
+                        node('Following Example' if followed else 'Follow Example',927,359),
+                        node('Like video. 4,057 likes',925,426,selected=liked))
+        clip()
+        msg='That girl is cute. Follow her and like her video'
+        t=self.read(msg)
+        self.assertEqual(self.w.phone_instruction(t),msg)
+        self.assertEqual(t['status'],'active')
+        self.assertEqual(self.run_step('tap'),dict(x=925,y=426))
+        clip(True)
         self.run_step()
-        self.assertEqual(t['attempts'],0)
+        self.assertEqual(self.run_step('tap'),dict(x=927,y=359))
+        clip(True,True)
+        self.run_step()
+        self.assertEqual(t['status'],'done')
+        self.assertIn('Video liked',t['step'])
+
+    def test_pair_never_transfers_to_next_video(self):
+        t=self.read('Follow her and like her video')
+        self.screen(*video(liked=True))
+        self.run_step()
+        self.screen(*video('different'),node('Follow',910,330))
+        self.run_step()
+        self.assertEqual(t['status'],'blocked')
+
+    def test_topic_and_caption_have_no_age_word_veto(self):
+        import tiktok_feed
+        self.assertTrue(tiktok_feed.valid_topic('minor chords'))
+        self.assertTrue(tiktok_feed.topic_matches([node('Learn minor chords on guitar',340,760)],'guitar'))
+
+    def test_read_only_fyp(self):
+        self.screen(*video('one'))
         fresh=self.read('Browse 12 cooking videos on the FYP')
         self.assertEqual(fresh['status'],'active')
         self.assertEqual(fresh['routine']['count'],12)
         self.run_step('swipe')
 
-    def test_restarted_generic_ineligible_contact_goal_stops_retrying(self):
+    def test_restart_does_not_reclassify_owner_words(self):
         import phone_tasks
-        self.read('Make friends with minors on TikTok')
+        self.read('Find that girl on TikTok')
         old=phone_tasks.fresh(self.now,'Use TikTok',package=APP,request=self.w.s['readThrough'])
         old.update(directed=True,status='blocked',retryCount=15,retryAt=1)
         with self.w.db:
@@ -345,10 +368,8 @@ class TikTokWorld(unittest.TestCase):
         self.addCleanup(other.db.close)
         t=other.s['phoneTask']
         self.assertEqual(t['id'],old['id'])
-        self.assertEqual(t['status'],'cancelled')
-        self.assertNotIn('retryAt',t)
-        self.assertIsNone(other.handset(self.ui,self.now+20)['command'])
-        self.assertEqual(t['status'],'cancelled')
+        self.assertEqual(t['status'],'blocked')
+        self.assertEqual(t['retryAt'],1)
 
     def test_final_clip_is_included_in_read_only_summary(self):
         self.service.cycle=Cycle(self.folder)

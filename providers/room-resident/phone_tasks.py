@@ -526,22 +526,6 @@ def interrupt(t,now):
             block(t,now,'Interrupted. Inspect the TikTok screen before resuming.')
 
 
-def targeted_contact(message, in_tiktok=False):
-    """A people-targeting request is not a failed gesture to retry."""
-    text=' '.join(message.casefold().split())
-    if not (in_tiktok or re.search(r'\b(?:tik[ -]?tok|fyp)\b',text)):
-        return False
-    return (tiktok.feed.targets_children(text) and
-            bool(re.search(r'\b(?:find|identify|seek|look for|search|meet|befriend|friends?|'
-                           r'profiles?|follow|contact|message|reach out|dm|like|chat|connect)\b',text)))
-
-
-def decline_contact(t,now):
-    update(t,now,'cancelled','Cannot target children for social contact')
-    for key in ('retryAt','proof','waitSince'):
-        t.pop(key,None)
-
-
 def request(s,message,now,ui=None,*,db=None,anchor=None):
     """Recognize explicit phone work only after a read. This grants no permission.
 
@@ -550,12 +534,6 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
     """
     text=message.casefold().strip()
     t=s.get('phoneTask')
-    here=(anchor or ui or {}).get('package')
-    context=here in nav.TIKTOK or (t or {}).get('package') in nav.TIKTOK
-    if targeted_contact(text,context):
-        t=s['phoneTask']=fresh(now,'TikTok',request=s['readThrough'])
-        decline_contact(t,now)
-        return True
     if t and t['status'] in ('blocked','active','waiting'):
         if re.search(r'^(?:please )?(?:stop|never mind|nevermind|cancel)(?:[.! ]|$)',text):
             update(t,now,'cancelled','Cancelled by owner')

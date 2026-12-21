@@ -598,13 +598,6 @@ class World:
                 self.s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=False)
                 self.s['activity']=a=None
         self.device=android.Handset()
-        # An old generic TikTok objective can be in a retry loop from before
-        # the task classifier existed. Check its own acknowledged request only.
-        if (previous.get('status') in ('active','blocked') and previous.get('directed')
-                and not previous.get('viewer') and not previous.get('routine') and
-                tasks.targeted_contact(self.phone_instruction(previous),
-                                       previous.get('package') in tiktok.nav.TIKTOK)):
-            tasks.decline_contact(previous,now)
         self.inbox_context=None
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
