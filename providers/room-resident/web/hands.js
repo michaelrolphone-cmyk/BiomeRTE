@@ -160,7 +160,7 @@ export function bindGroomReach(sim){
     const key=state.actionId+'|'+motion.target, t=motion.progress;
     if(pickup&&(pickup.key!==key||pickup.t>t))pickup=null;
     if(t<.34&&(!pickup||t<=.26)){
-      const [side,area]=motion.target.split('_');
+      const [side,area,gesture]=motion.target.split('_');
       if(Object.hasOwn(sections,area)){
         const s=side==='left'?1:-1;
         goal.set(...sections[area]);goal.x*=s;
@@ -172,10 +172,20 @@ export function bindGroomReach(sim){
             const part=sectionOf(g);
             if(g.parent||side!==part.side||!(area===part.section||
                 area==='length'&&part.section==='side'))continue;
+            // The nearest hair to the ear can be only one segment from
+            // the scalp. Choose enough free length for the *end* of the
+            // stroke before closing the hand, including the outward arc.
+            const end=groomEnd(area,gesture);
+            const anchor=v().fromArray(g.rest).multiplyScalar(.0024).sub(pivot);
+            end.x*=s;
+            if(state.posture==='lying')end.z=Math.max(-.068,end.z);
+            const needed=(end.distanceTo(anchor)+.023)/.0024;
+            const available=g.len.reduce((a,b)=>a+b,0);
+            const reserve=Math.min(available-.01,Math.max(area==='length'?50:14,needed));
             let d=0;
             for(let i=1;i<g.m;i++){
               d+=g.len[i];
-              if(d<(area==='length'?44:10))continue;
+              if(d<reserve)continue;
               p.fromArray(g.p,3*i).sub(h.o).applyQuaternion(inv).multiplyScalar(.0024).sub(pivot);
               // Stay clear of the skull even if an inner layer is closer.
               if(s*p.x<.069&&p.y>-.12||state.posture==='lying'&&p.z<-.068)continue;
@@ -198,6 +208,13 @@ const sections={
   temple:[.088,.066,.046],side:[.098,-.002,.046],
   length:[.114,-.153,.105],back:[.088,-.059,-.071]
 };
+function groomEnd(section,gesture){
+  const ends={
+    tuck:[.091,.020,-.039],sweep:[.113,-.066,-.095],drape:[.119,-.126,.118],
+    lift:[.166,Math.min(.145,sections[section][1]+.109),section==='back'?-.038:.075]
+  };
+  return v(...(ends[gesture]??sections[section]));
+}
 export function fitGroom(state,neck,headQ,pickup){
   const motion=state.hairMotion??(state.action==='groom'?state:null);
   if(!motion)return;
@@ -208,17 +225,13 @@ export function fitGroom(state,neck,headQ,pickup){
   const weight=step(.01,.26)*(1-step(.76,.99));
   if(!(weight>0))return;
   const grip=step(.26,.34)*(1-step(.69,.76)),move=step(.34,.69);
-  const ends={
-    tuck:[.091,.020,-.039],sweep:[.113,-.066,-.095],drape:[.119,-.126,.118],
-    lift:[.166,Math.min(.145,sections[section][1]+.109),section==='back'?-.038:.075]
-  };
   const from=state.hairSet?.[side+'_'+section];
-  const start=v(...(ends[from]??sections[section]));
+  const start=groomEnd(section,from);
   if(pickup)start.set(Math.abs(pickup.x),pickup.y,pickup.z);
-  const p=start.lerp(v(...(ends[gesture]??sections[section])),move);
+  const p=start.lerp(groomEnd(section,gesture),move);
   // Route long transfers over the shoulder, outside the ear and skull.
   const arc=Math.sin(Math.PI*move);
-  p.x=s*(p.x+arc*(section==='temple'?.014:.044));
+  p.x=s*(p.x+arc*(section==='temple'?.014:.035));
   p.y+=arc*(section==='length'||section==='back'?.078:.031);
   if(state.posture==='lying')p.z=Math.max(-.068,p.z);
   const turn=new Quaternion().setFromAxisAngle(v(1,0,0),2.59+.94*p.z);

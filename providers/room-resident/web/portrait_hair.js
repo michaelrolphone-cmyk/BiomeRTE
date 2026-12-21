@@ -389,6 +389,7 @@ export function bindLocks(sim,point){
         // Pin a nearby segment to the actual solved pad midpoint. Retain
         // the segment during the stroke so the grasp does not slide to the
         // tips. Give the surrounding locks a softer, distributed pull.
+        let held;
         if(selected&&palm&&!g.parent){
           if(!grasp)grasp={key:target,rows:new Map()};
           temp.copy(palm).multiplyScalar(1/unit);
@@ -407,6 +408,7 @@ export function bindLocks(sim,point){
               const f=grip*pick.gain*Math.exp(-.17*(j-pick.id)**2);
               b.fromArray(p,3*j).addScaledVector(diff,f).toArray(p,3*j);
             }
+            held=pick;
             moving++;
           }
         }
@@ -425,6 +427,28 @@ export function bindLocks(sim,point){
               p[i+1]+=bed*(level+r-p[i+1]);
               if(pass===0)pressed++;
             }
+          }
+        }
+        if(held){
+          // Alternate a backward reach from the fingertip contact with a
+          // forward reach from the fixed root. A single pull followed by
+          // length projection lets the hand outrun the hair mid-stroke.
+          const tip=held.id*3,anchor=before.subarray(0,3);
+          const pressure=grip*held.gain;
+          const aim=a.fromArray(p,tip).lerp(temp,pressure).clone();
+          for(let k=0;k<6;k++){
+            aim.toArray(p,tip);
+            for(let j=held.id-1;j>=1;j--){
+              a.fromArray(p,3*j+3);
+              b.fromArray(p,3*j).sub(a).setLength(len[j+1]).add(a).toArray(p,3*j);
+              contact.project(p,3*j,g.radius[j],1);
+            }
+            p.set(anchor);
+            for(let j=1;j<=held.id;j++){
+              a.fromArray(p,3*j-3);
+              b.fromArray(p,3*j).sub(a).setLength(len[j]).add(a).toArray(p,3*j);
+            }
+            if(b.distanceToSquared(aim)<.01)break;
           }
         }
         // One root-to-tip solve makes every material segment inextensible.

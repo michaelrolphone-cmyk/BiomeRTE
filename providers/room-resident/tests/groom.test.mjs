@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Quaternion, Scene, Vector3, Euler} from 'three';
+import {Quaternion, Scene, Vector3, Euler, Line3} from 'three';
 import {bindGroomReach,createGroomPoint,fitGroom} from '../web/hands.js';
 import {buildBody} from '../web/body.js';
 import {loadRig} from '../train_movement.mjs';
@@ -53,6 +53,22 @@ test('actual opposed fingertips acquire moving guides on either side, including 
         assert.ok(pos?.isVector3);
         if(progress===.26||progress===.76)assert.ok(gap>.037);
         if(progress>=.34&&progress<=.69){
+          if(target==='right_side_sweep'){
+            // A moved guide can still be far from the closed fingertips.
+            // Measure the distance to the continuous lengths, not the count.
+            const active=sim.hair.groups.find(group=>group.it.k==='HairLoose');
+            let distance=Infinity;
+            const edge=new Line3(),q=new Vector3();
+            for(const g of active.groom.guides){
+              if(g.type!=='front'||g.rest[0]>=0)continue;
+              for(let i=3;i<g.p.length;i+=3){
+                edge.start.fromArray(g.p,i-3).multiplyScalar(.0024);
+                edge.end.fromArray(g.p,i).multiplyScalar(.0024);
+                distance=Math.min(distance,edge.closestPointToPoint(pos,true,q).distanceTo(pos));
+              }
+            }
+            assert.ok(distance<gap*.5,`Lost grip at ${progress}, midpoint error ${distance}`);
+          }
           assert.ok(gap<.030);
           assert.ok(sim.hair.stats.support.moving>0,target);
           assert.ok(sim.hair.stats.support.stretched<.001);
