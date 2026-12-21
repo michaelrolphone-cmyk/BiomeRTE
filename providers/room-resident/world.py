@@ -723,6 +723,7 @@ class World:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
+            purpose.guard(s,d,a)
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='prefer_fit':
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)

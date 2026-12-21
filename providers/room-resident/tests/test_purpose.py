@@ -235,3 +235,24 @@ class Purpose(unittest.TestCase):
         p['later'][0]['goal']='stretch your back'
         self.assertIsNone(purpose.validate(g,p,['walk'],None))
         self.assertEqual(p['suggestions'],['Try the bench'])
+
+    def test_repeat_compares_inputs_instead_of_wording(self):
+        s=dict(purpose=dict(purpose.fresh(),phase='act'),last='receipt',x=0)
+        for action,target in [('photo','rear'),('walk','rug'),('move_object','brush')]:
+            d=dict(action=action,target=target,intent='first')
+            a=dict(d)
+            purpose.guard(s,d,a)
+            purpose.finished(s,a,'failed')
+            s['purpose']['phase']='act'
+            s['clock']=23
+            with self.assertRaises(ValueError):
+                purpose.guard(s,dict(d,intent='another explanation'),{})
+            purpose.guard(dict(s,x=1),d,{})
+            purpose.guard(s,dict(d,target='other'),{})
+
+    def test_blank_result_requires_revision(self):
+        g=dict(purpose.fresh(),media=dict(status='ready'),goal='Portrait',tests=['Face visible'])
+        p=self.proposal(change='continue',next='photo',checks=[dict(passed=False,evidence='No subject')])
+        self.assertTrue(purpose.validate(g,p,['photo'],b'frame'))
+        p.update(result='revise',gap='No subject, change viewpoint')
+        self.assertIsNone(purpose.validate(g,p,['photo'],b'frame'))

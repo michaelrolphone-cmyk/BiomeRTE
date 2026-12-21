@@ -1,6 +1,8 @@
 """Private, durable goal ledger. Model plans never authorize device actions."""
 from copy import deepcopy
 import camera_roll
+import hashlib
+import json
 
 GUIDE = """
 Build real friendships through shared interests and mutual conversation. Learn from past
@@ -32,7 +34,10 @@ With no incoming message use continue. If free, choose a meaningful achievable g
 Keep every requested condition including constraints. List observable tests, then ordered steps.
 Compare the latest result against EACH existing test in order. For each give evidence or
 'unknown' and pass true only on direct observations. A receipt proves only its own effect.
-Inspect the labeled output for subject, quality and composition. Device acceptance, a draft,
+Inspect the labeled output for subject, quality and composition. An absent subject makes
+every test about its attributes fail. Color alone cannot establish a source or cause.
+After an unsuccessful attempt use revise and change a relevant condition or parameter.
+Never rely on different wording of the same action. Device acceptance, a draft,
 a proposed action, or your own assertion is not proof. Never assume a pending result.
 Use finish only if ALL tests pass. Otherwise use proceed or revise. On failure identify the
 gap and change the approach. Don't replay uncertain effects. Choose next from available
@@ -111,6 +116,7 @@ def context(w):
             "SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
     view=deepcopy(g)
     view.pop('previous',None)
+    view.pop('lastAttempt',None)
     view['later']=[item['goal'] for item in g['later']]
     view['instructions']=messages(g['ids'])
     view['trace']=view.get('trace',[])[-8:]
@@ -165,9 +171,35 @@ def observe_phone(s,t):
         record(s,t['status']+' · '+t.get('step',''),t['status']=='done')
 
 
+def attempt_key(s,d):
+    # Compare the actual inputs and stable world state, ignoring narration,
+    # elapsed time and unrelated receipt IDs. Phone adapters use their own
+    # view-bound verification, retries and non-replay rules.
+    if d.get('action') in ('read','wait','sleep','phone','phone_result','memory'):return
+    world={k:s.get(k) for k in ('x','z','yaw','posture','phoneHeld','outfit','hair','expression',
+           'room','lamp','objects','ringLight','makeup','makeupLayers','hairSet','faceChannels')}
+    command={k:v for k,v in d.items() if k not in ('intent','remember','note','view','remainingGoal')}
+    if d.get('action')!='text':command.pop('text',None)
+    if d.get('action') in camera_roll.CAPTURES:
+        command={k:command.get(k) for k in ('action','target','seconds') if k!='seconds' or d['action']=='video'}
+    raw=json.dumps([world,command],sort_keys=True,separators=(',',':'))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def guard(s,d,a):
+    g=s.get('purpose') or {}
+    if g.get('phase')!='act':return
+    key=attempt_key(s,d)
+    if not key:return
+    if key==g.get('lastAttempt'):
+        raise ValueError('Same action and unchanged conditions. Change the setup or use a different method.')
+    a['attemptKey']=key
+
+
 def finished(s,a,error):
     g=s.get('purpose')
     if not g or g['phase'] in ('done','cancelled') or a['action']=='read':return
+    if a.get('attemptKey'):g['lastAttempt']=a['attemptKey']
     label=(a['action']+' '+str(a.get('target',''))).strip()
     if a.get('destinationLabel'):label+=' to '+a['destinationLabel']
     status='failed' if error else 'accepted' if a['action']=='phone' else 'observed'
@@ -231,6 +263,9 @@ def validate(g,p,actions,frame):
     if p['next'] not in actions:return 'Select an available action'
     if p['next'] in camera_roll.CAPTURES and g.get('media',{}).get('status') in ('queued','rendering') and p['change']!='replace':
         return 'Pending output. Do not duplicate the attempt.'
+    if p['change']=='continue' and g.get('media') and p['next'] in camera_roll.CAPTURES:
+        if p['result']!='revise' or not p['gap'].strip():
+            return 'Review the output. Identify the failed condition and revise the setup before retrying.'
     if p['change']=='continue' and g.get('tests'):
         p['tests']=g['tests']
         p['goal']=g['goal']
