@@ -8,11 +8,12 @@ from cycles_scene import Studio, _frame_geometry
 
 
 for video, legacy, samples, minimum, depth, glossy in [
-        (False,False,32,8,5,3), (True,False,12,4,4,2), (True,True,32,8,6,4)]:
+        (False,False,32,8,6,3), (True,False,12,4,5,2), (True,True,32,8,6,4)]:
     scene = Studio(360,640,samples,'CPU',video,legacy).scene
     c = scene.cycles
     assert c.use_adaptive_sampling and c.samples == samples and c.adaptive_min_samples == minimum
     assert (c.max_bounces,c.glossy_bounces,c.transmission_bounces) == (depth,glossy,3)
+    assert c.diffuse_bounces == (3 if video else 4)
     assert not c.use_animated_seed and c.seed == 117
     assert bool(scene.render.use_persistent_data) == video
 

@@ -707,9 +707,10 @@ class Studio:
         cycles.samples = samples
         # Save work on long indirect paths. Keep glass and mirror paths,
         # fixed noise seed and normal/albedo-guided denoising for moving shots.
-        cycles.max_bounces = (6 if video else 8) if legacy else (4 if video else 5)
+        cycles.max_bounces = (6 if video else 8) if legacy else (5 if video else 6)
         cycles.glossy_bounces = 4 if legacy else (2 if video else 3)
-        cycles.diffuse_bounces = (3 if video else 4) if legacy else 2
+        # The room relies on indirect fill. Further cuts here darken faces.
+        cycles.diffuse_bounces = 3 if video else 4
         cycles.transmission_bounces = 3
         cycles.caustics_reflective = cycles.caustics_refractive = False
         cycles.sample_clamp_direct = 7

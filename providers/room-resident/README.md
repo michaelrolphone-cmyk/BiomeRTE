@@ -59,14 +59,16 @@ The studio installer places a private copy of Blender 4.5.9 LTS in `~/.local/sha
 
 | Capture | Output | Maximum Cycles samples per pixel |
 | --- | --- | --- |
-| Photo | 2160 × 3840 JPEG | 96 |
-| Video | 1080 × 1920 silent H.264 MP4 at 24 fps, 1–30 whole seconds (default 4) | 32 per frame |
+| Photo | 2160 × 3840 JPEG | 32 |
+| Video | 1080 × 1920 silent H.264 MP4 at 24 fps, 1–30 whole seconds (default 4) | 12 per frame |
 
 The Android receipt, preview and scene settings commit together. A separate local worker reconstructs the room in headless Chrome from the saved pose, lens choice, simulation time, outfit, model release and lighting. It advances the character and cloth simulation at fixed intervals. Blender Cycles traces reflections and indirect light and applies lens focus, skin shading, denoising and AgX color management. FFmpeg assembles the movie and `ffprobe` checks the result before publication.
 
-The renderer uses directional hair highlights, separate eye and lip finishes, glass transmission, floor reflections and woven rug shading. New video frames stay lossless in PNG until the final H.264 encode. The encoder labels the color matrix, transfer function and range, and can finish older jobs with JPEG frames.
+For new captures, adaptive sampling starts checking after eight samples for photos and four for video. The first complete scene starts the video render while Chrome prepares later frames. At most three geometry packets wait on disk. Each garment stores its triangle pattern once and sends updated vertices and hidden faces as it moves. Interrupted older movies retain their original sampling and shading settings.
 
-Rendering can take much longer than recording. A four-second clip needs 96 frames and shares Mac resources with the local model. Photos take priority between video frames. The studio waits for the live viewer to disconnect before starting another export. If a requested view stalls for five seconds, the worker releases its current render and queues it again with completed frames intact. Interrupted jobs reuse completed frames after restart. If processing fails, check free disk space, the installed tools and the original Portrait release, then select **Retry render**. Failed jobs keep diagnostics under `data/Gallery/.frames/<id>/render.log` when available.
+Skin pores, cloth weave and denim twill use separate bump maps anchored to the moving surfaces. Fine relief fades as it becomes too small to resolve. The renderer also uses directional hair highlights, separate eye and lip finishes, glass transmission, floor reflections and woven rug shading. New video frames stay lossless in PNG until the final H.264 encode. The encoder labels the color matrix, transfer function and range, and can finish older jobs with JPEG frames.
+
+Rendering can take much longer than recording. A four-second clip needs 96 frames and shares Mac resources with the local model. Photos take priority between video frames. An open viewer can share the Mac with a new export after every active feed has delivered fresh frames for 15 seconds. If a requested view stalls for five seconds, the worker releases its current render and queues it again with completed frames intact. Interrupted jobs reuse completed frames after restart. If processing fails, check free disk space, the installed tools and the original Portrait release, then select **Retry render**. Failed jobs keep diagnostics under `data/Gallery/.frames/<id>/render.log` when available.
 
 Clips replay the handheld capture pose with natural motion. She cannot dance or walk during recording. Fine detail depends on the installed model and materials. Reflections and exposure can differ from the preview, and cloth intersections or flicker may remain. Processing covers the Room camera only. Other Android apps and physical cameras use their own capture paths.
 
