@@ -61,6 +61,8 @@ def complete(client, req, model, decode):
         status, error = exc.code, 'HTTPError'
         try:
             raw = exc.read()
+            exc.context_overflow=(status==400 and (b'exceed_context_size_error' in raw
+                                  or b'exceeds the available context size' in raw))
         except OSError:
             pass
         raise

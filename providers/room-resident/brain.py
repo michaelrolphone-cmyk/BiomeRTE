@@ -16,6 +16,7 @@ import tiktok
 import resident_feed
 import vault
 import phone_control as android
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 class LocalOnly(HTTPRedirectHandler):
@@ -69,7 +70,27 @@ def read_config(data):
     if not isinstance(config['model'],str) or not config['model']: raise ValueError('invalid model')
     return config
 
-def _complete(body,headers):
+def _compact_decision(body):
+    # Preserve the action schema, images, recent speakers and safety rules.
+    # Drop optional reference material and long examples for small contexts.
+    guide,user=body['messages']
+    prompt=guide['content']
+    parts=user['content']
+    state=json.loads(parts[0]['text'] if isinstance(parts,list) else parts)
+    for key in ('objectNames','ringLightGuide','expressionNames','graspSkills','wardrobe'):
+        state.pop(key,None)
+    for key,n in [('recent',4),('conversation',5),('memories',3)]:
+        if key in state:state[key]=state[key][-n:] if key!='memories' else state[key][:n]
+    if prompt.startswith(SYSTEM):
+        extra=prompt.split(PRESENTATION)[0]
+        identity=extra.rsplit(HANDSET,1)[-1] if HANDSET in extra else extra.rsplit('\n',1)[-1]
+        prompt=SYSTEM+('\n'+tasks.GUIDE+HANDSET if 'phone' in state.get('available',{}) else '')+identity+PRESENTATION
+    text=json.dumps(state,ensure_ascii=False,separators=(',',':'))
+    content=[dict(type='text',text=text),*parts[1:]] if isinstance(parts,list) else text
+    return dict(body,messages=[dict(guide,content=prompt),dict(user,content=content)])
+
+
+def _complete(body,headers,*,retry=True):
     req=Request('http://127.0.0.1:1234/v1/chat/completions',headers=headers,
                 data=json.dumps(body).encode())
     import model_log
@@ -77,7 +98,12 @@ def _complete(body,headers):
         result=json.loads(raw)
         if result.get('model',body['model'])!=body['model']: raise ValueError('unexpected instance')
         return parse(result['choices'][0]['message']['content'])
-    return model_log.complete(LOCAL,req,body['model'],decode)
+    try:
+        return model_log.complete(LOCAL,req,body['model'],decode)
+    except HTTPError as exc:
+        if not (retry and getattr(exc,'context_overflow',False) and model_log.context.get()[1]=='decision'):
+            raise
+        return _complete(_compact_decision(body),headers,retry=False)
 
 # Even narrowly scoped inference (a single phone field or a pose correction)
 # keeps this private sensory context. Never copy the rest of the room into it.
@@ -112,6 +138,8 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     text=json.dumps(context,ensure_ascii=False)
     body['messages']=[dict(role='system',content=guide+PRESENTATION),
                       dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
+    if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
+        body=_compact_decision(body)
     if service:
         # Public telemetry contains only counts and measurement availability.
         # Record a submission separately from a completed model response.

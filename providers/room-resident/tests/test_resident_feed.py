@@ -81,3 +81,18 @@ class PersonalFeed(unittest.TestCase):
         self.assertIsNone(feed.options(dict(self.ui,physical=True)))
         self.assertIsNone(feed.options(dict(self.ui,sensitive=True)))
         self.assertIsNone(feed.options(dict(self.ui,nodes=clip()+[node('Friends',300,930,selected=True)])))
+
+    def test_small_context_retry(self):
+        from urllib.error import HTTPError
+        import json,io
+        state=dict(available={'phone':['open']},conversation=list(range(12)),objectNames=['too large'])
+        reply=io.BytesIO(json.dumps(dict(choices=[dict(message=dict(content='{"action":"wait"}'))])).encode())
+        error=HTTPError('local',400,'size',{},io.BytesIO(b'exceed_context_size_error'))
+        body=dict(model='local',messages=[dict(role='system',content=brain.SYSTEM+brain.HANDSET+'Sophia'+brain.PRESENTATION),
+            dict(role='user',content=[dict(type='text',text=json.dumps(state)),dict(type='image_url')])])
+        with patch.object(brain.LOCAL,'open',side_effect=[error,reply]) as call:
+            self.assertEqual(brain._complete(body,{})['action'],'wait')
+            compact=json.loads(call.call_args.args[0].data)['messages']
+        self.assertIn('Sophia',compact[0]['content'])
+        self.assertEqual(compact[1]['content'][1]['type'],'image_url')
+        self.assertEqual(json.loads(compact[1]['content'][0]['text'])['conversation'],[7,8,9,10,11])
