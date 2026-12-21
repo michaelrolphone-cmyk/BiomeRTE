@@ -487,9 +487,84 @@ class Purpose(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(p,dict(change='room_tools'))
         offered=infer.call_args.args[0]['response_format']['json_schema']['schema']['properties']
-        self.assertEqual(set(offered['next']['enum']),{'wait','room_tools'})
+        self.assertEqual(set(offered['next']['enum']),{'room_tools'})
         self.assertNotIn('finish',offered['result']['enum'])
         self.assertNotIn('pendingRetry',goal)
         normal,_=brain.planning_scope(dict(obs,roomTools=True),None)
         self.assertFalse(normal.get('deviceFocus'))
         self.assertIn('look',normal['available'])
+
+    def test_retry_deadlines_never_refresh_evidence_or_erase_the_assignment(self):
+        task=self.assign()
+        g=self.w.s['purpose']
+        g.update(phase='plan',next='wait',waited=True,later=[dict(purpose.fresh(),goal='Later')])
+        original=json.loads(json.dumps(g))
+        for i in range(100):
+            phone_tasks.block(task,self.now+i*300,'Unchanged screen')
+            purpose.observe_phone(self.w.s,task)
+            obs=self.w.observe(self.now)
+            obs['retryCount']=task['retryCount']
+            self.assertTrue(brain.stalled(obs))
+            self.assertTrue(purpose.validate(dict(obs['purpose'],pendingRetry=task['retryAt']),
+                            self.proposal(change='continue',next='wait'),['wait','walk'],None))
+        plan=dict(next='sit',goal='Take a breather',step='Sit down',test='Seated')
+        with patch.object(brain,'_complete',side_effect=[plan,dict(approve=True,condition='Space')]) as infer:
+            p,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+        allowed=infer.call_args_list[0].args[0]['response_format']['json_schema']['schema']['properties']['next']['enum']
+        self.assertFalse(set(allowed)&{'wait','phone','phone_result','text'})
+        self.assertTrue(ok)
+        self.assertEqual(p['change'],'independent')
+        purpose.apply(self.w.s,p,'Space',self.now)
+        self.assertEqual(purpose.context(self.w)['next'],'sit')
+        self.w.begin(dict(action='sit',target=''),self.now)
+        self.w.tick(self.now+100)
+        self.assertEqual(g['phase'],'plan')
+        self.assertEqual(g['independent'][-1]['action'],'sit')
+        self.assertFalse(g['independent'][-1]['failed'])
+        self.assertEqual(self.w.s['posture'],'sitting')
+        for key in ('goal','ids','later','tests','verified','attempts'):
+            self.assertEqual(g[key],original[key])
+        self.assertIs(self.w.s['phoneTask'],task)
+        self.assertEqual(task['status'],'blocked')
+        self.assertFalse(brain.stalled(dict(obs,purpose=dict(g,incoming=['New message']))))
+        self.assertFalse(brain.stalled(dict(obs,phoneTask=dict(status='active'))))
+
+    def test_stalled_shortcut_keeps_its_cursor_and_cannot_grant_discovery(self):
+        self.w.s['phoneTask']=None
+        self.read('Make friends on TikTok.')
+        self.screen(*clip())
+        t=fixtures.TikTokWorld.start(self,'browse',count=5)
+        t['routine']['seen']=2
+        for i in range(3):phone_tasks.block(t,self.now,'Unchanged screen')
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+        self.apply(goal='Meet people',next='wait')
+        g=self.w.s['purpose']
+        g.update(phase='plan',waited=True)
+        choice=resident_feed.pending(self.w,self.now)
+        self.assertIsNotNone(choice)
+        self.assertNotIn('phone',self.w.choices(self.now))
+        self.assertTrue(resident_feed.apply_choice(self.w,self.now,choice,dict(like=True)))
+        self.assertTrue(brain.routine_allowed(self.w))
+        self.run_step('tap')
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertIs(t,self.w.s['phoneTask'])
+        self.assertEqual(t['routine']['seen'],2)
+        self.assertEqual(g['verified'],dict(like=1))
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+        self.screen(*clip('new'))
+        g['closed']='cancelled'
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+
+    def test_failed_independent_action_preserves_owner_evidence_and_yields_to_message(self):
+        self.assign()
+        g=self.w.s['purpose']
+        p=self.proposal(change='independent')
+        purpose.apply(self.w.s,p,'space',self.now)
+        purpose.rejected(self.w.s,dict(action='walk'),'blocked')
+        self.assertTrue(g['independent'][-1]['failed'])
+        self.assertEqual(g['goal'],'Build friendships')
+        purpose.apply(self.w.s,p,'space',self.now)
+        purpose.read(self.w.s,1000)
+        self.assertNotIn('opportunity',g)
+        self.assertEqual(g['incoming'],[1000])

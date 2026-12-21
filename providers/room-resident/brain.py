@@ -428,6 +428,65 @@ def placements(obs):
             if entry['on']!=entry['original'] or key in obs.get('objects',{})}
 
 
+def stalled(obs):
+    """Yield after an unchanged dependency, even if its retry deadline moved."""
+    g=obs.get('purpose') or {}
+    if g.get('incoming') or obs.get('unread') or g.get('phase')!='plan':return False
+    t=obs.get('phoneTask') or {}
+    queued=g.get('media',{}).get('status') in ('queued','rendering')
+    relevant=not g.get('ids') or t.get('request') in g['ids'] or not t.get('request')
+    return ((relevant and t.get('status') in ('retrying','waiting','blocked') and
+            (obs.get('retryCount',0)>1 or g.get('waited') or
+             any(e.startswith('wait ·') for e in g.get('events',())))) or
+            (queued and g.get('waited')))
+
+
+def independent_plan(config,obs,service):
+    """Select one independently reviewable unit of work, then poll the original dependency."""
+    g=obs['purpose']
+    # Reserve the device and its capture path for pending work.
+    unavailable={'wait','sleep','read','text','phone','phone_result','memory','look',
+                 'put_down','pick_up','move_object','style_room','ring_light'}
+    available={k:v for k,v in obs['available'].items()
+               if k not in unavailable and k not in purpose.camera_roll.CAPTURES}
+    if not available:return None
+    history=g.get('independent',[])
+    if history and len(available)>1:
+        previous=history[-1]
+        if previous['failed'] or (len(history)>1 and previous['action']==history[-2]['action']):
+            available.pop(previous['action'],None)
+    state=dict(available={k:v if len(v)<=16 else v[:16] for k,v in available.items()},
+               previous=[{k:v for k,v in item.items() if k!='key'} for item in history[-4:]],
+               persona=str(config.get('personality',''))[:550],
+               memories=[str(m.get('note',''))[:150] for m in obs.get('memories',[])[:4]],
+               **{k:obs[k] for k in ('posture','energySense','near','localTime','view') if k in obs})
+    guide="""Choose a short, worthwhile personal goal in your room from your interests and
+available abilities. An external dependency is being retried independently. You cannot
+inspect or change it here. Compare previous expected results to observed results. Continue
+useful practice or try a genuinely different approach. Choose a goal you can accomplish
+in one action now. Name the concrete target in step and a directly observable test.
+Do not claim it happened. Return goal, next, step, test."""
+    spec=purpose.schema(goal=purpose.STRING,next=dict(type='string',enum=list(available)),
+                        step=purpose.STRING,test=purpose.STRING)
+    slot,headers=model_access(config)
+    with slot as instance:
+        def ask(name,instruction,schema,tokens):
+            body=dict(model=instance,temperature=.4,max_tokens=tokens,stream=False,reasoning_effort='none',
+                      response_format=dict(type='json_schema',json_schema=dict(name=name,schema=schema)))
+            return _infer(body,headers,instruction,state,name,service)
+        selected=ask('plan',guide,spec,230)
+        if selected.get('next') not in available or not all(selected.get(k,'').strip() for k in ('goal','step','test')):
+            raise ValueError('Independent step requires an available action and observable test')
+        state['proposal']=selected
+        review=ask('preflight',"""Check the proposed independent activity for feasibility, purpose and
+consistency with the available actions. Reject a step that only pretends to observe an external
+device, repeats a failed approach without adaptation, or cannot produce the testable result.
+Return approve and a brief condition.""",purpose.CHECK_SCHEMA,100)
+    p=dict(change='independent',goal=selected['goal'],steps=[selected['step']],next=selected['next'],
+           tests=[selected['test']],condition=review['condition'])
+    return p,review['approve'] is True,review['condition']
+
+
 def planning_scope(obs,frame):
     """Keep receipts durable but separate new instructions from obsolete hypotheses."""
     g=obs['purpose']
@@ -460,7 +519,9 @@ def planning_scope(obs,frame):
 
 
 def deliberate(config,obs,service,frame):
-    original=obs
+    if stalled(obs) and (not obs.get('feedChoice') or obs.get('roomTools') or obs['purpose'].get('rejections',0)>=2):
+        alternative=independent_plan(config,obs,service)
+        if alternative:return alternative
     obs,frame=planning_scope(obs,frame)
     g=obs['purpose']
     actions=list(obs['available'])
@@ -468,6 +529,12 @@ def deliberate(config,obs,service,frame):
     if obs.get('routine'):
         actions=[a for a in actions if a not in ('phone','phone_result')]+['device_routine']
     if obs.get('feedChoice'):
+        if stalled(obs):
+            g=dict(g)
+            obs=dict(obs,purpose=g)
+            for key in ('tests','steps','condition','checks','gap','failedStep'):
+                g.pop(key,None)
+            actions=[a for a in actions if a!='wait']
         actions.append('feed_choice')
         if 'device_routine' in actions:actions.remove('device_routine')
     state={k:obs[k] for k in ('purpose','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
@@ -543,7 +610,7 @@ def deliberate(config,obs,service,frame):
             if settled:return settled,True,'Owner confirmed completion'
         # An unchanged wait is already invalid. Do not keep offering it
         # through constrained decoding and rejecting the response afterwards.
-        if (not g.get('incoming') and not g.get('pendingRetry') and g.get('next')=='wait' and len(actions)>1
+        if (not g.get('incoming') and (g.get('waited') or g.get('next')=='wait') and len(actions)>1
                 and g.get('media',{}).get('status') not in ('queued','rendering') and 'wait' in actions):
             actions.remove('wait')
             state['available'].pop('wait',None)
@@ -971,6 +1038,7 @@ def routine_allowed(w):
     g=w.s.get('purpose')
     t=w.s.get('phoneTask') or {}
     return (not g or w.latest()>w.s['readThrough'] or t.get('viewer') or
+            (t.get('residentChoice') and not g.get('incoming') and not g.get('closed')) or
             bool(g and g['phase']=='act' and g['next']=='device_routine'))
 
 
@@ -1055,9 +1123,16 @@ def loop(service):
                 planning=not replying and g.get('phase')=='plan'
                 frame=purpose.output(world,service.data,g,config['vision']) if planning and not g.get('incoming') else None
                 if room_request==(seen,service.epoch):obs['roomTools']=True
+                obs['retryCount']=task.get('retryCount',0)
                 obs['routine']=bool(task.get('routine') and task.get('status')=='active')
-                feed_choice=resident_feed.pending(world,now) if ('phone' in obs['available']
-                    and (planning or g.get('next')=='feed_choice')) else None
+                feed_choice=resident_feed.pending(world,now) if (planning or g.get('next')=='feed_choice') else None
+                if feed_choice and 'phone' not in obs['available']:
+                    # Expose only observation and the independently validated
+                    # choice. Never synthesize access to arbitrary inputs.
+                    ui=world.device.current(now)
+                    if resident_feed.concurrent_discovery(world,task,ui):
+                        obs['android']={k:v for k,v in ui.items() if k not in ('view','surface')}
+                    else:feed_choice=None
                 if feed_choice:
                     obs['feedChoice']=feed_choice
                     obs['feedMemory']=resident_feed.recall(world.vault,obs['android'])
@@ -1111,7 +1186,12 @@ def loop(service):
                         continue
                     room_request=None
                     with world.db:
+                        if proposal.get('change')=='independent' and not current.get('learnedBlock'):
+                            purpose.experience(world.vault,current,'blocked',now)
+                            current['learnedBlock']=True
                         if approved:purpose.apply(world.s,proposal,condition,now,world.vault)
+                        elif proposal.get('change')=='independent':
+                            purpose.record_independent(world.s['purpose'],proposal,now,condition,True)
                         else:purpose.rejected(world.s,dict(action=proposal.get('next')),condition)
                         world.persist()
                     failures=0

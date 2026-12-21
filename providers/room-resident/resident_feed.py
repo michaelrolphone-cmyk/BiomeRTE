@@ -48,6 +48,22 @@ def options(ui):
     if controls:return dict(item=item,package=ui['package'],controls=controls)
 
 
+def concurrent_discovery(w,task,ui):
+    """A parked read-only controller grants no social authority. Require a
+    separate open discovery assignment on the same screen and owner receipt."""
+    g=w.s.get('purpose') or {}
+    r=task.get('routine') or {}
+    request=task.get('request')
+    if (not request or request not in g.get('ids',()) or request!=w.owner_read()
+            or g.get('closed') or g.get('incoming') or g.get('opportunity')
+            or g.get('phase') not in ('plan','act') or task.get('status')!='blocked'
+            or task.get('retryCount',0)<2 or r.get('kind')!='browse' or r.get('tab')!='For You'
+            or not ui or ui.get('package')!=r.get('package') or task.get('proof')
+            or task.get('verifyOnly') or task.get('unsafeResume') or task.get('residentChoice')):
+        return False
+    return tiktok.feed.discovery(dict(directed=True,requestText=w.phone_instruction(task)),ui)
+
+
 def pending(w,now):
     s=w.s
     if (s['paused'] or not s['phoneHeld'] or w.device.manual or w.device.await_next
@@ -60,7 +76,7 @@ def pending(w,now):
         if r:
             if not task.get('residentBrowse') or r.get('tab')!='For You':return
         elif not tiktok.feed.discovery(dict(task,requestText=w.phone_instruction(task)),ui):return
-    elif task.get('status') in ('blocked','waiting'):return
+    elif task.get('status') in ('blocked','waiting') and not concurrent_discovery(w,task,ui):return
     elif task.get('status')=='cancelled' and task.get('request',0)>=w.owner_read():return
     choice=options(ui)
     if choice and choice['item'] not in s.get('reviewedClips',[]):return choice
@@ -102,7 +118,7 @@ def apply_choice(w,now,seen,result):
         task=tasks.fresh(now,'For You · '+summary,package=seen['package'])
         task.update(device='play',mode='tiktok',directed=True,residentChoice=True,reflection=reason,
                     routine=queue.pop(0),remaining=queue)
-        if parent.get('status')=='active':task['resumeFeed']=parent
+        if parent.get('status') in ('active','blocked'):task['resumeFeed']=parent
         s['phoneTask']=task
     w.persist()
     return True

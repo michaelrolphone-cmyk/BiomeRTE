@@ -223,6 +223,7 @@ def read(s,ident):
     s['purpose']=g
     if not g['incoming'] and not g.get('ids') and g.get('previous'):
         g=s['purpose']=g['previous']
+    g.pop('opportunity',None)
     g['incoming'].append(ident)
     g['phase']='plan'
     g['revision']+=1
@@ -234,10 +235,13 @@ def context(w):
     def messages(ids):
         return [g.get('excerpts',{}).get(str(i),r[0]) for i in ids for r in w.db.execute(
             "SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
+    if g.get('opportunity') and g['phase']=='act' and not g['incoming']:
+        return dict(deepcopy(g['opportunity']),phase='act',incoming=[],instructions=[])
     view=deepcopy(g)
     view.pop('previous',None)
     view.pop('excerpts',None)
     view.pop('lastAttempt',None)
+    view.pop('opportunity',None)
     view['later']=[item['goal'] for item in g['later']]
     view['instructions']=messages(g['ids'])
     view['trace']=view.get('trace',[])[-8:]
@@ -271,7 +275,9 @@ def record(s,event,progress=False):
     if not g or g['phase'] in ('done','cancelled'):return
     g['revision']+=1
     g['events']=(g['events']+[event[:200]])[-8:]
-    if progress:g['attempts']+=1
+    if progress:
+        g['attempts']+=1
+        g.pop('waited',None)
     if not progress and g.get('steps'):
         g['failedStep']=g['steps'][0]
     elif progress:
@@ -288,6 +294,10 @@ def outcome(s,kind,verified):
 
 def observe_phone(s,t):
     if t and t.get('status') in ('done','blocked','waiting'):
+        # One device retry is not a failed attempt at an unrelated goal.
+        g=s.get('purpose') or {}
+        if g.get('opportunity') and t['status']!='done':return
+        if t['status']=='done':g.pop('opportunity',None)
         if s.get('purpose'):trace(s['purpose'],t.get('kind','device'),t['status'],s.get('time'))
         record(s,t['status']+' · '+t.get('step',''),t['status']=='done')
 
@@ -312,6 +322,10 @@ def guard(s,d,a):
     if g.get('phase')!='act':return
     key=attempt_key(s,d)
     if not key:return
+    if g.get('opportunity') and d.get('action')==g['opportunity']['next']:
+        if key in [item.get('key') for item in g.get('independent',[])[-4:]]:
+            raise ValueError('Unchanged result. Choose a different method or target.')
+        a['independent']=g['opportunity']
     if key==g.get('lastAttempt'):
         raise ValueError('Same action and unchanged conditions. Change the setup or use a different method.')
     a['attemptKey']=key
@@ -320,6 +334,10 @@ def guard(s,d,a):
 def finished(s,a,error):
     g=s.get('purpose')
     if not g or g['phase'] in ('done','cancelled') or a['action']=='read' or a.get('correspondence'):return
+    if a.get('independent'):
+        record_independent(g,a['independent'],s.get('time'),str(error or s['last']),bool(error),a.get('attemptKey'))
+        return
+    if a['action']=='wait':g['waited']=True
     if a.get('attemptKey'):g['lastAttempt']=a['attemptKey']
     label=(a['action']+' '+str(a.get('target',''))).strip()
     if a.get('destinationLabel'):label+=' to '+a['destinationLabel']
@@ -350,7 +368,20 @@ def output(w,data,goal,vision):
     return row[0] if row else None
 
 
+def record_independent(g,plan,now,result,failed,key=None):
+    # These receipts inform future choices, never the owner's completion tests.
+    item=dict(at=now,goal=plan['goal'][:120],action=plan['next'],expected=plan['tests'][0][:100],
+              observed=result[:140],failed=failed,key=key)
+    g['independent']=(g.get('independent',[])+[item])[-8:]
+    g.pop('opportunity',None)
+    g.update(phase='plan',revision=g['revision']+1)
+
+
 def rejected(s,d,reason='Action unavailable'):
+    g=s['purpose']
+    if g.get('opportunity'):
+        record_independent(g,g['opportunity'],s.get('time'),reason,True)
+        return
     record(s,str(d.get('action'))+' rejected · '+reason)
     g=s['purpose']
     g['gap']=reason[:180]
@@ -389,7 +420,7 @@ def validate(g,p,actions,frame):
     if not p['goal'].strip() or not all(x and all(i.strip() for i in x) for x in (p['steps'],p['tests'])):
         return 'Supply a goal, observable tests and ordered steps'
     if p['next'] not in actions:return 'Select an available action'
-    if (p['next']=='wait' and g.get('next')=='wait' and not g.get('incoming') and not g.get('pendingRetry')
+    if (p['next']=='wait' and (g.get('waited') or g.get('next')=='wait') and not g.get('incoming')
             and g.get('media',{}).get('status') not in ('queued','rendering') and len(actions)>1):
         return 'Waiting yielded no evidence. Inspect the situation or try another step.'
     if p['next'] in camera_roll.CAPTURES and g.get('media',{}).get('status') in ('queued','rendering') and p['change']!='replace':
@@ -418,6 +449,9 @@ def remember(book,g,now,event):
 def apply(s,p,condition,now,book=None):
     g=s['purpose']
     change=p['change']
+    if change=='independent':
+        g.update(opportunity=p,phase='act',revision=g['revision']+1)
+        return
     if change=='settled':
         settle(s,p,now,book)
         return
@@ -451,6 +485,7 @@ def apply(s,p,condition,now,book=None):
             later.extend([g,*tail])
         g=s['purpose']=dict(fresh(),revision=g['revision'],created=now,excerpts=clips,history=g['history'].copy())
     if change=='refine':
+        g.pop('waited',None)
         for key in ('failedStep','lastAttempt','events'):
             g.pop(key,None)
         g['events']=[]
