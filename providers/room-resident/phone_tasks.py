@@ -519,6 +519,10 @@ def interrupt(t,now):
     """A manual edit or new instruction breaks continuity with a pending editor."""
     if t and t.get('routine') and t['status'] in ('active','blocked'):
         r=t['routine']
+        if r.get('kind')=='comment' and r.get('drawer'):
+            update(t,now,'cancelled','Comment panel interrupted. Check the thread before starting again.')
+            t.pop('proof',None)
+            return
         if r.get('composed') and not r.get('submitted'):
             t['unsafeResume']=True
             block(t,now,'TikTok editor interrupted. Check the draft and start a new request.')

@@ -584,6 +584,8 @@ class World:
         # Retire a parked gesture without executing stale coordinates.
         pending=self.s.pop('pendingReview',None)
         previous=self.s.get('phoneTask') or {}
+        if (previous.get('routine') or {}).get('kind')=='comment':
+            tasks.interrupt(previous,now)
         if previous.get('status')=='waiting' or pending and previous.get('id')==pending.get('goalId'):
             tasks.block(previous,now,'Replanning from the current screen.')
         # A reattributed kickoff cannot keep an inherited authorization.
@@ -936,7 +938,7 @@ class World:
             self.inbox_context=None
             if ui and ui['package'] in tiktok.nav.TIKTOK:
                 self.inbox_context=dict(id=i,package=ui['package'])
-                for kind in ('like','save','follow'):
+                for kind in ('like','save','follow','comment'):
                     self.inbox_context[kind]=tiktok.feed.bind(dict(kind=kind),ui).get('item')
             self.persist()
             return i
@@ -968,6 +970,8 @@ class World:
                 if tiktok.current_item(r):
                     if data.get('view')!=ui['view']:raise ValueError('The visible TikTok changed. Check it first.')
                     r=tiktok.feed.bind(r,ui)
+                    if r['kind']=='comment' and (not r.get('item') or data.get('item')!=r['item']):
+                        raise ValueError('The video changed. Check the comment and video first.')
                 if t and t.get('routine') and t['status']=='active' and all(
                         t['routine'].get(k)==v for k,v in r.items()):
                     return  # coalesce duplicate clicks while this request is underway
@@ -1114,6 +1118,8 @@ class World:
                     p['fitMotion']=self.fit.sample(now)
             p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=self.choices(now) if not s['activity'] else {})
+            if p.get('handset') and p['handset']['package'] in tiktok.nav.TIKTOK:
+                p['handset']['videoItem']=tiktok.feed.bind(dict(kind='comment'),self.device.current(now)).get('item')
             return p
 
     def appearance(self,now):

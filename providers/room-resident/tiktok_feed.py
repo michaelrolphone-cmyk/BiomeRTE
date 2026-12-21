@@ -47,6 +47,8 @@ def parse(text, current=''):
     if re.fullmatch(r'(?:(?:that|this) (?:girl|boy|woman|man|creator) is (?:cute|great|funny|cool)[.!] )?'
                     r'(?:please )?follow (?:her|him|them|this creator) and like (?:her|his|their|this|the) video', cmd):
         return dict(kind='like',thenFollow=True)
+    if re.fullmatch(r'follow (?:her|him|them|the creator of this video)',cmd):return dict(kind='follow')
+    if re.fullmatch(r'like (?:her|his|their) video',cmd):return dict(kind='like')
     follow = re.fullmatch(r'follow ('+HANDLE+r')', cmd)
     if follow:
         return dict(kind='follow', handle=follow[1])
@@ -189,7 +191,7 @@ def _video(nodes):
 
 def bind(r, ui):
     """Pin a context-dependent request without storing any screen strings."""
-    if (r.get('kind') in ('like', 'follow', 'save') and not r.get('handle') and not r.get('item')
+    if (r.get('kind') in ('like', 'follow', 'save', 'comment') and not r.get('handle') and not r.get('item')
             and ui and ui.get('package') in nav.TIKTOK and not ui.get('sensitive')):
         nodes = ui.get('nodes', ())
         profile = _profile(nodes) if r['kind'] == 'follow' else None
@@ -390,6 +392,13 @@ def step(r, ui):
             or (labels & _DISMISS and any(_OPTIONAL.search(label) for label in labels))
             or (not _feed(nodes) and any(_UNSAFE.search(label) for label in labels))):
         return dict(blocked='TikTok is showing a prompt or editor.')
+    # TikTok exposes the same rail control twice, once with its accessible
+    # description and once as the layout id gl_. Keep competing real labels.
+    if r.get('kind') in ('like','comment') and _feed(nodes):
+        rail={(n['x'],n['y']) for n in nodes if n['x']>=765 and n.get('clickable')
+              and _label(n).startswith(('like video','unlike video','read or add comments'))}
+        nodes=[n for n in nodes if n['label']!='gl_' or (n['x'],n['y']) not in rail]
+    if r.get('kind') == 'comment':return _comment(r,nodes)
     if r.get('kind') == 'browse':
         return _browse(r, nodes)
     if isinstance(r.get('handle'), str):
@@ -553,3 +562,51 @@ def discovery_step(task, ui, proposal=None):
             return
     elif verb not in ('swipe','open','back','home'):return
     return nav._action('swipe','Discover the next For You video',x=455,y=740,x2=455,y2=270)
+
+
+def _comment(r, nodes):
+    """Open only the pinned video's drawer. Never send a reply or replace a draft."""
+    labels = {_label(n) for n in nodes}
+    body = r['text']
+    if labels & {'discard','cancel','confirm','allow','not now','log in','sign up','send message'}:
+        return dict(blocked='Close the prompt before commenting.')
+    if not r.get('drawer'):
+        if not _feed(nodes) or _video(nodes) != r.get('item') or any(n.get('editable') for n in nodes):
+            return dict(blocked='Return to the original TikTok video.')
+        button = _one(n for n in nodes if n['x']>=765 and 200<n['y']<875
+                      and re.fullmatch(r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?', _label(n)))
+        if not button:return dict(wait='Looking for the comments button.')
+        return _tap(nodes,button,'Open comments on this video',drawer=True)
+    header = any(re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',label)
+                 for label in labels)
+    def composer(n):
+        return any(re.fullmatch(r'(?:add|write|leave) (?:a )?comment[. …]*',v.strip().casefold())
+                   for v in (n.get('hint',''),n['label']))
+    if not header or any(v.startswith(('reply to ','replying to ')) for v in labels):
+        return dict(wait='Waiting for the original video comments panel.')
+    if _feed(nodes) and _video(nodes) != r['item']:
+        return dict(blocked='Video changed while commenting.')
+    fields = [n for n in nodes if n.get('editable')]
+    field = _one(fields)
+    present = any(not n.get('editable') and n['label']==body for n in nodes)
+    if r.get('submitted'):
+        if present and field and composer(field) and field.get('textUnits',0)==0 and field['label']!=body:
+            return dict(done='Comment visible in the thread')
+        return dict(wait='Comment submitted once. Waiting for visible confirmation.')
+    if present:return dict(blocked='Matching comment already visible. No duplicate sent.')
+    if not r.get('typed'):
+        if not fields:
+            field = _one(n for n in nodes if n['y']>450 and composer(n))
+        if not field or not composer(field) or field.get('textUnits',0)>0:
+            return dict(wait='Waiting for an empty comment box.')
+        if not field.get('editable') or not field.get('focused'):
+            if r.get('focusing'):return dict(wait='Waiting for comment focus.')
+            return _tap(nodes,field,'Focus the comment box',focusing=True)
+        return dict(target='type',input=dict(text=body),step='Enter the requested comment',after=dict(typed=True))
+    if (not field or field['label']!=body or field.get('textUnits',len(body))!=len(body)
+            or not field.get('focused')):
+        return dict(wait='Checking exact comment text.')
+    send=_one(n for n in nodes if not n.get('editable') and _label(n) in ('send','post','post comment','send comment')
+              and n['x']>field['x'] and abs(n['y']-field['y'])<85)
+    if not send:return dict(wait='Looking for one comment send button.')
+    return _tap(nodes,send,'Post the verified comment',submitted=True)

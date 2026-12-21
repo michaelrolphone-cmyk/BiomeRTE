@@ -122,3 +122,21 @@ test('Android task status stays passive with only an optional stop action',()=>{
     assert.ok($('#phone-state').textContent.includes('Browse TikTok'));
   }
 });
+
+test('Comment stays with the original clip even after the screen changes',async()=>{
+  const {env,$,h,requests}=setup(),input=$('#tt-comment'),post=$('#tt-send-comment');
+  h.videoItem='first';
+  input.value='Great timing!';
+  input.oninput();
+  assert.equal(post.disabled,false);
+  h.videoItem='second';
+  post.click();
+  assert.equal(requests.length,0);
+  input.value='';input.oninput();
+  input.value='Nice work!';input.oninput();
+  post.click();await settle();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].item,'second');
+  assert.deepEqual(requests[0].routine,{kind:'comment',text:'Nice work!'});
+  assert.equal(input.value,'');
+});

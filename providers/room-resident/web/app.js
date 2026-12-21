@@ -444,7 +444,18 @@ function tikTokControls(send){
   const count=$('#tt-count'),query=$('#tt-query'),follow=$('#tt-follow');
   const media=$('#tt-media'),preview=$('#tt-preview'),caption=$('#tt-caption'),status=$('#tt-media-status');
   const packages=['com.zhiliaoapp.musically','com.ss.android.ugc.trill'];
-  let waiting,previewUrl,ticket=0;
+  const comment=$('#tt-comment'),postComment=$('#tt-send-comment');
+  let waiting,previewUrl,ticket=0,draftItem;
+  comment.oninput=()=>{
+    if(!comment.value)draftItem=null;
+    else if(!draftItem&&visible())draftItem=s.handset?.videoItem;
+    refreshTikTok();
+  };
+  postComment.onclick=()=>{
+    refreshTikTok();
+    if(postComment.disabled||!visible()||!draftItem||draftItem!==s.handset?.videoItem)return;
+    run({kind:'comment',text:comment.value.trim()});
+  };
   function reason(){
     if(s.paused)return 'You have control.';
     if(pendingPhone||waiting||s.handset?.busy)return 'Waiting for Android…';
@@ -464,6 +475,16 @@ function tikTokControls(send){
     $('#tt-browse').disabled=busy;
     current.hidden=!packages.includes(h.package);
     for(const b of current.children)b.disabled=busy||!visible();
+    $('#tt-comment-row').hidden=current.hidden;
+    const stale=!!draftItem&&draftItem!==h.videoItem;
+    const text=comment.value.trim();
+    comment.disabled=busy||current.hidden;
+    postComment.disabled=busy||current.hidden||!visible()||!draftItem||stale||!text||!printable(text)||text.includes('  ');
+    if(!why&&comment.value){
+      if(stale)$('#tt-status').textContent='Video changed. Clear the draft to comment on another video.';
+      else if(!draftItem)$('#tt-status').textContent='Wait for a visible video, then edit your comment.';
+      else if(!printable(text)||text.includes('  '))$('#tt-status').textContent='Use plain ASCII text with single spaces and no %s.';
+    }
     $('#tt-search').disabled=busy||!query.value.trim();
     follow.hidden=!handle();
     follow.disabled=busy;
@@ -478,7 +499,10 @@ function tikTokControls(send){
   async function run(routine){
     if(panel.hidden||!panel.open||reason())return;
     const before=s.phoneTask?.id;
-    if(!await send('phone-goal',{action:'tiktok',view:s.handset.view,routine}))return;
+    const request={action:'tiktok',view:s.handset.view,routine};
+    if(routine.kind==='comment')request.item=draftItem;
+    if(!await send('phone-goal',request))return;
+    if(routine.kind==='comment'&&comment.value.trim()===routine.text){comment.value='';draftItem=null}
     // Keep the controls locked between the POST response and the state poll.
     waiting={id:before};
     if(routine.media){caption.value='';create.open=false}

@@ -6,17 +6,22 @@ import phone_navigation as nav
 import tiktok_feed as feed
 import tiktok_post as post
 
-GOALS = dict(browse='Browse TikTok', search='Search TikTok', follow='Follow a TikTok creator',
+GOALS = dict(comment='Comment on this TikTok',browse='Browse TikTok', search='Search TikTok', follow='Follow a TikTok creator',
              like='Like the current TikTok', save='Save to TikTok Favorites',
              draft='Save a TikTok draft', post='Post to TikTok')
 MEDIA = ('post','draft')
 
 
 def current_item(r):
-    return r['kind'] in ('like','save','follow') and not r.get('handle')
+    return r['kind'] in ('like','save','follow','comment') and not r.get('handle')
 
 
 def parse(text, current):
+    if isinstance(text,str) and current in nav.TIKTOK:
+        match=re.fullmatch(r'(?:please )?(?:post a )?comment(?: on (?:this|that|the current) (?:video|tiktok|clip))?\s*:\s*(.+)',text.strip(),re.I)
+        if match:
+            body=match[1]
+            if post.valid_caption(body):return dict(kind='comment',text=body)
     return feed.parse(text,current) or post.parse(text,current)
 
 
@@ -36,6 +41,10 @@ def shortcut(raw):
         if not isinstance(name,str) or not re.fullmatch(feed.HANDLE,name.lower()):
             raise ValueError('Use a TikTok @handle')
         r['handle']=name.lower()
+    elif k=='comment':
+        if not raw.get('text') or not post.valid_caption(raw['text']):
+            raise ValueError('Use 1–100 printable ASCII characters with single spaces and no %s')
+        r['text']=raw['text']
     elif k=='search':
         query=raw.get('query')
         if (not isinstance(query,str) or not re.fullmatch(r'[ -~]{1,100}',query)
