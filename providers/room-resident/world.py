@@ -897,7 +897,11 @@ class World:
                 tasks.block(t,now,'Waiting for a fresh screen after input.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
-            if t and t['status']=='active' and not a and now-t['updated']>180:
+            # The idle timeout measures time available to the phone controller.
+            # A slow plan plus its review can outlast the timeout. Blocking and
+            # resuming mid-review would invalidate that same plan forever.
+            planning=(s.get('purpose') or {}).get('phase')=='plan'
+            if t and t['status']=='active' and not a and not planning and now-t['updated']>180:
                 tasks.block(t,now,'Replanning after no progress.')
                 tasks.learn(t,self.vault,now)
                 self.persist()

@@ -343,6 +343,9 @@ def apply(s,p,condition,now,book=None):
             s['intent']=current['goal'][:220]
         return
     if not g.get('goal') or change!='continue':g['goal']=p['goal']
+    if t.get('status')=='active' and p['next'] in ('phone','phone_result','device_routine','feed_choice'):
+        # Start the controller's idle window at handoff, not at intake.
+        t['updated']=now
     g.update(phase='act',tests=p['tests'],steps=p['steps'],next=p['next'],gap=p['gap'])
     s['intent']=g['goal'][:220]
     if p['result']=='revise':

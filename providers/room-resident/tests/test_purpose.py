@@ -256,3 +256,16 @@ class Purpose(unittest.TestCase):
         self.assertTrue(purpose.validate(g,p,['photo'],b'frame'))
         p.update(result='revise',gap='No subject, change viewpoint')
         self.assertIsNone(purpose.validate(g,p,['photo'],b'frame'))
+
+    def test_slow_review_cannot_starve_the_goal(self):
+        task=self.assign()
+        g=self.w.s['purpose']
+        g['phase']='plan'
+        version=brain.task_version(self.w)
+        self.now+=300
+        self.w.tick(self.now)
+        self.assertEqual(brain.task_version(self.w),version)
+        self.apply(change='continue',next='phone')
+        self.assertEqual(task['updated'],self.now)
+        self.w.tick(self.now+181)
+        self.assertEqual(task['status'],'blocked')
