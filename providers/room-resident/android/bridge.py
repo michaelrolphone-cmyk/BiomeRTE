@@ -340,6 +340,21 @@ class Handset:
             self.receipt = dict(id=uid, ok=False, error="Android input failed. Check the screen.")
         self.acknowledge()
 
+    def owner_gesture(self,g,state,component,capture):
+        # No arbitrary keys, text or shell fragments. Never route to model tasks.
+        if (self.physical or self.mode!="play" or not state["sensitive"] or not component
+                or g.get("view")!=state["view"] or g.get("target") not in ("tap","swipe","hold")
+                or self.locked() or handset.focus(self.adb)!=component):
+            raise handset.Declined("Android screen changed")
+        dims=dict(width=capture[1],height=capture[2])
+        start=handset.position(g["input"],"",dims)
+        if g["target"]=="tap":
+            self.adb("shell","input","tap",*start)
+        else:
+            swipe=g["target"]=="swipe"
+            end=handset.position(g["input"],"2",dims) if swipe else start
+            self.adb("shell","input","swipe",*start,*end,"350" if swipe else "850")
+
     def poll(self):
         # Only the bridge sees these endpoints. No new APK permissions or
         # untrusted arguments are needed to interact with another app.
@@ -381,7 +396,18 @@ class Handset:
             payload=len(meta).to_bytes(4,"big")+meta+frame
             code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
             if code!=200:raise OSError("Room rejected Android snapshot")
-            cmd=json.loads(data).get("command")
+            reply=json.loads(data)
+            cmd=reply.get("command")
+            ticket=reply.get("ownerPreview")
+            if (ticket and not cmd and state["sensitive"] and capture[4]
+                    and state.get("blocked") in ("authentication","private")):
+                gesture=reply.get("ownerTouch")
+                if gesture:
+                    try:self.owner_gesture(gesture,state,component,capture)
+                    except handset.Declined:pass
+                    finally:self.after_input=time.monotonic()+.08
+                else:
+                    call(self.token,"POST","/api/owner-preview",capture[4],"image/jpeg",view=ticket)
             if cmd:
                 try:self.dispatch(cmd,state,component)
                 finally:self.after_input=time.monotonic()+.08

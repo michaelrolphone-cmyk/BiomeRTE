@@ -18,7 +18,8 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 .phone-status,#phone-result,#disconnected{font-size:13px;color:var(--quiet)}
 #foreground{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 #glass{flex:1;min-height:195px;position:relative;text-align:center;display:grid;place-items:center}
-#screen{position:absolute;inset:0;object-fit:contain;width:100%;height:100%;user-select:none;-webkit-touch-callout:none}
+#owner-display{touch-action:none;cursor:pointer;z-index:2;background:#111}
+#owner-display,#screen{position:absolute;inset:0;object-fit:contain;width:100%;height:100%;user-select:none;-webkit-touch-callout:none}
 #screen.interactive{touch-action:none;cursor:pointer}
 #phone-result{overflow-wrap:anywhere;text-align:center}
 #phone-result:empty{display:none}

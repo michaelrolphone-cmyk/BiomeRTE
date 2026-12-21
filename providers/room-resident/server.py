@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import appearance
+from owner_touch import OwnerTouch
 import brain
 import resident_reset
 import performance
@@ -230,6 +231,7 @@ class Resident(LiveView):
         self.frame=self.world.frame_jpeg
         self.screen_view=None
         self.phone_ready=threading.Event()
+        self.owner_touch=OwnerTouch()
         self.screen_at=self.eye_at=0
         self.eye_revision=None
         super().__init__(self)
@@ -775,6 +777,11 @@ class Handler(BaseHTTPRequestHandler):
                             w.frame_action=a['id']
             return self.reply()
         if role=='phone':
+            if verb=='POST' and p=='/api/owner-preview':
+                frame=self.body(4500000)
+                with w.lock:
+                    service.owner_touch.publish(w,self.headers.get('X-View'),frame)
+                return self.reply()
             if verb=='POST' and p=='/api/handset':
                 paired=self.headers.get_content_type()=='application/x-room-android'
                 if paired:
@@ -793,6 +800,7 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     at=time.time()
                     result=w.handset(state,at)
+                    service.owner_touch.poll(w,result)
                     if paired:
                         service.screen=jpeg or None
                         service.screen_view=state['view'] if jpeg else None
@@ -892,7 +900,17 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/thread':
                 return self.post_message(w,'owner',now)
             if verb=='POST' and p=='/api/phone-control':
-                w.manual(self.data(),time.time())
+                action=self.data()
+                if action.get('ownerDisplay') is True:
+                    with w.lock:
+                        result=service.owner_touch.request(w,action)
+                    if isinstance(result,bytes):
+                        return self.reply(200,result,'image/jpeg')
+                    if result is not None:
+                        event=result[1]
+                        if not event.wait(2) or not getattr(event,'accepted',False):raise ValueError
+                    return self.reply()
+                w.manual(action,time.time())
                 return self.reply()
             if verb=='POST' and p=='/api/pause':
                 paused=self.data().get('paused')
@@ -900,6 +918,7 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     service.epoch+=1
                     w.pause(paused,now)
+                    if not paused:service.owner_touch.clear()
                 return self.reply()
         return self.reply(403,{'error':'not allowed'})
     def do_GET(self):

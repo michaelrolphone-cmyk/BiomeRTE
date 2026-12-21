@@ -36,16 +36,17 @@ public final class RoomCapture {
         "getContentDescription","getHintText","isPassword","isEditable","isFocused","isClickable",
         "isSelected","isCheckable","isChecked","isEnabled","isVisibleToUser"};
     static int count;
+    static boolean password;
     static void walk(Object n,StringBuilder b,int depth,Object rect) throws Exception {
         if(depth>80||++count>1600||b.length()>1800000)throw new IOException("large tree");
-        if(Boolean.TRUE.equals(call(n,"isPassword")))throw new IOException("private screen");
+        if(Boolean.TRUE.equals(call(n,"isPassword"))){password=true;return;}
         b.append("<node");
         for(int i=0;i<KEYS.length;i++)attr(b,KEYS[i],value(n,GETTERS[i]));
         call(n,"getBoundsInScreen",rect);
         attr(b,"bounds",value(rect,"toShortString"));
         b.append("/>");
         int size=(Integer)call(n,"getChildCount");
-        for(int i=0;i<size;i++){
+        for(int i=0;i<size&&!password;i++){
             Object child=call(n,"getChild",i);
             if(child!=null)walk(child,b,depth+1,rect);
         }
@@ -87,7 +88,14 @@ public final class RoomCapture {
                     StringBuilder xml=new StringBuilder().append(component).append('\n').append(width)
                         .append(' ').append(height).append("\n<hierarchy>");
                     count=0;
+                    password=false;
+                    int prefix=xml.length();
                     walk(root,xml,0,rect);
+                    if(password){
+                        xml.setLength(prefix);
+                        xml.append("<node password=\"true\"/>");
+                    }
+                    if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException();
                     if(!Boolean.TRUE.equals(call(bitmap,"compress",jpeg,72,bytes)))throw new IOException();
                     meta=xml.append("</hierarchy>").toString().getBytes("UTF-8");
                     failures=0;

@@ -124,6 +124,12 @@ class MobileStream(unittest.TestCase):
   }
   await test('private','');
   await until(()=>phone.hidden&&!phone.hasAttribute('src'),'private screen retained');
+  await test('manual',await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg')));
+  const owner=document.querySelector('#owner-display');
+  await until(()=>!owner.hidden&&owner.naturalWidth&&owner.offsetHeight,'missing manual Android');
+  check(phone.hidden&&!phone.hasAttribute('src'),'shared display got owner pixels');
+  await test('resume','');
+  await until(()=>owner.hidden&&!owner.hasAttribute('src'),'retained owner frame');
   Object.defineProperty(document,'hidden' ''')
         if switch:
             anchor = b"  Object.defineProperty(document,'hidden'"
@@ -159,6 +165,20 @@ class MobileStream(unittest.TestCase):
                 op = self.path.split('/')[-1]
                 if op == 'result':
                     reports.put(body.decode())
+                elif op in ('manual','resume'):
+                    with resident.world.lock:
+                        resident.world.s['paused']=op=='manual'
+                        resident.world.s['pauseTime']=time.time()
+                        resident.world.device.ui['blocked']='authentication'
+                        resident.world.device.seen=time.time()
+                    if op=='manual':
+                        for _ in range(100):
+                            with resident.world.lock:
+                                owner=resident.owner_touch
+                                if owner.ticket:
+                                    owner.publish(resident.world,owner.ticket,body)
+                                    break
+                            time.sleep(.035)
                 elif op in ('phone','private'):
                     with resident.world.lock:
                         dev=resident.world.device

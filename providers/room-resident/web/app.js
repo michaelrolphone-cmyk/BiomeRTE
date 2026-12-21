@@ -400,7 +400,85 @@ function notifyPhone(msg){
   noticeTimer=setTimeout(()=>{phoneNotice='';refreshPhone()},4000);
   refreshPhone();
 }
+// Paint directly into the Android panel. This image never becomes a scene texture.
+function ownerDisplay(api,state,point,notice){
+  const tab=Array.from(crypto.getRandomValues(new Uint8Array(24)),n=>n.toString(16).padStart(2,'0')).join('');
+  const img=document.createElement('img');
+  img.id='owner-display';img.alt='Android';img.hidden=true;img.draggable=false;
+  document.querySelector('#glass').append(img);
+  const current=()=>{
+    const s=state(),h=s?.handset;
+    return !document.hidden&&s?.paused&&h?.sensitive&&h.device==='play'&&!h.physical&&
+      ['private','authentication'].includes(h.blocked)&&h.view;
+  };
+  let active,object,touch,generation=0,running=false,busy=false,lastFrame=0;
+  function clear(){
+    generation++;active=touch=null;
+    img.hidden=true;img.removeAttribute('src');
+    if(object)URL.revokeObjectURL(object);
+    object=null;
+  }
+  const request=(view,target,input)=>api('/api/phone-control',{
+    method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ownerDisplay:true,view,tab,target,input})
+  });
+  async function poll(){
+    running=true;
+    while(current()){
+      const view=current(),epoch=generation;
+      let url;
+      try{
+        const r=await request(view,'display');
+        if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
+          url=URL.createObjectURL(await r.blob());
+          const frame=new Image();frame.src=url;await frame.decode();
+          if(epoch===generation&&view===current()){
+            if(object)URL.revokeObjectURL(object);
+            img.src=object=url;active=view;img.hidden=false;lastFrame=performance.now();
+          }
+        }else if(!active)await new Promise(resolve=>setTimeout(resolve,100));
+      }catch{
+        clear();
+        await new Promise(resolve=>setTimeout(resolve,600));
+      }finally{if(url&&url!==object)URL.revokeObjectURL(url)}
+      await new Promise(resolve=>setTimeout(resolve,90));
+    }
+    clear();running=false;
+  }
+  function sync(){
+    if(active&&(current()!==active||performance.now()-lastFrame>3000))clear();
+    if(current()&&!running)poll();
+  }
+  document.addEventListener('visibilitychange',sync);
+  window.addEventListener('pagehide',clear);
+  img.oncontextmenu=e=>e.preventDefault();
+  img.onpointerdown=e=>{
+    if(busy||!e.isPrimary||e.button!==0||!active||active!==current())return;
+    const project=point(img),start=project?.(e);
+    if(!start?.inside)return;
+    img.setPointerCapture(e.pointerId);
+    touch={view:active,id:e.pointerId,project,start,t:e.timeStamp,left:e.clientX,top:e.clientY};
+  };
+  img.onpointercancel=img.onlostpointercapture=()=>{touch=null};
+  img.onpointerup=async e=>{
+    if(!touch||touch.id!==e.pointerId)return;
+    const {view,project,start:{x,y},t,left,top}=touch;
+    touch=null;
+    if(!active||view!==current()||busy)return;
+    const end=project(e),swipe=Math.hypot(e.clientX-left,e.clientY-top)>7;
+    busy=true;
+    try{
+      await request(view,swipe?'swipe':e.timeStamp-t>=500?'hold':'tap',
+        swipe?{x,y,x2:end.x,y2:end.y}:{x,y});
+    }catch{notice('Check the Android screen before trying again.')}
+    finally{busy=false}
+  };
+  return sync;
+}
+
+let refreshOwnerDisplay;
 function refreshPhone(){
+  refreshOwnerDisplay?.();
   const h=s.handset,manual=!!(s.paused&&h);
   const locked=pendingPhone||h?.busy,inRoom=h?.package==='org.biomerte.room';
   phoneProgress();
@@ -411,9 +489,9 @@ function refreshPhone(){
   $('#device-kind').textContent=h?[h.physical?'Device':h.device==='play'?'Emulator':'Android',play?'Play Store':'',h.internet?'Online':'Local'].filter(Boolean).join(' · '):'Offline';
   $('#manual').hidden=!manual;
   $('#screen').classList.toggle('interactive',!!(manual&&!locked&&!h.sensitive&&!inRoom&&screenView===h.view));
-  $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':'Private Android screen.'):'Waiting for the Android display';
+  $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':(h.device==='play'?(manual?'Connecting to Android…':'Take control to use this screen.'):'Private Android screen.')):'Waiting for the Android display';
   $('#phone-result').textContent=phoneNotice||(!manual?'':locked?'Waiting for Android…':
-    h.sensitive?'Use Back or Home to leave this screen.':h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
+    h.sensitive?(h.device==='play'&&h.blocked!=='unavailable'?'Use the Android keyboard to sign in.':'Use Back or Home to leave this screen.'):h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
   const tools=$('#phone-tools');
   if(!manual||h.sensitive){
     tools.hidden=true;$('#phone-value').value='';
@@ -604,6 +682,7 @@ function tikTokControls(send){
   };
 }
 function phoneControls(){
+  if(!source)refreshOwnerDisplay=ownerDisplay(api,()=>tab==='display'?s:null,displayPoint,notifyPhone);
   const img=$('#screen'),tools=$('#phone-tools'),field=$('#phone-value');
   async function send(path,payload){
     if(pendingPhone)return false;

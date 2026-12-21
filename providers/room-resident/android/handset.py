@@ -155,7 +155,7 @@ def observation(adb, component, png, *, capture=None):
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
     nodes, sensitive, blocked = [], False, ""
-    if package != APP:
+    if package != APP or (capture and b'password="true"' in capture[3]):
         try:
             xml = capture[3] if capture else adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
             nodes, sensitive = hierarchy(xml, width, height)

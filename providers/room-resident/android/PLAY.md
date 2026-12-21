@@ -61,7 +61,14 @@ To run temporarily with the other phone supervisor already stopped, use `python3
 
 ## Sign in after a Play phone is already running
 
-Run the local shortcut for Google Play sign-in or the following command from the same Mac user's desktop. On a headless Mac, use your existing trusted Screen Sharing connection.
+On the web portal, use Android and Take control. Sign in directly by tapping
+the Android keyboard, then use Return control. On the managed Play emulator
+the active owner tab can see authentication screens while paused. Private
+frames are held in memory apart from the regular screen and renderer. Android
+may still protect some surfaces from capture. The optional Mac window below
+also works when the app prevents screen capture.
+
+For the Mac window, run the local shortcut for Google Play sign-in or the following command from the same Mac user's desktop. On a headless Mac, use your existing trusted Screen Sharing connection.
 
 ```sh
 python3 play_signin.py
