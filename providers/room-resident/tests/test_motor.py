@@ -29,7 +29,8 @@ class MotorTests(unittest.TestCase):
                     clock=pose['clock'],outfit=pose['outfit'])
         report = dict(serial=cmd['serial'],gap=.01,residual=.003,error=[0.]*6)
         if 'bin' in cmd:
-            report.update(bin=cmd['bin'],drift=[.01,-.02],joints=[0.,0.,0.,1.]*6)
+            report.update(bin=cmd['bin'],drift=[.01,-.02],phase=cmd['phase'],
+                          pose=[0.,0.,0.,1.]*17+[0,.83,0])
         report.update(overrides)
         data['motorReport']=report
         self.assertTrue(appearance.receive(w,data,self.t))
@@ -106,8 +107,12 @@ class MotorTests(unittest.TestCase):
         w.style(dict(action='dance',target='Steps'),31)
         pose=appearance.geometry(w,31+w.s['activity']['motor']['offset']+.01)
         self.assertEqual(pose['motor']['runs'],1)
-        self.assertLess(pose['motor']['correction'][0],0)
-        self.assertEqual(len(pose['motor']['joints']),24)
+        self.assertLess(pose['motor']['pose'][-3],0)
+        self.assertEqual(len(pose['motor']['pose']),71)
+        self.assertTrue(pose['motor']['inferred'])
+        skill=w.s['motorSkills']['dance Steps']
+        self.assertIn('weights',skill['nets']['body'])
+        self.assertNotIn('bins',skill)
         self.assertNotIn('motorSkills',w.snapshot(32))
 
 

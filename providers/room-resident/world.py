@@ -1194,6 +1194,8 @@ class World:
         with self.lock:
             p=self.snapshot(now)
             if p['silk']:
+                p['learnedActions']={name:dict(version=v['version'],runs=v['runs'])
+                                     for name,v in self.s.get('motorSkills',{}).items() if v.get('nets')}
                 p['graspSkills']=deepcopy(self.s['graspSkills'])
                 p['ringLightGuide']=ring_light.GUIDE
             p.update(self.appearance(now))

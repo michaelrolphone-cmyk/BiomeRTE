@@ -10,7 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
-import {garmentControls,prepareLining} from './garments.js';
+import {garmentControls,prepareLining,motorBones} from './garments.js';
 import {preparePortraitHair,measureHair,bindLocks} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
@@ -1017,8 +1017,9 @@ async function bindPortrait(gltf,physics,kit){
     face.morphTargetInfluences.fill(0);
     skin.apply(body,makeup,phone,hold,tap);
     const {action,target}=state, t=clamp(state.progress||0);
-    const pose=action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
-    const motion=action==='dance'?smooth(0,.06,t)*(1-smooth(.94,1,t)):0;
+    const policy=state.motor?.pose;
+    const pose=!policy&&action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
+    const motion=!policy&&action==='dance'?smooth(0,.06,t)*(1-smooth(.94,1,t)):0;
     const frame=target==='Steps'?300+239*t:299*t;
     if(motion)dance(frame,motion);
     const edits=editor.values;
@@ -1085,7 +1086,7 @@ async function bindPortrait(gltf,physics,kit){
     }
     try{
       if(!state.fitMotion)fabric?.prepare(state,outfit,t);
-      const training=state.motionTrack&&performTrack(state.motionTrack,t,rest,editor.values);
+      const training=!policy&&state.motionTrack&&performTrack(state.motionTrack,t,rest,editor.values);
       // Ballistic height is measured in the room, independent of body size.
       if(training?.flight)training.flight/=portraitScale;
       articulate(body.limbs.map(l=>l.contact).filter(Boolean),edits);
@@ -1102,20 +1103,13 @@ async function bindPortrait(gltf,physics,kit){
         sim.root.updateMatrixWorld(true);
         sim.skel.update();
       }
-      if(state.motor?.correction){
-        const {correction,following,blend,joints:prior,nextJoints}=state.motor;
-        const weight=smooth(0,.08,t)*(1-smooth(.92,1,t));
-        if(prior&&nextJoints){
-          // Blend practiced upper-body trajectories with the intended clip.
-          // Keep the support chains under the foot solver's control.
-          const a=new T.Quaternion(),b=new T.Quaternion();
-          ['UpperArmL','ForearmL','UpperArmR','ForearmR','Spine','Chest'].forEach((key,i)=>{
-            a.fromArray(prior,4*i).normalize().slerp(b.fromArray(nextJoints,4*i).normalize(),blend);
-            joints[key].quaternion.slerp(a,weight*Math.min(.28,state.motor.runs*.055));
-          });
-        }
-        joints.Pelvis.position.x+=weight*T.MathUtils.lerp(correction[0],following[0],blend);
-        joints.Pelvis.position.z+=weight*T.MathUtils.lerp(correction[1],following[1],blend);
+      if(policy){
+        // Network outputs local rotations and the pelvis translation. The
+        // renderer only reconstructs the skeleton and resolves contact.
+        motorBones.forEach((k,i)=>joints[k].quaternion.fromArray(policy,4*i).normalize());
+        joints.Pelvis.position.fromArray(policy,4*motorBones.length);
+        sim.root.updateMatrixWorld(true);
+        ground(joints,0);
         sim.root.updateMatrixWorld(true);
         sim.skel.update();
       }
