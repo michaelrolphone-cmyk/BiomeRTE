@@ -525,6 +525,12 @@ def deliberate(config,obs,service,frame):
                 # An ambiguous receipt cannot close work or monopolize intake.
                 settled=None
             if settled:return settled,True,'Owner confirmed completion'
+        # An unchanged wait is already invalid. Do not keep offering it
+        # through constrained decoding and rejecting the response afterwards.
+        if (not g.get('incoming') and g.get('next')=='wait' and len(actions)>1
+                and g.get('media',{}).get('status') not in ('queued','rendering') and 'wait' in actions):
+            actions.remove('wait')
+            state['available'].pop('wait',None)
         spec=purpose.plan_schema(actions,g['incoming'])
         if g['incoming'] or not g.get('attempts') or not g.get('tests'):
             spec['properties']['result']['enum'].remove('finish')

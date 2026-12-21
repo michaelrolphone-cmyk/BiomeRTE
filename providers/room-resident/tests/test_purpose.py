@@ -456,3 +456,24 @@ class Purpose(unittest.TestCase):
         self.assertEqual(p['later'],[])
         purpose.apply(self.w.s,p,'Ready',self.now)
         self.assertIn('Try a different approach.',purpose.context(self.w)['instructions'])
+
+    def test_stalled_navigation_preserves_cursor_and_limits_recovery(self):
+        ui=self.ui
+        item=tiktok_feed._video(ui['nodes'])
+        self.assertTrue(item)
+        r=dict(kind='browse',tab='For You',watched=[item],seen=1)
+        first=tiktok_feed.recovery(r,ui,1)
+        self.assertEqual(first['target'],'swipe')
+        r.update(first['after'])
+        self.assertIsNone(tiktok_feed.recovery(r,ui,1))
+        gestures=[first['input']]
+        self.assertIsNone(tiktok_feed.recovery(r,ui,2))
+        for attempt in (3,4):
+            move=tiktok_feed.recovery(r,ui,attempt)
+            self.assertNotIn(move['input'],gestures)
+            gestures.append(move['input'])
+            r.update(move['after'])
+        self.assertIsNone(tiktok_feed.recovery(r,ui,4))
+        self.assertEqual(r['watched'],[item])
+        self.assertEqual(r['seen'],1)
+        self.assertIsNone(tiktok_feed.recovery(dict(r,submitted=True),ui,5))

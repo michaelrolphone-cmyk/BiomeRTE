@@ -429,7 +429,23 @@ def recovery(r, ui, attempt):
 
     def route(key, target, label, node=None, data=None, **after):
         if key in tried:
-            return None
+            # A navigation gesture can be accepted but intercepted by an overlay.
+            # Only after a backed-off retry on a recognized player, vary the
+            # drag within its interior. Never replay a tap, submission or edit.
+            if target != 'swipe' or attempt <= 2 or not data:
+                return None
+            # Rank unobstructed vertical lanes between visible controls,
+            # excluding the original path. Keep the same direction and extent.
+            occupied = {0, 1000, data['x']}
+            occupied.update(n['x'] for n in nodes if data['y2'] <= n['y'] <= data['y'])
+            edges = sorted(occupied)
+            lanes = sorted(((hi-lo, (hi+lo)//2) for lo,hi in zip(edges,edges[1:])), reverse=True)
+            used = [k for k in tried if k.startswith(key+'@')]
+            x = next((x for width,x in lanes if width >= 100 and key+'@'+str(x) not in used), None)
+            if x is None or len(used) >= min(2, attempt - 2):
+                return None
+            data = dict(data, x=x, x2=x)
+            key += '@'+str(x)
         patch = dict(reset, routesTried=tried+[key], **after)
         if kind == 'browse' and target == 'swipe':
             # A retry on the same feed retains its acknowledged tab choice.
