@@ -412,6 +412,11 @@ def model_access(config):
     return slot,headers
 
 
+def placements(obs):
+    return {key:entry['on'] for key,entry in obs.get('placement',{}).items()
+            if entry['on']!=entry['original'] or key in obs.get('objects',{})}
+
+
 def deliberate(config,obs,service,frame):
     g=obs['purpose']
     actions=list(obs['available'])
@@ -429,8 +434,8 @@ def deliberate(config,obs,service,frame):
                         for k,v in obs['available'].items() if k in actions}
     state['available'].update({k:[] for k in actions if k not in state['available']})
     if 'placement' in state:
-        state['placement']={key:entry for key,entry in state['placement'].items()
-                            if entry['on']!=entry['original'] or key in obs.get('objects',{})}
+        state.pop('placement')
+        state['measuredSupportsNow']=placements(obs)
     state.pop('ringLightGuide',None)
     state.update(actions=actions,memories=[dict(title=m.get('title'),note=m.get('note','')[:130])
                                           for m in obs.get('memories',[])[:3]
@@ -441,6 +446,10 @@ def deliberate(config,obs,service,frame):
     if ui and not ui.get('sensitive'):
         state['device']=dict(package=ui.get('package'),nodes=[n.get('label','')[:70] for n in ui.get('nodes',[])[:20]])
     images=[]
+    if not frame and obs.get('observedView') and config.get('vision'):
+        uri='data:image/jpeg;base64,'+base64.b64encode(obs['observedView']).decode()
+        images=[dict(type='text',text='Current room view after looking. This is not a captured output.'),
+                dict(type='image_url',image_url=dict(url=uri))]
     if frame:
         uri='data:image/jpeg;base64,'+base64.b64encode(frame).decode()
         images=[dict(type='text',text='Output of the recorded attempt, not a live view.'),
@@ -475,6 +484,15 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         if action=='explore':
             observation=dict(observation,movementOptions=observation['available'])
         observation=dict(observation,available={action:observation['available'][action]})
+        # The plan and reviewer have already read the history and inspected
+        # outputs. Parameter selection needs the current controls, not old images.
+        photo=None
+        observation['purpose']={k:plan[k] for k in ('goal','instructions','steps','tests','gap','suggestions') if k in plan}
+        if action not in ('phone','phone_result','text','memory'):
+            eyes=None
+            keys=(*APPEARANCE,'available','purpose','view','near','phoneHeld','ringLight','x','z','yaw',
+                  'last','silk','portrait','lipRig','movementOptions','phoneLocation','room','lamp')
+            observation=dict({k:observation[k] for k in keys if k in observation},measuredSupportsNow=placements(observation))
         if action not in ('phone','phone_result'):
             screen=None
             observation.pop('android',None)
@@ -570,6 +588,13 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     if 'style_room' in actions:
         schema['properties']['room'] = {'type': 'array', 'items': ROOM_SCHEMA}
     guide=SYSTEM
+    if plan.get('phase')=='act' and not set(actions).intersection(('style_room','phone','phone_result','text','memory')):
+        guide=purpose.GUIDE+'''Choose the parameters of the checked action. Follow the current goal and latest
+feedback. Use measuredSupportsNow for where changed objects currently rest. Return JSON
+with action, exact target from available (empty only if no targets), brief intent and empty text.
+Never claim success. Execution and observation happen after this choice.'''
+        if action in ('move_object','practice','routine','explore','pose','dance','change','hair','apply','remove'):
+            guide+=' Walking and freeing your hands for physical actions are automatic.'
     if 'groom' in actions:
         guide+="""
 Use groom to adjust one section of hair with the hand on that side. Choose a listed target such as right_temple_tuck behind your ear, right_length_drape over your shoulder or right_side_sweep behind it. Lift and let go for volume. Release undoes a placement. hairSet records your choices. Check hairFit later for how the lengths actually settled. A held phone occupies your left hand.
@@ -900,6 +925,8 @@ def loop(service):
             if not planning and g.get('next')=='device_routine':
                 raise ValueError('Routine is no longer ready')
             if planning:
+                if (obs.get('lastOutcome') or {}).get('action')=='look' and eyes:
+                    obs['observedView']=eyes
                 proposal,approved,condition=deliberate(config,obs,service,frame)
             else:
                 decision=choose(config,obs,eyes,latest[0] if latest and world.s['phoneHeld'] and not screen else None,

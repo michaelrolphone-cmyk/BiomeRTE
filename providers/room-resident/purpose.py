@@ -34,7 +34,9 @@ For continue keep goal and original tests unchanged. Give only remaining steps.
 With no incoming message use continue. If free, choose a meaningful achievable goal yourself.
 Keep every requested condition including constraints. Do not add speculative tests.
 The first remaining step must match next. Wait only for a specific external change.
-For objects use placement.on as evidence, never the original layout. List observable tests, then ordered steps.
+measuredSupportsNow maps changed objects to the surfaces they physically rest on NOW.
+This sensor takes precedence over any previous claim or assumption. Never assume a moved
+item returned to its original location. Look only when more visual information is needed. List observable tests, then ordered steps.
 Compare the latest result against EACH existing test in order. For each give evidence or
 'unknown' and pass true only on direct observations. A receipt proves only its own effect.
 Inspect the labeled output for subject, quality and composition. An absent subject makes

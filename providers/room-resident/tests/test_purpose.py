@@ -287,3 +287,14 @@ class Purpose(unittest.TestCase):
         self.assertTrue(purpose.validate(g,plan,['walk','wait'],None))
         g['media']=dict(status='rendering')
         self.assertIsNone(purpose.validate(g,plan,['walk','wait'],None))
+
+    def test_actuator_uses_measured_state_without_obsolete_images(self):
+        obs=dict(purpose=dict(phase='act',next='look',goal='Observe',condition='old guess'),
+                 available=dict(look=['rug'],wait=[]),conversation=[dict(text='old request')],
+                 placement=dict(item=dict(on='rug',original='shelf')))
+        with patch.object(brain,'_complete',return_value=dict(action='look',target='rug')) as model:
+            brain.choose(dict(model='local',slot=False,vision=True,personality=''),obs,b'eyes',b'photo')
+        context=json.loads(model.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(context['measuredSupportsNow'],dict(item='rug'))
+        self.assertNotIn('conversation',context)
+        self.assertNotIn('old guess',str(context))
