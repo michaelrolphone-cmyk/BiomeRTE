@@ -531,6 +531,11 @@ def interrupt(t,now):
     """A manual edit or new instruction breaks continuity with a pending editor."""
     if t and t.get('routine') and t['status'] in ('active','blocked'):
         r=t['routine']
+        if r.get('kind')=='browse' and not t.get('proof'):
+            # Reading requires a foreground switch. App entry in the old
+            # foreground cannot be reused as evidence of current app access.
+            r.pop('opened',None)
+            r['routesTried']=[key for key in r.get('routesTried',[]) if key!='launch']
         if t.get('residentChoice'):
             update(t,now,'cancelled','Personal feed decision interrupted')
             t.pop('proof',None)

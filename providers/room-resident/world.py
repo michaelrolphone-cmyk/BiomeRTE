@@ -858,7 +858,7 @@ class World:
                         body=owner_note['body']
                         if named or app_notes.REFERENCE.search(body) or app_notes.APP_LESSON.search(body):
                             saved=app_notes.teach(self.vault,body,pkg,now)
-                    purpose.read(s,owner_note['id'])
+                    purpose.read(s,owner_note['id'],anchor)
                 old=s.get('phoneTask') or {}
                 if (old.get('kind')=='install' and old.get('status') in ('active','blocked','waiting')
                         and not old.get('viewer')):

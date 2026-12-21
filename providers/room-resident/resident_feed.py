@@ -79,6 +79,9 @@ def pending(w,now):
     elif task.get('status') in ('blocked','waiting') and not concurrent_discovery(w,task,ui):return
     elif task.get('status')=='cancelled' and task.get('request',0)>=w.owner_read():return
     choice=options(ui)
+    g=s.get('purpose') or {}
+    if g.get('missingTarget') or (g.get('boundItem') and (not choice or choice['item']!=g['boundItem'])):
+        return
     if choice and choice['item'] not in s.get('reviewedClips',[]):return choice
 
 

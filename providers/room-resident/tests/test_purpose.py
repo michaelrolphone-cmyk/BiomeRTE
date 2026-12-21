@@ -364,9 +364,10 @@ class Purpose(unittest.TestCase):
         self.read('I took care of the room. Practice balance now.')
         obs=self.w.observe(self.now)
         report=dict(settled=True,quote='I took care of the room.',more=True)
-        with patch.object(brain,'_complete',return_value=report) as call:
+        with patch.object(brain,'_complete',side_effect=[report,dict(form='report',
+                completedWords='took care of',wholeOutcome=True)]) as call:
             p,approved,reason=brain.deliberate(dict(model='local',slot=False),obs,None,b'unrelated')
-        self.assertEqual(call.call_count,1)
+        self.assertEqual(call.call_count,2)
         self.assertTrue(approved)
         purpose.apply(s,p,reason,self.now,self.w.vault)
         view=purpose.context(self.w)
@@ -568,3 +569,57 @@ class Purpose(unittest.TestCase):
         purpose.read(self.w.s,1000)
         self.assertNotIn('opportunity',g)
         self.assertEqual(g['incoming'],[1000])
+
+    def test_imperative_does_not_settle_or_strip_the_owner_message(self):
+        self.assign()
+        message='Compare the layouts and choose one. The second looks good.'
+        self.read(message)
+        obs=self.w.observe(self.now)
+        first=dict(settled=True,speechAct='completed outcome',quote='Compare the layouts and choose one.',more=True)
+        second=dict(form='request',completedWords='',wholeOutcome=False)
+        with patch.object(brain,'_complete',side_effect=[first,second,self.proposal(change='refine'),
+                   dict(approve=True,condition='Ready')]) as infer:
+            p,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+        self.assertTrue(ok)
+        state=json.loads(infer.call_args_list[2].args[0]['messages'][1]['content'])
+        self.assertEqual(state['purpose']['incoming'],[message])
+        self.assertNotIn('history',state['purpose'])
+        self.assertEqual(p['change'],'refine')
+        self.assertFalse(purpose.corroborated(first['quote'],dict(form='report',completedWords='completed',wholeOutcome=True)))
+
+    def test_unexplained_remainder_cannot_close_the_assignment(self):
+        g=dict(incoming=['Review and send. The first draft looks good.'])
+        with self.assertRaises(ValueError):
+            purpose.owner_report(g,dict(settled=True,speechAct='completed outcome',
+                                         quote='Review and send.',more=False))
+
+    def test_interrupted_navigation_preserves_cursor_but_can_reenter_app(self):
+        t=fixtures.TikTokWorld.start(self,'browse',count=5)
+        t['routine'].update(opened=True,routesTried=['launch','swipe-one'],watched=['one'],seen=1)
+        phone_tasks.block(t,self.now,'Waiting')
+        phone_tasks.interrupt(t,self.now)
+        self.assertEqual(t['routine']['routesTried'],['swipe-one'])
+        self.assertEqual(t['routine']['watched'],['one'])
+        self.now=t['retryAt']
+        self.screen(package=brain.android.ROOM)
+        self.run_step('open')
+
+    def test_existing_clip_context_survives_unstructured_followup(self):
+        self.w.s['phoneTask']=None
+        self.screen(*clip())
+        target=resident_feed.options(self.ui)['item']
+        self.read('Please consider this one too.')
+        g=self.apply()
+        self.assertEqual(g['targets'][str(self.w.owner_read())],target)
+        self.assertNotIn('targets',purpose.context(self.w))
+
+    def test_different_clip_cannot_inherit_owner_direction(self):
+        self.w.s['phoneTask']=None
+        self.screen(*clip())
+        self.read('Please consider this one too.')
+        self.apply(binding='current_item')
+        self.screen(*clip())
+        self.assertIsNotNone(resident_feed.pending(self.w,self.now))
+        self.screen(*clip('different'))
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+        self.assertTrue(brain.stalled(dict(purpose=dict(purpose.fresh(),missingTarget=True))))

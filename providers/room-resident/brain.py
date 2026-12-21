@@ -432,6 +432,7 @@ def stalled(obs):
     """Yield after an unchanged dependency, even if its retry deadline moved."""
     g=obs.get('purpose') or {}
     if g.get('incoming') or obs.get('unread') or g.get('phase')!='plan':return False
+    if g.get('missingTarget') or obs.get('targetChanged'):return True
     t=obs.get('phoneTask') or {}
     queued=g.get('media',{}).get('status') in ('queued','rendering')
     relevant=not g.get('ids') or t.get('request') in g['ids'] or not t.get('request')
@@ -492,7 +493,8 @@ def planning_scope(obs,frame):
     g=obs['purpose']
     task=obs.get('phoneTask') or {}
     incoming=g.get('incoming')
-    device=bool(task.get('request') and task.get('request')==obs.get('ownerReadThrough')
+    device=bool(task.get('request') and (task.get('request')==obs.get('ownerReadThrough') or
+                (not incoming and task.get('request') in g.get('ids',[])))
                 and task.get('status') in ('active','retrying','done') and obs.get('phoneHeld')
                 and (incoming or task['request'] in g.get('ids',[])))
     if not incoming and not g.get('rejections') and not device:
@@ -523,7 +525,9 @@ def deliberate(config,obs,service,frame):
         alternative=independent_plan(config,obs,service)
         if alternative:return alternative
     obs,frame=planning_scope(obs,frame)
-    g=obs['purpose']
+    # Keep the archive available for deliberate recall, not in the work queue.
+    g={k:v for k,v in obs['purpose'].items() if k not in ('history','independent')}
+    obs=dict(obs,purpose=g)
     actions=list(obs['available'])
     t=obs.get('phoneTask') or {}
     if obs.get('routine'):
@@ -607,7 +611,15 @@ def deliberate(config,obs,service,frame):
             except ValueError:
                 # An ambiguous receipt cannot close work or monopolize intake.
                 settled=None
-            if settled:return settled,True,'Owner confirmed completion'
+            if settled:
+                # Review the speech act without the first classifier's verdict,
+                # action proposals, old conversations or device state.
+                body.update(response_format=dict(type='json_schema',json_schema=dict(
+                    name='receipt_check',schema=purpose.RECEIPT_SCHEMA)))
+                evidence=dict(assignment=g['goal'],owner=g['incoming'][settled['index']],clause=report['quote'])
+                review=_infer(body,headers,purpose.RECEIPT_CHECK,evidence,'owner_report',service)
+                if purpose.corroborated(report['quote'],review):
+                    return settled,True,'Owner confirmed completion'
         # An unchanged wait is already invalid. Do not keep offering it
         # through constrained decoding and rejecting the response afterwards.
         if (not g.get('incoming') and (g.get('waited') or g.get('next')=='wait') and len(actions)>1
@@ -666,6 +678,11 @@ def owner_reply(config,observation,service):
                    memories=[m for m in observation.get('memories',[]) if m.get('kind')=='preference'][:4])
     spec=dict(type='object',properties=dict(text=dict(type='string'),feedFeedback=dict(type='string')),
               required=['text','feedFeedback'],additionalProperties=False)
+    earlier={m['text'].strip().casefold() for m in context['conversation'] if m['from']=='resident'}
+    if goal.get('incoming') or objective:
+        # Prior generated text may itself contain an unsupported claim.
+        context['conversation']=[context['conversation'][-1]]
+        context.pop('intent',None)
     context['confirmedResults']=goal.get('verified',{})
     context['currentStep']=objective.get('step','')
     with slot as instance:
@@ -695,6 +712,15 @@ def owner_reply(config,observation,service):
                 'specific results, invented details and excuses. Express intentions as intentions. '
                 'If nothing remains, acknowledge the request in your own words. Return JSON with text only.',
                 evidence,'reply',service)
+            if checked['text'].strip().casefold() in earlier:
+                # Regenerate from the owner and receipts only, without echoing the draft.
+                evidence.pop('draft')
+                checked=_infer(check,headers,
+                    'Answer the latest owner message briefly in the first person. State the intention '
+                    'or uncertainty only. Do not report a completed action. Return JSON with text.',
+                    evidence,'reply',service)
+                if checked['text'].strip().casefold() in earlier:
+                    raise ValueError('Duplicate answer. Reassess after the next observation.')
             result['text']=checked['text']
     reply_action=dict(action='text',target='',text=result['text'],intent=observation.get('intent',''))
     if result.get('feedFeedback'):reply_action['feedFeedback']=result['feedFeedback']
@@ -1123,6 +1149,9 @@ def loop(service):
                 planning=not replying and g.get('phase')=='plan'
                 frame=purpose.output(world,service.data,g,config['vision']) if planning and not g.get('incoming') else None
                 if room_request==(seen,service.epoch):obs['roomTools']=True
+                if current.get('boundItem') and not g.get('incoming'):
+                    visible=resident_feed.options(world.device.current(now))
+                    obs['targetChanged']=not visible or visible['item']!=current['boundItem']
                 obs['retryCount']=task.get('retryCount',0)
                 obs['routine']=bool(task.get('routine') and task.get('status')=='active')
                 feed_choice=resident_feed.pending(world,now) if (planning or g.get('next')=='feed_choice') else None
