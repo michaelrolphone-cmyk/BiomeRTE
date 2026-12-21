@@ -138,7 +138,12 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     fit=context.setdefault('clothingFit',dict(status='unavailable'))
     hair=context.setdefault('hairFit',dict(status='unavailable'))
     text=json.dumps(context,ensure_ascii=False)
-    body['messages']=[dict(role='system',content=guide+PRESENTATION),
+    awareness=PRESENTATION
+    if kind in ('plan','preflight','owner_report'):
+        awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
+                   'Do not make personal preferences, memories or unrelated sensor readings into prerequisites. '
+                   'Judge progress against the actual owner request. Keep observations private.')
+    body['messages']=[dict(role='system',content=guide+awareness),
                       dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
     if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
         body=_compact_decision(body)
@@ -473,6 +478,10 @@ def deliberate(config,obs,service,frame):
         issue=purpose.validate(g,p,actions,frame)
         if issue:return p,False,issue
         if p['change']=='cancel':return p,True,'Owner stopped work'
+        if p['change']=='replace' and not p.get('later') and len(g['incoming'])==1:
+            # A tactic cannot redefine the assignment. Keep the whole original
+            # request in the private instructions, even if the summary drifts.
+            p['goal']=g['incoming'][0]
         state['proposal']=p
         state.pop('memories',None)
         state.pop('persona',None)

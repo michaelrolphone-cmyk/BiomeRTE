@@ -344,3 +344,22 @@ class Purpose(unittest.TestCase):
         self.assertIsNone(purpose.owner_report(g,dict(settled=False)))
         with self.assertRaises(ValueError):
             purpose.owner_report(g,dict(settled=True,quote='I finished it',more=False))
+
+    def test_followup_cannot_be_redefined_as_an_incidental_check(self):
+        obs=dict(available=dict(look=['rug']),purpose=dict(purpose.fresh(),incoming=['Practice a dance.']))
+        with patch.object(brain,'_complete',side_effect=[self.proposal(goal='Check the rug',next='look'),
+                dict(approve=False,condition='Unrelated')]) as call:
+            proposal,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+        self.assertFalse(ok)
+        self.assertEqual(proposal['goal'],'Practice a dance.')
+        self.assertIn('Automatic adjustments',call.call_args.args[0]['messages'][0]['content'])
+
+    def test_recover_followup_without_reopening_completed_goal(self):
+        g=dict(purpose.fresh(),ids=[7],goal='Inspect sleeve',excerpts={'7':'Play music'},
+               history=[dict(goal='Prepare the room',by='owner')],phase='act',next='look')
+        self.w.s['purpose']=g
+        purpose.restore(self.w)
+        self.assertEqual(g['goal'],'Play music')
+        self.assertEqual(g['phase'],'plan')
+        self.assertNotIn('next',g)
+        self.assertEqual(g['history'][0]['by'],'owner')

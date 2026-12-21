@@ -33,7 +33,8 @@ Respect time and prerequisites. Treat prior episodes only as examples, never as 
 Keep summaries free of secrets and identifying details. For aside or cancel use next none.
 For continue keep goal and original tests unchanged. Give only remaining steps.
 With no incoming message use continue. If free, choose a meaningful achievable goal yourself.
-Keep every requested condition including constraints. Do not add speculative tests.
+The active assignment is the outcome the owner requested, never a preliminary check.
+Do not invent side errands or prerequisites. Keep every requested condition including constraints. Do not add speculative tests.
 The first remaining step must match next. Wait only for a specific external change.
 measuredSupportsNow maps changed objects to the surfaces they physically rest on NOW.
 This sensor takes precedence over any previous claim or assumption. Never assume a moved
@@ -179,6 +180,15 @@ def restore(w):
         if old.get('later') and not old.get('history') and not old.get('attempts') and not w.s.get('activity'):
             old.update(phase='plan',incoming=old['ids']+old['incoming'],ids=[],later=[],suggestions=[])
         old['grounded']=True
+    if old and not old.get('closed') and len(old.get('ids',[]))==1 and not old.get('later'):
+        # Earlier releases sometimes substituted a preparatory step for the
+        # remaining assignment after accepting an external completion.
+        source=old.get('excerpts',{}).get(str(old['ids'][0]))
+        if source and old.get('goal')!=source and not old.get('sourceChecked'):
+            old.update(goal=source,phase='plan',sourceChecked=True,revision=old['revision']+1)
+            for key in ('steps','tests','condition','gap','checks','next','failedStep'):
+                old.pop(key,None)
+            w.s['intent']='Continue the current assignment'
     if old and old.get('later') and len(old.get('ids',[]))==1:
         # Previously a lone request could be copied in full into its own tail.
         row=w.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",old['ids']).fetchone()
@@ -440,7 +450,7 @@ def apply(s,p,condition,now,book=None):
         # Start the controller's idle window at handoff, not at intake.
         t['updated']=now
     g.update(phase='act',tests=p['tests'],steps=p['steps'],next=p['next'],gap=p['gap'])
-    s['intent']=g['goal'][:220]
+    s['intent']='Continue the current assignment' if g['ids'] else g['goal'][:220]
     if p['result']=='revise':
         experience(book,g,'revised',now)
     if ids or p['result']=='revise':
