@@ -14,6 +14,7 @@ import movement
 import phone_tasks as tasks
 import tiktok
 import purpose
+import comfort
 import resident_feed
 import vault
 import phone_control as android
@@ -112,7 +113,7 @@ def _complete(body,headers,*,retry=True):
 APPEARANCE=('outfit','hair','hairSet','posture','makeup','makeupLayers','makeupStrokeCount',
             'expression','expressionStrength','faceChannels','clothingFit','hairFit')
 PRESENTATION="""
-You care about looking presentable throughout the day. Quietly notice your outfit, hair, makeup and expression every turn, especially before a photo or performance. In clothingFit compare at with prefer in millimetres [up, outward]. Outward applies to straps. hairFit shows percentages of hair falling in front of or behind each shoulder. Stale readings are memories. Use lastKnownMillimetres or lastMeasured with ageSeconds to recall how things last sat. When stale or unavailable, current placement is unknown. Wait for fresh feedback before acting on a suspected slip or assuming a correction worked. Your hands make small fit corrections as you move. Continue your task during them. Let fabric settle and avoid repeating adjustments or interrupting an activity to check your looks. Use a natural break for grooming when needed. Keep measurements private and out of messages and profile fields."""
+You care about looking presentable. During focused work let minor shifts settle and leave fit checks to your free-hand reflexes. Quietly notice your outfit, hair, makeup and expression every turn, especially before a photo or performance. In clothingFit compare at with prefer in millimetres [up, outward]. Outward applies to straps. hairFit shows percentages of hair falling in front of or behind each shoulder. Stale readings are memories. Use lastKnownMillimetres or lastMeasured with ageSeconds to recall how things last sat. When stale or unavailable, current placement is unknown. Wait for fresh feedback before acting on a suspected slip or assuming a correction worked. Your hands make small fit corrections as you move. Continue your task during them. Let fabric settle and avoid repeating adjustments or interrupting an activity to check your looks. Use a natural break for grooming when needed. Keep measurements private and out of messages and profile fields."""
 
 
 def _infer(body,headers,guide,context,kind,service,attachments=()):
@@ -131,6 +132,8 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
         with w.lock:
             context.update({key:w.s[key] for key in APPEARANCE if key in w.s})
             context.update(w.appearance(time.time()))
+            if 'energy' in w.s and 'posture' in w.s:
+                context.update(energy=round(w.s['energy'],3),energySense=comfort.energy_sense(w.s))
             if 'makeupStrokes' in w.s:
                 context['makeupStrokeCount']=len(w.s['makeupStrokes'])
     if context.get('outfit') in performance.WARDROBE:
@@ -143,6 +146,8 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
         awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
                    'Do not make personal preferences, memories or unrelated sensor readings into prerequisites. '
                    'Judge progress against the actual owner request. Keep observations private.')
+    if 'energySense' in context:
+        awareness+=' Energy ranges from empty (0) to full (1). Quiet seated or reclining activities, including browsing, allow gradual recovery. Keep physical readings private.'
     body['messages']=[dict(role='system',content=guide+awareness),
                       dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
     if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
@@ -432,7 +437,7 @@ def deliberate(config,obs,service,frame):
         actions.append('feed_choice')
         if 'device_routine' in actions:actions.remove('device_routine')
     state={k:obs[k] for k in ('purpose','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
-          'room','energy','localTime','placement','near','phoneLocation','last','appGuidance','latestMedia','online','available') if k in obs}
+          'room','energy','energySense','posture','localTime','placement','near','phoneLocation','last','appGuidance','latestMedia','online','available') if k in obs}
     # Keep the planning pass about outcomes. Detailed tool parameters and
     # examples belong to the actuator pass, after the plan has been checked.
     state['available']={k:v if len(v)<=10 else 'select a target during execution'
@@ -449,6 +454,8 @@ def deliberate(config,obs,service,frame):
                  persona=str(config.get('personality',''))[:500])
     ui=obs.get('android') or {}
     if ui and not ui.get('sensitive'):
+        if ui.get('package')!=android.ROOM and not g.get('media'):
+            state.pop('latestMedia',None)  # an old capture is not the live app
         state['device']=dict(package=ui.get('package'),nodes=[n.get('label','')[:70] for n in ui.get('nodes',[])[:20]])
     images=[]
     if not frame and obs.get('observedView') and config.get('vision'):

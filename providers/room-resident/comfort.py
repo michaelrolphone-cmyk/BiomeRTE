@@ -103,6 +103,25 @@ def hands(state, name, now, seconds=REACH_SECONDS):
     return options + [h for h in ('LR' if name == 'right_strap' else 'RL') if h in free]
 
 
+# Fractions of a full day's energy. Seated recovery is deliberately
+# slower than reclining, and neither replaces sleep.
+def energy_rate(posture, action):
+    if action == 'sleep':
+        return 1/27000
+    if action in (None, 'phone', 'phone_result', 'read', 'text', 'wait', 'memory', 'look'):
+        if posture == 'lying':
+            return 1/43200
+        if posture == 'sitting':
+            return 1/72000
+    return -1/63000
+
+
+def energy_sense(state):
+    # Sensory input only. No action, threshold or posture preference.
+    rate = energy_rate(state['posture'], (state.get('activity') or {}).get('action'))
+    return dict(fraction=round(state['energy'], 4), changePerHour=round(rate * 3600, 4))
+
+
 class Fit:
     def __init__(self, history=None):
         self.motion = None
@@ -113,6 +132,7 @@ class Fit:
         self.since = {}
         self.held = False
         self.rest_until = 0.
+        self.last_reach = float("-inf")
         self.cooldown = {}
         self.misses = {}
         self.last = None
@@ -244,6 +264,10 @@ class Fit:
         if (not self.fresh(state, now) or self.held or state['paused'] or now < self.rest_until
                 or self.motion):
             return
+        # Ignore small deviations while concentrating. Keep sensing and
+        # allow an occasional free-hand correction for a sustained slip.
+        focused = ((state.get('purpose') or {}).get('phase') in ('plan', 'act')
+                   or (state.get('phoneTask') or {}).get('status') == 'active')
         best = 0
         candidate = None
         for name, (start, _) in self.since.items():
@@ -253,6 +277,11 @@ class Fit:
             delta = correction(name, self.offsets[name], self.goal(state, name))
             distance = math.hypot(*delta)
             score = distance / tolerance(name)
+            if focused:
+                if score < 1.5 or self.at - start < (1.5 if score >= 2 else 6):
+                    continue
+                if now - self.last_reach < (15 if score >= 2.5 else 60):
+                    continue
             # Require multiple samples. Large slips need less dwell time.
             if score < 1 or self.at - start < (0.65 if score >= 2 else 1.5) or score <= best:
                 continue
@@ -265,6 +294,7 @@ class Fit:
     def begin(self, state, now, plan):
         # Automatic corrections belong to this live solver only. A restarted
         # world must neither replay one nor displace the foreground receipt.
+        self.last_reach = now
         self.motion = dict(id=uuid.uuid4().hex, start=now, duration=REACH_SECONDS,
                            activity=(state['activity'] or {}).get('action', 'idle'),
                            gripped=False, **plan)

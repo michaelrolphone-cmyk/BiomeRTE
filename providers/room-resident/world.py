@@ -110,7 +110,12 @@ def _physical(s,online=True,render=True):
         if ring_light.mounted(s) and online and render:
             a.update(photo=['front','rear'],video=['front','rear'])
     if s.get('priorStyle'): a['style_room'].append('previous')
-    if s['posture']=='lying': return a
+    if s['posture']=='lying':
+        if s['phoneHeld']:
+            a.pop('sleep',None)
+            a['wait']=[]
+            if online:a.update(read=[],text=[])
+        return a
     layout=places(s)
     def turn(name):
         x,z,h=layout[name]
@@ -124,7 +129,7 @@ def _physical(s,online=True,render=True):
             a['video']=['front','rear']
     if s['posture']=='sitting':
         a['stand']=[]
-        if not s['phoneHeld']: a['lie']=[]
+        a['lie']=[]
         return a
     def at(name):
         x,z,h=layout[name]
@@ -905,8 +910,8 @@ class World:
                 tasks.block(t,now,'Replanning after no progress.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
-            resting=a and a['action']=='sleep'
-            s['energy']=min(1,max(0,s['energy']+dt*(1/27000 if resting else -1/63000)))
+            rate=comfort.energy_rate(s['posture'],a['action'] if a else None)
+            s['energy']=min(1,max(0,s['energy']+dt*rate))
             if a and now>=a['start']+a['duration']:
                 if a['action'] not in PHONE: self.finish(now)
                 elif a['action']=='phone':
@@ -1186,6 +1191,7 @@ class World:
                     base=next((b for b in grasp.OBJECTS if b!=key and grasp._supports(self.s,b,key)),None)
                     p['placement'][key]=dict(on=base or 'unresolved',original=entry.get('support'))
             p.update(self.appearance(now))
+            p["energySense"]=comfort.energy_sense(self.s)
             p.pop('movements',None)
             p.pop('motionTrack',None)
             p.pop('grip',None)
