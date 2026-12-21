@@ -207,6 +207,19 @@ function memoryControls(){
   };
   $('#note-refresh').onclick=()=>loadNotes();
   $('#note-new').onclick=()=>editMemory(null);
+  $('#note-tiktok').onclick=async()=>{
+    try{
+      const notes=await (await api('/api/memory?q=TikTok%20criteria')).json();
+      const item=notes.find(n=>n.title.toLowerCase()==='tiktok criteria');
+      editMemory(item||null);
+      if(!item){
+        $('#note-title').value='TikTok criteria';
+        $('#note-kind').value='preference';
+      }
+      $('#note-edit-status').textContent='Describe your audience, who to follow, videos to like and comment style.';
+      $('#note-body').focus();
+    }catch{$('#note-status').textContent='Could not open TikTok criteria. Try again.'}
+  };
   $('#note-cancel').onclick=()=>closeMemoryEditor();
   $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
   window.addEventListener('resize',sizeEditor);
@@ -749,7 +762,7 @@ function livePacket(data){
   if(meta.waiting?bytes.length!==0:(!meta.id||bytes[0]!==255||bytes[1]!==216))throw Error('Live payload');
   return {meta,bytes};
 }
-async function readLive(reader,receive){
+async function readLive(reader,receive,maxSize=1504104){
   let buf=new Uint8Array(0);
   for(;;){
     const {value,done}=await reader.read();
@@ -758,7 +771,7 @@ async function readLive(reader,receive){
     b.set(buf);b.set(value,buf.length);let pos=0;
     while(b.length-pos>=4){
       const size=new DataView(b.buffer,pos).getUint32(0)+4;
-      if(size<10||size>1504104)throw Error('Live size');
+      if(size<10||size>maxSize)throw Error('Live size');
       if(b.length-pos<size)break;
       receive(b.buffer.slice(pos,pos+size));pos+=size;
     }
@@ -1134,8 +1147,81 @@ function clearScreen(){
   updateTexture?.(null);
 }
 const canShow=()=>s.screen&&!s.handset?.sensitive;
+let pushedAt=0;
+const phoneVisible=()=>!source&&tab==='display'&&!document.hidden;
+async function phoneStream(websocket){
+  const abort=new AbortController();
+  let socket,timer,finish,closed=false,received=false,decoding=false,queued,serial=0;
+  const ended=new Promise(resolve=>{finish=resolve});
+  function stop(){
+    if(closed)return;
+    closed=true;clearInterval(timer);abort.abort();socket?.close();finish();
+  }
+  let expires=performance.now()+4000;
+  timer=setInterval(()=>{if(!phoneVisible()||performance.now()>expires)stop()},150);
+  async function paint(){
+    decoding=true;
+    while(!closed&&queued){
+      const {bytes,view,at,number}=queued;queued=null;
+      const u=URL.createObjectURL(new Blob([bytes],{type:'image/png'}));
+      try{
+        const img=new Image();img.src=u;await img.decode();
+        if(closed||number!==serial||!phoneVisible()||s.handset?.sensitive||
+           (s.snapshotAt>=at&&(!canShow()||view!==s.handset?.view)))continue;
+        if(screenUrl)URL.revokeObjectURL(screenUrl);
+        screenUrl=u;screenView=view;pushedAt=at;
+        $('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;
+        refreshPhone();updateTexture?.(img);
+      }catch{stop()}
+      finally{if(u!==screenUrl)URL.revokeObjectURL(u)}
+    }
+    decoding=false;
+  }
+  function receive(data){
+    if(closed)return;
+    try{
+      const wire=new DataView(data),n=wire.getUint32(4);
+      if(wire.getUint32(0)!==data.byteLength-4||n<2||n>4096||data.byteLength>4504104)throw Error();
+      const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,n)));
+      if(meta.android!==true||!Number.isFinite(meta.at))throw Error();
+      received=true;expires=performance.now()+4000;
+      if(!meta.view){serial++;queued=null;clearScreen();return}
+      if(meta.waiting)return;
+      const bytes=new Uint8Array(data,8+n);
+      if(!/^[a-f0-9]{64}$/.test(meta.view)||bytes[0]!==137||bytes[1]!==80)throw Error();
+      queued={bytes,view:meta.view,at:meta.at,number:++serial};
+      if(!decoding)paint();
+    }catch{stop()}
+  }
+  try{
+    if(websocket){
+      socket=new WebSocket('wss://'+location.host+'/api/live');
+      socket.binaryType='arraybuffer';
+      socket.onopen=()=>socket.send(JSON.stringify({auth:'Bearer '+key,controls:{android:true}}));
+      socket.onmessage=e=>receive(e.data);
+      socket.onerror=socket.onclose=stop;
+    }else{
+      const r=await api('/api/observer',{method:'POST',signal:abort.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({android:true,stream:true})});
+      if(!r.headers.get('Content-Type')?.startsWith('application/x-room-stream'))throw Error();
+      readLive(r.body.getReader(),receive,4504104).then(stop,stop);
+    }
+    await ended;
+  }catch{}finally{stop()}
+  return received;
+}
 async function screen(){
+  let retry=0,retryWS=0;
   while(true){
+    if(phoneVisible()&&performance.now()>=retry){
+      if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=retryWS){
+        if(await phoneStream(true))continue;
+        retryWS=performance.now()+30000;
+      }
+      if(!phoneVisible())continue;
+      if(await phoneStream(false))continue;
+      retry=performance.now()+20000;
+    }
     let u;
     if(canShow()&&(!observing||tab==='display'))try{
       const view=s.handset?.view;
@@ -1150,12 +1236,12 @@ async function screen(){
       }
     }catch{clearScreen()}
     finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
-    await wait(!source&&tab==='display'&&s.paused?450:1100);
+    await wait(phoneVisible()?250:(!source&&observing?120:900));
   }
 }
 async function nextState(){
   s=await (await api('/api/state')).json();
-  if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
+  if(s.handset?.sensitive||(!(s.snapshotAt<pushedAt)&&(!canShow()||(s.handset&&screenView!==s.handset.view))))clearScreen();
 }
 async function watchOwner(){
   let lastUI=-1e4,pollingThread=false;

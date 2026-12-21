@@ -366,7 +366,11 @@ class Vault:
         return hashlib.sha256(json.dumps(list(row),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
     def owner_search(self,query=''):
-        return [dict(note,version=self._owner_version(note['id'])) for note in self.search(query)]
+        items=self.search(query)
+        if query.strip().casefold()=='tiktok criteria':
+            row=self.db.execute("SELECT id FROM vault_notes WHERE title='TikTok criteria' COLLATE NOCASE AND archived=0").fetchone()
+            if row and all(n['id']!=row[0] for n in items):items.insert(0,self._get(row[0]))
+        return [dict(note,version=self._owner_version(note['id'])) for note in items]
 
     def owner_edit(self,edit,now):
         """Owner-only caller holds the world lock and database transaction."""

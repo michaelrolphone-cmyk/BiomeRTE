@@ -87,7 +87,10 @@ class MobileStream(unittest.TestCase):
     def test_layout_restores_live_camera(self):
         self.exercise(True)
 
-    def exercise(self, switch):
+    def test_android_pixels_and_private_clear(self):
+        self.exercise(False,android=True)
+
+    def exercise(self, switch, android=False):
         chrome = (os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
                   or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
         if not Path(chrome).is_file():
@@ -106,6 +109,22 @@ class MobileStream(unittest.TestCase):
         proxy = lan.OwnerServer(resident.data, *network)
         code = lan.invite(resident.data)
         probe = PROBE.replace(b'__INVITE__',json.dumps(code).encode())
+        if android:
+            probe=probe.replace(b"  Object.defineProperty(document,'hidden'", b'''
+  document.querySelector('[data-tab=display]').click();
+  const phone=document.querySelector('#screen');
+  for(const index of [0,1]){
+    ctx.fillStyle=index?'#00ff00':'#ff0000';ctx.fillRect(0,0,36,60);
+    await test('phone',await new Promise(resolve=>canvas.toBlob(resolve,'image/png')));
+    await until(()=>{
+      if(phone.hidden||!phone.complete||!phone.naturalWidth)return false;
+      ctx.drawImage(phone,0,0);
+      return ctx.getImageData(10,10,1,1).data[index]>220;
+    },'missing Android pixels');
+  }
+  await test('private','');
+  await until(()=>phone.hidden&&!phone.hasAttribute('src'),'private screen retained');
+  Object.defineProperty(document,'hidden' ''')
         if switch:
             anchor = b"  Object.defineProperty(document,'hidden'"
             probe = probe.replace(anchor, b"""
@@ -140,6 +159,16 @@ class MobileStream(unittest.TestCase):
                 op = self.path.split('/')[-1]
                 if op == 'result':
                     reports.put(body.decode())
+                elif op in ('phone','private'):
+                    with resident.world.lock:
+                        dev=resident.world.device
+                        dev.seen=resident.screen_at=time.time()
+                        resident.screen_view=hashlib.sha256(body).hexdigest()
+                        dev.ui=dict(view=resident.screen_view,sensitive=op=='private',package='app',
+                                    device='play',apps=[],nodes=[],physical=False,blocked='')
+                        resident.screen=body
+                        resident.phone_ready.set()
+                        resident.phone_ready=threading.Event()
                 elif op == 'revision':
                     with resident.world.lock:
                         resident.world.s['roomRevision'] = 'next'
@@ -184,7 +213,7 @@ class MobileStream(unittest.TestCase):
                 except queue.Empty:
                     self.fail(f'Browser did not finish, observed transports {paths}')
                 self.assertEqual(result,'ok',paths)
-                self.assertEqual(paths,['ws'] * (2 if switch else 1))
+                self.assertEqual(paths,['ws'] * (2 if switch or android else 1))
             finally:
                 browser.terminate()
                 try:

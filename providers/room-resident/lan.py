@@ -274,12 +274,13 @@ def ws_message(sock):
 
 
 def camera_post(auth, controls, *, stream):
-    if (not isinstance(controls, dict)
+    android=stream and controls=={'android':True}
+    if not android and (not isinstance(controls, dict)
             or set(controls) != {'viewer', 'lens', 'yaw', 'pitch', 'zoom', 'aspect'}
             or not isinstance(controls['viewer'], str)
             or not re.fullmatch('[a-f0-9]{32}', controls['viewer'])):
         raise ValueError
-    body = dict(controls, waitForFrame=True)
+    body = dict(controls) if android else dict(controls, waitForFrame=True)
     body['stream' if stream else 'control'] = True
     conn = http.client.HTTPConnection(*UPSTREAM, timeout=10 if stream else 2)
     try:
@@ -301,7 +302,7 @@ def camera_records(response):
         while True:
             header = response.read(4)
             size = int.from_bytes(header, 'big')
-            if len(header) != 4 or not 6 <= size <= 1504100:
+            if len(header) != 4 or not 6 <= size <= 4504100:
                 return
             body = response.read(size)
             if len(body) != size or not 2 <= int.from_bytes(body[:4], 'big') <= min(size-4, 4096):
@@ -323,7 +324,7 @@ def relay_camera(sock, server, hello):
     auth = check_key(server.data)
     verify_camera(server, bearer, auth)
     response = camera_post(auth, hello['controls'], stream=True)
-    viewer = hello['controls']['viewer']
+    viewer = hello['controls'].get('viewer')
     latest = deque(maxlen=1)
     ready, done = threading.Event(), threading.Event()
 
@@ -350,7 +351,7 @@ def relay_camera(sock, server, hello):
                 message = ws_message(sock)
                 if message is None:
                     continue
-                if set(message) == {'controls'} and isinstance(message['controls'], dict):
+                if viewer and set(message) == {'controls'} and isinstance(message['controls'], dict):
                     pending = message['controls']
                     if pending.get('viewer') != viewer:
                         raise ValueError
@@ -361,7 +362,7 @@ def relay_camera(sock, server, hello):
                 camera_post(auth, pending, stream=False).close()
                 pending = None
                 next_update = time.monotonic() + .06
-            if ready.wait(.02):
+            if ready.wait(.005):
                 ready.clear()
                 if latest:
                     verify_camera(server, bearer, auth)
@@ -410,6 +411,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Sec-WebSocket-Accept', base64.b64encode(digest).decode())
         self.end_headers()
         sock = self.connection
+        sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
         sock.settimeout(3)
         code = 1000
         try:

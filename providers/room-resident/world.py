@@ -20,6 +20,7 @@ import ring_light
 import camera_roll as roll
 import vault
 import phone_tasks as tasks
+import resident_feed
 import tiktok
 import phone_control as android
 from room_style import (COSMETIC_FIELDS, EXPRESSION_FIELDS, EXPRESSIONS, ORIGINAL,
@@ -832,7 +833,11 @@ class World:
                 if anchor and anchor['id']<=s['readThrough']:self.inbox_context=None
                 if anchor and anchor['id']!=incoming['id']:anchor=None
                 request_state=dict(s,readThrough=incoming['id'])
-                if tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                saved=False
+                for owner_note in self.db.execute("SELECT id,body FROM messages WHERE sender='owner' AND id>? AND id<=? ORDER BY id",
+                                                  (previous_read,s['readThrough'])).fetchall():
+                    saved=resident_feed.record_feedback(self.vault,owner_note,now)
+                if not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
                     s['phoneTask']=request_state.get('phoneTask')
                     tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):

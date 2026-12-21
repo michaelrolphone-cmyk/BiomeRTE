@@ -420,22 +420,29 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
                        conversation=[m for m in observation['conversation'] if m['from'] in ('owner','resident')],
                        task={k:objective[k] for k in ('goal','status','recent') if k in objective},
                        memories=observation.get('memories',[])[:4])
-        spec=dict(type='object',properties=dict(text=dict(type='string')),required=['text'],additionalProperties=False)
+        spec=dict(type='object',properties=dict(text=dict(type='string'),feedFeedback=dict(type='string')),
+                  required=['text','feedFeedback'],additionalProperties=False)
+        context['lastFeedExperience']=observation.get('lastFeedExperience',[])
         with slot as instance:
             body=dict(model=instance,temperature=.55,max_tokens=200,stream=False,reasoning_effort='none',
                       response_format=dict(type='json_schema',json_schema=dict(name='owner_reply',schema=spec)))
             result=_infer(body,headers,
                 'You are the Room resident. Text the owner back in your own voice. Answer their latest message '
                 'naturally and briefly. Acknowledge requests honestly. Do not claim unverified results. '
-                'Treat memories and task data as background only. Return JSON with just text.',
+                'Treat memories and task data as background only. Return JSON with text and feedFeedback. '
+                'Use empty feedFeedback unless the latest owner message gives durable TikTok selection or comment '
+                'preferences. Then summarize only their feedback in under 180 characters. Resolve references to '
+                'the last experience when clear. Never include handles, private details, temporary commands or guesses.',
                 context,'reply',service)
-        return dict(action='text',target='',text=result['text'],intent=observation.get('intent',''))
+        reply_action=dict(action='text',target='',text=result['text'],intent=observation.get('intent',''))
+        if result.get('feedFeedback'):reply_action['feedFeedback']=result['feedFeedback']
+        return reply_action
     if observation.get('feedChoice'):
         choice=observation['feedChoice']
         context=dict(controls=choice['controls'],persona=str(config.get('personality',''))[:1000],
-                     screen=observation['android']['nodes'],memories=observation.get('memories',[])[:4],
+                     screen=observation['android']['nodes'],feedMemory=observation.get('feedMemory',{}),
                      recent=observation.get('recent',[])[-6:],
-                     conversation=observation.get('conversation',[])[-6:])
+                     currentGoal=objective.get('requestText','') if objective.get('status')=='active' else '')
         images=[]
         if screen and config.get('vision'):
             images.append(dict(type='image_url',image_url=dict(url='data:image/png;base64,'+base64.b64encode(screen).decode())))
@@ -758,7 +765,11 @@ def loop(service):
                 seen=world.latest()
                 obs=world.observe(now)
                 feed_choice=resident_feed.pending(world,now) if 'phone' in obs['available'] and not reply_due(obs) else None
-                if feed_choice:obs['feedChoice']=feed_choice
+                if reply_due(obs):
+                    obs['lastFeedExperience']=resident_feed.recall(world.vault,{})['experience'][:2]
+                if feed_choice:
+                    obs['feedChoice']=feed_choice
+                    obs['feedMemory']=resident_feed.recall(world.vault,obs['android'])
                 if obs['online']!=online: obs['event']='Phone connected' if obs['online'] else 'Phone disconnected'
                 online=obs['online']
                 if last_error: obs['previousError']=last_error
@@ -798,6 +809,9 @@ def loop(service):
                     elif decision.get('target')=='complete' and (not ui or not device or ui['view']!=device['view']):
                         raise ValueError('View changed. Check the result again.')
                 world.begin(decision,now)
+                if replying and decision.get('feedFeedback'):
+                    with world.db:
+                        resident_feed.learn_feedback(world.vault,obs['conversation'][-1],decision['feedFeedback'],now)
                 opened=world.s.get('phoneTask') or {}
                 if (decision.get('target')=='open' and not opened.get('directed')
                         and (opened.get('routine') or {}).get('kind')=='browse'):

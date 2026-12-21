@@ -229,6 +229,7 @@ class Resident(LiveView):
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
         self.screen_view=None
+        self.phone_ready=threading.Event()
         self.screen_at=self.eye_at=0
         self.eye_revision=None
         super().__init__(self)
@@ -540,6 +541,39 @@ class Handler(BaseHTTPRequestHandler):
                 jpeg=frame=None
             ready.wait(max(.005,min(.25,heartbeat-time.monotonic(),end-time.monotonic())))
 
+    def android_stream(self):
+        """Publish only the latest matched screenshot. Never hold world.lock for I/O."""
+        self.close_connection=True
+        self.connection.settimeout(5)
+        self.send_response(200)
+        self.send_header('Content-Type','application/x-room-stream')
+        self.send_header('Cache-Control','private, no-store, no-transform')
+        self.send_header('Connection','close')
+        self.end_headers()
+        service=self.server.resident
+        w=service.world
+        end=time.monotonic()+240
+        last=None
+        heartbeat=0
+        while not service.stop.is_set() and time.monotonic()<end:
+            with w.lock:
+                ready=service.phone_ready
+                now=time.time()
+                ui=w.device.current(now)
+                frame=service.display(now) if ui and not ui.get('sensitive') and not ui.get('blocked') else None
+                view=service.screen_view if frame else None
+                if not view or view!=ui['view']:frame=view=None
+                stamp=(view,service.screen_at if view else 0)
+                changed=stamp!=last
+                meta=dict(android=True,view=view,at=now,waiting=not (changed and frame))
+            if changed or now>=heartbeat:
+                data=frame if changed and frame else b''
+                head=json.dumps(meta,separators=(',',':')).encode()
+                self.wfile.write(struct.pack('!II',4+len(head)+len(data),len(head))+head+data)
+                last=stamp
+                heartbeat=now+1
+            ready.wait(.25)
+
     def route(self):
         self.connection.settimeout(10)
         service=self.server.resident
@@ -584,6 +618,7 @@ class Handler(BaseHTTPRequestHandler):
         if p=='/api/observer':
             if role=='owner' and verb=='POST':
                 controls=self.data()
+                if controls=={'android':True,'stream':True}:return self.android_stream()
                 wait=controls.pop('waitForFrame',False)
                 viewer=controls.pop('viewer',None)
                 after=controls.pop('after',None)
@@ -687,7 +722,7 @@ class Handler(BaseHTTPRequestHandler):
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
-                state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
+                state.update(snapshotAt=now,portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
@@ -736,7 +771,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply()
         if role=='phone':
             if verb=='POST' and p=='/api/handset':
-                return self.reply(200,w.handset(json.loads(self.body(65536)),time.time()))
+                result=w.handset(json.loads(self.body(65536)),time.time())
+                with w.lock:
+                    service.phone_ready.set()
+                    service.phone_ready=threading.Event()
+                return self.reply(200,result)
             if get and p=='/api/phone':
                 payload=w.phone(now)
                 if self.headers.get('X-Room-Participants')!='1':
@@ -764,6 +803,9 @@ class Handler(BaseHTTPRequestHandler):
                     service.screen=b
                     service.screen_view=view
                     service.screen_at=now
+                    if not view or (w.device.current(now) or {}).get('view')==view:
+                        service.phone_ready.set()
+                        service.phone_ready=threading.Event()
                 return self.reply()
         if role in ('owner','phone') and get and p.startswith('/api/image/'):
             with w.lock:

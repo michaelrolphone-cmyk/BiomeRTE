@@ -1,5 +1,6 @@
 """Independent per-video choices. Only the resident loop creates these plans."""
 
+import re
 import phone_tasks as tasks
 import tiktok
 
@@ -9,6 +10,12 @@ SCHEMA = dict(type='object', additionalProperties=False,
     required=['like','follow','comment','reason'])
 
 GUIDE = """You are the Room resident viewing one TikTok For You video. Decide for yourself.
+Use feedMemory.criteria for the desired audience, interests and style. Respect explicit
+owner feedback, newest first. Use observable topics and self-descriptions. Do not guess
+sensitive traits from looks. Compare this clip with your past experiences. An accepted
+tap is not evidence that the owner liked the choice or that a comment was well received.
+Adapt your tone and avoid repetitive comments. In reason summarize what you learned
+about content or fit in under 150 characters, without names, handles or quotes.
 Like only if you actually enjoy the video. Follow only if you want to see more from this creator.
 Write your own specific comment in your voice only if you have something genuine to say.
 These are independent choices. You can skip everything. Do not ask the owner to choose.
@@ -75,10 +82,15 @@ def apply_choice(w,now,seen,result):
         queue.append(r)
     summary=', '.join(r['kind'] for r in queue) or 'skip'
     w.journal(now,'For You decision · '+summary)
+    reason=result.get('reason')
+    reason=' '.join(reason.split())[:155] if isinstance(reason,str) else ''
+    if '@' in reason or '://' in reason:reason=''
+    if not queue and reason:
+        w.vault.episode('TikTok experience','Skipped · '+reason,now)
     if queue:
         parent=s.get('phoneTask') or {}
         task=tasks.fresh(now,'For You · '+summary,package=seen['package'])
-        task.update(device='play',mode='tiktok',directed=True,residentChoice=True,
+        task.update(device='play',mode='tiktok',directed=True,residentChoice=True,reflection=reason,
                     routine=queue.pop(0),remaining=queue)
         if parent.get('status')=='active':task['resumeFeed']=parent
         s['phoneTask']=task
@@ -88,6 +100,9 @@ def apply_choice(w,now,seen,result):
 
 def advance(w,t,now,outcome,failed=False):
     w.journal(now,'For You · '+outcome)
+    if t.get('reflection'):
+        state='Not verified' if failed else 'Verified'
+        w.vault.episode('TikTok experience',f"{state} {t['routine']['kind']} · {t['reflection']}",now)
     # An uncertain receipt consumes just that choice. A different helper
     # still needs a live matching video and its own unambiguous control.
     if failed and t['remaining']:
@@ -104,3 +119,64 @@ def advance(w,t,now,outcome,failed=False):
         w.s['phoneTask']=t.pop('resumeFeed')
     else:
         tasks.update(t,now,'done',outcome)
+
+
+def recall(book,ui):
+    """Rank standing criteria separately so a caption cannot crowd them out."""
+    rows=book.db.execute("""SELECT id,title,body FROM vault_notes WHERE archived=0 AND
+        (kind IN ('preference','goal') OR title LIKE 'TikTok%')
+        ORDER BY (lower(title)='tiktok criteria') DESC,stamp DESC,id DESC LIMIT 256""").fetchall()
+    criteria,feedback,experience,other=[],[],[],[]
+    for ident,title,body in rows:
+        key=title.casefold()
+        if key=='tiktok criteria':
+            criteria.insert(0,dict(id=ident,title=title,note=body))
+            continue
+        dest=(feedback if key.startswith('tiktok feedback') else
+              experience if key=='tiktok experience' else
+              criteria if key.startswith(('tiktok criteria','tiktok audience','tiktok preference')) else other)
+        dest.append(dict(id=ident,title=title,note=body[:400]))
+    topic=' '.join(n['label'] for n in ui.get('nodes',[]) if
+                   555<=n['y']<=884 and n['x']<770 and not n.get('editable'))
+    relevant=book.search(topic,12) if topic else []
+    ranked={n['id']:i for i,n in enumerate(relevant)}
+    def matches(notes):
+        return sorted(notes,key=lambda n:ranked.get(n['id'],999))
+    selected=criteria[:4]+feedback[:3]+experience[:2]
+    used={n['id'] for n in selected}
+    def extra(notes,count):
+        group=[n for n in matches(notes) if n['id'] not in used][:count]
+        used.update(n['id'] for n in group)
+        return group
+    more_feedback=extra(feedback,2)
+    more_experience=extra(experience,3)
+    other_notes=extra(other,2)
+    related=[dict(id=n['id'],title=n['title'],note=n['note'][:220])
+             for n in relevant if n['id'] not in used][:2]
+    return dict(criteria=criteria[:4],feedback=feedback[:3]+more_feedback,
+                experience=experience[:2]+more_experience,related=other_notes+related)
+
+
+def record_feedback(book,message,now):
+    """Explicit owner notes are editable and deletable in the existing notebook."""
+    m=re.fullmatch(r'\s*(?:tik[ -]?tok|for you|fyp)\s+(criteria|feedback|preferences?|audience)\s*:\s*(.+)',
+                   message['body'],re.I|re.S)
+    if not m:return False
+    kind='feedback' if m[1].lower()=='feedback' else 'criteria'
+    try:
+        book.owner_edit(dict(op='save',kind='preference',
+            title=f"TikTok {kind} #{message['id']}",body=m[2]),now)
+    except ValueError:
+        return False
+    return True
+
+
+def learn_feedback(book,message,summary,now):
+    if (message.get('from')!='owner' or not isinstance(summary,str) or not 0<len(summary.strip())<=180
+            or '@' in summary or '://' in summary or re.match(r'(?i)\s*(?:tik[ -]?tok|for you|fyp)\s+[^:]{1,15}:',message['text'])):
+        return
+    try:
+        book.apply(dict(note=dict(op='save',kind='preference',
+            title=f"TikTok feedback #{message['id']}",body=summary)),now)
+    except ValueError:
+        return

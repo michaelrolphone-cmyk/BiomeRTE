@@ -174,3 +174,35 @@ class LiveSocket(unittest.TestCase):
         self.connect()
         self.sock.sendall(b'\x81\xfe\x7f\xff')
         self.assertEqual(self.read(8),struct.pack('!H',1008))
+
+    def test_android_push_and_private_clear(self):
+        import time
+        svc=self.resident
+        dev=svc.world.device
+        with svc.world.lock:
+            dev.ui=dict(view='a'*64,sensitive=False,package='example',nodes=[])
+            dev.seen=time.time()
+            svc.screen_view=dev.ui['view']
+            svc.screen_at=dev.seen
+            svc.screen=b'\x89PNG\r\n\x1a\n'+b'x'*1600000
+        try:
+            self.connect()
+            self.send(dict(auth='Bearer '+svc.keys['owner'],controls={'android':True}))
+            meta,png=self.read()
+            self.assertEqual(meta['view'],'a'*64)
+            self.assertEqual(png,svc.screen)
+            with svc.world.lock:
+                dev.ui['sensitive']=True
+                svc.phone_ready.set()
+                svc.phone_ready=threading.Event()
+            meta,png=self.read()
+            self.assertIsNone(meta['view'])
+            self.assertEqual(png,b'')
+        finally:
+            with svc.world.lock:
+                dev.seen=svc.screen=svc.screen_view=None
+
+    def test_phone_cannot_subscribe(self):
+        self.connect()
+        self.send(dict(auth='Bearer '+self.resident.keys['phone'],controls={'android':True}))
+        self.assertEqual(self.read(8),struct.pack('!H',1008))

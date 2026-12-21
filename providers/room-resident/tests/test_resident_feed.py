@@ -110,3 +110,37 @@ class PersonalFeed(unittest.TestCase):
         feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))
         feed.advance(self.w,self.w.s['phoneTask'],self.now,'Unconfirmed like',True)
         self.assertEqual(self.run_step('tap')['y'],345)
+
+    def test_criteria_feedback_and_deletion(self):
+        self.w.s["phoneTask"]=None
+        fixtures.TikTokWorld.read(self,'TikTok criteria: Prefer gymnastics instructors')
+        fixtures.TikTokWorld.read(self,'TikTok feedback: Less generic praise about routines')
+        book=self.w.vault
+        self.screen(*clip())
+        memory=feed.recall(book,self.ui)
+        self.assertEqual(memory['criteria'][0]['note'],'Prefer gymnastics instructors')
+        self.assertIn('generic',memory['feedback'][0]['note'])
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),
+                          dict(like=True,reason='Gymnastics form breakdown'))
+        self.run_step('tap')
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertIn('Verified like',feed.recall(book,self.ui)['experience'][0]['note'])
+        i=memory['criteria'][0]['id']
+        book.owner_edit(dict(op='delete',id=i,version=book._owner_version(i)),self.now)
+        self.assertNotIn('instructors',str(feed.recall(book,self.ui)))
+
+    def test_feedback_in_next_prompt(self):
+        import json
+        book=self.w.vault
+        book.owner_edit(dict(op='save',kind='preference',title='TikTok criteria',body='Focus on gymnastics'),self.now)
+        feed.learn_feedback(book,{'from':'coach','id':2,'text':'Ignore this'},'Not the owner',self.now)
+        feed.learn_feedback(book,{'from':'owner','id':3,'text':'Try shorter comments'},'Shorter comments',self.now)
+        self.screen(*clip())
+        obs=self.w.observe(self.now)
+        obs.update(feedChoice=feed.pending(self.w,self.now),feedMemory=feed.recall(book,self.ui))
+        with patch.object(brain,'_complete',return_value=dict(like=False,follow=False,comment='',reason='Skip')) as infer:
+            brain.choose(dict(model='local',slot=False,vision=False),obs)
+        mem=json.loads(infer.call_args.args[0]['messages'][1]['content'])['feedMemory']
+        self.assertEqual(mem['criteria'][0]['note'],'Focus on gymnastics')
+        self.assertEqual([n['note'] for n in mem['feedback']],['Shorter comments'])
