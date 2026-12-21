@@ -20,6 +20,7 @@ import ring_light
 import camera_roll as roll
 import vault
 import phone_tasks as tasks
+import purpose
 import resident_feed
 import tiktok
 import phone_control as android
@@ -395,7 +396,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -601,6 +602,8 @@ class World:
             if a and a.get('ownerRequest')==previous['request'] and not a.get('issued'):
                 self.s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=False)
                 self.s['activity']=a=None
+        self.review_after_activity=bool(a and not self.s.get("purpose"))
+        purpose.restore(self)
         self.device=android.Handset()
         self.inbox_context=None
         self.phone_seen=self.frame_seen=None
@@ -729,6 +732,10 @@ class World:
                     raise ValueError('already sent that message')
             if a['action']=='text' and d.get('attach') and not s['photoId']:
                 raise ValueError('take a photo before attaching one')
+            if a['action']=='photo' and (s.get('purpose') or {}).get('selfie'):
+                light=s.get('ringLight') or {}
+                if a['target']!='front' or s['purpose']['lit'] and not (light.get('on') and light.get('brightness')):
+                    raise ValueError('Check the requested lighting and use the front camera')
             if a['action']=='phone_result':
                 tasks.valid_result(s['phoneTask'],d,self.device.current(now))
             if a['action']=='phone':
@@ -740,6 +747,9 @@ class World:
                 if a['target']=='compose' and not (running and task.get('routine')):
                     raise ValueError('Choose one synced capture with a TikTok routine')
                 if running:
+                    if task.get('mode')=='friendship' and ui['package'] in tiktok.nav.TIKTOK:
+                        if any(n.get('editable') for n in ui['nodes']) and a['target'] not in ('back','home','open'):
+                            raise ValueError('Leave the unverified draft untouched and reconsider the video')
                     if task.get('routine'):
                         tiktok.authorize(task,ui,a,now,self.db)
                     elif a['approval'] and android.instructed(ui,a,task,self.phone_instruction(task)):
@@ -761,6 +771,7 @@ class World:
                 a['limitedPose']=True
             tasks.begin(s,d,a,self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
+            purpose.reflect(s,d)
             s['turns']+=1
             s['activity']=a
             self.fit.tick(s,now)  # A new grasp or support pose takes priority.
@@ -844,6 +855,8 @@ class World:
                         body=owner_note['body']
                         if named or app_notes.REFERENCE.search(body) or app_notes.APP_LESSON.search(body):
                             saved=app_notes.teach(self.vault,body,pkg,now)
+                    if not saved:
+                        purpose.read(s,owner_note['id'],owner_note['body'])
                 old=s.get('phoneTask') or {}
                 if (old.get('kind')=='install' and old.get('status') in ('active','blocked','waiting')
                         and not old.get('viewer')):
@@ -854,10 +867,32 @@ class World:
                     if old.get('package') in apps:
                         tasks.update(old,now,'done','Installed package verified')
                         old.pop('proof',None)
-                if not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                prior=old.get('resumeFeed') or old
+                if (s.get('purpose') or {}).get('social') and (not saved or prior.get('mode')=='friendship'):
+                    # A refinement changes the criteria, not the goal or authority.
+                    if (prior.get('mode')=='friendship' and prior.get('status') in ('active','blocked')
+                            and prior.get('request') in s['purpose']['ids']):
+                        s['phoneTask']=prior
+                    else:
+                        social=tasks.fresh(now,'Make friends on TikTok through shared interests',
+                                           request=s['purpose']['ids'][0])
+                        social.update(mode='friendship',directed=True)
+                        s['phoneTask']=social
+                elif not saved and purpose.interrupt(s,incoming['id'],incoming['body'],now):
+                    pass
+                elif not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
                     s['phoneTask']=request_state.get('phoneTask')
                     tasks.learn(s.get('phoneTask'),self.vault,now)
+                elif not saved and prior.get('mode')=='friendship':
+                    tasks.update(prior,now,'cancelled','Owner changed the subject')
+                    prior.pop('proof',None)
+                    s['phoneTask']=prior
+        elif s.get('purpose'):
+            if error:purpose.record(s,a['action']+' failed; reconsider')
+            elif a['action'] not in ('phone','phone_result','text','memory'):
+                purpose.record(s,s['last'],a['action'] not in ('wait','look','sleep','walk'))
         if tasks.finish(s,a,now,error):
+            purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
         if not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
@@ -866,6 +901,9 @@ class World:
             self.db.execute('DELETE FROM shutter WHERE id=?',(a['id'],))
             self.frame_recipe=self.frame_jpeg=None
         s['activity']=None
+        if self.review_after_activity:
+            self.review_after_activity=False
+            purpose.restore(self)
         self.persist()
 
     def tick(self,now):
@@ -1028,6 +1066,8 @@ class World:
             self.tick(now)
             dev=self.device
             dev.update(data,now)
+            if not self.s['paused'] and self.latest()==self.s['readThrough']:
+                if purpose.update_phone(self.s,self.s.get('phoneTask'),now):self.persist()
             a=self.s['activity']
             t=self.s.get('phoneTask')
             stale=(t and t['status']=='blocked' and
@@ -1052,6 +1092,7 @@ class World:
                     and self.latest()==self.s['readThrough'] and tasks.inspect(t,dev.ui,now)):
                 if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
                     self.finish(now)
+                purpose.observe_phone(self.s,t)
                 tasks.learn(t,self.vault,now)
                 self.persist()
             if self.s['paused']:
@@ -1119,6 +1160,9 @@ class World:
                     if source=='renderer' and a.get('recipe'):
                         roll.enqueue(self.db,uid,now,a['recipe'])
                     self.s.update(photoId=uid,photoSource=source)
+                    if k=='photo' and (self.s.get('purpose') or {}).get('selfie'):
+                        self.s['purpose']=None
+                        self.s['intent']='Photo captured; do not repeat the shutter'
                     self.db.execute('''DELETE FROM photos WHERE id != ? AND id NOT IN
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))
@@ -1179,6 +1223,8 @@ class World:
             p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
             p['conversation']=self.thread(True)[-16:]
             p['ownerReadThrough']=self.owner_read()
+            goal=purpose.context(self)
+            if goal and not p['unread']:p['purpose']=goal
             task=self.s.get('phoneTask') or {}
             if task.get('status')=='cancelled':
                 p.pop('phoneTask',None)

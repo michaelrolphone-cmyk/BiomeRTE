@@ -167,6 +167,8 @@ def next_step(t,ui):
     if not t.get('directed') or not ui or ui['sensitive'] or t.get('checking'):return
     if ui['package'] in android.PERMISSION_APPS and t.get('requestText'):
         return permission_step(ui,t)
+    if t.get('mode')=='friendship':
+        return tiktok.feed.discovery_step(t,ui)
     discovery=tiktok.feed.discovery_step(t,ui)
     if discovery:return discovery
     if (t.get('mode')=='app_use' and not t.get('attempts') and
@@ -274,6 +276,8 @@ def learn(t,vault,now):
 def valid_result(t,d,ui):
     if t.get('routine'):raise ValueError('Wait for the verified TikTok outcome')
     if d.get('target')=='help': return
+    if t.get('mode')=='friendship':
+        raise ValueError('One screen cannot verify an ongoing friendship goal')
     if t['kind'] in ('install','open'):
         if t['kind']=='install' and not t['package'] and ui and not ui['sensitive'] and t['attempts']:
             spec=d.get('task') or {}

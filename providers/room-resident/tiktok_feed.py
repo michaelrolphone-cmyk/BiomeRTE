@@ -138,7 +138,7 @@ def _browse_request(cmd):
 def _label(node):
     if 'not selected' in node['label'].lower():
         node = dict(node, label=re.sub(r',? not selected\b', '', node['label'], flags=re.I))
-    label = nav._label(node)
+    label = nav._label(node).strip('\u200e\u200f')
     return 'for you' if label in ('for you page', 'fyp') else label
 
 
@@ -522,6 +522,7 @@ def discovery(task, ui):
     if (not ui or ui.get('sensitive') or ui.get('physical') or ui.get('package') not in nav.TIKTOK
             or task.get('routine') or task.get('checking') or not task.get('directed')):
         return False
+    if task.get('mode')=='friendship':return True
     text=' '.join(task.get('requestText','').casefold().split())
     if re.search(r'@|\b(?:friends (?:tab|page|feed)|search for|following tab|inbox)\b',text):
         return False
@@ -530,6 +531,11 @@ def discovery(task, ui):
 
 def discovery_step(task, ui, proposal=None):
     if not discovery(task,ui):return
+    if task.get('mode')=='friendship' and any(n.get('editable') for n in ui['nodes']):
+        if sum('back · no visible change' in h for h in task.get('recent',[])[-2:])>=2:
+            return
+        if not any(_label(n) in ('discard','confirm','save draft','delete') for n in ui['nodes']):
+            return nav._action('back','Leave the unverified editor without sending')
     nodes=ui['nodes']
     top=[n for n in nodes if n['y']<230]
     bottom=[n for n in nodes if n['y']>850]
@@ -588,6 +594,12 @@ def _comment(r, nodes):
         return dict(blocked='Video changed while commenting.')
     fields = [n for n in nodes if n.get('editable')]
     field = _one(fields)
+    # Android may expose the same text in a focused overlay and an inert copy.
+    if len(fields)==2:
+        active=_one(n for n in fields if n.get('focused') and n.get('clickable'))
+        if active and all(n is active or (not n.get('focused') and not n.get('clickable')
+                and n['label']==active['label'] and n['y']>active['y']) for n in fields):
+            field=active
     present = any(not n.get('editable') and n['label']==body for n in nodes)
     if r.get('submitted'):
         if present and field and composer(field) and field.get('textUnits',0)==0 and field['label']!=body:
