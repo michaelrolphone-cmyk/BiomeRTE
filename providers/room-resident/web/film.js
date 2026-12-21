@@ -205,20 +205,41 @@ function lightInfo(light){
     color:light.color.toArray(),intensity:light.intensity};
 }
 
+// Cycles retains the first frame's topology. Give each pattern face its
+// own three corners so opening and closing a contact seam can never bring
+// a discarded interior panel back in a later frame. Keep UVs in pattern
+// order and collapse only the unused face slots in this fixed-size stream.
+export function garmentCorners(g,values,width,positions=false){
+  const pattern=g.userData.garmentPattern;
+  if(!pattern||!values)return values;
+  const output=new Float32Array(pattern.length*width);
+  const map=positions&&g.userData.sourceTriangles;
+  let active=0;
+  for(let i=0;i<pattern.length;i+=3){
+    const present=!map||active<g.index.count/3&&map[active]===i/3;
+    if(present)active++;
+    for(let k=0;k<3;k++){
+      const from=pattern[present?i+k:i]*width,to=(i+k)*width;
+      for(let j=0;j<width;j++)output[to+j]=values[from+j];
+    }
+  }
+  return output;
+}
+
 export async function encode(index,camera,focus,cast,lens){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   const lights=cast.lights.map(lightInfo);
   for(const part of cast.parts){
     const {id,mesh,mat,group}=part;
-    const deform=geometryChanged(part);
+    const deform=geometryChanged(part)||!!mesh.geometry.userData.garmentPattern;
     if(index && !deform && part.previous.equals(mesh.matrixWorld))continue;
     const item={id,name:part.name,matrix:mesh.matrixWorld.toArray()};
     part.previous=mesh.matrixWorld.clone();
     meshes.push(item);
     if(!index||deform){
       const {position,normal}=bakeVertices(mesh);
-      item.position=packet.put(position);
-      if(normal)item.normal=packet.put(normal);
+      item.position=packet.put(garmentCorners(mesh.geometry,position,3,true));
+      if(normal)item.normal=packet.put(garmentCorners(mesh.geometry,normal,3));
     }
     if(part.groom){
       // Ribbons and the solver use the same model-local coordinates. Only
@@ -233,9 +254,9 @@ export async function encode(index,camera,focus,cast,lens){
     }
     if(index)continue;
     const g=mesh.geometry,{uv,color}=g.attributes;
-    if(uv)item.uv=packet.put(vector(uv,2));
-    if(mat.vertexColors && color)item.color=packet.put(vector(g.attributes.roomEnamel??color,3));
-    if(group || g.index){
+    if(uv)item.uv=packet.put(garmentCorners(g,vector(uv,2),2));
+    if(mat.vertexColors && color)item.color=packet.put(garmentCorners(g,vector(g.attributes.roomEnamel??color,3),3));
+    if(!g.userData.garmentPattern && (group || g.index)){
       const start=group?.start??0,count=group?.count??g.index.count;
       const indices=new Uint32Array(count);
       for(let j=0;j<count;j++) indices[j]=g.index?g.index.getX(start+j):start+j;

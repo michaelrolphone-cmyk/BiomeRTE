@@ -1,0 +1,169 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as T from 'three';
+import {garmentBarrier} from '../web/garments.js';
+import {garmentCorners} from '../web/film.js';
+import {buildBody} from '../web/body.js';
+import {loadRig} from '../train_movement.mjs';
+
+function fixture(){
+  const box=new T.BoxGeometry(.09,.09,.09,10,10,10);
+  const body={o:new T.Mesh(box),k:'Surface'};
+  const n=box.attributes.position.count;
+  const B=new Float32Array(n*12);
+  for(let i=0;i<n;i++)for(let j=0;j<3;j++)
+    B[i*12+j]=box.attributes.position.array[3*i+j]/.0024;
+  const cloth=new T.PlaneGeometry(.04,.04,6,6);
+  const p=cloth.attributes.position;
+  const item={o:new T.Mesh(cloth),cloth:true,freeWorld:new Float32Array(p.array.length)};
+  const sim={fabric:{base:[[body,n]],B},list:[item,body],contact15:{}};
+  const barrier=garmentBarrier(sim);
+  function solve(z,sheet){
+    barrier.restore();
+    for(let i=0;i<p.count;i++)p.setZ(i,z);
+    item.freeWorld.set(p.array.map(x=>x/.0024));
+    barrier(sheet?new Map([[item,sheet]]):new Map());
+  }
+  return {p,sim,item,cloth,solve,barrier};
+}
+
+test('push fabric outside the posed skin and keep the complete panel, bindings and bounds',()=>{
+  const {p,item,cloth,solve}=fixture();
+  const ix=cloth.index.array.slice();
+  cloth.computeBoundingSphere();
+  solve(.037);
+  for(let i=0;i<p.count;i++){
+    assert.ok(p.getZ(i)>.045);
+    assert.ok(Math.abs(item.freeWorld[i*3+2]*.0024-p.getZ(i))<1e-6);
+  }
+  assert.equal(cloth.boundingSphere,null);
+  assert.deepEqual(cloth.index.array,ix);
+  assert.equal(cloth.index.count,ix.length);
+  solve(.08);
+  for(let i=0;i<p.count;i++)assert.ok(Math.abs(p.getZ(i)-.08)<1e-6);
+});
+
+test('a rapid grab and a handoff stop on the entry side even when both endpoints are clear',()=>{
+  for(const handoff of [false,true]){
+    const {p,sim,solve,barrier}=fixture();
+    solve(.06);
+    if(!handoff)sim.contact15.pointer={};
+    const sheet=handoff&&{p:p.array.slice(),v:new Float32Array(p.array.length).fill(-1)};
+    solve(-.06,sheet);
+    for(let i=0;i<p.count;i++){
+      assert.ok(p.getZ(i)>.045);
+      if(sheet){
+        assert.equal(sheet.p[3*i+2],p.getZ(i));
+        assert.equal(sheet.v[3*i+2],0);
+      }
+    }
+    barrier.reset();
+    solve(-.06);
+    assert.ok(p.getZ(0)<-.045);
+  }
+});
+
+test('recording preserves the original corner order across a moving contact seam',()=>{
+  const g=new T.PlaneGeometry(1,1);
+  const p=g.attributes.position.array;
+  g.userData.garmentPattern=g.index.array;
+  const initial=garmentCorners(g,p,3,true);
+  g.userData.sourceTriangles=new Int32Array([1]);
+  g.index.count=3;
+  const changed=garmentCorners(g,p,3,true);
+  assert.equal(changed.length,initial.length);
+  assert.deepEqual(changed.slice(9),initial.slice(9));
+  assert.deepEqual(changed.slice(0,3),changed.slice(6,9));
+  assert.deepEqual(garmentCorners(g,p,3),initial);
+});
+
+// Independent oracle on the final posed triangles. No model ships with this
+// test. Only use PORTRAIT_PACK with the owner's trusted executable rig.
+const {Vector3}=T;
+const e1=new Vector3(),e2=new Vector3(),p=new Vector3(),q=new Vector3(),d=new Vector3(),t=new Vector3()
+// Moller-Trumbore on open segment; double-sided, ignore coplanar/edge-only contact.
+function pierces(u,v,[a,b,c]){
+  e1.subVectors(b,a); e2.subVectors(c,a); d.subVectors(v,u)
+  p.crossVectors(d,e2)
+  const det=e1.dot(p)
+  if(Math.abs(det)<1e-18)return false
+  t.subVectors(u,a)
+  const r=t.dot(p)/det
+  if(r<-1e-10||r>1+1e-10)return false
+  q.crossVectors(t,e1)
+  const s=d.dot(q)/det
+  if(s<-1e-10||r+s>1+1e-10)return false
+  const h=e2.dot(q)/det
+  return h>1e-8&&h<1-1e-8
+}
+const crosses=([a,b,c],other)=>pierces(a,b,other)||pierces(b,c,other)||pierces(c,a,other)
+const cell=.013
+const code=(i,j,k)=>i+4096*(j+4096*k)
+function visit({o,id},op){
+  const g=o.geometry,idx=g.index?.array,n=g.attributes.position.count
+  const v=Array.from({length:n},(_,i)=>o.getVertexPosition(i,new Vector3()).applyMatrix4(o.matrixWorld))
+  const end=Math.min(g.drawRange.start+g.drawRange.count,idx?.length??n)
+  for(let i=g.drawRange.start;i<end;i+=3){
+    const a=v[idx?.[i]??i],b=v[idx?.[i+1]??i+1],c=v[idx?.[i+2]??i+2]
+    const x=Math.min(a.x,b.x,c.x),y=Math.min(a.y,b.y,c.y),z=Math.min(a.z,b.z,c.z)
+    const X=Math.max(a.x,b.x,c.x),Y=Math.max(a.y,b.y,c.y),Z=Math.max(a.z,b.z,c.z)
+    if(!Number.isFinite(x+y+z+X+Y+Z))throw Error('non-finite geometry in '+id)
+    const tri={x,y,z,X,Y,Z,id,i:i/3,v:[a,b,c],seen:null}
+    for(let I=Math.floor(x/cell);I<=Math.floor(X/cell);I++)
+    for(let J=Math.floor(y/cell);J<=Math.floor(Y/cell);J++)
+    for(let K=Math.floor(z/cell);K<=Math.floor(Z/cell);K++)op(code(I,J,K),tri)
+  }
+}
+function crossings(sim){
+  sim.root.updateMatrixWorld(true);
+  sim.skel.update();
+  const hash=new Map();
+  const visible=sim.list.filter(it=>it.o.visible);
+  for(const it of visible){
+    if(!/^(Surface|Arms|Skin[LR]|Covered[LR]|Foundation)$/.test(it.k)||/^(Arms|Surface)_solid/.test(it.id))continue;
+    visit(it,(key,b)=>{
+      if(!hash.has(key))hash.set(key,[]);
+      hash.get(key).push(b);
+    });
+  }
+  let errors=0,original=0,rendered=0;
+  for(const it of visible.filter(it=>it.cloth)){
+    const g=it.o.geometry;
+    original+=g.userData.garmentPattern.length;
+    rendered+=g.index.count;
+    assert.ok(g.index.count>0,it.id);
+    visit(it,(key,a)=>{
+      const bucket=hash.get(key);
+      if(!bucket)return;
+      for(const b of bucket){
+        if(b.seen===a)continue;
+        b.seen=a;
+        if(a.X<b.x||a.x>b.X||a.Y<b.y||a.y>b.Y||a.Z<b.z||a.z>b.Z)continue;
+        if(crosses(a.v,b.v)||crosses(b.v,a.v))errors++;
+      }
+    });
+  }
+  assert.ok(rendered>.95*original,'lost exterior fabric');
+  return {errors,original:original/3,rendered:rendered/3};
+}
+
+test('posed clothing clears the skin and liner in every enrolled outfit',
+  {skip:!process.env.PORTRAIT_PACK},async t=>{
+    const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+    const body=buildBody(new T.Scene());
+    let sim,clock=1;
+    class Observed extends kit.Mechanics{
+      constructor(...args){super(...args);sim=this}
+    }
+    await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});
+    const states=Object.keys(kit.wardrobe).map(outfit=>({outfit,action:'wait'}));
+    states.push({outfit:'Pink',action:'walk',moving:true,z:.23,distance:.23,progress:.5,
+      walkSegment:{length:1.84,travel:.23}},
+      ...[.48,.55,.72].map(progress=>({outfit:'Pink',action:'change',target:'Stripe',progress})));
+    for(const state of states){
+      body.update({...state,silk:true},clock+=1/30);
+      const result=crossings(sim);
+      t.diagnostic(JSON.stringify({state,result}));
+      assert.equal(result.errors,0);
+    }
+  });

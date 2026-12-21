@@ -262,6 +262,7 @@ function pick(kit,sim,outfit,command,camera,occluders){
     const hit=ray.intersectObjects(shapes,false)[0];
     if(!hit)continue;
     const item=active.get(hit.object);
+    hit.faceIndex=item.o.geometry.userData.sourceTriangles?.[hit.faceIndex]??hit.faceIndex;
     const offset=Math.max(Math.abs(dx),Math.abs(dy));
     if(offset>radius&&!item.id.startsWith('Pullover_Arm'))continue;
     if(offset>6&&(item!==cuff||!cuffSide(item,hit.faceIndex)))continue;
@@ -589,6 +590,7 @@ export function garmentControls(kit,sim){
   let previousTension=null,tunedShorts=null;
   let measured=null,plan=null,regions=null,settling=0;
   const transit=new Map();
+  const barrier=garmentBarrier(sim);
   const fittedPants=new WeakSet();
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   function release(){
@@ -642,12 +644,13 @@ export function garmentControls(kit,sim){
     stepTime(elapsed,reset){
       const now=performance.now(),wall=(now-previous)*.001;
       previous=now;
-      if(reset){release();transit.clear();measured=null;plan=null;settling=7;return 1/30}
+      if(reset){barrier?.reset();release();transit.clear();measured=null;plan=null;settling=7;return 1/30}
       if(!elapsed&&(grip||now<settleUntil))elapsed=wall;
       // Long render gaps must not turn gravity into a single large impulse.
       return T.MathUtils.clamp(elapsed,1/240,1/30);
     },
     prepare(state,key,t){
+      barrier?.restore();
       // The loose shorts rely on the casing alone for support. Give it
       // firmer hoop tension without pinning the garment to the pelvis.
       if(outfit!==key&&Number.isFinite(sim.weave?.tension)){
@@ -708,6 +711,7 @@ export function garmentControls(kit,sim){
       if(changing&&state.target!==state.outfit)
         transfer(kit,sim,transit,state,t,dt,separate(state));
       else transit.clear();
+      barrier?.(transit);
       if(!changing&&kit.wardrobe[outfit]){
         regions??=seamMap(sim,outfit,kit.wardrobe[outfit]);
         measured=measure(sim,regions);
@@ -793,4 +797,358 @@ function transfer(kit,sim,transit,state,t,dt,separate){
     g.computeVertexNormals();
     g.boundingSphere=g.boundingBox=null;
   }
+}
+
+// Clearance in the posed rig, in metres. Free panels and the skin cache
+// already use this frame before the room transform is restored.
+export function garmentBarrier(sim){
+  const skin=sim.fabric;
+  if(!skin?.base?.length||!skin.B)return null;
+  let frame=0;
+  const pieces=[],cache=new WeakMap(),point=vec(),q=vec(),r=vec();
+  let count=0;
+  function include(it,n,packed){
+    const ix=it.o.geometry.index?.array;
+    pieces.push({it,n,packed,ix,start:count*3});
+    count+=n;
+  }
+  for(const [it,n] of skin.base)include(it,n,true);
+  for(const it of sim.list){
+    if(it.k==='Surface'&&it.o.isSkinnedMesh&&!pieces.some(b=>b.it===it))
+      include(it,it.o.geometry.attributes.position.count,false);
+  }
+  const xyz=new Float32Array(count*3);
+  let field=new Uint8Array(),queue=new Int32Array(),nx,ny,nz,slab,ox,oy,oz,scale;
+  function build(){
+    let x=Infinity,y=Infinity,z=Infinity,X=-Infinity,Y=-Infinity,Z=-Infinity;
+    for(const {it,n,packed,start} of pieces){
+      for(let i=0;i<n;i++){
+        const p=start+i*3;
+        if(packed){
+          xyz[p]=skin.B[p*4]*unit;
+          xyz[p+1]=skin.B[p*4+1]*unit;
+          xyz[p+2]=skin.B[p*4+2]*unit;
+        }else it.o.getVertexPosition(i,point).applyMatrix4(it.o.matrixWorld).toArray(xyz,p);
+        x=Math.min(x,xyz[p]);X=Math.max(X,xyz[p]);
+        y=Math.min(y,xyz[p+1]);Y=Math.max(Y,xyz[p+1]);
+        z=Math.min(z,xyz[p+2]);Z=Math.max(Z,xyz[p+2]);
+      }
+    }
+    // Keep the grid in rig coordinates and integral cell offsets so an
+    // unrelated moving extremity does not shift all surface samples.
+    if(!Number.isFinite(x+y+z+X+Y+Z)||Math.max(X-x,Y-y,Z-z)>6)
+      throw new Error('Invalid posed skin bounds');
+    scale=1/.006;
+    do{
+      ox=4-Math.floor(x*scale);oy=4-Math.floor(y*scale);oz=4-Math.floor(z*scale);
+      nx=ox+5+Math.ceil(X*scale);ny=oy+5+Math.ceil(Y*scale);nz=oz+5+Math.ceil(Z*scale);
+      slab=nx*ny;
+      if(slab*nz<14000000)break;
+      scale*=.9;
+    }while(scale>1);
+    const size=slab*nz;
+    if(field.length<size)field=new Uint8Array(Math.ceil(size*1.25));
+    field.fill(0,0,size);
+    const rows=ny*nz;
+    const lo=new Int32Array(rows).fill(nx),hi=new Int32Array(rows).fill(-1);
+    function mark(x,y,z){
+      const i=(x+.5)|0,j=((y+.5)|0)+ny*((z+.5)|0);
+      field[i+nx*j]=255;
+      if(i<lo[j])lo[j]=i;
+      if(i>hi[j])hi[j]=i;
+    }
+    for(let i=0;i<xyz.length;i+=3){
+      xyz[i]=xyz[i]*scale+ox;
+      xyz[i+1]=xyz[i+1]*scale+oy;
+      xyz[i+2]=xyz[i+2]*scale+oz;
+      mark(xyz[i],xyz[i+1],xyz[i+2]);
+    }
+    for(const {ix,start} of pieces){
+      if(!ix)continue;
+      for(let i=0;i<ix.length;i+=3){
+        const a=start+3*ix[i],b=start+3*ix[i+1],c=start+3*ix[i+2];
+        const x=xyz[a],y=xyz[a+1],z=xyz[a+2];
+        const u=xyz[b]-x,v=xyz[b+1]-y,w=xyz[b+2]-z;
+        const l=xyz[c]-x,m=xyz[c+1]-y,n=xyz[c+2]-z;
+        const steps=Math.ceil(Math.max(Math.abs(u),Math.abs(v),Math.abs(w),Math.abs(l),Math.abs(m),Math.abs(n),Math.abs(u-l),Math.abs(v-m),Math.abs(w-n))*1.45);
+        for(let j=0;j<steps;j++)for(let k=j?0:1;k<=steps-j;k++){
+          const r=j/steps,t=k/steps;
+          mark(x+r*u+t*l,y+r*v+t*m,z+r*w+t*n);
+        }
+      }
+    }
+    // The skin is split into open patches at the shoulders and hips, and
+    // has a thin return layer inside each lower leg. Fill its cross sections
+    // before flooding to avoid mistaking the hollow interior for free air.
+    function rings(start,n,width){
+      for(let i=start;i+width*3<=start+n*3;i+=width*3){
+        let x=0,y=0,z=0;
+        for(let j=i;j<i+width*3;j+=3){x+=xyz[j];y+=xyz[j+1];z+=xyz[j+2]}
+        x/=width;y/=width;z/=width;
+        for(let j=i;j<i+width*3;j+=3){
+          const u=xyz[j]-x,v=xyz[j+1]-y,w=xyz[j+2]-z;
+          const steps=Math.ceil(Math.max(Math.abs(u),Math.abs(v),Math.abs(w)));
+          for(let k=0;k<steps;k++)mark(x+u*k/steps,y+v*k/steps,z+w*k/steps);
+        }
+      }
+    }
+    for(const {it,start,n} of pieces){
+      if(it.k==='Arms'&&n===4275)rings(start,n,45);
+      if(it.k==='Surface'&&n===17680)rings(start,n,85);
+      if(it.k==='Foundation'&&n===10009){
+        rings(start,5525,85);
+        for(const j of [5525,7767])rings(start+j*3,2160,80);
+      }
+      if(/^Covered/.test(it.k)&&n===1600)rings(start,n,80);
+      if(/^Skin/.test(it.k)&&n===19680)rings(start,n/2,80);
+    }
+    // Only the spans between skin samples can enclose the body. Flood the
+    // open space between the limbs, then propagate depth from the exterior.
+    let capacity=0;
+    for(let j=0;j<rows;j++)if(hi[j]>=0){
+      const a=j*nx+lo[j],b=j*nx+hi[j];
+      capacity+=b-a+1;
+      for(let i=a;i<=b;i++)if(!field[i])field[i]=254;
+    }
+    if(queue.length<capacity)queue=new Int32Array(Math.ceil(capacity*1.3));
+    let tail=0;
+    function flood(i){
+      if(field[i]===254){queue[tail++]=i;field[i]=0}
+    }
+    function boundary(i){
+      return !(field[i-1]&&field[i+1]&&field[i-nx]&&field[i+nx]&&field[i-slab]&&field[i+slab]);
+    }
+    for(let j=0;j<rows;j++)if(hi[j]>=0){
+      for(let i=j*nx+lo[j],b=j*nx+hi[j];i<=b;i++)if(field[i]===254&&boundary(i))flood(i);
+    }
+    for(let k=0;k<tail;k++){
+      const i=queue[k];
+      flood(i-1);flood(i+1);flood(i-nx);flood(i+nx);flood(i-slab);flood(i+slab);
+    }
+    tail=0;
+    for(let j=0;j<rows;j++)if(hi[j]>=0){
+      for(let i=j*nx+lo[j],b=j*nx+hi[j];i<=b;i++)if(field[i]&&boundary(i)){
+        queue[tail++]=i;field[i]=1;
+      }
+    }
+    function visit(i,d){
+      if(field[i]>=254){queue[tail++]=i;field[i]=d}
+    }
+    for(let k=0;k<tail;k++){
+      const i=queue[k],d=field[i]+1;
+      visit(i-1,d);visit(i+1,d);visit(i-nx,d);visit(i+nx,d);visit(i-slab,d);visit(i+slab,d);
+    }
+  }
+  function sample(x,y,z){
+    const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
+    if(i<0||i>=nx-1||j<0||j>=ny-1||k<0||k>=nz-1)return 0;
+    const a=i+j*nx+k*slab,b=a+nx,c=a+slab,d=b+slab;
+    const u=x-i,v=y-j,w=z-k;
+    return (1-w)*((1-v)*((1-u)*field[a]+u*field[a+1])+v*((1-u)*field[b]+u*field[b+1]))+
+      w*((1-v)*((1-u)*field[c]+u*field[c+1])+v*((1-u)*field[d]+u*field[d+1]));
+  }
+  function resolve(item,transit){
+    const g=item.o.geometry,ix=g.index.array,pos=g.attributes.position,ar=pos.array;
+    let work=cache.get(item);
+    if(!work){
+      work={original:g.index,offset:new Float32Array(ar.length),moved:new Uint16Array(pos.count),
+        depth:new Float32Array(pos.count),before:new Float32Array(ar.length)};
+      cache.set(item,work);
+    }
+    // Keep the full pattern for contact binding and fixed-topology
+    // recording. An index in the exterior mesh can refer to another
+    // pattern triangle after opposing inner panels have been separated.
+    g.userData.garmentPattern=ix;
+    const {offset,depth,moved,before}=work;
+    const swept=work.frame===frame-1&&(transit?.has(item)||sim.contact15?.pointer||
+      sim.contact15?.holds?.L||sim.contact15?.holds?.R);
+    work.frame=frame;
+    const prior=work.prior??=new Float32Array(ar.length);
+    before.set(ar);
+    moved.fill(0);
+    const seam=item.map?.seams;
+    let touched=false;
+    function gap(i){
+      return sample(ar[i]*scale+ox,ar[i+1]*scale+oy,ar[i+2]*scale+oz);
+    }
+    function lift(i,h=.92){
+      const x=ar[i]*scale+ox,y=ar[i+1]*scale+oy,z=ar[i+2]*scale+oz;
+      const d=sample(x,y,z);
+      if(d<=.20)return false;
+      h=d>1?Math.min(d,3):h;
+      const u=sample(x-h,y,z)-sample(x+h,y,z);
+      const v=sample(x,y-h,z)-sample(x,y+h,z);
+      const w=sample(x,y,z-h)-sample(x,y,z+h);
+      const l=Math.sqrt(u*u+v*v+w*w);
+      if(l<1e-4)return false;
+      const step=Math.min(2,(d-.12)*1.05)/(scale*l);
+      ar[i]+=u*step;ar[i+1]+=v*step;ar[i+2]+=w*step;
+      return true;
+    }
+    // A fast pull can start and finish in air on opposite sides of a
+    // limb. Stop at first entry. Rebuilds and newly equipped panels have
+    // no valid history. Reproject a moving body's engulfed start below.
+    if(swept)for(let i=0;i<ar.length;i+=3){
+      const u=ar[i]-prior[i],v=ar[i+1]-prior[i+1],w=ar[i+2]-prior[i+2];
+      const steps=Math.min(1024,Math.ceil(scale*2*Math.max(Math.abs(u),Math.abs(v),Math.abs(w))));
+      if(steps<2)continue;
+      const x=prior[i]*scale+ox,y=prior[i+1]*scale+oy,z=prior[i+2]*scale+oz;
+      if(sample(x,y,z)>.32)continue;
+      for(let j=1;j<=steps;j++){
+        const h=scale*j/steps;
+        if(sample(x+h*u,y+h*v,z+h*w)<=.42)continue;
+        const t=(j-1)/steps;
+        ar[i]=prior[i]+t*u;ar[i+1]=prior[i+1]+t*v;ar[i+2]=prior[i+2]+t*w;
+        touched=true;
+        moved[i/3]=1;
+        break;
+      }
+    }
+    for(let i=0;i<pos.count;i++){
+      if(gap(i*3)<.20)continue;
+      touched=true;
+      moved[i]=1;
+      for(let j=0;j<16;j++)if(!lift(i*3))break;
+    }
+
+    // Relax the displacement along the pattern rather than smoothing
+    // the garment itself. Preserve the existing folds and fitted shape.
+    for(let pass=0;pass<4&&touched;pass++){
+      offset.fill(0);depth.fill(0);
+      for(let j=0;j<ix.length;j+=3){
+        const a=ix[j],b=ix[j+1],c=ix[j+2];
+        if(!moved[a]&&!moved[b]&&!moved[c])continue;
+        for(let h=0;h<3;h++){
+          const u=ix[j+h],v=ix[j+(h+1)%3],i=3*u,k=3*v;
+          const x=(ar[k]-before[k])-(ar[i]-before[i]),y=(ar[k+1]-before[k+1])-(ar[i+1]-before[i+1]),z=(ar[k+2]-before[k+2])-(ar[i+2]-before[i+2]);
+          if(x*x+y*y+z*z>.0016)continue;
+          offset[i]+=x;offset[i+1]+=y;offset[i+2]+=z;depth[u]++;
+          offset[k]-=x;offset[k+1]-=y;offset[k+2]-=z;depth[v]++;
+        }
+      }
+      for(let i=0;i<pos.count;i++)if(depth[i]){
+        const k=i*3;
+        const t=.73/depth[i];
+        ar[k]+=offset[k]*t;ar[k+1]+=offset[k+1]*t;ar[k+2]+=offset[k+2]*t;
+        if(Math.abs(ar[k]-before[k])+Math.abs(ar[k+1]-before[k+1])+Math.abs(ar[k+2]-before[k+2])>.0002)moved[i]=1;
+        for(let j=0;j<4;j++)if(!lift(k))break;
+      }
+    }
+    // Check the interior of each panel too. A long edge spanning a crease
+    // can go straight through it even when its endpoints are both clear.
+    const probe=vec();
+    function contact(a,b,c){
+      const x=ar[a]*scale+ox,y=ar[a+1]*scale+oy,z=ar[a+2]*scale+oz;
+      const u=(ar[b]-ar[a])*scale,v=(ar[b+1]-ar[a+1])*scale,w=(ar[b+2]-ar[a+2])*scale;
+      const l=(ar[c]-ar[a])*scale,m=(ar[c+1]-ar[a+1])*scale,n=(ar[c+2]-ar[a+2])*scale;
+      const steps=Math.ceil(Math.max(Math.abs(u),Math.abs(v),Math.abs(w),Math.abs(l),Math.abs(m),Math.abs(n),Math.abs(u-l),Math.abs(v-m),Math.abs(w-n))*1.5);
+      if(steps<=1)return false;
+      if(steps>64){probe.set(0,0,0);return true}
+      for(let j=0;j<steps;j++){
+        const f=j/steps;
+        for(let k=j?0:1;k<=steps-j;k++){
+          const g=k/steps;
+          const X=x+u*f+l*g,Y=y+v*f+m*g,Z=z+w*f+n*g;
+          const d=sample(X,Y,Z);
+          if(d>.40){
+            const h=1;
+            probe.set(sample(X-h,Y,Z)-sample(X+h,Y,Z),
+              sample(X,Y-h,Z)-sample(X,Y+h,Z),
+              sample(X,Y,Z-h)-sample(X,Y,Z+h)).normalize();
+            probe.multiplyScalar(Math.min(1.2,d)/scale);
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+    function stretched(i,j){
+      const dx=ar[i]-ar[j],dy=ar[i+1]-ar[j+1],dz=ar[i+2]-ar[j+2];
+      const d=dx*dx+dy*dy+dz*dz;
+      if(d<.0004)return false;
+      const x=before[i]-before[j],y=before[i+1]-before[j+1],z=before[i+2]-before[j+2];
+      return d>.0001+4*(x*x+y*y+z*z);
+    }
+    // Push a contacting patch together so that a free corner cannot
+    // drag the centre of a stretched triangular panel through the skin.
+    for(let pass=0;pass<3;pass++){
+      let corrections=0;
+      for(let j=0;j<ix.length;j+=3){
+        const a=ix[j],b=ix[j+1],c=ix[j+2];
+        if(pass&&moved[a]!==pass+1&&moved[b]!==pass+1&&moved[c]!==pass+1)continue;
+        if(stretched(a*3,b*3)||stretched(b*3,c*3)||stretched(c*3,a*3))continue;
+        if(!contact(a*3,b*3,c*3))continue;
+        for(let h=0;h<3;h++){
+          const v=ix[j+h],i=3*v;
+          moved[v]=pass+2;
+          ar[i]+=probe.x;ar[i+1]+=probe.y;ar[i+2]+=probe.z;
+          lift(i);
+        }
+        corrections++;
+      }
+      if(corrections)touched=true;
+      else break;
+    }
+    prior.set(ar);
+    if(!touched)return;
+    // Some source patterns continue two leg tubes through the entire
+    // pelvis. Their interior walls span opposite exits of the volume and
+    // cannot be part of a fitted shell. Rebuild only the exterior indices
+    // from the full pattern, leaving the actual body and liner intact.
+    let count=0,omit=0;
+    const remap=work.remap??=new Int32Array(ix.length/3);
+    const trim=work.trim??=new ix.constructor(ix.length);
+    for(let j=0;j<ix.length;j+=3){
+      const a=ix[j]*3,b=ix[j+1]*3,c=ix[j+2]*3;
+      if(gap(a)>.35||gap(b)>.35||gap(c)>.35||contact(a,b,c)){
+        omit++;continue;
+      }
+      remap[count/3]=j/3;
+      trim[count++]=ix[j];trim[count++]=ix[j+1];trim[count++]=ix[j+2];
+    }
+    if(omit){
+      if(!count)throw new Error("No exterior garment surface for "+item.id);
+      const index=work.index??=new T.BufferAttribute(trim,1).setUsage(T.DynamicDrawUsage);
+      index.count=count;
+      index.needsUpdate=true;
+      g.setIndex(index);
+      g.setDrawRange(0,count);
+      g.userData.sourceTriangles=remap;
+    }
+    const sheet=transit?.get(item);
+    for(let i=0;i<ar.length;i++){
+      const correction=ar[i]-before[i];
+      if(!correction)continue;
+      if(sheet){sheet.p[i]=ar[i];sheet.v[i]=0}
+      else item.freeWorld[i]=ar[i]/unit;
+    }
+    pos.needsUpdate=true;
+    g.boundingBox=g.boundingSphere=null;
+    g.computeVertexNormals();
+    if(seam){
+      const n=g.attributes.normal.array;
+      for(let i=0;i<seam.length;i+=2){
+        const a=3*seam[i],b=3*seam[i+1];
+        q.fromArray(n,a).add(r.fromArray(n,b)).normalize();
+        q.toArray(n,a);q.toArray(n,b);
+      }
+    }
+  }
+  const solve=transit=>{
+    frame++;
+    build();
+    for(const it of sim.list)if(it.cloth&&it.o.visible&&it.freeWorld&&it.o.geometry.index)resolve(it,transit);
+  };
+  solve.reset=()=>{frame++};
+  solve.restore=()=>{
+    for(const it of sim.list){
+      const work=cache.get(it),g=it.o.geometry;
+      if(work&&g.index!==work.original){
+        g.setIndex(work.original);
+        g.setDrawRange(0,Infinity);
+        delete g.userData.sourceTriangles;
+      }
+    }
+  };
+  return solve;
 }
