@@ -442,7 +442,7 @@ function stylePanel(api,getState){
     }
     if(practice.hidden)return;
     const {movements,objectNames,repertoire}=state;
-    const key=JSON.stringify([movements,objectNames]);
+    const key=JSON.stringify([movements,objectNames,state.observedMovements]);
     if(movements&&objectNames&&lastMenu!==key){
       lastMenu=key;
       const selected=list.value,previous=item.value;
@@ -451,6 +451,12 @@ function stylePanel(api,getState){
       dances.label='Dances';
       for(const name of ['Dance','Steps'])dances.append(new Option(name,'dance/'+name));
       list.append(dances);
+      const seen=document.createElement('optgroup');
+      seen.label='Learned by watching';
+      for(const [name,info] of Object.entries(state.observedMovements||{})){
+        seen.append(new Option(labelFor(name)+' · '+info.views+' observations','dance/'+name));
+      }
+      if(seen.children.length)list.append(seen);
       for(const [kind,label,saved] of [['practice','Poses',false],['routine','Routines',false],
             ['practice','Her poses',true],['routine','Her routines',true]]){
         const group=document.createElement('optgroup');

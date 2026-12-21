@@ -8,6 +8,12 @@ STEPS = 32
 BINS = 24
 
 
+def observed(s):
+    return {name[6:]:{k:meta[k] for k in ('kind','seconds','views','labels')} | {'sources':len(meta['sources'])}
+            for name,skill in s.get('motorSkills',{}).items()
+            if name.startswith('dance ') and (meta:=skill.get('observed')) and skill.get('nets')}
+
+
 def plan(s, action):
     if not s.get('silk'):
         return
@@ -191,7 +197,10 @@ def finish(s,a,error):
         nets = skill.get('nets',{})
         trained = {k:nn.fit(rows,nets.get(k),m['dress']) for k,rows in parts.items()}
         if name not in book and len(book)>=48:
-            del book[next(iter(book))]
+            victim=next((k for k,v in book.items() if not v.get('observed') and k not in ('dance Steps','dance Dance')),None)
+            if victim is None:
+                return
+            del book[victim]
         skill.pop('bins',None)
         book[name] = skill
         skill.update(runs=skill.get('runs',0)+1,retries=skill.get('retries',0)+m['retries'])

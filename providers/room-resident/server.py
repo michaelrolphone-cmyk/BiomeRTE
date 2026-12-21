@@ -21,6 +21,7 @@ from urllib.parse import urlsplit, parse_qs
 
 import appearance
 import motor
+import observation
 import brain
 import performance
 from browser_page import owner_page
@@ -693,6 +694,7 @@ class Handler(BaseHTTPRequestHandler):
                         service.cameras()
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
+                if role=='owner': state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
                 state.update(portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
@@ -879,6 +881,7 @@ def main():
             if app.world.frame_seen or getattr(app.world,'renderer_fit_at',None):break
         if not app.stop.is_set():appearance.standby(app)
     sensors=run(standby) if app.sensing else None
+    if app.silk: run(observation.watch,app)
     monitor=None if args.no_render else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
