@@ -61,7 +61,6 @@ public final class RoomCapture {
     public static void main(String[] args) throws Exception {
         DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
         System.setOut(System.err);
-        call(Class.forName("android.os.Looper"),"prepareMainLooper");
         Object wrapper=Class.forName("com.android.uiautomator.core.UiAutomationShellWrapper").getConstructor().newInstance();
         call(wrapper,"connect");
         try{
