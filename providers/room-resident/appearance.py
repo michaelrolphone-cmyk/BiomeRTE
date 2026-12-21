@@ -1,5 +1,6 @@
 """Short-lived sensory observations from the resident's authenticated rig."""
 import json
+import motor
 from pathlib import Path
 import select
 import subprocess
@@ -50,6 +51,14 @@ def receive(world, data, now, source='renderer'):
     # first solver's grip. Viewer input cancels the reach before this point.
     if world.fit.motion and prior and prior != source:
         return False
+    if 'motorReport' in data:
+        with world.db:
+            if not motor.report(world,data['motorReport'],now):
+                return False
+            if source=='renderer':
+                world.renderer_fit_at=now
+            world.persist()
+        return True
     cloth = world.fit.report(s, data, now)
     if cloth:
         if source == 'renderer':
@@ -101,7 +110,7 @@ def geometry(world, now):
     state = sample(world.s, now)
     keys = ('silk clock roomRevision outfit hair hairSet hairMotion makeup action actionId target progress '
             'x z yaw distance posture objects platform phoneHeld step walkSegment moving '
-            'grip touch lens captureKind joints motionTrack sequence paused').split()
+            'grip touch lens captureKind joints motionTrack sequence paused motor').split()
     pose = {k: state[k] for k in keys if k in state}
     if world.fit.motion:
         pose['fitMotion'] = world.fit.sample(now)

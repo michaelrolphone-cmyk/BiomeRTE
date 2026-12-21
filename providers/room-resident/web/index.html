@@ -57,7 +57,10 @@
   <div id="style-options">
     <div id="style-clothes">
       <p id="style-help"></p>
-      <h3>Outfit</h3><div class="style-choices" id="outfits"></div>
+      <h3>Ask her to change</h3><div class="style-choices" id="outfits"></div>
+      <p id="dressing-status" role="status"></p>
+      <label class="style-row">Owner assist <select id="instant-outfit"></select></label>
+      <button id="assist-outfit">Put outfit on instantly</button>
       <h3>Hair</h3><div class="style-choices" id="hairstyles"></div>
       <h3>Ask her to adjust</h3><div class="style-choices" id="adjustments"></div>
       <button id="fit-now">Adjust fabric by hand</button>
@@ -79,7 +82,7 @@
       <div id="makeup-brush"></div>
     </div>
     <div id="style-practice" hidden>
-      <p id="practice-status" role="status"></p>
+      <p id="practice-status" role="status"></p><p id="motion-history"></p>
       <form id="perform-movement">
         <label class="style-row">Movement <select id="movement-list"></select></label>
         <button type="submit">Perform</button>

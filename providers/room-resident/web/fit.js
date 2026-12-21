@@ -79,7 +79,7 @@ export function fabricReplay(apply,report){
   return {read,expire,release};
 }
 
-export const renderedOutfit=s=>s.action==='change'&&s.progress>=.55?s.target:s.outfit;
+export const renderedOutfit=s=>s.motor?.layer?(s.motor.incoming?s.target:s.outfit):s.action==='change'&&s.progress>=.55?s.target:s.outfit;
 
 // Slow JPEG encoding can skip an entire finger closure. Advance the
 // contact solver through intermediate states without drawing extra images.
@@ -345,6 +345,7 @@ function stylePanel(api,getState){
         await api('/api/style',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify(patch)});
         status.textContent=patch.action==='reset_item_locations'?'Item locations reset.':
+          patch.action==='assist_outfit'?'Outfit applied. No practice credit.':
           patch.action?'Movement started.':'';
         return true;
       }catch(e){
@@ -396,6 +397,10 @@ function stylePanel(api,getState){
       lastMenu=key;
       const selected=list.value,previous=item.value;
       list.replaceChildren();item.replaceChildren();
+      const dances=document.createElement('optgroup');
+      dances.label='Dances';
+      for(const name of ['Dance','Steps'])dances.append(new Option(name,'dance/'+name));
+      list.append(dances);
       for(const [kind,label,saved] of [['practice','Poses',false],['routine','Routines',false],
             ['practice','Her poses',true],['routine','Her routines',true]]){
         const group=document.createElement('optgroup');
@@ -505,6 +510,10 @@ function stylePanel(api,getState){
     for(const key of Object.keys(state.makeupLayers||{}))amount($('#cosmetics'),key,true);
     const wardrobe=Object.keys(state.wardrobe||{});
     choices('#outfits',Object.fromEntries(wardrobe.map(k=>[k,k])),target=>send({action:'change',target}));
+    const menu=$('#instant-outfit');
+    menu.replaceChildren(...wardrobe.map(k=>new Option(k,k)));
+    menu.value=state.outfit;
+    $('#assist-outfit').onclick=()=>send({action:'assist_outfit',target:menu.value});
     for(const b of $('#outfits').children)b.title=state.wardrobe[b.value];
     choices('#hairstyles',{HairBraid:'Braid',HairLoose:'Loose'},target=>send({action:'hair',target}));
   }
@@ -521,6 +530,14 @@ function stylePanel(api,getState){
     }
     const busy=state.paused||!!(state.actionId&&state.action!=='wait');
     refreshPractice(state,busy);
+    const m=state.motor,last=state.lastPractice;
+    $('#dressing-status').textContent=m?.layer?
+      (m.incoming?'Putting on ':'Removing ')+m.layer+' garment · attempt '+m.attempt+
+      (m.retry?' · adjusting grip':'')+' · '+Math.floor(state.progress*100)+'%':
+      last?.name.startsWith('dress ')?last.error||'Finished · '+last.runs+' unassisted changes for this pair':'';
+    $('#motion-history').textContent=m?m.name+' · '+m.runs+' previous runs':
+      last?last.name+' · '+last.runs+' measured runs · '+last.phases+' learned phases':'';
+    $('#assist-outfit').disabled=!!(state.sequence&&state.action!=='change'&&!state.sequence.startsWith('change '));
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':
       busy?'She can move again after the current action.':'Choose a look or adjust the fit of her clothing.';
     for(const [id,active] of [['#outfits',state.outfit],['#hairstyles',state.hair],
