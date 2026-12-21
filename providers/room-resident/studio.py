@@ -27,6 +27,7 @@ HERE=Path(__file__).resolve().parent
 CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 BLENDER=Path('Blender.app/Contents/MacOS/Blender')
 LIMIT=128*1024*1024
+PACKETS=3
 PAGE=b"""<!doctype html><meta charset=utf-8>
 <script type=importmap>{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
 <script type=module>
@@ -51,6 +52,10 @@ try{
 class FrameFeed(BaseHTTPRequestHandler):
     """Short-lived loopback endpoint. Has no routes to chat, phone input or account data."""
     def log_message(self,*args): pass
+    def full(self):
+        # Cycles consumes packets in order and unlinks each after use.
+        s=self.server
+        return s.index>=PACKETS and (s.folder/f'{s.index-PACKETS}.bin').exists()
     def reply(self,status=200,body=b'',mime='application/octet-stream'):
         self.send_response(status)
         self.send_header('Content-Length',str(len(body)))
@@ -78,7 +83,7 @@ class FrameFeed(BaseHTTPRequestHandler):
             return self.reply(403)
         if self.command=='GET':
             if p=='/job':return self.reply(200,json.dumps(s.plan).encode(),'application/json')
-            if p=='/capacity':return self.reply(202 if (s.folder/f'{s.index-3}.bin').exists() else 204)
+            if p=='/capacity':return self.reply(202 if self.full() else 204)
             if p=='/model/portrait.gz' and s.plan['portraitDigest']:
                 return self.reply(200,(s.models/'portrait.gz').read_bytes())
             if p.startswith('/model/') and p[7:] in [x+'.glb' for x in s.plan['models']]:
@@ -88,6 +93,7 @@ class FrameFeed(BaseHTTPRequestHandler):
             size=int(self.headers.get('Content-Length',-1))
             if not 4<size<=LIMIT:return self.reply(413)
             with s.lock:
+                if p!='/frame/'+str(s.index) or self.full():return self.reply(409)
                 tmp=s.folder/'receiving'
                 with tmp.open('wb') as out:
                     while size:
@@ -97,6 +103,7 @@ class FrameFeed(BaseHTTPRequestHandler):
                         size-=len(chunk)
                 tmp.replace(s.folder/f'{s.index}.bin')
                 s.index+=1
+                if s.index==1:s.ready.set()
             return self.reply(204)
         return self.reply(404)
     do_POST=do_GET
@@ -108,9 +115,10 @@ def feed(folder,plan,models):
         server.key=secrets.token_urlsafe(32)
         server.index=0
         server.failed=threading.Event()
+        server.ready=threading.Event()
         server.lock=threading.Lock()
         server.folder,server.plan,server.models=folder,plan,models
-        threading.Thread(target=server.serve_forever,daemon=True).start()
+        threading.Thread(target=server.serve_forever,args=(.05,),daemon=True).start()
         try:yield server
         finally:server.shutdown()
 
@@ -240,10 +248,16 @@ def render(data,plan,work,stop,progress):
         with contextlib.ExitStack() as workers:
             browser=workers.enter_context(child(web,log))
             before=time.monotonic()+120
-            while channel.index<min(3,plan['frames']):
-                if stop.wait(.2):raise Interrupted()
-                if time.monotonic()>before or channel.failed.is_set() or browser.poll() is not None:
+            # Frame zero is a complete scene. Start the one Cycles worker
+            # as soon as it is committed, overlapping import and tracing
+            # with the next two solves. Still captures release Chrome first.
+            while True:
+                ready=channel.ready.wait(.2)
+                if stop.wait(0):raise Interrupted()
+                if (time.monotonic()>before or channel.failed.is_set() or
+                        (browser.poll() is not None and channel.index<plan['frames'])):
                     raise CameraError('Could not reconstruct the captured scene.')
+                if ready:break
             if channel.index==plan['frames']:
                 workers.close()
             process=workers.enter_context(child(trace,log))

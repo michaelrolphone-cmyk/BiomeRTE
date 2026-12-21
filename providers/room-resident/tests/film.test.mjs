@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
-import {bakeVertices,createStudio,geometryChanged,inventory,encode} from '../web/film.js';
+import {bakeVertices,createStudio,garmentCorners,geometryChanged,inventory,encode} from '../web/film.js';
 
 // No WebGL or display is needed for scene extraction. This stub omits only
 // Canvas2D painting and PNG compression, tested separately in Chromium.
@@ -29,7 +29,7 @@ async function unpack(blob){
   const spans=[];
   for(const m of meta.meshes){
     assert.ok(m.matrix.length===16 && m.matrix.every(Number.isFinite));
-    for(const key of ['position','normal','index','color','uv'])if(m[key])spans.push(m[key]);
+    for(const key of ['position','normal','index','color','uv','rest','pattern','collapsed'])if(m[key])spans.push(m[key]);
     if(m.strands)spans.push(m.strands.guide,m.strands.variation,m.strands.pigment);
     if(!m.position)continue;
     const count=m.position[1]/12;
@@ -214,4 +214,53 @@ test('the studio captures visible hair guides, lit roots, gaze and moving lips',
   assert.notDeepEqual(find(next,eye).matrix,find(first,eye).matrix);
   assert.ok(find(next,mouth).position);
   assert.equal(find(next,crown),undefined);
+});
+
+test('compact video deltas reconstruct each hidden and reopened garment corner exactly',async()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera();
+  const body={root:new T.Group()},room={root:new T.Group()};
+  scene.add(body.root,room.root);
+  const g=new T.PlaneGeometry(1,1,2,2),panel=new T.Mesh(g);
+  panel.userData.system='Top';
+  body.root.add(panel);
+  const pattern=g.userData.garmentPattern=g.index.array.slice();
+  const cast={...inventory(scene,body,room),video:true};
+  const positions=g.attributes.position.array,normals=g.attributes.normal.array;
+  async function frame(i,hidden){
+    const active=Array.from({length:pattern.length/3},(_,j)=>j).filter(j=>!hidden.includes(j));
+    g.userData.sourceTriangles=Int32Array.from(active);
+    g.index.count=active.length*3;
+    positions[2]+=1;
+    normals[1]+=i/10;
+    const blob=await encode(i,camera,.5,cast,'front');
+    const {meshes:[item]}=await unpack(blob);
+    const data=await blob.arrayBuffer();
+    const begin=4+new DataView(data).getUint32(0,true);
+    const values=([start,n],type=Float32Array)=>new type(data.slice(begin+start,begin+start+n));
+    return {item,values};
+  }
+  const first=await frame(0,[0,4,7]);
+  const order=first.values(first.item.pattern,Uint32Array);
+  assert.deepEqual([...order],[...pattern]);
+  assert.equal(first.item.patternVertices,positions.length/3);
+  assert.notDeepEqual(first.values(first.item.rest),first.values(first.item.position));
+  assert.deepEqual(first.values(first.item.rest),garmentCorners(g,positions,3));
+  for(const [i,hidden] of [[1,[1,2,6]],[2,[]]]){
+    const {item,values}=await frame(i,hidden);
+    assert.equal(item.compact,true);
+    assert.ok(item.position[1]<first.item.position[1]);
+    const collapsed=item.collapsed?[...values(item.collapsed,Uint32Array)]:[];
+    assert.deepEqual(collapsed,hidden);
+    for(const key of ['position','normal']){
+      const ids=order.slice();
+      if(key==='position')for(const j of collapsed)ids[3*j+1]=ids[3*j+2]=ids[3*j];
+      const src=values(item[key]),expanded=new Float32Array(ids.length*3);
+      ids.forEach((v,k)=>expanded.set(src.subarray(v*3,v*3+3),k*3));
+      assert.deepEqual(expanded,garmentCorners(g,g.attributes[key].array,3,key==='position'));
+    }
+  }
+  pattern[0]=pattern[1];
+  const {item}=await frame(3,[4]);
+  assert.equal(item.compact,undefined);
+  assert.equal(item.position[1],first.item.position[1]);
 });

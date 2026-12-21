@@ -78,6 +78,7 @@ class LiveView:
         self.observer_until=0
         self.observer_since=0
         self.last_observed=0
+        self.healthy_since=None
         self.observer_window=8
         self.frame_cursor=None
         self.stream_token=None
@@ -154,6 +155,9 @@ class LiveView:
         self.observer_pose=pose
         self.observer_outfit=outfit
         self.observer_context=(time.monotonic(),revision,view)
+        if (self.healthy_since is None or self.last_observed<self.observer_since
+                or self.observer_context[0]-self.last_observed>2):
+            self.healthy_since=self.observer_context[0]
         self.last_observed=self.observer_context[0]
         self.service.observer_at=time.time()
         self.observer_frame=(*self.observer_context,frame)
@@ -353,13 +357,16 @@ class Resident(LiveView):
                        for v in [self,*self.viewers.values()])
 
     def camera_busy(self,*,running=False):
-        # Do not start another heavy export during an interactive session.
-        # A running export keeps its turn unless requested frames stall.
+        # An open socket renews studio_after on every poll. Permit a start
+        # once all active feeds have delivered fresh frames for 15 seconds.
         with self.world.lock:
             now=time.monotonic()
-            if not running:return now<self.studio_after
-            return any(now<c.observer_until and now-max(c.observer_since,c.last_observed)>5
-                       for c in self.cameras())
+            if not running and now>=self.studio_after:return False
+            live=[c for c in self.cameras() if now<c.observer_until]
+            if running:
+                return any(now-max(c.observer_since,c.last_observed)>5 for c in live)
+            return not live or any(c.healthy_since is None or now-c.last_observed>2
+                or now-max(c.healthy_since,c.observer_since)<15 for c in live)
 
     def develop_offline(self):
         started=time.monotonic()

@@ -102,7 +102,147 @@ def _strand_uv(mesh, indices):
     layer.uv.foreach_set('vector', uv.ravel())
 
 
-def _material(spec, mesh, images, wet):
+# Millimetre-scale repeat cells. The tile is shared by every material of its
+# kind throughout a shot. Only the shading normal changes, never silhouettes.
+# (cell pitch in metres, relief depth in metres, strength)
+_FINISH = {'pores': (.00072, .000049, .61),
+           'weave': (.00105, .000135, .58),
+           'twill': (.00125, .00019, .64)}
+_CELLS = 32
+
+
+def _finish_kind(m):
+    if not m['character'] or m['unlit'] or m['mirror']:
+        return None
+    name = m['name']
+    if name.startswith(('Globe.', 'Upper waterline.', 'Lower waterline.', 'Upper lashes.',
+                        'Lower lashes.', 'Lash line.', 'Android handset')) or name in (
+            'Upper teeth','Lower teeth','Upper gum','Lower gum','Tongue','Mouth lining'):
+        return None
+    layer = (m.get('system') or name).lower().split(' ')[0]
+    if name == 'Ivory jersey':
+        return 'weave'
+    if layer in ('denim', 'cargo', 'darkpants'):
+        return 'twill'
+    if layer in ('jersey', 'top', 'band', 'trousers', 'shorts', 'base', 'lime',
+                 'pullover', 'berrytop', 'tee', 'ivory', 'sport', 'swim', 'lace'):
+        return 'weave'
+    if layer.startswith(('surface', 'skin', 'covered', 'arms', 'foundation')):
+        return 'pores'
+    return None
+
+
+def _height_tile(kind, images):
+    key = ('height', kind)
+    if key in images:
+        return images[key]
+    size = 256
+    y, x = (np.indices((size, size), dtype=np.float32)+.5)*(_CELLS/size)
+    rng = np.random.default_rng(217)
+    if kind == 'pores':
+        # Irregular shallow pits with a slight raised rim. Keep every pit
+        # inside its cell for seamless wrap and vary its size and depth.
+        cx, cy, width, depth = rng.random((4, _CELLS, _CELLS), dtype=np.float32)
+        i, j = y.astype(int), x.astype(int)
+        dx = x % 1 - .5 + (cx[i,j]-.5)*.50
+        dy = y % 1 - .5 + (cy[i,j]-.5)*.50
+        radius = (dx*dx+1.2*dy*dy)/(.105+.075*width[i,j])**2
+        relief = .66 + (.15*np.exp(-.65*radius)-.80*np.exp(-1.85*radius))*(.54+.46*depth[i,j])
+        relief += .035*np.sin(np.pi*(x+y*.5)) + .025*np.cos(np.pi*(y-x*.25))
+    else:
+        # Alternate which rounded yarn passes over the other. Denim uses
+        # three over, one under with a one-thread offset on successive rows.
+        a, b = np.sin(np.pi*x)**2, np.sin(np.pi*y)**2
+        if kind == 'twill':
+            over = (np.floor(x)-np.floor(y)) % 4 != 0
+        else:
+            over = (np.floor(x)+np.floor(y)) % 2 == 0
+        relief = .10 + .49*np.maximum(a,b) + .27*np.where(over,a,b)
+        relief += .045*np.sin(np.pi*(4*x+y))*a + .045*np.sin(np.pi*(4*y-x))*b
+    image = bpy.data.images.new('Microrelief • '+kind, width=size, height=size, alpha=False)
+    image.colorspace_settings.name = 'Non-Color'
+    rgba = np.ones((size, size, 4), np.float32)
+    rgba[:, :, :3] = np.clip(relief, 0, 1)[:, :, None]
+    image.pixels.foreach_set(rgba.ravel())
+    image.update()
+    images[key] = image
+    return image
+
+
+def _finish_uv(mesh, spec, data, xyz, indices, kind):
+    # Bind metric coordinates to face corners once. A hidden pattern triangle
+    # can be collapsed to a point at the shutter and open later in a video.
+    rest = _array(data, spec['rest']) if 'rest' in spec else xyz
+    if len(rest) != len(xyz):
+        raise ValueError("Wrong rest positions for surface relief")
+    matrix = np.asarray(spec['matrix'], np.float32).reshape(4, 4)
+    points = rest * np.linalg.norm(matrix[:3,:3], axis=1)
+    corners = points[indices].reshape(-1, 3, 3)
+    normals = np.cross(corners[:,1]-corners[:,0], corners[:,2]-corners[:,0])
+    # Keep the face and lace UV seams. Estimate metres per UV unit from
+    # physical and UV area, leaving the existing colour map untouched.
+    if mesh.uv_layers:
+        uv = np.empty((len(indices), 2), np.float32)
+        mesh.uv_layers[0].uv.foreach_get('vector', uv.ravel())
+        p = uv.reshape(-1, 3, 2)
+        a, b = p[:,1]-p[:,0], p[:,2]-p[:,0]
+        area = np.abs(a[:,0]*b[:,1] - a[:,1]*b[:,0]).sum()
+        if area>1.e-8:
+            uv *= math.sqrt(np.linalg.norm(normals,axis=1).sum()/area)
+        else:
+            uv = None
+    else:
+        uv = None
+    if uv is None:
+        # Many authored garments have only vertex colours. Project along
+        # each triangle's dominant rest axis, keeping the warp vertical on
+        # both front and side panels. Coordinates follow the cloth thereafter.
+        axis = np.abs(normals).argmax(axis=1)[:,None]
+        u = np.where(axis == 0, corners[:,:,2], corners[:,:,0])
+        v = np.where(axis == 1, corners[:,:,2], corners[:,:,1])
+        uv = np.stack((u,v), axis=-1)
+    uv /= _CELLS*_FINISH[kind][0]
+    layer = mesh.uv_layers.new(name='Relief', do_init=False)
+    layer.uv.foreach_set('vector', uv.ravel())
+    mesh.uv_layers.active_index = 0
+    mesh.uv_layers[0].active_render = True
+
+
+def _relief(tree, inputs, images, kind, pixel_angle, wetness):
+    new, link = tree.nodes.new, tree.links.new
+    pitch, depth, strength = _FINISH[kind]
+    uv = new('ShaderNodeUVMap')
+    uv.uv_map = 'Relief'
+    height = new('ShaderNodeTexImage')
+    height.image = _height_tile(kind, images)
+    height.interpolation = 'Linear'
+    height.extension = 'REPEAT'
+    link(uv.outputs['UV'], height.inputs['Vector'])
+    # Ease out subpixel relief instead of letting it sparkle during motion.
+    fade = new('ShaderNodeMapRange')
+    fade.inputs['From Min'].default_value = .32*pitch/pixel_angle
+    fade.inputs['From Max'].default_value = 1.15*pitch/pixel_angle
+    fade.inputs['To Min'].default_value = strength
+    fade.inputs['To Max'].default_value = 0
+    fade.clamp = True
+    link(new('ShaderNodeCameraData').outputs['View Distance'], fade.inputs['Value'])
+    weight = fade.outputs['Result']
+    if wetness is not None:
+        mask = new('ShaderNodeMapRange')
+        mask.inputs['From Max'].default_value = .18
+        mask.inputs['To Max'].default_value = 0
+        mask.clamp = True
+        link(wetness, mask.inputs['Value'])
+        link(weight, mask.inputs['To Min'])
+        weight = mask.outputs['Result']
+    bump = new('ShaderNodeBump')
+    bump.inputs['Distance'].default_value = depth
+    link(weight, bump.inputs['Strength'])
+    link(height.outputs['Color'], bump.inputs['Height'])
+    link(bump.outputs['Normal'], inputs['Normal'])
+
+
+def _material(spec, mesh, images, wet, kind=None, pixel_angle=None):
     m = spec['material']
     label = m['name'] or spec['name']
     mat = bpy.data.materials.new(label)
@@ -206,7 +346,7 @@ def _material(spec, mesh, images, wet):
         assign('Coat Roughness', .33)
         assign('Coat IOR', 1.47)
         return mat
-    if label != 'Rug' and (not m['character'] or 'Android handset' in spec['name']):
+    if label != 'Rug' and (not m['character'] or 'Android handset' in spec['name'] or label == 'Android handset'):
         return mat
 
     layer = (m.get('system') or label).lower()
@@ -244,6 +384,7 @@ def _material(spec, mesh, images, wet):
         assign('Sheen Weight', .12)
         assign('Sheen Roughness', .56)
         return mat
+    moisture = None
     if layer.startswith(('surface', 'skin', 'covered', 'arms', 'foundation')):
         assign('Roughness', .51)
         assign('IOR', 1.42)
@@ -256,6 +397,7 @@ def _material(spec, mesh, images, wet):
         if wet:
             mask = new('ShaderNodeAttribute')
             mask.attribute_name = 'wetness'
+            moisture = mask.outputs['Fac']
             link(mask.outputs['Fac'], inputs['Coat Weight'])
             assign('Coat Roughness', .16)
             assign('Coat IOR', 1.36)
@@ -277,6 +419,9 @@ def _material(spec, mesh, images, wet):
         assign('Sheen Weight', .24)
         assign('Sheen Roughness', .68)
         scale, strength, depth = 265., .23, .00011
+    if kind:
+        _relief(tree, inputs, images, kind, pixel_angle, moisture)
+        return mat
     # Anchor the finish in rest coordinates to prevent texture swimming.
     coord = new('ShaderNodeTexCoord')
     noise = new('ShaderNodeTexNoise')
@@ -296,7 +441,7 @@ def _material(spec, mesh, images, wet):
     return mat
 
 
-def _mesh(spec, data, images, xyz):
+def _mesh(spec, data, images, xyz, pixel_angle=None):
     mesh = bpy.data.meshes.new(spec['name'] or 'Part')
     indices = (_array(data, spec['index'], indices=True).ravel() if 'index' in spec
                else np.arange(len(xyz), dtype=np.int32))
@@ -319,6 +464,7 @@ def _mesh(spec, data, images, xyz):
         attr.data.foreach_set('color', rgba.ravel())
     wet = False
     m = spec['material']
+    kind = _finish_kind(m) if pixel_angle else None
     if m['map'] is not None:
         uv = _array(data, spec['uv'], width=2).copy()
         if 'face.png' in m['name'] or (m.get('system') == 'Surface' and
@@ -330,10 +476,12 @@ def _mesh(spec, data, images, xyz):
         layer.uv.foreach_set('vector', uv[indices].ravel())
     elif (m.get('system') or m['name']).lower().startswith('hair'):
         _strand_uv(mesh, indices)
-    elif m['character']:
+    elif m['character'] and not kind:
         attr = mesh.attributes.new('filmRest', 'FLOAT_VECTOR', 'POINT')
         attr.data.foreach_set('vector', xyz.ravel())
-    mesh.materials.append(_material(spec, mesh, images, wet))
+    if kind:
+        _finish_uv(mesh, spec, data, xyz, indices, kind)
+    mesh.materials.append(_material(spec, mesh, images, wet, kind, pixel_angle))
     return mesh
 
 
@@ -491,10 +639,44 @@ class _Strands:
         curves.update_tag()
 
 
+def _frame_geometry(spec, data, patterns, index):
+    """Expand solver vertices in the keyframe's fixed garment corner order."""
+    key = spec['id']
+    xyz = _array(data, spec['position']) if 'position' in spec else None
+    normals = _array(data, spec['normal']) if 'normal' in spec else None
+    if normals is not None and (xyz is None or len(normals) != len(xyz)):
+        raise ValueError("Invalid normals")
+    if 'pattern' in spec:
+        count = spec['patternVertices']
+        faces = _array(data, spec['pattern'], indices=True)
+        if (index or xyz is None or type(count) is not int or not 0 < count < len(xyz)
+                or faces.size != len(xyz) or faces.min() < 0 or faces.max() >= count):
+            raise ValueError("Invalid garment pattern")
+        # Do not retain the entire first packet, which also contains all textures.
+        patterns[key] = count, faces.copy()
+    if spec.get('compact'):
+        if not index or key not in patterns or xyz is None:
+            raise ValueError("Missing garment keyframe")
+        count, faces = patterns[key]
+        if len(xyz) != count:
+            raise ValueError("Garment vertex count changed")
+        xyz = xyz[faces.ravel()]
+        if normals is not None:
+            normals = normals[faces.ravel()]
+        if 'collapsed' in spec:
+            hidden = _array(data, spec['collapsed'], width=1, indices=True).ravel()
+            if hidden.min() < 0 or hidden.max() >= len(faces):
+                raise ValueError("Invalid hidden garment faces")
+            # Degenerate only positions. Preserve normals for reopening seams.
+            triangles = xyz.reshape(-1, 3, 3)
+            triangles[hidden, 1:] = triangles[hidden, :1]
+    return xyz, normals
+
+
 class Studio:
     """One scene and one persistent BVH per job, with in-place frame updates."""
 
-    def __init__(self, width, height, samples, device, video=False):
+    def __init__(self, width, height, samples, device, video=False, legacy=False):
         if not bpy.app.background:
             raise RuntimeError("Launch the studio in an independent background process")
         self.scene = scene = bpy.data.scenes.new('Resident studio')
@@ -523,30 +705,35 @@ class Studio:
             cycles.use_auto_tile = True
             cycles.tile_size = 512
         cycles.samples = samples
-        cycles.max_bounces = 6 if video else 8
-        cycles.glossy_bounces = 4
-        cycles.diffuse_bounces = 3 if video else 4
+        # Save work on long indirect paths. Keep glass and mirror paths,
+        # fixed noise seed and normal/albedo-guided denoising for moving shots.
+        cycles.max_bounces = (6 if video else 8) if legacy else (4 if video else 5)
+        cycles.glossy_bounces = 4 if legacy else (2 if video else 3)
+        cycles.diffuse_bounces = (3 if video else 4) if legacy else 2
         cycles.transmission_bounces = 3
         cycles.caustics_reflective = cycles.caustics_refractive = False
         cycles.sample_clamp_direct = 7
         cycles.sample_clamp_indirect = 2.6
         cycles.use_animated_seed = False
         cycles.seed = 117
-        cycles.use_adaptive_sampling = samples >= 16
-        cycles.adaptive_threshold = .037 if video else .019
-        cycles.adaptive_min_samples = min(samples, 8 if video else 16)
+        cycles.use_adaptive_sampling = samples >= (16 if legacy else 8)
+        cycles.adaptive_threshold = (.037 if video else .019) if legacy else (.065 if video else .038)
+        minimum = (8 if video else 16) if legacy else (4 if video else 8)
+        cycles.adaptive_min_samples = min(samples, minimum)
         # Some distributor builds lack OIDN even with Cycles enabled.
         import _cycles
         cycles.use_denoising = bool(getattr(_cycles, 'with_openimagedenoise', True))
         if cycles.use_denoising:
             cycles.denoiser = 'OPENIMAGEDENOISE'
             cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
-            cycles.denoising_prefilter = 'ACCURATE'
+            cycles.denoising_prefilter = 'FAST' if video and not legacy else 'ACCURATE'
             cycles.denoising_quality = 'HIGH'
         elif (4, 3) <= bpy.app.version[:2] < (4, 5):
             _filter_without_oidn(scene)
         print('Cycles device', self.device, 'OIDN', cycles.use_denoising, flush=True)
         self.objects = {}
+        self.legacy = legacy
+        self.patterns = {}
         self.grooms = {}
         self.camera = self._add('Handset', bpy.data.cameras.new('Handset'))
         scene.camera = self.camera
@@ -639,16 +826,18 @@ class Studio:
             data = memoryview(frame.read())
         if index == 0:
             images = _textures(doc['textures'], data, path.parent)
+            pixel_angle = None if self.legacy else (
+                2 * math.tan(math.radians(doc['camera']['fov']) / 2) / self.scene.render.resolution_y)
             for spec in doc['lights']:
                 self._light(spec)
         self._view(doc['camera'])
         for spec in doc['meshes']:
             key = spec['id']
-            xyz = _array(data, spec['position']) if 'position' in spec else None
+            xyz, normals = _frame_geometry(spec, data, self.patterns, index)
             if index == 0:
                 if key in self.objects or xyz is None:
                     raise ValueError("Missing or duplicated mesh")
-                mesh = _mesh(spec, data, images, xyz)
+                mesh = _mesh(spec, data, images, xyz, pixel_angle)
                 self.objects[key] = self._add(spec['name'], mesh)
                 if 'strands' in spec:
                     self.grooms[key] = _Strands(self._add, spec['name']+' strands',
@@ -664,10 +853,7 @@ class Studio:
                     mesh.update()
                 if key in self.grooms:
                     self.grooms[key].update(xyz, spec['toHead'], obj.matrix_world)
-                if 'normal' in spec:
-                    normals = _array(data, spec['normal'])
-                    if len(normals) != len(xyz):
-                        raise ValueError("Invalid normals")
+                if normals is not None:
                     mesh.normals_split_custom_set_from_vertices(normals)
         self.number = index
 

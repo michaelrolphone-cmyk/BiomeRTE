@@ -227,20 +227,63 @@ export function garmentCorners(g,values,width,positions=false){
   return output;
 }
 
+// A video keyframe fixes the UVs, shading and vertex order at every pattern
+// corner. Later frames need only one position and normal per solver vertex.
+// Send the sparse set of hidden triangles separately so reopening a seam
+// restores its original normals and vertex order without a topology change.
+function packPattern(packet,item,part,position,normal,index,video){
+  const g=part.mesh.geometry,{garmentPattern:pattern,sourceTriangles:visible}=g.userData;
+  if(!pattern)return false;
+  const vertices=position.length/3;
+  if(!index){
+    if(!part.mat.map && visible)item.rest=packet.put(garmentCorners(g,position,3));
+    if(video && pattern.length>vertices){
+      part.pattern=new Uint32Array(pattern);
+      item.pattern=packet.put(part.pattern);
+      item.patternVertices=part.patternVertices=vertices;
+    }
+    return false;
+  }
+  if(!part.pattern || vertices!==part.patternVertices || pattern.length!==part.pattern.length)return false;
+  for(let i=0;i<pattern.length;i++)if(part.pattern[i]!==pattern[i])return false;
+  if(visible && g.index.count<pattern.length){
+    const count=g.index.count/3,hidden=new Uint32Array(pattern.length/3-count);
+    let active=0;
+    for(let i=0;i<pattern.length/3;i++){
+      if(active<count && visible[active]===i)active++;
+      else hidden[i-active]=i;
+    }
+    if(active!==count)return false;
+    item.collapsed=packet.put(hidden);
+  }
+  item.compact=true;
+  item.position=packet.put(position);
+  if(normal)item.normal=packet.put(normal);
+  return true;
+}
+
 export async function encode(index,camera,focus,cast,lens){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   const lights=cast.lights.map(lightInfo);
+  let bakedMesh,baked;
   for(const part of cast.parts){
     const {id,mesh,mat,group}=part;
     const deform=geometryChanged(part)||!!mesh.geometry.userData.garmentPattern;
     if(index && !deform && part.previous.equals(mesh.matrixWorld))continue;
     const item={id,name:part.name,matrix:mesh.matrixWorld.toArray()};
-    part.previous=mesh.matrixWorld.clone();
+    (part.previous??=new T.Matrix4()).copy(mesh.matrixWorld);
     meshes.push(item);
     if(!index||deform){
-      const {position,normal}=bakeVertices(mesh);
-      item.position=packet.put(garmentCorners(mesh.geometry,position,3,true));
-      if(normal)item.normal=packet.put(garmentCorners(mesh.geometry,normal,3));
+      // Adjacent material groups on one mesh share all skinning and morphs.
+      if(mesh!==bakedMesh){
+        bakedMesh=mesh;
+        baked=bakeVertices(mesh);
+      }
+      const {position,normal}=baked;
+      if(!packPattern(packet,item,part,position,normal,index,cast.video)){
+        item.position=packet.put(garmentCorners(mesh.geometry,position,3,true));
+        if(normal)item.normal=packet.put(garmentCorners(mesh.geometry,normal,3));
+      }
     }
     if(part.groom){
       // Ribbons and the solver use the same model-local coordinates. Only
@@ -305,7 +348,7 @@ export async function createStudio(job,load){
         room.update(state);
         scene.updateMatrixWorld(true);
         const focus=setLens(camera,body,state);
-        cast??=inventory(scene,body,room);
+        cast??={...inventory(scene,body,room),video:job.frames>1};
         const blob=await encode(index,camera,focus,cast,job.lens);
         next++;
         return blob;

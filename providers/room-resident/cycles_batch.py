@@ -17,7 +17,9 @@ def main(folder):
     from cycles_scene import Studio
     plan=json.loads((folder/'plan.json').read_bytes())
     frames=plan['frames']
-    scene=Studio(plan['width'],plan['height'],plan['samples'],plan['device'],video=frames>1)
+    # Keep previously rendered frames and their continuation visually matched.
+    legacy=bool(frames>1 and not plan.get('renderProfile'))
+    scene=Studio(plan['width'],plan['height'],plan['samples'],plan['device'],video=frames>1,legacy=legacy)
     ext=frame_extension(folder,frames)
     if ext=='.png':
         # AgX has already mapped the scene to display RGB. Keep those values

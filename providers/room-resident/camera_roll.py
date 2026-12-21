@@ -28,7 +28,7 @@ def exposure(frame, action, digest, models):
     return dict(lens=action.get('target') or 'rear',kind=kind,
                 frames=action['seconds']*FPS if video else 1, fps=FPS,
                 width=1080 if video else 2160,height=1920 if video else 3840,
-                samples=32 if video else 96,state=state,portraitDigest=digest,
+                renderProfile='v2',samples=12 if video else 32,state=state,portraitDigest=digest,
                 models=models)
 
 
