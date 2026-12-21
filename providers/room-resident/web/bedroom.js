@@ -1051,6 +1051,7 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
   fill.position.set(1.62,2.3,3.51);
   root.add(ambient,sunLight,fill);
   const fixtures=[];
+  const updateRing=buildRing(root,{part,cylinder,box,brass,pack});
   let totalBrightness=0;
   function fixture(key,base,brightness,radius,positions,bulbs){
     // Approximate the length of the strand with two pools of light. Its
@@ -1139,6 +1140,7 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
   }
   function update(state) {
     placeObjects(state.objects);
+    updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);
       shadow.rotation.z=pivot.rotation.y;
@@ -1197,4 +1199,104 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
   }
   return {root, update, dispose, mirrors, usePrivateWardrobe,
     object:id=>items.get(id)?.pivot};
+}
+
+// Dimensions in metres. Extension is measured above the collapsed stand on
+// its current support. The two side trunnions keep the phone centred even
+// with the diffuser aimed straight up or straight down.
+
+const inch=.0254, collapsed=.20, rad=Math.PI/180;
+const rise=light=>collapsed+inch*THREE.MathUtils.clamp(light.height,0,84);
+const pitch=light=>-rad*THREE.MathUtils.clamp(light.tilt,-90,90);
+
+export function ringPose(light){
+  return {
+    position:new THREE.Vector3(light.x,light.baseY+rise(light),light.z),
+    quaternion:new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch(light),light.pan*rad,0,'YXZ'))
+  };
+}
+
+// Approximate warm white through daylight LEDs in linear RGB.
+const warm=new THREE.Color(0xffaa58),neutral=new THREE.Color(0xffcea6),day=new THREE.Color(0xfcfdff);
+function tone(out,temp){
+  const k=THREE.MathUtils.clamp(temp,2700,6500);
+  return k<4000 ? out.copy(warm).lerp(neutral,(k-2700)/1300)
+                : out.copy(neutral).lerp(day,(k-4000)/2500);
+}
+
+function buildRing(parent,{part,cylinder,box,brass,pack}){
+  const base=new THREE.Group(),mast=new THREE.Group(),yoke=new THREE.Group(),head=new THREE.Group();
+  base.name='Ring light';
+  mast.name='Telescoping column';
+  yoke.name='Swivel';
+  head.name='Phone mount';
+  const graphite=0x2b3038,rubber=0x191b21,satin=0x50535d,gold=0xdbab73;
+  // Batch each moving assembly before parenting it. Extension changes only
+  // matrices, so the two mirror passes and camera share the same geometry.
+  cylinder(base,0,.003,0,.094,.006,rubber,.093,undefined,48);
+  cylinder(base,0,.010,0,.094,.010,graphite,.098,brass,48);
+  cylinder(base,0,.015,0,.093,.002,gold,.095,brass,48);
+  cylinder(base,0,.017,0,.086,.003,graphite,.093,brass,48);
+  pack(base);
+
+  // Nested aluminium sleeves and locking collars, authored at full travel.
+  const travel=84*inch;
+  for(let i=0;i<5;i++){
+    const y=travel*i/5,h=travel/5,r=.017-i*.0022;
+    cylinder(mast,0,y+h/2,0,r,h,graphite,r,brass);
+    cylinder(mast,0,y+h-.017,0,r+.003,.034,rubber);
+    cylinder(mast,0,y+h-.004,0,r+.0032,.004,gold,r+.0032,brass);
+  }
+  pack(mast);
+
+  // The bottom crosspiece clears the path of the tilting ring at any angle.
+  box(yoke,0,-.177,0,.368,.009,.016,graphite,.003,brass);
+  for(const side of [-1,1]){
+    box(yoke,side*.179,-.087,0,.010,.186,.016,graphite,.004,brass);
+    cylinder(yoke,side*.177,0,0,.012,.019,satin,.012,brass).rotation.z=Math.PI/2;
+    cylinder(yoke,side*.187,0,0,.008,.003,gold,.008,brass).rotation.z=Math.PI/2;
+  }
+  pack(yoke);
+
+  const diffuser=new THREE.MeshStandardMaterial({name:'Ring diffuser',color:0xfffbf4,roughness:.44});
+  const annulus=(profile,c,m)=>part(head,new THREE.LatheGeometry(
+    profile.map(([r,z])=>new THREE.Vector2(r,z)),72),c,0,0,0,m).rotation.x=Math.PI/2;
+  annulus([[.139,.008],[.139,-.006],[.144,-.011],[.165,-.011],
+    [.170,-.006],[.170,.007],[.167,.009],[.139,.008]],graphite,brass);
+  annulus([[.170,.005],[.1702,.006],[.1702,.007],[.169,.008]],gold,brass);
+  annulus([[.168,.008],[.165,.012],[.143,.012],[.141,.008]],diffuser);
+  // Rubber-lined spring jaws grip the handset by its short lower edges.
+  // Keep both lenses and the display clear even for rear-camera capture.
+  box(head,0,-.108,0,.012,.068,.012,satin,.003,brass);
+  box(head,0,-.078,0,.077,.005,.013,rubber,.002);
+  box(head,0,-.026,-.010,.085,.022,.008,graphite,.003,brass);
+  for(const side of [-1,1]){
+    box(head,.041*side,-.026,0,.007,.034,.019,rubber,.002);
+    box(head,.043*side,-.026,-.003,.005,.03,.019,satin,.002,brass);
+  }
+  pack(head);
+
+  const beam=new THREE.SpotLight(0xffffff,0,5.5,Math.PI*.38,.8,2);
+  beam.name='Ring LED';
+  beam.position.set(0,0,.024);
+  beam.target.position.set(0,0,1);
+  head.add(beam,beam.target);
+  yoke.add(head);
+  base.add(mast,yoke);
+  parent.add(base);
+  mast.position.y=.018;
+  return light=>{
+    base.visible=!!light; // Shutter recipes recorded before the stand was added.
+    if(!light)return;
+    base.position.set(light.x,light.baseY,light.z);
+    mast.scale.y=Math.max(.001,rise(light)-collapsed+.005)/travel;
+    yoke.position.y=rise(light);
+    yoke.rotation.y=light.pan*rad;
+    head.rotation.x=pitch(light);
+    const power=light.on ? THREE.MathUtils.clamp(light.brightness,0,100)/100 : 0;
+    tone(beam.color,light.kelvin);
+    beam.intensity=3.2*power;
+    diffuser.emissive.copy(beam.color);
+    diffuser.emissiveIntensity=2.8*power;
+  };
 }

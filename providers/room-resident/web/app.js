@@ -656,7 +656,7 @@ function info(){
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Return control':'Take control';
   $('#action').textContent=s.paused?'Manual control':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
-  $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.objects?.phone?'Phone set down':'Phone on vanity';
+  $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.ringLight?.mounted?'Phone on ring light':s.objects?.phone?'Phone set down':'Phone on vanity';
   $('#receipt').textContent=!s.online?'Android offline · messages saved':s.unread?'Delivered · unread':'Android connected';
   $('#receipt').classList.toggle('off',!s.online);
   $('#intent').textContent=s.intent;
@@ -749,7 +749,7 @@ function makeMotionPreview(world,image){
   }
   world.prepend(canvas);
   return {canvas,draw(motion,[yaw,pitch,zoom,aspect]){
-    const state={...s,target:undefined,...motion};
+    const state={...s,target:undefined,ringPhoneMix:undefined,grip:undefined,lens:undefined,...motion};
     body.update(state,state.clock);room.update(state,state.clock);
     const eye=lens==='eyes',selfie=lens==='phone',follow=lens==='follow';
     const camera=eye?eyes:selfie?phone:cam;

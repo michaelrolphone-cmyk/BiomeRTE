@@ -7,7 +7,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {performTrack,plantTrack} from './motion.js';
 import {fitHands,articulate,postureFor} from './hands.js';
-import {closetPose,portrait} from './bedroom.js';
+import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareLining} from './garments.js';
@@ -20,6 +20,12 @@ const rot=(x=0,y=0,z=0)=>Q().setFromEuler(new T.Euler(x,y,z,'YXZ'));
 const vlerp=(a,b,t)=>a.clone().lerp(b,t);
 const offset=(o,q,x,y,z)=>V(x,y,z).applyQuaternion(q).add(o);
 const up=V(0,1,0), fwd=V(0,0,1);
+// The neutral Portrait skin measures 1.54102 m from sole to crown, excluding
+// hair, with 1 mm of sole clearance. The procedural preview has a different
+// skeleton and a 226 mm crown above its head pivot. Scale both in room space
+// so the cloth, tissue and joints still solve in their authored coordinates.
+const stature=60*.0254, portraitScale=stature/1.54102;
+const previewScale=stature/(.89+.574+.226-.001);
 function group(parent,name) {
   const g=new T.Group(); g.name=name; parent.add(g); return g;
 }
@@ -286,6 +292,11 @@ export function buildBody(scene,{preview=false}={}) {
     lastState=state;lastTime=time;
     const {action:a,posture='standing',x=0,z=0,yaw=0,target}=state;
     const dims=rig?.metrics;
+    const scale=rig?.wardrobe?portraitScale:!rig&&preview?previewScale:1;
+    const units=1/scale;
+    root.scale.setScalar(scale);
+    // The room, cameras, phone and other props retain their physical size.
+    for(const prop of [eyes,phone,lipstick,pad])prop.scale.setScalar(units);
     const t=clamp(state.progress||0), phase=(l,r)=>smooth(l,r,t);
     const envelope=(l=.04,r=.28,u=.72,v=.96)=>phase(l,r)*(1-phase(u,v));
     // The bed contact frame is fixed while a seated glance turns the upper body.
@@ -293,7 +304,7 @@ export function buildBody(scene,{preview=false}={}) {
     const seatLook=T.MathUtils.clamp(Math.atan2(sin(yaw-seatYaw),cos(yaw-seatYaw)),-1.49,1.49);
     setPose(root,V(x,state.platform??0,z),rot(0,seatYaw));
     const inv=root.quaternion.clone().invert();
-    const local=(x,y,z)=>V(x,y,z).sub(root.position).applyQuaternion(inv);
+    const local=(x,y,z)=>V(x,y,z).sub(root.position).applyQuaternion(inv).multiplyScalar(units);
     const fixture=(id,x,y,z)=>{
       const pose=state.objects?.[id];
       if(!pose)return local(x,y,z);
@@ -302,7 +313,17 @@ export function buildBody(scene,{preview=false}={}) {
       return local(p.x,p.y,p.z);
     };
     const tools=fitHands(state,local,inv);
-    const stance=postureFor(tools,dims);
+    // Lean toward the clamp during handoff. The left hand already has a
+    // handset grip, so use its support point only for the stance solver.
+    let reaches=tools;
+    const transfer=state.ringPhoneMix;
+    if(transfer>0&&transfer<1){
+      const pose=ringPose(state.ringLight);
+      const wrist=offset(local(...pose.position.toArray()),inv.clone().multiply(pose.quaternion),
+        -.0645,-.082,-.026);
+      reaches=[...tools,{side:1,wrist,weight:smooth(0,.5,transfer)*(1-smooth(.82,1,transfer))}];
+    }
+    const stance=postureFor(reaches,dims);
     const phoneGrip=state.grip?.id==='phone'&&state.objects?.phone;
     const walking=(a==='walk'||state.grip&&state.moving)&&state.moving!==false;
     const segment=walking&&a==='walk'?walkingSegment(state.walkSegment):null;
@@ -323,7 +344,9 @@ export function buildBody(scene,{preview=false}={}) {
     const face=cosmetic&&!state.grip?envelope(.25,.44,.63,.80):0;
     const held=phoneGrip?(state.grip.held??0):pickup?1-nearTable:(state.phoneHeld?1:0);
     const usingPhone=a==='phone'&&state.phoneHeld;
-    const read=(usingPhone||a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'?phase(.01,.30):0;
+    const mounted=state.ringLight?.mounted;
+    const mountMix=state.ringPhoneMix??(mounted?1:0);
+    const read=(usingPhone||a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'&&!mounted?phase(.01,.30):0;
     const selfie=state.lens==='front'?photo:0;
     const recording=state.captureKind==='video'?photo:0;
     const tap=usingPhone?(target==='inspect'?0:envelope(.09,.29,.79,.97)):
@@ -341,12 +364,13 @@ export function buildBody(scene,{preview=false}={}) {
     // opposite hip drops slightly as that leg swings through.
     const loadSide=-walk*sin(2*PI*stride), lead=walk*cos(2*PI*stride);
     const sway=.029*loadSide+.006*(1-walk)*sin(time*.86)+pose*.062;
-    const pelvis=V(side+sway,(dims?.height??.89)-.019*walk*(1+cos(4*PI*stride))-.065*bend-stance.squat,-.065*bend-.12*stance.squat);
-    pelvis.lerp(V(0,.675,-.454),sitting);
+    const sole=scale===1?0:.001;
+    const pelvis=V(side+sway,(dims?.height??.89)-sole-.019*walk*(1+cos(4*PI*stride))-.065*bend-stance.squat,-.065*bend-.12*stance.squat);
+    pelvis.lerp(V(0,.675,-.454).multiplyScalar(units),sitting);
     // Fold at the hips before transferring the load back to the mattress.
     // The same path in reverse brings the shoulders over the feet to rise.
     pelvis.z+=.066*lowering;
-    pelvis.lerp(V(.215,.704,-1.17),lying); pelvis.y+=.068*pivot;
+    pelvis.lerp(V(.215,.704,-1.17).multiplyScalar(units),lying); pelvis.y+=.068*pivot;
     const hinge=sin(PI*(sitting+.09*lowering));
     const pitch=.024+.009*breath+bend+.46*hinge+.078*sitting+.17*pivot;
     const twist=seatLook*.42*sitting-.067*lead+.46*pose*wave+.20*look*wave;
@@ -374,6 +398,19 @@ export function buildBody(scene,{preview=false}={}) {
         pelvis.addScaledVector(delta,-gripWeight);
       }
       chestFrame=pelvis.clone().add(delta);
+      // The crouch estimate uses a neutral shoulder. Spend a final, bounded
+      // weight shift on any reach lost to the actual stride and spine twist.
+      // Move hip and chest together so the IK keeps both arm lengths intact.
+      for(const hand of tools){
+        const {x,y,z}=dims.shoulder;
+        const toward=hand.wrist.clone().sub(offset(chestFrame,trunk,hand.side*x,y,z));
+        const missing=toward.length()-(dims.upper+dims.lower-.001);
+        if(missing<=0)continue;
+        toward.setLength(min(.015,missing)*hand.weight);
+        toward.y=min(toward.y,stance.squat);
+        pelvis.add(toward);
+        chestFrame.add(toward);
+      }
     }
     setPose(torso,pelvis,trunk);
     const at=(x,y,z)=>offset(chestFrame,trunk,x,y,z);
@@ -408,12 +445,21 @@ export function buildBody(scene,{preview=false}={}) {
       // A small, continuous handheld drift, solved through both arms below.
       center.addScaledVector(V(.006*sin(1.9*time),.004*breath,.003*sin(2.5*time)),recording);
     }
-    const aim=selfie?selfieAim(center,rig?.wardrobe?offset(neck,headQ,0,.057,.103):eyes.position):rot(0,PI+seatLook*.42*sitting);
+    const aim=selfie?selfieAim(center.clone().multiplyScalar(scale),
+      (rig?.wardrobe?offset(neck,headQ,0,.057,.103):eyes.position.clone()).multiplyScalar(scale)):rot(0,PI+seatLook*.42*sitting);
     const pq=trunk.clone().multiply(rot(-.81+.21*read,PI)).slerp(aim,photo);
     if(recording)pq.multiply(rot(.006*breath,.007*sin(1.9*time),.008*sin(2.3*time)));
-    const gripMix=phoneGrip?(state.grip.hands[0]?.weight??0):pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):held;
+    const gripMix=phoneGrip?(state.grip.hands[0]?.weight??0):pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):held*(1-smooth(.82,1,mountMix));
     const carry=phoneGrip?table:trajectory(table,center,held,.104);
-    setPose(phone,carry,flat.slerp(pq,held));
+    const orientation=flat.slerp(pq,held);
+    if(mountMix>0){
+      // The Android screen and both lens nodes stay on the same handset.
+      // Cancel the resident's evolving transform, including her platform.
+      const pose=ringPose(state.ringLight);
+      carry.lerp(local(...pose.position.toArray()),mountMix);
+      orientation.slerp(inv.clone().multiply(pose.quaternion),mountMix);
+    }
+    setPose(phone,carry,orientation);
     const support=rig?.wardrobe?
       offset(carry,phone.quaternion,lerp(-.046,-.0645,held),-.082,lerp(.021,-.026,held)):
       offset(carry,phone.quaternion,-.046,lerp(-.084,dims?-.071:-.084,held),lerp(.021,dims?-.025:-.012,held));
@@ -422,7 +468,7 @@ export function buildBody(scene,{preview=false}={}) {
     const tube=a==='remove'?local(.424,.765,-1.972):local(.32,.84,-1.97);
     const mouth=offset(neck,headQ,.016*sin(t*43),dims ? .019 : .034,dims ? .082 : .118);
     const tubeQ=rot(-1.22*face,0,-.12*face);
-    const contact=mouth.clone().sub(V(0,.065,0).applyQuaternion(tubeQ));
+    const contact=mouth.clone().sub(V(0,.065*units,0).applyQuaternion(tubeQ));
     const product=trajectory(tube,contact,face,.047);
     setPose(lipstick,product,tubeQ);
     lipstickColor.color.setHex(target==='berry'?0x9c1945:0xd94439);
@@ -448,10 +494,10 @@ export function buildBody(scene,{preview=false}={}) {
       const movingFoot=sin(4*PI*t)*s;
       const sidestep=side-stance.shift+s*.12*sin(PI*t*4)*Math.abs(side-stance.shift);
       const hip=pelvis.clone().add(V(s*(dims?.hip??.086),0,0).applyQuaternion(hipTurn));
-      const ankle=V(s*.105+sidestep,(dims?.ankle??.073)+lift+.1*Math.abs(side-stance.shift)*max(0,movingFoot),step+s*.038*pose);
-      if(s>0&&state.step)ankle.y+=state.step;
+      const ankle=V(s*.105*units+sidestep,(dims?.ankle??.073)-sole+lift+.1*Math.abs(side-stance.shift)*max(0,movingFoot),step*units+s*.038*pose);
+      if(s>0&&state.step)ankle.y+=state.step*units;
       ankle.lerp(V(s*.103,.155,-.023),smooth(.76,1,sitting));
-      const legsOut=trajectory(ankle,V(dims?-.521:-.596,.657,-1.17+s*.111),lying,.373);
+      const legsOut=trajectory(ankle,V(dims?-.521:-.596,.657,-1.17+s*.111).multiplyScalar(units),lying,.373);
       const kneeHint=V(.11*s,0,1).lerp(up,lying);
       const shoeAt=chain(hip,legsOut,kneeHint,dims?.thigh??.429,dims?.shin??.415,thigh,shin);
       const shoeQ=rot(clearance*.22*arc*sin(2*PI*swing),s*.061).slerp(rot(-1.23,-PI/2),lying);
@@ -503,7 +549,7 @@ export function buildBody(scene,{preview=false}={}) {
         }
         if(tap&&usingPhone){
           const pixel=touchPoint(screen,target,state.touch,t,time,rig?.wardrobe ? .0056 : dims ? .0025 : .008)
-            .applyQuaternion(phone.quaternion).add(carry);
+            .multiplyScalar(units).applyQuaternion(phone.quaternion).add(carry);
           const d=V(-.64,.30,-.71).normalize().applyQuaternion(phone.quaternion);
           palm.lerp(palm.clone().applyQuaternion(trunk),tap);
           // Aim the index pad, accounting for the lateral offset from the
@@ -1028,6 +1074,8 @@ async function bindPortrait(gltf,physics,kit){
     try{
       if(!state.fitMotion)fabric?.prepare(state,outfit,t);
       const training=state.motionTrack&&performTrack(state.motionTrack,t,rest,editor.values);
+      // Ballistic height is measured in the room, independent of body size.
+      if(training?.flight)training.flight/=portraitScale;
       articulate(body.limbs.map(l=>l.contact).filter(Boolean),edits);
       editor.apply();
       if(motion||pose)ground(joints,pose);

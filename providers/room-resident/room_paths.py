@@ -17,6 +17,10 @@ def anchored(s, name, point):
 
 
 def obstacles(s):
+    light=s.get('ringLight')
+    if light and light['support']=='floor':
+        x,z=light['x'],light['z']
+        yield x-.37,x+.37,z-.37,z+.37
     for key in {'bed','bench','vanity','closet','ladder'} | set(s.get('objects',{})):
         if key not in grasp.OBJECTS or key=='rug':
             continue
@@ -126,7 +130,7 @@ def clear_practice_spot(s, preferred):
     """Find open floor near the rug after the resident rearranges the room."""
     boxes = list(obstacles(s))
     x,z,yaw = preferred
-    if not s.get('objects'): return preferred
+    if not s.get('objects') and not s.get('ringLight'): return preferred
     # A held pose can extend well beyond the body footprint. Favour a full
     # arm's clearance before falling back to a narrower space.
     for extra in (.54, .30, .12):

@@ -38,7 +38,7 @@ function rearFocus(origin,direction,eyes){
 // Both preview and final photography use the same physical lenses. No
 // mirroring of the image or independent orbit adjustments in the final.
 export function setLens(camera,body,state){
-  const selfie=state.lens==='front';
+  const selfie=state.lens==='front'||(!state.lens&&state.ringLight?.mounted);
   if(camera.parent!==body.phone)body.phone.add(camera);
   camera.position.copy(selfie?front:rear);
   camera.rotation.set(0,selfie?Math.PI:0,0);

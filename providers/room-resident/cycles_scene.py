@@ -570,6 +570,17 @@ class Studio:
             light.shadow_soft_size = {'ceiling': .30, 'vanity': .27}.get(name, .11)
             obj = self._add(name, light)
             obj.location = pos
+        elif spec['type'] == 'SpotLight':
+            # The ring's mesh provides the visible diffuser and catchlights.
+            # Keep its soft beam on the same optical axis as the live preview.
+            light = bpy.data.lights.new(name, 'SPOT')
+            light.energy = energy * 4 * math.pi
+            light.shadow_soft_size = .14
+            light.spot_size = 2 * spec['angle']
+            light.spot_blend = spec['penumbra']
+            obj = self._add(name, light)
+            obj.location = pos
+            obj.rotation_euler = (Vector(spec['target'])-Vector(pos)).to_track_quat('-Z', 'Y').to_euler()
         else:
             light = bpy.data.lights.new(name or 'Bounce', 'AREA')
             light.shape = 'RECTANGLE'

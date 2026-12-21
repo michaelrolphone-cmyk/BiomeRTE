@@ -14,6 +14,9 @@ HZ = 120
 DT = 1 / HZ
 PI = math.pi
 PAD_CLEARANCES = (.014, .016, .019, .021)
+# Match the neutral sole-to-crown calibration in web/body.js. Only body
+# landmarks scale. Tool dimensions and support elevations stay in metres.
+PORTRAIT_SCALE = 1.524 / 1.54102
 
 
 def pose(s, key):
@@ -426,10 +429,13 @@ def _instructions(s, key, dest, mode, path, drag):
     body = [s['x'], s['z'], s['yaw']]
     src = pose(s,key)
     floor = platform(s,body[0],body[1])
-    if mode == 'release':
-        src = [*_local(body,.121,1.043+floor,.273), _angle(body[2]+PI)]
-    if mode == 'pick':
-        dest = [*_local(body,.121,1.043+floor,.273), _angle(body[2]+PI)]
+    scale = PORTRAIT_SCALE if s.get('portrait') else 1.
+    if mode in ('release','pick'):
+        hand = [*_local(body,.121*scale,1.042*scale+floor,.273*scale), _angle(body[2]+PI)]
+        if mode == 'release':
+            src = hand
+        else:
+            dest = hand
     if mode in ('apply','remove'):
         dest = src[:]
     dest = list(dest or pose(s,key))
@@ -444,7 +450,7 @@ def _instructions(s, key, dest, mode, path, drag):
         add(.91, dest, lift=.076, held=float(mode=='pick'))
     elif mode in ('apply','remove'):
         def tip(x,y,z):
-            return [*_local(body,x,y-.04+floor,z+.092), body[2]]
+            return [*_local(body,x*scale,(y-.001)*scale-.04+floor,z*scale+.092), body[2]]
         # A brush recovered from the floor needs a deeper crouch and a
         # slower recovery than one from the vanity.
         approach = max(1., math.dist(src[:3],tip(-.015,1.421,.111)[:3])/.8)

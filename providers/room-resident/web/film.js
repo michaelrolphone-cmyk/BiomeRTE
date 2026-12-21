@@ -202,6 +202,7 @@ function lightInfo(light){
   const point=o=>o.getWorldPosition(new T.Vector3()).toArray();
   return {type:light.type,name:light.name,position:point(light),
     target:light.target?point(light.target):[0,0,0],
+    ...(light.isSpotLight?{angle:light.angle,penumbra:light.penumbra}:{}),
     color:light.color.toArray(),intensity:light.intensity};
 }
 

@@ -16,6 +16,7 @@ import comfort
 import grasp
 import repertoire
 import room_paths
+import ring_light
 import camera_roll as roll
 import vault
 import phone_tasks as tasks
@@ -50,13 +51,16 @@ HANDS = ('move_object','pick_up','put_down','apply','remove')
 
 def objects(s):
     return {key:obj['name'] for key,obj in grasp.OBJECTS.items()
-            if obj.get('outfit')!=s['outfit']}
+            if obj.get('outfit')!=s['outfit'] and not (key=='phone' and ring_light.mounted(s))}
 
 
 def places(s):
-    if not s.get('objects'): return PLACES
+    if not s.get('objects') and not s.get('ringLight'): return PLACES
     layout={name:room_paths.anchored(s,name,point) for name,point in PLACES.items()}
     layout['rug']=room_paths.clear_practice_spot(s,layout['rug'])
+    if ring_light.mounted(s):
+        x,z,_=layout['rug']
+        layout['rug']=(x,z,ring_light.facing(s,x,z))
     return layout
 
 
@@ -98,6 +102,9 @@ def _physical(s,online=True,render=True):
     if s.get('silk'):
         a['express'] = [*EXPRESSIONS, 'custom']
         a['prefer_fit'] = comfort.regions(s['outfit'])
+        a['ring_light']=['set','move','unmount' if ring_light.mounted(s) else 'mount']
+        if ring_light.mounted(s) and online and render:
+            a.update(photo=['front','rear'],video=['front','rear'])
     if s.get('priorStyle'): a['style_room'].append('previous')
     if s['posture']=='lying': return a
     layout=places(s)
@@ -131,6 +138,8 @@ def _physical(s,online=True,render=True):
         if not s['phoneHeld']:
             a['apply']=[*MAKEUP,'custom'] if s.get('silk') else MAKEUP
             if s['makeup']!='none' or (s.get('silk') and s.get('makeupStrokes')): a['remove']=[]
+    if ring_light.mounted(s):
+        a.pop('pick_up',None)
     if s.get('portrait'):
         if not s['phoneHeld']:
             if s.get('silk'): a['adjust']=performance.adjustments(s['outfit'])
@@ -181,12 +190,12 @@ def _routine(s,decision,now):
     # Other routines leave direct owner face edits intact across every phase.
     fields = _BODY + COSMETIC_FIELDS if k in ('apply','remove') else _BODY
     if s.get('silk'):
-        fields+=('objects',)
+        fields+=('objects','ringLight')
     completed, failed = {}, []
     def position():
         # Earlier phases inherit the live drawing. Store only the cleared
         # canvas after removal instead of saving all the points in every step.
-        return {name:deepcopy(sim[name]) if name=='objects' else sim[name] for name in fields
+        return {name:deepcopy(sim[name]) if name in ('objects','ringLight') else sim[name] for name in fields
                 if name!='makeupStrokes' or sim[name] is not s[name]}
     def add(d,*,at=None):
         nonlocal elapsed
@@ -210,7 +219,16 @@ def _routine(s,decision,now):
         x,z,yaw=room_paths.approach(sim,key)
         if math.hypot(sim['x']-x,sim['z']-z)>.005 or abs(angle(sim['yaw']-yaw))>.025:
             add(dict(action='walk',target=key),at=(x,z,yaw))
-    if k=='sit':
+    if k=='ring_light':
+        if sim['posture']=='lying': add(dict(action='sit'))
+        if sim['posture']=='sitting': add(dict(action='stand'))
+        if target=='mount' and not sim['phoneHeld']:
+            approach('phone')
+            add(dict(action='pick_up'))
+        if not failed and target!='set':
+            add(dict(action='walk',target='ring_light'),at=ring_light.stance(sim,sim['ringLight']))
+        add(decision)
+    elif k=='sit':
         if sim['posture']=='standing': go('bed')
         add(decision)
     else:
@@ -261,7 +279,7 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
     style = plan_style(s, decision) if k == 'style_room' else {}
     if style: arg = style['target']
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
-    routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust',*PRACTICE,*HANDS))
+    routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust','ring_light',*PRACTICE,*HANDS))
     if not _direct and s.get('portrait') and routine:
         return _routine(s,decision,now)
     dur=DURATION.get(k,0)
@@ -276,6 +294,8 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
             if k=='remove': patch['makeupStrokes']=[]
             if 'makeupLayers' in decision: patch['makeupLayers']=decision['makeupLayers']
         style['lookTarget']=appearance_patch(s,patch)
+    elif k=='ring_light':
+        dur,poses,style['ringTarget']=ring_light.plan(s,decision)
     elif k in PRACTICE:
         dur,track,book,name=repertoire.plan(s,decision)
         style.update(motionTrack=track,repertoire=book,performed=name)
@@ -320,11 +340,18 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         limit=8*3600 if k=='sleep' else 180
         seconds=decision.get('seconds',dur)
         if type(seconds) in (float,int) and math.isfinite(seconds): dur=max(2,min(seconds,limit))
+    if k in roll.CAPTURES and arg=='front' and ring_light.mounted(s) and s['posture']=='standing':
+        # The pre-shutter delay permits a natural turn without touching the
+        # camera or rotating the stand away from its selected composition.
+        yaw=ring_light.facing(s,x,z)
+        poses.append((x,z,yaw,max(.25,abs(angle(yaw-h))/2.9),0.))
     if s.get('silk') and k in HANDS:
         mode={'pick_up':'pick','put_down':'release','move_object':'move'}.get(k,k)
         key=arg if k=='move_object' else 'brush' if k in ('apply','remove') else 'phone'
         dest,path=None,[]
         if mode=='move':
+            if key=='cushion' and s['ringLight']['support']=='bench':
+                raise ValueError('Move the light before lifting the cushion')
             dest=grasp.destination(s,key,decision.get('destination'))
             if not grasp.heavy(key):
                 goal=room_paths.approach(s,key,dest)
@@ -360,6 +387,7 @@ def sample(s,now):
     result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','pendingReview','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
+    if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
     for key in ('faceChannels','makeupLayers','makeupStrokes'):
         if key in s: result[key]=deepcopy(s[key])
     result.pop('priorStyle', None)
@@ -406,6 +434,10 @@ def sample(s,now):
             result['walkSegment']={'length':m,'travel':m*t}
         elapsed-=d
         if elapsed<=0: break
+    if 'ringTarget' in a:
+        ring_light.sample(result,a)
+    elif 'grasp' in a and 'ringLight' in s:
+        ring_light.follow(s,result,a['grasp'])
     if result.get('silk'):
         result['platform']=grasp.platform(result,result['x'],result['z'])
     return result
@@ -418,6 +450,10 @@ def reduce_motion(s,now):
         return (k+' '+t).strip()
     p=sample(s,now)
     for name in ('x','z','yaw','distance'): s[name]=p[name]
+    if 'ringLight' in p: s['ringLight']=p['ringLight']
+    if 'ringTarget' in a:
+        s['ringLight']=a['ringTarget']
+        if t in ('mount','unmount'): s['phoneHeld']=t=='unmount'
     if 'grasp' in a:
         if not grasp.finish(s,a['grasp']): return k+' failed'
     if 'repertoire' in a: s['repertoire']=a['repertoire']
@@ -485,6 +521,8 @@ class World:
         self.s['lipRig']=bool(silk and lip_rig)
         if silk:
             self.s.setdefault('objects',{})
+            if 'ringLight' not in self.s:
+                self.s['ringLight']=ring_light.initial(self.s)
             self.s.setdefault('graspSkills',{})
             self.s.setdefault('repertoire',{})
             self.s.setdefault('expression','Rest')
@@ -754,7 +792,7 @@ class World:
                 s['last']=s['activity']['action']+' failed — '+error
             if s['activity'].get('limitedPose'):
                 s['last']+=' (joint limits applied)'
-            if (s['activity']['action'] in ('style_room', 'switch_lamp')
+            if (s['activity']['action'] in ('style_room', 'switch_lamp','ring_light')
                     or (s.get('silk') and s['activity']['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
                 s['roomRevision'] = s['activity']['id']
                 self.frame_seen = self.frame_action = None
@@ -779,7 +817,7 @@ class World:
                     tasks.learn(s.get('phoneTask'),self.vault,now)
         if tasks.finish(s,a,now,error):
             tasks.learn(s.get('phoneTask'),self.vault,now)
-        if not error and a['action'] in ('change','dance','hair','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object'):
+        if not error and a['action'] in ('change','dance','hair','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
         if a['action'] in roll.CAPTURES:
@@ -1069,6 +1107,7 @@ class World:
             p=self.snapshot(now)
             if p['silk']:
                 p['graspSkills']=deepcopy(self.s['graspSkills'])
+                p['ringLightGuide']=ring_light.GUIDE
             p.update(self.appearance(now))
             p.pop('movements',None)
             p.pop('motionTrack',None)
@@ -1109,6 +1148,7 @@ class World:
             p['near']=here
             p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])
             p['phoneLocation']='in hand' if p['phoneHeld'] else ('at '+str(p['objects']['phone'][:3]) if 'phone' in p.get('objects',{}) else 'on vanity')
+            if ring_light.mounted(p): p['phoneLocation']='mounted on the ring light'
             latest=p.pop('photoId')
             p['photoReady']=bool(latest)
             media=roll.items(self.db,latest) if latest else None
@@ -1119,6 +1159,7 @@ class World:
                 senders={r[0] for r in self.db.execute("""SELECT DISTINCT sender FROM messages
                          WHERE id>? AND sender IN ('owner','coach')""",(p['readThrough'],))}
                 who='owner and Routine Coach' if len(senders)>1 else ('Routine Coach' if 'coach' in senders else 'owner')
-                p['notification']='Unread message from '+who+'. Hold the phone and read.'
+                step='Unmount the phone' if ring_light.mounted(p) else 'Hold the phone'
+                p['notification']='Unread message from '+who+'. '+step+' and read.'
             p['phoneService']='available' if p['online'] else 'offline, cannot text or read now'
             return p

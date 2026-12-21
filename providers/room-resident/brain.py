@@ -197,6 +197,21 @@ def _object(text, ids, labels):
     return matches[0] if len(matches) == 1 else None
 
 
+def _phone_access(state, available):
+    """A notification never teleports a mounted phone back into her hand."""
+    if state.get('phoneHeld'):
+        return 'read', ''
+    if state.get('posture') == 'lying':
+        return 'sit', ''
+    if state.get('posture') == 'sitting':
+        return 'stand', ''
+    if (state.get('ringLight') or {}).get('mounted'):
+        return 'ring_light', 'unmount'
+    if 'pick_up' in available:
+        return 'pick_up', ''
+    return 'walk', 'vanity'
+
+
 def directed_movement(obs):
     """Resolve a single explicit request just after Android confirms the read.
 
@@ -209,17 +224,7 @@ def directed_movement(obs):
     if obs.get('silk') and obs.get('unread') and obs.get('online') and not obs.get('previousError'):
         # Approach the actual phone and obtain a real receipt first. No
         # message text is available on the notification itself.
-        if obs.get('phoneHeld'):
-            step = 'read'
-        elif obs.get('posture') == 'lying':
-            step = 'sit'
-        elif obs.get('posture') == 'sitting':
-            step = 'stand'
-        elif 'pick_up' in available:
-            step = 'pick_up'
-        else:
-            step = 'walk'
-        target = 'vanity' if step == 'walk' else ''
+        step, target = _phone_access(obs, available)
         if step in available and (not available[step] or target in available[step]):
             return dict(action=step, target=target, text='', intent='Read the new message')
     if (obs.get('unread') or obs.get('previousError') or not messages or
@@ -383,6 +388,17 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         guide+="""
 Cuff height follows the limb. To choose a more comfortable fit, use prefer_fit, target the exact region, and set fitSetting to current to remember this position for this outfit, neutral for its original fit, higher or lower, or inward or outward for a strap.
 """
+    if 'ring_light' in actions:
+        props=schema['properties']
+        props['support']={'type':'string','enum':['floor','vanity','bench']}
+        props['on']={'type':'boolean'}
+        for key,low,high in (('height',0,84),('pan',-180,180),('tilt',-90,90),
+                             ('kelvin',2700,6500),('brightness',0,100),('x',-3,3),('z',-2.5,2.5)):
+            props[key]={'type':'number','minimum':low,'maximum':high}
+        guide+="""
+You stand 5 feet tall (60 inches). Your portable ring light is yours to operate. Check ringLight and ringLightGuide before lighting makeup, photos or videos. Choose action ring_light with target move and support floor, vanity or bench. Omit x and z to find a clear spot, or give both in room metres. Target set changes only the settings you give. Height is extension in inches above the folded base (0 to 84 on the floor). The lens is about 10.5 inches higher. Pan in degrees from +Z toward +X, tilt positive up, negative down. Set brightness in percent, kelvin for warm 2700 through daylight 6500, and on for power.
+Example {"action":"ring_light","target":"set","on":true,"height":46,"tilt":0,"brightness":65,"kelvin":4200,"intent":"Light my face","text":""}.
+Target mount clips your phone in the ring. Walk into the light before taking a hands-free front photo or video. Its camera stays aimed where you set it. Target unmount returns the phone to your hand for messaging and apps. Check last before assuming a setup worked. Turn the light off when finished."""
     if 'photo' in actions:
         guide+="""
 Use action photo with target front for a selfie. Use target rear for the view in front of you or a mirror photo. To record a silent movie, choose action video, target front or rear and seconds from 1 to 30. Example {"action":"video","target":"front","seconds":4,"intent":"Record a selfie clip","text":""}. Both use your Room camera directly, no need to open another app. Only one capture per request. The preview is immediate. The high quality version renders separately. latestMedia describes the latest successful shutter. A text with attach true shares the latest capture in the private thread, including a video when ready. Do not retake it while the high quality render is pending or claim it has finished until status is ready."""
@@ -507,13 +523,9 @@ def routine_turn(service,now):
     if unread or not s['phoneHeld']:
         if not w.online(now):return
         available=w.choices(now)
-        if s['phoneHeld']:action='read'
-        elif s['posture']=='lying':action='sit'
-        elif s['posture']=='sitting':action='stand'
-        elif 'pick_up' in available:action='pick_up'
-        else:action='walk'
-        if action not in available:return
-        d=dict(action=action,target='vanity' if action=='walk' else '',
+        action,target=_phone_access(s,available)
+        if action not in available or (available[action] and target not in available[action]):return
+        d=dict(action=action,target=target,
                intent='Read the new message' if unread else t['goal'])
     elif not t.get('routine'):
         ui=w.device.current(now)
