@@ -29,3 +29,13 @@ class OwnerReply(unittest.TestCase):
         self.assertFalse(brain.reply_due(dict(self.obs,available={})))
         self.obs['conversation'][0]['from']='coach'
         self.assertFalse(brain.reply_due(self.obs))
+
+    def test_cancelled_task_does_not_discard_reply(self):
+        from types import SimpleNamespace
+        world=SimpleNamespace(s=dict(phoneTask=dict(id='old',status='cancelled',updated=4)))
+        version=brain.task_version(world)
+        self.obs.pop('phoneTask')
+        self.assertTrue(brain.reply_due(self.obs))
+        self.assertEqual(version,brain.task_version(world))
+        world.s['phoneTask']['id']='new'
+        self.assertNotEqual(version,brain.task_version(world))

@@ -677,6 +677,11 @@ def shortcuts(service):
             service.stop.wait(2)
 
 
+def task_version(world):
+    task=world.s.get('phoneTask') or {}
+    return task.get('id'),task.get('status'),task.get('updated')
+
+
 def loop(service):
     """The simulation and camera never block on model loading or inference."""
     world=service.world
@@ -709,7 +714,9 @@ def loop(service):
                 latest=world.db.execute('SELECT image FROM photos WHERE id=?',(world.s['photoId'],)).fetchone()
                 eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
                 device=world.device.current(now) if 'android' in obs else None
-                goal_state=((obs.get('phoneTask') or {}).get('status'),(obs.get('phoneTask') or {}).get('updated'))
+                # Cancelled tasks are hidden from the model. Compare the same
+                # authoritative source on both sides of a slow inference.
+                goal_state=task_version(world)
                 screen=service.display(now) if device and device['package']!=android.ROOM else None
                 epoch=service.epoch
             if 'wardrobe' in config and not obs.get('portrait'):
@@ -724,8 +731,7 @@ def loop(service):
                         or quick_work(world,now)):
                     service.brain['status']='ready'
                     continue
-                task=world.s.get('phoneTask') or {}
-                if goal_state!=(task.get('status'),task.get('updated')):continue
+                if goal_state!=task_version(world):continue
                 if decision.get('action') in ('phone','phone_result'):
                     ui=world.device.current(now)
                     if decision['action']=='phone':
