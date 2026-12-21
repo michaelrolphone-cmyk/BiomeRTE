@@ -912,7 +912,6 @@ async function bindPortrait(gltf,physics,kit){
     if(!systems.has(key))throw Error('Missing Portrait mesh '+key);
   }
   const skin=bindSkin(model,{},true);
-  const followLace=prepareLining(kit,list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
   // Bind authored tissue anchors first. Mechanics restores each surface
   // from its source every frame, then samples it for clothing collisions.
@@ -1047,7 +1046,6 @@ async function bindPortrait(gltf,physics,kit){
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
       sim.deform(true,coat);
-      followLace?.();
       facial?.apply(state,time);
       fabric?.finish(state,t,dt);
     }finally{
