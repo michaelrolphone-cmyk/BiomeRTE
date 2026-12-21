@@ -38,7 +38,7 @@ async function start(){
     }
     s=await (await api('/api/state')).json();
   }catch{
-    if(source){setTimeout(start,1000);return}
+    if(source||sessionStorage.getItem('room-reset-ticket')){setTimeout(start,1500);return}
     return showLogin('Could not open this room.')
   }
   $('#login').hidden=true;
@@ -1536,10 +1536,23 @@ function resetControls(){
   async function watch(ticket){
     button.disabled=true;
     status.textContent='Restarting the resident and reloading the model…';
-    for(let n=0;n<90;n++){
+    for(let n=0;sessionStorage.getItem(marker)===ticket;n++){
       await wait(1500);
       let job;
-      try{job=await check()}catch{continue}
+      try{job=await check()}catch{
+        if(n>8)status.textContent='Reconnecting to The Room…';
+        continue;
+      }
+      if(job.ticket===ticket&&job.status==='model'){
+        status.textContent='History cleared. The Room is online. Waiting for the model to restart…';
+        continue;
+      }
+      if(job.ticket!==ticket&&n>10){
+        sessionStorage.removeItem(marker);
+        status.textContent='Reset request could not be verified.';
+        button.disabled=false;
+        return;
+      }
       if(job.ticket!==ticket || job.status==='pending')continue;
       sessionStorage.removeItem(marker);
       if(job.status==='complete'){
@@ -1551,7 +1564,7 @@ function resetControls(){
       button.disabled=false;
       return;
     }
-    status.textContent='Reset unconfirmed. Refresh to check before trying again.';
+
   }
   button.onclick=async()=>{
     if(!confirm('Reset the resident? This permanently clears all Room messages, memories, LLM logs, learned routines, pending actions and model context. The room, appearance, photos, phone and accounts stay intact. This cannot be undone.'))return;
@@ -1559,10 +1572,10 @@ function resetControls(){
     let ticket;
     try{
       const job=await check();
-      ticket=job.status==='pending'?job.ticket:job.challenge;
+      ticket=['pending','model'].includes(job.status)?job.ticket:job.challenge;
       if(!ticket)throw Error();
       sessionStorage.setItem(marker,ticket);
-      if(job.status!=='pending'){
+      if(!['pending','model'].includes(job.status)){
         const result=await call({operation:'reset-resident',confirm:ticket});
         if(result.status!=='pending'){
           sessionStorage.removeItem(marker);

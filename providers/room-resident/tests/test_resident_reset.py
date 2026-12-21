@@ -98,8 +98,34 @@ class ResetTest(unittest.TestCase):
         with patch.object(reset, 'cold_start') as cold:
             reset.resume(self.data)
             reset.resume(self.data)
-            cold.assert_called_once()
+            cold.assert_not_called()
         self.start()
+        self.assertEqual('model', self.post(operation='reset-status')['status'])
+        entered, release = threading.Event(), threading.Event()
+        def slow(data):
+            entered.set()
+            release.wait(5)
+        def run(fn):
+            thread = threading.Thread(target=fn, daemon=True)
+            thread.start()
+            return thread
+        brain = MagicMock()
+        with patch.object(reset, 'cold_start', side_effect=slow) as cold:
+            threads = reset.start_workers(self.app, run, brain)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual('model', self.post(operation='reset-status')['status'])
+                with urlopen('http://127.0.0.1:%s/' % self.http.server_port, timeout=3) as reply:
+                    self.assertEqual(reply.status,200)
+                brain.loop.assert_not_called()
+                brain.shortcuts.assert_not_called()
+            finally:
+                release.set()
+                for thread in threads:
+                    thread.join(2)
+            cold.assert_called_once()
+        brain.loop.assert_called_once()
+        brain.shortcuts.assert_called_once()
         self.assertEqual('complete', self.post(operation='reset-status')['status'])
         self.assertEqual('invalid', self.post(**body)['status'])
         w = self.app.world
@@ -128,7 +154,7 @@ class ResetTest(unittest.TestCase):
 
     def test_failure(self):
         reset.record(self.data, 'test', 'pending')
-        with patch.object(reset, 'cold_start', side_effect=RuntimeError), patch.object(reset, 'clear_history') as wipe, patch('traceback.print_exc'):
+        with patch.object(reset, 'clear_history', side_effect=RuntimeError), patch.object(reset, 'cold_start') as wipe, patch('traceback.print_exc'):
             reset.resume(self.data)
             wipe.assert_not_called()
         self.assertEqual('failed', reset.read(self.data)['status'])

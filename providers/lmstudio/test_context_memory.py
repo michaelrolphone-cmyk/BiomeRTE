@@ -37,6 +37,9 @@ class MemoryPolicyTests(unittest.TestCase):
         def run(cmd,**kw):
             import subprocess
             self.assertEqual(kw['stderr'],subprocess.STDOUT)
+            self.assertEqual(kw['timeout'],30)
+            self.assertEqual(kw['stdin'],subprocess.DEVNULL)
+            self.assertIn('--yes',cmd)
             calls.append(cmd);return 'Estimated Total Memory: 10.04 GiB\n'
         self.assertEqual(estimate('qwen',65536,4,run),int(10.04*G))
         self.assertIn('--estimate-only',calls[0])

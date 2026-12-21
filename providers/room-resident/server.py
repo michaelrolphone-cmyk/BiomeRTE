@@ -884,8 +884,7 @@ def main():
     monitor=None if args.no_render else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
-    shortcuts=None if args.no_brain else run(brain.shortcuts,app)
-    worker=None if args.no_brain else run(brain.loop,app)
+    shortcuts,worker=(None,None) if args.no_brain else resident_reset.start_workers(app,run,brain)
     try:
         while not app.stop.wait(1):
             if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors)):raise RuntimeError('worker stopped')

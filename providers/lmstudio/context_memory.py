@@ -20,9 +20,9 @@ def memory_snapshot(run=subprocess.check_output):
 
 def estimate(model, context, parallel, run=subprocess.check_output):
     cmd = [str(Path.home()/'.lmstudio/bin/lms'), 'load', model,
-           '--context-length', str(context), '--estimate-only']
+           '--context-length', str(context), '--estimate-only', '--yes']
     if parallel is not None: cmd += ['--parallel', str(parallel)]
-    output = run(cmd, text=True, stderr=subprocess.STDOUT)
+    output = run(cmd, text=True, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=30)
     output = re.sub(r'\x1b\[[0-9;]*m', '', output)
     match = re.search(r'Estimated Total Memory:\s*([\d.]+)\s*(GiB|MiB|GB|MB)', output)
     if not match: raise RuntimeError('LM Studio did not return a memory estimate')

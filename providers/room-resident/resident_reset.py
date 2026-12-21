@@ -80,18 +80,44 @@ def read(data):
 
 
 def resume(data):
+    """Finish local cleanup once, before opening the new world. Never wait on LM Studio here."""
     job = read(data)
-    if job.get('status') != 'pending':
-        return
-    ticket = job['ticket']
-    try:
-        cold_start(data)
-        clear_history(data)
-    except Exception:
-        traceback.print_exc()
-        record(data, ticket, 'failed')
-    else:
-        record(data, ticket, 'complete')
+    if job.get('status') == 'pending':
+        try:
+            clear_history(data)
+        except Exception:
+            traceback.print_exc()
+            record(data, job['ticket'], 'failed')
+        else:
+            record(data, job['ticket'], 'model')
+
+
+def start_workers(app, run, brain):
+    """Keep HTTP and the renderer available while the model queue drains."""
+    job = read(app.data)
+    import threading
+    gate = threading.Event()
+    def shortcuts():
+        while not app.stop.is_set():
+            if gate.wait(.25):
+                return brain.shortcuts(app)
+    def ready():
+        if job.get('status') == 'model':
+            delay = 5
+            while not app.stop.is_set():
+                try:
+                    cold_start(app.data)
+                    record(app.data, job['ticket'], 'complete')
+                    break
+                except Exception:
+                    traceback.print_exc()
+                    if app.stop.wait(delay):
+                        return
+                    delay = min(60, delay * 2)
+        if not app.stop.is_set():
+            gate.set()
+            brain.loop(app)
+    return run(shortcuts), run(ready)
 
 
 def handle(service, request):
@@ -105,7 +131,7 @@ def handle(service, request):
         ticket = getattr(service, 'reset_ticket', None)
         if not ticket or request != {'operation': 'reset-resident', 'confirm': ticket}:
             return {'status': 'invalid'}
-        if service.stop.is_set() or job.get('status') == 'pending':
+        if service.stop.is_set() or job.get('status') in ('pending', 'model'):
             return {'status': 'busy'}
         record(service.data, ticket, 'pending')
         service.epoch += 1
