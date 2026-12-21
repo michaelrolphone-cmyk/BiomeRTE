@@ -5,6 +5,7 @@ import re
 import uuid
 
 import phone_control as android
+import app_notes
 import phone_navigation as nav
 import tiktok
 from vault import _clean
@@ -168,6 +169,10 @@ def next_step(t,ui):
         return permission_step(ui,t)
     discovery=tiktok.feed.discovery_step(t,ui)
     if discovery:return discovery
+    if (t.get('mode')=='app_use' and not t.get('attempts') and
+            ui['package'] in (android.ROOM,android.PLAY,*nav.LAUNCHERS)
+            and t['package'] in ui['apps']):
+        return nav._action('open','Open installed app',package=t['package'])
     route=nav.route(t.get('requestText'),ui['apps'],t.get('package') or ui['package'])
     if not route:return
     if route['mode']=='profile_setup':
@@ -309,6 +314,9 @@ def begin(s,d,a,ui,now):
         a['goalId']=t['id']
         return
     if a['action']!='phone': return
+    if (t and t.get('status')=='active' and t.get('mode')=='app_use'
+            and t.get('package') in ui['apps'] and a['target'] in ('store','install')):
+        raise ValueError('Use the installed app for the current request')
     spec=d.get('task') if isinstance(d.get('task'),dict) else {}
     kind=spec.get('kind','use')
     if kind not in ('install','open','use'): kind='use'
@@ -591,6 +599,15 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
             if key in route:task[key]=route[key]
         if route['mode']=='search':task['queryProof']=digest(route['query'])
         if route['mode']=='profile_setup':task['profile']=new_profile(text)
+        return True
+    package,named=app_notes.resolve(text,ui,t or {},(anchor or {}).get('package',''))
+    if (package and not app_notes.SETUP.search(text) and (app_notes.ACTION.search(text) or
+            re.match(r'^(?:in|on|with) (?:it|this app|that app|the app)[, ]+', text))
+            and (named or app_notes.REFERENCE.search(text) or
+                 (t or {}).get('kind')=='install' and package==(t or {}).get('package')
+                 and re.search(r'\b(?:account|profile|settings|tab|button|login|sign up)\b',text))):
+        task=s['phoneTask']=fresh(now,'Use '+package,'use',package,s['readThrough'])
+        task.update(directed=True,mode='app_use')
         return True
     if not re.search(r'\b(?:open|install|download|search|visit|launch|use|look up|go to|create|make|find|browse|check|watch|post|upload|follow|like|share|send|scroll|swipe|tap|click|edit|change|update|set|allow|grant|enable|comment|reply|play)\b',text):return False
     if not re.search(r'\b(?:android|app|phone|browser|tik[ -]?tok|play store|google play|f-droid|calculator|website|chrome|firefox|clock|download|install|settings|youtube|gmail|maps|alarm|notifications?|permissions?)\b',text):return False

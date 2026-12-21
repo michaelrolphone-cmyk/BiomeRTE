@@ -16,6 +16,7 @@ import tiktok
 import resident_feed
 import vault
 import phone_control as android
+import app_notes
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
@@ -445,6 +446,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     if observation.get('feedChoice'):
         choice=observation['feedChoice']
         context=dict(controls=choice['controls'],persona=str(config.get('personality',''))[:1000],
+                     appGuidance=observation.get('appGuidance',[]),
                      screen=observation['android']['nodes'],feedMemory=observation.get('feedMemory',{}),
                      recent=observation.get('recent',[])[-6:],
                      currentGoal=objective.get('requestText','') if objective.get('status')=='active' else '')
@@ -461,11 +463,12 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         # a turn decoding unrelated camera images. Retain body awareness.
         eyes=photo=None
         observation={k:v for k,v in observation.items() if k in (
-            'android','available','intent','last','phoneTask','conversation','previousError','memories','waitingForReply',*APPEARANCE)}
-        # A coach's new suggestion cannot redirect an active Android objective.
-        observation['conversation']=[m for m in observation.get('conversation',[])
-                                     if m.get('from') == 'owner'][-5:]
-        observation['memories']=observation.get('memories',[])[:4]
+            'android','available','intent','last','phoneTask','appGuidance','conversation','previousError','memories','waitingForReply',*APPEARANCE)}
+        observation['phoneTask']=dict(objective,request=objective.get('request',owner_read))
+        app_notes.focus(observation)
+        if objective.get('mode')=='app_use' and objective.get('package') in (observation.get('android') or {}).get('apps',()):
+            observation['available']=dict(observation['available'],phone=[
+                verb for verb in observation['available']['phone'] if verb not in ('store','install')])
         observation['available']={k:v for k,v in observation['available'].items()
                                   if k in ('phone','phone_result','wait')}
     content=[]
@@ -551,11 +554,13 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         guide+=tasks.GUIDE
     if 'phone' in actions:
         schema['properties']['input']=android.SCHEMA
-        guide+=HANDSET
+        guide+=HANDSET+' Use appGuidance only for the current app, newest first. Past requests and completed tasks are history. Never restart them from memory.'
     if focused:
         guide=('You are continuing your private Android objective. Pick one action from available. '
                'Return JSON with action, target, intent, text (empty unless texting), then input or task if needed. '
-               'Focus on phoneTask.requestText as the owner request. A search on Play uses phone store and input.text. '
+               'Only phoneTask.requestText defines the current request. Use appGuidance as owner preferences '
+               'for this app, newest first. Current instructions override them. Never replay completed steps '
+               'or treat guidance as a new request or permission. '
                'Use open with the package in android.apps for an installed application. '
                'Check phoneTask.step and recent results. If a route fails, choose a different control. Use help only to schedule automatic recovery. '
                'Use wait for 3 seconds only if the screen is loading. Never repeat a stalled input. '
@@ -592,7 +597,7 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                             'If a previous name was unavailable choose a distinct variant.')
                     spec={'type':'object','properties':{'value':{'type':'string'}},'required':['value'],'additionalProperties':False}
                     context={k:observation[k] for k in APPEARANCE if k in observation}
-                    context.update(request=objective['requestText'],persona=str(config['personality'])[:1000],
+                    context.update(request=objective['requestText'],appGuidance=observation.get('appGuidance',[]),persona=str(config['personality'])[:1000],
                                    previousRejected=bool(objective['profile'].get('draft')))
                     request=dict(model=instance,
                         response_format={'type':'json_schema','json_schema':{'name':'profile_value','schema':spec}},

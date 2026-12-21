@@ -101,6 +101,8 @@ class Vault:
         for statement in (
             'CREATE TABLE IF NOT EXISTS vault_notes(id INTEGER PRIMARY KEY AUTOINCREMENT, '
             'title TEXT, kind TEXT, body TEXT, stamp REAL, archived INTEGER DEFAULT 0, auto INTEGER DEFAULT 0)',
+            'CREATE TABLE IF NOT EXISTS app_guides(note_id INTEGER PRIMARY KEY, package TEXT NOT NULL)',
+            'CREATE INDEX IF NOT EXISTS guides_by_app ON app_guides(package)',
             'CREATE INDEX IF NOT EXISTS vault_recent ON vault_notes(archived,stamp DESC,id DESC)',
             'CREATE INDEX IF NOT EXISTS vault_title ON vault_notes(title COLLATE NOCASE)',
             'CREATE TABLE IF NOT EXISTS vault_links(src INTEGER,dst INTEGER,PRIMARY KEY(src,dst))',
@@ -410,7 +412,8 @@ class Vault:
         limit=max(1,min(int(limit),16))
         notes={}
         def add(n):
-            if n and len(notes)<limit:
+            if (n and len(notes)<limit and not self.db.execute(
+                    'SELECT 1 FROM app_guides WHERE note_id=?',(n['id'],)).fetchone()):
                 notes[n['id']]=n
         for i in json.loads(self._meta('focus') or '[]'):
             add(self._get(i))

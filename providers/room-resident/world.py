@@ -23,6 +23,7 @@ import phone_tasks as tasks
 import resident_feed
 import tiktok
 import phone_control as android
+import app_notes
 from room_style import (COSMETIC_FIELDS, EXPRESSION_FIELDS, EXPRESSIONS, ORIGINAL,
                         PALETTES, appearance_patch, apply_style, palette, plan_style)
 
@@ -837,6 +838,22 @@ class World:
                 for owner_note in self.db.execute("SELECT id,body FROM messages WHERE sender='owner' AND id>? AND id<=? ORDER BY id",
                                                   (previous_read,s['readThrough'])).fetchall():
                     saved=resident_feed.record_feedback(self.vault,owner_note,now)
+                    if not saved:
+                        pkg,named=app_notes.resolve(owner_note['body'],self.device.current(now) or {},
+                            s.get('phoneTask') or {},(anchor or {}).get('package',''))
+                        body=owner_note['body']
+                        if named or app_notes.REFERENCE.search(body) or app_notes.APP_LESSON.search(body):
+                            saved=app_notes.teach(self.vault,body,pkg,now)
+                old=s.get('phoneTask') or {}
+                if (old.get('kind')=='install' and old.get('status') in ('active','blocked','waiting')
+                        and not old.get('viewer')):
+                    apps=(self.device.current(now) or {}).get('apps',())
+                    added=[pkg for pkg in old.get('newPackages',()) if pkg in apps]
+                    if not old.get('package') and len(added)==1 and app_notes.REFERENCE.search(incoming['body']):
+                        old['package']=added[0]
+                    if old.get('package') in apps:
+                        tasks.update(old,now,'done','Installed package verified')
+                        old.pop('proof',None)
                 if not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
                     s['phoneTask']=request_state.get('phoneTask')
                     tasks.learn(s.get('phoneTask'),self.vault,now)
@@ -941,6 +958,8 @@ class World:
             # from the prior screen, never interpret an unread instruction.
             ui=self.device.current(now)
             self.inbox_context=None
+            if ui and not ui.get('sensitive') and ui['package'] not in (android.ROOM,android.PLAY):
+                self.inbox_context=dict(id=i,package=ui['package'])
             if ui and ui['package'] in tiktok.nav.TIKTOK:
                 self.inbox_context=dict(id=i,package=ui['package'])
                 for kind in ('like','save','follow','comment'):
@@ -1165,6 +1184,7 @@ class World:
                 p.pop('phoneTask',None)
                 task={}
             if task:
+                p['phoneTask']['request']=task.get('request',0)
                 p['phoneTask']['recent']=task.get('history',[])
                 p['phoneTask']['checking']=bool(task.get('proof'))
                 if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
@@ -1174,7 +1194,17 @@ class World:
             # Index only authored notes and milestones. The incoming message
             # becomes a query only after Android acknowledges the read.
             words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from'] in ('owner','coach')]
-            query=' '.join([*words[:1],task.get('goal',''),p['intent'],*words[1:]])
+            active=task.get('status')=='active'
+            query=' '.join([*words[:1],task.get('goal','') if active else ''])
+            package=task.get('package') if active else None
+            if ui and not ui.get('sensitive'):
+                package=package or ui.get('package')
+                if package in ui.get('apps',()):
+                    p['appGuidance']=app_notes.guidance(self.vault,package)
+            if task and task.get('status')=='done' and task.get('kind')=='install':
+                if self.owner_read()!=task.get('request') or p['conversation'] and p['conversation'][-1]['from']=='resident':
+                    p['conversation']=[m for m in p['conversation'] if m['id']!=task.get('request')]
+                if app_notes.SETUP.search(p['intent']):p['intent']=''
             p['memories']=self.vault.recall(query)
             here=min(layout,key=lambda n:math.hypot(layout[n][0]-p['x'],layout[n][1]-p['z']))
             p['near']=here

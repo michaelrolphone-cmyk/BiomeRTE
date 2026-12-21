@@ -123,7 +123,7 @@ def advance(w,t,now,outcome,failed=False):
 
 def recall(book,ui):
     """Rank standing criteria separately so a caption cannot crowd them out."""
-    rows=book.db.execute("""SELECT id,title,body FROM vault_notes WHERE archived=0 AND
+    rows=book.db.execute("""SELECT id,title,body FROM vault_notes WHERE archived=0 AND id NOT IN (SELECT note_id FROM app_guides) AND
         (kind IN ('preference','goal') OR title LIKE 'TikTok%')
         ORDER BY (lower(title)='tiktok criteria') DESC,stamp DESC,id DESC LIMIT 256""").fetchall()
     criteria,feedback,experience,other=[],[],[],[]
@@ -152,7 +152,8 @@ def recall(book,ui):
     more_experience=extra(experience,3)
     other_notes=extra(other,2)
     related=[dict(id=n['id'],title=n['title'],note=n['note'][:220])
-             for n in relevant if n['id'] not in used][:2]
+             for n in relevant if n['id'] not in used and not book.db.execute(
+                 'SELECT 1 FROM app_guides WHERE note_id=?',(n['id'],)).fetchone()][:2]
     return dict(criteria=criteria[:4],feedback=feedback[:3]+more_feedback,
                 experience=experience[:2]+more_experience,related=other_notes+related)
 
