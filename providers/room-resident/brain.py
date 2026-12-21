@@ -434,7 +434,7 @@ def planning_scope(obs,frame):
     task=obs.get('phoneTask') or {}
     incoming=g.get('incoming')
     device=bool(task.get('request') and task.get('request')==obs.get('ownerReadThrough')
-                and task.get('status') in ('active','retrying') and obs.get('phoneHeld')
+                and task.get('status') in ('active','retrying','done') and obs.get('phoneHeld')
                 and (incoming or task['request'] in g.get('ids',[])))
     if not incoming and not g.get('rejections') and not device:
         return obs,frame
@@ -452,7 +452,7 @@ def planning_scope(obs,frame):
     if incoming or device:
         for key in ('latestMedia','observedView','last','memories'):
             scoped.pop(key,None)
-    if device and not frame:
+    if device and not frame and not obs.get('roomTools'):
         for key in ('view','room','ringLight','placement','near','phoneLocation','x','z','yaw'):
             scoped.pop(key,None)
         scoped['deviceFocus']=True
@@ -460,6 +460,7 @@ def planning_scope(obs,frame):
 
 
 def deliberate(config,obs,service,frame):
+    original=obs
     obs,frame=planning_scope(obs,frame)
     g=obs['purpose']
     actions=list(obs['available'])
@@ -491,12 +492,27 @@ def deliberate(config,obs,service,frame):
             state.pop('latestMedia',None)  # an old capture is not the live app
         state['device']=dict(package=ui.get('package'),nodes=[n.get('label','')[:70] for n in ui.get('nodes',[])[:20]])
     if obs.get('deviceFocus'):
-        state['toolGuide']={'phone':'Operate apps on Android, including watching existing content.',
-            'device_routine':'Run the current phone task with screen checks.',
-            'feed_choice':'Decide how to respond to current content.',
-            'look':'Turn toward room furniture.', 'video':'Record a NEW movie in the bedroom.',
-            'photo':'Capture a NEW image of the bedroom.'}
-        state['available']={a:state['toolGuide'].get(a,[]) for a in actions}
+        # Scope observation and actuation together. A room gaze cannot inspect
+        # Android. The resident can request a full room observation and plan.
+        controls={'phone':'Use the current device screen.',
+                  'phone_result':'Evaluate a phone objective from direct evidence.',
+                  'device_routine':'Run the phone task with screen checks.',
+                  'feed_choice':'Evaluate the current clip and decide how to engage.',
+                  'wait':'Await a scheduled retry or pending event.',
+                  'room_tools':'Switch to the room to plan physical activity or other work.'}
+        actions[:]=[a for a in actions if a in controls]+['room_tools']
+        state['available']={a:controls[a] for a in actions}
+        state['focus']=('Device screen. Use visible controls for the next step. '
+            'Only verified effects establish outcomes. Loading, retrying, instructions and '
+            'access to controls prove no success. Never infer app state from the room.')
+        if t.get('status')=='retrying' and t.get('retryAt'):
+            state['pendingRetry']=t['retryAt']
+            g['pendingRetry']=t['retryAt']
+        if not g.get('incoming') and g.get('rejections') and not g.get('verified'):
+            # Rebuild mistaken intermediate tests without letting a revision
+            # certify itself. Original owner instructions remain authoritative.
+            for key in ('steps','tests','checks','condition','failedStep'):
+                g.pop(key,None)
     images=[]
     if not frame and obs.get('observedView') and config.get('vision'):
         uri='data:image/jpeg;base64,'+base64.b64encode(obs['observedView']).decode()
@@ -527,12 +543,12 @@ def deliberate(config,obs,service,frame):
             if settled:return settled,True,'Owner confirmed completion'
         # An unchanged wait is already invalid. Do not keep offering it
         # through constrained decoding and rejecting the response afterwards.
-        if (not g.get('incoming') and g.get('next')=='wait' and len(actions)>1
+        if (not g.get('incoming') and not g.get('pendingRetry') and g.get('next')=='wait' and len(actions)>1
                 and g.get('media',{}).get('status') not in ('queued','rendering') and 'wait' in actions):
             actions.remove('wait')
             state['available'].pop('wait',None)
         spec=purpose.plan_schema(actions,g['incoming'])
-        if g['incoming'] or not g.get('attempts') or not g.get('tests'):
+        if g['incoming'] or not g.get('attempts') or not g.get('tests') or (obs.get('deviceFocus') and not g.get('verified') and t.get('status')!='done'):
             spec['properties']['result']['enum'].remove('finish')
         if not g['incoming'] and 'finish' not in spec['properties']['result']['enum']:
             spec['properties']['next']['enum']=actions
@@ -541,9 +557,9 @@ def deliberate(config,obs,service,frame):
             for key in ('steps','checks'):
                 g.pop(key,None)
             state['recovery']='Propose a different feasible step based on current observations. Resolve the last rejection.'
-        if obs.get('deviceFocus') and (g.get('rejections') or g.get('incoming')):
-            state['focus']='Address the owner request on the active device. Use device_routine when it matches. Separate room actions from app controls.'
         p=ask('plan',purpose.PLAN,spec,650)
+        if obs.get('deviceFocus') and p.get('next')=='room_tools' and p['change'] not in ('cancel','aside','append'):
+            return dict(change='room_tools'),True,'Reassess from the room'
         if p['change']=='refine':
             # Keep the full correction in instructions. Guesses about later
             # assignments cannot hold the correction hostage or enter its queue.
@@ -1010,6 +1026,7 @@ def loop(service):
     epoch=-1
     last_error=''
     deferred_reply=None
+    room_request=None
     while not service.stop.wait(.35):
         replying=planning=False
         try:
@@ -1037,6 +1054,7 @@ def loop(service):
                 replying=reply_due(obs,intake=True) and deferred_reply!=obs.get('ownerReadThrough')
                 planning=not replying and g.get('phase')=='plan'
                 frame=purpose.output(world,service.data,g,config['vision']) if planning and not g.get('incoming') else None
+                if room_request==(seen,service.epoch):obs['roomTools']=True
                 obs['routine']=bool(task.get('routine') and task.get('status')=='active')
                 feed_choice=resident_feed.pending(world,now) if ('phone' in obs['available']
                     and (planning or g.get('next')=='feed_choice')) else None
@@ -1084,6 +1102,14 @@ def loop(service):
                     if (not intake or intake!=intake_version(world) or
                             proposal.get('change') not in ('refine','append','aside')):continue
                 if planning:
+                    # Change the observation scope on the next turn, without
+                    # holding the model lease or executing a synthetic action.
+                    if proposal['change']=='room_tools':
+                        room_request=(seen,epoch)
+                        service.brain.update(status='ready',lastTurn=now)
+                        next_turn=now
+                        continue
+                    room_request=None
                     with world.db:
                         if approved:purpose.apply(world.s,proposal,condition,now,world.vault)
                         else:purpose.rejected(world.s,dict(action=proposal.get('next')),condition)

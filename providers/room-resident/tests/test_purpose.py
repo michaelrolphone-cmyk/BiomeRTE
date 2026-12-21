@@ -477,3 +477,19 @@ class Purpose(unittest.TestCase):
         self.assertEqual(r['watched'],[item])
         self.assertEqual(r['seen'],1)
         self.assertIsNone(tiktok_feed.recovery(dict(r,submitted=True),ui,5))
+
+    def test_device_observation_cannot_target_furniture_and_can_change_scope(self):
+        goal=dict(purpose.fresh(),ids=[6],goal='Use the phone',next='wait',attempts=1,tests=['Open'])
+        obs=dict(available=dict(look=['closet'],video=['front'],wait=[]),purpose=goal,
+                 ownerReadThrough=6,phoneHeld=True,phoneTask=dict(request=6,status='retrying',retryAt=99))
+        with patch.object(brain,'_complete',return_value=self.proposal(change='continue',next='room_tools')) as infer:
+            p,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+        self.assertTrue(ok)
+        self.assertEqual(p,dict(change='room_tools'))
+        offered=infer.call_args.args[0]['response_format']['json_schema']['schema']['properties']
+        self.assertEqual(set(offered['next']['enum']),{'wait','room_tools'})
+        self.assertNotIn('finish',offered['result']['enum'])
+        self.assertNotIn('pendingRetry',goal)
+        normal,_=brain.planning_scope(dict(obs,roomTools=True),None)
+        self.assertFalse(normal.get('deviceFocus'))
+        self.assertIn('look',normal['available'])

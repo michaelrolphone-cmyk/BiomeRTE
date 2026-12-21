@@ -389,7 +389,7 @@ def validate(g,p,actions,frame):
     if not p['goal'].strip() or not all(x and all(i.strip() for i in x) for x in (p['steps'],p['tests'])):
         return 'Supply a goal, observable tests and ordered steps'
     if p['next'] not in actions:return 'Select an available action'
-    if (p['next']=='wait' and g.get('next')=='wait' and not g.get('incoming')
+    if (p['next']=='wait' and g.get('next')=='wait' and not g.get('incoming') and not g.get('pendingRetry')
             and g.get('media',{}).get('status') not in ('queued','rendering') and len(actions)>1):
         return 'Waiting yielded no evidence. Inspect the situation or try another step.'
     if p['next'] in camera_roll.CAPTURES and g.get('media',{}).get('status') in ('queued','rendering') and p['change']!='replace':
