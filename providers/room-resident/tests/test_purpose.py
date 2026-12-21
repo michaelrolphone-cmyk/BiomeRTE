@@ -18,28 +18,33 @@ class Purpose(unittest.TestCase):
     read=fixtures.TikTokWorld.read
     run_step=fixtures.TikTokWorld.run_step
 
+    def proposal(self,**overrides):
+        return dict(dict(change='replace',goal='Practice balance',steps=['Stand on rug','Balance'],
+                  tests=['Stable pose'],checks=[],next='walk',gap='',result='proceed',
+                  suggestions=['Try the bench','Then the rug'],later=[]),**overrides)
+
+    def apply(self,**kwargs):
+        purpose.apply(self.w.s,self.proposal(**kwargs),'clear path',self.now,self.w.vault)
+        return self.w.s['purpose']
+
     def assign(self):
         self.screen(*clip())
+        self.w.s['phoneTask']=None
         for msg in THREAD:
             self.read(msg)
             self.screen(*clip())
-        return self.w.s['phoneTask']
+        self.apply(goal='Build friendships',next='feed_choice')
+        task=phone_tasks.fresh(self.now,'Build friendships',request=self.w.s['purpose']['ids'][0])
+        task.update(mode='friendship',directed=True)
+        self.w.s['phoneTask']=task
+        return task
 
     def test_overnight(self):
         task=self.assign()
-        self.assertEqual(task['mode'],'friendship')
-        self.assertEqual(self.w.observe(self.now)['purpose']['instructions'],THREAD)
         self.assertNotIn('purpose',self.w.snapshot(self.now))
-        self.w.s['intent']='Position cursor'
-        self.w.s.pop('purpose')
-        task.update(status='blocked',mode='',goal='type a comment',retryCount=45,directed=False)
-        self.w.persist()
-        self.w.db.commit()
-        purpose.restore(self.w)
         self.screen(*drawer('Garbled fragments'))
         obs=self.w.observe(self.now)
         self.assertEqual(obs['purpose']['instructions'],THREAD)
-        self.assertEqual(obs['phoneTask']['mode'],'friendship')
         self.assertEqual(phone_tasks.next_step(obs['phoneTask'],obs['android'])['target'],'back')
         with self.assertRaises(ValueError):
             self.w.begin(dict(action='phone',target='type',input=dict(text='More'),view=self.ui['view']),self.now)
@@ -79,24 +84,9 @@ class Purpose(unittest.TestCase):
         self.screen(*clip('second'))
         self.assertTrue(resident_feed.pending(self.w,self.now))
         self.read('Stop now')
+        self.apply(change='cancel')
         self.assertIsNone(purpose.context(self.w))
         self.assertIsNone(resident_feed.pending(self.w,self.now))
-
-    def test_unrelated(self):
-        self.assign()
-        self.read('Open the clock')
-        self.assertNotIn('dance',str(purpose.context(self.w)))
-        self.assertNotEqual(self.w.s['phoneTask'].get('mode'),'friendship')
-
-    def test_generic(self):
-        s={}
-        purpose.read(s,1,'Practice a routine and make a video')
-        purpose.record(s,'Practice complete',True)
-        purpose.reflect(s,dict(remainingGoal='Make a video'))
-        purpose.read(s,2,'You decide')
-        self.assertEqual(s['purpose']['next'],'Make a video')
-        purpose.reflect(s,dict(remainingGoal=''))
-        self.assertIsNone(s['purpose'])
 
     def test_mirror_and_wrong_draft(self):
         r=dict(kind='comment',text='Nice spin!',typed=True,drawer=True)
@@ -107,96 +97,100 @@ class Purpose(unittest.TestCase):
         self.assertEqual(step('Nice spin!')['target'],'tap')
         self.assertNotIn('target',step('Someone else'))
 
-    def test_new_room_request_breaks_editor_focus_even_after_restart(self):
-        self.assign()
-        self.read('Take a selfie with the ring light')
-        self.assertEqual(self.w.s['phoneTask']['status'],'cancelled')
-        self.w.s['phoneTask'].update(status='active',directed=False,mode='',request=1)
-        self.w.s['purpose']=None
-        purpose.restore(self.w)
-        self.assertEqual(self.w.s['phoneTask']['status'],'cancelled')
-        self.assertTrue(self.w.s['purpose']['lit'])
-        obs=self.w.observe(self.now)
-        obs['available'].pop('text',None)
-        with patch.object(brain,'_complete',return_value=dict(action='wait',target='',intent='',text='')) as call:
-            brain.choose(dict(model='local',slot=False,vision=False,personality=''),obs)
-        ctx=json.loads(call.call_args.args[0]['messages'][1]['content'])
-        self.assertNotIn('android',ctx)
-        self.assertNotIn('phone',ctx['available'])
-        self.assertEqual(ctx['purpose']['instructions'],['Take a selfie with the ring light'])
-        purpose.reflect(self.w.s,dict(remainingGoal=''))
-        self.assertTrue(self.w.s['purpose']['lit'])
+    def test_new_goal_cannot_reuse_the_old_controller(self):
+        old=self.assign()
+        self.read('A little balance practice would be nice')
+        self.assertFalse(brain.routine_allowed(self.w))
+        g=self.apply()
+        self.assertEqual(old['status'],'cancelled')
+        self.assertEqual(purpose.context(self.w)['instructions'],['A little balance practice would be nice'])
+        self.assertEqual(g['next'],'walk')
 
-    def test_feedback_cannot_reactivate_cancelled_work(self):
+    def test_interruption_and_sequence_survive_restart(self):
         self.assign()
-        self.read('Stop now')
+        self.read('Practice balance, then stretch')
+        self.apply(later=[dict(goal='Stretch',suggestions=[])])
         self.screen(*clip())
-        self.read('You decide.')
+        self.read('First check the clock')
+        g=self.apply(change='interrupt',goal='Check clock')
+        self.assertEqual([a['goal'] for a in g['later']],['Practice balance','Stretch'])
+        self.w.persist()
+        self.w.db.commit()
+        w=fixtures.World(self.folder/'room.sqlite',self.now,portrait=True)
+        self.addCleanup(w.db.close)
+        self.assertEqual(purpose.context(w)['later'],['Practice balance','Stretch'])
+        purpose.apply(w.s,self.proposal(change='continue',result='finish'),'',self.now)
+        self.assertEqual(w.s['purpose']['phase'],'plan')
+        self.assertEqual(w.s['purpose']['goal'],'Practice balance')
+        self.assertEqual(w.s['purpose']['history'][-1]['goal'],'Check clock')
+        self.assertEqual(w.s['purpose']['later'][0]['goal'],'Stretch')
+
+    def test_revise_without_rewriting_suggestions_then_recall(self):
+        self.assign()
+        self.read('Practice balance')
+        g=self.apply()
+        purpose.finished(self.w.s,dict(action='walk',target='bench'),'blocked')
+        p=self.proposal(change='continue')
+        self.assertIn('different',purpose.validate(g,p,['walk'],None))
+        self.apply(change='continue',suggestions=[],steps=['Try rug'],result='revise',gap='Bench blocked')
+        self.assertEqual(g['suggestions'],['Try the bench','Then the rug'])
+        purpose.finished(self.w.s,dict(action='pose',target='Balance'),None)
+        self.apply(change='continue',result='finish',checks=[dict(passed=True,evidence='Stable pose')])
         self.assertIsNone(purpose.context(self.w))
-        self.assertNotEqual(self.w.s['phoneTask']['status'],'active')
+        self.screen(*clip())
+        self.read('Balance practice again')
+        history=purpose.context(self.w)['experiences']
+        self.assertIn('Bench blocked',str(history))
+        self.assertIn('pose Balance',str(history))
+        self.assertIn('verified',str(history))
+        self.assertFalse(brain.routine_allowed(self.w))
 
-    def test_rejection_goes_back_to_goal(self):
+    def test_receipt_missing_frame_and_partial_evidence(self):
         self.assign()
-        self.read('Take a selfie with the ring light')
-        self.w.s['last']='Android tap'
-        for _ in range(2):purpose.rejected(self.w.s,dict(action='style_room'))
+        g=self.w.s['purpose']
+        g['tests']=['Subject visible','In focus']
+        self.w.s['last']='Capture accepted'
+        purpose.finished(self.w.s,dict(action='photo',target='rear',id='a'*32),None)
+        self.assertEqual(g['phase'],'plan')
+        p=self.proposal(change='continue',result='finish',checks=[dict(passed=True,evidence='visible')])
+        self.assertTrue(purpose.validate(g,p,[],b'photo'))
+        p['checks'].append(dict(passed=True,evidence='clear'))
+        g['media']['status']='ready'
+        self.assertTrue(purpose.validate(g,p,[],None))
+        g['media']['status']='queued'
+        self.assertTrue(purpose.validate(g,p,[],b'preview'))
+        g['media']['status']='ready'
+        self.assertIsNone(purpose.validate(g,p,[],b'photo'))
+
+    def test_review_can_veto_and_sees_output(self):
+        self.assign()
         obs=self.w.observe(self.now)
-        obs['available'].pop('text',None)
-        obs['available'].update(ring_light=['set','mount'],photo=['front','rear'])
-        with patch.object(brain,'_complete',return_value=dict(action='ring_light',target='set',on=True)) as call:
-            brain.choose(dict(model='local',slot=False,vision=False,personality=''),obs)
-        ctx=json.loads(call.call_args.args[0]['messages'][1]['content'])
-        self.assertEqual(ctx['purpose']['avoid'],'style_room')
-        self.assertIn('ring_light',ctx['purpose']['tools'])
-        self.assertNotIn('style_room',ctx['available'])
-        self.assertEqual(ctx['available']['photo'],['front'])
-        self.assertNotIn('make friends',str(ctx['conversation']))
+        g=obs['purpose']
+        g.update(attempts=1,tests=['Face visible'],media=dict(status='ready'))
+        p=self.proposal(change='continue',result='finish',checks=[dict(passed=True,evidence='visible')])
+        with patch.object(brain,'_complete',side_effect=[p,dict(approve=False,condition='Blank wall')]) as call:
+            result=brain.deliberate(dict(model='local',slot=False),obs,None,b'frame')
+        self.assertFalse(result[1])
+        self.assertEqual(call.call_count,2)
+        for req in call.call_args_list:
+            self.assertEqual(req.args[0]['messages'][1]['content'][-1]['type'],'image_url')
 
-    def test_question_preserves_outstanding_goal(self):
+    def test_feedback_reopens_but_cancellation_does_not(self):
         self.assign()
-        self.read('Take a selfie with the ring light')
-        self.screen(*clip())
-        self.read('Why did you move your mirror?')
-        self.assertTrue(self.w.s['purpose']['lit'])
-        self.assertEqual(purpose.context(self.w)['instructions'],['Take a selfie with the ring light'])
-        self.screen(*clip())
-        self.read('Cancel that')
-        self.assertIsNone(self.w.s['purpose'])
+        self.apply(change='continue',result='finish')
+        self.read('That missed my point')
+        g=self.apply(change='refine',gap='wrong subject')
+        self.assertEqual(g['attempts'],0)
+        self.assertEqual(purpose.context(self.w)['instructions'][-1],'That missed my point')
+        self.apply(change='cancel')
+        purpose.read(self.w.s,99)
+        self.assertTrue(purpose.validate(self.w.s['purpose'],self.proposal(change='refine'),['walk'],None))
 
-    def test_photo_evidence(self):
-        row=(1,'Take a selfie with the ring light',10)
-        for i,(lens,on) in enumerate([('rear',True),('front',False),('front',True)]):
-            recipe=dict(kind='photo',lens=lens,state=dict(ringLight=dict(on=on,brightness=65)))
-            self.w.db.execute("INSERT INTO renders(id,created,recipe,status) VALUES(?,?,?,?)",
-                              (str(i),11+i,json.dumps(recipe),'queued'))
-            self.assertEqual(purpose.captured(self.w,row),i==2)
-
-    def test_no_empty_light_action(self):
-        state=dict(ringLight=dict(on=False,brightness=65))
-        action=dict(action='ring_light',target='set')
-        self.assertIs(purpose.resolve_settings(state,action),action)
-        purpose.read(state,1,'Take a selfie with the ring light')
-        self.assertTrue(purpose.resolve_settings(state,action)['on'])
-        state['ringLight']['on']=True
-        with self.assertRaises(ValueError):purpose.resolve_settings(state,action)
-        self.assertEqual(purpose.resolve_settings(state,dict(action,brightness=50))['brightness'],50)
-
-    def test_correction_does_not_replace_the_requested_outcome(self):
+    def test_aside_and_append(self):
         self.assign()
-        self.read('Take a selfie with the ring light')
-        self.screen(*clip())
-        self.read('Why did you move the mirror?')
-        self.screen(*clip())
-        self.read('That was a photo of a wall. You were supposed to use the ring light.')
-        self.assertTrue(self.w.s['purpose']['lit'])
-        self.assertEqual(len(purpose.context(self.w)['instructions']),2)
-        self.w.s.pop('reviewedCorrections',None)
-        self.w.s['purpose']=None
-        purpose.restore(self.w)
-        self.assertTrue(self.w.s['purpose']['lit'])
-
-    def test_decoder_emits_move_fields_on_set(self):
-        state=dict(ringLight=dict(on=False,brightness=65))
-        purpose.read(state,1,'Take a selfie with the ring light')
-        action=dict(action='ring_light',target='set',on=True,brightness=65,support='floor',x=1,z=1)
-        self.assertEqual(purpose.resolve_settings(state,action),dict(action='ring_light',target='set',on=True,brightness=65))
+        self.read('How are you?')
+        g=self.apply(change='aside')
+        self.assertEqual(g['goal'],'Build friendships')
+        self.apply(change='append',later=[dict(goal='Practice',suggestions=['Stretch'])])
+        self.assertEqual(g['later'][0]['goal'],'Practice')
+        self.assertEqual(g['goal'],'Build friendships')

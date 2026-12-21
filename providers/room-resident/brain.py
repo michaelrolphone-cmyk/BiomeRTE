@@ -79,7 +79,7 @@ def _compact_decision(body):
     prompt=guide['content']
     parts=user['content']
     state=json.loads(parts[0]['text'] if isinstance(parts,list) else parts)
-    for key in ('objectNames','ringLightGuide','expressionNames','graspSkills','wardrobe'):
+    for key in ('objectNames','expressionNames','graspSkills','wardrobe'):
         state.pop(key,None)
     for key,n in [('recent',4),('conversation',5),('memories',3)]:
         if key in state:state[key]=state[key][-n:] if key!='memories' else state[key][:n]
@@ -398,48 +398,7 @@ def screen_uri(screen):
     return 'data:'+mime+';base64,'+base64.b64encode(screen).decode()
 
 
-def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
-    objective=observation.get('phoneTask') or {}
-    if (observation.get('purpose') or {}).get('priority') and not observation.get('unread'):
-        # Do not let an unrelated app screenshot or editor own this decision.
-        observation=dict(observation,available=dict(observation['available']))
-        observation['available'].pop('phone',None)
-        observation.pop('android',None)
-        observation.pop('appGuidance',None)
-        # Keep the local model focused on the current request. Previous chat and
-        # rejected actions otherwise dominate the small model's decision.
-        if not reply_due(observation):
-            observation['conversation']=[m for m in observation.get('conversation',[])
-                                         if m.get('from')=='owner' and m.get('id')==observation.get('ownerReadThrough')]
-            observation['intent']=observation['purpose']['instructions'][-1][:220]
-            observation['recent']=observation['purpose']['recentOutcomes']
-            if observation['purpose'].get('needed') and 'ring_light' in observation['available']:
-                # The resident still chooses lighting, positioning and timing.
-                # An unrelated prop or editor cannot satisfy a camera request.
-                observation['available']={k:v for k,v in observation['available'].items()
-                    if k in ('ring_light','pick_up','photo','walk','stand','sit','express','pose','wait','look','unmount')}
-                if 'photo' in observation['available']:
-                    observation['available']['photo']=['front']
-                observation['conversation']=[]
-                observation['memories']=[]
-                observation['last']=observation['purpose']['recentOutcomes'][-1:] or ['Check current lighting']
-                observation['purpose'].pop('remainingEstimate',None)
-                eyes=photo=None
-                observation['purpose']=dict(observation['purpose'],tools={
-                    'ring_light':'target set, on true, brightness 1 to 100 for the portable light. Mount optional.',
-                    'photo':'target front is the selfie shutter. A handheld phone also works.'})
-        screen=None
-    reply=reply_due(observation)
-    focused=not reply and objective.get('status')=='active' and not observation.get('unread') and 'phone' in observation['available']
-    # A new, acknowledged room request can interrupt a previous Android
-    # objective. Leave that objective intact for the next device observation.
-    owner_read=observation.get('ownerReadThrough',observation.get('readThrough'))
-    if not focused or objective.get('request', 0) != owner_read:
-        directed=directed_movement(observation)
-        if directed: return directed
-    if focused:
-        step=tasks.next_step(objective,observation.get('android'))
-        if step and step['target'] in observation['available'].get(step['action'],()):return step
+def model_access(config):
     runtime=SHARE/'biome-model-runtime'
     model=config['model']
     slot=nullcontext(model)
@@ -450,6 +409,70 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     headers={'Content-Type':'application/json'}
     token=SHARE/'biome-lmstudio/api-token'
     if token.is_file(): headers['Authorization']='Bearer '+token.read_text().strip()
+    return slot,headers
+
+
+def deliberate(config,obs,service,frame):
+    g=obs['purpose']
+    actions=list(obs['available'])
+    t=obs.get('phoneTask') or {}
+    if obs.get('routine'):
+        actions=[a for a in actions if a not in ('phone','phone_result')]+['routine']
+    if obs.get('feedChoice'):actions.append('feed_choice')
+    state={k:obs[k] for k in ('purpose','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
+          'room','energy','localTime','last','appGuidance','latestMedia','online','available') if k in obs}
+    state.update(actions=actions,memories=obs.get('memories',[])[:4],
+                 phone={k:t[k] for k in ('status','step','goal','attempts','request') if k in t},
+                 persona=str(config.get('personality',''))[:500])
+    ui=obs.get('android') or {}
+    if ui and not ui.get('sensitive'):
+        state['device']=dict(package=ui.get('package'),nodes=[n.get('label','')[:70] for n in ui.get('nodes',[])[:20]])
+    images=[]
+    if frame:
+        uri='data:image/jpeg;base64,'+base64.b64encode(frame).decode()
+        images=[dict(type='text',text='Output of the recorded attempt, not a live view.'),
+                dict(type='image_url',image_url=dict(url=uri))]
+    slot,headers=model_access(config)
+    with slot as instance:
+        def ask(name,guide,spec,tokens):
+            body=dict(model=instance,temperature=.2,max_tokens=tokens,stream=False,reasoning_effort='none',
+                      response_format=dict(type='json_schema',json_schema=dict(name=name,schema=spec)))
+            return _infer(body,headers,guide,state,name,service,images)
+        p=ask('plan',purpose.PLAN,purpose.plan_schema(actions,g['incoming']),650)
+        issue=purpose.validate(g,p,actions,frame)
+        if issue:return p,False,issue
+        if p['change']=='cancel':return p,True,'Owner stopped work'
+        state['proposal']=p
+        review=ask('preflight',purpose.CHECK,purpose.CHECK_SCHEMA,120)
+        return p,review['approve'] is True,review['condition']
+
+
+def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
+    objective=observation.get('phoneTask') or {}
+    plan=observation.get('purpose') or {}
+    if plan.get('phase')=='act' and plan['next']=='feed_choice' and not observation.get('feedChoice'):
+        raise ValueError('Clip changed before the decision')
+    if plan.get('phase')=='act' and plan['next']!='feed_choice':
+        action=plan['next']
+        if action not in observation['available']:raise ValueError('Planned action no longer available')
+        observation=dict(observation,available={action:observation['available'][action]})
+        if action not in ('phone','phone_result'):
+            screen=None
+            observation.pop('android',None)
+            observation.pop('phoneTask',None)
+            objective={}
+    reply=reply_due(observation) and not observation.get('feedChoice')
+    focused=not reply and objective.get('status')=='active' and not observation.get('unread') and 'phone' in observation['available']
+    # A new, acknowledged room request can interrupt a previous Android
+    # objective. Leave that objective intact for the next device observation.
+    owner_read=observation.get('ownerReadThrough',observation.get('readThrough'))
+    if not plan and (not focused or objective.get('request', 0) != owner_read):
+        directed=directed_movement(observation)
+        if directed: return directed
+    if focused and not observation.get("feedChoice"):
+        step=tasks.next_step(objective,observation.get('android'))
+        if step and step['target'] in observation['available'].get(step['action'],()):return step
+    slot,headers=model_access(config)
     if reply:
         context={k:observation[k] for k in (*APPEARANCE,'intent','last','localTime') if k in observation}
         context.update(purpose=observation.get('purpose'),persona=str(config.get('personality',''))[:1000],
@@ -504,11 +527,6 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
                 verb for verb in observation['available']['phone'] if verb not in ('store','install')])
         observation['available']={k:v for k,v in observation['available'].items()
                                   if k in ('phone','phone_result','wait')}
-    if (observation.get('purpose') or {}).get('avoid'):
-        rejected=observation['purpose']['avoid']
-        options=observation['available']
-        if rejected in options and len(options)>1 and rejected not in ('phone','read','phone_result','wait','ring_light'):
-            observation=dict(observation,available={k:v for k,v in options.items() if k!=rejected})
     content=[]
     if config['vision'] and eyes:
         for frame in [eyes,photo]:
@@ -558,7 +576,7 @@ Example {"action":"ring_light","target":"set","on":true,"height":46,"tilt":0,"br
 Target mount clips your phone in the ring. Walk into the light before taking a hands-free front photo or video. Its camera stays aimed where you set it. Target unmount returns the phone to your hand for messaging and apps. Check last before assuming a setup worked. Turn the light off when finished."""
     if 'photo' in actions:
         guide+="""
-Use action photo with target front for a selfie. Use target rear for the view in front of you or a mirror photo. To record a silent movie, choose action video, target front or rear and seconds from 1 to 30. Example {"action":"video","target":"front","seconds":4,"intent":"Record a selfie clip","text":""}. Both use your Room camera directly, no need to open another app. Only one capture per request. The preview is immediate. The high quality version renders separately. latestMedia describes the latest successful shutter. A text with attach true shares the latest capture in the private thread, including a video when ready. Do not retake it while the high quality render is pending or claim it has finished until status is ready."""
+Use action photo with target front for a selfie. Use target rear for the view in front of you or a mirror photo. To record a silent movie, choose action video, target front or rear and seconds from 1 to 30. Example {"action":"video","target":"front","seconds":4,"intent":"Record a selfie clip","text":""}. Both use your Room camera directly, no need to open another app. Check the actual result before deciding whether to retry. The preview is immediate. The high quality version renders separately. latestMedia describes the latest successful shutter. A text with attach true shares the latest capture in the private thread, including a video when ready. Do not retake it while the high quality render is pending or claim it has finished until status is ready."""
     if 'pose' in actions and observation.get('portrait'):
         schema['properties']['joints']=performance.JOINT_SCHEMA
         guide+="""
@@ -622,23 +640,6 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                         'use your own chosen virtual identity, never the account owner’s personal details. '
                         'Choose a short plain ASCII username, display name or bio within the indicated length. '
                         'An unavailable name needs a different variant. Do not open the post creator.')
-    if (observation.get('purpose') or {}).get('needed') and not observation.get('unread'):
-        guide=purpose.GUIDE+''' You are framing your own selfie. Choose one useful action from available.
-Use the actual ringLight.on and brightness. A mirror is unnecessary. The portable light uses
-action ring_light, target set, on true and your chosen brightness. A front photo uses action
-photo, target front. Use the phone in hand or mounted. Wait only if a sensor is unavailable.
-Choose your expression and framing, avoid repeating setup, and finish with one confirmed shot.
-Return JSON with action, target, intent, text (empty), remainingGoal and relevant input fields.'''
-    if observation.get('purpose'):
-        if observation['purpose'].get('needed') and 'ring_light' in actions:
-            schema['required'].append('on')
-            schema['properties'].pop('support',None)
-            if observation['purpose'].get('lightReady') and 'photo' in actions:
-                guide+=' Light is already on. Use the front camera now if framing is ready.'
-            guide+=' Include on as the desired ring light power state. For a lit selfie use true.'
-        schema['properties']['remainingGoal']={'type':'string'}
-        schema['required'].append('remainingGoal')
-        guide+=' Give remainingGoal, the specific owner outcome still missing, under 180 characters. Leave empty only if observed results cover everything or this is just chat. Do not include personal details.'
     with slot as instance:
         if focused and objective.get('mode')=='profile_setup' and fields:
             ui=observation['android']
@@ -673,7 +674,6 @@ Return JSON with action, target, intent, text (empty), remainingGoal and relevan
         if focused:
             correction=tasks.tiktok.feed.discovery_step(objective,observation.get('android'),decision)
             if correction and correction['target'] in observation['available']['phone']:
-                if 'remainingGoal' in decision:correction['remainingGoal']=decision['remainingGoal']
                 return correction
         action=decision.get('action')
         if focused and action not in actions:raise ValueError('Continue the current phone task first')
@@ -781,6 +781,13 @@ def comfort_turn(service,now):
     return w.comfort_turn(now)
 
 
+def routine_allowed(w):
+    g=w.s.get('purpose')
+    t=w.s.get('phoneTask') or {}
+    return (not g or w.latest()>w.s['readThrough'] or t.get('viewer') or
+            bool(g and g['phase']=='act' and g['next']=='routine'))
+
+
 def shortcuts(service):
     while not service.stop.wait(.25):
         # A solver or cycle error here must never block an Android routine.
@@ -790,7 +797,9 @@ def shortcuts(service):
         except Exception as exc:
             print('Clothing adjustment deferred',type(exc).__name__,flush=True)
         try:
-            with service.world.lock:routine_turn(service,time.time())
+            with service.world.lock:
+                if routine_allowed(service.world):
+                    routine_turn(service,time.time())
         except Exception as exc:
             w=service.world
             with w.lock,w.db:
@@ -806,7 +815,8 @@ def shortcuts(service):
 
 def task_version(world):
     task=world.s.get('phoneTask') or {}
-    return task.get('id'),task.get('status'),task.get('updated')
+    g=world.s.get('purpose') or {}
+    return task.get('id'),task.get('status'),task.get('updated'),g.get('revision'),world.s.get('roomRevision')
 
 
 def loop(service):
@@ -820,24 +830,34 @@ def loop(service):
     epoch=-1
     last_error=''
     while not service.stop.wait(.35):
-        replying=False
+        replying=planning=False
         try:
             now=time.time()
             with world.lock:
-                if world.s['paused'] or world.s['activity'] or quick_work(world,now): continue
+                if world.s['paused'] or world.s['activity'] or (routine_allowed(world) and quick_work(world,now)): continue
                 comfort_turn(service,now)
                 if (epoch==service.epoch and now<next_turn and
                         world.latest()==seen and online==world.online(now)): continue
                 if world.device.await_next and world.device.current(now): continue
                 task=world.s.get('phoneTask') or {}
-                if task.get('proof') and world.latest()<=world.s['readThrough']: continue
+                if task.get('proof') and not (world.s.get('purpose') or {}).get('incoming') and world.latest()<=world.s['readThrough']: continue
                 if not service.cycle.ready(world): continue
                 config=read_config(service.data)
                 world.followup_seconds=max(0,float(config['followup_seconds']))
                 seen=world.latest()
+                current=world.s.get('purpose') or {}
+                if seen==world.s['readThrough'] and (not current or current['phase'] in ('done','cancelled')):
+                    autonomous=purpose.fresh()
+                    prior=current if current.get('ids') else current.get('previous')
+                    if prior:autonomous['previous']=prior
+                    world.s['purpose']=autonomous
                 obs=world.observe(now)
+                g=obs.get('purpose') or {}
+                planning=g.get('phase')=='plan'
+                frame=purpose.output(world,service.data,g,config['vision']) if planning else None
+                obs['routine']=bool(task.get('routine') and task.get('status')=='active')
                 feed_choice=resident_feed.pending(world,now) if ('phone' in obs['available']
-                    and not (obs.get('purpose') or {}).get('priority') and not reply_due(obs)) else None
+                    and (planning or g.get('next')=='feed_choice')) else None
                 if reply_due(obs):
                     obs['lastFeedExperience']=resident_feed.recall(world.vault,{})['experience'][:2]
                 if feed_choice:
@@ -858,15 +878,32 @@ def loop(service):
                 obs['wardrobe']=config['wardrobe']
             service.brain.update(status='thinking',model=config['model'],vision=bool(eyes and config['vision']))
             replying=reply_due(obs)
-            decision=choose(config,obs,eyes,latest[0] if latest and world.s['phoneHeld'] and not screen else None,screen,
-                            service=service)
+            if not planning and g.get('next')=='routine':
+                raise ValueError('Routine is no longer ready')
+            if planning:
+                proposal,approved,condition=deliberate(config,obs,service,frame)
+            else:
+                decision=choose(config,obs,eyes,latest[0] if latest and world.s['phoneHeld'] and not screen else None,
+                                screen,service=service)
             now=time.time()
             with world.lock:
                 if (epoch!=service.epoch or world.s['paused'] or seen!=world.latest() or world.s['activity']
-                        or quick_work(world,now)):
+                        or (routine_allowed(world) and quick_work(world,now))):
                     service.brain['status']='ready'
                     continue
                 if goal_state!=task_version(world):continue
+                if planning:
+                    with world.db:
+                        if approved:purpose.apply(world.s,proposal,condition,now,world.vault)
+                        else:purpose.rejected(world.s,dict(action=proposal.get('next')),condition)
+                        world.persist()
+                    failures=0
+                    last_error=''
+                    service.brain.update(status='ready',lastTurn=now)
+                    next_turn=now+(1 if approved else 3)
+                    continue
+                if g and decision.get('action')!=g.get('next'):
+                    raise ValueError('Decision no longer matches the checked step')
                 if feed_choice and decision.get('action')=='feed_choice':
                     with world.db:
                         resident_feed.apply_choice(world,now,feed_choice,decision['choice'])
@@ -881,13 +918,7 @@ def loop(service):
                         decision['view']=android.decision_view(device,ui,decision)
                     elif decision.get('target')=='complete' and (not ui or not device or ui['view']!=device['view']):
                         raise ValueError('View changed. Check the result again.')
-                try:
-                    world.begin(decision,now)
-                except ValueError:
-                    if not world.s['activity'] and world.s.get('purpose'):
-                        purpose.rejected(world.s,decision)
-                        with world.db:world.persist()
-                    raise
+                world.begin(decision,now)
                 if replying and decision.get('feedFeedback'):
                     with world.db:
                         resident_feed.learn_feedback(world.vault,obs['conversation'][-1],decision['feedFeedback'],now)
@@ -911,7 +942,12 @@ def loop(service):
             service.brain.update(status='retry',error=last_error,failures=failures)
             with world.lock,world.db:
                 task=world.s.get('phoneTask')
-                if not replying and task and not task.get('routine') and task['status']=='active' and isinstance(e,ValueError) and not world.s['activity']:
+                if (not planning and isinstance(e,ValueError) and not world.s['activity']
+                        and (world.s.get('purpose') or {}).get('phase')=='act'
+                        and epoch==service.epoch and seen==world.latest() and goal_state==task_version(world)):
+                    purpose.rejected(world.s,dict(action=g.get('next')),str(e))
+                    world.persist()
+                if not planning and not replying and task and not task.get('routine') and task['status']=='active' and isinstance(e,ValueError) and not world.s['activity']:
                     tasks.failure(task,time.time(),'The phone step could not be verified. Check the current screen.')
                     tasks.learn(task,world.vault,time.time())
                     world.persist()

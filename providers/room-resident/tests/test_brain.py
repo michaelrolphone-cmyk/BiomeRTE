@@ -167,6 +167,7 @@ class AppearanceTest(unittest.TestCase):
                                     fabric=[],eye_revision=None)
                 svc.stop.wait.side_effect=[False,True]
                 step=dict(action='walk',target='rug',intent='Practice',text='')
+                w.s['purpose']=dict(brain.purpose.fresh(),phase='act',next='walk',goal='Practice')
                 with patch.object(brain,'SHARE',data),patch.object(brain.time,'time',return_value=100.), \
                         patch.object(brain,'_complete',return_value=step) as model:
                     brain.loop(svc)

@@ -722,7 +722,6 @@ class World:
         with self.lock,self.db:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
-            d=purpose.resolve_settings(s,d)
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='prefer_fit':
@@ -733,10 +732,6 @@ class World:
                     raise ValueError('already sent that message')
             if a['action']=='text' and d.get('attach') and not s['photoId']:
                 raise ValueError('take a photo before attaching one')
-            if a['action']=='photo' and (s.get('purpose') or {}).get('selfie'):
-                light=s.get('ringLight') or {}
-                if a['target']!='front' or s['purpose']['lit'] and not (light.get('on') and light.get('brightness')):
-                    raise ValueError('Check the requested lighting and use the front camera')
             if a['action']=='phone_result':
                 tasks.valid_result(s['phoneTask'],d,self.device.current(now))
             if a['action']=='phone':
@@ -772,7 +767,6 @@ class World:
                 a['limitedPose']=True
             tasks.begin(s,d,a,self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
-            purpose.reflect(s,d)
             s['turns']+=1
             s['activity']=a
             self.fit.tick(s,now)  # A new grasp or support pose takes priority.
@@ -856,8 +850,7 @@ class World:
                         body=owner_note['body']
                         if named or app_notes.REFERENCE.search(body) or app_notes.APP_LESSON.search(body):
                             saved=app_notes.teach(self.vault,body,pkg,now)
-                    if not saved:
-                        purpose.read(s,owner_note['id'],owner_note['body'])
+                    purpose.read(s,owner_note['id'])
                 old=s.get('phoneTask') or {}
                 if (old.get('kind')=='install' and old.get('status') in ('active','blocked','waiting')
                         and not old.get('viewer')):
@@ -868,32 +861,10 @@ class World:
                     if old.get('package') in apps:
                         tasks.update(old,now,'done','Installed package verified')
                         old.pop('proof',None)
-                prior=old.get('resumeFeed') or old
-                if (purpose.aside(incoming['body']) or purpose.correction(incoming['body'])) and s.get('purpose') and len(s['purpose']['ids'])>1:
-                    if prior.get('mode')=='friendship':s['phoneTask']=prior
-                elif (s.get('purpose') or {}).get('social') and (not saved or prior.get('mode')=='friendship'):
-                    # A refinement changes the criteria, not the goal or authority.
-                    if (prior.get('mode')=='friendship' and prior.get('status') in ('active','blocked')
-                            and prior.get('request') in s['purpose']['ids']):
-                        s['phoneTask']=prior
-                    else:
-                        social=tasks.fresh(now,'Make friends on TikTok through shared interests',
-                                           request=s['purpose']['ids'][0])
-                        social.update(mode='friendship',directed=True)
-                        s['phoneTask']=social
-                elif not saved and purpose.interrupt(s,incoming['id'],incoming['body'],now):
-                    pass
-                elif not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                if not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
                     s['phoneTask']=request_state.get('phoneTask')
                     tasks.learn(s.get('phoneTask'),self.vault,now)
-                elif not saved and prior.get('mode')=='friendship':
-                    tasks.update(prior,now,'cancelled','Owner changed the subject')
-                    prior.pop('proof',None)
-                    s['phoneTask']=prior
-        elif s.get('purpose'):
-            if error:purpose.record(s,a['action']+' failed; reconsider')
-            elif a['action'] not in ('phone','phone_result','text','memory'):
-                purpose.record(s,s['last'],a['action'] not in ('wait','look','sleep','walk'))
+        purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):
             purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
@@ -1069,8 +1040,6 @@ class World:
             self.tick(now)
             dev=self.device
             dev.update(data,now)
-            if not self.s['paused'] and self.latest()==self.s['readThrough']:
-                if purpose.update_phone(self.s,self.s.get('phoneTask'),now):self.persist()
             a=self.s['activity']
             t=self.s.get('phoneTask')
             stale=(t and t['status']=='blocked' and
@@ -1163,9 +1132,6 @@ class World:
                     if source=='renderer' and a.get('recipe'):
                         roll.enqueue(self.db,uid,now,a['recipe'])
                     self.s.update(photoId=uid,photoSource=source)
-                    if k=='photo' and (self.s.get('purpose') or {}).get('selfie'):
-                        self.s['purpose']=None
-                        self.s['intent']='Photo captured; do not repeat the shutter'
                     self.db.execute('''DELETE FROM photos WHERE id != ? AND id NOT IN
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))

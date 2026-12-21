@@ -72,8 +72,6 @@ def apply_choice(w,now,seen,result):
     if not current or any(current[k]!=seen[k] for k in ('item','package')):return False
     s=w.s
     s['reviewedClips']=(s.get('reviewedClips',[])+[seen['item']])[-128:]
-    goal=s.get('purpose')
-    if goal and goal['social']:goal['reviews']+=1
     queue=[]
     for kind in ('like','follow','comment'):
         if kind not in current['controls'] or kind not in seen['controls']:continue
@@ -93,7 +91,7 @@ def apply_choice(w,now,seen,result):
         queue.append(r)
     summary=', '.join(r['kind'] for r in queue) or 'skip'
     w.journal(now,'For You decision · '+summary)
-    purpose.record(s,'Considered clip: '+summary+' (decision only)',True)
+    purpose.record(s,'Considered clip: '+summary+' (decision only)')
     reason=result.get('reason')
     reason=' '.join(reason.split())[:155] if isinstance(reason,str) else ''
     if '@' in reason or '://' in reason:reason=''
