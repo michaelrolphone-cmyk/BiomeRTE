@@ -37,7 +37,10 @@ async function start(){
       key=(await r.json()).key;localStorage.setItem('paired',key);
     }
     s=await (await api('/api/state')).json();
-  }catch{return showLogin('Could not open this room.')}
+  }catch{
+    if(source){setTimeout(start,1000);return}
+    return showLogin('Could not open this room.')
+  }
   $('#login').hidden=true;
   sessionStorage.setItem(role,key);$('#unlock').reset();
   if(!source){
@@ -726,6 +729,52 @@ async function readLive(reader,receive){
     buf=b.slice(pos);
   }
 }
+// The renderer can be loading the private model even when the connection is
+// healthy. The small rig uses only live motion, never a private phone texture.
+function makeMotionPreview(world,image){
+  const canvas=document.createElement('canvas');
+  canvas.id='motion-preview';canvas.dataset.lite='1';canvas.hidden=true;
+  const renderer=new T.WebGLRenderer({canvas,antialias:false,alpha:false});
+  const scene=new T.Scene();
+  scene.background=new T.Color(0x35292a);
+  const room=buildBedroom(scene,renderer),body=buildBody(scene,{preview:s.silk||!!s.portraitDigest});
+  if(s.silk||s.portraitDigest)room.usePrivateWardrobe('Portrait');
+  const silver=new T.MeshBasicMaterial({color:0x9caab1});
+  for(const m of room.mirrors){m.material=silver;m.onBeforeRender=()=>{}}
+  const cam=new T.PerspectiveCamera(43,1,.03,65);
+  const eyes=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
+  body.eyes.add(eyes);body.phone.add(phone);phone.position.set(-.023,.057,-.008);
+  for(const name of ['pointerdown','pointerup','pointermove','pointercancel','lostpointercapture','wheel']){
+    canvas['on'+name]=image['on'+name];
+  }
+  world.prepend(canvas);
+  return {canvas,draw(motion,[yaw,pitch,zoom,aspect]){
+    const state={...s,target:undefined,...motion};
+    body.update(state,state.clock);room.update(state,state.clock);
+    const eye=lens==='eyes',selfie=lens==='phone',follow=lens==='follow';
+    const camera=eye?eyes:selfie?phone:cam;
+    if(selfie){setLens(phone,body,state);aspect=phone.aspect}
+    if(eye)aspect=eyes.aspect;
+    if(camera===cam){
+      const at=new T.Vector3(0,1.08,-.25);
+      if(follow){
+        body.eyes.getWorldPosition(at);at.y-=.43;
+        const bearing=state.z<-.95?.45:state.x>1.1?.35:state.yaw;
+        cam.position.set(Math.sin(bearing),.13,Math.cos(bearing)).multiplyScalar(2.2).add(at);
+      }else cam.position.set(-.67,2.88,Math.max(5.95,7.12/aspect));
+      const p=new T.Spherical().setFromVector3(cam.position.sub(at));
+      p.theta+=yaw;
+      p.phi=T.MathUtils.clamp(p.phi-pitch,follow?.35:.01,follow?1.69:1.53);
+      const max=follow?5:11;
+      p.radius=T.MathUtils.clamp(Math.min(max,p.radius)/zoom,follow?.52:1.5,max);
+      cam.position.setFromSpherical(p).add(at);cam.lookAt(at);
+      cam.fov=follow?39:43;cam.aspect=aspect;cam.updateProjectionMatrix();
+    }
+    const w=Math.round(384*Math.min(aspect,1)),h=Math.round(384/Math.max(aspect,1));
+    if(w!==canvas.width||h!==canvas.height)renderer.setSize(w,h,false);
+    renderer.render(scene,camera);
+  }};
+}
 async function observeRoom(){
   if(source||observing)return;
   observing=true;
@@ -742,7 +791,40 @@ async function observeRoom(){
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
   let generation,texture,revision,deadline,shownAt,after,staleTimer;
+  let preview,previewRev,motionTimer,drawJob,motion,failed=false;
+  function hideMotion(){
+    if(drawJob)cancelAnimationFrame(drawJob);
+    drawJob=motion=previewRev=undefined;
+    clearTimeout(motionTimer);
+    if(preview)preview.canvas.hidden=true;
+  }
+  function previewMotion(m){
+    if(failed||typeof window==='undefined'||!window.WebGL2RenderingContext)return;
+    motion=m;
+    if(drawJob)return;
+    drawJob=requestAnimationFrame(()=>{
+      drawJob=undefined;
+      if(document.hidden||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
+      try{
+        preview??=makeMotionPreview(world,image);
+        preview.draw(motion.motion,requestedPose());
+        if(frame)clearFrame(false);
+        previewRev=s.roomRevision;
+        if(preview.canvas.hidden){
+          preview.canvas.hidden=false;
+          sceneStatus('Motion preview');
+        }
+        clearTimeout(motionTimer);
+        motionTimer=setTimeout(waiting,3200);
+      }catch{
+        failed=true;
+        hideMotion();
+        if(!frame)sceneStatus('Waiting for a fresh frame…');
+      }
+    });
+  }
   function clearFrame(invalidate=true){
+    if(invalidate)hideMotion();
     clearTimeout(deadline);
     clearTimeout(staleTimer);
     generation=texture=revision=after=undefined;
@@ -769,7 +851,7 @@ async function observeRoom(){
   }
   // A slow JPEG is not a disconnect. Keep the current camera on screen
   // while suspending picking. Never hold it through a privacy change.
-  refreshRig=()=>{if(frame&&!safe())waiting()};
+  refreshRig=()=>{if((frame&&!safe())||(previewRev&&previewRev!==s.roomRevision))waiting()};
   function gap(id,view,ack){
     if(!frame)return;
     if(!generation||id!==generation||view!==texture||!safe())return waiting();
@@ -803,7 +885,7 @@ async function observeRoom(){
   }
   image.onpointerdown=e=>{
     if(!movable()||fingers.size>=2)return;
-    image.setPointerCapture(e.pointerId);
+    (e.currentTarget||image).setPointerCapture(e.pointerId);
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
   };
   image.onpointermove=e=>{
@@ -813,9 +895,9 @@ async function observeRoom(){
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(before)zoom=clamp(zoom*distance()/before,.4,3);
     else{
-      yaw-=(e.clientX-last.x)*Math.PI*2/image.clientWidth;
+      yaw-=(e.clientX-last.x)*Math.PI*2/(e.currentTarget||image).clientWidth;
       yaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));
-      pitch=clamp(pitch+(e.clientY-last.y)*Math.PI/image.clientHeight,-1.5,1.5);
+      pitch=clamp(pitch+(e.clientY-last.y)*Math.PI/(e.currentTarget||image).clientHeight,-1.5,1.5);
     }
   };
   image.onpointerup=image.onpointercancel=image.onlostpointercapture=e=>fingers.delete(e.pointerId);
@@ -829,6 +911,7 @@ async function observeRoom(){
     if(document.hidden)clearFrame();else waiting();
   });
   function present(next,decoded,id,view,requestedRevision,pose,cursor){
+    hideMotion();
     const old=frame;
     frame=next;
     generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
@@ -893,6 +976,7 @@ async function observeRoom(){
         if(m.waiting){
           if(!m.id){pending=null;if(frame)waiting()}
           else if(!m.current)gap(m.id,m.view,m);
+          if(m.motion)previewMotion(m);
           return;
         }
         pending=packet;
@@ -942,7 +1026,7 @@ async function observeRoom(){
       return false;
     }finally{
       clearInterval(interval);document.removeEventListener('visibilitychange',stop);stop();
-      if(texture)waiting();
+      if(texture||previewRev||drawJob)waiting();
       else if(frame)fit.frameGap();
     }
   }

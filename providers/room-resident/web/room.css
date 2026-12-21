@@ -5,7 +5,7 @@ header,.tabs,nav,#compose,.caption{display:flex;align-items:center}header{paddin
 h1{font:normal 28px/1.1 Georgia,serif;letter-spacing:-1px}#time{margin-left:auto;color:var(--quiet);font-variant-numeric:tabular-nums}.mark{display:inline-block;flex:none;width:22px;height:29px;background:linear-gradient(90deg,#d88959, var(--peach));border-radius:17px 17px 2px 2px;box-shadow:inset 0 -8px 0 #bd7154}
 #workspace{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(330px,26vw,430px)}
 #world{position:relative;overflow:hidden;background:#31282b}canvas{position:absolute;width:100%;height:100%;inset:0;touch-action:none}
-#observer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;user-select:none;-webkit-touch-callout:none}
+#motion-preview,#observer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;user-select:none;-webkit-touch-callout:none}
 nav,.caption{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;backdrop-filter:blur(14px);background:#271e20c9;border:1px solid #ffffff1f;box-shadow:0 4px 22px #21161c33}
 nav{top:18px;border-radius:16px;gap:4px;padding:4px}nav button{padding:7px 14px;background:none}.caption{bottom:20px;padding:10px 18px;border-radius:18px;gap:12px;pointer-events:none;font-size:14px;max-width:98%}
 #detail{color:var(--quiet)}#action:before,#receipt:before{content:"";display:inline-block;width:7px;height:7px;border-radius:100%;margin:0 9px 2px 0;background:#d4d192}
@@ -49,7 +49,7 @@ aside,#thread,#display{display:flex;flex-direction:column;min-height:0;min-width
 @media(max-width:420px){nav{gap:1px}nav button{padding:6px clamp(5px,2.1vw,9px)}.caption{overflow:hidden}.caption span{overflow:hidden;text-overflow:ellipsis}}
 
 /* Keep the controller usable on narrow screens and during model loading. */
-#observer:not([hidden])~#world-status{inset:54px 12px auto auto;margin:0;padding:4px 10px;border-radius:14px;background:#231f22d9;color:#fff;font-size:12px}
+#motion-preview:not([hidden])~#world-status,#observer:not([hidden])~#world-status{inset:54px 12px auto auto;margin:0;padding:4px 10px;border-radius:14px;background:#231f22d9;color:#fff;font-size:12px}
 #world-status{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--quiet);pointer-events:none}
 #memory,#notes,.note-tools,.phone-status,.tabs{min-width:0}
 #phone-progress{display:flex;align-items:center;gap:8px;color:var(--quiet);font-size:13px}

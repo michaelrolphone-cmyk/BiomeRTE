@@ -19,7 +19,7 @@ const [wood, walnut, cream, shell, clay, metal, gold, moss, ink] =
 const wardrobe = {rose: 0xc45769, sage: 0x5e9f89, indigo: 0x5964a0};
 // Folded widths share a single rail behind the moving glass door. Each pair
 // has a top, a lower garment and a binding colour from the Portrait palette.
-const portrait = {
+export const portrait = {
   Pink:[0xca6f9a,0xd781a3,0xffc0cf], Blush:[0xe8bdb6,0xd8d493,0xd5a19d],
   Berry:[0xa92950,0xe9bbb7,0x861839], Stripe:[0xf7f3e9,0x8099b8,0xaf263c],
   Ivory:[0xf4f2e9,0x283045,0xe4decc], Swim:[0x222341,0x222341,0xdfdceb],

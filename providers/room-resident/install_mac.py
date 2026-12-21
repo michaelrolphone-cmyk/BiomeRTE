@@ -133,7 +133,9 @@ def main():
         Label=NAME, ProgramArguments=[sys.executable, '-B', '-u', str(ROOT/'server.py')],
         WorkingDirectory=str(ROOT), EnvironmentVariables=dict(
             PATH='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'),
-        RunAtLoad=True, KeepAlive=True, ThrottleInterval=15, ProcessType='Background',
+        # The resident launches Chrome for interactive live video. Background
+        # scheduling also throttles the renderer and its GPU helpers.
+        RunAtLoad=True, KeepAlive=True, ThrottleInterval=15,
         StandardOutPath=str(log/'resident.log'), StandardErrorPath=str(log/'resident.err'))
     if agent.exists() and plistlib.loads(agent.read_bytes()).get('Label') != NAME:
         raise RuntimeError('Existing LaunchAgent has a different label')

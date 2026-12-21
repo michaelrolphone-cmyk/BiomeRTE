@@ -21,12 +21,13 @@ from urllib.parse import urlsplit, parse_qs
 
 import appearance
 import brain
+import performance
 from browser_page import owner_page
 import camera_roll as roll
 import studio
 from play_setup import Setup
 from vault import NoteError
-from world import World, OUTFITS, COACH_PREFIXES
+from world import World, OUTFITS, COACH_PREFIXES, sample
 
 HERE=Path(__file__).resolve().parent
 DEFAULT=Path.home()/'.local/share/biome-room/data'
@@ -35,6 +36,17 @@ OBSERVER_LIMITS={'yaw':(-3.142,3.142),'pitch':(-1.5,1.5),'zoom':(.4,3),'aspect':
 
 def camera_pose(controls):
     return [controls[key] for key in OBSERVER_LIMITS]
+
+def live_motion(state):
+    """Sample the body under the world lock. Never send the full state or arbitrary targets."""
+    p=sample(state,state['pauseTime'] if state['paused'] else time.time())
+    fields=('x','z','yaw','clock','distance','moving','progress','action','posture','platform',
+            'outfit','hair','phoneHeld','closetOpen','lamp','hour','makeup','paused','walkSegment')
+    pose={k:p[k] for k in fields if k in p}
+    if ((p['action']=='change' and (p['target'] in OUTFITS or p['target'] in performance.OUTFITS))
+            or (p['action']=='hair' and p['target'] in ('HairBraid','HairLoose'))):
+        pose['target']=p['target']
+    return pose
 
 def token(data,name):
     path=data/(name+'.token')
@@ -499,7 +511,11 @@ class Handler(BaseHTTPRequestHandler):
                         if ctx and not ctx[2] and camera.observer_window==90:
                             meta['stillFor']=max(0,min(15000,int(1000*(90-(now-ctx[0])))))
                     last_context=ctx_key
-                    heartbeat=now+1
+                    if not ctx or now-ctx[0]>=1.5:
+                        if not fresh:meta['motion']=live_motion(w.s)
+                        heartbeat=now+1/7
+                    else:
+                        heartbeat=min(now+1,ctx[0]+1.5)
                 else:
                     meta=None
             if meta is not None:

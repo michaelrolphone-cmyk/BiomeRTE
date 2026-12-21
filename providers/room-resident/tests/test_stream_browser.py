@@ -59,7 +59,11 @@ PROBE = b"""<script>
   form.elements.key.value=__INVITE__;
   form.requestSubmit();
   await until(()=>!document.querySelector('#home').hidden,'pair');
+  const preview=()=>document.querySelector('#motion-preview:not([hidden])');
+  await until(()=>preview()?.offsetHeight && document.querySelector('#world-status').textContent==='Motion preview','no motion preview');
+  check(preview().width<=384 && preview().height<=384,'oversized mobile render');
   await send('room','#ff0000',0);
+  check(!preview(),'preview obscures detailed frame');
   image.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,cancelable:true}));
   await send('zoom','#00ff00',1);
   document.querySelector('[data-view=follow]').click();
@@ -149,7 +153,7 @@ class MobileStream(unittest.TestCase):
                                        '-pubkey','-noout'])
         der = subprocess.check_output(['/usr/bin/openssl','pkey','-pubin','-outform','DER'], input=pub)
         pin = base64.b64encode(hashlib.sha256(der).digest()).decode()
-        with subprocess.Popen([chrome, '--headless=new', '--disable-extensions','--no-first-run',
+        with subprocess.Popen([chrome, '--headless=new', '--enable-unsafe-swiftshader', '--disable-extensions','--no-first-run',
                 '--disable-sync','--user-data-dir='+str(root/'chrome'),
                 '--ignore-certificate-errors-spki-list='+pin, '--window-size=400,760',
                 '--user-agent=Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36',

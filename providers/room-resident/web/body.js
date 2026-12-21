@@ -7,7 +7,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {performTrack,plantTrack} from './motion.js';
 import {fitHands,articulate,postureFor} from './hands.js';
-import {closetPose} from './bedroom.js';
+import {closetPose,portrait} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareLining} from './garments.js';
@@ -81,10 +81,14 @@ const outfits={
   sage:   [0x5e9f89,0xb7a286,0xfcf1d6],
   indigo: [0x5964a0,0x30304c,0xa4c4ed],
 };
-function makeCharacter(parent){
+function makeCharacter(parent,preview){
   const figure=group(parent,'Resident');
   const skin=paint(0xbc7753), cheek=paint(0xc17052), mouth=paint(0x924539), iris=paint(0x312023);
   const hair=paint(0x352127,.65), light=paint(0x583132), white=paint(0xffeee2);
+  if(preview){
+    skin.color.setHex(0xefbd9c);cheek.color.setHex(0xe49781);iris.color.setHex(0x5c7888);
+    hair.color.setHex(0xceaa69);light.color.setHex(0xf5dfad);
+  }
   const top=paint(0xc45769), jeans=paint(0x364158), knit=paint(0xffdfb6), gold=paint(0xeebd65,.27,.75);
   const torso=group(figure,'Trunk'), head=group(figure,'Head'), blink=group(head,'Eyelids');
   // A relaxed long-sleeved pullover with ribbed edges and pendant.
@@ -167,7 +171,7 @@ function makeCharacter(parent){
     limbs.push({s,thigh,shin,foot,upper,lower,hand,index});
   }
   return {figure,torso,head,blink,limbs,skin,style(outfit,makeup){
-    const [a,b,c]=outfits[outfit]||outfits.rose;
+    const [a,b,c]=(preview&&portrait[outfit])||outfits[outfit]||outfits.rose;
     top.color.setHex(a); jeans.color.setHex(b); knit.color.setHex(c);
     mouth.color.setHex(({coral:0xd94439,berry:0x9c1945})[makeup]||0x924539);
   }};
@@ -266,9 +270,9 @@ function walkingSegment(segment){
   };
 }
 
-export function buildBody(scene) {
+export function buildBody(scene,{preview=false}={}) {
   const root=group(scene,'Locomotion');
-  const body=makeCharacter(root), {torso,head,blink,limbs}=body;
+  const body=makeCharacter(root,preview), {torso,head,blink,limbs}=body;
   const {phone,grip,screen}=makePhone(root,body.skin);
   const eyes=group(root,'Eye camera'), lipstick=group(root,'Lipstick');
   const lipstickColor=paint(0xd94439);

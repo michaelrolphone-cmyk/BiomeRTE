@@ -115,6 +115,28 @@ class LiveSocket(unittest.TestCase):
         (self.data/'lan'/'paired.json').unlink()
         self.assertEqual(self.read(8),struct.pack('!H',1008))
 
+    def test_motion_only_during_gaps_and_never_includes_private_state(self):
+        self.login(self.resident.keys['owner'])
+        first, payload = self.read()
+        self.assertEqual(payload, b'')
+        self.assertTrue(first['waiting'])
+        pose = first['motion']
+        self.assertTrue({'x','z','clock','action','hair','outfit'} <= pose.keys())
+        self.assertFalse({'target','handset','screen','last','intent','phoneTask','activity'} & pose.keys())
+        self.assertGreater(self.read()[0]['motion']['clock'], pose['clock'])
+        jpeg = b'\xff\xd8motion\xff\xd9'
+        with self.resident.world.lock:
+            camera = self.resident.viewers[self.controls['viewer']]
+            camera.accept_observer(camera.observer['id'], self.resident.world.s['roomRevision'],'',jpeg)
+        meta, payload = self.read()
+        self.assertEqual(payload, jpeg)
+        self.assertNotIn('motion', meta)
+        self.assertNotIn('motion', self.read()[0])  # still fresh at the 1 s heartbeat
+        late, payload = self.read()
+        self.assertEqual(payload,b'')
+        self.assertGreater(late['motion']['clock'],pose['clock'])
+        self.send(b'',8)
+
     def test_https_stream_fallback_sends_small_records_and_rechecks_pair(self):
         device = lan.exchange(self.data, lan.invite(self.data))
         conn = http.client.HTTPSConnection(*self.proxy.server_address, context=self.context, timeout=3)
