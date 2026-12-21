@@ -213,6 +213,9 @@ function memoryControls(){
   window.visualViewport?.addEventListener('resize',sizeEditor);
   window.visualViewport?.addEventListener('scroll',sizeEditor);
   $('#note-editor').onsubmit=e=>{e.preventDefault();void saveMemory(false)};
+  $('#note-delete').onclick=()=>{
+    if(editingMemory&&confirm('Permanently delete “'+editingMemory.title+'” from her notebook? This cannot be undone.'))void saveMemory('delete');
+  };
   $('#note-archive').onclick=()=>{
     if(editingMemory&&confirm('Archive this memory? She will no longer recall it.'))void saveMemory(true);
   };
@@ -235,7 +238,7 @@ function editMemory(item){
   $('#note-kind').value=item?.kind||'fact';
   $('#note-body').value=item?.note||'';
   $('#note-edit-status').textContent='';
-  $('#note-archive').hidden=!item;
+  $('#note-delete').hidden=$('#note-archive').hidden=!item;
   $('#note-conflict').hidden=true;
   $('#note-conflict').open=false;
   $('#note-save').textContent='Save';
@@ -253,16 +256,22 @@ function closeMemoryEditor(){
 async function saveMemory(archive){
   if(memorySaving||!$('#note-dialog').open)return;
   const item=editingMemory, fields={title:$('#note-title').value.trim(),body:$('#note-body').value.trim(),kind:$('#note-kind').value};
-  const payload=archive?{op:'archive',id:item.id,version:item.version}:
+  const deleting=archive==='delete';
+  const payload=archive?{op:deleting?'delete':'archive',id:item.id,version:item.version}:
     item?{op:'revise',id:item.id,version:item.version,...fields}:{op:'save',...fields};
   if(!archive&&(!fields.title||!fields.body)){ $('#note-edit-status').textContent='Enter a title and a memory.';return; }
   memorySaving=true;
   const controls=Array.from($('#note-editor').elements),status=$('#note-edit-status');
   for(const field of controls)field.disabled=true;
-  status.textContent=archive?'Archiving…':'Saving…';
+  status.textContent=deleting?'Deleting…':archive?'Archiving…':'Saving…';
   try{
     const reply=await (await api('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({...payload,format:'editor-v2'})})).json();
+    if(reply.error==='changed'&&deleting){
+      status.textContent='Memory changed. Close and reopen it before deleting.';
+      $('#note-delete').hidden=true;
+      return;
+    }
     if(reply.error==='changed'&&item){
       const [latest]=await (await api('/api/memory?q=%23'+item.id)).json();
       if(!latest||latest.id!==item.id){status.textContent='This memory was archived. Your draft is still here.';return}
@@ -286,7 +295,7 @@ async function saveMemory(archive){
     memorySaving=false; closeMemoryEditor();
     if(!item||archive)noteQuery.value='';
     else noteQuery.value='#'+item.id;
-    void loadNotes(0,archive?'Archived':'Saved');
+    void loadNotes(0,deleting?'Deleted':archive?'Archived':'Saved');
   }catch(e){
     $('#note-edit-status').textContent=e.message==='HTTP 409'?
       'Memory changed or is invalid. Cancel, refresh and check your text before trying again.':

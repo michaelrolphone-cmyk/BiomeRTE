@@ -1157,6 +1157,9 @@ class World:
             p['conversation']=self.thread(True)[-16:]
             p['ownerReadThrough']=self.owner_read()
             task=self.s.get('phoneTask') or {}
+            if task.get('status')=='cancelled':
+                p.pop('phoneTask',None)
+                task={}
             if task:
                 p['phoneTask']['recent']=task.get('history',[])
                 p['phoneTask']['checking']=bool(task.get('proof'))

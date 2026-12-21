@@ -79,6 +79,8 @@ body:has(#note-dialog[open]){overflow:hidden}
 .note-actions button{min-height:44px;padding:8px 10px}
 #note-save{flex:1;background:var(--peach);color:#33241e;font-weight:600}
 #note-archive{color:var(--quiet)}
+#note-delete{color:#ffb4a9;border:1px solid #a55850}
+@media(max-width:390px){.note-actions button{font-size:13px;padding-inline:6px}.note-actions{gap:4px}}
 #note-editor button:disabled{opacity:.6}
 .note-edit{margin:6px 0}
 #notes article{padding:16px 0 20px;overflow-wrap:anywhere}

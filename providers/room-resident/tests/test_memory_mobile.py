@@ -92,6 +92,15 @@ frame.onload = async () => {
     write(revised);
     hitSave().click();
     await until(() => !dialog.open && find('#notes article p')?.textContent === revised, 'save-readback');
+    find('#notes .note-edit').click();
+    const del=find('#note-delete'),rect=del.getBoundingClientRect();
+    check(rect.right<=w.innerWidth && rect.width>0,'delete clipped');
+    w.confirm=()=>false;
+    del.click();
+    check(dialog.open,'delete cancel');
+    w.confirm=()=>true;
+    del.click();
+    await until(()=>!dialog.open&&!find('#notes .note-edit'),'delete readback');
     const reset = find('#reset-resident');
     reset.scrollIntoView({block:'center'});
     const box = reset.getBoundingClientRect();
@@ -168,7 +177,7 @@ class MobileMemory(unittest.TestCase):
             self.assertEqual(json.loads((resident.data/'reset.json').read_text())['status'], 'pending')
             with world.lock:
                 self.assertEqual([n['note'] for n in world.vault.search()],
-                                 ['in 2026 reach 1000 followers'])
+                                 [])
 
 
 if __name__ == '__main__':

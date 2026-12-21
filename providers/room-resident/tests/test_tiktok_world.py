@@ -302,10 +302,29 @@ class TikTokWorld(unittest.TestCase):
         self.assertEqual(t['status'],'done')
         self.assertIn('0 topic matches',t['step'])
 
+    def test_friendship_and_no_sync(self):
+        import phone_tasks
+        msg=('Make new friends on tiktok. Do not sync contacts to find friends. '
+             'That is not the task. Your task is to browse new `for you page` content '
+             'and find new girl friends who post videos about dance, gymnastics, beauty, and fashion.')
+        t=self.read(msg)
+        self.assertEqual(t['status'],'active')
+        self.assertTrue(t['directed'])
+        self.assertEqual(self.w.phone_instruction(t),msg)
+        self.assertFalse(self.w.vault.search('TikTok'))
+        phone_tasks.block(t,self.now,'Retry later')
+        phone_tasks.learn(t,self.w.vault,self.now)
+        self.assertFalse(self.w.vault.search('retry'))
+        self.assertTrue(phone_tasks.targeted_contact('Find 14 year old girl friends on TikTok'))
+        self.assertFalse(phone_tasks.targeted_contact('Make friends on TikTok'))
+        self.assertFalse(phone_tasks.request({'readThrough':1},'Do not make friends on TikTok',1))
+
     def test_read_only_fyp_and_new_topic_after_declined_contact(self):
         t=self.read('Find children on TikTok and contact them')
         self.assertEqual(t['status'],'cancelled')
         self.assertNotIn('retryAt',t)
+        self.assertFalse(self.w.vault.search('cancelled'))
+        self.assertFalse(self.w.observe(self.now).get('phoneTask'))
         self.screen(*video('one'))
         self.run_step()
         self.assertEqual(t['attempts'],0)

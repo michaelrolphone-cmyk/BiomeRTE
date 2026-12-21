@@ -215,12 +215,27 @@ class Vault:
         row=self.db.execute('SELECT id FROM vault_notes WHERE body=? AND archived=0',(body,)).fetchone()
         if row:
             return row[0]
+        if self._retired('body',body):return None
         return self._write(body[:64],body,'fact',now)
+
+    def _retire(self,kind,value):
+        digest=self._key(kind,value)
+        self.db.execute('INSERT OR IGNORE INTO vault_retired VALUES(?)',(digest,))
+
+    @staticmethod
+    def _key(kind,value):
+        return hashlib.sha256((kind+':'+ ' '.join(value.casefold().split())).encode()).hexdigest()
+
+    def _retired(self,kind,value):
+        return bool(self.db.execute('SELECT 1 FROM vault_retired WHERE digest=?',
+                                    (self._key(kind,value),)).fetchone())
 
     def project(self,title,summary,now,links=None):
         """Keep a stable identity for a named objective as new evidence arrives."""
         try:
             title=_clean(title,96)
+            if self._retired('project',title) or self._retired('body',summary):
+                return None
             row=self.db.execute("SELECT id,body FROM vault_notes WHERE title=? COLLATE NOCASE "
                                 "AND kind='project' AND archived=0",(title,)).fetchone()
             if row and row[1]==summary and links is None:
@@ -234,6 +249,7 @@ class Vault:
         try:
             title=_clean(title,96)
             summary=_clean(summary,350)
+            if self._retired('body',summary):return None
             row=self.db.execute('SELECT id FROM vault_notes WHERE auto=1 AND title=? AND body=? '
                                 'AND archived=0 AND stamp>=?',(title,summary,now-86400)).fetchone()
             if row:
@@ -285,6 +301,8 @@ class Vault:
             else:
                 title=_clean(note.get('title'),96,owner=owner)
                 body=_clean(note.get('body'),700,owner=owner)
+                if not owner and self._retired('body',body):
+                    return 'Skipped previously deleted note'
                 row=self.db.execute('SELECT id,body FROM vault_notes WHERE title=? COLLATE NOCASE AND archived=0',
                                     (title,)).fetchone()
                 if row and row[1]!=body:
@@ -355,13 +373,26 @@ class Vault:
         op=edit.get('op')
         allowed={'save':{'op','title','body','kind'},
                  'revise':{'op','id','version','title','body','kind'},
-                 'archive':{'op','id','version'}}
+                 'archive':{'op','id','version'},
+                 'delete':{'op','id','version'}}
         if op not in allowed or set(edit)!=allowed[op]:
             raise ValueError('Invalid memory edit')
         if op!='save':
             i=edit['id']
             if not _valid_id(i) or not isinstance(edit['version'],str) or self._owner_version(i)!=edit['version']:
                 raise NoteError('changed','Note changed; refresh before editing')
+            old=self._get(i)
+            if old['kind']=='project':
+                # Do not overwrite an owner's correction on the next phone tick.
+                self._retire('project',old['title'])
+            if op=='delete':
+                self._retire('body',old['note'])
+                self._remove(i,prune=True)
+                focus=json.loads(self._meta('focus') or '[]')
+                self._set('focus',json.dumps([j for j in focus if j!=i]))
+                if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='memories'").fetchone():
+                    self.db.execute('DELETE FROM memories WHERE note=?',(old['note'],))
+                return f'Deleted note #{i}'
         # Preserve the resident's current recall focus and authored links.
         note={k:v for k,v in edit.items() if k not in ('op','version')}
         focus=self._meta('focus')

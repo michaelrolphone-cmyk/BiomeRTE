@@ -258,11 +258,11 @@ def public(t):
     return result
 
 def learn(t,vault,now):
-    if not t: return
+    # Progress, failures and cancellations belong to the live task only.
+    if not t or t['status']!='done': return
     text=t['status'].capitalize()+'. '+t['step']+'. '+t['reason']
     note=vault.project('Android · '+t['goal'][:80],text.strip(),now)
-    if t['status']=='done' or t['status']=='blocked' and t.get('retryCount',0)<=1:
-        vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
+    vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
 
 def valid_result(t,d,ui):
     if t.get('routine'):raise ValueError('Wait for the verified TikTok outcome')
@@ -564,6 +564,17 @@ def request(s,message,now,ui=None,*,db=None,anchor=None):
             if t['status']=='blocked':
                 resume(t,now)
                 t['request']=s['readThrough']
+            return True
+    # A no-contact-sync clause limits discovery. It does not negate an
+    # independent instruction to browse. Keep the original message for the planner.
+    if (re.search(r'\b(?:tik[ -]?tok|fyp)\b',text) and
+            re.search(r'\b(?:browse|make (?:new )?friends)\b',text)):
+        scoped=re.sub(r"\b(?:do not|don.t|never) sync (?:my |your |the )?contacts(?: to find friends)?\b",
+                      '',text)
+        if (scoped!=text and not re.search(r"\b(?:don.t|do not|never|stop|why did|did you|have you|are you)\b",scoped)
+                and re.search(r'\b(?:browse|make (?:new )?friends)\b',scoped)):
+            s['phoneTask']=fresh(now,'Use TikTok','use',request=s['readThrough'])
+            s['phoneTask']['directed']=True
             return True
     if re.search(r"\b(?:don.t|do not|never|stop|why did|why can.t|did you|have you|are you)\b",text):return False
     # Keep the built-in camera actions visible to the planner. "Use your
