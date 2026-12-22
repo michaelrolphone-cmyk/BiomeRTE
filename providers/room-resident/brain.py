@@ -892,6 +892,19 @@ def deliberate(config,obs,service,frame,screen=None):
             report=_infer(body,headers,purpose.OWNER_REPORT,
                           {k:g.get(k) for k in ('goal','instructions','incoming')},'owner_report',service)
             intake_scope=purpose.intake_scope(g,report)
+            if not intake_scope and purpose.intake_candidates(g,report):
+                review_body=dict(model=instance,temperature=0,max_tokens=220,stream=False,reasoning_effort='none',
+                    response_format=dict(type='json_schema',json_schema=dict(name='owner_intake_review',schema=purpose.INTAKE_REVIEW_SCHEMA)))
+                candidate=purpose.intake_candidates(g,report)
+                independent=_infer(review_body,headers,
+                    'Read only the actual owner utterances and the exact excerpts. Decide whether the excerpts explicitly ask you to perform an action outside this chat, rather than a status question or ordinary dialogue. '
+                    'If they do, return intent instruction and list the requested action excerpts verbatim in the order the owner requested them, first current action then other distinct requests. '
+                    'Do not use a previous assignment, infer unquoted goals, or treat a request to ask somebody else a question as an owner question. '
+                    'For not_instruction or uncertain return an empty goals list.',
+                    dict(incoming=g['incoming'],excerpts=candidate),'owner_report',service)
+                intake_scope=purpose.resolve_intake_review(g,report,independent)
+                if not intake_scope and independent.get('intent')!='not_instruction':
+                    return dict(change='continue',next='none'),False,'Independent owner intake is inconsistent. Re-evaluate the exact pending instructions rather than consuming them as a refinement.'
             try:
                 settled=purpose.owner_report(g,report)
             except ValueError:

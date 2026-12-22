@@ -679,6 +679,18 @@ class GeneralAndroid(unittest.TestCase):
         self.assertEqual(current['assignment']['goal'],immediate)
         self.assertEqual([a['goal'] for a in current['later']],[second,deferred,old])
 
+    def test_contradictory_intake_review_uses_only_grounded_new_owner_clauses(self):
+        old='Check messages'; first='Tell her why you like her'; second='Ask her something personal'
+        g=dict(goal=old,assignment=dict(goal=old,ids=[7]),incoming=[first,'Also you made a new friend. '+second])
+        raw=dict(speechAct='question',assignmentRelation='new_now',newGoal=old,binding='general',laterGoals=[first,second])
+        self.assertIsNone(purpose.intake_scope(g,raw))
+        self.assertEqual(purpose.intake_candidates(g,raw),[first,second])
+        fixed=purpose.resolve_intake_review(g,raw,dict(intent='instruction',goals=[first,second]))
+        self.assertEqual(fixed['goal'],first)
+        self.assertEqual(fixed['laterGoals'],[second])
+        self.assertIsNone(purpose.resolve_intake_review(g,raw,dict(intent='instruction',goals=['Invented task'])))
+        self.assertIsNone(purpose.resolve_intake_review(g,raw,dict(intent='uncertain',goals=[])))
+
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):
             ui=screen(pkg,[node('A different creator'),dict(label='Add comment...',x=400,y=850,editable=True,focused=True)])

@@ -151,6 +151,35 @@ def intake_scope(g,report):
                 binding=binding if binding in ('general','current_item') else 'unknown',laterGoals=extra)
 
 
+INTAKE_REVIEW_SCHEMA=schema(intent=dict(type='string',enum=['instruction','not_instruction','uncertain']),
+                            goals=dict(type='array',items=STRING,maxItems=8))
+
+
+def intake_candidates(g,report):
+    # A scope classifier can contradict itself (e.g. return the old goal
+    # while correctly extracting fresh owner clauses). Never promote the
+    # invalid result. Only exact new owner excerpts may undergo a separate
+    # speech-act/order review without the old assignment as input.
+    if report.get('assignmentRelation') not in ('new_now','new_later'):return []
+    result=[]
+    for clause in [report.get('newGoal',''),*(report.get('laterGoals') or [])]:
+        if (isinstance(clause,str) and clause.strip() and clause not in result
+                and any(clause in text for text in g.get('incoming',[]) if isinstance(text,str))):
+            result.append(clause)
+    return result
+
+
+def resolve_intake_review(g,report,review):
+    if review.get('intent')!='instruction':return None
+    candidates=intake_candidates(g,report)
+    goals=review.get('goals') or []
+    if not goals or any(goal not in candidates for goal in goals) or len(set(goals))!=len(goals):
+        return None
+    # The independent review extracts owner requests in their stated order.
+    # Reuse the original relation only after a grounded distinct first goal.
+    return intake_scope(g,dict(report,speechAct='instruction',newGoal=goals[0],laterGoals=goals[1:]))
+
+
 def assignment_key(g):
     return hashlib.sha256(json.dumps(g.get('assignment') or dict(goal=g.get('goal',''),ids=g.get('ids',[])),
                                     sort_keys=True,separators=(',',':')).encode()).hexdigest()
