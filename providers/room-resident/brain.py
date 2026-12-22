@@ -635,7 +635,7 @@ def deliberate(config,obs,service,frame):
         # preview or a blocked navigation method. Keep both on the ledger.
         frame=None
         obs=dict(obs,roomTools=False)
-    if not output_ready and stalled(obs) and not obs.get('feedChoice'):
+    if not output_ready and stalled(obs) and not obs.get('feedChoice') and not obs.get('recoveryOption'):
         alternative=independent_plan(config,obs,service)
         if alternative:return alternative
     obs,frame=planning_scope(obs,frame)
@@ -656,6 +656,9 @@ def deliberate(config,obs,service,frame):
             obs=dict(obs,purpose=g,deviceFocus=True)
         actions.append('feed_choice')
         if 'device_routine' in actions:actions.remove('device_routine')
+    if obs.get('recoveryOption'):
+        obs=dict(obs,deviceFocus=True)
+        actions=['device_routine']
     state={k:obs[k] for k in ('purpose','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
           'room','energy','energySense','posture','localTime','placement','near','phoneLocation','last','appGuidance','latestMedia','online','available') if k in obs}
     # Keep the planning pass about outcomes. Detailed tool parameters and
@@ -749,6 +752,9 @@ def deliberate(config,obs,service,frame):
             actions.remove('wait')
             state['available'].pop('wait',None)
         state['effects']={a:EFFECTS[a] for a in actions if a in EFFECTS}
+        if obs.get('recoveryOption'):
+            state['effects']['device_routine']=state['available']['device_routine']=obs['recoveryOption']
+            state['assessment']='The last route is blocked. Decide if this reversible option helps, or reassess in the room. Navigation alone proves no outcome.'
         missing=purpose.missing_results(g)
         if missing:
             state['unverifiedEffects']=missing
@@ -1190,7 +1196,9 @@ def routine_turn(service,now):
                         tasks.update(t,now,'done',prefix+plan['done'])
                 elif 'blocked' in plan:
                     if t.get('residentChoice'):resident_feed.advance(w,t,now,plan['blocked'],True)
-                    else:tasks.block(t,now,plan['blocked'])
+                    else:
+                        r.pop('returnPanel',None)
+                        tasks.block(t,now,plan['blocked'])
                 else:
                     submitted=t['routine'].get('submitted')
                     if now-t.setdefault('waitSince',now)<(120 if submitted else 20):
@@ -1322,6 +1330,12 @@ def loop(service):
                 if current.get('boundItem') and not g.get('incoming'):
                     visible=resident_feed.options(world.device.current(now),pinned=current['boundItem'])
                     obs['targetChanged']=not visible or visible['item']!=current['boundItem']
+                if (planning and not g.get('incoming') and not g.get('closed') and not obs.get('roomTools')
+                        and task.get('status')=='blocked' and task.get('request') in g.get('ids',[])
+                        and not task.get('verifyOnly') and not task.get('unsafeResume') and not task.get('proof')
+                        and not world.device.manual and obs.get('phoneHeld') and task.get('device')=='play'):
+                    option=tiktok.feed.panel_option(task.get('routine') or {},world.device.current(now))
+                    if option:obs['recoveryOption']=option
                 obs['retryCount']=task.get('retryCount',0)
                 obs['routine']=bool(task.get('routine') and task.get('status')=='active')
                 feed_choice=resident_feed.pending(world,now) if (planning or g.get('next')=='feed_choice') else None
@@ -1401,6 +1415,12 @@ def loop(service):
                         if proposal.get('change')=='independent' and not current.get('learnedBlock'):
                             purpose.experience(world.vault,current,'blocked',now)
                             current['learnedBlock']=True
+                        if approved and obs.get('recoveryOption') and proposal.get('next')=='device_routine':
+                            live=world.device.current(now)
+                            if (world.device.manual or world.device.await_next or
+                                    tiktok.feed.panel_option(task['routine'],live)!=obs['recoveryOption']):continue
+                            task['routine']['returnPanel']=True
+                            tasks.resume(task,now)
                         if approved:purpose.apply(world.s,proposal,condition,now,world.vault)
                         elif proposal.get('change')=='independent':
                             purpose.record_independent(world.s['purpose'],proposal,now,condition,True)

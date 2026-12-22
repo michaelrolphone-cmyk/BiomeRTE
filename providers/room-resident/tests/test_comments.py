@@ -51,6 +51,21 @@ class Comments(unittest.TestCase):
             self.assertNotIn('target',tiktok.feed.step(r,dict(package=APP,nodes=nodes)))
         self.assertNotIn('target',tiktok.feed.step(dict(r,submitted=True),dict(package=APP,nodes=drawer('Nice!'))))
 
+    def test_empty_modal_navigation_needs_choice_and_fresh_confirmation(self):
+        r=dict(kind='browse',tab='For You',package=APP,seen=3,switched=True)
+        ui=dict(package=APP,device='play',nodes=drawer(focused=False)[:-1])
+        self.assertTrue(tiktok.feed.panel_option(r,ui))
+        self.assertIsNone(tiktok.feed.recovery(r,ui,2))
+        r.update(returnPanel=True)
+        recovery=tiktok.feed.recovery(r,ui,1)
+        self.assertEqual(recovery['target'],'back')
+        self.assertEqual(tiktok.feed.step(r,ui),recovery)
+        self.assertNotIn('target',tiktok.feed.step(r,dict(ui,nodes=clip())))
+        self.assertNotIn('seen',recovery['after'])
+        for nodes in (drawer('Draft')[:-1],drawer(),ui['nodes']+[node('Discard')],ui['nodes']+[node('Replying to a person')]):
+            self.assertIsNone(tiktok.feed.recovery(r,dict(ui,nodes=nodes),2))
+        self.assertIsNone(tiktok.feed.recovery(dict(r,**recovery['after']),ui,3))
+
     def test_parse(self):
         self.assertEqual(tiktok.parse('Comment: Great!',APP),dict(kind='comment',text='Great!'))
         for text in ['','Too  many','bad%s','x'*101]:

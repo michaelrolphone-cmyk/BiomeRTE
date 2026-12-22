@@ -410,6 +410,10 @@ def step(r, ui):
         nodes=[n for n in nodes if n['label']!='gl_' or (n['x'],n['y']) not in rail]
     if r.get('kind') == 'comment':return _comment(r,nodes)
     if r.get('kind') == 'browse':
+        if r.get('returnPanel'):
+            if panel_option(r,ui):
+                return recovery(r,ui,1) or dict(blocked='Panel navigation already attempted.')
+            return dict(blocked='Panel changed. Reconsider the current screen.')
         return _browse(r, nodes)
     if isinstance(r.get('handle'), str):
         r = dict(r, handle=r['handle'].lower())
@@ -418,6 +422,27 @@ def step(r, ui):
              not re.fullmatch(HANDLE, r['handle']))):
         return dict(blocked='Unknown TikTok routine or invalid creator handle.')
     return _engage(r, nodes)
+
+
+def panel_option(r,ui):
+    # Navigation can leave a panel open after a different task used it.
+    # Expose one reversible operation only when we can prove it is empty.
+    if (not ui or ui.get('sensitive') or ui.get('blocked') or ui.get('physical')
+            or ui.get('device')!='play' or ui.get('package') not in nav.TIKTOK
+            or r.get('package')!=ui['package'] or r.get('kind')!='browse'
+            or r.get('returnedPanel') or r.get('submitted') or r.get('acted')):return
+    nodes=ui.get('nodes',[])
+    labels={_label(n) for n in nodes}
+    if (any(_UNSAFE.search(v) or v.startswith(('reply to ','replying to ')) for v in labels)
+            or labels & {'send','cancel','allow','confirm','discard','publish'}):return
+    fields=[n for n in nodes if n.get('editable')]
+    if len(fields)!=1:return
+    field=fields[0]
+    if (field.get('textUnits',0) or field.get('y',0)<450
+            or not re.fullmatch(r'(?:add|write|leave) (?:a )?comment[. …]*',_label(field))):return
+    if not (any(re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',v) for v in labels)
+            or sum(_label(n)=='reply' for n in nodes)>=2):return
+    return 'Leave the empty comments panel and inspect the underlying screen. No text will be entered or submitted.'
 
 
 def recovery(r, ui, attempt):
@@ -470,6 +495,10 @@ def recovery(r, ui, attempt):
         if ui['package'] in (*nav.LAUNCHERS, nav.android.ROOM) and package in ui.get('apps', ()):
             return route('launch', 'open', 'Return to TikTok', data=dict(package=package), opened=True)
         return None
+    if r.get('returnPanel'):
+        if not panel_option(r,ui):return None
+        return route('emptyPanel','back','Leave the empty panel',returnPanel=False,returnedPanel=True,
+                     switched=r.get('switched',False))
     labels = {_label(n) for n in nodes}
     # TikTok's permanent bottom Post shortcut is visible even during normal
     # playback. An editor's Post control must still prevent recovery gestures.
