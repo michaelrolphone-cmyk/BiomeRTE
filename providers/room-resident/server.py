@@ -15,6 +15,7 @@ import tempfile
 import threading
 import sys
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
@@ -172,6 +173,59 @@ class LiveView:
         self.observer_ready=threading.Event()
 
 
+def portrait_catalog(models):
+    """Read the locally enrolled allowlist, never execute uploaded code."""
+    try:
+        entries=json.loads((models/'portrait-versions.json').read_text())
+        if not isinstance(entries,list) or len(entries)>64:return []
+        result=[];seen=set()
+        for item in entries:
+            digest=item.get('digest');label=item.get('label');face=item.get('faceSha256')
+            if (not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest)
+                    or digest in seen or not isinstance(label,str) or not 1<=len(label)<=96
+                    or not label.isprintable() or not isinstance(face,str) or not re.fullmatch('[a-f0-9]{64}',face)):
+                return []
+            seen.add(digest)
+            result.append(dict(digest=digest,label=label,faceSha256=face))
+        return result
+    except (OSError,ValueError,TypeError,AttributeError):
+        return []
+
+
+def enrolled_portrait(models,digest,entries):
+    if not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest):
+        raise ValueError('Choose an enrolled resident model')
+    item=next((x for x in entries if x['digest']==digest),None)
+    if not item:raise ValueError('Choose an enrolled resident model')
+    folder=models/'releases'/digest
+    if folder.resolve().parent!=(models/'releases').resolve():
+        raise ValueError('Resident model release is unavailable')
+    try:
+        if any(not (folder/name).is_file() or (folder/name).is_symlink()
+               for name in ('portrait.gz','portrait.sha256','silk.sha256','lips.sha256','face.png')):
+            raise ValueError('Resident model release is incomplete')
+        if (hashlib.sha256((folder/'portrait.gz').read_bytes()).hexdigest()!=digest
+                or any((folder/name).read_text().strip()!=digest for name in ('portrait.sha256','silk.sha256','lips.sha256'))
+                or hashlib.sha256((folder/'face.png').read_bytes()).hexdigest()!=item['faceSha256']):
+            raise ValueError('Resident model release failed integrity checks')
+    except OSError as exc:
+        raise ValueError('Resident model release is unavailable') from exc
+    return folder
+
+
+def save_portrait_choice(models,digest):
+    # The base release stays intact; a single durable pointer selects a
+    # verified immutable folder. Each previously captured photo remains
+    # pinned to its own digest in studio.capture_models.
+    fd,temp=tempfile.mkstemp(prefix='.portrait-current-',dir=models)
+    try:
+        with os.fdopen(fd,'w') as f:
+            json.dump({'digest':digest},f);f.flush();os.fsync(f.fileno())
+        os.replace(temp,models/'portrait-current.json')
+    finally:
+        if os.path.exists(temp):os.unlink(temp)
+
+
 class Resident(LiveView):
     # The inherited camera serves old clients without a per-page identifier.
     def cameras(self):
@@ -212,7 +266,14 @@ class Resident(LiveView):
         self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
-        model=data/'models'/'portrait.gz'
+        self.portrait_folder=data/'models'
+        self.portrait_versions=portrait_catalog(self.portrait_folder)
+        try:
+            choice=json.loads((self.portrait_folder/'portrait-current.json').read_text())['digest']
+            self.portrait_folder=enrolled_portrait(self.portrait_folder,choice,self.portrait_versions)
+        except (OSError,ValueError,KeyError,TypeError):
+            pass  # Keep the existing, separately enrolled base release.
+        model=self.portrait_folder/'portrait.gz'
         manifest=model.with_suffix('.sha256')
         if model.is_file() and manifest.is_file():
             # The private archive includes executable rig code. Only load a
@@ -268,6 +329,40 @@ class Resident(LiveView):
                     return
             if time.monotonic()>=end:return
             self.stop.wait(.08)
+
+    def select_portrait(self,decision,now):
+        # The owner initiates a reversible model selection. It does not
+        # change resident goals, messages, expression, clothing or learned
+        # skills. Switch only at a quiet boundary, never during a capture,
+        # movement or a physical clothing adjustment.
+        if set(decision)!={'action','digest'} or decision['action']!='select_portrait':
+            raise ValueError('Choose an enrolled resident model')
+        digest=decision['digest'];models=self.data/'models'
+        folder=enrolled_portrait(models,digest,self.portrait_versions)
+        if digest==self.portrait:
+            return dict(ok=True,digest=digest,roomRevision=self.world.s['roomRevision'])
+        w=self.world
+        if not (self.silk and w.s.get('silk') and w.s.get('lipRig')):
+            raise ValueError('Resident rig is unavailable')
+        activity=w.s.get('activity') or {}
+        if activity and activity.get('action') not in ('wait','sleep'):
+            raise ValueError('Wait for the current movement or capture to finish')
+        t=w.s.get('phoneTask') or {}
+        if t.get('pendingSubmission') or self.fabric or w.fit.held:
+            raise ValueError('Wait for the current interaction to finish')
+        # A stale renderer cannot contribute body/fit feedback after a swap.
+        # Keep the live underlying Room state, retire old observations only.
+        with w.db:
+            save_portrait_choice(models,digest)
+            self.portrait_folder=folder;self.portrait=digest
+            self.epoch+=1;self.frame=self.eye=None;self.eye_at=0;self.eye_revision=None
+            self.rig='Loading selected model'
+            w.s['roomRevision']=uuid.uuid4().hex
+            w.frame_seen=w.frame_action=w.frame_recipe=w.frame_jpeg=None
+            w.fit.cancel(now)
+            w.fit=type(w.fit)(w.fit.history)
+            w.persist()
+        return dict(ok=True,digest=digest,roomRevision=w.s['roomRevision'])
 
     def display(self,now):
         ui=self.world.device.current(now)
@@ -719,10 +814,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503,{'error':'no fresh camera frame'})
         if role in ('owner','renderer'):
             if role=='owner' and get and p=='/model/face.png' and service.silk:
-                return self.file(service.data/'models','face.png')
+                return self.file(service.portrait_folder,'face.png')
             if get and p=='/model/portrait.gz' and service.portrait:
                 self.connection.settimeout(90)
-                return self.file(service.data/'models','portrait.gz')
+                return self.file(service.portrait_folder,'portrait.gz')
             if get and p.startswith('/model/') and p[7:] in [x+'.glb' for x in OUTFITS]:
                 return self.file(service.data/'models',p[7:])
             if get and p=='/api/state':
@@ -739,6 +834,7 @@ class Handler(BaseHTTPRequestHandler):
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner': state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
+                if role=='owner': state['portraitVersions']=[{'digest':v['digest'],'label':v['label']} for v in service.portrait_versions]
                 state.update(snapshotAt=now,portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
@@ -901,6 +997,8 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/style':
                 decision=self.data(65536)
                 with w.lock:
+                    if decision.get('action')=='select_portrait':
+                        return self.reply(200,service.select_portrait(decision,time.time()))
                     result=w.style(decision,time.time(),cycle=service.cycle)
                     service.epoch+=1
                 return self.reply(200,result)

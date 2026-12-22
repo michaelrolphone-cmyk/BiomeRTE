@@ -72,6 +72,7 @@ function controls(){
   memoryControls();
   resetControls();
   modelLogControls();
+  portraitControls();
   layoutControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
@@ -780,7 +781,42 @@ async function thread(){
   }
   pane.scrollTop=pane.scrollHeight;
 }
+let portraitOptionsKey='', portraitSwitching=false;
+function refreshPortraitPicker(){
+  const panel=$('#portrait-picker'),select=$('#portrait-version'),button=$('#portrait-select');
+  if(!panel||!select||!button)return;
+  const variants=Array.isArray(s.portraitVersions)?s.portraitVersions:[];
+  panel.hidden=!variants.length;
+  const signature=JSON.stringify(variants);
+  if(signature!==portraitOptionsKey){
+    const prior=select.value;
+    select.replaceChildren(...variants.map(v=>new Option(v.label,v.digest)));
+    select.value=variants.some(v=>v.digest===prior)?prior:s.portraitDigest;
+    portraitOptionsKey=signature;
+  }
+  button.disabled=portraitSwitching||!select.value||select.value===s.portraitDigest;
+}
+function portraitControls(){
+  const select=$('#portrait-version'),button=$('#portrait-select'),status=$('#portrait-status');
+  if(!select||!button)return;
+  select.onchange=()=>{status.textContent='';refreshPortraitPicker()};
+  button.onclick=async()=>{
+    if(button.disabled)return;
+    const digest=select.value;
+    portraitSwitching=true;refreshPortraitPicker();status.textContent='Loading selected resident model…';
+    try{
+      const result=await(await api('/api/style',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({action:'select_portrait',digest})})).json();
+      if(result.digest!==digest)throw Error('Selection was not confirmed');
+      status.textContent='Selected. The room view will reload the new model.';
+      await nextState();refreshRig?.();
+    }catch(e){status.textContent='Model was not switched. Wait for the current action to finish and try again.'}
+    finally{portraitSwitching=false;refreshPortraitPicker()}
+  };
+  refreshPortraitPicker();
+}
 function info(){
+  refreshPortraitPicker();
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Return control':'Take control';
   $('#action').textContent=s.paused?'Manual control':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
@@ -1479,7 +1515,7 @@ async function mount(){
   async function dress(){
     const chosen=renderedOutfit(s);
     if(s.portraitDigest!==undefined&&s.portraitDigest!==portrait){
-      location.reload();return;
+      location.reload();return false;
     }
     if(portrait){
       rig=(s.silk?'Silk':'Portrait')+' · '+chosen;
@@ -1709,7 +1745,7 @@ async function mount(){
   while(true){
     const start=performance.now();
     try{
-      await nextState();dress();
+      await nextState();if(await dress()===false)return;
       replay.expire(s.observer?.id,performance.now());
       if(s.silk&&!s.paused&&drawn!==s&&(!capturing||s.fitMotion||s.fitDelta||s.fabric)){
         advance();
