@@ -1,5 +1,7 @@
 """One owner request selects a finite routine. Only its planner can choose the next input."""
 import re
+import hashlib
+import json
 
 import phone_control as android
 import phone_navigation as nav
@@ -171,3 +173,34 @@ def authorize(t,ui,a,now,db):
     if a['target'] not in ('swipe','open'):
         a.pop('binding',None)
     a.update(approval='',routineStep=expected.get('after',{}),routineLabel=expected['step'])
+    if a['target']=='tap' and (a['routineStep'].get('acted') or a['routineStep'].get('drawer')):
+        a['controlContext']=control_context(ui,t['routine'])
+
+
+def control_context(ui,r):
+    # Only changing engagement counts in the action rail are volatile.
+    # Bind all other labels, flags, positions, the app, window and original item.
+    if (not ui or ui.get('device')!='play' or not ui.get('surface') or ui.get('physical')
+            or ui.get('sensitive') or ui.get('blocked') or ui['package']!=r.get('package')
+            or not r.get('item') or feed._video(ui['nodes'])!=r['item']):return
+    rows=[]
+    for n in ui['nodes']:
+        if n.get('editable'):return
+        if n['x']>=765 and 200<n['y']<875:
+            label=re.sub(r'(^|^Like video[.,] |^Read or add comments[.,] )[\d,.]+[kmb]?( likes?| comments?)$',
+                         r'\1#\2',n['label'],flags=re.I)
+            n=dict(n,label=label)
+        rows.append(n)
+    return hashlib.sha256(json.dumps([ui['surface'],r['item'],rows],sort_keys=True).encode()).hexdigest()
+
+
+def refresh(t,ui,a,now):
+    if (not t or not a.get('controlContext') or a.get('approval') or a.get('issued')
+            or t.get('id')!=a.get('goalId') or t.get('status')!='active' or t.get('proof')
+            or t.get('verifyOnly') or t.get('unsafeResume') or not t.get('routine')
+            or a['controlContext']!=control_context(ui,t['routine'])):return False
+    step=plan(t,ui,now) or {}
+    if (step.get('target')!='tap' or step.get('input')!=a['input']
+            or step.get('after')!=a['routineStep'] or step.get('step')!=a['routineLabel']):return False
+    a['view']=ui['view']
+    return True

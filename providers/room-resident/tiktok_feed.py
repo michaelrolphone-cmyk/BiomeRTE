@@ -189,9 +189,28 @@ def _video_labels(nodes):
     return labels
 
 
-def _video(nodes):
+def _legacy_video(nodes):
     labels=_video_labels(nodes)
     return _digest('\n'.join(labels)) if labels else None
+
+
+def _video(nodes):
+    # Prefer a complete creator, soundtrack and caption signature. Live
+    # subtitles and timed overlays are not evidence of another item.
+    rail=[_label(n) for n in nodes if n['x']>=765 and n.get('clickable')]
+    profile=_one(v for v in rail if v.endswith(' profile'))
+    sound=_one(v for v in rail if v.startswith('sound'))
+    if profile and sound:
+        caption=_video_labels([n for n in nodes if n.get('clickable') and n['y']>=735])
+        if len(caption)>=2:return _digest('\n'.join([profile,sound,*caption]))
+    return _legacy_video(nodes)
+
+
+def prior_keys(nodes):
+    # Earlier releases also hashed transient overlays. Use old keys only
+    # to suppress repeats, never to grant authority over another target.
+    return {key for key in (_video(nodes),_legacy_video(nodes),
+            _legacy_video([n for n in nodes if n['y']>=735])) if key}
 
 
 def _anchors(nodes):
@@ -207,6 +226,7 @@ def bind(r, ui):
     if (r.get('kind') in ('like', 'follow', 'save', 'comment') and not r.get('handle') and not r.get('item')
             and ui and ui.get('package') in nav.TIKTOK and not ui.get('sensitive')):
         nodes = ui.get('nodes', ())
+        if ui.get('blocked') or any(n.get('editable') for n in nodes) or _panel_close(nodes):return dict(r)
         profile = _profile(nodes) if r['kind'] == 'follow' else None
         item = _digest(profile) if profile else _video(nodes) if _feed(nodes) else None
         if item:
@@ -256,7 +276,7 @@ def _browse(r, nodes):
         return _tap(nodes, target, 'Select '+tab, switched=True, delay=2)
     watched = r.get('watched', [])
     item = _video(nodes)
-    if not item or item in watched:
+    if not item or prior_keys(nodes).intersection(watched):
         return dict(wait='Waiting for a distinct TikTok video.')
     seen = len(watched) + 1
     matches = r.get('matches', 0) + int(topic_matches(nodes, r.get('topic', '')))
@@ -421,7 +441,7 @@ def step(r, ui):
         rail={(n['x'],n['y']) for n in nodes if n['x']>=765 and n.get('clickable')
               and _label(n).startswith(('like video','unlike video','read or add comments'))}
         nodes=[n for n in nodes if n['label']!='gl_' or (n['x'],n['y']) not in rail]
-    if r.get('kind') == 'comment':return _comment(r,nodes)
+    if r.get('kind') == 'comment':return _comment(r,nodes,ui.get('surface'))
     if r.get('kind') == 'browse':
         if r.get('returnPanel'):
             if panel_option(r,ui):
@@ -654,19 +674,46 @@ def discovery_step(task, ui, proposal=None):
     return nav._action('swipe','Discover the next For You video',x=455,y=740,x2=455,y2=270)
 
 
-def _comment(r, nodes):
+def rail_identity(nodes):
+    # A sheet can cover the caption. Keep the original creator plus two
+    # independent feed controls with their positions and exact descriptions.
+    rail=[n for n in nodes if n['x']>=765 and 200<n['y']<875 and not n.get('editable')]
+    signature=[]
+    for pattern in (r'.+ profile',r'(?:un)?like video[.,] [\d.,]+[kmb]? likes?',
+                    r'read or add comments[.,] [\d.,]+[kmb]? comments?'):
+        n=_one(n for n in rail if re.fullmatch(pattern,_label(n)))
+        if not n:return
+        signature.append((n['x'],n['y'],_label(n)))
+    return _digest(str(signature))
+
+
+def evidence(ui):
+    if not ui or ui.get('sensitive') or ui.get('blocked') or ui.get('physical'):return {}
+    nodes=ui['nodes']
+    fields=[n for n in nodes if n.get('editable')]
+    return dict(nodes=len(nodes),panel=bool(_panel_close(nodes)),fields=len(fields),
+                focused=sum(bool(n.get('focused')) for n in fields),
+                send=sum(_label(n) in ('send','send comment','post comment') for n in nodes),
+                rail=bool(rail_identity(nodes)),feed=_feed(nodes),
+                states=[_state(n,'like',None) for n in nodes if n['x']>=765
+                        and _state(n,'like',None) is not None])
+
+
+def _comment(r, nodes, surface=None):
     """Open only the pinned video's drawer. Never send a reply or replace a draft."""
     labels = {_label(n) for n in nodes}
     body = r['text']
     if labels & {'discard','cancel','confirm','allow','not now','log in','sign up','send message'}:
         return dict(blocked='Close the prompt before commenting.')
     if not r.get('drawer'):
-        if not _feed(nodes) or _video(nodes) != r.get('item') or any(n.get('editable') for n in nodes):
+        if _panel_close(nodes) or not _feed(nodes) or _video(nodes) != r.get('item') or any(n.get('editable') for n in nodes):
             return dict(blocked='Return to the original TikTok video.')
         button = _one(n for n in nodes if n['x']>=765 and 200<n['y']<875
                       and re.fullmatch(r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?', _label(n)))
         if not button:return dict(wait='Looking for the comments button.')
-        return _tap(nodes,button,'Open comments on this video',drawer=True,anchors=_anchors(nodes))
+        return _tap(nodes,button,'Open comments on this video',drawer=True,anchors=_anchors(nodes),
+                    rail=rail_identity(nodes),sourceSurface=surface,
+                    originSlots=[[n['x'],n['y']] for n in nodes if _label(n) in _video_labels(nodes)])
     header = any(re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',label)
                  for label in labels)
     def composer(n):
@@ -677,9 +724,21 @@ def _comment(r, nodes):
                     any(n.get('editable') for n in nodes))
     if not header or any(v.startswith(('reply to ','replying to ')) for v in labels):
         return dict(wait='Waiting for the original video comments panel.')
+    if r.get('sourceSurface') and surface!=r['sourceSurface']:
+        return dict(blocked='Original window changed while commenting.')
+    rail=rail_identity(nodes)
+    if r.get('rail') and rail and r['rail']!=rail:
+        return dict(blocked='Underlying controls changed while commenting.')
     if _feed(nodes) and _video(nodes) != r['item']:
-        if not (r.get('anchors') and set(r['anchors']).issubset(_anchors(nodes))):
-            return dict(blocked='Video changed while commenting.')
+        retained=r.get('anchors') and set(r['anchors']).issubset(_anchors(nodes))
+        # Android truncates dense windows. Require the same window, original
+        # rail and a real modal, with no conflicting source at an old slot.
+        covered=(surface and surface==r.get('sourceSurface') and rail and rail==r.get('rail')
+                 and _panel_close(nodes) and any(n.get('editable') for n in nodes)
+                 and not any([n['x'],n['y']] in r.get('originSlots',[]) and
+                    _digest(str((n['x'],n['y'],_label(n)))) not in r['anchors'] for n in nodes))
+        if not (retained or covered):
+            return dict(blocked='Original video cannot be confirmed behind the panel.')
     fields = [n for n in nodes if n.get('editable')]
     field = _one(fields)
     # Android may expose the same text in a focused overlay and an inert copy.

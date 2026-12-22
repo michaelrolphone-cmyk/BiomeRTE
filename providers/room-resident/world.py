@@ -401,7 +401,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','recentComments','graspSkills','repertoire','fitPreferences')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -1054,6 +1054,7 @@ class World:
             self.tick(now)
             dev=self.device
             dev.update(data,now)
+            resident_feed.restore_assignment(self,now)
             a=self.s['activity']
             t=self.s.get('phoneTask')
             stale=(t and t['status']=='blocked' and
@@ -1091,7 +1092,6 @@ class World:
                 if t.get('residentChoice') and t['status']=='done':
                     # A delayed observation after a lost receipt must settle
                     # through the same ledger and resume the suspended work.
-                    import resident_feed
                     resident_feed.advance(self,t,now,t['step'])
                 purpose.observe_phone(self.s,t)
                 tasks.learn(t,self.vault,now)
@@ -1105,12 +1105,14 @@ class World:
                 manual=a is dev.manual
                 if dev.ui.get('blocked')=='unavailable' and a['target'] not in ('back','home'):
                     return dict(command=None)
-                if not android.rebind(a,dev.ui):
+                if not android.rebind(a,dev.ui) and (manual or not tiktok.refresh(t,dev.ui,a,now)):
                     if manual: dev.complete('Screen changed. Try again.')
                     else: self.finish(now,'Android view changed. Look again.')
                 elif not a['approval'] and (manual or now>=a['start']+a['duration']):
                     a['issued']=True
-                    if not manual: self.persist()
+                    if not manual:
+                        resident_feed.dispatched(self.s,t,a)
+                        self.persist()
                     return dict(command=dev.dispatch(a))
             return dict(command=None)
 
@@ -1186,6 +1188,7 @@ class World:
                      available=self.choices(now) if not s['activity'] else {})
             if p.get('handset') and p['handset']['package'] in tiktok.nav.TIKTOK:
                 p['handset']['videoItem']=tiktok.feed.bind(dict(kind='comment'),self.device.current(now)).get('item')
+                p['handset']['controlEvidence']=tiktok.feed.evidence(self.device.current(now))
             return p
 
     def appearance(self,now):

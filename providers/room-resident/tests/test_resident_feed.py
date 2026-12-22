@@ -173,3 +173,69 @@ class PersonalFeed(unittest.TestCase):
         mem=json.loads(infer.call_args.args[0]['messages'][1]['content'])['feedMemory']
         self.assertEqual(mem['criteria'][0]['note'],'Focus on gymnastics')
         self.assertEqual([n['note'] for n in mem['feedback']],['Shorter comments'])
+
+    def test_counter_change_dispatches_once_without_certifying(self):
+        self.screen(*clip(),node('14 likes',920,475),surface='c'*64)
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,comment='Nice balance!'))
+        self.assertFalse(self.w.s.get('recentComments'))
+        brain.routine_turn(self.service,self.now)
+        self.ui.update(nodes=clip()+[node('15 likes',920,475)],view='a'*64)
+        self.assertIsNotNone(self.w.handset(self.ui,self.now+1)['command'])
+        self.assertIsNone(self.w.handset(self.ui,self.now+2)['command'])
+        self.assertEqual(list(self.w.s['attemptedEffects'].values()),[['like']])
+        self.assertFalse(self.w.s['phoneTask']['routine'].get('acted'))
+
+    def test_counter_rebind_never_changes_target(self):
+        self.screen(*clip(),node('14 likes',920,475),surface='c'*64)
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
+        brain.routine_turn(self.service,self.now)
+        t=self.w.s['phoneTask']
+        a=self.w.s['activity']
+        for change in (dict(nodes=clip('other')),dict(nodes=clip()+[node('Allow')]),
+                       dict(nodes=clip()+[node('Like',902,465)]),dict(surface='d'*64),
+                       dict(physical=True),dict(sensitive=True),dict(package='other.app')):
+            ui=dict(self.w.device.ui,**change)
+            self.assertFalse(feed.tiktok.refresh(t,ui,a,self.now+1))
+
+    def test_draft_only_consumed_at_dispatch(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(comment='Nice balance!'))
+        self.run_step('tap')
+        self.screen(*drawer())
+        self.run_step('type')
+        self.assertFalse(self.w.s.get('recentComments'))
+        self.screen(*drawer('Nice balance!'))
+        self.run_step('tap',ack=False)
+        self.assertEqual(len(self.w.s['recentComments']),1)
+        self.assertEqual(list(self.w.s['attemptedEffects'].values()),[['comment']])
+
+    def test_modal_and_transient_labels(self):
+        adapter=feed.tiktok.feed
+        rail=[node('Creator profile',927,327,clickable=True),
+              node('Like video. 297.2K likes',925,426,clickable=True),
+              node('Sound: Song',925,763,clickable=True),
+              node('Read or add comments. 6,990 comments',925,510,clickable=True)]
+        base=video()[:2]+rail
+        nodes=base+[node('Creator',208,766,clickable=True),node('Turn',406,807,clickable=True)]
+        ui=dict(package=APP,nodes=nodes,surface='c'*64)
+        r=adapter.bind(dict(kind='comment',text='Bravo!'),ui)
+        self.assertIn('wait',adapter.step(dict(kind='browse',watched=[r['item']]),
+            dict(ui,nodes=nodes+[node('subtitle',258,688)])))
+        r.update(adapter.step(r,ui)['after'])
+        panel=base+drawer()+[node('Close',920,310,clickable=True),node('Reply',260,683)]
+        self.assertNotIn('item',adapter.bind(dict(kind='comment'),dict(ui,nodes=panel)))
+        self.assertEqual(adapter.step(r,dict(ui,nodes=panel))['target'],'type')
+        for other in (dict(nodes=panel+[node('Different',406,807)]),
+                      dict(nodes=panel,surface='d'*64),
+                      dict(nodes=[dict(n,label='Other profile') if n is rail[0] else n for n in panel])):
+            self.assertNotIn('target',adapter.step(r,dict(ui,**other)))
+
+    def test_standing_scope_retains_finished_navigation(self):
+        self.screen(*clip())
+        parent=fixtures.TikTokWorld.start(self,'browse',count=2)
+        parent.update(status='done',request=7)
+        self.w.s['purpose']=dict(ids=[7],revision=0,events=[],phase='plan',requiredEffects={'like':7},
+            standingEffects={'like':7},effectScope=dict(package=APP,ids=[7]),verified={})
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
+        self.assertIs(self.w.s['phoneTask']['resumeFeed'],parent)
+        self.assertFalse(brain.stalled(dict(purpose=self.w.s['purpose'],targetChanged=True,available={'phone':[]})))

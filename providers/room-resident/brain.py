@@ -453,7 +453,8 @@ def stalled(obs):
     """Yield after an unchanged dependency, even if its retry deadline moved."""
     g=obs.get('purpose') or {}
     if g.get('incoming') or obs.get('unread') or g.get('phase')!='plan':return False
-    if g.get('missingTarget') or obs.get('targetChanged'):return True
+    if (g.get('missingTarget') or obs.get('targetChanged')) and not (
+            g.get('standingEffects') and 'phone' in obs.get('available',{})):return True
     t=obs.get('phoneTask') or {}
     queued=g.get('media',{}).get('status') in ('queued','rendering')
     relevant=not g.get('ids') or t.get('request') in g['ids'] or not t.get('request')
@@ -1207,7 +1208,7 @@ def routine_turn(service,now):
                             w.persist()
                         return
                     if t.get('residentChoice'):
-                        resident_feed.advance(w,t,now,'Unconfirmed '+r['kind']+'. No repeat.',True)
+                        resident_feed.advance(w,t,now,'Unconfirmed '+r['kind']+'. '+plan['wait'],True)
                     else:tasks.block(t,now,'Watching for the submission result.' if submitted
                                 else 'Try a different route. '+plan['wait'])
                 purpose.observe_phone(s,t)

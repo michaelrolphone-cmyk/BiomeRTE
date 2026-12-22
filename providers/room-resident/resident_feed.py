@@ -91,6 +91,25 @@ def concurrent_discovery(w,task,ui):
     return bool(scoped) or tiktok.feed.discovery(dict(directed=True,requestText=w.phone_instruction(task)),ui)
 
 
+def restore_assignment(w,now):
+    # Older versions orphaned a finished child when its navigation parent
+    # had already ended. Recover the owner context only, never a queued input.
+    s=w.s
+    t=s.get('phoneTask') or {}
+    g=s.get('purpose') or {}
+    if (not t.get('residentChoice') or t.get('status') not in ('done','waiting')
+            or t.get('resumeFeed') or t.get('remaining') or t.get('verifyOnly') or t.get('proof')
+            or t.get('unsafeResume') or not g.get('standingEffects') or g.get('phase')!='plan'
+            or s['paused'] or s['activity'] or w.device.manual or w.device.await_next
+            or w.latest()>s['readThrough']):return
+    parent=tasks.fresh(now,g['goal'],package=t['package'],request=w.owner_read())
+    if not scoped_controls(g,parent):return
+    parent.update(device='play',mode='friendship',directed=True)
+    s['phoneTask']=parent
+    w.journal(now,'Restored open assignment after finished device choice. No input replayed.')
+    w.persist()
+
+
 def pending(w,now):
     s=w.s
     if (s['paused'] or not s['phoneHeld'] or w.device.manual or w.device.await_next
@@ -125,7 +144,8 @@ def pending(w,now):
         return
     if choice:
         item=choice['item']
-        tried=s.get('attemptedEffects',{}).get(item,[])
+        tried={kind for key in tiktok.feed.prior_keys(ui['nodes'])
+               for kind in s.get('attemptedEffects',{}).get(key,())}
         choice['controls']=[k for k in choice['controls'] if k not in tried]
         if not choice['controls']:return
         if item not in s.get('reviewedClips',[]):return choice
@@ -159,7 +179,6 @@ def apply_choice(w,now,seen,result):
                 continue
             key=tasks.digest(text.casefold())
             if key in s.get('recentComments',[]):continue
-            s['recentComments']=(s.get('recentComments',[])+[key])[-64:]
             r['text']=text
         elif result.get(kind) is not True:continue
         queue.append(r)
@@ -174,17 +193,39 @@ def apply_choice(w,now,seen,result):
     g=s.get('purpose') or {}
     if seen['item']==g.get('boundItem'):
         previous=g.get('reviewedControls',[]) if g.get('reviewedFor')==g.get('ids') else []
-        g['reviewedControls']=sorted(set(previous).union(seen['controls']))
+        g['reviewedControls']=sorted(set(previous).union(set(seen['controls']) & set(current['controls'])))
         g['reviewedFor']=g.get('ids',[])[:]
     if queue:
         parent=s.get('phoneTask') or {}
         task=tasks.fresh(now,'For You · '+summary,package=seen['package'])
         task.update(device='play',mode='tiktok',directed=True,residentChoice=True,reflection=reason,
                     routine=queue.pop(0),remaining=queue)
-        if parent.get('status') in ('active','blocked','waiting'):task['resumeFeed']=parent
+        if (parent.get('status') in ('active','blocked','waiting') or
+                parent.get('status')=='done' and scoped_controls(g,parent,seen['item'])):
+            task['resumeFeed']=parent
         s['phoneTask']=task
     w.persist()
     return True
+
+
+def remember_attempt(s,r):
+    tried=s.setdefault('attemptedEffects',{})
+    kinds=tried.setdefault(r['item'],[])
+    if r['kind'] not in kinds:kinds.append(r['kind'])
+    while len(tried)>128:tried.pop(next(iter(tried)))
+
+
+def dispatched(s,t,a):
+    # Persist with the issued flag. Losing an acknowledgement cannot reopen
+    # a potentially delivered effect, even across interruptions or restarts.
+    if not t or t.get('id')!=a.get('goalId'):return
+    r=t.get('routine') or {}
+    step=a.get('routineStep') or {}
+    if not r.get('item') or not (step.get('acted') or step.get('submitted')):return
+    remember_attempt(s,r)
+    if r['kind']=='comment' and step.get('submitted'):
+        key=tasks.digest(r['text'].casefold())
+        s['recentComments']=(s.get('recentComments',[])+[key])[-64:]
 
 
 def advance(w,t,now,outcome,failed=False):
@@ -194,9 +235,7 @@ def advance(w,t,now,outcome,failed=False):
     # effect after dispatch and a matching subsequent observation.
     issued=r.get('submitted') if r['kind']=='comment' else r.get('acted')
     if issued and r.get('item'):
-        tried=w.s.setdefault('attemptedEffects',{})
-        tried.setdefault(r['item'],[]).append(r['kind'])
-        while len(tried)>128:tried.pop(next(iter(tried)))
+        remember_attempt(w.s,r)
     expected={'comment':'Comment visible in the thread',**tiktok.feed.RESULT}
     verified=bool(not failed and issued and r.get('item') and outcome==expected.get(r['kind']))
     purpose.outcome(w.s,r['kind'],verified,source=t.get('package',''),
