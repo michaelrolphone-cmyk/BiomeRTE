@@ -77,6 +77,58 @@ class ConversationViewTest(unittest.TestCase):
             self.assertTrue(android.conversation_candidate(ui(package,[]),{},dict(status='active',mode='general')))
         self.assertFalse(android.conversation_candidate(dict(u,sensitive=True),{},dict(status='active',mode='general')))
 
+    def test_structural_feed_collection_media_and_real_chat_are_distinct(self):
+        def action(label,x,y,b,selected=False):
+            return dict(node(label,x,y),bounds=b,clickable=True,selected=selected)
+        for pkg in ('org.example.media','com.example.app','net.example.other'):
+            nav=[action(str(i),100+200*i,930,[200*i,897,200*(i+1),962],selected=i==0) for i in range(5)]
+            rail=[action('role'+str(i),925,330+i*85,[850,305+i*85,1000,355+i*85]) for i in range(5)]
+            media=[action('opaque',500,470,[0,0,1000,940])]
+            feed=ui(pkg,nav+rail+media+[node('feed title',400,145)])
+            false_thread=result([item('status','none','feed title',400,145)],thread='feed title')
+            self.assertEqual(android.conversation_observation(false_thread,feed)['surface'],'feed')
+            with patch.object(brain,'_complete') as call:
+                self.assertEqual(brain.sense_conversation(dict(model='local',slot=False,vision=True),feed,b'frame A')['surface'],'feed')
+                self.assertEqual(brain.sense_conversation(dict(model='local',slot=False,vision=True),feed,b'frame B')['surface'],'feed')
+                call.assert_not_called()
+            player=ui(pkg,rail+media)
+            self.assertEqual(android.surface_structure(player)['surface'],'media')
+            collection=ui(pkg,nav+[node('0',400,120),node('Person A',300,360),node('Sent yesterday',300,400)])
+            self.assertEqual(android.surface_structure(collection)['surface'],'collection')
+            # Actual received media, no composer (read-only), no independent
+            # side action rail: still a conversation.
+            readonly=ui(pkg,[node('Friend A',330,80),action('Video attachment',300,440,[100,220,530,650])])
+            v=result([item('attachment','other','Video attachment',300,440,anchors=[1])],thread='Friend A')
+            self.assertIsNone(android.surface_structure(readonly))
+            self.assertEqual(android.conversation_observation(v,readonly)['replyCandidate']['kind'],'attachment')
+            # Comments genuinely layered over playback must be inspectable
+            # even when their composer is currently hidden.
+            overlay=ui(pkg,nav+rail+media+[action('panel',500,680,[0,440,1000,920]),
+               action('person one',300,530,[220,490,650,570]),action('person two',300,700,[220,660,650,740])])
+            self.assertIsNone(android.surface_structure(overlay))
+            editable=ui(pkg,overlay['nodes']+[node('Reply',400,880,True,True)])
+            self.assertIsNone(android.surface_structure(editable))
+            comment=result([item('text','other','I agree',300,530)],thread='Comments')
+            self.assertEqual(android.conversation_observation(comment,editable)['replyCandidate']['content'],'I agree')
+
+    def test_header_only_nonthread_cannot_be_validated_and_retry_is_bounded(self):
+        cfg=dict(model='local',slot=False,vision=True)
+        service=SimpleNamespace(data=None)
+        u=ui('org.example.readonly',[node('Chat',400,80),node('Announcement',400,130),
+             node('Person A',320,410),node('Previous text',320,440)])
+        no_turn=result([item('status','none','Announcement',400,130)])
+        with patch.object(brain,'_complete',return_value=no_turn) as calls:
+            first=brain.sense_conversation(cfg,u,b'frame A',service)
+            second=brain.sense_conversation(cfg,u,b'frame B',service)
+            self.assertEqual(first['surface'],'uncertain')
+            self.assertEqual(second['surface'],'uncertain')
+            self.assertEqual(calls.call_count,3)  # only one extra pass for a stable layout
+            other=ui('org.example.different',u['nodes'])
+            self.assertEqual(brain.sense_conversation(cfg,other,b'frame C',service)['surface'],'uncertain')
+            self.assertEqual(calls.call_count,5)
+        empty=ui('org.example.chat',[node('Chat',400,80),node('Message',400,900,True,True)])
+        self.assertEqual(android.conversation_observation(result([]),empty)['surface'],'thread')
+
     def test_perception_has_isolated_frame_and_no_owner_or_task_context(self):
         cfg=dict(model='local',slot=False,vision=True)
         service=SimpleNamespace(data=None)
