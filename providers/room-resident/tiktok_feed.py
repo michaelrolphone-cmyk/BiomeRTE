@@ -176,7 +176,7 @@ def _digest(label):
     return hashlib.sha256(label.encode()).hexdigest()
 
 
-def _video(nodes):
+def _video_labels(nodes):
     # Never count a new frame, changing counters, playback time or live
     # subtitles as a swipe result. Use the creator/caption area of the feed.
     labels = sorted({_label(n) for n in nodes if 555 <= n['y'] <= 884 and n['x'] < 770
@@ -186,7 +186,20 @@ def _video(nodes):
                                           r'favorites?|see more|more|less|show (?:more|less)|'
                                           r'[\d,.]+[kmb](?: likes)?|\d+\s*(?:[smhd]|min|sec)(?: ago)?',
                                           _label(n))})
+    return labels
+
+
+def _video(nodes):
+    labels=_video_labels(nodes)
     return _digest('\n'.join(labels)) if labels else None
+
+
+def _anchors(nodes):
+    # An overlay can add text in the caption region. Bind every original
+    # label to its exact position before opening it. No raw text is stored.
+    labels=set(_video_labels(nodes))
+    return sorted({_digest(str((n['x'],n['y'],_label(n)))) for n in nodes
+                   if _label(n) in labels and not n.get('editable')})
 
 
 def bind(r, ui):
@@ -424,13 +437,21 @@ def step(r, ui):
     return _engage(r, nodes)
 
 
+def _panel_close(nodes):
+    # Require an actual, single accessible dismiss control in the panel
+    # header. Never infer a button from a customary corner position.
+    return _one(n for n in nodes if n.get('clickable') and not n.get('editable')
+                and _label(n) in ('close','close comments','close comments panel','dismiss')
+                and n['y']<500)
+
+
 def panel_option(r,ui):
     # Navigation can leave a panel open after a different task used it.
     # Expose one reversible operation only when we can prove it is empty.
     if (not ui or ui.get('sensitive') or ui.get('blocked') or ui.get('physical')
             or ui.get('device')!='play' or ui.get('package') not in nav.TIKTOK
             or r.get('package')!=ui['package'] or r.get('kind')!='browse'
-            or r.get('returnedPanel') or r.get('submitted') or r.get('acted')):return
+            or r.get('submitted') or r.get('acted')):return
     nodes=ui.get('nodes',[])
     labels={_label(n) for n in nodes}
     if (any(_UNSAFE.search(v) or v.startswith(('reply to ','replying to ')) for v in labels)
@@ -442,7 +463,10 @@ def panel_option(r,ui):
             or not re.fullmatch(r'(?:add|write|leave) (?:a )?comment[. …]*',_label(field))):return
     if not (any(re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',v) for v in labels)
             or sum(_label(n)=='reply' for n in nodes)>=2):return
-    return 'Leave the empty comments panel and inspect the underlying screen. No text will be entered or submitted.'
+    if _panel_close(nodes) and 'panelClose' not in r.get('routesTried',[]):
+        return 'Use the visible Close control on the empty panel. Inspect the underlying screen before continuing.'
+    if not r.get('returnedPanel'):
+        return 'Use Android Back to leave the empty panel. Verify what changed. No text will be entered or submitted.'
 
 
 def recovery(r, ui, attempt):
@@ -496,7 +520,12 @@ def recovery(r, ui, attempt):
             return route('launch', 'open', 'Return to TikTok', data=dict(package=package), opened=True)
         return None
     if r.get('returnPanel'):
-        if not panel_option(r,ui):return None
+        option=panel_option(r,ui)
+        if not option or r.get('returnPanel') not in (True,option):return None
+        button=_panel_close(nodes)
+        if button and 'panelClose' not in tried:
+            return route('panelClose','tap','Close the empty panel',button,returnPanel=False,
+                         switched=r.get('switched',False))
         return route('emptyPanel','back','Leave the empty panel',returnPanel=False,returnedPanel=True,
                      switched=r.get('switched',False))
     labels = {_label(n) for n in nodes}
@@ -637,16 +666,20 @@ def _comment(r, nodes):
         button = _one(n for n in nodes if n['x']>=765 and 200<n['y']<875
                       and re.fullmatch(r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?', _label(n)))
         if not button:return dict(wait='Looking for the comments button.')
-        return _tap(nodes,button,'Open comments on this video',drawer=True)
+        return _tap(nodes,button,'Open comments on this video',drawer=True,anchors=_anchors(nodes))
     header = any(re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',label)
                  for label in labels)
     def composer(n):
         return any(re.fullmatch(r'(?:add|write|leave) (?:a )?comment[. …]*',v.strip().casefold())
                    for v in (n.get('hint',''),n['label']))
+    if not header:
+        header=bool(_panel_close(nodes) and sum(_label(n)=='reply' for n in nodes)>=2 and
+                    any(n.get('editable') for n in nodes))
     if not header or any(v.startswith(('reply to ','replying to ')) for v in labels):
         return dict(wait='Waiting for the original video comments panel.')
     if _feed(nodes) and _video(nodes) != r['item']:
-        return dict(blocked='Video changed while commenting.')
+        if not (r.get('anchors') and set(r['anchors']).issubset(_anchors(nodes))):
+            return dict(blocked='Video changed while commenting.')
     fields = [n for n in nodes if n.get('editable')]
     field = _one(fields)
     # Android may expose the same text in a focused overlay and an inert copy.

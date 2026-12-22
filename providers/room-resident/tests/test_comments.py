@@ -66,6 +66,27 @@ class Comments(unittest.TestCase):
             self.assertIsNone(tiktok.feed.recovery(r,dict(ui,nodes=nodes),2))
         self.assertIsNone(tiktok.feed.recovery(dict(r,**recovery['after']),ui,3))
 
+    def test_distinct_close_after_back_does_not_replay_or_guess(self):
+        r=dict(kind='browse',package=APP,returnedPanel=True,routesTried=['emptyPanel'])
+        ui=dict(package=APP,device='play',nodes=drawer(focused=False)[:-1])
+        self.assertIsNone(tiktok.feed.panel_option(r,ui))
+        ui['nodes'].append(node('Close',920,350,clickable=True))
+        r['returnPanel']=tiktok.feed.panel_option(r,ui)
+        result=tiktok.feed.step(r,ui)
+        self.assertEqual(result['input'],dict(x=920,y=350))
+        self.assertIsNone(tiktok.feed.panel_option(dict(r,**result['after']),ui))
+        ui['nodes'].append(node('Close',855,355,clickable=True))
+        self.assertNotIn('target',tiktok.feed.step(r,ui))
+
+    def test_drawer_additions_require_all_underlying_anchors(self):
+        ui=dict(package=APP,nodes=clip())
+        r=tiktok.feed.bind(dict(kind='comment',text='Nice!'),ui)
+        r.update(tiktok.feed.step(r,ui)['after'])
+        extra=drawer()[1:]+[node('Reply',200,660),node('Reply',200,780),node('Close',920,310,clickable=True)]
+        self.assertEqual(tiktok.feed.step(r,dict(ui,nodes=clip()+extra))['target'],'type')
+        self.assertNotIn('target',tiktok.feed.step(r,dict(ui,nodes=clip('other')+extra)))
+        self.assertNotIn('target',tiktok.feed.step(r,dict(ui,nodes=clip()+extra[:-1])))
+
     def test_parse(self):
         self.assertEqual(tiktok.parse('Comment: Great!',APP),dict(kind='comment',text='Great!'))
         for text in ['','Too  many','bad%s','x'*101]:

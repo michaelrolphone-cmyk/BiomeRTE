@@ -1419,7 +1419,7 @@ def loop(service):
                             live=world.device.current(now)
                             if (world.device.manual or world.device.await_next or
                                     tiktok.feed.panel_option(task['routine'],live)!=obs['recoveryOption']):continue
-                            task['routine']['returnPanel']=True
+                            task['routine']['returnPanel']=obs['recoveryOption']
                             tasks.resume(task,now)
                         if approved:purpose.apply(world.s,proposal,condition,now,world.vault)
                         elif proposal.get('change')=='independent':
