@@ -31,6 +31,45 @@ class ConversationViewTest(unittest.TestCase):
         self.assertEqual(r['replyCandidate']['content'],'Of course')
         self.assertEqual(r['latestIncoming']['support'],'screen_only')
 
+    def test_named_partner_group_corrects_contradictory_self_and_unknown_order(self):
+        # De-identified geometry and contradictory attribution from a real
+        # observed conversation; repeat with named participants and reversed layout.
+        for package,friend in (('org.example.chat','Friend A'),('net.example.messages','Friend B')):
+            for reverse in (False,True):
+                yy=lambda y:1000-y if reverse else y
+                nodes=[node('Editor',333,yy(916),True),node(friend,326,yy(80)),
+                       node('First reply',342,yy(385)),node('Correction',355,yy(498)),
+                       node('Shared card',383,yy(710)),node(friend,72,yy(847))]
+                u=ui(package,nodes)
+                rows=[item('text','self','First reply',340,yy(385),'sender_avatar',friend,[5],'self'),
+                      item('text','self','Correction',355,yy(498),'sender_avatar',friend,[5],'self'),
+                      item('attachment','self','Shared card',382,yy(650),'sender_avatar',friend,[5],'self'),
+                      item('text','self','Shared card',345,yy(710),'sender_avatar',friend,[4],'self')]
+                r=android.conversation_observation(result(rows,order='unknown',thread=friend),u)
+                self.assertEqual([i['author'] for i in r['items']],['other']*4)
+                self.assertEqual(r['order'],'bottom_to_top' if reverse else 'top_to_bottom')
+                self.assertEqual(r['replyCandidate']['content'],'Shared card')
+                self.assertEqual(r['replyCandidate']['speaker'],friend)
+                # Header alone cannot justify either sender or chronology.
+                unsupported=[dict(row,anchors=[1]) for row in rows]
+                r=android.conversation_observation(result(unsupported,order='unknown',thread=friend),u)
+                self.assertEqual([i['author'] for i in r['items']],['unknown']*4)
+                self.assertEqual(r['order'],'unknown')
+                self.assertIsNone(r['replyCandidate'])
+                # A purported counterpart anchor on the far opposite side
+                # of the screen cannot turn an unrelated outgoing bubble
+                # into a received one; the contradictory claim is unknown.
+                far=item('text','self','Unrelated bubble',900,yy(498),'sender_avatar',friend,[5],'self')
+                r=android.conversation_observation(result([far],order='unknown',thread=friend),u)
+                self.assertEqual(r['items'][0]['author'],'unknown')
+                self.assertIsNone(r['replyCandidate'])
+                # A real outgoing receipt breaks the same-cue group.
+                rows[2]=item('text','self','My response',850,yy(650),'delivery_receipt','Visible receipt',[4],'self')
+                r=android.conversation_observation(result(rows,order='unknown',thread=friend),u)
+                self.assertEqual(r['items'][2]['author'],'self')
+                self.assertEqual(r['items'][3]['author'],'unknown')
+                self.assertIsNone(r['replyCandidate'])
+
     def test_reverse_alignment_and_reverse_timeline(self):
         u=ui('org.example.rtl',[node('Chat',400,80),node('Me',200,690),node('My message',180,730),
                                 node('Rina',770,400),node('Yes',780,430)])

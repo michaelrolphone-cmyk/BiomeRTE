@@ -96,6 +96,14 @@ Assign author self or other ONLY with a visible cue (sender name/avatar associat
 item, explicit authorship, a delivery/read marker associated with an outgoing item, or
 consistent grouping anchored in these cues). Left/right alignment alone is insufficient:
 layouts may be reversed, centered or grouped and can contain multiple participants.
+The sender is the person associated with the actual bubble or grouped avatar, not the
+person viewing the screen. In particular, a bubble grouped under the named conversation
+partner's avatar is incoming, never self. For self use speaker "self"; for named other
+use the actual displayed sender name. Cite the timeline sender/avatar control, not the
+header alone. Consecutive bubbles may share an avatar; do not switch owners between
+those bubbles without a visible change in grouping or sender. For chronology look for
+visible timestamps, grouping, and where the latest group joins the composer; do not
+leave order unknown if those cues establish the direction.
 Use author unknown when ambiguous. Use author none for statuses, receipts, drafts,
 system items and quoted context, not a conversational turn. A profile thought/status is not a
 direct message even if it has a Reply control. A status on the top banner is not a newly
@@ -269,6 +277,20 @@ def conversation_observation(result,ui):
     order=result.get('order','unknown')
     if order not in ('top_to_bottom','bottom_to_top','unknown'):order='unknown'
     items=[]
+    editors=[n for n in controls if n.get('editable')]
+    composer=editors[0] if len(editors)==1 else None
+    # Identify names from actual anchors, not the colour or left/right
+    # alignment of a bubble. A header can name a partner but is not by
+    # itself an authorship anchor.
+    title_key=key(title)
+    observed_title=bool(title_key and any(key(n.get('label',''))==title_key for n in controls))
+    def timeline_name_anchor(n):
+        if n.get('editable'):return False
+        if composer and composer['y']>=800:
+            return 180<=n['y']<composer['y']-24
+        if composer and composer['y']<=200:
+            return composer['y']+24<n['y']<=820
+        return 180<=n['y']<=820
     rows=result.get('items')
     for row in (rows[:10] if isinstance(rows,list) else []):
         if not isinstance(row,dict) or row.get('kind') not in CONVERSATION_KINDS:continue
@@ -313,7 +335,30 @@ def conversation_observation(result,ui):
         elif region!='timeline':
             author='unknown'
         if author=='none' and kind in CONVERSATION_EVENTS:author='unknown'
-        speaker=str(row.get('speaker',''))[:80] if author=='other' else ''
+        raw_speaker=str(row.get('speaker',''))[:80]
+        cue_name=key(cue)
+        name_anchors=[controls[i] for i in anchors
+                      if timeline_name_anchor(controls[i]) and key(controls[i].get('label',''))==cue_name
+                      and key(content)!=cue_name
+                      and abs(controls[i]['x']-x)<=450 and abs(controls[i]['y']-y)<=600]
+        partner_cue=(kind in CONVERSATION_EVENTS and region=='timeline' and
+                     evidence in ('sender_avatar','explicit_sender','grouping') and
+                     observed_title and cue_name==title_key and cue_name!='self')
+        named_sender=None
+        # Resolve an internally contradictory self/partner prediction only
+        # against a named timeline anchor explicitly associated by vision.
+        # A named header alone is not enough; preserve uncertainty rather
+        # than promoting a guess to an outgoing turn.
+        if partner_cue and author in ('self','other','unknown'):
+            if name_anchors:
+                named_sender=name_anchors[0]
+                author='other';raw_speaker=named_sender['label']
+            elif author=='self':
+                author='unknown'
+        elif (author=='self' and raw_speaker and key(raw_speaker)!='self'
+              and evidence in ('sender_avatar','explicit_sender','grouping')):
+            author='unknown'
+        speaker=raw_speaker if author=='other' else ''
         # A name without an on-screen label is not a reliable named speaker.
         if speaker and not any(key(n.get('label',''))==key(speaker) for n in controls):
             speaker=''
@@ -321,9 +366,46 @@ def conversation_observation(result,ui):
                   attribution='visual_inference' if author in ('self','other') else 'unknown' if author=='unknown' else 'not_a_turn',
                   evidence=evidence if evidence in CONVERSATION_EVIDENCE else 'unknown',cue=cue,
                   support='screen_and_label' if matching else 'screen_only',anchors=anchors)
+        if partner_cue:
+            item['_partnerCue']=cue_name
+            if named_sender:item['_senderAnchor']=named_sender
         items.append(item)
-    # Order by observed timeline position only if direction is known.
+    # A contiguous group can share a named avatar. A conflicting known
+    # sender breaks the group; bubble alignment alone never identifies it.
     timeline=[i for i in items if i['kind'] in CONVERSATION_EVENTS and i['region']=='timeline']
+    ordered=sorted(timeline,key=lambda i:i['y'])
+    for _ in range(len(ordered)):
+        changed=False
+        for j,i in enumerate(ordered):
+            if i['author']!='unknown' or not i.get('_partnerCue'):continue
+            neighbors=ordered[max(0,j-1):j]+ordered[j+1:j+2]
+            grounded=[n for n in neighbors if n['author']=='other' and n.get('_senderAnchor')
+                      and n.get('_partnerCue')==i['_partnerCue']
+                      and abs(n['x']-i['x'])<=180 and abs(n['y']-i['y'])<=140]
+            if len(grounded)==1 or (len(grounded)==2 and grounded[0]['speaker']==grounded[1]['speaker']):
+                n=grounded[0]
+                i.update(author='other',speaker=n['speaker'],attribution='visual_inference',
+                         evidence='grouping',_senderAnchor=n['_senderAnchor'])
+                changed=True
+        if not changed:break
+    order_evidence='visual_order' if order!='unknown' else 'unknown'
+    # If the interpreter omitted order, an edge composer with an actual
+    # sender anchor adjacent to the last visible group supports a tentative
+    # direction. Do not infer direction from raw coordinates alone, or
+    # override a known (including reverse) visual ordering.
+    if order=='unknown' and composer and ordered:
+        cy=composer['y']
+        bottom=cy>=800 and all(i['y']<cy-24 for i in ordered)
+        top=cy<=200 and all(i['y']>cy+24 for i in ordered)
+        edge=ordered[-1] if bottom else ordered[0] if top else None
+        anchor=edge.get('_senderAnchor') if edge else None
+        if (anchor and edge['author']=='other' and abs(anchor['y']-cy)<=140
+                and abs(edge['y']-cy)<=245 and abs(edge['y']-anchor['y'])<=180):
+            order='top_to_bottom' if bottom else 'bottom_to_top'
+            order_evidence='composer_adjacent_named_group'
+    for i in items:
+        i.pop('_partnerCue',None);i.pop('_senderAnchor',None)
+    # Order by observed timeline position only if direction is supported.
     if not timeline:
         heading=bool(title and any(key(n['label'])==key(title) and n['y']<210 and not n.get('editable') for n in controls))
         editors=[n for n in controls if n.get('editable')]
@@ -345,7 +427,7 @@ def conversation_observation(result,ui):
         # the newest visible turn is of unknown authorship.
         if last['author']=='unknown':latest=None
     return dict(surface='thread',thread=title,threadLabelObserved=any(key(n.get('label',''))==key(title) for n in controls if title),
-                order=order,items=items,latestTurn=last,latestIncoming=latest,
+                order=order,orderEvidence=order_evidence,items=items,latestTurn=last,latestIncoming=latest,
                 replyCandidate=last if last and last['author']=='other' else None,
                 limitation='Current screen only. Visual attribution is a hypothesis, not a delivery receipt or a new instruction.')
 
