@@ -149,6 +149,14 @@ def pending(w,now):
         choice['controls']=[k for k in choice['controls'] if k not in tried]
         if not choice['controls']:return
         if item not in s.get('reviewedClips',[]):return choice
+        if allowed and item!=g.get('boundItem') and tried:
+            # An earlier capability set may have been incomplete. Review
+            # only outstanding options on a partially attempted item. An
+            # explicit skip is final, even when a different effect succeeded.
+            offers=s.get('reviewedOffers',{}).get(item,{})
+            choice['controls']=[k for k in choice['controls'] if offers.get(k,0)<1
+                                or offers.get(k)==1 and k in offers.get('unfinished',[])]
+            if choice['controls']:return choice
         if allowed and item==g.get('boundItem'):
             # Newly recognized controls merit a fresh decision. A previous
             # skip remains a skip. Older records didn't store the offered
@@ -185,6 +193,18 @@ def apply_choice(w,now,seen,result):
             r['text']=text
         elif result.get(kind) is not True:continue
         queue.append(r)
+    # One re-evaluation after another effect was attempted, never an
+    # automatic replay. Keep only control names and counts, no drafts.
+    book=s.setdefault('reviewedOffers',{})
+    offers=book.setdefault(seen['item'],{})
+    unfinished=set(offers.get('unfinished',[]))
+    for name in set(seen['controls']).intersection(current['controls']):
+        offers[name]=offers.get(name,0)+1
+        wanted=bool(plain_text(result.get(name))) if name=='comment' else result.get(name) is True
+        if wanted:unfinished.add(name)
+        else:unfinished.discard(name)
+    offers['unfinished']=sorted(unfinished)
+    while len(book)>128:book.pop(next(iter(book)))
     summary=', '.join(r['kind'] for r in queue) or 'skip'
     w.journal(now,'For You decision · '+summary)
     purpose.record(s,'Considered clip: '+summary+' (decision only)')

@@ -363,3 +363,21 @@ class PersonalFeed(unittest.TestCase):
         self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'like')
         self.assertEqual(self.w.s['phoneTask']['remaining'],[])
         self.assertFalse(self.w.s.get('recentComments'))
+
+    def test_partial_review_reopens_only_unsent_choices_once(self):
+        self.screen(*clip())
+        t=feed.tasks.fresh(self.now,'Keep exploring',package=APP,request=9)
+        t.update(device='play',mode='friendship',directed=True)
+        self.w.s['phoneTask']=t
+        self.w.s['purpose']=dict(ids=[9],revision=0,events=[],phase='plan',boundItem='elsewhere',
+            standingEffects={'like':9,'follow':9,'comment':9},effectScope=dict(package=APP,ids=[9]),verified={})
+        seen=feed.pending(self.w,self.now)
+        feed.apply_choice(self.w,self.now,seen,dict(like=True,follow=False,comment='Great! ✨'))
+        self.w.s['phoneTask']=t
+        self.w.s['attemptedEffects']={seen['item']:['like']}
+        current=feed.pending(self.w,self.now)
+        self.assertEqual(current['controls'],['comment'])
+        feed.apply_choice(self.w,self.now,current,dict(comment=''))
+        self.assertIsNone(feed.pending(self.w,self.now))
+        self.assertNotIn('reviewedOffers',self.w.snapshot(self.now))
+        self.assertFalse(self.w.s['activity'])
