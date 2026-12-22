@@ -460,6 +460,67 @@ class GeneralAndroid(unittest.TestCase):
                 self.assertEqual(brain.choose(cfg,obs,screen=b'frame'),actual)
             self.assertEqual(call.call_args.args[0]['response_format']['json_schema']['schema']['properties']['target']['enum'],['tap'])
 
+    def test_invalid_package_browse_is_rejected_then_open_is_bound_to_exact_app(self):
+        for installed in ('com.example.chat','org.example.notes'):
+            goal='Use installed app'
+            g=dict(purpose.fresh(),goal=goal,ids=[7],instructions=[goal],
+                   assignment=dict(goal=goal,ids=[7]),tests=['Observed result'])
+            u=screen(android.ROOM,[node('Room')])
+            u.update(apps=[android.ROOM,installed,'org.example.other'],view='room')
+            t=dict(request=7,status='active',mode='general',requestText=goal)
+            obs=dict(purpose=g,available=dict(phone=['open','browse','back']),phoneTask=t,android=u,
+                     phoneHeld=True,ownerReadThrough=7)
+            cfg=dict(model='local',slot=False,vision=True,personality='')
+            base=dict(change='continue',goal=goal,steps=['Open installed application'],tests=['Observed result'],
+                      checks=[],result='proceed',gap='',next='phone',controlIndex=-1)
+            bad=dict(base,operation='phone/browse',operationInput=dict(package=installed))
+            with patch.object(brain,'_complete',return_value=bad) as call:
+                _,ok,why=brain.deliberate(cfg,obs,None,None,b'frame')
+            self.assertFalse(ok)
+            self.assertEqual(call.call_count,1) # No preflight or actuator.
+            self.assertIn('HTTPS',why)
+            self.assertEqual(g['assignment']['goal'],goal)
+            g['gap']=why
+            good=dict(base,operation='phone/open',operationInput=dict(package=installed))
+            checked=dict(approve=True,condition='Open installed app',operation='phone/open',controlIndex=-1)
+            with patch.object(brain,'_complete',side_effect=[good,checked]) as call:
+                proposal,ok,condition=brain.deliberate(cfg,obs,None,None,b'frame')
+            self.assertTrue(ok,condition)
+            self.assertEqual(proposal['checkedInput'],dict(package=installed))
+            ctx=json.loads(call.call_args_list[0].args[0]['messages'][1]['content'][0]['text'])
+            self.assertIn('HTTPS',ctx['operationArguments']['browse'])
+            self.assertIn('package',ctx['operationArguments']['open'])
+            state=dict(purpose=g,phoneTask=t);purpose.apply(state,proposal,condition,1)
+            self.assertEqual(state['purpose']['assignment']['goal'],goal)
+            obs['purpose']=state['purpose']
+            with patch.object(brain,'_complete',side_effect=AssertionError('already reviewed')):
+                actual=brain.choose(cfg,obs,screen=b'frame')
+            self.assertEqual((actual['target'],actual['input']),('open',dict(package=installed)))
+            wrong=dict(actual,input=dict(package='org.example.other'))
+            with self.assertRaises(ValueError):
+                purpose.guard(state,wrong,wrong)
+            changed=dict(u,apps=[android.ROOM,'org.example.other'])
+            with self.assertRaises(ValueError):
+                brain.choose(cfg,dict(obs,android=changed),screen=b'frame')
+            old=dict(obs['purpose']);old.pop('checkedInput')
+            with self.assertRaises(ValueError):
+                brain.choose(cfg,dict(obs,purpose=old),screen=b'frame')
+
+    def test_plan_arguments_use_the_same_validator_for_web_app_and_touch(self):
+        u=screen(android.ROOM,[node('Room')]);u.update(apps=[android.ROOM,'org.example.chat'],catalog=['org.example.reader'])
+        self.assertEqual(android.checked_plan_input('browse',dict(url='https://example.com/help'),u),dict(url='https://example.com/help'))
+        self.assertEqual(android.checked_plan_input('install',dict(package='org.example.reader'),u),dict(package='org.example.reader'))
+        self.assertEqual(android.checked_plan_input('swipe',dict(x=500,y=900,x2=500,y2=100),u),dict(x=500,y=900,x2=500,y2=100))
+        self.assertIsNone(android.checked_plan_input('tap',{},u,0))
+        self.assertIsNone(android.checked_plan_input('type',{},u,0))
+        self.assertEqual(android.checked_plan_input('store',dict(text='a notebook'),u),dict(text='a notebook'))
+        for verb,args in (('open',dict(url='https://example.com')),('browse',dict(url='https://localhost')),
+                          ('open',dict(package='org.example.absent')),('swipe',dict(x=500,y=900)),
+                          ('tap',{}),('back',dict(package='org.example.chat')),
+                          ('browse',dict(url='https://example.com',package='org.example.chat'))):
+            with self.subTest(verb=verb,args=args),self.assertRaises(ValueError):
+                android.checked_plan_input(verb,args,u)
+
     def test_focused_editor_index_and_implicit_keyboard_operation_are_equivalent(self):
         for pkg in ('org.example.chat','org.example.notes','org.example.calendar'):
             for verb in ('type','replace'):
@@ -530,7 +591,7 @@ class GeneralAndroid(unittest.TestCase):
                            dict(kind='preference',title='Music she likes',note='Disco')])
         cfg=dict(model='local',slot=False,vision=True,personality='')
         proposed=dict(change='continue',goal='Watch received media',tests=['Observed video'],steps=['Inspect the player'],
-                      checks=[],result='proceed',gap='',next='phone',operation='phone/tap',controlIndex=-1)
+                      checks=[],result='proceed',gap='',next='phone',operation='phone/tap',controlIndex=-1,operationInput=dict(x=500,y=400))
         reviewed=dict(approve=True,condition='Inspect player',operation='phone/tap',controlIndex=-1)
         with patch.object(brain,'_complete',side_effect=[proposed,reviewed]) as call:
             output,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')

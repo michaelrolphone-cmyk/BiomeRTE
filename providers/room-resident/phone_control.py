@@ -561,6 +561,47 @@ def clean_input(target, data, ui):
     return dict(package=package)
 
 
+# Destination and raw gesture parameters are known before executing a
+# plan. The same bridge validator checks them at proposal and execution.
+# Named controls and focused keyboard actions retain their independently
+# checked control contracts; natural reply text is chosen at act time.
+PLAN_INPUT_SCHEMA={**SCHEMA,'properties':{**SCHEMA['properties'],'media':{'type':'string'}}}
+PLAN_INPUTS={
+    'open':(('package',),'Open an installed Android app. Use package from device.apps, not a URL.'),
+    'browse':(('url',),'Open a public HTTPS web address, not an Android package. To launch an installed app choose open.'),
+    'install':(('package',),'Install an uninstalled verified package from device.catalog.'),
+    'store':(('package',),'View an exact package listing, or use text for a store search.'),
+    'compose':(('package','media'),'Open the supported media editor with an installed package and a selected synced media filename. Not a conversation composer.'),
+    'swipe':(COORDS,'Use x,y,x2,y2 from the current screenshot, normalized 0–1000.'),
+    'tap':(COORDS[:2],'Use a visible controlIndex, or x,y from the screenshot for an unlabeled target.'),
+    'hold':(COORDS[:2],'Use a visible controlIndex, or x,y from the screenshot for an unlabeled target.'),
+}
+
+
+def operation_arguments(verbs):
+    return {verb:(PLAN_INPUTS[verb][1] if verb in PLAN_INPUTS else
+                  'Use the focused editor; generate exact printable text during the action.' if verb in ('type','replace') else
+                  'No additional input fields.')
+            for verb in verbs}
+
+
+def requires_plan_input(verb,control_index=-1):
+    return verb in PLAN_INPUTS and not (verb in ('tap','hold') and control_index>=0)
+
+
+def checked_plan_input(verb,raw,ui,control_index=-1):
+    if not isinstance(raw,dict):raise ValueError('operationInput must be an object')
+    if not requires_plan_input(verb,control_index):
+        if raw:raise ValueError('This operation uses its reviewed control or generates text during the action; operationInput must be empty')
+        return None
+    fields=PLAN_INPUTS[verb][0]
+    accepted={fields}
+    if verb=='store':accepted.add(('text',))
+    if not any(set(raw)==set(keys) for keys in accepted):
+        raise ValueError(PLAN_INPUTS[verb][1]+' Provide exactly its required fields in operationInput.')
+    return clean_input(verb,raw,ui)
+
+
 def inside_control(node,data,strict=False):
     b=node.get('bounds')
     if not isinstance(b,list) or len(b)!=4:return False

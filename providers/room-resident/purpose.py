@@ -230,7 +230,7 @@ def requeue_read_instruction(s,db,ident,exact_text,binding='general'):
     # remain private/unsent; force a fresh controller on a distinct goal.
     g['retiredPlan']={k:g[k] for k in ('steps','next','gap','condition','checks','requiredEffects','effectScope','standingEffects',
                                       'boundItem','missingTarget','targetVerified') if k in g}
-    for k in ('steps','next','gap','condition','checks','failedStep','opportunity','checkedOperation','checkedControl','recoveryVerb','effectScope'):
+    for k in ('steps','next','gap','condition','checks','failedStep','opportunity','checkedOperation','checkedControl','checkedInput','checkedInputView','recoveryVerb','effectScope'):
         g.pop(k,None)
     if t:
         t['assignmentKey']=original_key
@@ -432,11 +432,11 @@ def restore(w):
     recover_assignment(w,w.s.get('purpose'))
     g=w.s.get('purpose') or {}
     t=w.s.get('phoneTask') or {}
-    if t.get('mode')=='general' and g.get('assignment') and not g.get('closed') and g.get('planContextVersion')!=4:
+    if t.get('mode')=='general' and g.get('assignment') and not g.get('closed') and g.get('planContextVersion')!=5:
         # An actuator must never execute a plan approved under the old context.
         g['retiredPlan']={k:g[k] for k in ('steps','next','gap','condition','checks') if k in g}
-        for k in ('steps','next','gap','condition','checks','failedStep','opportunity','checkedOperation','checkedControl'):g.pop(k,None)
-        g.update(phase='plan',planContextVersion=4,revision=g.get('revision',0)+1)
+        for k in ('steps','next','gap','condition','checks','failedStep','opportunity','checkedOperation','checkedControl','checkedInput','checkedInputView'):g.pop(k,None)
+        g.update(phase='plan',planContextVersion=5,revision=g.get('revision',0)+1)
 
 
 def read(s,ident,anchor=None):
@@ -632,6 +632,11 @@ def guard(s,d,a):
     # the model actuator checks the whole reviewed operation as well.
     if a.get('action') in ('phone','memory'):
         checked_operation(g,a.get('action'),a.get('target'))
+        if a.get('action')=='phone' and 'checkedInput' in g:
+            if a.get('input')!=g['checkedInput']:
+                raise ValueError('Actual Android input differs from the reviewed input. Replan.')
+            if g.get('checkedInputView') is not None and a.get('view')!=g['checkedInputView']:
+                raise ValueError('The reviewed screenshot changed. Replan.')
     key=attempt_key(s,d)
     if not key:return
     if g.get('opportunity') and d.get('action')==g['opportunity']['next']:
@@ -852,10 +857,12 @@ def apply(s,p,condition,now,book=None):
     if t.get('status')=='active' and p['next'] in ('phone','phone_result','device_routine','feed_choice'):
         # Start the controller's idle window at handoff, not at intake.
         t['updated']=now
-    for key in ('checkedOperation','checkedControl','recoveryVerb'):g.pop(key,None)
+    for key in ('checkedOperation','checkedControl','checkedInput','checkedInputView','recoveryVerb'):g.pop(key,None)
     if p.get('checkedOperation'):
         g['checkedOperation']=p['checkedOperation']
         if p.get('checkedControl'):g['checkedControl']=p['checkedControl']
+        if 'checkedInput' in p:g['checkedInput']=p['checkedInput']
+        if 'checkedInputView' in p:g['checkedInputView']=p['checkedInputView']
     if p['next']=='phone' and p.get('recoveryVerb'):
         g['recoveryVerb']=p['recoveryVerb']
     g.update(phase='act',tests=p['tests'],steps=p['steps'],next=p['next'],gap=p['gap'])
