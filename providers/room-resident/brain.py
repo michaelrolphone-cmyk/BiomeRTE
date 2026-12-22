@@ -93,6 +93,10 @@ def _compact_decision(body):
     return dict(body,messages=[dict(guide,content=prompt),dict(user,content=content)])
 
 
+class TruncatedResponse(ValueError):
+    pass
+
+
 def _complete(body,headers,*,retry=True):
     req=Request('http://127.0.0.1:1234/v1/chat/completions',headers=headers,
                 data=json.dumps(body).encode())
@@ -100,7 +104,10 @@ def _complete(body,headers,*,retry=True):
     def decode(raw):
         result=json.loads(raw)
         if result.get('model',body['model'])!=body['model']: raise ValueError('unexpected instance')
-        return parse(result['choices'][0]['message']['content'])
+        choice=result['choices'][0]
+        if choice.get('finish_reason')=='length':
+            raise TruncatedResponse('Model output exceeded its token budget')
+        return parse(choice['message']['content'])
     try:
         return model_log.complete(LOCAL,req,body['model'],decode)
     except HTTPError as exc:
@@ -148,6 +155,12 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
                    'Judge progress against the actual owner request. Keep observations private.')
     if 'energySense' in context:
         awareness+=' Energy ranges from empty (0) to full (1). Quiet seated or reclining activities, including browsing, allow gradual recovery. Keep physical readings private.'
+    checking=kind=='preflight' and 'condition' in body['response_format']['json_schema']['schema']['properties']
+    if checking:
+        # Preserve the review decision and its evidence, not an essay about
+        # background sensors. Leave headroom for the closing JSON delimiter.
+        body['max_tokens']=max(256,body['max_tokens'])
+        awareness+=' Return one JSON object. Make condition a single observable requirement in at most 16 words. No rationale.'
     body['messages']=[dict(role='system',content=guide+awareness),
                       dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
     if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
@@ -167,7 +180,15 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     import model_log
     token=model_log.context.set((getattr(service,'data',None),kind))
     try:
-        reply=_complete(body,headers)
+        try:
+            reply=_complete(body,headers)
+        except (TruncatedResponse,json.JSONDecodeError):
+            if not checking:raise
+            # One fresh review of the same proposal. Never salvage a partial
+            # approval or rerun the proposed action in response to truncation.
+            system,user=body['messages']
+            system=dict(system,content=system['content']+' Previous output incomplete. Give only approve and a short condition.')
+            reply=_complete(dict(body,messages=[system,user],temperature=0,max_tokens=384),headers)
     finally:
         model_log.context.reset(token)
     if service:
@@ -457,8 +478,10 @@ def independent_plan(config,obs,service):
     for item in reversed(history):
         if not item['failed'] or len(available)<=1:break
         available.pop(item['action'],None)
-    if len(history)>1 and len(available)>1 and history[-1]['action']==history[-2]['action']:
-        available.pop(history[-1]['action'],None)
+    if history and len(available)>1:
+        recent=[item['action'] for item in history[-4:]]
+        if recent.count(recent[-1])>=2:
+            available.pop(recent[-1],None)
     state=dict(available={k:v if len(v)<=16 else v[:16] for k,v in available.items()},
                previous=[{k:v for k,v in item.items() if k!='key'} for item in history[-4:]],
                pending=dict(goal=g.get('goal','')[:180],tests=g.get('tests',[])[:2],
@@ -488,7 +511,7 @@ Do not claim it happened. Return goal, next, step, test."""
         review=ask('preflight',"""Check the proposed independent activity for feasibility, purpose and
 consistency with the available actions. Reject a step that only pretends to observe an external
 device, repeats a failed approach without adaptation, or cannot produce the testable result.
-Return approve and a brief condition.""",purpose.CHECK_SCHEMA,100)
+Return approve and one observable condition. Appearance readings alone do not establish a purpose or an outcome.""",purpose.CHECK_SCHEMA,100)
     p=dict(change='independent',goal=selected['goal'],steps=[selected['step']],next=selected['next'],
            tests=[selected['test']],condition=review['condition'])
     return p,review['approve'] is True,review['condition']

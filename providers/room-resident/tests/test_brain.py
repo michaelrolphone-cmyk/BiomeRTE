@@ -222,3 +222,26 @@ class CoachTest(unittest.TestCase):
         step=json.loads(infer.call_args.args[0]['messages'][1]['content'])
         self.assertEqual(step['conversation'],[self.owner])
         self.assertEqual(self.obs['conversation'],[self.owner,self.coach])
+
+class ReviewRecovery(unittest.TestCase):
+    def test_truncation_rechecks_same_proposal_even_when_prefix_is_valid(self):
+        import purpose
+        def response(reason,approved):
+            choice=dict(finish_reason=reason,message=dict(content=json.dumps(dict(approve=approved,condition='Check result'))))
+            return io.BytesIO(json.dumps(dict(choices=[choice])).encode())
+        body=dict(model='local',max_tokens=100,response_format=dict(json_schema=dict(schema=purpose.CHECK_SCHEMA)))
+        with patch.object(brain.LOCAL,'open',side_effect=[response('length',True),response('stop',False)]) as call:
+            review=brain._infer(body,{},'Review',dict(proposal={'next':'walk'}),'preflight',None)
+        self.assertFalse(review['approve'])
+        initial,retry=[json.loads(c.args[0].data) for c in call.call_args_list]
+        self.assertEqual(initial['messages'][1],retry['messages'][1])
+        self.assertGreater(retry['max_tokens'],initial['max_tokens'])
+
+    def test_malformed_review_has_bounded_recovery_and_no_implicit_approval(self):
+        import purpose
+        body=dict(model='local',max_tokens=100,response_format=dict(json_schema=dict(schema=purpose.CHECK_SCHEMA)))
+        error=json.JSONDecodeError('unfinished','',0)
+        with patch.object(brain,'_complete',side_effect=error) as complete:
+            with self.assertRaises(json.JSONDecodeError):
+                brain._infer(body,{},'Review',{},'preflight',None)
+        self.assertEqual(complete.call_count,2)
