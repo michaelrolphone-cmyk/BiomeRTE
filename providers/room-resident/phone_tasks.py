@@ -486,7 +486,8 @@ def composer_state(t,ui,message):
 
 def stale_submission(t,a,ui,message):
     state=composer_state(t,ui,message)
-    if not state or state['status']=='bound':return False
+    if not state:return False
+    if state['status']=='bound' and not (t.get('pendingSubmission') and same_submission_thread(t['pendingSubmission'],ui)):return False
     # A placeholder with no submission affordance remains unconfirmed, but
     # an actual send cannot inherit authority from any earlier issued keystroke.
     if a['target'] not in ('tap','enter'):return False
@@ -515,6 +516,8 @@ def remember_stale_composer(t,ui):
 def stale_typing(t,a,ui,message):
     state=composer_state(t,ui,message)
     if not state:return ''
+    if t.get('pendingSubmission') and same_submission_thread(t['pendingSubmission'],ui) and a['target'] in ('type','replace'):
+        return 'Previous send is awaiting verified delivery. Inspect the conversation before composing another message.'
     field=draft_editor(ui)
     if field and field.get('editorState')=='unknown' and a['target'] in ('type','replace','delete'):
         return 'Editor contents or placeholder are unverified. Inspect or leave the field before editing.'
@@ -527,15 +530,43 @@ def stale_typing(t,a,ui,message):
     return ''
 
 
-def prepare_observation(t,a,ui):
+def conversation_identity(ui,observation):
+    # An observed, accessible thread title in the actual toolbar is the
+    # identity, not a changing status, video thumbnail or timeline label.
+    if not observation or observation.get('surface')!='thread' or not observation.get('threadLabelObserved'):
+        return None
+    title=label_hash(observation.get('thread',''))
+    return title if title in composer_anchors(ui) else None
+
+
+def same_submission_thread(pending,ui):
+    if not ui or ui.get('sensitive') or ui.get('physical') or pending.get('package')!=ui.get('package'):return False
+    if pending.get('surface') and pending['surface']!=ui.get('surface'):return False
+    header=composer_anchors(ui)
+    # A title captured at send is preferred over the whole toolbar. If it
+    # was not independently identified, retain the stricter old toolbar check.
+    original=pending.get('composerAnchors') or []
+    if pending.get('thread'):
+        # Require an independently matched title and shared toolbar context,
+        # without insisting that every incidental status label stay fixed.
+        return bool(pending['thread'] in header and pending['thread'] in original
+                    and len(set(original)&set(header))>=min(2,len(original)))
+    return bool(original and original==header)
+
+
+def timeline_matches(observation,key):
+    if not observation:return []
+    return [i for i in observation.get('items',[]) if i.get('region')=='timeline'
+            and i.get('kind') in android.CONVERSATION_EVENTS and label_hash(i.get('content',''))==key]
+
+
+def prepare_observation(t,a,ui,conversation=None):
     if ui.get('sensitive') or ui.get('physical'):return
     verb=a['target']
     if verb in ('type','replace'):
         a['typedPackage']=ui['package']
         text=a['input'].get('text','')
         current=focused_editor(ui)
-        # Type adds to a known verified draft; replace is exact. For a blank or
-        # unconfirmed editor, only exact fresh input readback binds it.
         if verb=='type' and current and binding_matches(t,ui,current):
             text=current['label']+text
         t.pop('composerBinding',None);t.pop('draftObservation',None)
@@ -543,45 +574,107 @@ def prepare_observation(t,a,ui):
         if text and len(text)<=100:
             key=label_hash(text)
             a['deviceObservation']=dict(kind='draft',package=ui['package'],key=key,
-                request=t.get('request'),composerAnchors=composer_anchors(ui),
-                before=occurrences(ui,key,False),anchors=thread_anchors(ui))
+                request=t.get('request'),composerAnchors=composer_anchors(ui))
     elif verb in ('tap','enter') and t.get('draftObservation'):
         draft=t['draftObservation']
-        if (draft['package']==ui['package'] and occurrences(ui,draft['key'],True)
-                and draft['anchors'] and draft['anchors']==thread_anchors(ui)):
+        field=draft_editor(ui)
+        if field and same_submission_thread(draft,ui) and binding_matches(t,ui,field):
             hit=android.control(ui,verb,a['input'])
-            # A focus tap is not a submission. Preserve a bound draft.
-            if not (verb=='tap' and hit and (hit.get('editable') or not android.CONFIRM.search(hit['label']))):
-                a['deviceObservation']=dict(draft,kind='submission',before=occurrences(ui,draft['key'],False))
+            # Only a real submission recipient, not a focus tap, suggestion
+            # or arbitrary click, can arm a potential delivery receipt.
+            if verb=='enter' or (hit and not hit.get('editable') and re.search(r'\b(?:send|submit|post|publish|reply)\b',hit['label'],re.I)):
+                thread=conversation_identity(ui,conversation)
+                visual=timeline_matches(conversation,draft['key']) if thread else []
+                a['deviceObservation']=dict(draft,kind='submission',thread=thread,
+                    surface=ui.get('surface'),before=occurrences(ui,draft['key'],False),
+                    visualBefore=len(visual),visualKnown=bool(thread and conversation.get('order')!='unknown'))
     elif verb in ('back','home','open','recent','delete'):
         t.pop('composerBinding',None);t.pop('draftObservation',None)
+    # If a pending send goes through a further navigation action, stop using
+    # redisplayed bubbles as evidence of that send. Keep its non-replay fence.
+    if t.get('pendingSubmission') and verb in ('back','home','open','recent','swipe','tap','hold'):
+        hit=android.control(ui,verb,a['input'])
+        if not (verb=='tap' and hit and hit.get('editable') and same_submission_thread(t['pendingSubmission'],ui)):
+            pending=t.pop('pendingSubmission')
+            t['uncertainSubmission']=dict(key=pending['key'],package=pending['package'])
+
+
+def refresh_submission(t,ui):
+    pending=t.get('pendingSubmission')
+    if not pending or not same_submission_thread(pending,ui):return False
+    field=draft_editor(ui)
+    if not field or occurrences(ui,pending['key'],True):return False
+    # A fresh post-input composer no longer contains the precise draft.
+    # Explicitly unknown native fields aren't evidence of a clear.
+    if field.get('editorState')=='unknown':return False
+    changed=False
+    if not pending.get('cleared'):
+        pending['cleared']=True;changed=True
+    if occurrences(ui,pending['key'],False)>pending.get('before',0) and not pending.get('newLabel'):
+        pending['newLabel']=True;changed=True
+    return changed
 
 
 def inspect_observation(t,proof,ui):
     o=proof.get('deviceObservation')
     if not o or ui.get('sensitive') or ui.get('physical') or o['package']!=ui['package']:return
-    key=o['key'];anchors=set(o['anchors']) if o['anchors'] and o['anchors']==thread_anchors(ui) else set()
+    key=o['key']
     if o['kind']=='draft':
         field=focused_editor(ui)
         actual=field and not editor_empty(field) and field.get('editorState')!='unknown'
-        if actual and occurrences(ui,key,True) and anchors:t['draftObservation']=dict(o)
         header=o.get('composerAnchors') or []
         if (actual and label_hash(field['label'])==key and
                 o.get('request')==t.get('request') and header and header==composer_anchors(ui)):
+            # Bind both draft and potential receipt to the same verified
+            # editor identity. Incidental timeline/header labels can change.
             t['composerBinding']=dict(package=ui['package'],request=t.get('request'),key=key,anchors=header)
+            t['draftObservation']=dict(o)
             t.pop('staleComposer',None)
         elif field and not editor_empty(field):
             remember_stale_composer(t,ui)
         return
     if o['kind']=='submission':
-        if anchors and not occurrences(ui,key,True) and occurrences(ui,key,False)>o['before']:
-            t['observedEffect']=dict(kind='message',target=next(iter(sorted(anchors))),operation=proof['id'])
-            t.pop('draftObservation',None)
-        elif not occurrences(ui,key,True):
-            t['uncertainSubmission']=dict(key=key,package=ui['package'],anchors=sorted(anchors))
-            t.pop('draftObservation',None)
+        # The acknowledged action is not delivery. Retain the pending
+        # operation across the time it takes for a real outgoing turn to render.
+        t['pendingSubmission']=dict(o,operation=proof['id'])
+        t['uncertainSubmission']=dict(key=key,package=o['package'])
+        t.pop('draftObservation',None)
         t.pop('composerBinding',None)
+        refresh_submission(t,ui)
 
+
+def resolve_submission(t,ui,conversation):
+    pending=t.get('pendingSubmission')
+    if not pending or pending.get('request')!=t.get('request') or not same_submission_thread(pending,ui):return False
+    refresh_submission(t,ui)
+    thread=conversation_identity(ui,conversation)
+    if not thread or (pending.get('thread') and pending['thread']!=thread) or thread not in pending.get('composerAnchors',[]):return False
+    if not pending.get('cleared') or pending.get('before',0) or pending.get('visualBefore',0):return False
+    key=pending['key']
+    matches=timeline_matches(conversation,key)
+    latest=conversation.get('latestTurn')
+    if (len(matches)!=1 or latest!=matches[0] or latest.get('kind')!='text' or latest.get('author')!='self' or
+            latest.get('attribution')!='visual_inference' or conversation.get('order') not in ('top_to_bottom','bottom_to_top') or
+            latest.get('evidence') in ('unknown','alignment_only')):return False
+    # Reject any composer/keyboard/accessory item even if the vision pass
+    # miscoded it as a timeline turn. Alignment is not sender authority.
+    point={k:latest[k] for k in ('x','y')}
+    field=draft_editor(ui)
+    if not field or android.inside_control(field,point):return False
+    if any(abs(x-point['x'])<=145 and abs(y-point['y'])<=55
+           for x,y in android.composer_accessory_controls(android.conversation_controls(ui))):return False
+    if latest.get('support')=='screen_and_label':
+        if not pending.get('newLabel') or occurrences(ui,key,False)!=1:return False
+        if not any(not n.get('editable') and label_hash(n.get('label',''))==key
+                   and abs(n['x']-point['x'])<=135 and abs(n['y']-point['y'])<=90 for n in ui.get('nodes',[])):return False
+    elif latest.get('support')=='screen_only':
+        # A visual-only outgoing turn can prove a send, but only with a
+        # previous comparable visual observation and authoritative authorship.
+        if not pending.get('visualKnown'):return False
+    else:return False
+    t['observedEffect']=dict(kind='message',target=thread,operation=pending['operation'])
+    t.pop('pendingSubmission',None);t.pop('uncertainSubmission',None)
+    return True
 
 def begin(s,d,a,ui,now):
     t=s.get('phoneTask')
@@ -638,7 +731,7 @@ def begin(s,d,a,ui,now):
         uncertain=t.get('uncertainSubmission') or {}
         if verb in ('type','replace') and uncertain.get('package')==ui['package'] and uncertain.get('key')==label_hash(a['input'].get('text','')):
             raise ValueError('An earlier delivery is uncertain. Inspect the conversation instead of replaying that text.')
-        prepare_observation(t,a,ui)
+        prepare_observation(t,a,ui,d.get('_verifiedConversation'))
     update(t,now,'active','Trying '+verb+' in '+ui['package'])
 
 def finish(s,a,now,error):
@@ -774,7 +867,7 @@ def inspect(t,ui,now):
         update(t,now,'done','Foreground app verified · '+pkg)
     else:
         proof=t.get('proof')
-        if not proof:return False
+        if not proof:return refresh_submission(t,ui) if t.get('mode')=='general' else False
         view=fingerprint(ui)
         same=view==proof['before']
         if same and now-proof['at']<.8:return False

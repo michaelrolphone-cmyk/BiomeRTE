@@ -77,7 +77,7 @@ def device_context(state):
     # The actuator needs current controls and the assignment. World meshes,
     # skill libraries and earlier camera jobs belong to other decisions.
     keep={'android','available','intent','last','phoneTask','purpose','appGuidance',
-          'conversation','externalConversation','composerState','previousError','memories','waitingForReply','energy','energySense',
+          'conversation','externalConversation','composerState','deliveryPending','previousError','memories','waitingForReply','energy','energySense',
           'outfitDescription','phoneHeld','localTime','unread','ownerReadThrough',*APPEARANCE}
     return {k:v for k,v in state.items() if k in keep}
 
@@ -765,7 +765,7 @@ def deliberate(config,obs,service,frame,screen=None):
     if obs.get('recoveryOption'):
         obs=dict(obs,deviceFocus=True)
         if 'device_routine' not in actions:actions.append('device_routine')
-    state={k:obs[k] for k in ('purpose','externalConversation','composerState','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
+    state={k:obs[k] for k in ('purpose','externalConversation','composerState','deliveryPending','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
           'room','energy','energySense','posture','localTime','placement','near','phoneLocation','last','appGuidance','latestMedia','online','available') if k in obs}
     # Keep the planning pass about outcomes. Detailed tool parameters and
     # examples belong to the actuator pass, after the plan has been checked.
@@ -910,7 +910,7 @@ def deliberate(config,obs,service,frame,screen=None):
             for key in ('steps','checks'):
                 g.pop(key,None)
             state['recovery']='Propose a different feasible step based on current observations. Resolve the last rejection.'
-        p=ask('plan',purpose.PLAN+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        p=ask('plan',purpose.PLAN+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
         if recovery and p.get('next')=='phone' and p.get('recoveryVerb') not in recovery:
             return p,False,'Choose one available draft recovery verb, not a submission.'
         if mismatch and p.get('steps') and re.search(r'\b(?:send|submit|publish|type)\b',p['steps'][0].casefold()) and not re.search(r'\b(?:avoid|do not|without|close|exit|leave|back)\b',p['steps'][0].casefold()):
@@ -1631,6 +1631,7 @@ def loop(service):
                 # Cancelled tasks are hidden from the model. Compare the same
                 # authoritative source on both sides of a slow inference.
                 goal_state=task_version(world)
+                pending_operation=(task.get('pendingSubmission') or {}).get('operation')
                 intake=intake_version(world) if planning and g.get('incoming') else None
                 screen=service.display(now) if device and device['package']!=android.ROOM else None
                 epoch=service.epoch
@@ -1654,6 +1655,23 @@ def loop(service):
             if (not replying and screen and config.get('vision') and
                     android.conversation_candidate(obs.get('android'),g,obs.get('phoneTask') or {})):
                 obs['externalConversation']=sense_conversation(config,obs['android'],screen,service)
+                # Reconcile the actual post-send timeline before another plan
+                # can recompose the same message. This is a trusted capture,
+                # not a model-generated claimed receipt.
+                with world.lock,world.db:
+                    live=world.s.get('phoneTask') or {}
+                    if (epoch==service.epoch and not world.s['paused'] and not world.s['activity']
+                            and seen==world.latest() and live.get('id')==goal_state[0]
+                            and pending_operation and (live.get('pendingSubmission') or {}).get('operation')==pending_operation
+                            and live.get('status') in ('active','blocked','waiting') and device):
+                        if tasks.resolve_submission(live,device,obs['externalConversation']):
+                            tasks.update(live,time.time(),'active','Message delivery verified')
+                            purpose.observe_phone(world.s,live)
+                            world.persist()
+                            service.brain.update(status='ready',lastTurn=time.time())
+                            next_turn=0
+                            continue
+                        obs['deliveryPending']=True
             if replying:
                 decision=owner_reply(config,obs,service)
             elif planning:
@@ -1728,6 +1746,11 @@ def loop(service):
                     ui=world.device.current(now)
                     if decision['action']=='phone':
                         decision['view']=android.decision_view(device,ui,decision)
+                        # The model never supplies delivery metadata. Capture
+                        # only the independently observed thread for this action.
+                        decision.pop('_verifiedConversation',None)
+                        if device and ui and device.get('view')==ui.get('view'):
+                            decision['_verifiedConversation']=obs.get('externalConversation')
                     elif decision.get('target')=='complete' and (not ui or not device or ui['view']!=device['view']):
                         raise ValueError('View changed. Check the result again.')
                 world.begin(decision,now)

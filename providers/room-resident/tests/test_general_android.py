@@ -56,29 +56,76 @@ class GeneralAndroid(unittest.TestCase):
             t=tasks.fresh(0,'prior effect');t['routine']={key:True}
             self.assertFalse(tasks.may_generalize(t))
 
-    def test_general_submission_requires_new_noneditable_copy_same_destination(self):
+    def test_general_submission_requires_new_outgoing_turn_same_destination(self):
+        question='What are your interests?'
         for pkg in ('com.example.chat','org.example.messages'):
             def u(*n):return screen(pkg,list(n))
-            t={}
-            draft=u(node('Friend A'),node('Message',800,True,True),node('Send',850,x=930))
-            a=dict(target='type',input={'text':'What are your interests?'})
+            def view(*items,thread='Friend A',order='top_to_bottom'):
+                rows=list(items)
+                return dict(surface='thread',thread=thread,threadLabelObserved=True,order=order,items=rows,
+                            latestTurn=rows[-1] if rows else None)
+            def turn(content=question,author='self',kind='text',region='timeline',support='screen_and_label'):
+                return dict(kind=kind,region=region,author=author,attribution='visual_inference',evidence='grouping',
+                            content=content,x=710,y=500,support=support)
+            t=dict(mode='general',request=7,status='active')
+            draft=u(node('Friend A'),node('Online',180),node('Message',800,True,True),node('Send',850,x=930))
+            a=dict(target='type',input={'text':question})
             tasks.prepare_observation(t,a,draft)
-            typed=u(node('Friend A'),node('What are your interests?',800,True,True),node('Send',850,x=930))
+            typed=u(node('Friend A'),node('New video',180),node(question,800,True,True),node('Send',850,x=930))
             tasks.inspect_observation(t,dict(id='1',deviceObservation=a['deviceObservation']),typed)
             self.assertIn('draftObservation',t);self.assertNotIn('observedEffect',t)
             send=dict(target='tap',input=dict(x=930,y=850))
-            tasks.prepare_observation(t,send,typed)
+            tasks.prepare_observation(t,send,typed,view())
             proof=dict(id='2',deviceObservation=send['deviceObservation'])
             tasks.inspect_observation(t,proof,typed)
             self.assertNotIn('observedEffect',t)
-            wrong=u(node('Different friend'),node('What are your interests?',500),node('Message',800,True,True))
-            fresh=dict(t)
-            tasks.inspect_observation(fresh,proof,wrong)
-            self.assertNotIn('observedEffect',fresh)
-            verified=u(node('Friend A'),node('What are your interests?',500),node('Message',800,True,True))
-            tasks.inspect_observation(t,proof,verified)
+            self.assertIn('pendingSubmission',t)
+            # Appearance of matching text is not itself a delivered message.
+            wrong=u(node('Different friend'),node(question,500,x=710),node('Message',800,True,True))
+            self.assertFalse(tasks.resolve_submission(t,wrong,view(turn(),thread='Different friend')))
+            verified=u(node('Friend A'),node('Changed status',190),node(question,500,x=710),node('Message',800,True,True))
+            tasks.refresh_submission(t,verified)
+            for item in (turn(author='other'),turn(kind='sticker'),turn(kind='image'),turn(region='accessory'),
+                         dict(turn(),attribution='unknown'),turn(author='unknown')):
+                self.assertFalse(tasks.resolve_submission(t,verified,view(item)))
+            self.assertNotIn('observedEffect',t)
+            self.assertTrue(tasks.resolve_submission(t,verified,view(turn())))
             self.assertEqual(t['observedEffect']['kind'],'message')
             self.assertEqual(t['observedEffect']['operation'],'2')
+            self.assertNotIn('pendingSubmission',t)
+            self.assertFalse(tasks.resolve_submission(t,verified,view(turn()))) # no redisplay increment
+
+    def test_visual_only_delivery_requires_before_observation_and_no_prior_match(self):
+        p='org.example.chat';question='What are your interests?'
+        def u(*n):return screen(p,list(n))
+        def turn(author='self',kind='text',region='timeline',support='screen_only'):
+            return dict(kind=kind,region=region,author=author,attribution='visual_inference',evidence='grouping',
+                        content=question,x=710,y=500,support=support)
+        def v(*items):
+            return dict(surface='thread',thread='Friend A',threadLabelObserved=True,order='top_to_bottom',
+                        items=list(items),latestTurn=items[-1] if items else None)
+        before=u(node('Friend A'),node('Message',800,True,True))
+        typed=u(node('Friend A'),node(question,800,True,True),node('Send',850,x=930))
+        after=u(node('Friend A'),node('Message',800,True,True))
+        def pending(pre):
+            t=dict(mode='general',request=7,status='active')
+            a=dict(target='type',input={'text':question});tasks.prepare_observation(t,a,before)
+            tasks.inspect_observation(t,dict(id='1',deviceObservation=a['deviceObservation']),typed)
+            a=dict(target='tap',input=dict(x=930,y=850));tasks.prepare_observation(t,a,typed,pre)
+            tasks.inspect_observation(t,dict(id='2',deviceObservation=a['deviceObservation']),after)
+            return t
+        for pre in (None,v(turn())):
+            t=pending(pre)
+            self.assertFalse(tasks.resolve_submission(t,after,v(turn())))
+        t=pending(v())
+        self.assertFalse(tasks.resolve_submission(t,after,v(turn(author='other'))))
+        self.assertFalse(tasks.resolve_submission(t,after,v(turn(kind='image'))))
+        self.assertTrue(tasks.resolve_submission(t,after,v(turn())))
+        t=pending(v())
+        # Navigation after an uncertain send cannot qualify a redisplay.
+        tasks.prepare_observation(t,dict(target='back',input={}),after)
+        self.assertFalse(tasks.resolve_submission(t,after,v(turn())))
+        self.assertEqual(t['uncertainSubmission']['key'],tasks.label_hash(question))
 
     def test_authorized_general_send_still_blocks_unrelated_purchase(self):
         pkg='com.example.chat'
