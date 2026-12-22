@@ -177,20 +177,37 @@ def authorize(t,ui,a,now,db):
         a['controlContext']=control_context(ui,t['routine'])
 
 
+def counter_labels(nodes):
+    # Some accessibility trees expose the same count both in the control
+    # description and as a separate numeric child. Mask a numeric child
+    # only when it matches its adjacent, explicitly named count.
+    labels={}
+    counters=[]
+    for i,n in enumerate(nodes):
+        if n.get('editable') or n['x']<765 or not 200<n['y']<875:continue
+        match=re.fullmatch(r'(Like video[.,] |Read or add comments[.,] |)([\d,.]+[kmb]?)( likes?| comments?)',
+                           n['label'],re.I)
+        if match:
+            labels[i]=match[1]+'#'+match[3]
+            counters.append((n,match[2]))
+    for i,n in enumerate(nodes):
+        if not n.get('editable') and any(n['label']==value and abs(n['x']-parent['x'])<=20
+                and 0<n['y']-parent['y']<=45 for parent,value in counters):
+            labels[i]='#'
+    return labels
+
+
 def control_context(ui,r):
     # Only changing engagement counts in the action rail are volatile.
     # Bind all other labels, flags, positions, the app, window and original item.
     if (not ui or ui.get('device')!='play' or not ui.get('surface') or ui.get('physical')
             or ui.get('sensitive') or ui.get('blocked') or ui['package']!=r.get('package')
             or not r.get('item') or feed._video(ui['nodes'])!=r['item']):return
+    labels=counter_labels(ui['nodes'])
     rows=[]
-    for n in ui['nodes']:
+    for i,n in enumerate(ui['nodes']):
         if n.get('editable'):return
-        if n['x']>=765 and 200<n['y']<875:
-            label=re.sub(r'(^|^Like video[.,] |^Read or add comments[.,] )[\d,.]+[kmb]?( likes?| comments?)$',
-                         r'\1#\2',n['label'],flags=re.I)
-            n=dict(n,label=label)
-        rows.append(n)
+        rows.append(dict(n,label=labels[i]) if i in labels else n)
     return hashlib.sha256(json.dumps([ui['surface'],r['item'],rows],sort_keys=True).encode()).hexdigest()
 
 

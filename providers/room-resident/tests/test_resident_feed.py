@@ -239,3 +239,29 @@ class PersonalFeed(unittest.TestCase):
         feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
         self.assertIs(self.w.s['phoneTask']['resumeFeed'],parent)
         self.assertFalse(brain.stalled(dict(purpose=self.w.s['purpose'],targetChanged=True,available={'phone':[]})))
+
+    def test_paired_count_changes_without_changing_the_route(self):
+        def rows(count):
+            return [n for n in clip() if n['label']!='Like']+[
+                node('Like video. '+count+' likes',925,426,clickable=True),
+                node(count,925,456,clickable=True)]
+        self.screen(*rows('297.2K'),surface='c'*64)
+        before=feed.tasks.fingerprint(self.w.device.ui)
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True))
+        brain.routine_turn(self.service,self.now)
+        self.ui.update(nodes=rows('297.3K'),view='e'*64)
+        self.assertIsNotNone(self.w.handset(self.ui,self.now+1)['command'])
+        self.assertEqual(before,feed.tasks.fingerprint(self.w.device.ui))
+        self.assertFalse(feed.tiktok.counter_labels([node('297.2K',925,456)]))
+
+    def test_restart_does_not_reactivate_a_failed_draft(self):
+        t=feed.tasks.fresh(self.now,'Review',package=APP)
+        t.update(status='waiting',residentChoice=True,device='play',remaining=[],
+                 routine=dict(kind='comment',package=APP,drawer=True,text='Unsent'))
+        self.w.s['phoneTask']=t
+        with self.w.db:self.w.persist()
+        w=fixtures.World(self.folder/'room.sqlite',self.now,portrait=True)
+        self.addCleanup(w.db.close)
+        self.assertEqual(w.s['phoneTask']['status'],'waiting')
+        self.assertIsNone(w.handset(self.ui,self.now+30)['command'])
+        self.assertFalse(brain.quick_work(w,self.now+30))

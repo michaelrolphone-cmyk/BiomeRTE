@@ -594,7 +594,11 @@ class World:
         previous=self.s.get('phoneTask') or {}
         if previous.get('residentChoice') or (previous.get('routine') or {}).get('kind')=='comment':
             tasks.interrupt(previous,now)
-        if previous.get('status')=='waiting' or pending and previous.get('id')==pending.get('goalId'):
+        # A finished personal choice is not a parked gesture. Reopening its
+        # drawer after a restart would reuse an invalid editor checkpoint.
+        if previous.get('residentChoice') and previous.get('status')=='waiting':
+            previous.pop('proof',None)
+        elif previous.get('status')=='waiting' or pending and previous.get('id')==pending.get('goalId'):
             tasks.block(previous,now,'Replanning from the current screen.')
         # A reattributed kickoff cannot keep an inherited authorization.
         # Preserve issued Android receipts and unrelated owner work.

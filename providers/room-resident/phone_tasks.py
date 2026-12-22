@@ -203,8 +203,10 @@ def permission_step(ui,t):
 
 def fingerprint(ui):
     # Ignore clocks, animation and transient counters. Never store the actual screen.
-    rows=[(re.sub(r'\b\d{1,2}:\d{2}\b','',n['label']),n['editable'],n['focused'],n.get('selected'),n.get('checked'))
-          for n in ui.get('nodes',[]) if n.get('y',100)>32]
+    nodes=ui.get('nodes',[])
+    labels=tiktok.counter_labels(nodes) if ui['package'] in nav.TIKTOK else {}
+    rows=[(re.sub(r'\b\d{1,2}:\d{2}\b','',labels.get(i,n['label'])),n['editable'],n['focused'],
+           n.get('selected'),n.get('checked')) for i,n in enumerate(nodes) if n.get('y',100)>32]
     return hashlib.sha256(json.dumps([ui.get('device'),ui['package'],rows,ui.get('sensitive')]).encode()).hexdigest()[:24]
 
 def fresh(now,goal,kind='use',package='',request=0):
