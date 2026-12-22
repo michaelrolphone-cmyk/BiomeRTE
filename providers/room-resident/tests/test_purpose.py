@@ -209,14 +209,14 @@ class Purpose(unittest.TestCase):
         svc.stop.wait.side_effect=[False,True]
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
                 patch.object(brain,'_complete',side_effect=[dict(text='I finished it.',feedFeedback=''),
-                                                          dict(text='Still working on it.')]) as infer:
+                                                          dict(category='result',text='I finished it.')]) as infer:
             brain.loop(svc)
         self.assertEqual(infer.call_count,2)
         evidence=json.loads(infer.call_args.args[0]['messages'][1]['content'])
         self.assertEqual(evidence['confirmedResults'],{})
         self.assertEqual(evidence['draft'],'I finished it.')
         a=self.w.s['activity']
-        self.assertEqual(a['text'],'Still working on it.')
+        self.assertEqual(a['text'],'I haven’t verified the result yet.')
         self.assertEqual(a['action'],'text')
         self.now+=5
         self.w.phone(self.now)
@@ -721,3 +721,94 @@ class Purpose(unittest.TestCase):
         self.assertIn('physically',review['effects']['explore'])
         self.assertIn('No phone access',review['scope'])
         self.assertEqual(g['verified'],{})
+
+    def test_semantic_effect_contract_generalizes_across_apps(self):
+        config=dict(model='local',slot=False)
+        for capability,words in [('archive','File this in my old work'),('star','Mark that song as a favorite')]:
+            g=dict(purpose.fresh(),instructions=[words])
+            with patch.object(brain,'_complete',return_value={capability:words,'share':'Imaginary clause'}):
+                g['requiredEffects']=brain.infer_effects(config,g,{capability:'Changed visibly','share':'Sent'},None)
+            self.assertEqual(g['requiredEffects'],{capability:words})
+            g.update(attempts=1,tests=['Entry changed'])
+            proposal=self.proposal(change='continue',result='finish',checks=[dict(passed=True,evidence='Opened the right page')])
+            self.assertIn('Missing app evidence',purpose.validate(g,proposal,['phone'],None))
+            for _ in range(2):
+                purpose.outcome(dict(purpose=g),capability,True,source='app',target='record',operation='gesture')
+            self.assertEqual(g['verified'],{capability:1})
+            self.assertIsNone(purpose.validate(g,proposal,['phone'],None))
+
+    def test_followup_does_not_hide_affordance_or_grant_other_effects(self):
+        t=self.assign()
+        g=self.w.s['purpose']
+        t.update(package=APP,mode='tiktok',routine=dict(kind='browse',tab='For You',package=APP,seen=3))
+        g.update(phase='plan',requiredEffects=dict(like='Like what you enjoy',comment='Comment on their videos'),
+                 effectScope=dict(ids=g['ids'][:],package=APP))
+        self.assertNotEqual(self.w.owner_read(),t['request'])
+        for i in range(2):phone_tasks.block(t,self.now,'Stalled')
+        choice=resident_feed.pending(self.w,self.now)
+        self.assertEqual(set(choice['controls']),{'like','comment'})
+        self.assertEqual(t['routine']['seen'],3)
+        self.assertNotIn('phone',self.w.s.get('activity') or {})
+        self.assertFalse(self.w.s['activity'])
+        self.assertTrue(resident_feed.apply_choice(self.w,self.now,choice,dict(follow=True,like=False,comment='')))
+        self.assertIs(self.w.s['phoneTask'],t)
+        self.assertEqual(g['verified'],{})
+        self.screen(*clip('second'))
+        g['incoming']=[999]
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+        g.update(incoming=[],requiredEffects={})
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+
+    def test_preexisting_state_and_unconfirmed_input_cannot_credit_the_resident(self):
+        self.assign()
+        g=self.w.s['purpose']
+        seen=resident_feed.pending(self.w,self.now)
+        resident_feed.apply_choice(self.w,self.now,seen,dict(like=True))
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertFalse(g['verified'])
+        self.assertFalse(g['receipts'][-1]['verified'])
+        self.assertNotIn('receipts',purpose.context(self.w))
+
+    def test_owner_status_uses_only_effects_even_with_confident_false_draft(self):
+        for counts in ({},{'like':1}):
+            with patch.object(brain,'_infer',return_value=dict(category='result',text='I liked and commented.')):
+                answer=brain.check_message('local',{},None,dict(verified=counts),dict(status='done'),
+                                           'How did that go?','I liked and commented.')
+            self.assertNotIn('comment',answer)
+            self.assertEqual('like' in answer,bool(counts))
+
+    def test_viewer_retry_with_new_owner_request_yields_to_current_capability(self):
+        t=self.assign()
+        g=self.w.s['purpose']
+        t.update(viewer=True,package=APP,routine=dict(kind='browse',tab='For You',package=APP,seen=3))
+        for i in range(2):phone_tasks.block(t,self.now,'Navigation failed')
+        item=resident_feed.options(self.ui)['item']
+        g.update(boundItem=item,phase='plan',effectScope=dict(ids=g['ids'][:],package=APP),
+                 requiredEffects=dict(like='Positive reaction',comment='Comment on this'),
+                 standingEffects=dict(comment='Discuss other suitable items'))
+        self.w.s['reviewedClips']=[item]
+        choice=resident_feed.pending(self.w,self.now)
+        self.assertEqual(choice['controls'],['like','comment'])
+        self.assertFalse(brain.quick_work(self.w,self.now))
+        self.assertTrue(resident_feed.apply_choice(self.w,self.now,choice,dict(like=True)))
+        self.run_step('tap')
+        self.screen(*clip(liked=True))
+        self.run_step()
+        self.assertEqual(g['targetVerified'],{'like':1})
+        self.assertIs(self.w.s['phoneTask'],t)
+        self.screen(*clip('another'))
+        self.assertEqual(resident_feed.pending(self.w,self.now)['controls'],['comment'])
+        purpose.outcome(self.w.s,'comment',True,target='another',operation='other')
+        self.assertEqual(purpose.missing_results(purpose.context(self.w)),['comment'])
+
+    def test_other_app_credits_foreground_observation_once(self):
+        t=self.assign()
+        g=self.w.s['purpose']
+        t.update(kind='open',package='org.example.editor',proof=dict(id='one',verb='open',before='launcher',at=self.now))
+        self.assertEqual(list(brain.app_capabilities(t)),['open'])
+        self.assertFalse(g['verified'])
+        ui=dict(self.w.device.current(self.now),package='org.example.editor')
+        self.assertTrue(phone_tasks.inspect(t,ui,self.now))
+        for i in range(2):purpose.observe_phone(self.w.s,t)
+        self.assertEqual(g['verified'],dict(open=1))

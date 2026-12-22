@@ -263,10 +263,12 @@ def context(w):
         return dict(deepcopy(g['opportunity']),phase='act',incoming=[],instructions=[])
     view=deepcopy(g)
     view.pop('previous',None)
+    # Expose only results confirmed for this assignment, never identifiers.
+    view.pop('receipts',None)
     view.pop('excerpts',None)
     view.pop('lastAttempt',None)
     view.pop('targets',None)
-    view.pop('boundItem',None)
+    view['specificTarget']=bool(view.pop('boundItem',None) or g.get('missingTarget'))
     view.pop('opportunity',None)
     view['later']=[item['goal'] for item in g['later']]
     view['instructions']=messages(g['ids'])
@@ -311,9 +313,27 @@ def record(s,event,progress=False):
     g['phase']='plan'
 
 
-def outcome(s,kind,verified):
+def missing_results(g):
+    counts=g.get('targetVerified',{}) if g.get('specificTarget') else g.get('verified',{})
+    return [kind for kind in g.get('requiredEffects',{}) if not counts.get(kind)]
+
+
+def outcome(s,kind,verified,*,source='',target='',operation=''):
+    # Only a consumer of an observed result can write an effect. Keep no
+    # screen content, handles or message bodies in the decision ledger.
     g=s.get('purpose')
-    if g and verified:g['verified'][kind]=g['verified'].get(kind,0)+1
+    if g and (operation or target):
+        receipts=g.setdefault('receipts',[])
+        key=hashlib.sha256(json.dumps([source,target,kind,operation]).encode()).hexdigest()
+        if any(r['key']==key for r in receipts):return
+        receipts.append(dict(key=key,kind=kind,verified=bool(verified),
+                             at=s.get('time'),owners=list(g.get('ids',[]))))
+        del receipts[:-128]
+    if g and verified:
+        g['verified'][kind]=g['verified'].get(kind,0)+1
+        if target and g.get('boundItem')==target:
+            exact=g.setdefault('targetVerified',{})
+            exact[kind]=exact.get(kind,0)+1
     if g:trace(g,kind,'verified' if verified else 'uncertain',s.get('time'))
     record(s,kind+(' verified' if verified else ' unconfirmed, avoid duplicate'),verified)
 
@@ -324,6 +344,11 @@ def observe_phone(s,t):
         g=s.get('purpose') or {}
         if g.get('opportunity') and t['status']!='done':return
         if t['status']=='done':g.pop('opportunity',None)
+        effect=t.get('observedEffect')
+        if (effect and t['status']=='done' and t.get('request') in g.get('ids',[])
+                and not t.get('viewer') and not g.get('closed')):
+            outcome(s,effect['kind'],True,source=t.get('device',''),target=effect['target'],operation=effect['operation'])
+            return
         if s.get('purpose'):trace(s['purpose'],t.get('kind','device'),t['status'],s.get('time'))
         record(s,t['status']+' · '+t.get('step',''),t['status']=='done')
 
@@ -435,6 +460,7 @@ def validate(g,p,actions,frame):
         return
     if p['change']=='refine' and g.get('closed')=='cancelled':return 'Cancelled. Use a new explicit assignment.'
     if p['result']=='finish':
+        if missing_results(g):return 'Missing app evidence for '+', '.join(missing_results(g))
         checks=p['checks']
         if g['incoming'] or not g['attempts'] or not g.get('tests') or len(checks)!=len(g['tests']):
             return 'Evaluate every existing test after an actual attempt'
@@ -512,6 +538,9 @@ def apply(s,p,condition,now,book=None):
             later.extend([g,*tail])
         g=s['purpose']=dict(fresh(),revision=g['revision'],created=now,excerpts=clips,history=g['history'].copy())
     if change=='refine':
+        g.pop('requiredEffects',None)
+        g.pop('standingEffects',None)
+        g.pop('effectScope',None)
         g.pop('waited',None)
         for key in ('failedStep','lastAttempt','events'):
             g.pop(key,None)
@@ -531,6 +560,7 @@ def apply(s,p,condition,now,book=None):
     g['ids']+=ids
     if targets:g.setdefault('targets',{}).update(targets)
     if ids and p.get('binding')=='current_item':
+        if g.get('boundItem')!=targets.get(str(ids[-1])):g.pop('targetVerified',None)
         g['boundItem']=targets.get(str(ids[-1]))
         g['missingTarget']=not g['boundItem']
     elif ids and p.get('binding')=='general':

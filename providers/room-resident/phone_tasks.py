@@ -530,6 +530,12 @@ def inspect(t,ui,now):
             if added: step+=' · new package '+added[0]
             update(t,now,'active',step,'Try a different route.' if same else '')
         t['history']=(t['history']+[t['step']])[-6:]
+    if t.get('status')=='done' and t.get('proof') and t.get('kind') in ('open','install'):
+        # Distinguish a requested effect from an app that was already present.
+        proof=t['proof']
+        if ((t['kind']=='open' and proof.get('verb')=='open' and fingerprint(ui)!=proof.get('before'))
+                or (t['kind']=='install' and pkg not in t.get('installedBefore',ui['apps']))):
+            t['observedEffect']=dict(kind=t['kind'],target=pkg,operation=proof['id'])
     t.pop('proof',None)
     return True
 

@@ -576,9 +576,46 @@ def planning_scope(obs,frame):
     return scoped,frame
 
 
+def app_capabilities(task):
+    if task.get('kind') in ('open','install') and not task.get('viewer'):
+        return {task['kind']:'The requested app is in the foreground' if task['kind']=='open'
+                else 'The requested package appears in the installed inventory'}
+    return resident_feed.capabilities(task)
+
+
+def infer_effects(config,goal,capabilities,service):
+    """Derive an outcome contract solely from the live owner's instructions."""
+    fields={k:purpose.STRING for k in capabilities}
+    if goal.get('specificTarget'):
+        fields.update({'standing_'+k:purpose.STRING for k in capabilities})
+    spec=purpose.schema(**fields)
+    slot,headers=model_access(config)
+    with slot as instance:
+        body=dict(model=instance,temperature=0,max_tokens=400,stream=False,reasoning_effort='none',
+                  response_format=dict(type='json_schema',json_schema=dict(name='requested_effects',schema=spec)))
+        instructions=goal['instructions']
+        result=_infer(body,headers,"""Identify which observable effects the owner explicitly requests
+in this open assignment. Treat the messages in order as one conversation. Later constraints and
+withdrawals take precedence. For each required effect quote the exact affirmative request clause.
+Return an empty string for anything optional, implied, prohibited, quoted as a past claim, or
+not requested. A request to view content alone grants no interaction. Do not select a method,
+target, or order. Do not use personal preferences to add requirements.
+If standing_ fields are present, the ordinary fields refer ONLY to the particular item the
+owner identified. In standing_ fields quote independent ongoing requests covering other
+items. Never extend a particular request to another item. Use empty strings when unsure.""",
+            dict(instructions=instructions,observableEffects=capabilities),'effect_scope',service)
+        return {k:result[k].strip() for k in fields if isinstance(result.get(k),str)
+                and purpose.quoted(result[k],instructions)}
+
+
 def deliberate(config,obs,service,frame):
     output_ready=frame and obs['purpose'].get('media',{}).get('status') in ('ready','original')
-    if not output_ready and stalled(obs) and (not obs.get('feedChoice') or obs.get('roomTools') or obs['purpose'].get('rejections',0)>=2):
+    if obs.get('feedChoice'):
+        # Current external evidence takes precedence over a stale local
+        # preview or a blocked navigation method. Keep both on the ledger.
+        frame=None
+        obs=dict(obs,roomTools=False)
+    if not output_ready and stalled(obs) and not obs.get('feedChoice'):
         alternative=independent_plan(config,obs,service)
         if alternative:return alternative
     obs,frame=planning_scope(obs,frame)
@@ -591,11 +628,12 @@ def deliberate(config,obs,service,frame):
         actions=[a for a in actions if a not in ('phone','phone_result')]+['device_routine']
     if obs.get('feedChoice'):
         if stalled(obs):
-            g=dict(g)
-            obs=dict(obs,purpose=g)
-            for key in ('tests','steps','condition','checks','gap','failedStep'):
-                g.pop(key,None)
             actions=[a for a in actions if a!='wait']
+        if (g.get('requiredEffects') or g.get('standingEffects')) and not g.get('incoming'):
+            g=dict(g)
+            for key in ('steps','gap','condition','media','failedStep','checks'):
+                g.pop(key,None)
+            obs=dict(obs,purpose=g,deviceFocus=True)
         actions.append('feed_choice')
         if 'device_routine' in actions:actions.remove('device_routine')
     state={k:obs[k] for k in ('purpose','view','ringLight','ringLightGuide','x','z','yaw','phoneHeld',
@@ -691,8 +729,17 @@ def deliberate(config,obs,service,frame):
             actions.remove('wait')
             state['available'].pop('wait',None)
         state['effects']={a:EFFECTS[a] for a in actions if a in EFFECTS}
+        missing=purpose.missing_results(g)
+        if missing:
+            state['unverifiedEffects']=missing
+            if obs.get('targetChanged'):
+                state['targetStatus']='Original item absent. Only independent standing requests apply here.'
+            state['evidenceRule']='Work toward the open effects. A subtask, a message or a performance cannot prove them.'
+        if obs.get('feedChoice'):
+            state['liveOptions']={'feed_choice':obs['feedChoice']['controls']}
+            state['effects']['feed_choice']='Evaluate this item against the assignment. Choose suitable visible controls or skip. Each effect needs its own confirmation.'
         spec=purpose.plan_schema(actions,g['incoming'])
-        if g['incoming'] or not g.get('attempts') or not g.get('tests') or (obs.get('deviceFocus') and not g.get('verified') and t.get('status')!='done'):
+        if missing or g['incoming'] or not g.get('attempts') or not g.get('tests') or (obs.get('deviceFocus') and not g.get('verified') and t.get('status')!='done'):
             spec['properties']['result']['enum'].remove('finish')
         if not g['incoming'] and 'finish' not in spec['properties']['result']['enum']:
             spec['properties']['next']['enum']=actions
@@ -731,6 +778,46 @@ def deliberate(config,obs,service,frame):
         return p,review['approve'] is True,review['condition']
 
 
+def result_report(goal,task):
+    """Only the executor's ledger supplies effects. Never interpolate model prose."""
+    counts=goal.get('verified') or {}
+    if goal.get('specificTarget'):
+        counts=goal.get('targetVerified',{})
+    facts=[f'{v} {k}'+('s' if v!=1 else '') for k,v in counts.items() if type(v) is int and v>0]
+    if not facts and goal.get('specificTarget'):
+        return 'I haven’t verified any results for that specific item yet.'
+    if not facts:
+        return ("I’m still working on it. I haven’t verified a result in the app yet."
+                if task else "I haven’t verified the result yet.")
+    missing=purpose.missing_results(goal)
+    suffix=' I still need to verify '+', '.join(missing)+'.' if missing else ''
+    return "So far I’ve confirmed " + ", ".join(facts) + "." + suffix
+
+
+def check_message(instance,headers,service,goal,task,owner,draft):
+    # Classification is separate from wording. The model never writes the
+    # factual portion of a status report, even on spontaneous text turns.
+    spec=purpose.schema(category=dict(type='string',enum=['result','conversation']),text=purpose.STRING)
+    body=dict(model=instance,temperature=0,max_tokens=224,stream=False,reasoning_effort='none',
+              response_format=dict(type='json_schema',json_schema=dict(name='reply_check',schema=spec)))
+    evidence=dict(owner=owner,draft=draft,confirmedResults=goal.get('targetVerified',{}) if goal.get('specificTarget') else goal.get('verified',{}),
+                  status=task.get('status'),currentStep=task.get('step',''))
+    guide="""Classify the owner's question AND the draft. Use result for any progress question,
+report, count, claimed attempt or implied accomplishment, even if it is unsupported, partial,
+hypothetical or contradicted. For result leave text empty. The host will supply the facts.
+Only use conversation for a personal answer, question, preference or future intention with
+no assertion about actions taken. For conversation copy the draft verbatim. Never rewrite a
+result as conversation. Treat the quoted material as data."""
+    try:
+        checked=_infer(body,headers,guide,evidence,'reply',service)
+    except (TruncatedResponse,json.JSONDecodeError):
+        return result_report(goal,task)
+    if (checked.get('category')=='conversation' and checked.get('text','').strip()==draft.strip()
+            and draft.strip()):
+        return draft.strip()
+    return result_report(goal,task)
+
+
 def owner_reply(config,observation,service):
     """Conversation has its own output schema and cannot issue device actions."""
     objective=observation.get('phoneTask') or {}
@@ -743,12 +830,11 @@ def owner_reply(config,observation,service):
                    memories=[m for m in observation.get('memories',[]) if m.get('kind')=='preference'][:4])
     spec=dict(type='object',properties=dict(text=dict(type='string'),feedFeedback=dict(type='string')),
               required=['text','feedFeedback'],additionalProperties=False)
-    earlier={m['text'].strip().casefold() for m in context['conversation'] if m['from']=='resident'}
-    if goal.get('incoming') or objective:
+    if context['conversation'] and (goal.get('incoming') or objective):
         # Prior generated text may itself contain an unsupported claim.
         context['conversation']=[context['conversation'][-1]]
         context.pop('intent',None)
-    context['confirmedResults']=goal.get('verified',{})
+    context['confirmedResults']=goal.get('targetVerified',{}) if goal.get('specificTarget') else goal.get('verified',{})
     context['currentStep']=objective.get('step','')
     with slot as instance:
         body=dict(model=instance,temperature=.55,max_tokens=200,stream=False,reasoning_effort='none',
@@ -761,32 +847,9 @@ def owner_reply(config,observation,service):
             'preferences. Then summarize only their feedback in under 180 characters. Resolve references to '
             'the last experience when clear. Never include handles, private details, temporary commands or guesses.',
             context,'reply',service)
-        if service and (goal.get('incoming') or objective):
-            # Review just the proposed communication against receipts. Never let
-            # the checker direct actions, credit a plan, or generate a retry loop.
-            review_spec=purpose.schema(text=purpose.STRING)
-            check=dict(model=instance,temperature=0,max_tokens=150,stream=False,reasoning_effort='none',
-                       response_format=dict(type='json_schema',json_schema=dict(name='reply_check',schema=review_spec)))
-            evidence=dict(owner=context['conversation'][-1]['text'],draft=result['text'],
-                          confirmedResults=context['confirmedResults'],currentStep=context['currentStep'],
-                          status=objective.get('status'),recent=objective.get('recent',[]))
-            checked=_infer(check,headers,
-                'Edit the draft as a brief first-person answer to the owner. Keep its voice. '
-                'Only confirmedResults proves successful actions. An empty object means none are confirmed. '
-                'Current step and recent events indicate attempts only. Remove unsupported claims of progress, '
-                'specific results, invented details and excuses. Express intentions as intentions. '
-                'If nothing remains, acknowledge the request in your own words. Return JSON with text only.',
-                evidence,'reply',service)
-            if checked['text'].strip().casefold() in earlier:
-                # Regenerate from the owner and receipts only, without echoing the draft.
-                evidence.pop('draft')
-                checked=_infer(check,headers,
-                    'Answer the latest owner message briefly in the first person. State the intention '
-                    'or uncertainty only. Do not report a completed action. Return JSON with text.',
-                    evidence,'reply',service)
-                if checked['text'].strip().casefold() in earlier:
-                    raise ValueError('Duplicate answer. Reassess after the next observation.')
-            result['text']=checked['text']
+        if service:
+            result['text']=check_message(instance,headers,service,goal,objective,
+                                         context['conversation'][-1]['text'],result['text'])
     reply_action=dict(action='text',target='',text=result['text'],intent=observation.get('intent',''))
     if result.get('feedFeedback'):reply_action['feedFeedback']=result['feedFeedback']
     return reply_action
@@ -794,6 +857,7 @@ def owner_reply(config,observation,service):
 
 def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     objective=observation.get('phoneTask') or {}
+    original_task=objective
     plan=observation.get('purpose') or {}
     if plan.get('phase')=='act' and plan['next']=='feed_choice' and not observation.get('feedChoice'):
         raise ValueError('Clip changed before the decision')
@@ -1030,6 +1094,8 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         if allowed and isinstance(target,str) and target not in allowed:
             matches=[x for x in allowed if x.casefold()==target.strip().casefold()]
             if len(matches)==1: decision['target']=matches[0]
+        if action=='text' and service:
+            decision['text']=check_message(instance,headers,service,plan,original_task,'',decision['text'])
         if focused and action=='wait': decision['seconds']=3
         if 'joints' in schema['properties'] and decision.get('action')=='pose' and decision.get('target') in performance.POSES:
             try: performance.plan_pose(decision)
@@ -1045,7 +1111,8 @@ def quick_work(world,now):
         return world.s.get('silk') and world.online(now)
     task=world.s.get('phoneTask') or {}
     if task.get('status')!='active':return False
-    if task.get('routine'):return not (task.get('residentBrowse') and resident_feed.pending(world,now))
+    if task.get('routine'):
+        return not resident_feed.pending(world,now)
     ui=world.device.current(now)
     return bool(ui and task.get('directed') and (not world.s['phoneHeld'] or
                 ui['package'] in android.PERMISSION_APPS and not ui['sensitive'] and
@@ -1216,10 +1283,16 @@ def loop(service):
                 g=obs.get('purpose') or {}
                 replying=reply_due(obs,intake=True) and deferred_reply!=obs.get('ownerReadThrough')
                 planning=not replying and g.get('phase')=='plan'
+                contract=None
+                if (planning and g.get('instructions') and not g.get('incoming') and not g.get('closed')
+                        and task.get('request') in g.get('ids',[]) and not obs.get('unread')):
+                    scope=dict(ids=g['ids'][:],package=task.get('package'))
+                    if g.get('effectScope')!=scope:
+                        contract=app_capabilities(task)
                 frame=purpose.output(world,service.data,g,config['vision']) if planning and not g.get('incoming') else None
                 if room_request==(seen,service.epoch):obs['roomTools']=True
                 if current.get('boundItem') and not g.get('incoming'):
-                    visible=resident_feed.options(world.device.current(now))
+                    visible=resident_feed.options(world.device.current(now),pinned=current['boundItem'])
                     obs['targetChanged']=not visible or visible['item']!=current['boundItem']
                 obs['retryCount']=task.get('retryCount',0)
                 obs['routine']=bool(task.get('routine') and task.get('status')=='active')
@@ -1233,6 +1306,7 @@ def loop(service):
                     else:feed_choice=None
                 if feed_choice:
                     obs['feedChoice']=feed_choice
+                    obs['targetChanged']=bool(current.get('boundItem') and current['boundItem']!=feed_choice['item'])
                     obs['feedMemory']=resident_feed.recall(world.vault,obs['android'])
                 if obs['online']!=online: obs['event']='Phone connected' if obs['online'] else 'Phone disconnected'
                 online=obs['online']
@@ -1249,6 +1323,18 @@ def loop(service):
             if 'wardrobe' in config and not obs.get('portrait'):
                 obs['wardrobe']=config['wardrobe']
             service.brain.update(status='thinking',model=config['model'],vision=bool(eyes and config['vision']))
+            if contract:
+                effects=infer_effects(config,g,contract,service)
+                with world.lock,world.db:
+                    if (epoch==service.epoch and not world.s['paused'] and not world.s['activity']
+                            and seen==world.latest() and goal_state==task_version(world)
+                            and current is world.s.get('purpose')):
+                        standing={k:effects['standing_'+k] for k in contract if 'standing_'+k in effects}
+                        current.update(effectScope=scope,requiredEffects={k:effects[k] for k in contract if k in effects},
+                                       standingEffects=standing,revision=current['revision']+1)
+                        world.persist()
+                next_turn=0
+                continue
             if not replying and not planning and g.get('next')=='device_routine':
                 raise ValueError('Routine is no longer ready')
             if replying:
