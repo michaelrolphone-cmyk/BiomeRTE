@@ -712,8 +712,15 @@ class World:
             goal=self.s.get('purpose') or {}
             ids=[i for i in t.get('authorityIds',ids) if i in goal.get('ids',[]) and 0<i<=self.s['readThrough']]
             if t['request'] not in ids:return ''
-        return '\n'.join(row[0] for i in ids for row in
-                         self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(i,)))
+        goal=self.s.get('purpose') or {}
+        excerpts=goal.get('excerpts',{}) if t.get('mode')=='general' and goal.get('scheduler') else {}
+        result=[]
+        for i in ids:
+            for row in self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(i,)):
+                clause=excerpts.get(str(i),row[0])
+                if not isinstance(clause,str) or clause not in row[0]:return ''
+                result.append(clause)
+        return '\n'.join(result)
 
     def style(self,data,now,*,cycle=None):
         """Apply owner controls directly, or start a validated physical gesture."""
@@ -868,6 +875,11 @@ class World:
                     if a['target'] in ('type','replace','enter') or (a['target'] in ('tap','hold') and hit
                             and not hit.get('editable') and re.search(r'\b(?:send|submit|post|publish)\b',hit['label'],re.I)):
                         raise ValueError(mismatch)
+                if (task and 'media_view' in g.get('requiredEffects',{}) and 'message' in g.get('requiredEffects',{})
+                        and not g.get('verified',{}).get('media_view') and tasks.composer_state(task,ui,self.phone_instruction(task))):
+                    hit=android.control(ui,a['target'],a['input'])
+                    if a['target']=='enter' or (a['target']=='tap' and hit and android.CONFIRM.search(hit['label'])):
+                        raise ValueError('Observe the requested media before replying about it.')
                 if task and tasks.stale_submission(task,a,ui,self.phone_instruction(task)):
                     tasks.remember_stale_composer(task,ui)
                     raise ValueError('No verified composed draft for this submission. Compose a meaningful reply in the intended editor and verify it before sending.')

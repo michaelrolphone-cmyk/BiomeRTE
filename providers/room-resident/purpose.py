@@ -37,7 +37,7 @@ Respect time and prerequisites. Treat prior episodes only as examples, never as 
 Keep summaries free of secrets and identifying details. For aside or cancel use next none.
 For continue keep goal and original tests unchanged. Give only remaining steps.
 With no incoming message use continue. If free, choose a meaningful achievable goal yourself.
-The active assignment is the immutable original owner outcome, never a tactic, helper or preliminary check.
+The active assignment is the immutable original owner outcome, never a tactic, helper or preliminary check. For a scheduled itinerary item, sourceContext is surrounding owner context to resolve references only, not authority for other actions. constraints are actual newer owner guidance: respect their intent and let the resident select her own natural conversational content. completionCriteria are fixed outcome tests, not optional tactics. Do not work on queued outcomes until the scheduler changes the active assignment.
 Refinement changes constraints and tactics, never replaces that outcome. A distinct request is interrupt,
 append or explicitly authorized replace. Use current visual controls; optional app helpers must not
 take precedence over the assignment. A typed draft, input acknowledgment or navigation label is not delivery.
@@ -299,13 +299,194 @@ def owner_report(g,report):
     return dict(change='settled',index=i,remainder=rest if any(c.isalnum() for c in rest) else '')
 
 
+def clear_proposal(g):
+    # An action proposal is ephemeral; the owner outcome and evidence are not.
+    for key in ('opportunity','next','steps','checks','condition','checkedOperation','checkedControl',
+                'checkedInput','checkedInputView','recoveryVerb','lastAttempt','failedStep'):
+        g.pop(key,None)
+    g['phase']='plan'
+    g['revision']=g.get('revision',0)+1
+
+
+def scheduled_item(source_id,clause,now,*,priority=0,criteria=(),effects=(),kind='general',context=''):
+    # One independently scheduled outcome has its own receipts, plan and retry.
+    # The exact acknowledged source is the only authority for this item.
+    item=dict(fresh(),goal=clause,ids=[source_id],assignment=dict(goal=clause,ids=[source_id]),
+              excerpts={str(source_id):clause},created=now,
+              scheduler=dict(kind=kind,priority=priority,notBefore=0,turnStarted=0,retries=0),
+              completionCriteria=list(criteria),tests=list(criteria),evidenceContract={k:clause for k in effects})
+    if context:item['sourceContext']=context
+    if effects:item['requiredEffects']=item['evidenceContract'].copy()
+    return item
+
+
+def restore_owner_itinerary(s,db,specs,expected_latest,now):
+    """Recover an explicitly operator-approved, misclassified owner itinerary.
+
+    Source text is never fabricated or re-sent. Preserve the prior ledger
+    and any unrelated queued items; independently bind each actual excerpt.
+    This generic repair entry point accepts arbitrary exact owner clauses.
+    """
+    if not specs:raise ValueError('No itinerary outcomes')
+    g=s.get('purpose') or {};t=s.get('phoneTask') or {}
+    latest=db.execute("SELECT max(id) FROM messages WHERE sender='owner'").fetchone()[0]
+    if (latest!=expected_latest or s.get('readThrough',0)<latest or g.get('incoming') or
+            s.get('activity') or any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission'))):
+        raise ValueError('Owner instructions or active operation changed; do not recover stale itinerary')
+    old_ids=set(g.get('ids',[]));old_ids.update(i for x in g.get('later',[]) for i in x.get('ids',[]))
+    entries=[];keys=set();used=set()
+    for spec in specs:
+        ident=spec['source_id'];clause=spec['clause']
+        row=db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(ident,)).fetchone()
+        if (not row or ident not in old_ids or not isinstance(clause,str) or not clause.strip() or clause not in row[0]):
+            raise ValueError('Itinerary item must cite an exact read owner clause')
+        item=scheduled_item(ident,clause,now,priority=spec.get('priority',0),criteria=spec.get('criteria',()),
+                            effects=spec.get('effects',()),kind=spec.get('kind','android'),context=row[0])
+        item['effectAuthority']={k:clause for k in spec.get('authorizedEffects',())}
+        constraints=[]
+        for constraint in spec.get('constraints',[]):
+            cid=constraint['source_id'];quote=constraint['clause']
+            actual=db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(cid,)).fetchone()
+            if not actual or not 0<cid<=s['readThrough'] or not isinstance(quote,str) or not quote.strip() or quote not in actual[0]:
+                raise ValueError('Constraint must quote an acknowledged owner instruction')
+            constraints.append(dict(source_id=cid,clause=quote))
+        if constraints:item['constraints']=constraints
+        if spec.get('mediaSource'):item['mediaSource']=spec['mediaSource']
+        key=assignment_key(item)
+        if key in keys:raise ValueError('Duplicate outcome')
+        keys.add(key);used.add(ident);entries.append(item)
+    original=deepcopy(g)
+    root=entries.pop(0)
+    existing=[deepcopy(x) for x in g.get('later',[]) if not set(x.get('ids',[]))&used]
+    s.setdefault('itineraryArchives',[]).append(original)
+    root.update(later=entries+existing,history=deepcopy(g.get('history',[])),
+                revision=g.get('revision',0)+1,
+                contextIds=[i for i in g.get('ids',[]) if i not in used])
+    s['purpose']=root
+    activate_scheduled(s,root,now)
+    root['scheduler']['personalWindow']=False
+    return True
+
+
+def activate_scheduled(s,g,now):
+    q=g.get('scheduler') or {}
+    q.update(turnStarted=now,lastStarted=now,personalWindow=True)
+    clear_proposal(g)
+    if q.get('kind')=='android':
+        from phone_tasks import fresh as phone_fresh
+        old=s.get('phoneTask') or {}
+        if old and not old.get('viewer'):
+            g.setdefault('priorController',deepcopy(old))
+        t=phone_fresh(now,g['goal'],request=g['ids'][-1])
+        t.update(mode='general',directed=True,authorityIds=g['ids'].copy(),assignmentKey=assignment_key(g),
+                 device=old.get('device',''),effectAuthority=g.get('effectAuthority',{}).copy())
+        prior=old.get('draftObservation') or old.get('composerBinding') or old.get('foreignComposer')
+        if prior:t['foreignComposer']={k:prior[k] for k in ('package','key','composerAnchors','anchors') if k in prior}
+        s['phoneTask']=t
+    elif (s.get('phoneTask') or {}).get('mode')=='general':
+        old=s['phoneTask'];old.update(status='cancelled',step='Parked for independent work',updated=now)
+    s['intent']='Continue the current assignment'
+
+
+def itinerary_tick(s,now,device_ready):
+    """Yield independent blocked work at safe boundaries, without claiming completion."""
+    g=s.get('purpose') or {};q=g.get('scheduler')
+    if not q or g.get('incoming') or s.get('activity') or g.get('closed') or (g.get('opportunity') or {}).get('personalChoice'):return False
+    t=s.get('phoneTask') or {}
+    if any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission')):return False
+    blocked=(t.get('status') in ('blocked','waiting','retrying') and t.get('assignmentKey')==assignment_key(g)) or (q.get('kind')=='android' and not device_ready)
+    over_slice=now-q.get('turnStarted',now)>=180
+    reject_loop=g.get('rejections',0)>=3
+    candidates=[(i,x) for i,x in enumerate(g.get('later',[])) if x.get('scheduler') and
+                x['scheduler'].get('notBefore',0)<=now and
+                (x['scheduler'].get('kind')!='android' or device_ready)]
+    deferred=q.get('notBefore',0)>now
+    if not candidates or not (blocked or over_slice or reject_loop or deferred):return False
+    index,nxt=min(candidates,key=lambda c:(-c[1]['scheduler'].get('priority',0),c[1]['scheduler'].get('lastStarted',0),c[0]))
+    tail=g['later'].copy();tail.pop(index)
+    q['retries']=q.get('retries',0)+int(blocked or reject_loop)
+    q['notBefore']=max(q.get('notBefore',0),max(now+30,t.get('retryAt',0)) if blocked or reject_loop else now+60)
+    g['parkedController']=deepcopy(t);clear_proposal(g);g['later']=[]
+    nxt.update(later=tail+[g],history=deepcopy(g.get('history',[])),revision=g['revision']+1)
+    s['purpose']=nxt
+    activate_scheduled(s,nxt,now)
+    return True
+
+
+def received_media_anchor(conversation,decision,package,operation):
+    """Only bind an actual tap to an independently observed incoming media turn."""
+    if (not isinstance(conversation,dict) or conversation.get('surface')!='thread' or
+            not conversation.get('thread') or decision.get('action')!='phone' or decision.get('target')!='tap'):
+        return None
+    point=decision.get('input') or {}
+    if not all(type(point.get(k)) is int for k in ('x','y')):return None
+    items=[x for x in conversation.get('items',[]) if x.get('region')=='timeline'
+           and x.get('author')=='other' and x.get('kind') in ('attachment','image')
+           and x.get('evidence') not in ('unknown','alignment_only')
+           and type(x.get('x')) is int and type(x.get('y')) is int
+           and abs(x['x']-point['x'])<=120 and abs(x['y']-point['y'])<=110]
+    if len(items)!=1:return None
+    x=items[0]
+    return dict(package=package,thread=conversation['thread'],operation=operation,
+                content=str(x.get('content',''))[:220],entered=False)
+
+
+def media_observation(g,t,ui,surface,frame_digest,observed,now):
+    """Accumulate distinct visual samples; never turn a single screenshot into playback proof."""
+    if ('media_view' not in g.get('requiredEffects',{}) or surface not in ('media','feed') or
+            not isinstance(observed,dict) or observed.get('video') is not True):
+        return False
+    identity=observed.get('identity','').strip();detail=observed.get('detail','').strip()
+    if not identity or not detail or len(identity)>180 or len(detail)>240:return False
+    shared=g.get('mediaSource')=='shared'
+    anchor=g.get('mediaAnchor') or {}
+    if shared:
+        if anchor.get('package')!=ui.get('package'):return False
+        if not anchor.get('entered'):
+            if (t.get('lastObservedChange') or {}).get('operation')!=anchor.get('operation'):return False
+            anchor['entered']=True
+        if anchor.get('identity') and anchor['identity']!=identity:return False
+        anchor['identity']=identity
+    rows=g.setdefault('mediaObservations',[])
+    sample=dict(package=ui.get('package'),identity=identity,detail=detail,frame=frame_digest,at=now,
+                thread=anchor.get('thread','') if shared else '',
+                origin=anchor.get('operation','') if shared else '')
+    peers=[r for r in rows if r.get('package')==sample['package'] and r.get('identity')==identity
+           and r.get('origin')==sample['origin']]
+    if any(r['frame']==frame_digest for r in peers):return False
+    rows.append(sample);del rows[:-16]
+    prior=next((r for r in reversed(peers) if now-r['at']>=1.5 and r['detail']!=detail),None)
+    if not prior:return False
+    operation=hashlib.sha256(json.dumps([assignment_key(g),identity,sample['origin'],prior['frame'],frame_digest]).encode()).hexdigest()
+    return dict(kind='media_view',target=identity,operation=operation)
+
+
+def scoped_owner_clauses(incoming,proposal):
+    # Map distinct model-selected outcomes to exact original owner excerpts,
+    # rather than granting each item all the other requests in the batch.
+    items=[proposal['goal']] if proposal.get('change') in ('interrupt','replace') else []
+    items.extend(x['goal'] for x in proposal.get('later',[]))
+    result={}
+    for clause in items:
+        match=[i for i,text in enumerate(incoming) if isinstance(text,str) and clause in text]
+        if len(match)!=1:return {}
+        result[clause]=match[0]
+    return result
+
+
 def advance(s,g,now,by):
+    if g.get('scheduler'):
+        s.setdefault('itineraryResults',{})[assignment_key(g)]=dict(assignment=deepcopy(g.get('assignment')),
+            completed=now,by=by,verified=deepcopy(g.get('verified',{})),receipts=deepcopy(g.get('receipts',[])),
+            criteria=deepcopy(g.get('completionCriteria',[])),checks=deepcopy(g.get('checks',[])),
+            observations=deepcopy(g.get('mediaObservations',[])))
     history=(g['history']+[dict(goal=g['goal'],completed=now,by=by)])[-12:]
     if g['later']:
         current,*tail=g['later']
         current.update(later=tail,history=history,revision=g['revision'],phase='plan')
         s['purpose']=current
         s['intent']=current['goal'][:220]
+        if current.get('scheduler'):activate_scheduled(s,current,now)
     else:
         g.update(phase='done',closed='done',history=history)
         s['intent']=''
@@ -479,6 +660,8 @@ def context(w):
     view=deepcopy(g)
     view.pop('previous',None)
     view.pop('legacyRecovery',None)
+    for key in ('retiredAssignment','parkedController','priorController'):
+        view.pop(key,None)
     view['priorOwnerContext']=messages(g.get('contextIds',[])[-6:])
     view.pop('contextIds',None)
     if g.get('assignment'):view['goal']=g['assignment']['goal']
@@ -731,6 +914,8 @@ def validate(g,p,actions,frame):
     if p['change'] in ('continue','refine') and g.get('goal'):
         p['goal']=(g.get('assignment') or g)['goal']
         if p['change']=='continue' and g.get('tests'):p['tests']=g['tests']
+    if g.get('completionCriteria') and p.get('change') in ('continue','refine'):
+        p['tests']=g['completionCriteria'].copy()
     if p['result']=='finish':
         if missing_results(g):return 'Missing app evidence for '+', '.join(missing_results(g))
         checks=p['checks']
@@ -772,6 +957,7 @@ def apply(s,p,condition,now,book=None):
     change=p['change']
     if change=='independent':
         g.update(opportunity=p,phase='act',revision=g['revision']+1)
+        if g.get('scheduler'):g['scheduler']['personalWindow']=False
         return
     if change=='settled':
         settle(s,p,now,book)
@@ -795,8 +981,18 @@ def apply(s,p,condition,now,book=None):
         g['phase']=g.get('closed','plan' if g.get('goal') else 'done')
         return
     clips={str(i):g['excerpts'][str(i)] for i in ids if str(i) in g.get('excerpts',{})}
-    later=[dict(fresh(),ids=ids.copy(),created=now,excerpts=clips.copy(),targets=targets.copy(),
-                assignment=dict(goal=item['goal'],ids=ids.copy()),**item) for item in p.get('later',[])]
+    scoped=p.get('ownerClauses',{})
+    later=[]
+    for item in p.get('later',[]):
+        index=scoped.get(item['goal'])
+        if type(index) is int and 0<=index<len(ids):
+            entry=scheduled_item(ids[index],item['goal'],now,context=(p.get('ownerSourceTexts') or ['']*len(ids))[index])
+            entry.update(suggestions=item.get('suggestions',[]))
+            if targets.get(str(ids[index])):entry['targets']={str(ids[index]):targets[str(ids[index])]}
+            later.append(entry)
+        else:
+            later.append(dict(fresh(),ids=ids.copy(),created=now,excerpts=clips.copy(),targets=targets.copy(),
+                              assignment=dict(goal=item['goal'],ids=ids.copy()),**item))
     if change=='append':
         g['later'].extend(later)
         remember(book,g,now,'extended')
@@ -814,6 +1010,14 @@ def apply(s,p,condition,now,book=None):
             g.update(later=[],phase='plan')
             later.extend([*deferred,g,*rest])
         g=s['purpose']=dict(fresh(),revision=g['revision'],created=now,excerpts=clips,history=g['history'].copy())
+        index=scoped.get(p['goal'])
+        if type(index) is int and 0<=index<len(ids):
+            ident=ids[index]
+            scoped_item=scheduled_item(ident,p['goal'],now,context=(p.get('ownerSourceTexts') or ['']*len(ids))[index])
+            for key in ('excerpts','scheduler','completionCriteria','evidenceContract','sourceContext') if 'sourceContext' in scoped_item else ('excerpts','scheduler','completionCriteria','evidenceContract'):
+                g[key]=scoped_item[key]
+            ids=[ident]
+            targets={k:v for k,v in targets.items() if k==str(ident)}
     if change=='refine':
         g.pop('requiredEffects',None)
         g.pop('standingEffects',None)
@@ -866,6 +1070,7 @@ def apply(s,p,condition,now,book=None):
     if p['next']=='phone' and p.get('recoveryVerb'):
         g['recoveryVerb']=p['recoveryVerb']
     g.update(phase='act',tests=p['tests'],steps=p['steps'],next=p['next'],gap=p['gap'])
+    if g.get('scheduler'):g['scheduler']['personalWindow']=False
     s['intent']='Continue the current assignment' if g['ids'] else g['goal'][:220]
     if p['result']=='revise':
         experience(book,g,'revised',now)

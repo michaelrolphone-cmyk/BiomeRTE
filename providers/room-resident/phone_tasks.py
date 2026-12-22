@@ -261,9 +261,11 @@ def generalize(s,ui,now,request,message):
             t['foreignComposer']={k:prior_composer[k] for k in ('package','key','composerAnchors','anchors') if k in prior_composer}
     t.update(goal=summary((g.get('assignment') or g)['goal']),mode='general',directed=True,
              kind='use',request=request,authorityIds=g['ids'].copy(),assignmentKey=assignment_key,
-             device=ui.get('device','') if ui else t.get('device',''))
+             device=ui.get('device','') if ui else t.get('device',''),effectAuthority=g.get('effectAuthority',{}).copy())
     if t.get('status')!='active':update(t,now,'active','Replan from the current screen')
-    if android.communication_request(message):
+    if g.get('evidenceContract'):
+        g['requiredEffects']=g['evidenceContract'].copy()
+    elif android.communication_request(message):
         g['requiredEffects']={'message':message}
         # A chat send is bound to its observed conversation, not the stale
         # fingerprint of a feed item. Keep prior effects in the receipt ledger.
@@ -415,9 +417,9 @@ def editor_mismatch(t,ui,message):
     # caption or a hard-coded app route. A private conversation and a public
     # comment/post/review are different effects, in any application's UI.
     if t.get('mode')!='general' or not ui or ui.get('sensitive'):return ''
-    if foreign_composer(t,ui) and not android.communication_request(message):
+    if foreign_composer(t,ui) and not communication_authorized(t,message):
         return 'This unsent editor belongs to the previous assignment. Leave it untouched, navigate to the new requested destination.'
-    if not android.communication_request(message):return ''
+    if not communication_authorized(t,message):return ''
     text=message.casefold()
     for family in ('comment','review','post'):
         if re.search(r'\b'+family+r's?\b',text):continue
@@ -477,7 +479,7 @@ def foreign_composer(t,ui):
 def composer_state(t,ui,message):
     if not ui or ui.get('sensitive') or t.get('mode')!='general':return {}
     foreign=foreign_composer(t,ui)
-    if not foreign and not android.communication_request(message):return {}
+    if not foreign and not communication_authorized(t,message):return {}
     field=draft_editor(ui)
     if not field:return {}
     text=field.get('label','')
@@ -507,16 +509,21 @@ def composer_state(t,ui,message):
         # Focus can be restored by a real tap on the editor; keyboard input
         # must wait for a focused field, and hiding the keyboard is not a clear.
         choices=['tap','hold','back','home','recent','open','swipe']
-    if foreign and not android.communication_request(message):
+    if foreign and not communication_authorized(t,message):
         choices=['back','home','recent','open','tap','hold','swipe']
     return dict(status=status,text=text,focused=bool(field.get('focused')),canReplace=bool(ui.get('canReplace') and field.get('focused')),submitControls=submissions,
         recoveryVerbs=[v for v in choices if v in available],
-        instruction=('This draft belongs to the earlier assignment. Leave it untouched and navigate to the new destination.' if foreign and not android.communication_request(message)
+        instruction=('This draft belongs to the earlier assignment. Leave it untouched and navigate to the new destination.' if foreign and not communication_authorized(t,message)
                      else 'Existing text is not a reply composed and verified for this assignment. Choose a fresh meaningful reply '
                      'and replace the entire draft if supported, or clear/leave it and inspect. Do not append or submit it.' if status=='unbound'
                      else 'This editor is empty, not an existing draft. Focus it and type the actual intended text; never submit an empty field.' if status=='empty'
                      else 'Editor contents or placeholder are unverified. Inspect or leave the editor; do not guess an edit or submit.' if field.get('editorState')=='unknown'
                      else 'Use type to add characters to the focused editor, replace to rewrite the whole draft; inspect exact text before submitting.'))
+
+
+def communication_authorized(t,message):
+    clause=(t.get('effectAuthority') or {}).get('message')
+    return bool(isinstance(clause,str) and clause and clause==message) or android.communication_request(message)
 
 
 def stale_submission(t,a,ui,message):
@@ -551,7 +558,7 @@ def remember_stale_composer(t,ui):
 def stale_typing(t,a,ui,message):
     state=composer_state(t,ui,message)
     if not state:return ''
-    if foreign_composer(t,ui) and not android.communication_request(message) and a['target'] in ('type','replace','delete'):
+    if foreign_composer(t,ui) and not communication_authorized(t,message) and a['target'] in ('type','replace','delete'):
         return 'This unsent editor belongs to the previous assignment. Leave it untouched and navigate.'
     if t.get('pendingSubmission') and same_submission_thread(t['pendingSubmission'],ui) and a['target'] in ('type','replace'):
         return 'Previous send is awaiting verified delivery. Inspect the conversation before composing another message.'

@@ -717,6 +717,7 @@ def instructed(ui,action,task,message):
     text=' '.join(message.casefold().split())
     if re.search(r"\b(?:don't|don’t|do not|never|stop|cancel|avoid|without|except)\b",text):
         return False
+    explicit_message=(task.get('mode')=='general' and (task.get('effectAuthority') or {}).get('message')==message)
     package=ui['package']
     if task['package'] and package!=task['package'] and not (
         (package==PLAY and task['kind']=='install') or package in PERMISSION_APPS):
@@ -735,7 +736,7 @@ def instructed(ui,action,task,message):
                 any(h.startswith(('type · ','replace · ')) for h in task.get('history',())))
         if 'search' in hit.get('hint','').casefold():
             return bool(re.search(r'\b(search|find|look up)\b',text))
-        return bool(re.search(r'\b(send|reply|message|text|respond|chat|enter|submit|search|comment)\b',text))
+        return bool(explicit_message or re.search(r'\b(send|reply|message|text|respond|chat|enter|submit|search|comment)\b',text))
     if target not in ('tap','hold'):return True
     # Avoid matching the word "like" in the content of a nearby feed item.
     # Keep the user in control of unrelated effects and financial screens.
@@ -755,6 +756,7 @@ def instructed(ui,action,task,message):
                 # Only the pinned routine can waive review on social effects.
                 return False
             if task.get('mode') in ('search','tab','feed','swipe','home','back'):return False
+            if explicit_message and pattern in ('reply','send|share|message') and re.search(r'\b(?:send|reply|message)\b',label):return True
             return bool(re.search(r'(?:^|[,.;] |\b(?:please|and|then|to|you|can you|on tiktok) )'
                                   r'(?:'+permission+r')\b',text))
     if re.search(r'\b(?:confirm|agree|accept|approve)\b',label):

@@ -604,7 +604,7 @@ def independent_plan(config,obs,service):
                memories=[str(m.get('note',''))[:150] for m in obs.get('memories',[])[:4]],
                **{k:obs[k] for k in ('posture','energySense','near','localTime','view') if k in obs})
     guide="""Choose a short, worthwhile personal goal in your room from your interests and
-available abilities. An external dependency is being retried independently. You cannot
+available abilities. Personal creative exploration may be worthwhile in its own right, not merely preparation for assigned work. An external dependency is being retried independently. You cannot
 inspect or change it here. Prefer useful preparation for the pending goal when possible.
 The pending goal stays open and separate. Compare previous expected results to observed results. Continue
 useful practice or try a genuinely different approach. Choose a goal you can accomplish
@@ -834,6 +834,11 @@ def deliberate(config,obs,service,frame,screen=None):
             verbs=obs['available'].get('phone',[]),
             instructions='Use the visible screen and general tap, hold, swipe, type, replace, enter, back and app controls. Coordinates 0–1000. Helpers are optional. Verify the actual outcome after input, not a draft or button label.')
 
+    personal=bool(g.get('scheduler',{}).get('personalWindow') and not g.get('incoming')
+                  and not obs.get('unread') and not any(t.get(k) for k in ('proof','pendingSubmission','uncertain')))
+    if personal and 'personal_time' not in actions:
+        actions.append('personal_time')
+        state['available']['personal_time']='Optional brief self-chosen creative or leisure activity at this natural break. The assigned itinerary remains intact.'
     if obs.get('deviceFocus'):
         # Scope observation and actuation together. A room gaze cannot inspect
         # Android. The resident can request a full room observation and plan.
@@ -843,7 +848,8 @@ def deliberate(config,obs,service,frame,screen=None):
                   'feed_choice':'Evaluate the current clip and decide how to engage.',
                   'wait':'Await a scheduled retry or pending event.',
                   'room_tools':'Switch to the room to plan physical activity or other work.',
-                  'memory':'Optionally recall a relevant notebook skill; past tips are examples, not assignments.'}
+                  'memory':'Optionally recall a relevant notebook skill; past tips are examples, not assignments.',
+                  'personal_time':'Optional brief independent creative or leisure activity. Resume the assigned itinerary afterward.'}
         actions[:]=[a for a in actions if a in controls]+['room_tools']
         state['available']={a:controls[a] for a in actions}
         state['focus']=('Device screen. Use visible controls for the next step. '
@@ -1046,6 +1052,12 @@ def deliberate(config,obs,service,frame,screen=None):
                 return p,False,'The operation must match the selected draft recovery verb.'
             if p.get('result')=='finish' and (g.get('trace') or [{}])[-1].get('action','').startswith('memory '):
                 return p,False,'Notebook access is not evidence of an external outcome. Inspect the actual app result.'
+        if personal and p.get('next')=='personal_time' and not recovery:
+            own=independent_plan(config,obs,service)
+            if own:
+                own[0]['personalChoice']=True
+                return own
+            return p,False,'Choose a feasible personal activity or continue the itinerary.'
         if recovery and p.get('next')=='phone' and p.get('recoveryVerb') not in recovery:
             return p,False,'Choose one available draft recovery verb, not a submission.'
         if mismatch and p.get('steps') and re.search(r'\b(?:send|submit|publish|type)\b',p['steps'][0].casefold()) and not re.search(r'\b(?:avoid|do not|without|close|exit|leave|back)\b',p['steps'][0].casefold()):
@@ -1099,7 +1111,27 @@ def deliberate(config,obs,service,frame,screen=None):
                 if p['controlIndex']>=0:
                     n=controls[p['controlIndex']]
                     p['checkedControl']={k:n[k] for k in ('label','x','y','editable') if k in n}
+        if review['approve'] is True and g.get('incoming') and p.get('later'):
+            mapping=purpose.scoped_owner_clauses(g['incoming'],p)
+            if not mapping:return p,False,'Each independent requested outcome must cite its own exact owner clause.'
+            p['ownerClauses']=mapping
+            p['ownerSourceTexts']=g['incoming'].copy()
         return p,review['approve'] is True,review['condition']
+
+
+def observe_media(config,ui,screen,service):
+    # This call is deliberately blind to task, previous descriptions, and
+    # desired response. It can describe only the real media frame.
+    spec=purpose.schema(video=purpose.BOOL,identity=purpose.STRING,detail=purpose.STRING)
+    slot,headers=model_access(config)
+    with slot as instance:
+        body=dict(model=instance,temperature=0,max_tokens=160,stream=False,reasoning_effort='none',
+                  response_format=dict(type='json_schema',json_schema=dict(name='media_observation',schema=spec)))
+        uri=screen_uri(screen)
+        return _infer(body,headers,
+            'Describe the actual displayed media. video is true only for a video player or clip interface, not an image, thumbnail, invitation or text. Identify the same clip by visible creator/title/caption or media label in identity, and give one concrete visible scene or activity in detail. Leave identity empty if ambiguous. Do not speculate about audio or frames not shown.',
+            dict(package=ui.get('package'),controls=android.conversation_controls(ui)), 'media_observation',service,
+            [dict(type='image_url',image_url=dict(url=uri))])
 
 
 def result_report(goal,task):
@@ -1377,7 +1409,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         # The plan and reviewer have already read the history and inspected
         # outputs. Parameter selection needs the current controls, not old images.
         photo=None
-        observation['purpose']={k:plan[k] for k in ('goal','assignment','instructions','priorOwnerContext','steps','tests','gap','suggestions','checkedOperation','checkedControl','checkedInput','checkedInputView') if k in plan}
+        observation['purpose']={k:plan[k] for k in ('goal','assignment','instructions','priorOwnerContext','sourceContext','constraints','completionCriteria','mediaObservations','steps','tests','gap','suggestions','checkedOperation','checkedControl','checkedInput','checkedInputView') if k in plan}
         if action not in ('phone','phone_result','text','memory'):
             eyes=None
             keys=(*APPEARANCE,'available','purpose','view','near','phoneHeld','ringLight','x','z','yaw',
@@ -1770,7 +1802,7 @@ def routine_allowed(w):
             bool(g and not g.get('incoming') and not g.get('closed') and not g.get('opportunity')
                  and g.get('phase')=='plan' and not w.s.get('phoneHeld') and t.get('directed')
                  and t.get('request') in g.get('ids',[]) and tasks.may_generalize(t)) or
-            bool(g and g['phase']=='act' and g['next']=='device_routine'))
+            bool(g and g.get('phase')=='act' and not g.get('opportunity') and g.get('next')=='device_routine'))
 
 
 def shortcuts(service):
@@ -1831,7 +1863,20 @@ def loop(service):
         try:
             now=time.time()
             with world.lock:
-                if world.s['paused'] or world.s['activity'] or (routine_allowed(world) and quick_work(world,now)): continue
+                if world.s['paused'] or world.s['activity']: continue
+                active=world.s.get('purpose') or {}
+                device_ready=bool(world.device.current(now) and not world.device.manual and not world.device.await_next)
+                if active.get('phase')=='act' and (not active.get('next') and not active.get('opportunity') or
+                        active.get('opportunity') and not active['opportunity'].get('personalChoice') and device_ready and purpose.phone_bound(active,world.s.get('phoneTask') or {})):
+                    with world.db:
+                        purpose.clear_proposal(active);world.persist()
+                    service.epoch+=1
+                if world.latest()<=world.s['readThrough']:
+                    with world.db:
+                        if purpose.itinerary_tick(world.s,now,device_ready):
+                            world.persist();service.epoch+=1
+                    if (world.s.get('purpose') or {}).get('scheduler',{}).get('notBefore',0)>now:continue
+                if routine_allowed(world) and quick_work(world,now):continue
                 comfort_turn(service,now)
                 if (epoch==service.epoch and now<next_turn and
                         world.latest()==seen and online==world.online(now)): continue
@@ -1945,6 +1990,34 @@ def loop(service):
                             next_turn=0
                             continue
                         obs['deliveryPending']=True
+            if (not replying and planning and device and screen and config.get('vision')
+                    and 'media_view' in g.get('requiredEffects',{}) and not g.get('verified',{}).get('media_view')
+                    and g.get('mediaReviewAttempts',0)<3):
+                surface=(obs.get('externalConversation') or {}).get('surface')
+                if surface in ('media','feed') and (g.get('mediaSource')!='shared' or g.get('mediaAnchor')):
+                    import hashlib
+                    digest=hashlib.sha256(screen).hexdigest()
+                    observed=observe_media(config,device,screen,service)
+                    with world.lock,world.db:
+                        if (goal_state==task_version(world) and epoch==service.epoch and
+                                not world.s['activity'] and world.latest()==seen):
+                            active=world.s['purpose'];live=world.s.get('phoneTask') or {}
+                            before_count=len(active.get('mediaObservations',[]))
+                            evidence=purpose.media_observation(active,live,device,surface,digest,observed, time.time())
+                            sampled=len(active.get('mediaObservations',[]))>before_count
+                            active['mediaReviewAttempts']=active.get('mediaReviewAttempts',0)+1
+                            if evidence:
+                                purpose.outcome(world.s,evidence['kind'],True,source=device.get('device',''),
+                                                target=evidence['target'],operation=evidence['operation'])
+                            world.persist()
+                            if evidence:
+                                next_turn=0
+                                continue
+                            if sampled and active['mediaReviewAttempts']<3:
+                                service.brain.update(status='ready',lastTurn=time.time())
+                                next_turn=time.time()+2
+                                continue
+                            obs['purpose']['mediaObservations']=active.get('mediaObservations',[])[:]
             if replying:
                 decision=owner_reply(config,obs,service)
             elif planning:
@@ -2026,7 +2099,19 @@ def loop(service):
                             decision['_verifiedConversation']=obs.get('externalConversation')
                     elif decision.get('target')=='complete' and (not ui or not device or ui['view']!=device['view']):
                         raise ValueError('View changed. Check the result again.')
-                world.begin(decision,now)
+                operation_id=world.begin(decision,now)
+                if decision.get('action')=='phone' and 'media_view' in (world.s.get('purpose') or {}).get('requiredEffects',{}):
+                    active=world.s['purpose']
+                    active.pop('mediaReviewAttempts',None)
+                    if active.get('mediaSource')=='shared':
+                        evidence=purpose.received_media_anchor(decision.get('_verifiedConversation'),decision,
+                                                               (device or {}).get('package'),operation_id)
+                        if evidence:
+                            active['mediaAnchor']=evidence
+                        elif decision.get('target') in ('open','home','recent','back','swipe','tap'):
+                            # A new navigation may be a different item; do not reuse the old attachment.
+                            active.pop('mediaAnchor',None)
+                        with world.db:world.persist()
                 if decision.get('action')=='phone' and decision.get('target') in ('tap','hold','swipe','open','back','home','recent'):
                     # Only a real navigation action may reopen the extra
                     # conversation classification pass, not each video frame.
