@@ -59,6 +59,27 @@ class Directed(unittest.TestCase):
         self.w.ack(dict(id=uid,ok=True),self.time)
         return cmd['input']
 
+    def test_general_retrying_editor_keeps_draft_recovery_observation(self):
+        import purpose
+        self.read('Reply to your friend')
+        request=self.w.s['readThrough']
+        goal='Reply to your friend'
+        self.w.s['purpose']=dict(purpose.fresh(),goal=goal,assignment=dict(goal=goal,ids=[request]),
+                                 ids=[request],incoming=[],phase='plan')
+        self.screen(node('Friend A',300,80),node('Old draft',400,800,editable=True,focused=True),
+                    node('Send',900,800))
+        t=self.w.s['phoneTask']=tasks.fresh(self.time,goal,package=APP,request=request)
+        t.update(mode='general',directed=True,authorityIds=[request],device='play')
+        tasks.block(t,self.time,'Replanning after no progress')
+        t['retryAt']=self.time+100
+        obs=self.w.observe(self.time)
+        self.assertIn('phone',obs['available'])
+        self.assertEqual(obs['phoneTask']['mode'],'general')
+        self.assertEqual(obs['composerState']['status'],'unbound')
+        self.assertIn('replace',obs['composerState']['recoveryVerbs'])
+        self.assertIn('delete',obs['composerState']['recoveryVerbs'])
+        self.assertNotIn('tap',obs['composerState']['recoveryVerbs'])
+
     def test_open_installed_clock_without_model(self):
         self.read('Open the clock')
         self.assertEqual(self.act('open'),{'package':CLOCK})

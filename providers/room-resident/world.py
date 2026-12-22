@@ -1370,7 +1370,7 @@ class World:
                 route=task.get('avoidRoute')
                 if route and ui and not ui.get('sensitive') and tasks.fingerprint(ui)==route['screen']:
                     p['phoneTask']['cycle']=list(route['verbs'])
-                if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
+                if task['status'] in ('active','blocked','waiting') and 0<task.get('request',0)<=self.s['readThrough']:
                     if not task.get('viewer'):p['phoneTask']['requestText']=self.phone_instruction(task)
                     composer=tasks.composer_state(task,ui,p['phoneTask'].get('requestText',''))
                     if composer:p['composerState']=composer

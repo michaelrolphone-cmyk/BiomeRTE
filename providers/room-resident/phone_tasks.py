@@ -450,6 +450,13 @@ def composer_state(t,ui,message):
     else:status='unconfirmed'
     choices=['replace','delete','back','home','recent','open','tap','hold','swipe']
     available=android.targets(ui) if 'sensitive' in ui and 'internet' in ui and 'apps' in ui and 'catalog' in ui else choices
+    if any(v in available for v in ('replace','delete')):
+        # A focused editor already has explicit, verifiable keyboard editing
+        # capabilities. In this rejected-draft state, use those or navigation
+        # rather than an ambiguous coordinate tap that can hit Send. Generic
+        # arbitrary touch returns as soon as the draft is resolved; on a
+        # device with no editing capabilities keep visual recovery available.
+        choices=['replace','delete','back','home','recent','open']
     return dict(status=status,text=text,canReplace=bool(ui.get('canReplace')),submitControls=submissions,
         recoveryVerbs=[v for v in choices if v in available],
         instruction=('Existing text is not a reply composed and verified for this assignment. Choose a fresh meaningful reply '

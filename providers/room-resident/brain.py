@@ -95,7 +95,7 @@ def _compact_decision(body):
         if key in state:state[key]=state[key][-n:] if key!='memories' else state[key][:n]
     actions=set(state.get('available',{}))
     task=state.get('phoneTask') or {}
-    if actions=={'memory'} and task.get('status')=='active':
+    if actions=={'memory'} and task.get('status') in ('active','blocked','retrying'):
         # A relevant app-skill recall is not a full-room visual/motor action.
         state=device_context(state)
     if actions and actions<={'phone','phone_result','wait'} and actions!={'wait'}:
@@ -892,14 +892,19 @@ def deliberate(config,obs,service,frame,screen=None):
         composer=state.get('composerState') or {}
         recovery=[v for v in composer.get('recoveryVerbs',[]) if v in obs['available'].get('phone',[])] if composer.get('status')=='unbound' and not g.get('incoming') else []
         if recovery:
-            spec['properties']['recoveryVerb']={'type':'string','enum':['',*recovery]}
+            spec['properties']['recoveryVerb']={'type':'string','enum':recovery}
             spec['required'].append('recoveryVerb')
+            state['actions']=['phone']
+            state['available']={'phone':'Resolve the unbound draft using one currently available recovery verb.'}
             if 'device' in state:state['device']['verbs']=recovery
-            state['draftRecovery']='Choose a safe actual recovery verb in recoveryVerb if next is phone. Do not plan to submit or append the unbound draft. Replace with an independently chosen fresh reply, clear it, or leave and inspect; choose based on visible controls.'
+            state['draftRecovery']='Resolve the current draft before other phone work. Choose a supported recovery verb: replace with an independently chosen fresh reply, delete to clear, or leave and inspect. Do not submit or append an unbound draft. General controls return when this is resolved.'
         if missing or g['incoming'] or not g.get('attempts') or not g.get('tests') or (obs.get('deviceFocus') and not g.get('verified') and t.get('status')!='done'):
             spec['properties']['result']['enum'].remove('finish')
         if not g['incoming'] and 'finish' not in spec['properties']['result']['enum']:
             spec['properties']['next']['enum']=actions
+        if recovery:
+            spec['properties']['next']['enum']=['phone']
+            if 'finish' in spec['properties']['result']['enum']:spec['properties']['result']['enum'].remove('finish')
         if g.get('rejections',0)>=2:
             # Reset the proposal, never the assignment or effect receipts.
             for key in ('steps','checks'):
@@ -1122,7 +1127,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
             keys=(*APPEARANCE,'available','purpose','view','near','phoneHeld','ringLight','x','z','yaw',
                   'last','silk','portrait','lipRig','movementOptions','phoneLocation','room','lamp')
             observation=dict({k:observation[k] for k in keys if k in observation},measuredSupportsNow=placements(observation))
-        if action=='memory' and objective.get('status')=='active':
+        if action=='memory' and objective.get('status') in ('active','blocked','retrying'):
             # A memory action may be genuinely useful for the active app,
             # but it needs only the phone task, scoped goal and notebook.
             # Do not feed motion models, room meshes, or appearance references.
@@ -1279,7 +1284,7 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
     if 'memory' in actions:
         schema['properties']['note']=vault.NOTE_SCHEMA
         guide+=vault.GUIDE
-        if actions==['memory'] and objective.get('status')=='active':
+        if actions==['memory'] and objective.get('status') in ('active','blocked','retrying'):
             guide+=' Recall only a concrete knowledge gap relevant to the current Android assignment. A recall does not operate the phone, submit content, or complete the task; return to the assignment after recall.'
     if 'phone' in actions or 'phone_result' in actions:
         schema['properties']['task']=tasks.TASK_SCHEMA

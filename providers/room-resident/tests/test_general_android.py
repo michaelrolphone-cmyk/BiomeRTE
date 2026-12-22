@@ -256,7 +256,9 @@ class GeneralAndroid(unittest.TestCase):
         self.assertTrue(ok)
         spec=call.call_args_list[0].args[0]['response_format']['json_schema']['schema']
         self.assertNotIn('type',spec['properties']['recoveryVerb']['enum'])
+        self.assertNotIn('tap',spec['properties']['recoveryVerb']['enum'])
         self.assertIn('replace',spec['properties']['recoveryVerb']['enum'])
+        self.assertEqual(spec['properties']['next']['enum'],['phone'])
         st=dict(purpose=g,phoneTask=task)
         purpose.apply(st,p,c,1)
         obs['purpose']=st['purpose']
