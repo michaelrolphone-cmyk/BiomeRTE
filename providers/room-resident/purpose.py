@@ -169,6 +169,30 @@ def intake_candidates(g,report):
     return result
 
 
+INTAKE_FORM_SCHEMA=schema(requested=dict(type='array',items=dict(type='integer'),maxItems=8))
+INTAKE_FORM_GUIDE="""This is a grammar classification exercise. Select the IDs of clauses that are commands or requests to do something, including polite requests. Do not select descriptions, statements of completed actions, or questions seeking information. Return requested as a list of IDs in their input order. Example: [{"id":0,"clause":"Close the window"},{"id":1,"clause":"It is cold."},{"id":2,"clause":"Please call the plumber"}] → {"requested":[0,2]}."""
+
+
+def intake_form_candidates(g,report):
+    # Preserve actual owner order, not the model's candidate ordering.
+    clauses=intake_candidates(g,report)
+    def position(clause):
+        return next((i,text.index(clause)) for i,text in enumerate(g.get('incoming',[]))
+                    if isinstance(text,str) and clause in text)
+    return sorted(clauses,key=position)
+
+
+def resolve_intake_forms(g,report,review):
+    clauses=intake_form_candidates(g,report)
+    selected=review.get('requested')
+    # Ambiguous or incomplete review may not consume or discard a distinct
+    # candidate. A later observation/review can resolve the intake.
+    if not clauses or (not isinstance(selected,list) or any(type(i) is not int for i in selected)
+            or selected!=list(range(len(clauses)))):
+        return None
+    return resolve_intake_review(g,report,dict(intent='instruction',goals=clauses))
+
+
 def resolve_intake_review(g,report,review):
     if review.get('intent')!='instruction':return None
     candidates=intake_candidates(g,report)

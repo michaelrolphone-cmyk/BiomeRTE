@@ -691,6 +691,33 @@ class GeneralAndroid(unittest.TestCase):
         self.assertIsNone(purpose.resolve_intake_review(g,raw,dict(intent='instruction',goals=['Invented task'])))
         self.assertIsNone(purpose.resolve_intake_review(g,raw,dict(intent='uncertain',goals=[])))
 
+    def test_independent_clause_form_keeps_owner_order_and_rejects_partial_review(self):
+        old='Check messages'; first='Tell her why you like her'; second='Ask her something personal'
+        g=dict(goal=old,assignment=dict(goal=old,ids=[7]),incoming=[first,'Also you made a new friend. '+second])
+        raw=dict(speechAct='question',assignmentRelation='new_now',newGoal=old,binding='general',laterGoals=[second,first])
+        self.assertEqual(purpose.intake_form_candidates(g,raw),[first,second])
+        fixed=purpose.resolve_intake_forms(g,raw,dict(requested=[0,1]))
+        self.assertEqual((fixed['goal'],fixed['laterGoals']),(first,[second]))
+        for invalid in ([],[0],[1,0],[0,1,2],[True,1],[0,0]):
+            self.assertIsNone(purpose.resolve_intake_forms(g,raw,dict(requested=invalid)))
+
+    def test_contradictory_owner_intake_never_consumes_request_on_negative_review(self):
+        old='Check messages'; first='Tell her why you like her'; second='Ask her something personal'
+        g=dict(purpose.fresh(),goal=old,assignment=dict(goal=old,ids=[7]),ids=[7],
+               incoming=[first,'Also you made a new friend. '+second],instructions=[old])
+        obs=dict(purpose=g,available=dict(phone=['tap','back']),phoneTask=dict(request=7,status='active',mode='general'),
+                 android=screen('org.example.chat',[node('Conversation',80),node('Back',97,x=45)]),phoneHeld=True,ownerReadThrough=10)
+        cfg=dict(model='local',slot=False,vision=True,personality='')
+        raw=dict(speechAct='question',settled=False,quote='',more=False,assignmentRelation='new_now',
+                 newGoal=old,binding='general',laterGoals=[second,first])
+        with patch.object(brain,'_complete',side_effect=[raw,dict(requested=[])]) as complete:
+            _,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')
+        self.assertFalse(ok)
+        self.assertEqual(len(complete.call_args_list),2)
+        context=complete.call_args_list[1].args[0]['messages']
+        self.assertEqual(json.loads(context[1]['content']),[dict(id=0,clause=first),dict(id=1,clause=second)])
+        self.assertNotIn(old,context[0]['content'])
+
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):
             ui=screen(pkg,[node('A different creator'),dict(label='Add comment...',x=400,y=850,editable=True,focused=True)])
