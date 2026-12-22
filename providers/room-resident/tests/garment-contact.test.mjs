@@ -143,7 +143,8 @@ function crossings(sim){
       }
     });
   }
-  assert.ok(rendered>.95*original,'lost exterior fabric');
+  if(original===0)assert.equal(rendered,0,'unselected garment unexpectedly rendered');
+  else assert.ok(rendered>.95*original,'lost exterior fabric');
   return {errors,original:original/3,rendered:rendered/3};
 }
 

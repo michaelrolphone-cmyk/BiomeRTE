@@ -800,11 +800,11 @@ function info(){
     }
     list.append(dt,dd);
   }
-  const summary={Mind:s.brain.model||(s.brain.status==='off'?'Offline':'Starting'),Inference:s.paused?'Paused · manual control':s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
+  const summary={Mind:s.brain.model||(s.brain.status==='off'?'Offline':'Starting'),Inference:s.paused?'Paused · manual control':s.brain.status,Decisions:s.turns,Energy:Math.round(s.energy*100)+'%',Outfit:s.wardrobeItems?.label||s.outfit,Makeup:s.makeup,Posture:s.posture,Closet:s.closetOpen?'Open':'Closed',Rig:rig,Lens:s.rendering?'Live':'Unavailable'};
   for(const [k,v] of Object.entries(summary))row(k,v);
   if(s.portrait){
     row('Hair',s.hair==='HairLoose'?'Loose':'Braid');
-    row('Wardrobe',s.wardrobe?.[s.outfit]??s.outfit);
+    row('Wardrobe',s.wardrobeItems?.label??s.wardrobe?.[s.outfit]??s.outfit);
     row('Articulation','27 groups · 81 angles');
     if(s.joints)for(const [joint,axis] of Object.entries(s.joints))row(joint,axis.join('°, ')+'°');
     if(s.sequence)row('Sequence',s.sequence);

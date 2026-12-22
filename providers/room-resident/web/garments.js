@@ -23,15 +23,34 @@ export function prepareBodySurface(list){
   }
 }
 
+// A composite outfit refers to individual, authored patterns rather than new
+// fabricated meshes. Build combinations from the rig's real preset membership.
+export function outfitSlots(key){
+  if(typeof key==='string'&&key.startsWith('Custom~')){
+    const [,top,bottom]=key.split('~');
+    return {top,bottom,custom:true};
+  }
+  return {top:key==='Short'?'Pink':key,bottom:key,custom:false};
+}
+export function expandWardrobe(wardrobe){
+  const presets=Object.keys(wardrobe).filter(k=>!k.startsWith('Custom~')&&wardrobe[k].length>1);
+  for(const top of ['none',...presets])for(const bottom of ['none',...presets]){
+    const key='Custom~'+top+'~'+bottom;
+    wardrobe[key]=[...(top==='none'?[]:[wardrobe[top][0]]),...(bottom==='none'?[]:wardrobe[bottom].slice(1))];
+  }
+  return wardrobe;
+}
 function solverGroup(kit,item,triangle,outfit){
-  if(item.k==='Band')return outfit==='Short'?'fittedShorts':'pants';
+  const {top,bottom,custom}=outfitSlots(outfit);
+  if(item.k==='Band')return bottom==='Short'?'fittedShorts':'pants';
   if(item.k==='Cargo'){
     for(const [name,count] of item.labels){
       if(triangle<count)return /sock/i.test(name)?'socks':'pants';
       triangle-=count;
     }
   }
-  return kit.groupFor(item,outfit);
+  const source=custom?(kit.wardrobe[top]?.[0]===item.k?top:bottom):outfit;
+  return kit.groupFor(item,source);
 }
 
 function cuffSide(item,triangle){
@@ -72,7 +91,7 @@ function pick(kit,sim,outfit,command,camera,occluders){
   const radius=command.observer||command.pointerType==='touch'?4:2.5;
   const rays=[[0,0],[0,radius],[radius,0],[-radius,0],[0,-radius],
     [-radius,radius],[radius,radius],[-radius,-radius],[radius,-radius]];
-  if(outfit==='Blush')rays.push([0,6],[0,-6],[6,0],[-6,0]);
+  if(outfitSlots(outfit).top==='Blush')rays.push([0,6],[0,-6],[6,0],[-6,0]);
   let cuff;
   for(const [dx,dy] of rays){
     ray.setFromCamera({x:x+px*dx,y:y+py*dy},camera);
@@ -88,7 +107,7 @@ function pick(kit,sim,outfit,command,camera,occluders){
       // A wrist can fill the projected opening. Search the visible rim
       // within a fingertip only when this cuff's own hand covers its center.
       // Every extra sample must pass the same depth and binding checks.
-      if(!offset&&outfit==='Blush'){
+      if(!offset&&outfitSlots(outfit).top==='Blush'){
         const side=cuffSide(item,hit.faceIndex);
         if(side&&blocker.object.name==='Surface_Hand'+side){
           cuff=item;
@@ -199,7 +218,8 @@ const neutral={
 // Follow the same material samples regardless of folding, tilt, or which
 // side of the body they end up on. Strap identity comes from the pattern.
 function seamMap(sim,outfit,pieces){
-  const ref=neutral[outfit],regions=[];
+  const slots=outfitSlots(outfit),top=neutral[slots.top],bottom=neutral[slots.bottom];
+  const ref=slots.custom?{hem:top?.hem,strap:top?.strap,sleeve:top?.sleeve,waist:bottom?.waist,leg:bottom?.leg}:neutral[outfit],regions=[];
   if(!ref)return regions;
   for(const it of sim.list){
     const {source,labels}=it;
@@ -298,7 +318,7 @@ function correct(kit,sim,state,t,plan){
   const hands=requested==='both'&&!strap?['L','R']:[requested];
   const delta=fitDelta??[6,-8];
   if(!Array.isArray(delta)||delta.length!==2||!delta.every(Number.isFinite))return;
-  const shorts=target==='waist'&&state.outfit==='Short';
+  const shorts=target==='waist'&&outfitSlots(state.outfit).bottom==='Short';
   const weight=on(.01,leg?.285:.15,leg?.73:.85,.99,t);
   const grip=shorts?on(.18,.26,.8,.88,t):on(.235,.32,.68,.77,t);
   const lift=shorts?smooth(.39,.61,t):smooth(.36,.64,t),j=sim.joints;
@@ -660,8 +680,8 @@ export function garmentControls(kit,sim){
       barrier?.restore();
       // The loose shorts rely on the casing alone for support. Give it
       // firmer hoop tension without pinning the garment to the pelvis.
-      if(outfit!==key&&Number.isFinite(sim.weave?.tension)){
-        if(key==='Short'){
+      if(outfitSlots(outfit).bottom!==outfitSlots(key).bottom&&Number.isFinite(sim.weave?.tension)){
+        if(outfitSlots(key).bottom==='Short'){
           previousTension=sim.weave.tension;
           sim.weave.tension=1.75;
         }else if(previousTension!==null){
@@ -713,7 +733,7 @@ export function garmentControls(kit,sim){
       // Silk assembles a garment lazily on its first solve. Fit the elastic
       // return and dry friction to this pair without changing the shared
       // fabric table, its current vertices or the user's grip.
-      if(outfit==='Short'){
+      if(outfitSlots(outfit).bottom==='Short'){
         const shorts=sim.weave?.stretch?.groups?.find(c=>c.key==='Shorts')?.g;
         if(shorts?.mat&&shorts!==tunedShorts){
           shorts.mat={...shorts.mat,mu:.75,band:.895};

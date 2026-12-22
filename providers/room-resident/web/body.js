@@ -10,7 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
-import {garmentControls,prepareBodySurface,motorBones} from './garments.js';
+import {garmentControls,prepareBodySurface,expandWardrobe,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,measureHair,bindLocks} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
@@ -960,6 +960,7 @@ function fitPelvis(list,fabric){
 async function bindPortrait(gltf,physics,kit){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
+  expandWardrobe(wardrobe);
   const list=parts(model),systems=new Set(list.map(item=>item.k));
   for(const key of [...whole,'HairLoose','HairBraid',...Object.values(wardrobe).flat()]){
     if(!systems.has(key))throw Error('Missing Portrait mesh '+key);
@@ -1084,7 +1085,7 @@ async function bindPortrait(gltf,physics,kit){
         readings[key]=edits[name][axis]/range[axis];
       }
     }
-    const coat=outfit==='Blush',elapsed=time-previousTime;
+    const coat=outfitSlots(outfit).top==='Blush',elapsed=time-previousTime;
     // A slow live renderer can take longer than a playback seek threshold.
     // Bound its integration step below, preserving the current drape even
     // if every frame takes longer than 1.5 seconds.

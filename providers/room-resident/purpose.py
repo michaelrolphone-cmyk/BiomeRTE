@@ -268,11 +268,11 @@ def restore(w):
     recover_assignment(w,w.s.get('purpose'))
     g=w.s.get('purpose') or {}
     t=w.s.get('phoneTask') or {}
-    if t.get('mode')=='general' and g.get('assignment') and not g.get('closed') and g.get('planContextVersion')!=2:
+    if t.get('mode')=='general' and g.get('assignment') and not g.get('closed') and g.get('planContextVersion')!=3:
         # An actuator must never execute a plan approved under the old context.
         g['retiredPlan']={k:g[k] for k in ('steps','next','gap','condition','checks') if k in g}
         for k in ('steps','next','gap','condition','checks','failedStep','opportunity'):g.pop(k,None)
-        g.update(phase='plan',planContextVersion=2,revision=g.get('revision',0)+1)
+        g.update(phase='plan',planContextVersion=3,revision=g.get('revision',0)+1)
 
 
 def read(s,ident,anchor=None):

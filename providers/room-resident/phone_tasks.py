@@ -393,6 +393,21 @@ def occurrences(ui,key,editable):
                if bool(n.get('editable'))==editable)
 
 
+def editor_mismatch(t,ui,message):
+    # Interpret only observed composer affordances, never text in a video
+    # caption or a hard-coded app route. A private conversation and a public
+    # comment/post/review are different effects, in any application's UI.
+    if t.get('mode')!='general' or not ui or ui.get('sensitive') or not android.communication_request(message):return ''
+    text=message.casefold()
+    for family in ('comment','review','post'):
+        if re.search(r'\b'+family+r's?\b',text):continue
+        for n in ui.get('nodes',[]):
+            labels=[n.get('hint',''),n.get('label','')]
+            if any(re.match(r'^(?:add|write|leave|compose|enter|type|new) (?:a |your )?'+family+r'\b',str(v).strip().casefold()) for v in labels):
+                return 'Visible '+family+' composer is not the requested conversation. Navigate to the intended destination before composing or sending.'
+    return ''
+
+
 def stale_submission(t,a,ui,message):
     if t.get('mode')!='general' or not android.communication_request(message):return False
     if a['target'] not in ('tap','enter'):return False

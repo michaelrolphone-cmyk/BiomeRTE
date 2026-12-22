@@ -160,8 +160,8 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
                 context.update(energy=round(w.s['energy'],3),energySense=comfort.energy_sense(w.s))
             if 'makeupStrokes' in w.s:
                 context['makeupStrokeCount']=len(w.s['makeupStrokes'])
-    if context.get('outfit') in performance.WARDROBE:
-        context['outfitDescription']=performance.WARDROBE[context['outfit']]
+    if context.get('outfit') in performance.WARDROBE or performance.outfit_items(context.get('outfit')):
+        context['outfitDescription']=performance.wardrobe_description(context['outfit'])
     fit=context.setdefault('clothingFit',dict(status='unavailable'))
     hair=context.setdefault('hairFit',dict(status='unavailable'))
     text=json.dumps(context,ensure_ascii=False)
@@ -762,6 +762,14 @@ def deliberate(config,obs,service,frame,screen=None):
             # certify itself. Original owner instructions remain authoritative.
             for key in ('steps','checks','condition','failedStep'):
                 g.pop(key,None)
+    mismatch=tasks.editor_mismatch(t,ui,t.get('requestText','') or ' '.join(g.get('instructions',[]))) if not g.get('incoming') else ''
+    if mismatch and 'phone' in actions:
+        actions[:]=['phone']
+        state['actions']=actions
+        state['available']={'phone': 'Navigate to the requested destination using the current screen. Do not send from this unrelated composer.'}
+        state['editorMismatch']=mismatch
+        state['focus']=mismatch
+        state['device']['verbs']=[v for v in obs['available'].get('phone',[]) if v not in ('type','replace','enter')]
     images=[]
     if not frame and obs.get('observedView') and config.get('vision'):
         uri='data:image/jpeg;base64,'+base64.b64encode(obs['observedView']).decode()
@@ -832,7 +840,9 @@ def deliberate(config,obs,service,frame,screen=None):
             for key in ('steps','checks'):
                 g.pop(key,None)
             state['recovery']='Propose a different feasible step based on current observations. Resolve the last rejection.'
-        p=ask('plan',purpose.PLAN,spec,650)
+        p=ask('plan',purpose.PLAN+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        if mismatch and p.get('steps') and re.search(r'\b(?:send|submit|publish|type)\b',p['steps'][0].casefold()) and not re.search(r'\b(?:avoid|do not|without|close|exit|leave|back)\b',p['steps'][0].casefold()):
+            return p,False,mismatch
         if obs.get('deviceFocus') and p.get('next')=='room_tools' and p['change'] not in ('cancel','aside','append'):
             return dict(change='room_tools'),True,'Reassess from the room'
         if p['change']=='refine':
@@ -1094,6 +1104,10 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
                 verb for verb in observation['available']['phone'] if verb not in ('store','install')])
         observation['available']={k:v for k,v in observation['available'].items()
                                   if k in ('phone','phone_result','wait')}
+    mismatch=tasks.editor_mismatch(objective,observation.get('android'),objective.get('requestText',''))
+    if mismatch and 'phone' in observation['available']:
+        observation=dict(observation,available=dict(observation['available']))
+        observation['available']['phone']=[v for v in observation['available']['phone'] if v not in ('type','replace','enter')]
     content=[]
     if config['vision'] and eyes:
         for frame in [eyes,photo]:
@@ -1223,6 +1237,7 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                         'use your own chosen virtual identity, never the account owner’s personal details. '
                         'Choose a short plain ASCII username, display name or bio within the indicated length. '
                         'An unavailable name needs a different variant. Do not open the post creator.')
+    if mismatch:guide+='\n'+mismatch+' Choose a reversible navigation control based on the live screenshot.'
     with slot as instance:
         if focused and objective.get('mode')=='profile_setup' and fields:
             ui=observation['android']

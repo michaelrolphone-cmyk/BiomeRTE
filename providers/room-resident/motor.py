@@ -4,6 +4,7 @@ import hashlib
 import json
 import motor_net as nn
 import imitation
+import performance
 
 STEPS = 32
 BINS = 24
@@ -37,11 +38,25 @@ def plan(s, action):
                          costs=[], eyes=0, bias=[0.]*6)
             if dress:
                 # Short and Pink use the very same camisole.
-                shared = {s['outfit'],part['target']}=={'Pink','Short'}
-                routes = [('upper',False)] if not shared and s['outfit']!='Swim' else []
-                routes += [('lower',False),('lower',True)]
-                if not shared and part['target']!='Swim':
-                    routes.append(('upper',True))
+                source,target=s['outfit'],part['target']
+                if source.startswith('Custom~') or target.startswith('Custom~'):
+                    def slots(key):
+                        items=performance.outfit_items(key)
+                        return items or (('none',key) if key=='Swim' else (key,key))
+                    oldTop,oldBottom=slots(source);newTop,newBottom=slots(target)
+                    shared=oldTop==newTop
+                    routes=[]
+                    if oldTop!='none' and not shared:routes.append(('upper',False))
+                    if oldBottom!='none' and oldBottom!=newBottom:routes.append(('lower',False))
+                    if newBottom!='none' and oldBottom!=newBottom:routes.append(('lower',True))
+                    if newTop!='none' and not shared:routes.append(('upper',True))
+                    if not routes:continue
+                else:
+                    shared = {source,target}=={'Pink','Short'}
+                    routes = [('upper',False)] if not shared and source!='Swim' else []
+                    routes += [('lower',False),('lower',True)]
+                    if not shared and target!='Swim':
+                        routes.append(('upper',True))
                 model.update(routes=routes, step=0, misses=0, attempt=1, shared=shared)
             action['motor'] = model
             return

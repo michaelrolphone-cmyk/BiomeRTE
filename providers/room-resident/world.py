@@ -586,6 +586,11 @@ class World:
                   for name in performance.OUTFITS})
         def adapt(state):
             state['outfit']=mapping.get(state['outfit'],state['outfit'])
+            if not portrait and str(state['outfit']).startswith('Custom~'):
+                state['savedPortraitOutfit']=state['outfit']
+                state['outfit']='rose'
+            elif portrait and state.get('savedPortraitOutfit'):
+                state['outfit']=state.pop('savedPortraitOutfit')
         adapt(self.s)
         a=self.s['activity']
         if a:
@@ -719,10 +724,14 @@ class World:
                 raise ValueError('Supply a look or a styling action')
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
-            if data.get('action')=='assist_outfit':
-                target=data.get('target')
-                if set(data)!={'action','target'} or target not in performance.OUTFITS:
-                    raise ValueError('Choose an outfit from the wardrobe')
+            if data.get('action') in ('assist_outfit','assist_items'):
+                if data['action']=='assist_items':
+                    if set(data)!={'action','top','bottom'}:raise ValueError('Choose only a top and a bottom')
+                    target=performance.custom_outfit(data['top'],data['bottom'])
+                else:
+                    target=data.get('target')
+                    if set(data)!={'action','target'} or target not in performance.OUTFITS:
+                        raise ValueError('Choose an outfit from the wardrobe')
                 if current in roll.CAPTURES:
                     raise ValueError('Finish the capture first')
                 if current=='change':
@@ -841,6 +850,12 @@ class World:
                     # Refuse this candidate only. The planner can choose another
                     # route immediately without parking a gesture or waiting on a person.
                     raise ValueError('Choose a different control within the current phone objective.')
+                mismatch=tasks.editor_mismatch(task or {},ui,self.phone_instruction(task))
+                if mismatch:
+                    hit=android.control(ui,a['target'],a['input'])
+                    if a['target'] in ('type','replace','enter') or (a['target'] in ('tap','hold') and hit
+                            and not hit.get('editable') and re.search(r'\b(?:send|submit|post|publish)\b',hit['label'],re.I)):
+                        raise ValueError(mismatch)
                 if task and tasks.stale_submission(task,a,ui,self.phone_instruction(task)):
                     raise ValueError('This editor was not composed for the current assignment. Inspect or navigate to the intended destination before sending.')
                 if task and task['status']=='active' and tasks.repeats_route(task,a,ui):
@@ -1266,7 +1281,9 @@ class World:
         with self.lock:
             s=self.s
             p=sample(s,s['pauseTime'] if s['paused'] else now)
-            if s['portrait']: p['wardrobe']=performance.WARDROBE.copy()
+            if s['portrait']:
+                p['wardrobe']=performance.WARDROBE.copy()
+                if s['silk']:p['wardrobeItems']=performance.wardrobe_items(p['outfit'])
             if s['silk']:
                 p['repertoire']=repertoire.summary(s)
                 p['objectNames']=objects(p)

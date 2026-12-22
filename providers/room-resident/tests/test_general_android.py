@@ -139,4 +139,13 @@ class GeneralAndroid(unittest.TestCase):
         t['typedInAssignment']=dict(package=ui['package'],request=7)
         self.assertFalse(tasks.stale_submission(t,send,ui,'Reply to your friend'))
 
+    def test_distinct_public_composer_is_not_private_conversation(self):
+        for pkg in ('com.example.video','org.example.community'):
+            ui=screen(pkg,[node('A different creator'),dict(label='Add comment...',x=400,y=850,editable=True,focused=True)])
+            t=dict(mode='general')
+            self.assertTrue(tasks.editor_mismatch(t,ui,'Reply to messages from my friend'))
+            self.assertFalse(tasks.editor_mismatch(t,ui,'Comment on the current video and reply to comments'))
+            ui['nodes']=[dict(label='Write a message',x=400,y=850,editable=True,focused=True)]
+            self.assertFalse(tasks.editor_mismatch(t,ui,'Reply to messages from my friend'))
+
 if __name__=='__main__':unittest.main()

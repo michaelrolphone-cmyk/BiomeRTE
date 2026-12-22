@@ -386,7 +386,7 @@ function stylePanel(api,getState){
   const panel=$('#style-panel'),button=$('#style-toggle'),status=$('#style-status');
   const preset=$('#expression-name'),strength=$('#expression-strength');
   const inputs=new Map(),colors=new Map();
-  let brush,signature,editing,pending=0,requests=Promise.resolve();
+  let brush,signature,editing,pending=0,requests=Promise.resolve(),itemsOutfit;
   function send(patch){
     pending++;
     status.textContent='Applying…';
@@ -396,6 +396,7 @@ function stylePanel(api,getState){
           body:JSON.stringify(patch)});
         status.textContent=patch.action==='reset_item_locations'?'Item locations reset.':
           patch.action==='assist_outfit'?'Outfit applied. No practice credit.':
+          patch.action==='assist_items'?'Selected items applied. No practice credit.':
           patch.action?'Movement started.':'';
         return true;
       }catch(e){
@@ -570,6 +571,14 @@ function stylePanel(api,getState){
     menu.replaceChildren(...wardrobe.map(k=>new Option(k,k)));
     menu.value=state.outfit;
     $('#assist-outfit').onclick=()=>send({action:'assist_outfit',target:menu.value});
+    const top=$('#wardrobe-top'),bottom=$('#wardrobe-bottom');
+    const items=state.wardrobeItems;
+    if(items){
+      top.replaceChildren(...Object.entries(items.tops).map(([key,label])=>new Option(label,key)));
+      bottom.replaceChildren(...Object.entries(items.bottoms).map(([key,label])=>new Option(label,key)));
+      top.value=items.top;bottom.value=items.bottom;
+    }
+    $('#assist-items').onclick=()=>send({action:'assist_items',top:top.value,bottom:bottom.value});
     for(const b of $('#outfits').children)b.title=state.wardrobe[b.value];
     choices('#hairstyles',{HairBraid:'Braid',HairLoose:'Loose'},target=>send({action:'hair',target}));
   }
@@ -595,6 +604,15 @@ function stylePanel(api,getState){
       last?last.name+' · '+last.runs+' measured runs'+(last.status?' · '+last.status+
         (last.version?' · model v'+last.version:'')+(last.visual?' · '+last.visual+' visual checks':''):''):'';
     $('#assist-outfit').disabled=!!(state.sequence&&state.action!=='change'&&!state.sequence.startsWith('change '));
+    const items=state.wardrobeItems;
+    if(items&&itemsOutfit!==state.outfit){
+      itemsOutfit=state.outfit;
+      $('#wardrobe-top').value=items.top;
+      $('#wardrobe-bottom').value=items.bottom;
+      if(Object.hasOwn(state.wardrobe||{},state.outfit))$('#instant-outfit').value=state.outfit;
+      $('#wardrobe-items-note').textContent=items.onePiece?'This is a full-body preset. Applying items replaces it.':items.label;
+    }
+    $('#assist-items').disabled=!items||$('#assist-outfit').disabled;
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':
       busy?'She can move again after the current action.':'Choose a look or adjust the fit of her clothing.';
     for(const [id,active] of [['#outfits',state.outfit],['#hairstyles',state.hair],

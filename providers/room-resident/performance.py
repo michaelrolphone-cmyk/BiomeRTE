@@ -13,9 +13,63 @@ WARDROBE = {
 }
 OUTFITS = list(WARDROBE)
 
+# The private rig's separately authored garment slots. Full-body garments
+# remain existing presets rather than pretending their mesh is separable.
+TOP_ITEMS = {'none':'None','Pink':'Pink camisole','Blush':'Blush pullover','Berry':'Raspberry top',
+             'Stripe':'Printed summer top','Ivory':'Ivory tank'}
+BOTTOM_ITEMS = {'none':'None','Pink':'Patterned trousers','Blush':'Lime shorts','Berry':'Rose cargo trousers',
+                'Stripe':'Pinstriped trousers','Ivory':'Dark trousers','Short':'Shorts'}
+
+
+def outfit_items(outfit):
+    if isinstance(outfit,str) and outfit.startswith('Custom~'):
+        pieces=outfit.split('~')
+        if len(pieces)==3 and pieces[1] in TOP_ITEMS and pieces[2] in BOTTOM_ITEMS:
+            return pieces[1],pieces[2]
+    if outfit=='Short':return 'Pink','Short'
+    if outfit in TOP_ITEMS and outfit in BOTTOM_ITEMS and outfit!='none':return outfit,outfit
+    return None
+
+
+def custom_outfit(top,bottom):
+    if not isinstance(top,str) or not isinstance(bottom,str) or top not in TOP_ITEMS or bottom not in BOTTOM_ITEMS:
+        raise ValueError('Choose an available top and bottom')
+    if top==bottom and top!='none':return top
+    if (top,bottom)==('Pink','Short'):return 'Short'
+    return 'Custom~'+top+'~'+bottom
+
+
+def wardrobe_description(outfit):
+    if outfit in WARDROBE:return WARDROBE[outfit]
+    selected=outfit_items(outfit)
+    if selected:return TOP_ITEMS[selected[0]]+' / '+BOTTOM_ITEMS[selected[1]]
+    return str(outfit)
+
+
+def wardrobe_items(outfit):
+    selected=outfit_items(outfit)
+    return dict(tops=TOP_ITEMS,bottoms=BOTTOM_ITEMS,top=selected[0] if selected else 'none',
+                bottom=selected[1] if selected else 'none',onePiece=not bool(selected),
+                label=wardrobe_description(outfit))
+
+
 
 def adjustments(outfit):
     """Only list grips supported by the garment currently being worn."""
+    selected=outfit_items(outfit) if isinstance(outfit,str) and outfit.startswith('Custom~') else None
+    if selected:
+        top,bottom=selected
+        choices=[]
+        if top!='none':
+            choices.extend(['hem'])
+            if top in ('Pink','Berry','Stripe','Ivory'):choices.extend(('left_strap','right_strap'))
+            if top=='Blush':choices.extend(('left_cuff','right_cuff'))
+        if bottom!='none':
+            choices.append('waist')
+            if bottom in ('Pink','Berry','Stripe','Ivory'):
+                choices.extend(('left_trouser_cuff','right_trouser_cuff','both_trouser_cuffs'))
+        if choices:choices.append('smooth')
+        return choices
     choices = ['hem', 'smooth']
     if outfit in ('Pink', 'Berry', 'Stripe', 'Ivory', 'Short', 'Swim'):
         choices.extend(('left_strap', 'right_strap'))
