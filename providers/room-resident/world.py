@@ -1237,7 +1237,12 @@ class World:
             # becomes a query only after Android acknowledges the read.
             words=[m['text'] for m in reversed(p['conversation'][-4:]) if m['from'] in ('owner','coach')]
             active=task.get('status')=='active'
-            query=' '.join([*words[:1],task.get('goal','') if active else ''])
+            # Retrieve by the current assignment even while a dependency is
+            # parked. Idle intentions can guide recall but grant no authority.
+            focus=(goal or {}).get('goal','')
+            if not (focus or words or active or p['unread'] or task):
+                focus=p.get('intent','')
+            query=' '.join([focus,*words[:1],task.get('goal','') if active else ''])
             package=task.get('package') if active else None
             if ui and not ui.get('sensitive'):
                 package=package or ui.get('package')

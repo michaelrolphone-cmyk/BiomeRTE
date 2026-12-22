@@ -697,3 +697,12 @@ class Purpose(unittest.TestCase):
         self.assertIn(g['goal'],json.dumps(body['messages']))
         self.assertEqual(g,original)
         self.assertIs(self.w.s['phoneTask'],task)
+
+    def test_parked_goal_guides_recall_even_with_recent_distractors(self):
+        t=self.assign()
+        self.w.s['purpose']['goal']='Improve pirouettes'
+        phone_tasks.block(t,self.now,'Unavailable')
+        with patch.object(self.w.vault,'recall',return_value=[]) as recall:
+            self.w.observe(self.now)
+        self.assertIn('pirouettes',recall.call_args.args[0])
+        self.assertEqual(t['status'],'blocked')
