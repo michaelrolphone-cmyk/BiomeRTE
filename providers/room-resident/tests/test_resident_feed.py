@@ -333,3 +333,33 @@ class PersonalFeed(unittest.TestCase):
         with patch.object(brain,'_complete',side_effect=error):
             with self.assertRaisesRegex(ValueError,'smaller'):
                 brain._infer({}, {}, 'Choose', {}, 'decision', None)
+
+    def test_incompatible_draft_gets_one_optional_revision(self):
+        self.screen(*clip())
+        choice=feed.pending(self.w,self.now)
+        obs=self.w.observe(self.now)
+        obs['feedChoice']=choice
+        draft=dict(like=False,follow=False,comment='Nice turn! ✨',reason='Turn')
+        cfg=dict(model='local',slot=False,vision=False)
+        with patch.object(brain,'_complete',side_effect=[draft,dict(text='Nice turn!',follow=True)]) as infer:
+            result=brain.choose(cfg,obs)['choice']
+        self.assertEqual(infer.call_count,2)
+        self.assertFalse(result['follow'])
+        self.assertEqual(result['comment'],'Nice turn!')
+        self.screen(*clip('new'))
+        self.assertFalse(feed.apply_choice(self.w,self.now,choice,result))
+        self.assertFalse(self.w.s.get('recentComments'))
+
+    def test_unusable_revision_cannot_force_comment_or_cancel_other_choice(self):
+        self.screen(*clip())
+        choice=feed.pending(self.w,self.now)
+        obs=self.w.observe(self.now)
+        obs['feedChoice']=choice
+        draft=dict(like=True,follow=False,comment='Nice turn! ✨')
+        with patch.object(brain,'_complete',side_effect=[draft,dict(text='✨')]) as infer:
+            result=brain.choose(dict(model='local',slot=False,vision=False),obs)['choice']
+        self.assertEqual(infer.call_count,2)
+        feed.apply_choice(self.w,self.now,choice,result)
+        self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'like')
+        self.assertEqual(self.w.s['phoneTask']['remaining'],[])
+        self.assertFalse(self.w.s.get('recentComments'))

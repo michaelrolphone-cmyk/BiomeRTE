@@ -160,6 +160,11 @@ def pending(w,now):
             if choice['controls']:return choice
 
 
+def plain_text(text):
+    if not isinstance(text,str):return ''
+    return ' '.join(text.translate(str.maketrans({'’':"'",'‘':"'",'“':'"','”':'"','–':'-','—':'-'})).split())
+
+
 def apply_choice(w,now,seen,result):
     """Recheck after slow inference. No model-supplied handles, taps or task flags."""
     current=pending(w,now)
@@ -171,9 +176,7 @@ def apply_choice(w,now,seen,result):
         if kind not in current['controls'] or kind not in seen['controls']:continue
         r=dict(kind=kind,item=seen['item'],package=seen['package'])
         if kind=='comment':
-            text=result.get(kind)
-            if isinstance(text,str):
-                text=' '.join(text.translate(str.maketrans({'’':"'",'‘':"'",'“':'"','”':'"','–':'-','—':'-'})).split())
+            text=plain_text(result.get(kind))
             if not text or not tiktok.post.valid_caption(text):
                 if text:purpose.record(s,'Comment not entered. Choose concise plain text on another suitable clip.')
                 continue
