@@ -52,7 +52,9 @@ class OwnerReply(unittest.TestCase):
     def check_reply(self, report, claims, owner, draft, goal=None):
         goal=goal or dict(specificTarget=True,targetVerified={},verified={'like':2})
         with patch.object(brain,'_infer',side_effect=[dict(intent='report' if report!='none' else 'conversation',excerpt=owner),
-                                                        dict(requested_report=report,draft_claims_result=claims,draft_recipient='owner')]):
+                                                        dict(requested_report=report,draft_claims_result=claims,draft_recipient='owner'),
+                                                        dict(text='I am still figuring that out.'),
+                                                        dict(requested_report='none',draft_claims_result=False,draft_recipient='owner')]):
             return brain.check_message('local',{},None,goal,self.task,owner,draft)
 
     def test_unsolicited_claim_never_becomes_item_report(self):
@@ -88,15 +90,100 @@ class OwnerReply(unittest.TestCase):
         draft='Hey! Since you are back on the screen, I just had to text. How is your day?'
         with patch.object(brain,'_infer',side_effect=[
             dict(intent='instruction',excerpt=''),
-            dict(requested_report='item',draft_claims_result=True,draft_recipient='other'),
+            dict(requested_report='item',draft_claims_result=True,draft_recipient='other',taskDirective='instruction'),
+            dict(text="I'll ask her a question and listen to her reply."),
+            dict(requested_report='none',draft_claims_result=False,draft_recipient='owner',taskDirective='instruction'),
         ]) as infer:
             answer=brain.check_message('local',{},None,dict(specificTarget=True),self.task,owner,draft)
         self.assertNotIn('specific item',answer)
         self.assertNotIn('your day',answer)
         self.assertNotIn('sent',answer)
-        self.assertIn('asking me to do',answer)
-        infer.assert_called_once()
-        self.assertEqual(infer.call_args.args[3],dict(owner=owner))
+        self.assertEqual(answer,"I'll ask her a question and listen to her reply.")
+        self.assertEqual(infer.call_count,4)
+        self.assertEqual(infer.call_args_list[0].args[3],dict(owner=owner))
+
+    def test_natural_instruction_acknowledgement_not_replaced(self):
+        owner='Go discover new friends in the app'
+        draft='Got it. I want to meet people who enjoy dance, too.'
+        with patch.object(brain,'_infer',side_effect=[
+                dict(intent='instruction',excerpt=''),
+                dict(requested_report='none',draft_claims_result=False,draft_recipient='owner',taskDirective='instruction')]):
+            answer,route=brain.check_message('local',{},None,{},self.task,owner,draft,return_route=True)
+        self.assertEqual(answer,draft)
+        self.assertEqual(route,'pending')
+
+    def test_intent_or_current_activity_cannot_be_reclassified_as_completed_work_by_boolean(self):
+        draft="Got it. I'm settling into the app now to find some new friends."
+        for form in ('intention','current_activity'):
+            with patch.object(brain,'_infer',side_effect=[
+                 dict(intent='instruction',excerpt=''),
+                 dict(requested_report='none',draft_claims_result=True,claimForm=form,completedWords='',
+                      draft_recipient='owner',taskDirective='instruction')]):
+                answer=brain.check_message('local',{},None,{},self.task,'Find new friends',draft)
+            self.assertEqual(answer,draft)
+        # An actual completion claim must be repaired even if boolean false.
+        with patch.object(brain,'_infer',side_effect=[
+             dict(intent='instruction',excerpt=''),
+             dict(requested_report='none',draft_claims_result=False,claimForm='completed_result',completedWords='I sent it.',
+                  draft_recipient='owner',taskDirective='instruction'),
+             dict(text='I will send it.'),dict(requested_report='none',draft_claims_result=False,claimForm='intention',
+                      completedWords='',draft_recipient='owner',taskDirective='instruction')]):
+            answer=brain.check_message('local',{},None,{},self.task,'Send it','I sent it.')
+        self.assertEqual(answer,'I will send it.')
+
+    def test_natural_dialogue_keeps_exchange_and_active_work_separate(self):
+        from copy import deepcopy
+        self.obs['purpose']=dict(goal='Find friends',assignment=dict(goal='Find friends',ids=[1]),
+                                 ids=[1],incoming=['Do you prefer jazz or hip hop?'],verified={'like':1})
+        self.obs['conversation']=[
+            dict(id=0,text='How are you feeling?',**{'from':'owner'}),
+            dict(id=1,text='I feel like dancing!',**{'from':'resident'}),
+            dict(id=2,text='Do you prefer jazz or hip hop?',**{'from':'owner'})]
+        before=deepcopy(self.obs)
+        draft='Hip hop today! I like the rhythm. What about you?'
+        with patch.object(brain,'_infer',side_effect=[
+                dict(text=draft,feedFeedback=''),
+                dict(intent='conversation',excerpt=''),
+                dict(requested_report='none',draft_claims_result=False,draft_recipient='owner',taskDirective='none')]) as infer:
+            action=brain.owner_reply(dict(model='local',slot=False),self.obs,object())
+        self.assertEqual(action['text'],draft)
+        self.assertEqual(action['_dialogueOwnerId'],2)
+        self.assertEqual(infer.call_args_list[0].args[3]['conversation'],self.obs['conversation'])
+        self.assertNotIn('purpose',infer.call_args_list[0].args[3])
+        self.assertEqual(self.obs,before)
+        # Mixed or uncertain messages must remain available to task intake.
+        with patch.object(brain,'_infer',side_effect=[
+                dict(text=draft,feedFeedback=''),dict(intent='conversation',excerpt=''),
+                dict(requested_report='none',draft_claims_result=False,draft_recipient='owner',taskDirective='uncertain'),
+                dict(route='uncertain',directiveClause='')]):
+            action=brain.owner_reply(dict(model='local',slot=False),self.obs,object())
+        self.assertNotIn('_dialogueOwnerId',action)
+
+    def test_uncertain_dialogue_route_uses_owner_only_review(self):
+        owner='Do you prefer jazz or hip hop?'
+        draft='Hip hop, today!'
+        with patch.object(brain,'_infer',side_effect=[
+                dict(intent='conversation',excerpt=''),
+                dict(requested_report='none',draft_claims_result=False,draft_recipient='owner',taskDirective='uncertain'),
+                dict(route='dialogue',directiveClause='')]) as infer:
+            reply,route=brain.check_message('local',{},None,{},self.task,owner,draft,return_route=True)
+        self.assertEqual((reply,route),(draft,'dialogue'))
+        self.assertEqual(infer.call_args_list[-1].args[3],dict(owner=owner))
+
+    def test_dialogue_consumes_only_its_exact_intake_not_active_assignment(self):
+        import purpose
+        from copy import deepcopy
+        g=dict(purpose.fresh(),goal='Find friends',assignment=dict(goal='Find friends',ids=[1]),ids=[1],
+               incoming=[5,6],verified={'like':2},steps=['Explore'],later=[dict(goal='Practice')])
+        task=dict(id='running',request=1,status='active',mode='general')
+        state=dict(purpose=g,phoneTask=task)
+        before=deepcopy(g)
+        self.assertTrue(purpose.consume_dialogue(state,6))
+        self.assertEqual(g['incoming'],[5])
+        self.assertEqual(state['phoneTask'],task)
+        for key in ('goal','assignment','ids','verified','steps','later'):
+            self.assertEqual(g[key],before[key])
+        self.assertFalse(purpose.consume_dialogue(state,6))
 
     def test_report_requires_an_exact_owner_excerpt(self):
         with patch.object(brain,'_infer',side_effect=[
@@ -111,6 +198,6 @@ class OwnerReply(unittest.TestCase):
         with patch.object(brain,'_infer',return_value=dict(requested_report='item',
                     draft_claims_result=True,draft_recipient='owner')) as infer:
             answer=brain.check_message('local',{},None,dict(specificTarget=True),self.task,'','I finished it.')
-        infer.assert_called_once()
+        self.assertEqual(infer.call_count,2)
         self.assertNotIn('specific item',answer)
         self.assertNotIn('finished',answer)

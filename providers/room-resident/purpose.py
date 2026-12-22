@@ -290,6 +290,20 @@ def read(s,ident,anchor=None):
     g['revision']+=1
 
 
+def consume_dialogue(s,ident):
+    # Only a checked pure-conversation/status reply may consume its exact
+    # owner intake after successful delivery. Other queued instructions,
+    # immutable assignment, controller and verified receipts remain intact.
+    g=s.get('purpose') or {}
+    if ident not in g.get('incoming',[]):return False
+    g['incoming']=[i for i in g['incoming'] if i!=ident]
+    g.get('targets',{}).pop(str(ident),None)
+    g.get('excerpts',{}).pop(str(ident),None)
+    g['revision']=g.get('revision',0)+1
+    if not g['incoming'] and g.get('closed'):g['phase']=g['closed']
+    return True
+
+
 def context(w):
     g=w.s.get('purpose')
     if not g or g['phase'] in ('done','cancelled'):return

@@ -195,6 +195,20 @@ class Purpose(unittest.TestCase):
         self.assertEqual(g['later'][0]['goal'],'Practice')
         self.assertEqual(g['goal'],'Build friendships')
 
+    def test_general_phone_conversation_does_not_replace_controller(self):
+        t=self.assign()
+        t.update(mode='general',directed=True)
+        g=self.w.s['purpose']
+        assignment=json.loads(json.dumps(g['assignment']))
+        self.read('I like TikTok and enjoy watching dance videos.')
+        self.assertIs(self.w.s['phoneTask'],t)
+        self.assertEqual(g['assignment'],assignment)
+        newest=self.w.owner_read()
+        self.assertIn(newest,g['incoming'])
+        self.assertTrue(purpose.consume_dialogue(self.w.s,newest))
+        self.assertEqual(g['assignment'],assignment)
+        self.assertIs(self.w.s['phoneTask'],t)
+
     def test_reply_gets_a_turn_despite_repeated_rejections(self):
         self.w.s['phoneTask']=None
         self.read('Any progress?')

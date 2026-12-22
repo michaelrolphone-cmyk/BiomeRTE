@@ -990,9 +990,19 @@ class World:
                     if old.get('package') in apps:
                         tasks.update(old,now,'done','Installed package verified')
                         old.pop('proof',None)
-                if not saved and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                # Active general work must not be replaced by a casual
+                # mention of an app during a chat. New instructions are
+                # admitted through the independent purpose planner, while
+                # explicit stop/resume retains the existing immediate path.
+                current_goal=s.get('purpose') or {}
+                general_pending=(old.get('mode')=='general' and purpose.phone_bound(current_goal,old)
+                    and not re.match(r'^(?:please )?(?:stop|never mind|nevermind|cancel|resume|continue|try again|keep going)(?:[.! ]|$)',
+                                     incoming['body'].casefold().strip()))
+                if not saved and not general_pending and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
                     s['phoneTask']=request_state.get('phoneTask')
                     tasks.learn(s.get('phoneTask'),self.vault,now)
+        if not error and a.get('correspondence') and a.get('action')=='text' and a.get('dialogueOwnerId'):
+            purpose.consume_dialogue(s,a['dialogueOwnerId'])
         purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):
             purpose.observe_phone(s,s.get('phoneTask'))
