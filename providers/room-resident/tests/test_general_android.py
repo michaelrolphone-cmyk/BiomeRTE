@@ -227,6 +227,21 @@ class GeneralAndroid(unittest.TestCase):
             other=screen(pkg,[node('Friend B',80),node('Hello there',800,True,True),node('Send',850,x=930)])
             self.assertTrue(tasks.stale_submission(t,tap,other,'Reply to your friend'))
 
+    def test_keyboard_back_does_not_discard_or_authorize_an_unfocused_draft(self):
+        for pkg in ('org.example.chat','com.example.other'):
+            t=dict(mode='general',request=7,status='active')
+            ui=screen(pkg,[node('Partner',80),node('O',800,True,False),node('Send',850,x=930)])
+            state=tasks.composer_state(t,ui,'Reply to friend')
+            self.assertEqual(state['status'],'unbound')
+            self.assertFalse(state['focused'])
+            self.assertIn('tap',state['recoveryVerbs'])
+            self.assertNotIn('delete',state['recoveryVerbs'])
+            self.assertTrue(tasks.stale_submission(t,dict(target='tap',input=dict(x=930,y=850)),ui,'Reply to friend'))
+            self.assertFalse(tasks.stale_submission(t,dict(target='tap',input=dict(x=300,y=800)),ui,'Reply to friend'))
+            self.assertTrue(tasks.stale_typing(t,dict(target='type',input={'text':'Hello'}),ui,'Reply to friend'))
+            tasks.remember_stale_composer(t,ui)
+            self.assertEqual(t['staleComposer']['key'],tasks.label_hash('O'))
+
     def test_placeholder_or_empty_editor_can_be_typed_but_not_assumed_sent(self):
         pkg='org.example.chat';t=dict(mode='general',request=7,status='active')
         u=screen(pkg,[node('Friend A',80),node('Placeholder',800,True,True)])

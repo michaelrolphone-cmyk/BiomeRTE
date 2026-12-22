@@ -413,6 +413,15 @@ def focused_editor(ui):
     return fields[0] if len(fields)==1 else None
 
 
+def draft_editor(ui):
+    # Closing the keyboard does not clear a draft. A unique unfocused
+    # editable composer remains a potential submission recipient.
+    active=focused_editor(ui)
+    if active is not None:return active
+    fields=[n for n in ui.get('nodes',[]) if n.get('editable')]
+    return fields[0] if len(fields)==1 else None
+
+
 def editor_empty(field):
     return (not field.get('label','').strip() or field.get('textUnits')==0 or
             bool(field.get('hint') and field['label'].casefold()==field['hint'].casefold()))
@@ -433,7 +442,7 @@ def binding_matches(t,ui,field):
 
 def composer_state(t,ui,message):
     if not ui or ui.get('sensitive') or t.get('mode')!='general' or not android.communication_request(message):return {}
-    field=focused_editor(ui)
+    field=draft_editor(ui)
     if not field:return {}
     text=field.get('label','')
     # Submission controls are context, not permission. Only use a visible
@@ -450,14 +459,18 @@ def composer_state(t,ui,message):
     else:status='unconfirmed'
     choices=['replace','delete','back','home','recent','open','tap','hold','swipe']
     available=android.targets(ui) if 'sensitive' in ui and 'internet' in ui and 'apps' in ui and 'catalog' in ui else choices
-    if any(v in available for v in ('replace','delete')):
+    if field.get('focused') and any(v in available for v in ('replace','delete')):
         # A focused editor already has explicit, verifiable keyboard editing
         # capabilities. In this rejected-draft state, use those or navigation
         # rather than an ambiguous coordinate tap that can hit Send. Generic
         # arbitrary touch returns as soon as the draft is resolved; on a
         # device with no editing capabilities keep visual recovery available.
         choices=['replace','delete','back','home','recent','open']
-    return dict(status=status,text=text,canReplace=bool(ui.get('canReplace')),submitControls=submissions,
+    elif not field.get('focused'):
+        # Focus can be restored by a real tap on the editor; keyboard input
+        # must wait for a focused field, and hiding the keyboard is not a clear.
+        choices=['tap','hold','back','home','recent','open','swipe']
+    return dict(status=status,text=text,focused=bool(field.get('focused')),canReplace=bool(ui.get('canReplace') and field.get('focused')),submitControls=submissions,
         recoveryVerbs=[v for v in choices if v in available],
         instruction=('Existing text is not a reply composed and verified for this assignment. Choose a fresh meaningful reply '
                      'and replace the entire draft if supported, or clear/leave it and inspect. Do not append or submit it.' if status=='unbound'
@@ -470,7 +483,7 @@ def stale_submission(t,a,ui,message):
     # A placeholder with no submission affordance remains unconfirmed, but
     # an actual send cannot inherit authority from any earlier issued keystroke.
     if a['target'] not in ('tap','enter'):return False
-    field=focused_editor(ui)
+    field=draft_editor(ui)
     hit=android.control(ui,a['target'],a['input'])
     if hit and hit.get('editable') and a['target']=='tap':return False
     if a['target']=='tap' and hit and not android.CONFIRM.search(hit['label']):return False
@@ -479,7 +492,7 @@ def stale_submission(t,a,ui,message):
 
 
 def remember_stale_composer(t,ui):
-    field=focused_editor(ui)
+    field=draft_editor(ui)
     if field:t['staleComposer']=dict(package=ui['package'],key=label_hash(field.get('label','')))
     t.pop('typedInAssignment',None)
     t.pop('composerBinding',None)
@@ -488,6 +501,7 @@ def remember_stale_composer(t,ui):
 def stale_typing(t,a,ui,message):
     state=composer_state(t,ui,message)
     if not state or a['target']!='type':return ''
+    if not state.get('focused'):return 'Focus the intended editor before typing.'
     if state['status']=='unbound':
         return 'Existing draft is unbound. Choose a fresh reply and replace it, clear it or leave the editor; do not append text.'
     if state['status']=='bound' and label_hash(a['input'].get('text',''))==label_hash(state['text']):
