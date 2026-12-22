@@ -1074,8 +1074,18 @@ class World:
                         if key in route and route[key]: t[key]=route[key]
                 t.setdefault('directed',False)
                 self.persist()
+            # A retry deadline can expire while an alternative is being
+            # reviewed. Do not let it invalidate the review by reopening the
+            # same blocked route. A changed screen or assignment releases it.
+            goal=self.s.get('purpose') or {}
+            considering=(t and t['status']=='blocked' and goal.get('phase')=='plan'
+                         and goal.get('ids') and t.get('request') in goal['ids']
+                         and self.s['phoneHeld'] and not goal.get('incoming') and not goal.get('closed')
+                         and not t.get('proof') and not t.get('verifyOnly') and not t.get('unsafeResume')
+                         and t.get('device')=='play' and not dev.manual
+                         and tiktok.feed.panel_option(t.get('routine') or {},dev.ui))
             if (not self.s['paused'] and (not a or a['action'] not in PHONE|{'phone_result'})
-                    and self.latest()==self.s['readThrough'] and tasks.inspect(t,dev.ui,now)):
+                    and self.latest()==self.s['readThrough'] and not considering and tasks.inspect(t,dev.ui,now)):
                 if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
                     self.finish(now)
                 if t.get('residentChoice') and t['status']=='done':

@@ -802,6 +802,29 @@ class Purpose(unittest.TestCase):
         self.w.s['attemptedEffects']={item:['like']}
         self.assertIsNone(resident_feed.pending(self.w,self.now))
 
+    def test_retry_timer_cannot_invalidate_review_of_a_live_alternative(self):
+        t=self.assign()
+        g=self.w.s['purpose']
+        g.update(phase='plan')
+        t.update(package=APP,viewer=True,device='play',mode='tiktok',
+                 routine=dict(package=APP,kind='browse',count=5,seen=3,tab='For You',switched=True))
+        phone_tasks.block(t,self.now,'editor open')
+        version=brain.task_version(self.w)
+        self.now+=300
+        self.screen(*drawer(focused=False)[:-1])
+        self.assertEqual(version,brain.task_version(self.w))
+        obs=self.w.observe(self.now)
+        obs.update(recoveryOption=tiktok_feed.panel_option(t['routine'],self.ui),targetChanged=True)
+        with patch.object(brain,'_complete',side_effect=[self.proposal(change='continue',next='device_routine'),
+                          dict(approve=True,condition='no draft')]) as infer:
+            _,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+        self.assertTrue(ok)
+        for call in infer.call_args_list:
+            self.assertIn(obs['recoveryOption'],str(call.args[0]['messages']))
+        self.screen(*clip())
+        self.assertEqual(t['status'],'active')
+        self.assertFalse(g['verified'])
+
     def test_old_navigation_yields_during_target_resolution(self):
         t=self.assign()
         g=self.w.s['purpose']
