@@ -487,7 +487,14 @@ def stale_submission(t,a,ui,message):
     hit=android.control(ui,a['target'],a['input'])
     if hit and hit.get('editable') and a['target']=='tap':return False
     if a['target']=='tap' and hit and not android.CONFIRM.search(hit['label']):return False
-    if a['target']=='tap' and not hit and abs(field['y']-a['input']['y'])>=125:return False
+    if a['target']=='tap' and not hit:
+        # Ambiguous overlapping controls within a measured composer or a
+        # confirm affordance are never safe navigation, even for a tall
+        # multiline editor whose center is distant from the gesture.
+        if android.inside_control(field,a['input']) or any(
+                android.CONFIRM.search(n['label']) and android.inside_control(n,a['input'])
+                for n in ui.get('nodes',[]) if not n.get('editable')):return True
+        if abs(field['y']-a['input']['y'])>=125:return False
     return True
 
 

@@ -47,7 +47,8 @@ class AndroidInput(unittest.TestCase):
         self.assertEqual(handset.focus(adb), ACTIVITY)
         s = state()
         self.assertEqual(s["apps"], [handset.APP, BROWSER])
-        self.assertEqual(s["nodes"], [dict(label="Search", x=500, y=62, editable=True, focused=True),
+        self.assertEqual(s["nodes"], [dict(label="Search", x=500, y=62, editable=True, focused=True,
+                                           bounds=[0,25,1000,100]),
                                       dict(label="Reload", x=750, y=250, editable=False, focused=False)])
         changed_time = handset.observation(Mock(return_value=UI.replace(b"9:51", b"9:54")), ACTIVITY, PNG)
         self.assertEqual(changed_time["view"], s["view"])
@@ -127,6 +128,8 @@ class AndroidInput(unittest.TestCase):
         self.assertTrue(rows[0]["focused"])
         named = {r["label"]:r for r in rows}
         self.assertEqual(named["Alice"]["hint"], "Name")
+        self.assertEqual(named["Alice"]["bounds"], [56,312,903,430])
+        self.assertEqual(named["Profile"]["bounds"], [139,898,278,938])
         self.assertEqual(sum(r["label"]=="Alice" for r in rows), 1)
         self.assertTrue(named["Profile"]["clickable"])
         self.assertTrue(named["Profile"]["selected"])

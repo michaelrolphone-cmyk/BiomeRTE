@@ -105,6 +105,11 @@ def hierarchy(xml, width, height):
         x, y = round(500 * (l+r) / width), round(500 * (t+b) / height)
         label = " ".join(label.split())[:100]
         row = dict(label=label, x=x, y=y, editable=edit, focused=focused)
+        # Keep the actual clipped rectangle for safe app-neutral editor
+        # hit-testing. Coordinates share the existing normalized display space.
+        if edit or clickable or re.search(r"\b(?:send|submit|publish|post|confirm)\b", label, re.I):
+            row["bounds"] = [round(1000*l/width), round(1000*t/height),
+                             round(1000*r/width), round(1000*b/height)]
         if clickable:
             row["clickable"] = True
         if a.get("selected") == "true":

@@ -272,6 +272,12 @@ def observation(data):
                       editable=bool(n.get('editable')), focused=bool(n.get('focused')))
             for flag in ('selected','checked','clickable'):
                 if type(n.get(flag)) is bool: node[flag]=n[flag]
+            bounds=n.get('bounds')
+            if (isinstance(bounds,list) and len(bounds)==4
+                    and all(type(v) is int and 0<=v<=1000 for v in bounds)
+                    and bounds[0]<bounds[2] and bounds[1]<bounds[3]
+                    and bounds[0]<=node['x']<=bounds[2] and bounds[1]<=node['y']<=bounds[3]):
+                node['bounds']=list(bounds)
             if node['editable'] and isinstance(n.get('hint'),str): node['hint']=n['hint'][:100]
             if node['editable'] and type(n.get('textUnits')) is int: node['textUnits']=n['textUnits']
             nodes.append(node)
@@ -348,12 +354,34 @@ def clean_input(target, data, ui):
     return dict(package=package)
 
 
+def inside_control(node,data,strict=False):
+    b=node.get('bounds')
+    if not isinstance(b,list) or len(b)!=4:return False
+    x,y=data['x'],data['y']
+    return (b[0]<x<b[2] and b[1]<y<b[3]) if strict else (b[0]<=x<=b[2] and b[1]<=y<=b[3])
+
+
 def control(ui,target,data):
-    """Identify the actual input recipient, excluding adjacent controls."""
+    """Identify a control without guessing its extent from a center point."""
     if target=='enter':
         hits=[n for n in ui['nodes'] if n.get('focused') and n.get('editable')]
     elif target in ('tap','hold'):
         hits=[n for n in ui['nodes'] if n['x']==data['x'] and n['y']==data['y']]
+        # Exact-center controls remain supported for old bridges. For a tap
+        # anywhere inside a measured editable rectangle, admit only an
+        # unambiguous editor, excluding other actionable (especially Send)
+        # bounds and center hits. Do not broaden other action recipients.
+        if target=='tap':
+            editors=[n for n in ui['nodes'] if n.get('editable') and inside_control(n,data,strict=True)]
+            conflicts=[n for n in ui['nodes'] if not n.get('editable')
+                       and (n in hits or (n.get('clickable') or CONFIRM.search(n['label'])) and inside_control(n,data))]
+            # A labelled submit hit wins over the editor even on overlap.
+            # Otherwise ambiguity is unknown, never authority to send.
+            submissions=[n for n in conflicts if CONFIRM.search(n['label'])]
+            if submissions:return submissions[0] if len(submissions)==1 else None
+            if editors:
+                if len(editors)==1 and not conflicts and all(n is editors[0] for n in hits):return editors[0]
+                return None
     else: return None
     return hits[0] if len(hits)==1 else None
 

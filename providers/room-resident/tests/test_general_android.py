@@ -242,6 +242,51 @@ class GeneralAndroid(unittest.TestCase):
             tasks.remember_stale_composer(t,ui)
             self.assertEqual(t['staleComposer']['key'],tasks.label_hash('O'))
 
+    def test_editor_tap_uses_real_bounds_not_only_exact_center(self):
+        # Live failure: the model chose 483,916 while the actual editable
+        # control center was 439,916. Exercise multiple app/layout variants.
+        for pkg in ('org.example.chat','com.example.forum','org.example.group'):
+            t=dict(mode='general',request=7,status='active')
+            for reverse in (False,True):
+                x=lambda v:1000-v if reverse else v
+                def rect(a,b,c,d):return [min(x(a),x(c)),b,max(x(a),x(c)),d]
+                edit=dict(node('O',916,True,False,x=x(439)),bounds=rect(150,885,760,947),clickable=True)
+                send=dict(node('Send',916,x=x(894)),bounds=rect(840,885,950,947),clickable=True)
+                ui=screen(pkg,[node('Partner',80),edit,send])
+                tap=lambda a,b=916:dict(target='tap',input=dict(x=x(a),y=b))
+                self.assertIs(android.control(ui,'tap',tap(483)['input']),edit)
+                self.assertFalse(tasks.stale_submission(t,tap(483),ui,'Reply to friend'))
+                self.assertTrue(tasks.stale_submission(t,tap(894),ui,'Reply to friend'))
+                self.assertTrue(tasks.stale_submission(t,tap(870),ui,'Reply to friend'))
+                self.assertTrue(tasks.stale_submission(t,tap(800),ui,'Reply to friend'))
+                self.assertTrue(tasks.stale_submission(t,tap(760),ui,'Reply to friend'))
+                # Overlapping Send geometry must not become editable authority.
+                send['bounds']=rect(400,885,950,947)
+                self.assertIs(android.control(ui,'tap',tap(483)['input']),send)
+                self.assertTrue(tasks.stale_submission(t,tap(483),ui,'Reply to friend'))
+                send['bounds']=rect(840,885,950,947)
+                # Ambiguous overlap remains blocked even far from a tall
+                # editor's center; a non-overlapping field tap is allowed.
+                edit['bounds']=rect(150,500,760,947)
+                competing=dict(node('Menu',600,x=x(483)),bounds=rect(400,550,540,650),clickable=True)
+                ui['nodes'].append(competing)
+                self.assertTrue(tasks.stale_submission(t,tap(490,599),ui,'Reply to friend'))
+                self.assertFalse(tasks.stale_submission(t,tap(320,599),ui,'Reply to friend'))
+                ui['nodes'].remove(competing)
+                # An old bridge preserves exact-center safety; no guessed width.
+                del edit['bounds']
+                self.assertTrue(tasks.stale_submission(t,tap(483),ui,'Reply to friend'))
+                self.assertFalse(tasks.stale_submission(t,tap(439),ui,'Reply to friend'))
+
+    def test_editor_bounds_validated_on_transport(self):
+        base=dict(package='org.example.chat',view='a'*64,nodes=[
+            dict(node('O',916,True,False,x=439),bounds=[150,885,760,947]),
+            dict(node('Send',916,x=894),bounds=[840,885,950,947],clickable=True)])
+        self.assertEqual(android.observation(base)['nodes'][0]['bounds'],[150,885,760,947])
+        for bad in ([760,885,150,947],[-1,885,760,947],[150,885,760,False],[0,0,10,10]):
+            base['nodes'][0]['bounds']=bad
+            self.assertNotIn('bounds',android.observation(base)['nodes'][0])
+
     def test_placeholder_or_empty_editor_can_be_typed_but_not_assumed_sent(self):
         pkg='org.example.chat';t=dict(mode='general',request=7,status='active')
         u=screen(pkg,[node('Friend A',80),node('Placeholder',800,True,True)])
