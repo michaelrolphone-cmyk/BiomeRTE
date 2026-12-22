@@ -124,12 +124,19 @@ def pending(w,now):
     if not allowed and (g.get('missingTarget') or (g.get('boundItem') and (not choice or choice['item']!=g['boundItem']))):
         return
     if choice:
-        if choice['item'] not in s.get('reviewedClips',[]):return choice
-        # A fresh explicit instruction may revisit a skipped item. Previously
-        # attempted effects remain consumed even when delivery was uncertain.
-        if allowed and choice['item']==g.get('boundItem') and g.get('reviewedFor')!=g.get('ids'):
-            tried=s.get('attemptedEffects',{}).get(choice['item'],[])
-            choice['controls']=[k for k in choice['controls'] if k not in tried]
+        item=choice['item']
+        tried=s.get('attemptedEffects',{}).get(item,[])
+        choice['controls']=[k for k in choice['controls'] if k not in tried]
+        if not choice['controls']:return
+        if item not in s.get('reviewedClips',[]):return choice
+        if allowed and item==g.get('boundItem'):
+            # Newly recognized controls merit a fresh decision. A previous
+            # skip remains a skip. Older records didn't store the offered
+            # controls, so only reopen a partially attempted assignment.
+            if g.get('reviewedFor')==g.get('ids'):
+                reviewed=g.get('reviewedControls')
+                if reviewed is None and not tried:return
+                choice['controls']=[k for k in choice['controls'] if k not in (reviewed or ())]
             if choice['controls']:return choice
 
 
@@ -165,7 +172,10 @@ def apply_choice(w,now,seen,result):
     if not queue and reason:
         w.vault.episode('TikTok experience','Skipped · '+reason,now)
     g=s.get('purpose') or {}
-    if seen['item']==g.get('boundItem'):g['reviewedFor']=g.get('ids',[])[:]
+    if seen['item']==g.get('boundItem'):
+        previous=g.get('reviewedControls',[]) if g.get('reviewedFor')==g.get('ids') else []
+        g['reviewedControls']=sorted(set(previous).union(seen['controls']))
+        g['reviewedFor']=g.get('ids',[])[:]
     if queue:
         parent=s.get('phoneTask') or {}
         task=tasks.fresh(now,'For You · '+summary,package=seen['package'])
@@ -198,7 +208,7 @@ def advance(w,t,now,outcome,failed=False):
     # still needs a live matching video and its own unambiguous control.
     if failed and t['remaining']:
         ui=w.device.current(now)
-        current=options(ui)
+        current=options(ui,pinned=r.get("item"))
         if current and current['item']==t['routine']['item'] and current['package']==t['package']:
             t['remaining']=[r for r in t['remaining'] if r['kind'] in current['controls']]
             failed=False

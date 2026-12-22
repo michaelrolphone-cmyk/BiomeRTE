@@ -785,6 +785,23 @@ class Purpose(unittest.TestCase):
             self.assertNotIn('comment',answer)
             self.assertEqual('like' in answer,bool(counts))
 
+    def test_only_newly_observable_effect_returns_for_consideration(self):
+        t=self.assign()
+        g=self.w.s['purpose']
+        t.update(package=APP,mode='friendship')
+        item=resident_feed.options(self.ui)['item']
+        g.update(boundItem=item,phase='plan',requiredEffects=dict(like='React',comment='Discuss'),
+                 effectScope=dict(ids=g['ids'][:],package=APP))
+        self.screen(*(n for n in clip() if n['label']!='Like'))
+        first=resident_feed.pending(self.w,self.now)
+        self.assertEqual(first['controls'],['comment'])
+        resident_feed.apply_choice(self.w,self.now,first,dict(comment=''))
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+        self.screen(*clip())
+        self.assertEqual(resident_feed.pending(self.w,self.now)['controls'],['like'])
+        self.w.s['attemptedEffects']={item:['like']}
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+
     def test_old_navigation_yields_during_target_resolution(self):
         t=self.assign()
         g=self.w.s['purpose']
