@@ -1118,6 +1118,14 @@ def quick_work(world,now):
     task=world.s.get('phoneTask') or {}
     if task.get('status')!='active':return False
     if task.get('routine'):
+        g=world.s.get('purpose') or {}
+        # A previous navigation request must not move off a newer target
+        # while its scope is being determined. No input is issued here.
+        if (task.get('routine',{}).get('kind')=='browse' and not task.get('proof')
+                and not g.get('closed') and g.get('phase')=='plan'
+                and task.get('request') in g.get('ids',[]) and g.get('boundItem')
+                and (g.get('effectScope') or {}).get('version')!=2 and app_capabilities(task)):
+            return False
         return not resident_feed.pending(world,now)
     ui=world.device.current(now)
     return bool(ui and task.get('directed') and (not world.s['phoneHeld'] or

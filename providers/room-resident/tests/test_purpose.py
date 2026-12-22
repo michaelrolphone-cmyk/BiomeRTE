@@ -785,6 +785,24 @@ class Purpose(unittest.TestCase):
             self.assertNotIn('comment',answer)
             self.assertEqual('like' in answer,bool(counts))
 
+    def test_old_navigation_yields_during_target_resolution(self):
+        t=self.assign()
+        g=self.w.s['purpose']
+        t.update(viewer=True,device='play',package=APP,routine=dict(kind='browse',tab='For You',package=APP,switched=True))
+        item=resident_feed.options(self.ui)['item']
+        g.update(boundItem=item,phase='plan')
+        self.assertFalse(brain.quick_work(self.w,self.now))
+        g.update(effectScope=dict(ids=g['ids'][:],package=APP,version=2),requiredEffects={},standingEffects={'comment':'Discuss other items'})
+        other=clip('green')
+        for n in other:n.pop('selected',None)
+        self.screen(*other)
+        self.assertEqual(resident_feed.pending(self.w,self.now)['controls'],['comment'])
+        self.screen(*other,node('Following',255,100,selected=True))
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+        t['routine'].pop('switched')
+        self.screen(*other)
+        self.assertIsNone(resident_feed.pending(self.w,self.now))
+
     def test_viewer_retry_with_new_owner_request_yields_to_current_capability(self):
         t=self.assign()
         g=self.w.s['purpose']
