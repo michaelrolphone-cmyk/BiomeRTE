@@ -16,7 +16,7 @@ ACTIVITY = BROWSER+"/.Browser"
 UI = b'''<hierarchy rotation="0">
 <node package="com.android.systemui" resource-id="android:id/clock" text="9:51" bounds="[0,0][144,32]" />
 <node package="org.biomerte.room" text="private" bounds="[50,50][90,90]" />
-<node package="com.example.browser" class="android.widget.EditText" focused="true" text="Search" bounds="[0,32][720,128]"/>
+<node package="com.example.browser" class="android.widget.EditText" focused="true" text="Search" showing-hint="false" bounds="[0,32][720,128]"/>
 <node package="com.example.browser" content-desc="Reload" bounds="[500,200][580,440]"/>
 <node package="com.example.browser" text="Hidden" bounds="[500,1400][580,1500]"/>
 </hierarchy>'''
@@ -48,7 +48,7 @@ class AndroidInput(unittest.TestCase):
         s = state()
         self.assertEqual(s["apps"], [handset.APP, BROWSER])
         self.assertEqual(s["nodes"], [dict(label="Search", x=500, y=62, editable=True, focused=True,
-                                           bounds=[0,25,1000,100]),
+                                           bounds=[0,25,1000,100], showingHint=False, editorState="text", textUnits=6),
                                       dict(label="Reload", x=750, y=250, editable=False, focused=False)])
         changed_time = handset.observation(Mock(return_value=UI.replace(b"9:51", b"9:54")), ACTIVITY, PNG)
         self.assertEqual(changed_time["view"], s["view"])
@@ -172,6 +172,28 @@ class AndroidInput(unittest.TestCase):
         self.assertFalse(private)
         self.assertEqual([n["label"] for n in rows], ["33", "Like video"])
         self.assertFalse(rows[1]["checked"])
+
+    def test_native_hint_bit_distinguishes_identical_editor_labels(self):
+        def row(flag):
+            xml=b'<hierarchy><node package="com.example.browser" class="android.widget.EditText" focused="true" text="Message..." hint="Message..." '+flag+b' bounds="[0,32][720,128]"/></hierarchy>'
+            return handset.hierarchy(xml,720,1280)[0][0]
+        blank=row(b'showing-hint="true"')
+        typed=row(b'showing-hint="false"')
+        ambiguous=row(b'')
+        self.assertEqual(blank["label"],typed["label"])
+        self.assertEqual(blank["hint"],typed["hint"])
+        self.assertEqual((blank["editorState"],blank["textUnits"],blank["showingHint"]),("empty",0,True))
+        self.assertEqual((typed["editorState"],typed["textUnits"],typed["showingHint"]),("text",10,False))
+        self.assertEqual(ambiguous["editorState"],"unknown")
+        self.assertNotIn("textUnits",ambiguous)
+        self.assertNotIn("showingHint",ambiguous)
+        # Neither a blank hint nor an unknown fallback may authorize Ctrl+A.
+        s=dict(state(),device="play",physical=False,canReplace=True)
+        device=Mock()
+        for field in (blank,ambiguous):
+            with self.assertRaises(handset.Declined):
+                handset.select_field(device,s,field)
+        device.assert_not_called()
 
     def test_replace_verifies_selected_span_and_never_deletes_or_appends(self):
         s = dict(state(), device="play", physical=False, canReplace=True)

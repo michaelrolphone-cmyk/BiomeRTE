@@ -117,15 +117,26 @@ def hierarchy(xml, width, height):
         if a.get("checkable") == "true" and a.get("checked") in ("true", "false"):
             row["checked"] = a["checked"] == "true"
         if edit:
-            for value in (hint, description):
+            # Preserve even an identical hint. Equality of the visual label
+            # and hint cannot distinguish a placeholder from real typed text.
+            for value in (hint, description if description != label else ""):
                 value = " ".join(value.split())[:100]
-                if value and value != label:
+                if value:
                     row["hint"] = value
                     break
-            # Android selection offsets count UTF-16 code units. Never infer
-            # a full selection from a shortened label or a placeholder.
-            if focused and raw != label:
+            shown = a.get("showing-hint", a.get("showing-hint-text", ""))
+            if shown in ("true", "false"):
+                row["showingHint"] = shown == "true"
+            if shown == "true":
+                row["editorState"], row["textUnits"] = "empty", 0
+            elif shown == "false" or ("text" in a and not raw) or (hint and raw and raw != hint):
+                # This length is raw editable text, not the truncated label.
                 row["textUnits"] = len(raw.encode("utf-16-le")) // 2
+                row["editorState"] = "text" if row["textUnits"] else "empty"
+            else:
+                # Older/fallback/custom hierarchies may omit the native bit.
+                # Do not infer emptiness or selection length from display text.
+                row["editorState"] = "unknown"
         # Duplicate layout nodes sometimes precede the real field or button.
         rank = (0 if edit and focused else 1 if edit else 2 if text and clickable
                 else 3 if text else 4 if clickable else 5)
@@ -226,6 +237,10 @@ def select_field(adb, state, field):
     if (state.get("device") != "play" or state.get("physical") or not state.get("canReplace")
             or state.get("package") == APP):
         raise Declined("Replacement unavailable on this phone")
+    if field.get("editorState") == "unknown":
+        raise Declined("Editor text or hint is unverified")
+    if field.get("showingHint") is True or field.get("editorState") == "empty":
+        raise Declined("Use type for an empty field")
     size = field.get("textUnits", len(field["label"].encode("utf-16-le")) // 2)
     if not size:
         raise Declined("Use type for an empty field")

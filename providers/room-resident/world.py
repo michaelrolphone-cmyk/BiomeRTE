@@ -858,7 +858,7 @@ class World:
                         raise ValueError(mismatch)
                 if task and tasks.stale_submission(task,a,ui,self.phone_instruction(task)):
                     tasks.remember_stale_composer(task,ui)
-                    raise ValueError('Unbound draft: replace the entire text with a fresh meaningful reply, clear or leave the editor. Do not submit it.')
+                    raise ValueError('No verified composed draft for this submission. Compose a meaningful reply in the intended editor and verify it before sending.')
                 if task:
                     reason=tasks.stale_typing(task,a,ui,self.phone_instruction(task))
                     if reason:

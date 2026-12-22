@@ -423,8 +423,12 @@ def draft_editor(ui):
 
 
 def editor_empty(field):
-    return (not field.get('label','').strip() or field.get('textUnits')==0 or
-            bool(field.get('hint') and field['label'].casefold()==field['hint'].casefold()))
+    # Explicit native state wins over visually identical labels.
+    state=field.get('editorState')
+    if state is not None:return state=='empty' and field.get('textUnits')==0
+    if field.get('showingHint') is True:return True
+    if field.get('showingHint') is False and field.get('textUnits',0)>0:return False
+    return not field.get('label','').strip() or field.get('textUnits')==0
 
 
 def composer_anchors(ui):
@@ -454,8 +458,9 @@ def composer_state(t,ui,message):
     stale=t.get('staleComposer') or {}
     same_stale=(stale.get('package')==ui['package'] and stale.get('key')==label_hash(text))
     if editor_empty(field):status='empty'
+    elif field.get('editorState')=='unknown':status='unconfirmed'
     elif binding_matches(t,ui,field):status='bound'
-    elif same_stale or submissions or field.get('textUnits',0)>0:status='unbound'
+    elif field.get('editorState')=='text' or same_stale or submissions or field.get('textUnits',0)>0:status='unbound'
     else:status='unconfirmed'
     choices=['replace','delete','back','home','recent','open','tap','hold','swipe']
     available=android.targets(ui) if 'sensitive' in ui and 'internet' in ui and 'apps' in ui and 'catalog' in ui else choices
@@ -474,12 +479,14 @@ def composer_state(t,ui,message):
         recoveryVerbs=[v for v in choices if v in available],
         instruction=('Existing text is not a reply composed and verified for this assignment. Choose a fresh meaningful reply '
                      'and replace the entire draft if supported, or clear/leave it and inspect. Do not append or submit it.' if status=='unbound'
+                     else 'This editor is empty, not an existing draft. Focus it and type the actual intended text; never submit an empty field.' if status=='empty'
+                     else 'Editor contents or placeholder are unverified. Inspect or leave the editor; do not guess an edit or submit.' if field.get('editorState')=='unknown'
                      else 'Use type to add characters to the focused editor, replace to rewrite the whole draft; inspect exact text before submitting.'))
 
 
 def stale_submission(t,a,ui,message):
     state=composer_state(t,ui,message)
-    if not state or state['status']=='empty' or state['status']=='bound':return False
+    if not state or state['status']=='bound':return False
     # A placeholder with no submission affordance remains unconfirmed, but
     # an actual send cannot inherit authority from any earlier issued keystroke.
     if a['target'] not in ('tap','enter'):return False
@@ -507,7 +514,11 @@ def remember_stale_composer(t,ui):
 
 def stale_typing(t,a,ui,message):
     state=composer_state(t,ui,message)
-    if not state or a['target']!='type':return ''
+    if not state:return ''
+    field=draft_editor(ui)
+    if field and field.get('editorState')=='unknown' and a['target'] in ('type','replace','delete'):
+        return 'Editor contents or placeholder are unverified. Inspect or leave the field before editing.'
+    if a['target']!='type':return ''
     if not state.get('focused'):return 'Focus the intended editor before typing.'
     if state['status']=='unbound':
         return 'Existing draft is unbound. Choose a fresh reply and replace it, clear it or leave the editor; do not append text.'
@@ -551,10 +562,11 @@ def inspect_observation(t,proof,ui):
     if not o or ui.get('sensitive') or ui.get('physical') or o['package']!=ui['package']:return
     key=o['key'];anchors=set(o['anchors']) if o['anchors'] and o['anchors']==thread_anchors(ui) else set()
     if o['kind']=='draft':
-        if occurrences(ui,key,True) and anchors:t['draftObservation']=dict(o)
         field=focused_editor(ui)
+        actual=field and not editor_empty(field) and field.get('editorState')!='unknown'
+        if actual and occurrences(ui,key,True) and anchors:t['draftObservation']=dict(o)
         header=o.get('composerAnchors') or []
-        if (field and not editor_empty(field) and label_hash(field['label'])==key and
+        if (actual and label_hash(field['label'])==key and
                 o.get('request')==t.get('request') and header and header==composer_anchors(ui)):
             t['composerBinding']=dict(package=ui['package'],request=t.get('request'),key=key,anchors=header)
             t.pop('staleComposer',None)

@@ -42,6 +42,12 @@ public final class RoomCapture {
         if(Boolean.TRUE.equals(call(n,"isPassword"))){password=true;return;}
         b.append("<node");
         for(int i=0;i<KEYS.length;i++)attr(b,KEYS[i],value(n,GETTERS[i]));
+        // Accessibility text may contain the displayed hint rather than a
+        // stored value. The native bit distinguishes identical visual labels.
+        if(Boolean.TRUE.equals(call(n,"isEditable"))) {
+            try { attr(b,"showing-hint",value(n,"isShowingHintText")); }
+            catch(NoSuchMethodException unavailable) { /* unknown on older APIs */ }
+        }
         call(n,"getBoundsInScreen",rect);
         attr(b,"bounds",value(rect,"toShortString"));
         b.append("/>");

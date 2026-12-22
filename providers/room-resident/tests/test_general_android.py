@@ -278,6 +278,45 @@ class GeneralAndroid(unittest.TestCase):
                 self.assertTrue(tasks.stale_submission(t,tap(483),ui,'Reply to friend'))
                 self.assertFalse(tasks.stale_submission(t,tap(439),ui,'Reply to friend'))
 
+    def test_empty_hint_same_text_and_unknown_never_confused(self):
+        for pkg in ('org.example.chat','com.example.forum','org.example.group'):
+            task=dict(mode='general',request=7,status='active')
+            send=dict(node('Send a sticker',900,x=930),clickable=True,bounds=[880,870,980,940])
+            field=dict(node('Message...',900,True,True,x=333),hint='Message...',bounds=[150,870,770,940])
+            def ui(state,**extra):
+                data=dict(package=pkg,view='a'*64,device='play',canReplace=True,nodes=[node('Friend A',80),dict(field,editorState=state,**extra),send])
+                return android.observation(data)
+            blank=ui('empty',showingHint=True,textUnits=0)
+            actual=ui('text',showingHint=False,textUnits=10)
+            unknown=ui('unknown')
+            tap=dict(target='tap',input=dict(x=930,y=900))
+            type_=dict(target='type',input=dict(text='What are your interests?'))
+            self.assertEqual(tasks.composer_state(task,blank,'Reply to friend')['status'],'empty')
+            self.assertEqual(tasks.composer_state(task,actual,'Reply to friend')['status'],'unbound')
+            self.assertEqual(tasks.composer_state(task,unknown,'Reply to friend')['status'],'unconfirmed')
+            self.assertIn('type',android.targets(blank))
+            self.assertNotIn('replace',android.targets(blank))
+            self.assertIn('replace',android.targets(actual))
+            self.assertNotIn('replace',android.targets(unknown))
+            self.assertFalse(tasks.stale_typing(task,type_,blank,'Reply to friend'))
+            self.assertTrue(tasks.stale_typing(task,type_,actual,'Reply to friend'))
+            self.assertTrue(tasks.stale_typing(task,type_,unknown,'Reply to friend'))
+            for u in (blank,actual,unknown):
+                self.assertTrue(tasks.stale_submission(task,tap,u,'Reply to friend'))
+            for verb in ('replace','delete'):
+                self.assertTrue(tasks.stale_typing(task,dict(target=verb,input={}),unknown,'Reply to friend'))
+            # A type receipt for the same visible placeholder cannot bind it.
+            a=dict(target='type',input=dict(text='Message...'))
+            tasks.prepare_observation(task,a,blank)
+            proof=dict(id='1',deviceObservation=a['deviceObservation'])
+            tasks.inspect_observation(task,proof,blank)
+            self.assertNotIn('composerBinding',task)
+            tasks.inspect_observation(task,proof,unknown)
+            self.assertNotIn('composerBinding',task)
+            tasks.inspect_observation(task,proof,actual)
+            self.assertIn('composerBinding',task)
+            self.assertEqual(tasks.composer_state(task,actual,'Reply to friend')['status'],'bound')
+
     def test_editor_bounds_validated_on_transport(self):
         base=dict(package='org.example.chat',view='a'*64,nodes=[
             dict(node('O',916,True,False,x=439),bounds=[150,885,760,947]),

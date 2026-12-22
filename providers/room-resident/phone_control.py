@@ -279,7 +279,15 @@ def observation(data):
                     and bounds[0]<=node['x']<=bounds[2] and bounds[1]<=node['y']<=bounds[3]):
                 node['bounds']=list(bounds)
             if node['editable'] and isinstance(n.get('hint'),str): node['hint']=n['hint'][:100]
-            if node['editable'] and type(n.get('textUnits')) is int: node['textUnits']=n['textUnits']
+            if node['editable']:
+                if type(n.get('textUnits')) is int and n['textUnits']>=0: node['textUnits']=n['textUnits']
+                if type(n.get('showingHint')) is bool: node['showingHint']=n['showingHint']
+                state=n.get('editorState')
+                if state in ('empty','text','unknown'):
+                    # Inconsistent explicit metadata cannot grant edit or send authority.
+                    if state=='empty' and node.get('textUnits')!=0 or state=='text' and not node.get('textUnits',0) or node.get('showingHint') is True and state!='empty':
+                        state='unknown'
+                    node['editorState']=state
             nodes.append(node)
     surface = data.get('surface')
     if not isinstance(surface,str) or not re.fullmatch('[a-f0-9]{64}',surface):
@@ -301,7 +309,8 @@ def targets(ui):
     menu = ['back','home','recent','open']
     if not ui['sensitive'] and ui['package'] != ROOM:
         menu.extend([*TOUCH,'type','delete','enter'])
-        if ui.get('canReplace') and sum(n['editable'] and n['focused'] for n in ui['nodes'])==1:
+        fields=[n for n in ui['nodes'] if n['editable'] and n['focused']]
+        if ui.get('canReplace') and len(fields)==1 and fields[0].get('editorState') not in ('empty','unknown') and fields[0].get('showingHint') is not True:
             menu.append('replace')
     if ui.get('canCompose'): menu.append('compose')
     if ui['internet']:
