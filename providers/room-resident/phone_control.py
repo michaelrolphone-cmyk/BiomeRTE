@@ -173,9 +173,10 @@ def approval(ui, target, data):
 EFFECTS = (
     (r'publish|post',r'post|publish'),
     (r'upload',r'upload|post|publish'),
-    (r'comment|reply',r'comment|reply'),
+    (r'comment',r'comment|reply to (?:a |the )?comment'),
+    (r'reply',r'reply|respond|text|message|chat'),
     (r'follow',r'follow'), (r'like',r'like'),
-    (r'send|share|message',r'send|share|message|reply'),
+    (r'send|share|message',r'send|share|message|reply|text|respond|chat'),
     (r'uninstall',r'uninstall|remove'), (r'install',r'install|download'),
     (r'allow|grant|permission|enable|authorize',r'allow|grant|enable|authorize|permissions?'),
     (r'sign[ -]?up|register|create account',r'sign[ -]?up|register|create (?:an? )?account'),
@@ -183,6 +184,13 @@ EFFECTS = (
     (r'call',r'call|dial'), (r'delete|erase',r'delete|erase'),
 )
 PERMISSION_APPS=('com.android.permissioncontroller','com.google.android.permissioncontroller')
+
+
+def communication_request(message):
+    # Explicit communication authority, never an app route or general intent classifier.
+    return bool(re.search(r'(?:^|[,.;] |\b(?:please|and|then|to|you|can you) )'
+                          r'(?:send|reply|message|text|respond|chat)\b',message.casefold()))
+
 
 
 def permission_needed(prompt,request):
@@ -226,7 +234,7 @@ def instructed(ui,action,task,message):
                 any(h.startswith(('type · ','replace · ')) for h in task.get('history',())))
         if 'search' in hit.get('hint','').casefold():
             return bool(re.search(r'\b(search|find|look up)\b',text))
-        return bool(re.search(r'\b(send|reply|message|enter|submit|search|comment)\b',text))
+        return bool(re.search(r'\b(send|reply|message|text|respond|chat|enter|submit|search|comment)\b',text))
     if target not in ('tap','hold'):return True
     # Avoid matching the word "like" in the content of a nearby feed item.
     # Keep the user in control of unrelated effects and financial screens.

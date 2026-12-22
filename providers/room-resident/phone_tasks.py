@@ -164,6 +164,7 @@ def profile_choice(ui,t):
 
 
 def next_step(t,ui):
+    if t.get('mode')=='general':return
     if not t.get('directed') or not ui or ui['sensitive'] or t.get('checking'):return
     if ui['package'] in android.PERMISSION_APPS and t.get('requestText'):
         return permission_step(ui,t)
@@ -222,6 +223,39 @@ def fingerprint(ui):
 def fresh(now,goal,kind='use',package='',request=0):
     return dict(id=uuid.uuid4().hex,goal=summary(goal),status='active',step='Inspect the phone',reason='',
                 updated=now,attempts=0,kind=kind,package=package,history=[],request=request)
+
+def may_generalize(t):
+    r=t.get('routine') or {}
+    return not (t.get('viewer') or t.get('proof') or t.get('verifyOnly') or t.get('unsafeResume')
+                or (r.get('submitted') or r.get('acted')) and t.get('status') in ('active','blocked','waiting'))
+
+
+def generalize(s,ui,now,request,message):
+    g=s.get('purpose') or {}
+    t=s.get('phoneTask') or {}
+    if not request or request not in g.get('ids',[]) or request>s.get('readThrough',0) or not message:return False
+    if not may_generalize(t):return False
+    if t.get('kind') in ('open','install') and t.get('request')==request and t.get('status')=='active':return True
+    if t.get('routine') or t.get('request')!=request or not t:
+        if t:
+            parked=s.setdefault('parkedPhoneTasks',[])
+            parked.append({k:t[k] for k in ('id','request','status','goal','kind','history','attempts') if k in t})
+            del parked[:-12]
+        package=t.get('package','') if t.get('request')==request else ''
+        t=s['phoneTask']=fresh(now,(g.get('assignment') or g)['goal'],package=package,request=request)
+    t.update(goal=summary((g.get('assignment') or g)['goal']),mode='general',directed=True,
+             kind='use',request=request,authorityIds=g['ids'].copy(),device=ui.get('device','') if ui else t.get('device',''))
+    if t.get('status')!='active':update(t,now,'active','Replan from the current screen')
+    if android.communication_request(message):
+        g['requiredEffects']={'message':message}
+        # A chat send is bound to its observed conversation, not the stale
+        # fingerprint of a feed item. Keep prior effects in the receipt ledger.
+        for key in ('boundItem','missingTarget','targetVerified'):g.pop(key,None)
+    else:g.pop('requiredEffects',None)
+    g.pop('standingEffects',None)
+    g['effectScope']=dict(ids=g['ids'].copy(),package=t.get('package'),version=4)
+    return True
+
 
 def update(t,now,status,step,reason=''):
     t.update(updated=now,status=status,step=step,reason=reason)
@@ -310,8 +344,8 @@ def learn(t,vault,now):
 def valid_result(t,d,ui):
     if t.get('routine'):raise ValueError('Wait for the verified TikTok outcome')
     if d.get('target')=='help': return
-    if t.get('mode')=='friendship':
-        raise ValueError('One screen cannot verify an ongoing friendship goal')
+    if t.get('mode') in ('friendship','general'):
+        raise ValueError('A single visible label cannot prove the original assignment. Replan from observed evidence.')
     if t['kind'] in ('install','open'):
         if t['kind']=='install' and not t['package'] and ui and not ui['sensitive'] and t['attempts']:
             spec=d.get('task') or {}
@@ -342,6 +376,54 @@ def valid_result(t,d,ui):
             or not isinstance(evidence,str) or not 1<=len(evidence.strip())<=90
             or not any(n['label'].casefold()==evidence.strip().casefold() for n in ui['nodes'])):
         raise ValueError('A result needs a currently visible matching label, or choose help')
+
+def label_hash(label):
+    return digest(' '.join(label.split()))
+
+
+def thread_anchors(ui):
+    return sorted({label_hash(n['label']) for n in ui.get('nodes',[]) if not n.get('editable')
+                   and n.get('y',1000)<210 and len(n['label'].strip())>=2
+                   and not re.fullmatch(r'\d{1,2}:\d{2}(?: [ap]m)?|(?:active|last seen).*',n['label'].strip().casefold())
+                   and n['label'].strip().casefold() not in ('back','home','inbox','messages','search','friends','send','profile','menu','more','chat','chats','button','message','online')})
+
+
+def occurrences(ui,key,editable):
+    return sum(label_hash(n['label'])==key for n in ui.get('nodes',[])
+               if bool(n.get('editable'))==editable)
+
+
+def prepare_observation(t,a,ui):
+    if ui.get('sensitive') or ui.get('physical'):return
+    verb=a['target']
+    if verb in ('type','replace'):
+        text=a['input'].get('text','')
+        if text and len(text)<=100:
+            key=label_hash(text)
+            a['deviceObservation']=dict(kind='draft',package=ui['package'],key=key,
+                before=occurrences(ui,key,False),anchors=thread_anchors(ui))
+    elif verb in ('tap','enter') and t.get('draftObservation'):
+        draft=t['draftObservation']
+        if (draft['package']==ui['package'] and occurrences(ui,draft['key'],True)
+                and draft['anchors'] and draft['anchors']==thread_anchors(ui)):
+            a['deviceObservation']=dict(draft,kind='submission',before=occurrences(ui,draft['key'],False))
+
+
+def inspect_observation(t,proof,ui):
+    o=proof.get('deviceObservation')
+    if not o or ui.get('sensitive') or ui.get('physical') or o['package']!=ui['package']:return
+    key=o['key'];anchors=set(o['anchors']) if o['anchors'] and o['anchors']==thread_anchors(ui) else set()
+    if o['kind']=='draft':
+        if occurrences(ui,key,True) and anchors:t['draftObservation']=dict(o)
+        return
+    if o['kind']=='submission':
+        if anchors and not occurrences(ui,key,True) and occurrences(ui,key,False)>o['before']:
+            t['observedEffect']=dict(kind='message',target=next(iter(sorted(anchors))),operation=proof['id'])
+            t.pop('draftObservation',None)
+        elif not occurrences(ui,key,True):
+            t['uncertainSubmission']=dict(key=key,package=ui['package'],anchors=sorted(anchors))
+            t.pop('draftObservation',None)
+
 
 def begin(s,d,a,ui,now):
     t=s.get('phoneTask')
@@ -394,6 +476,11 @@ def begin(s,d,a,ui,now):
         update(t,now,'active',a['routineLabel'])
         return
     a['inputKey']=input_key(a,ui)
+    if t.get('mode')=='general':
+        uncertain=t.get('uncertainSubmission') or {}
+        if verb in ('type','replace') and uncertain.get('package')==ui['package'] and uncertain.get('key')==label_hash(a['input'].get('text','')):
+            raise ValueError('An earlier delivery is uncertain. Inspect the conversation instead of replaying that text.')
+        prepare_observation(t,a,ui)
     update(t,now,'active','Trying '+verb+' in '+ui['package'])
 
 def finish(s,a,now,error):
@@ -453,6 +540,7 @@ def finish(s,a,now,error):
     # Bind the next check to this exact gesture. A new image, foreground, or
     # package list must come from a subsequent device observation.
     t['proof']=dict(id=a['id'],before=a.get('priorScreen',''),verb=verb,at=now,key=a.get('inputKey'))
+    if a.get('deviceObservation'):t['proof']['deviceObservation']=a['deviceObservation']
     update(t,now,'active','Checking the result of '+verb)
     return True
 
@@ -527,6 +615,7 @@ def inspect(t,ui,now):
         same=view==proof['before']
         if same and now-proof['at']<.8:return False
         verb=proof['verb']
+        if t.get('mode')=='general':inspect_observation(t,proof,ui)
         observe_route(t,proof,view)
         t['stalled']=t.get('stalled',0)+1 if same else 0
         trace=t.setdefault('trace',[])

@@ -683,8 +683,11 @@ class World:
         ui=self.device.current(now)
         t=self.s.get('phoneTask') or {}
         held=t.get('status') in ('blocked','waiting','cancelled') and t.get('request',0)>=self.owner_read()
+        goal=self.s.get('purpose') or {}
+        reconsider=bool(held and t.get('status') in ('blocked','waiting') and not goal.get('closed')
+                        and t.get('request') in goal.get('ids',[]) and tasks.may_generalize(t))
         if (ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual
-                and not held and not t.get('proof')):
+                and (not held or reconsider) and not t.get('proof')):
             a['phone']=android.targets(ui)
         if 'text' in a:
             # Conversation is turn-based. Let the other person reply before
@@ -699,8 +702,13 @@ class World:
     def phone_instruction(self,t):
         """Only an acknowledged owner message can direct emulator controls."""
         if not t or not 0<t.get('request',0)<=self.s['readThrough']:return ''
-        row=self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(t['request'],)).fetchone()
-        return row[0] if row else ''
+        ids=[t['request']]
+        if t.get('mode')=='general':
+            goal=self.s.get('purpose') or {}
+            ids=[i for i in t.get('authorityIds',ids) if i in goal.get('ids',[]) and 0<i<=self.s['readThrough']]
+            if t['request'] not in ids:return ''
+        return '\n'.join(row[0] for i in ids for row in
+                         self.db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(i,)))
 
     def style(self,data,now,*,cycle=None):
         """Apply owner controls directly, or start a validated physical gesture."""

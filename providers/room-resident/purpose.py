@@ -37,7 +37,10 @@ Respect time and prerequisites. Treat prior episodes only as examples, never as 
 Keep summaries free of secrets and identifying details. For aside or cancel use next none.
 For continue keep goal and original tests unchanged. Give only remaining steps.
 With no incoming message use continue. If free, choose a meaningful achievable goal yourself.
-The active assignment is the outcome the owner requested, never a preliminary check.
+The active assignment is the immutable original owner outcome, never a tactic, helper or preliminary check.
+Refinement changes constraints and tactics, never replaces that outcome. A distinct request is interrupt,
+append or explicitly authorized replace. Use current visual controls; optional app helpers must not
+take precedence over the assignment. A typed draft, input acknowledgment or navigation label is not delivery.
 Do not invent side errands or prerequisites. Keep every requested condition including constraints. Do not add speculative tests.
 The first remaining step must match next. Wait only for a specific external change.
 measuredSupportsNow maps changed objects to the surfaces they physically rest on NOW.
@@ -61,7 +64,7 @@ Independently check the proposed plan against the original instructions, latest 
 available resources and observed state. Does it cover every condition? Is the next step
 feasible, necessary and safe given side effects and past failures? Reject a repeated
 unsuccessful tactic. For finish independently check each test against the actual output.
-Check the proposed next action against the first remaining step. Tests must cover
+Check the next action against the first remaining step and immutable original assignment. Require actual observed outcome, not draft, helper, or accepted input. Tests must cover
 the requested outcome, not merely access to the tools needed to pursue it. Partial progress
 is useful. A check of prerequisites alone cannot settle the assignment. Reject idle waiting
 without an external dependency. Reject unsupported claims. Return JSON with approve and a concise observable gap or
@@ -202,6 +205,26 @@ def remove_echoes(items,inputs):
     return result
 
 
+def recover_assignment(w,g):
+    if not g or g.get('closed') or g.get('assignment') or not g.get('ids') or not g.get('goal'):return
+    msgs=[(i,g.get('excerpts',{}).get(str(i),row[0])) for i in g['ids']
+          for row in w.db.execute("SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
+    if not msgs:return
+    matched=[i for i,text in msgs if quoted(g['goal'],[text])]
+    if matched:
+        g['assignment']=dict(goal=g['goal'],ids=matched)
+        return
+    # Preserve corrupt historical hypotheses for review, never for execution.
+    # Recover the latest acknowledged owner objective and prior context separately.
+    ident,text=msgs[-1]
+    legacy=deepcopy(g)
+    g.clear()
+    g.update(fresh(),revision=legacy.get('revision',0)+1,history=legacy.get('history',[]),
+             goal=text,assignment=dict(goal=text,ids=[ident]),ids=[ident],
+             contextIds=[i for i,_ in msgs[:-1]],phase='plan',legacyRecovery=legacy)
+    w.s['intent']='Continue the current assignment'
+
+
 def restore(w):
     old=w.s.get('purpose')
     if old and 'phase' not in old:
@@ -238,6 +261,9 @@ def restore(w):
                           a.get('updated') or not quoted(row[0],[a['goal']])]
 
 
+    recover_assignment(w,w.s.get('purpose'))
+
+
 def read(s,ident,anchor=None):
     g=s.get('purpose') or fresh()
     s['purpose']=g
@@ -263,6 +289,10 @@ def context(w):
         return dict(deepcopy(g['opportunity']),phase='act',incoming=[],instructions=[])
     view=deepcopy(g)
     view.pop('previous',None)
+    view.pop('legacyRecovery',None)
+    view['priorOwnerContext']=messages(g.get('contextIds',[])[-6:])
+    view.pop('contextIds',None)
+    if g.get('assignment'):view['goal']=g['assignment']['goal']
     # Expose only results confirmed for this assignment, never identifiers.
     view.pop('receipts',None)
     view.pop('excerpts',None)
@@ -274,7 +304,7 @@ def context(w):
     view['instructions']=messages(g['ids'])
     view['trace']=view.get('trace',[])[-8:]
     view['incoming']=messages(g['incoming'])
-    query=' '.join([*view['incoming'],g.get('goal',''),*view['instructions']])
+    query=' '.join([*view['incoming'],view.get('goal',''),*view['instructions']])
     view['experiences']=[dict(result=n['title'],sequence=n['note'],when=n['when'])
                          for n in w.vault.search(query,24)
                          if n['title'].startswith('Experience · ')][:4]
@@ -339,6 +369,12 @@ def outcome(s,kind,verified,*,source='',target='',operation=''):
 
 
 def observe_phone(s,t):
+    if t and t.get('status')=='active' and t.get('observedEffect'):
+        g=s.get('purpose') or {}
+        effect=t.pop('observedEffect')
+        if t.get('request') in g.get('ids',[]) and not t.get('viewer') and not g.get('closed'):
+            outcome(s,effect['kind'],True,source=t.get('device',''),target=effect['target'],operation=effect['operation'])
+            return
     if t and t.get('status') in ('done','blocked','waiting'):
         # One device retry is not a failed attempt at an unrelated goal.
         g=s.get('purpose') or {}
@@ -459,6 +495,9 @@ def validate(g,p,actions,frame):
         if not p.get('later') or not g.get('goal') or g.get('closed'):return 'Use replace to start a new assignment'
         return
     if p['change']=='refine' and g.get('closed')=='cancelled':return 'Cancelled. Use a new explicit assignment.'
+    if p['change'] in ('continue','refine') and g.get('goal'):
+        p['goal']=(g.get('assignment') or g)['goal']
+        if p['change']=='continue' and g.get('tests'):p['tests']=g['tests']
     if p['result']=='finish':
         if missing_results(g):return 'Missing app evidence for '+', '.join(missing_results(g))
         checks=p['checks']
@@ -480,9 +519,6 @@ def validate(g,p,actions,frame):
     if p['change']=='continue' and g.get('media') and p['next'] in camera_roll.CAPTURES:
         if p['result']!='revise' or not p['gap'].strip():
             return 'Review the output. Identify the failed condition and revise the setup before retrying.'
-    if p['change']=='continue' and g.get('tests'):
-        p['tests']=g['tests']
-        p['goal']=g['goal']
     if p['change']=='continue' and p['next']!='wait' and g.get('failedStep')==p['steps'][0] and g.get('next')==p['next']:
         return 'Choose a different approach'
 
@@ -525,7 +561,8 @@ def apply(s,p,condition,now,book=None):
         g['phase']=g.get('closed','plan' if g.get('goal') else 'done')
         return
     clips={str(i):g['excerpts'][str(i)] for i in ids if str(i) in g.get('excerpts',{})}
-    later=[dict(fresh(),ids=ids.copy(),created=now,excerpts=clips.copy(),targets=targets.copy(),**item) for item in p.get('later',[])]
+    later=[dict(fresh(),ids=ids.copy(),created=now,excerpts=clips.copy(),targets=targets.copy(),
+                assignment=dict(goal=item['goal'],ids=ids.copy()),**item) for item in p.get('later',[])]
     if change=='append':
         g['later'].extend(later)
         remember(book,g,now,'extended')
@@ -574,7 +611,9 @@ def apply(s,p,condition,now,book=None):
         experience(book,g,'verified',now)
         advance(s,g,now,'resident')
         return
-    if not g.get('goal') or change!='continue':g['goal']=p['goal']
+    if not g.get('assignment'):
+        g['assignment']=dict(goal=g.get('goal') or p['goal'],ids=g['ids'].copy())
+    g['goal']=g['assignment']['goal']
     if t.get('status')=='active' and p['next'] in ('phone','phone_result','device_routine','feed_choice'):
         # Start the controller's idle window at handoff, not at intake.
         t['updated']=now

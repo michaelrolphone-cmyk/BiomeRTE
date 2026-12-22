@@ -509,6 +509,17 @@ class Purpose(unittest.TestCase):
             self.assertTrue(brain.stalled(obs))
             self.assertTrue(purpose.validate(dict(obs['purpose'],pendingRetry=task['retryAt']),
                             self.proposal(change='continue',next='wait'),['wait','walk'],None))
+        if 'phone' in obs['available']:
+            plan=self.proposal(change='continue',next='phone',goal='Wrong intermediate step')
+            with patch.object(brain,'_complete',side_effect=[plan,dict(approve=True,condition='Screen available')]) as infer:
+                p,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+            allowed=infer.call_args_list[0].args[0]['response_format']['json_schema']['schema']['properties']['next']['enum']
+            self.assertIn('phone',allowed)
+            self.assertTrue(ok)
+            self.assertEqual(p['goal'],original['goal'])
+            self.assertEqual(g['assignment'],original['assignment'])
+            self.assertEqual(g['later'],original['later'])
+            return
         plan=dict(next='sit',goal='Take a breather',step='Sit down',test='Seated')
         with patch.object(brain,'_complete',side_effect=[plan,dict(approve=True,condition='Space')]) as infer:
             p,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
@@ -701,11 +712,13 @@ class Purpose(unittest.TestCase):
 
     def test_parked_goal_guides_recall_even_with_recent_distractors(self):
         t=self.assign()
-        self.w.s['purpose']['goal']='Improve pirouettes'
+        original=self.w.s['purpose']['assignment']['goal']
+        self.w.s['purpose']['goal']='Improve pirouettes' # corrupted transient hypothesis
         phone_tasks.block(t,self.now,'Unavailable')
         with patch.object(self.w.vault,'recall',return_value=[]) as recall:
             self.w.observe(self.now)
-        self.assertIn('pirouettes',recall.call_args.args[0])
+        self.assertIn(original,recall.call_args.args[0])
+        self.assertNotIn('pirouettes',recall.call_args.args[0])
         self.assertEqual(t['status'],'blocked')
 
     def test_review_distinguishes_movement_names_from_real_observations(self):
