@@ -94,6 +94,10 @@ def _compact_decision(body):
     for key,n in [('recent',4),('conversation',5),('memories',3)]:
         if key in state:state[key]=state[key][-n:] if key!='memories' else state[key][:n]
     actions=set(state.get('available',{}))
+    task=state.get('phoneTask') or {}
+    if actions=={'memory'} and task.get('status')=='active':
+        # A relevant app-skill recall is not a full-room visual/motor action.
+        state=device_context(state)
     if actions and actions<={'phone','phone_result','wait'} and actions!={'wait'}:
         state=device_context(state)
         if actions=={'phone_result'}:
@@ -894,7 +898,7 @@ def deliberate(config,obs,service,frame,screen=None):
             for key in ('steps','checks'):
                 g.pop(key,None)
             state['recovery']='Propose a different feasible step based on current observations. Resolve the last rejection.'
-        p=ask('plan',purpose.PLAN+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        p=ask('plan',purpose.PLAN+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
         if mismatch and p.get('steps') and re.search(r'\b(?:send|submit|publish|type)\b',p['steps'][0].casefold()) and not re.search(r'\b(?:avoid|do not|without|close|exit|leave|back)\b',p['steps'][0].casefold()):
             return p,False,mismatch
         if obs.get('deviceFocus') and p.get('next')=='room_tools' and p['change'] not in ('cancel','aside','append'):
@@ -922,7 +926,7 @@ def deliberate(config,obs,service,frame,screen=None):
         state['proposal']=p
         state.pop('memories',None)
         state.pop('persona',None)
-        review=ask('preflight',purpose.CHECK+(' Check conversation authorship against externalConversation. A status, own outgoing message, quote, draft or receipt is not a received conversational turn.' if state.get('externalConversation') else ''),purpose.CHECK_SCHEMA,120)
+        review=ask('preflight',purpose.CHECK+(' The proposal next action must match its immediate step: memory is recall, not a phone control. Reject a memory action when the described immediate step is a physical phone input.' if owner_phone else '')+(' Check conversation authorship against externalConversation. A status, own outgoing message, quote, draft or receipt is not a received conversational turn.' if state.get('externalConversation') else ''),purpose.CHECK_SCHEMA,120)
         return p,review['approve'] is True,review['condition']
 
 
@@ -1097,7 +1101,14 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
             keys=(*APPEARANCE,'available','purpose','view','near','phoneHeld','ringLight','x','z','yaw',
                   'last','silk','portrait','lipRig','movementOptions','phoneLocation','room','lamp')
             observation=dict({k:observation[k] for k in keys if k in observation},measuredSupportsNow=placements(observation))
-        if action not in ('phone','phone_result'):
+        if action=='memory' and objective.get('status')=='active':
+            # A memory action may be genuinely useful for the active app,
+            # but it needs only the phone task, scoped goal and notebook.
+            # Do not feed motion models, room meshes, or appearance references.
+            observation=device_context(observation)
+            screen=eyes=photo=None
+            observation.pop('android',None)
+        elif action not in ('phone','phone_result'):
             screen=None
             observation.pop('android',None)
             observation.pop('phoneTask',None)
@@ -1247,6 +1258,8 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
     if 'memory' in actions:
         schema['properties']['note']=vault.NOTE_SCHEMA
         guide+=vault.GUIDE
+        if actions==['memory'] and objective.get('status')=='active':
+            guide+=' Recall only a concrete knowledge gap relevant to the current Android assignment. A recall does not operate the phone, submit content, or complete the task; return to the assignment after recall.'
     if 'phone' in actions or 'phone_result' in actions:
         schema['properties']['task']=tasks.TASK_SCHEMA
         guide+=tasks.GUIDE

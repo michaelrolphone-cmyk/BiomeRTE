@@ -10,8 +10,9 @@ def ui(package,nodes):
     return dict(package=package,nodes=nodes,device='play',sensitive=False,blocked='',physical=False,
                 apps=[package],catalog=[],internet=True)
 
-def item(kind,author,content,x,y,evidence='explicit_sender',cue='Visible sender association',anchors=None,speaker=''):
-    return dict(kind=kind,author=author,content=content,x=x,y=y,evidence=evidence,cue=cue,anchors=anchors or [],speaker=speaker)
+def item(kind,author,content,x,y,evidence='explicit_sender',cue='Visible sender association',anchors=None,speaker='',region=None):
+    if region is None:region='timeline' if kind in android.CONVERSATION_EVENTS or kind in ('quoted','receipt') else 'composer' if kind=='draft' else 'accessory' if kind=='suggestion' else 'header'
+    return dict(kind=kind,region=region,author=author,content=content,x=x,y=y,evidence=evidence,cue=cue,anchors=anchors or [],speaker=speaker)
 
 def result(items,order='top_to_bottom',surface='thread',thread='Chat'):
     return dict(surface=surface,thread=thread,order=order,items=items)
@@ -105,6 +106,68 @@ class ConversationViewTest(unittest.TestCase):
         self.assertEqual(observed['replyCandidate']['content'],'Hello group')
         self.assertNotIn('Group announcement',calls.call_args_list[1].args[0]['messages'][0]['content'])
         self.assertIn('scrollable message timeline',calls.call_args_list[1].args[0]['messages'][0]['content'])
+
+    def test_composer_accessory_suggestions_and_mislocated_draft_are_not_turns(self):
+        for package in ('com.example.chat','org.example.group','org.example.messaging'):
+            u=ui(package,[node('Friend',250,90),node('Hr',330,490,True,True),node('Send',905,490),
+                          node('Sticker panel',480,375)])
+            r=android.conversation_observation(result([
+                item('sticker','other','Of course',300,190,'sender_avatar','friend avatar beside sticker',speaker='Friend'),
+                item('image','other','purple cat GIF',670,370,'sender_avatar','image',region='accessory'),
+                item('text','other','Hi suggestion',730,570,'sender_avatar','keyboard text',region='keyboard'),
+                item('text','self','Hr',483,105,'sender_avatar','text',region='timeline'),
+            ]),u)
+            self.assertEqual(r['items'][1]['kind'],'suggestion')
+            self.assertEqual(r['items'][2]['kind'],'suggestion')
+            self.assertEqual(r['items'][3]['kind'],'draft')
+            self.assertEqual(r['replyCandidate']['content'],'Of course')
+            self.assertTrue(all(x['author']=='none' for x in r['items'][1:]))
+            vague=android.conversation_observation(result([item('image','other','Picture',300,700,'sender_avatar','image')]),u)
+            self.assertEqual(vague['items'][0]['author'],'unknown')
+            self.assertIsNone(vague['replyCandidate'])
+
+    def test_repeated_composer_adjacent_controls_are_not_received_stickers(self):
+        for pkg,control in (('com.example.a','opaque_id'),('org.example.b','Select attachment'),('org.example.c','same-role')):
+            nodes=[node('Friend',200,80),node('Hr',440,486,True,True),
+                   node('Friend',72,275)]
+            nodes.extend(dict(node(control,x,383),clickable=True) for x in (172,444,744,972))
+            u=ui(pkg,nodes)
+            rows=[item('sticker','other','Received sticker',325,190,'sender_avatar','Friend avatar',anchors=[2],speaker='Friend')]
+            rows.extend(item('image','other','Picture '+str(i),x,380,'sender_avatar','Friend',speaker='Friend')
+                        for i,x in enumerate((167,375,742)))
+            r=android.conversation_observation(result(rows),u)
+            self.assertEqual(r['items'][0]['author'],'other')
+            self.assertTrue(all(x['kind']=='suggestion' and x['author']=='none' for x in r['items'][1:]))
+            self.assertEqual(r['replyCandidate']['content'],'Received sticker')
+            # Without a focused editor the same layout is not an accessory
+            # inference; it could be a received photo album or gallery.
+            nodes[1]['focused']=False
+            self.assertFalse(android.composer_accessory_controls(android.conversation_controls(u)))
+            self.assertTrue(all(x['kind']=='image' for x in android.conversation_observation(result(rows),u)['items'][1:]))
+
+    def test_active_phone_memory_step_does_not_load_room_motion_context(self):
+        u=ui('org.example.chat',[node('Friend',200,80),node('Message...',400,900,True,True)])
+        g=dict(goal='Reply to friend',assignment=dict(goal='Reply to friend',ids=[7]),instructions=['Reply to friend'],
+               phase='act',next='memory',steps=['Recall the keyboard method'],tests=['Message sent'],gap='')
+        view=android.conversation_observation(result([item('text','other','Hi',220,500)]),u)
+        obs=dict(purpose=g,available=dict(phone=['type','tap'],memory=[]),phoneHeld=True,
+                 phoneTask=dict(request=7,status='active',mode='general',requestText='Reply to friend'),
+                 android=u,externalConversation=view,ownerReadThrough=7,
+                 observedMovements='M'*15000,learnedActions='L'*3000,visualReferences='V'*3000,placement='P'*3000)
+        cfg=dict(model='local',slot=False,vision=True,personality='')
+        with patch.object(brain,'_complete',return_value=dict(action='memory',target='',text='',intent='Recall keyboard')) as call:
+            self.assertEqual(brain.choose(cfg,obs,screen=b'fake_png')['action'],'memory')
+        payload=call.call_args.args[0]
+        content=payload['messages'][1]['content']
+        state=json.loads(content)
+        self.assertEqual(state['phoneTask']['request'],7)
+        self.assertEqual(state['purpose']['assignment']['goal'],'Reply to friend')
+        self.assertIn('externalConversation',state)
+        self.assertNotIn('observedMovements',state)
+        self.assertNotIn('learnedActions',state)
+        self.assertNotIn('visualReferences',state)
+        self.assertNotIn('placement',state)
+        self.assertLess(len(content),5000)
 
     def test_plan_and_actuator_receive_external_conversation_observation(self):
         u=ui('org.example.chat',[node('Chat',400,80),node('Hi',220,500),
