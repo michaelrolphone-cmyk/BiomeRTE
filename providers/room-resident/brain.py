@@ -463,6 +463,25 @@ def stalled(obs):
             (queued and g.get('waited')))
 
 
+# The executor's verbs describe different kinds of evidence. These are
+# capabilities, not directions about which activity to choose.
+EFFECTS={
+    'explore':'Invent and physically perform a pose or sequence. Its name is only a label.',
+    'practice':'Perform a stored physical pose.',
+    'routine':'Perform a stored sequence of body movements.',
+    'express':'Change facial muscles and expression only.',
+    'pose':'Change body posture and joint angles.',
+    'dance':'Perform a physical dance in the room.',
+    'look':'Change gaze to observe the room.',
+    'video':'Record a new camera clip of the room or self. Cannot view an existing video.',
+    'photo':'Capture a new camera image.',
+    'phone':'Operate an available Android control. Inspect the following observation.',
+    'device_routine':'Resume a checked phone procedure and inspect its result.',
+    'feed_choice':'Evaluate the currently observed clip.',
+    'wait':'Let time pass. Supplies no observation or proof by itself.',
+}
+
+
 def independent_plan(config,obs,service):
     """Select one independently reviewable unit of work, then poll the original dependency."""
     g=obs['purpose']
@@ -484,8 +503,8 @@ def independent_plan(config,obs,service):
             available.pop(recent[-1],None)
     state=dict(available={k:v if len(v)<=16 else v[:16] for k,v in available.items()},
                previous=[{k:v for k,v in item.items() if k!='key'} for item in history[-4:]],
-               pending=dict(goal=g.get('goal','')[:180],tests=g.get('tests',[])[:2],
-                            lastObservation=g.get('events',[])[-1:]),
+               effects={k:EFFECTS[k] for k in available if k in EFFECTS},
+               pending=dict(goal=g.get('goal','')[:180]),
                persona=str(config.get('personality',''))[:550],
                memories=[str(m.get('note',''))[:150] for m in obs.get('memories',[])[:4]],
                **{k:obs[k] for k in ('posture','energySense','near','localTime','view') if k in obs})
@@ -507,9 +526,17 @@ Do not claim it happened. Return goal, next, step, test."""
         selected=ask('plan',guide,spec,230)
         if selected.get('next') not in available or not all(selected.get(k,'').strip() for k in ('goal','step','test')):
             raise ValueError('Independent step requires an available action and observable test')
+        # Check the isolated action against its real actuator, without
+        # letting the pending task or the persona rationalize an impossible effect.
+        for key in ('pending','persona','memories'):state.pop(key,None)
         state['proposal']=selected
+        state['scope']='Room and body only. No phone access, online observations, external messages or camera output.'
+        state['available']={selected['next']:state['available'][selected['next']]}
+        state['effects']={k:v for k,v in state['effects'].items() if k==selected['next']}
         review=ask('preflight',"""Check the proposed independent activity for feasibility, purpose and
-consistency with the available actions. Reject a step that only pretends to observe an external
+consistency with its actual effect. Require a physical result observable in this room.
+An action log or a name supplied by the planner cannot establish the requested effect.
+Reject a step that only pretends to observe an external
 device, repeats a failed approach without adaptation, or cannot produce the testable result.
 Return approve and one observable condition. Appearance readings alone do not establish a purpose or an outcome.""",purpose.CHECK_SCHEMA,100)
     p=dict(change='independent',goal=selected['goal'],steps=[selected['step']],next=selected['next'],
@@ -663,6 +690,7 @@ def deliberate(config,obs,service,frame):
                 and g.get('media',{}).get('status') not in ('queued','rendering') and 'wait' in actions):
             actions.remove('wait')
             state['available'].pop('wait',None)
+        state['effects']={a:EFFECTS[a] for a in actions if a in EFFECTS}
         spec=purpose.plan_schema(actions,g['incoming'])
         if g['incoming'] or not g.get('attempts') or not g.get('tests') or (obs.get('deviceFocus') and not g.get('verified') and t.get('status')!='done'):
             spec['properties']['result']['enum'].remove('finish')

@@ -706,3 +706,18 @@ class Purpose(unittest.TestCase):
             self.w.observe(self.now)
         self.assertIn('pirouettes',recall.call_args.args[0])
         self.assertEqual(t['status'],'blocked')
+
+    def test_review_distinguishes_movement_names_from_real_observations(self):
+        self.assign()
+        g=self.w.s['purpose']
+        obs=dict(purpose=g,available=dict(explore=['pose'],express=['wink'],wait=[]))
+        selected=dict(next='explore',goal='Inspect feed',step='Name pose scroll_feed',test='A new clip')
+        with patch.object(brain,'_complete',side_effect=[selected,dict(approve=False,condition='No device')]) as infer:
+            _,ok,_=brain.independent_plan(dict(model='local',slot=False),obs,None)
+        self.assertFalse(ok)
+        review=json.loads(infer.call_args_list[-1].args[0]['messages'][1]['content'])
+        self.assertNotIn('pending',review)
+        self.assertEqual(list(review['available']),['explore'])
+        self.assertIn('physically',review['effects']['explore'])
+        self.assertIn('No phone access',review['scope'])
+        self.assertEqual(g['verified'],{})
