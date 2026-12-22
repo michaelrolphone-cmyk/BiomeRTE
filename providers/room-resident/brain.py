@@ -883,13 +883,15 @@ def deliberate(config,obs,service,frame,screen=None):
             body=dict(model=instance,temperature=.2,max_tokens=tokens,stream=False,reasoning_effort='none',
                       response_format=dict(type='json_schema',json_schema=dict(name=name,schema=spec)))
             return _infer(body,headers,guide,state,name,service,images)
-        if g.get('goal') and g.get('incoming') and not g.get('closed'):
+        intake_scope=purpose.intake_scope(g,{})
+        if g.get('goal') and g.get('incoming') and not g.get('closed') and not (intake_scope and intake_scope.get('confirmed')):
             # Classify owner evidence separately from old attempts, app state
             # and action selection. It can end work but never issue an action.
             body=dict(model=instance,temperature=0,max_tokens=320,stream=False,reasoning_effort='none',
                       response_format=dict(type='json_schema',json_schema=dict(name='owner_report',schema=purpose.REPORT_SCHEMA)))
             report=_infer(body,headers,purpose.OWNER_REPORT,
                           {k:g.get(k) for k in ('goal','instructions','incoming')},'owner_report',service)
+            intake_scope=purpose.intake_scope(g,report)
             try:
                 settled=purpose.owner_report(g,report)
             except ValueError:
@@ -904,6 +906,24 @@ def deliberate(config,obs,service,frame,screen=None):
                 review=_infer(body,headers,purpose.RECEIPT_CHECK,evidence,'owner_report',service)
                 if purpose.corroborated(report['quote'],review):
                     return settled,True,'Owner confirmed completion'
+        # Plan only the independently established new outcome, not the
+        # previous assignment's required effects, stale composer, or steps.
+        # The durable prior goal will be suspended on reviewed handoff.
+        distinct_now=bool(intake_scope and intake_scope['relation']=='new_now')
+        if distinct_now:
+            if t.get('pendingSubmission') or t.get('proof') or t.get('uncertain'):
+                return dict(change='continue',next='phone'),False,'Reconcile the existing uncertain operation before handing off the assignment.'
+            state['assignmentIntake']=intake_scope
+            state['previousAssignment']={'goal':g.get('goal',''),'status':'suspend, do not perform now'}
+            projected=dict(purpose.fresh(),goal=intake_scope['goal'],assignment={'goal':intake_scope['goal']},
+                           incoming=g['incoming'],instructions=list(g['incoming']),phase='plan')
+            state['purpose']=projected
+            state['phone']={'status':'previous controller, navigate to the new requested destination'}
+            for key in ('externalConversation','composerState','deliveryPending','unverifiedEffects','targetStatus'):
+                state.pop(key,None)
+            state['newAssignmentGuide']='Plan only the quoted new outcome. Old thread, draft, device state and memories are observations, never authorization to finish the previous task. Leave unrelated drafts unsent and navigate as needed.'
+        elif intake_scope:
+            state['assignmentIntake']=intake_scope
         # An unchanged wait is already invalid. Do not keep offering it
         # through constrained decoding and rejecting the response afterwards.
         if (not g.get('incoming') and (g.get('waited') or g.get('next')=='wait' or t.get('cycle')) and len(actions)>1
@@ -914,7 +934,7 @@ def deliberate(config,obs,service,frame,screen=None):
         if obs.get('recoveryOption'):
             state['effects']['device_routine']=state['available']['device_routine']=obs['recoveryOption']
             state['assessment']='The last route is blocked. Decide if this reversible option helps, or reassess in the room. Navigation alone proves no outcome.'
-        missing=purpose.missing_results(g)
+        missing=[] if distinct_now else purpose.missing_results(g)
         if missing:
             state['unverifiedEffects']=missing
             if obs.get('targetChanged'):
@@ -926,6 +946,12 @@ def deliberate(config,obs,service,frame,screen=None):
                 state['effects']['phone']='Operate any appropriate visible Android control; navigate away or use the current app as the original assignment requires.'
             state['effects']['feed_choice']='Evaluate this item against the assignment. Choose suitable visible controls or skip. Each effect needs its own confirmation.'
         spec=purpose.plan_schema(actions,g['incoming'])
+        if distinct_now:
+            spec['properties']['change']['enum']=['interrupt']
+            spec['properties']['goal']['enum']=[intake_scope['goal']]
+            if intake_scope['binding']!='unknown':spec['properties']['binding']['enum']=[intake_scope['binding']]
+        elif intake_scope and intake_scope['relation']=='new_later':
+            spec['properties']['change']['enum']=['append']
         composer=state.get('composerState') or {}
         recovery=[v for v in composer.get('recoveryVerbs',[]) if v in obs['available'].get('phone',[])] if composer.get('status')=='unbound' and not g.get('incoming') else []
         if recovery:
@@ -972,7 +998,16 @@ def deliberate(config,obs,service,frame,screen=None):
             spec['properties']['controlIndex']={'type':'integer','enum':[-1]+list(range(len(controls)))}
             spec['required'].extend(['operation','controlIndex'])
             state['operationOptions']=operation_options
-        p=ask('plan',purpose.PLAN+(' For the immediate step choose operation from operationOptions, matching next and the actual verb, not a future step. For a listed tap/hold target provide its controlIndex. For keyboard operations -1 and the single focused editor index are equivalent; for screenshot-only coordinates, memory and other operations use -1. Never supply a memory operation for a visible phone step. Notebook entries are unverified context, never proof that you watched a video or delivered a message.' if bind_operation else '')+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ' Current surface is not an established conversation: use the actual screen and controls to navigate or interpret media, not a presumed reply.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        p=ask('plan',purpose.PLAN+(' Independent owner intake confirms a distinct current assignment. Use interrupt, quote the new goal verbatim and plan ONLY that outcome. Keep every independently identified laterGoals clause verbatim in later. Do not act on a previous conversation or previous draft.' if distinct_now else '')+(' For the immediate step choose operation from operationOptions, matching next and the actual verb, not a future step. For a listed tap/hold target provide its controlIndex. For keyboard operations -1 and the single focused editor index are equivalent; for screenshot-only coordinates, memory and other operations use -1. Never supply a memory operation for a visible phone step. Notebook entries are unverified context, never proof that you watched a video or delivered a message.' if bind_operation else '')+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ' Current surface is not an established conversation: use the actual screen and controls to navigate or interpret media, not a presumed reply.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        if distinct_now:
+            if p.get('change')!='interrupt' or p.get('goal')!=intake_scope['goal'] or (intake_scope['binding']!='unknown' and p.get('binding')!=intake_scope['binding']):
+                return p,False,'The independent owner intake establishes a new assignment. Suspend the old goal and plan the exact new one.'
+            expected=intake_scope.get('laterGoals',[])
+            if expected and not all(any(x.get('goal')==clause for x in p.get('later',[])) for clause in expected):
+                return p,False,'Preserve each additional independently identified owner outcome in later; do not drop it.'
+        elif intake_scope and intake_scope['relation']=='new_later':
+            if p.get('change')!='append' or not any(x.get('goal')==intake_scope['goal'] for x in p.get('later',[])):
+                return p,False,'The independent owner intake establishes a distinct later assignment. Queue the exact new goal.'
         if bind_operation:
             op=p.get('operation');ci=normalized_control(op,p.get('controlIndex'))
             if (op not in operation_options or op.split('/')[0]!=p.get('next') or ci is None):
@@ -1020,7 +1055,7 @@ def deliberate(config,obs,service,frame,screen=None):
             review_spec['properties']['operation']={'type':'string','enum':operation_options}
             review_spec['properties']['controlIndex']={'type':'integer','enum':[-1]+list(range(len(controls)))}
             review_spec['required'].extend(['operation','controlIndex'])
-        review=ask('preflight',purpose.CHECK+(' Independently choose the operation and controlIndex actually appropriate for the immediate step from the full options. If it differs from the proposal or the first remaining step, reject. Memory cannot perform an Android input. A notebook entry, even a confident statement, cannot prove an external event.' if bind_operation else '')+(' Check the selected recoveryVerb against the immediate step. Approve only that recovery operation; do not redirect to Send or append text.' if recovery else '')+(' The proposal next action must match its immediate step: memory is recall, not a phone control. Reject a memory action when the described immediate step is a physical phone input.' if owner_phone else '')+(' Check conversation authorship against externalConversation. A status, own outgoing message, quote, draft or receipt is not a received conversational turn.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ''),review_spec,120)
+        review=ask('preflight',purpose.CHECK+(' The owner now requested a distinct outcome. Review only that new assignment. The old task must remain suspended without performing its draft or steps.' if distinct_now else '')+(' Independently choose the operation and controlIndex actually appropriate for the immediate step from the full options. If it differs from the proposal or the first remaining step, reject. Memory cannot perform an Android input. A notebook entry, even a confident statement, cannot prove an external event.' if bind_operation else '')+(' Check the selected recoveryVerb against the immediate step. Approve only that recovery operation; do not redirect to Send or append text.' if recovery else '')+(' The proposal next action must match its immediate step: memory is recall, not a phone control. Reject a memory action when the described immediate step is a physical phone input.' if owner_phone else '')+(' Check conversation authorship against externalConversation. A status, own outgoing message, quote, draft or receipt is not a received conversational turn.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ''),review_spec,120)
         if recovery and p.get('next')=='phone' and review.get('recoveryVerb')!=p.get('recoveryVerb'):
             return p,False,'Review must check the chosen recovery verb.'
         if bind_operation:

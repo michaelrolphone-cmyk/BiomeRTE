@@ -235,16 +235,33 @@ def generalize(s,ui,now,request,message):
     t=s.get('phoneTask') or {}
     if not request or request not in g.get('ids',[]) or request>s.get('readThrough',0) or not message:return False
     if not may_generalize(t):return False
-    if t.get('kind') in ('open','install') and t.get('request')==request and t.get('status')=='active':return True
-    if t.get('routine') or t.get('request')!=request or not t:
+    import purpose
+    assignment_key=purpose.assignment_key(g)
+    distinct=bool(t.get('recheckForAssignment') or t.get('assignmentKey') and t['assignmentKey']!=assignment_key)
+    if distinct and (t.get('pendingSubmission') or t.get('uncertain')):return False
+    if not distinct and t.get('kind') in ('open','install') and t.get('request')==request and t.get('status')=='active':return True
+    if distinct or t.get('routine') or t.get('request')!=request or not t:
+        prior_composer=None
+        if distinct and t:
+            # Store a hash/toolbar identity only, never the draft text. This
+            # preserves the previous editor as unrelated to the new goal.
+            prior_composer=t.get('draftObservation') or t.get('composerBinding') or t.get('foreignComposer')
+            if ui and not ui.get('sensitive'):
+                field=draft_editor(ui)
+                if field and not editor_empty(field):
+                    prior_composer=dict(package=ui['package'],key=label_hash(field.get('label','')),
+                                        composerAnchors=composer_anchors(ui))
         if t:
             parked=s.setdefault('parkedPhoneTasks',[])
             parked.append({k:t[k] for k in ('id','request','status','goal','kind','history','attempts') if k in t})
             del parked[:-12]
         package=t.get('package','') if t.get('request')==request else ''
         t=s['phoneTask']=fresh(now,(g.get('assignment') or g)['goal'],package=package,request=request)
+        if prior_composer:
+            t['foreignComposer']={k:prior_composer[k] for k in ('package','key','composerAnchors','anchors') if k in prior_composer}
     t.update(goal=summary((g.get('assignment') or g)['goal']),mode='general',directed=True,
-             kind='use',request=request,authorityIds=g['ids'].copy(),device=ui.get('device','') if ui else t.get('device',''))
+             kind='use',request=request,authorityIds=g['ids'].copy(),assignmentKey=assignment_key,
+             device=ui.get('device','') if ui else t.get('device',''))
     if t.get('status')!='active':update(t,now,'active','Replan from the current screen')
     if android.communication_request(message):
         g['requiredEffects']={'message':message}
@@ -397,7 +414,10 @@ def editor_mismatch(t,ui,message):
     # Interpret only observed composer affordances, never text in a video
     # caption or a hard-coded app route. A private conversation and a public
     # comment/post/review are different effects, in any application's UI.
-    if t.get('mode')!='general' or not ui or ui.get('sensitive') or not android.communication_request(message):return ''
+    if t.get('mode')!='general' or not ui or ui.get('sensitive'):return ''
+    if foreign_composer(t,ui) and not android.communication_request(message):
+        return 'This unsent editor belongs to the previous assignment. Leave it untouched, navigate to the new requested destination.'
+    if not android.communication_request(message):return ''
     text=message.casefold()
     for family in ('comment','review','post'):
         if re.search(r'\b'+family+r's?\b',text):continue
@@ -444,8 +464,20 @@ def binding_matches(t,ui,field):
             b['anchors']==composer_anchors(ui))
 
 
+def foreign_composer(t,ui):
+    previous=t.get('foreignComposer') or {}
+    if not previous or not ui or previous.get('package')!=ui.get('package'):return False
+    field=draft_editor(ui)
+    if not field or editor_empty(field) or previous.get('key')!=label_hash(field.get('label','')):return False
+    old=previous.get('composerAnchors') or previous.get('anchors') or []
+    current=composer_anchors(ui)
+    return bool(old and current and len(set(old)&set(current))>=min(2,len(old)))
+
+
 def composer_state(t,ui,message):
-    if not ui or ui.get('sensitive') or t.get('mode')!='general' or not android.communication_request(message):return {}
+    if not ui or ui.get('sensitive') or t.get('mode')!='general':return {}
+    foreign=foreign_composer(t,ui)
+    if not foreign and not android.communication_request(message):return {}
     field=draft_editor(ui)
     if not field:return {}
     text=field.get('label','')
@@ -459,7 +491,7 @@ def composer_state(t,ui,message):
     same_stale=(stale.get('package')==ui['package'] and stale.get('key')==label_hash(text))
     if editor_empty(field):status='empty'
     elif field.get('editorState')=='unknown':status='unconfirmed'
-    elif binding_matches(t,ui,field):status='bound'
+    elif binding_matches(t,ui,field) and not foreign:status='bound'
     elif field.get('editorState')=='text' or same_stale or submissions or field.get('textUnits',0)>0:status='unbound'
     else:status='unconfirmed'
     choices=['replace','delete','back','home','recent','open','tap','hold','swipe']
@@ -475,9 +507,12 @@ def composer_state(t,ui,message):
         # Focus can be restored by a real tap on the editor; keyboard input
         # must wait for a focused field, and hiding the keyboard is not a clear.
         choices=['tap','hold','back','home','recent','open','swipe']
+    if foreign and not android.communication_request(message):
+        choices=['back','home','recent','open','tap','hold','swipe']
     return dict(status=status,text=text,focused=bool(field.get('focused')),canReplace=bool(ui.get('canReplace') and field.get('focused')),submitControls=submissions,
         recoveryVerbs=[v for v in choices if v in available],
-        instruction=('Existing text is not a reply composed and verified for this assignment. Choose a fresh meaningful reply '
+        instruction=('This draft belongs to the earlier assignment. Leave it untouched and navigate to the new destination.' if foreign and not android.communication_request(message)
+                     else 'Existing text is not a reply composed and verified for this assignment. Choose a fresh meaningful reply '
                      'and replace the entire draft if supported, or clear/leave it and inspect. Do not append or submit it.' if status=='unbound'
                      else 'This editor is empty, not an existing draft. Focus it and type the actual intended text; never submit an empty field.' if status=='empty'
                      else 'Editor contents or placeholder are unverified. Inspect or leave the editor; do not guess an edit or submit.' if field.get('editorState')=='unknown'
@@ -516,6 +551,8 @@ def remember_stale_composer(t,ui):
 def stale_typing(t,a,ui,message):
     state=composer_state(t,ui,message)
     if not state:return ''
+    if foreign_composer(t,ui) and not android.communication_request(message) and a['target'] in ('type','replace','delete'):
+        return 'This unsent editor belongs to the previous assignment. Leave it untouched and navigate.'
     if t.get('pendingSubmission') and same_submission_thread(t['pendingSubmission'],ui) and a['target'] in ('type','replace'):
         return 'Previous send is awaiting verified delivery. Inspect the conversation before composing another message.'
     field=draft_editor(ui)

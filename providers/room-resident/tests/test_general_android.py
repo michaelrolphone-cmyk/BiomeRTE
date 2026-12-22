@@ -543,6 +543,142 @@ class GeneralAndroid(unittest.TestCase):
         self.assertEqual(context['memories'][0]['title'],'Music she likes')
         self.assertFalse(g['verified'])
 
+    def test_independent_intake_keeps_old_outcome_suspended_not_refined(self):
+        for pkg,newgoal in (('org.example.chat','Find new people to meet'),
+                            ('org.example.notes','Organize the project notes'),
+                            ('org.example.reader','Browse new books')):
+            oldgoal='Reply to an existing friend'
+            g=dict(purpose.fresh(),goal=oldgoal,assignment=dict(goal=oldgoal,ids=[7]),ids=[7],
+                   instructions=[oldgoal],incoming=[newgoal],tests=['Reply delivered'],verified={'message':1})
+            t=dict(request=7,status='active',mode='general',requestText=oldgoal)
+            u=screen(pkg,[node('Old thread',80),node('Draft',800,True,True),node('Back',97,x=45)])
+            obs=dict(purpose=g,available=dict(phone=['tap','back','type'],memory=['recall']),
+                     phoneTask=t,android=u,phoneHeld=True,ownerReadThrough=8)
+            cfg=dict(model='local',slot=False,vision=True,personality='')
+            report=dict(speechAct='instruction',settled=False,quote='',more=False,
+                        assignmentRelation='new_now',newGoal=newgoal,binding='general')
+            proposal=dict(change='interrupt',goal=newgoal,binding='general',suggestions=[],later=[],
+                          tests=['Observe new destination'],steps=['Navigate away from old draft'],checks=[],result='proceed',
+                          gap='',next='phone',operation='phone/back',controlIndex=-1)
+            # Prior actual failure: a planner labels the independent goal as
+            # a refinement. The independent intake result prevents approval.
+            oldproposal=dict(proposal,change='refine',goal=oldgoal)
+            with patch.object(brain,'_complete',side_effect=[report,oldproposal]) as calls:
+                _,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')
+            self.assertFalse(ok)
+            self.assertEqual(g['assignment']['goal'],oldgoal)
+            context=json.loads(calls.call_args_list[1].args[0]['messages'][1]['content'][0]['text'])
+            self.assertEqual(context['purpose']['goal'],newgoal)
+            self.assertEqual(context['purpose']['verified'],{})
+            self.assertEqual(context['previousAssignment']['goal'],oldgoal)
+            review=dict(approve=True,condition='Navigate',operation='phone/back',controlIndex=-1)
+            with patch.object(brain,'_complete',side_effect=[report,proposal,review]):
+                p,ok,c=brain.deliberate(cfg,obs,None,None,b'frame')
+            self.assertTrue(ok)
+            s=dict(purpose=dict(g,incoming=[8]),phoneTask=t,readThrough=8)
+            purpose.apply(s,p,c,1)
+            self.assertEqual(s['purpose']['assignment'],dict(goal=newgoal,ids=[8]))
+            self.assertEqual(s['purpose']['verified'],{})
+            self.assertEqual(s['purpose']['later'][0]['assignment'],dict(goal=oldgoal,ids=[7]))
+            self.assertEqual(s['purpose']['later'][0]['verified'],{'message':1})
+            self.assertIsNone(purpose.intake_scope(g,dict(report,newGoal='Invented unquoted goal')))
+            self.assertIsNone(purpose.intake_scope(g,dict(report,assignmentRelation='refine')))
+
+    def test_requeue_exact_acknowledged_instruction_and_isolate_old_draft(self):
+        db=sqlite3.connect(':memory:')
+        db.execute('create table messages(id integer, sender text, body text)')
+        db.executemany('insert into messages values(?,?,?)',[(7,'owner','Reply to existing friend'),(8,'owner','Find new friends in the feed')])
+        oldgoal='Reply to existing friend';newgoal='Find new friends in the feed'
+        g=dict(purpose.fresh(),goal=oldgoal,assignment=dict(goal=oldgoal,ids=[7]),ids=[7,8],
+               instructions=[oldgoal,newgoal],tests=['Reply delivered'],verified={'message':1},targetVerified={'message':1},
+               steps=['Send duplicate'],phase='act',next='phone',checkedOperation='phone/tap')
+        t=tasks.fresh(0,oldgoal,package='org.example.chat',request=8)
+        t.update(mode='general',directed=True,authorityIds=[7,8])
+        u=screen('org.example.chat',[node('Old friend',80),node('Old draft',800,True,False),node('Send',850,x=930)])
+        t['draftObservation']=dict(package=u['package'],key=tasks.label_hash('Old draft'),request=8,
+                                   composerAnchors=tasks.composer_anchors(u))
+        s=dict(purpose=g,phoneTask=t,readThrough=8)
+        with self.assertRaises(ValueError):purpose.requeue_read_instruction(s,db,7,oldgoal)
+        self.assertTrue(purpose.requeue_read_instruction(s,db,8,newgoal))
+        self.assertEqual(db.execute('select count(*) from messages').fetchone()[0],2)
+        self.assertEqual(s['readThrough'],8)
+        self.assertEqual(g['incoming'],[8]);self.assertEqual(g['ids'],[7])
+        self.assertNotIn('checkedOperation',g)
+        self.assertEqual(g['verified'],{'message':1});self.assertEqual(g['targetVerified'],{'message':1})
+        self.assertTrue(t['recheckForAssignment'])
+        proposal=dict(change='interrupt',goal=newgoal,binding='general',suggestions=[],later=[],
+                      tests=['Observe new feed'],steps=['Leave old draft'],checks=[],result='proceed',gap='',next='phone',
+                      operation='phone/back',controlIndex=-1)
+        view=dict(g,incoming=[newgoal],instructions=[oldgoal])
+        obs=dict(purpose=view,available=dict(phone=['tap','back','type']),phoneTask=t,android=u,phoneHeld=True,ownerReadThrough=8)
+        cfg=dict(model='local',slot=False,vision=True,personality='')
+        with patch.object(brain,'_complete',side_effect=[proposal,dict(approve=True,condition='Navigate',operation='phone/back',controlIndex=-1)]):
+            p,ok,c=brain.deliberate(cfg,obs,None,None,b'frame')
+        self.assertTrue(ok)
+        purpose.apply(s,p,c,1)
+        current=s['purpose']
+        self.assertEqual(current['assignment'],dict(goal=newgoal,ids=[8]))
+        self.assertEqual(current['later'][0]['assignment'],dict(goal=oldgoal,ids=[7]))
+        self.assertEqual(current['later'][0]['verified'],{'message':1})
+        self.assertNotIn('ownerConfirmedIntake',current['later'][0])
+        self.assertTrue(tasks.generalize(s,u,2,8,newgoal))
+        current_task=s['phoneTask']
+        self.assertNotEqual(current_task['id'],t['id'])
+        self.assertEqual(current_task['authorityIds'],[8])
+        self.assertTrue(tasks.foreign_composer(current_task,u))
+        self.assertTrue(tasks.editor_mismatch(current_task,u,newgoal))
+        self.assertTrue(tasks.stale_submission(current_task,dict(target='tap',input=dict(x=930,y=850)),u,newgoal))
+        self.assertTrue(tasks.stale_typing(current_task,dict(target='type',input=dict(text='Another')),u,newgoal))
+        self.assertFalse(tasks.stale_submission(current_task,dict(target='back',input={}),u,newgoal))
+        self.assertFalse(tasks.foreign_composer(current_task,screen(u['package'],[node('New feed',300)])))
+
+    def test_later_replay_preserves_newer_owner_instruction_and_queue(self):
+        db=sqlite3.connect(':memory:')
+        db.execute('create table messages(id integer, sender text, body text)')
+        old='Reply to existing friend'; prior='Discover new friends'; newest='Tell your friend what you like about her'
+        db.executemany('insert into messages values(?,?,?)',[(7,'owner',old),(8,'owner',prior),(9,'owner',newest)])
+        g=dict(purpose.fresh(),goal=old,assignment=dict(goal=old,ids=[7]),ids=[7,8],incoming=[9],
+               verified={'message':1},later=[dict(purpose.fresh(),goal='Practice',ids=[6])],phase='plan')
+        t=tasks.fresh(0,old,request=8);t.update(mode='general',authorityIds=[7,8])
+        state=dict(purpose=g,phoneTask=t,readThrough=9)
+        self.assertTrue(purpose.requeue_superseded_instruction(state,db,8,prior,9,newest))
+        self.assertEqual(g['ids'],[7])
+        self.assertEqual(g['incoming'],[9])
+        self.assertEqual(g['assignment'],dict(goal=old,ids=[7]))
+        self.assertEqual(g['verified'],{'message':1})
+        self.assertEqual([x['goal'] for x in g['later']],[prior,'Practice'])
+        self.assertEqual(g['later'][0]['assignment'],dict(goal=prior,ids=[8]))
+        self.assertEqual(t['authorityIds'],[7])
+        self.assertEqual(db.execute('select count(*) from messages').fetchone()[0],3)
+        with self.assertRaises(ValueError):purpose.requeue_superseded_instruction(state,db,8,prior,9,newest)
+
+    def test_multiple_new_owner_outcomes_do_not_discard_deferred_prior_work(self):
+        old='Check messages'; immediate='Tell her why you like her'; second='Ask the new friend a personal question'; deferred='Discover new friends'
+        g=dict(purpose.fresh(),goal=old,assignment=dict(goal=old,ids=[7]),ids=[7],
+               incoming=[immediate,second],instructions=[old],verified={'message':1},
+               later=[dict(purpose.fresh(),goal=deferred,ids=[8],assignment=dict(goal=deferred,ids=[8]),deferredHandoff=True)])
+        t=dict(request=7,status='active',mode='general',requestText=old)
+        u=screen('org.example.chat',[node('Conversation',80),node('Back',97,x=45)])
+        obs=dict(purpose=g,available=dict(phone=['tap','back']),phoneTask=t,android=u,phoneHeld=True,ownerReadThrough=10)
+        cfg=dict(model='local',slot=False,vision=True,personality='')
+        report=dict(speechAct='instruction',settled=False,quote='',more=False,assignmentRelation='new_now',
+                    newGoal=immediate,laterGoals=[second],binding='general')
+        proposal=dict(change='interrupt',goal=immediate,binding='general',suggestions=[],later=[],
+                      tests=['Reply observed'],steps=['Inspect recipient'],checks=[],result='proceed',gap='',
+                      next='phone',operation='phone/back',controlIndex=-1)
+        with patch.object(brain,'_complete',side_effect=[report,proposal.copy()]):
+            _,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')
+        self.assertFalse(ok)
+        proposal['later']=[dict(goal=second,suggestions=[])]
+        with patch.object(brain,'_complete',side_effect=[report,proposal,dict(approve=True,condition='Inspect',operation='phone/back',controlIndex=-1)]):
+            p,ok,c=brain.deliberate(cfg,obs,None,None,b'frame')
+        self.assertTrue(ok)
+        state=dict(purpose=dict(g,incoming=[9,10]),phoneTask=t,readThrough=10)
+        purpose.apply(state,p,c,1)
+        current=state['purpose']
+        self.assertEqual(current['assignment']['goal'],immediate)
+        self.assertEqual([a['goal'] for a in current['later']],[second,deferred,old])
+
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):
             ui=screen(pkg,[node('A different creator'),dict(label='Add comment...',x=400,y=850,editable=True,focused=True)])
