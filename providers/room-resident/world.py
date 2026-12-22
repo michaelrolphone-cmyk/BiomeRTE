@@ -763,6 +763,8 @@ class World:
                     # Refuse this candidate only. The planner can choose another
                     # route immediately without parking a gesture or waiting on a person.
                     raise ValueError('Choose a different control within the current phone objective.')
+                if task and task['status']=='active' and tasks.repeats_route(task,a,ui):
+                    raise ValueError('That control led back to this screen twice. Check a different control or route.')
                 if task and task.get('uncertainInput') and tasks.input_key(a,ui)==task['uncertainInput']:
                     raise ValueError('Inspect the result instead of repeating an uncertain input.')
             # An incidental note from a model cannot derail a phone command.
@@ -1224,6 +1226,9 @@ class World:
                 p['phoneTask']['request']=task.get('request',0)
                 p['phoneTask']['recent']=task.get('history',[])
                 p['phoneTask']['checking']=bool(task.get('proof'))
+                route=task.get('avoidRoute')
+                if route and ui and not ui.get('sensitive') and tasks.fingerprint(ui)==route['screen']:
+                    p['phoneTask']['cycle']=list(route['verbs'])
                 if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
                     if not task.get('viewer'):p['phoneTask']['requestText']=self.phone_instruction(task)
                     for key in ('mode','directed','profile','tab','reverse','navigation'):

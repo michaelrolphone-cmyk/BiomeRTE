@@ -229,6 +229,28 @@ def input_key(a,ui):
                              sort_keys=True))
 
 
+def observe_route(t,proof,view):
+    """Remember closed paths across backoff, using observed screens and actual inputs."""
+    if not proof.get('key') or not proof.get('before'):return
+    edge=[proof['before'],proof['key'],view,proof['verb']]
+    path=t['routeHistory']=(t.get('routeHistory',[])+[edge])[-12:]
+    for size in range(1,len(path)//2+1):
+        cycle=path[-size:]
+        if cycle!=path[-2*size:-size]:continue
+        if any(e[2]!=cycle[(i+1)%size][0] for i,e in enumerate(cycle)):continue
+        # Break only the next edge. Other controls, including the same verb
+        # on a different target, remain usable. A new route can revisit a screen.
+        t['avoidRoute']=dict(screen=view,key=cycle[0][1],verbs=[e[3] for e in cycle])
+        return
+    t.pop('avoidRoute',None)
+
+
+def repeats_route(t,a,ui):
+    route=t.get('avoidRoute')
+    return bool(route and not t.get('routine') and a.get('action')=='phone' and
+                route['screen']==fingerprint(ui) and route['key']==input_key(a,ui))
+
+
 def recover(t,ui,now):
     if ui['sensitive'] or ui.get('blocked') or play_signin(ui):return False
     if t.get('unsafeResume'):
@@ -418,7 +440,7 @@ def finish(s,a,now,error):
         t['profile'].update(a['profileStep'])
     # Bind the next check to this exact gesture. A new image, foreground, or
     # package list must come from a subsequent device observation.
-    t['proof']=dict(id=a['id'],before=a.get('priorScreen',''),verb=verb,at=now)
+    t['proof']=dict(id=a['id'],before=a.get('priorScreen',''),verb=verb,at=now,key=a.get('inputKey'))
     update(t,now,'active','Checking the result of '+verb)
     return True
 
@@ -493,6 +515,7 @@ def inspect(t,ui,now):
         same=view==proof['before']
         if same and now-proof['at']<.8:return False
         verb=proof['verb']
+        observe_route(t,proof,view)
         t['stalled']=t.get('stalled',0)+1 if same else 0
         trace=t.setdefault('trace',[])
         trace.append([verb,view])

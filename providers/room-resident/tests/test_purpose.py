@@ -623,3 +623,77 @@ class Purpose(unittest.TestCase):
         self.screen(*clip('different'))
         self.assertIsNone(resident_feed.pending(self.w,self.now))
         self.assertTrue(brain.stalled(dict(purpose=dict(purpose.fresh(),missingTarget=True))))
+
+    def test_closed_path_survives_retry_and_restart_without_blocking_other_controls(self):
+        task=self.assign()
+        first=self.w.device.current(self.now)
+        other=dict(first,package='example.other')
+        a=dict(action='phone',target='back',input={})
+        b=dict(action='phone',target='home',input={})
+        def edge(before,action,after):
+            task['proof']=dict(before=phone_tasks.fingerprint(before),at=self.now-2,
+                               key=phone_tasks.input_key(action,before),verb=action['target'])
+            self.assertTrue(phone_tasks.inspect(task,after,self.now))
+        edge(first,a,other)
+        edge(other,b,first)
+        self.assertNotIn('avoidRoute',task)
+        phone_tasks.block(task,self.now,'No outcome')
+        task=json.loads(json.dumps(task))
+        self.w.s['phoneTask']=task
+        phone_tasks.resume(task,self.now+50)
+        edge(first,a,other)
+        edge(other,b,first)
+        self.assertTrue(phone_tasks.repeats_route(task,a,first))
+        self.assertFalse(phone_tasks.repeats_route(task,b,first))
+        self.assertFalse(phone_tasks.repeats_route(task,a,other))
+        self.assertEqual(self.w.observe(self.now)['phoneTask']['cycle'],['back','home'])
+        self.assertNotIn('example.other',json.dumps(task['routeHistory']))
+        edge(first,b,other)
+        self.assertNotIn('avoidRoute',task)
+        self.assertEqual(self.w.s['purpose']['verified'],{})
+
+    def test_same_screen_alternate_control_and_bounded_history(self):
+        task=self.assign()
+        ui=self.w.device.current(self.now)
+        view=phone_tasks.fingerprint(ui)
+        a=dict(action='phone',target='swipe',input=dict(x=400,y=700,x2=400,y2=200))
+        for i in range(100):
+            phone_tasks.observe_route(task,dict(before=view,verb='swipe',key=phone_tasks.input_key(a,ui)),view)
+        self.assertEqual(len(task['routeHistory']),12)
+        self.assertTrue(phone_tasks.repeats_route(task,a,ui))
+        self.assertFalse(phone_tasks.repeats_route(task,dict(a,input=dict(a['input'],x2=750)),ui))
+        self.assertFalse(phone_tasks.repeats_route(dict(task,routine={'kind':'browse'}),a,ui))
+
+    def test_planner_and_reviewer_see_the_same_failed_path(self):
+        t=self.assign()
+        g=self.w.s['purpose']
+        g.update(phase='plan',next='phone')
+        obs=self.w.observe(self.now)
+        obs['phoneTask'].update(cycle=['back','home'],recent=['back returned to start'])
+        plan=self.proposal(change='continue',next='phone')
+        with patch.object(brain,'_complete',side_effect=[plan,dict(approve=True,condition='Different control')]) as infer:
+            _,ok,_=brain.deliberate(dict(model='local',slot=False),obs,None,None)
+        self.assertTrue(ok)
+        self.assertEqual(infer.call_count,2)
+        for call in infer.call_args_list:
+            body=call.args[0]
+            self.assertIn('closedPath',json.dumps(body['messages']))
+            self.assertIn('back returned to start',json.dumps(body['messages']))
+        self.assertNotIn('wait',infer.call_args_list[0].args[0]['response_format']['json_schema']['schema']['properties']['next']['enum'])
+
+    def test_alternating_failed_alternatives_leave_owner_work_open(self):
+        task=self.assign()
+        g=self.w.s['purpose']
+        for action in ('sit','walk','sit'):
+            purpose.record_independent(g,self.proposal(next=action),self.now,'Unavailable',True)
+        original=json.loads(json.dumps(g))
+        obs=dict(purpose=g,available=dict(sit=[],walk=[],pose=['balance'],wait=[]))
+        p=dict(next='pose',goal='Practice balance',step='Try balance',test='Stable pose')
+        with patch.object(brain,'_complete',side_effect=[p,dict(approve=True,condition='Free space')]) as infer:
+            _,ok,_=brain.independent_plan(dict(model='local',slot=False),obs,None)
+        self.assertTrue(ok)
+        body=infer.call_args_list[0].args[0]
+        self.assertEqual(body['response_format']['json_schema']['schema']['properties']['next']['enum'],['pose'])
+        self.assertIn(g['goal'],json.dumps(body['messages']))
+        self.assertEqual(g,original)
+        self.assertIs(self.w.s['phoneTask'],task)
