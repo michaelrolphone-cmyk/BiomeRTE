@@ -44,14 +44,15 @@ class OwnerReply(unittest.TestCase):
         self.obs['purpose']=dict(specificTarget=True,targetVerified={},verified={'like':2})
         self.obs['conversation'][0]['text']='Can you try a different approach?'
         reply=dict(text="Yes, I’ll try a different approach.",feedFeedback='')
-        check=dict(requested_report='none',draft_claims_result=False)
-        with patch.object(brain,'_infer',side_effect=[reply,check]):
+        check=dict(requested_report='none',draft_claims_result=False,draft_recipient='owner')
+        with patch.object(brain,'_infer',side_effect=[reply,dict(intent='conversation',excerpt=''),check]):
             action=brain.owner_reply(dict(model='local',slot=False),self.obs,object())
         self.assertEqual(action['text'],"Yes, I’ll try a different approach.")
 
     def check_reply(self, report, claims, owner, draft, goal=None):
         goal=goal or dict(specificTarget=True,targetVerified={},verified={'like':2})
-        with patch.object(brain,'_infer',return_value=dict(requested_report=report,draft_claims_result=claims)):
+        with patch.object(brain,'_infer',side_effect=[dict(intent='report' if report!='none' else 'conversation',excerpt=owner),
+                                                        dict(requested_report=report,draft_claims_result=claims,draft_recipient='owner')]):
             return brain.check_message('local',{},None,goal,self.task,owner,draft)
 
     def test_unsolicited_claim_never_becomes_item_report(self):
@@ -81,3 +82,35 @@ class OwnerReply(unittest.TestCase):
                                        'Hello','I already followed three accounts.')
         self.assertNotIn('followed',answer)
         self.assertNotIn('specific item',answer)
+
+    def test_live_repro_other_person_instruction_cannot_trigger_result_report(self):
+        owner='Text her and ask questions to get to know her'
+        draft='Hey! Since you are back on the screen, I just had to text. How is your day?'
+        with patch.object(brain,'_infer',side_effect=[
+            dict(intent='instruction',excerpt=''),
+            dict(requested_report='item',draft_claims_result=True,draft_recipient='other'),
+        ]) as infer:
+            answer=brain.check_message('local',{},None,dict(specificTarget=True),self.task,owner,draft)
+        self.assertNotIn('specific item',answer)
+        self.assertNotIn('your day',answer)
+        self.assertNotIn('sent',answer)
+        self.assertIn('asking me to do',answer)
+        infer.assert_called_once()
+        self.assertEqual(infer.call_args.args[3],dict(owner=owner))
+
+    def test_report_requires_an_exact_owner_excerpt(self):
+        with patch.object(brain,'_infer',side_effect=[
+            dict(intent='report',excerpt='What did you actually send?'),
+            dict(requested_report='item',draft_claims_result=False,draft_recipient='owner'),
+        ]):
+            answer=brain.check_message('local',{},None,dict(specificTarget=True),self.task,
+                                       'Can you try that now?', 'I will try that.')
+        self.assertEqual(answer,'I will try that.')
+
+    def test_unsolicited_text_cannot_call_the_result_reporter(self):
+        with patch.object(brain,'_infer',return_value=dict(requested_report='item',
+                    draft_claims_result=True,draft_recipient='owner')) as infer:
+            answer=brain.check_message('local',{},None,dict(specificTarget=True),self.task,'','I finished it.')
+        infer.assert_called_once()
+        self.assertNotIn('specific item',answer)
+        self.assertNotIn('finished',answer)

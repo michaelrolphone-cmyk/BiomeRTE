@@ -209,10 +209,11 @@ class Purpose(unittest.TestCase):
         svc.stop.wait.side_effect=[False,True]
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
                 patch.object(brain,'_complete',side_effect=[dict(text='I finished it.',feedFeedback=''),
-                                                          dict(requested_report='assignment',draft_claims_result=True)]) as infer:
+                                                          dict(intent='report',excerpt='Any progress?'),
+                                                          dict(requested_report='assignment',draft_claims_result=True,draft_recipient='owner')]) as infer:
             brain.loop(svc)
-        self.assertEqual(infer.call_count,2)
-        evidence=json.loads(infer.call_args.args[0]['messages'][1]['content'])
+        self.assertEqual(infer.call_count,3)
+        evidence=json.loads(infer.call_args_list[2].args[0]['messages'][1]['content'])
         self.assertNotIn('confirmedResults',evidence)
         self.assertEqual(evidence['draft'],'I finished it.')
         a=self.w.s['activity']
@@ -779,7 +780,8 @@ class Purpose(unittest.TestCase):
 
     def test_owner_status_uses_only_effects_even_with_confident_false_draft(self):
         for counts in ({},{'like':1}):
-            with patch.object(brain,'_infer',return_value=dict(requested_report='assignment',draft_claims_result=True)):
+            with patch.object(brain,'_infer',side_effect=[dict(intent='report',excerpt='How did that go?'),
+                                                        dict(requested_report='assignment',draft_claims_result=True,draft_recipient='owner')]):
                 answer=brain.check_message('local',{},None,dict(verified=counts),dict(status='done'),
                                            'How did that go?','I liked and commented.')
             self.assertNotIn('comment',answer)
