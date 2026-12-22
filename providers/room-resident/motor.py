@@ -3,9 +3,18 @@ import math
 import hashlib
 import json
 import motor_net as nn
+import imitation
 
 STEPS = 32
 BINS = 24
+
+
+def observed(s):
+    return {name[6:]:{k:meta[k] for k in ('kind','seconds','views','labels')} | {'sources':len(meta['sources'])}
+            | {k:meta[k] for k in ('popularity','context') if k in meta}
+            | {'controls':len(skill.get('detail',{}).get('keys',[]))}
+            for name,skill in sorted(s.get('motorSkills',{}).items(),key=lambda pair:imitation.priority(pair[1]),reverse=True)
+            if name.startswith('dance ') and (meta:=skill.get('observed')) and skill.get('nets')}
 
 
 def plan(s, action):
@@ -76,6 +85,8 @@ def command(s, a, now):
             pose = nn.predict(net,p,m.get('sensors',[0.]*nn.SENSORS))
             if valid_pose(pose,.58,1.45):
                 cmd.update(pose=pose,inferred=True)
+                if 'detail' in skill:
+                    cmd['controls']=imitation.infer(skill,p,m['sensors'])
     return progress, cmd
 
 
@@ -147,6 +158,8 @@ def report(world, data, now):
                 or abs(cmd[0]-p)>1.55/m['seconds']
                 or p<=m.get('lastPhase',-1)):
             return False
+        skill=s.get('motorSkills',{}).get(m['name'],{})
+        imitation.feedback(m,skill,data.get('controls'),p,1/(1+shake))
         slip = math.hypot(*delta)
         cost = min(2.,slip*14)+shake
         # Learn a stabilizing displacement from observed stance error.
@@ -191,7 +204,10 @@ def finish(s,a,error):
         nets = skill.get('nets',{})
         trained = {k:nn.fit(rows,nets.get(k),m['dress']) for k,rows in parts.items()}
         if name not in book and len(book)>=48:
-            del book[next(iter(book))]
+            victim=next((k for k,v in book.items() if not v.get('observed') and k not in ('dance Steps','dance Dance')),None)
+            if victim is None:
+                return
+            del book[victim]
         skill.pop('bins',None)
         book[name] = skill
         skill.update(runs=skill.get('runs',0)+1,retries=skill.get('retries',0)+m['retries'])
@@ -213,6 +229,7 @@ def finish(s,a,error):
                 # The first learned model is the identity reference. No poses
                 # from the demonstration are retained for generation.
                 skill.setdefault('anchor',trained)
+                imitation.refine(m,skill)
                 status='trained'
         else:
             status='validation failed'

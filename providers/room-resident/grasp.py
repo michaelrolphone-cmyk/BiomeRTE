@@ -6,6 +6,7 @@ parenting constraint, crosses the renderer boundary.
 """
 import json
 import math
+import effects
 from pathlib import Path
 
 OBJECTS = json.loads((Path(__file__).parent / 'web/objects.json').read_text())
@@ -457,7 +458,7 @@ def _instructions(s, key, dest, mode, path, drag):
         add(approach,tip(-.015,1.421,.111),pitch=-1.16)
         for point in ((.016,1.421,.111),(-.034,1.438,.106),(-.028,1.462,.104),
                       (.028,1.462,.104),(.034,1.438,.106),(.008,1.437,.115)):
-            add(.36, tip(*point),pitch=-1.16)
+            add(.36*effects.pace(s,point), tip(*point),pitch=-1.16)
         add(approach,dest)
     elif drag:
         dx, dz = dest[0]-src[0], dest[2]-src[2]
