@@ -22,10 +22,29 @@ class Discovery(unittest.TestCase):
             tap=dict(action='phone',target='tap',input=dict(x=x,y=y))
             with patch.object(brain,'_complete',return_value=tap):
                 step=brain.choose(dict(model='local',slot=False,vision=False,personality=''),obs)
-            if x==927:self.assertEqual(step,tap)
-            else:
-                self.assertEqual(step['target'],'swipe')
-                self.assertGreater(step['input']['y'],step['input']['y2'])
+            self.assertEqual(step,tap)
+        for target,data in [('back',{}),('swipe',dict(x=320,y=710,x2=350,y2=208))]:
+            decision=dict(action='phone',target=target,input=data)
+            with patch.object(brain,'_complete',return_value=decision):
+                self.assertEqual(brain.choose(dict(model='local',slot=False,vision=False,personality=''),obs),decision)
+
+    def test_inert_overlay_does_not_break_cycle_detection(self):
+        import phone_control
+        def state(title,overlay):
+            nodes=self.ui['nodes']+[dict(node('Sound: Song',925,763),clickable=True),
+                dict(node(title,139,804),clickable=True),node('caption',358,804),node(overlay,254,755)]
+            nodes[5]=dict(nodes[5],clickable=True)
+            return phone_control.observation(dict(self.ui,view='e'*64,nodes=nodes))
+        first=state('one','Hello')
+        view=phone_tasks.fingerprint(first)
+        a=dict(action='phone',target='swipe',input=dict(x=320,y=710,x2=350,y2=208))
+        for overlay in ('changing','subtitles'):
+            other=phone_tasks.fingerprint(state('one',overlay))
+            self.assertEqual(other,view)
+            phone_tasks.observe_route(self.task,dict(key=phone_tasks.input_key(a,first),before=view,verb='swipe'),other)
+        self.assertTrue(phone_tasks.repeats_route(self.task,a,first))
+        self.assertFalse(phone_tasks.repeats_route(self.task,a,state('two','Hello')))
+        self.assertFalse(phone_tasks.repeats_route(self.task,dict(a,input=dict(a['input'],x=450)),first))
 
     def test_escape_and_switch(self):
         self.ui['nodes']=[node('Search',885,94),node('You may like',354,167)]

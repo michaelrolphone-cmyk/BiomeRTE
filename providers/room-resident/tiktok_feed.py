@@ -643,7 +643,7 @@ def discovery(task, ui):
     return bool(re.search(r'\b(?:make|meet|discover|find|look for|follow) (?:some |more |new |other |girl |interesting |potential )*(?:friends|people|creators|users|accounts|profiles)\b',text))
 
 
-def discovery_step(task, ui, proposal=None):
+def discovery_step(task, ui):
     if not discovery(task,ui):return
     if task.get('mode')=='friendship' and any(n.get('editable') for n in ui['nodes']):
         if sum('back · no visible change' in h for h in task.get('recent',[])[-2:])>=2:
@@ -669,19 +669,9 @@ def discovery_step(task, ui, proposal=None):
     if not any(_selected(n) and _label(n)=='for you' for n in top):
         if any(_selected(n) and _label(n) in ('following','friends','shop','live','stem','community') for n in top):
             return nav._action('tap','Select For You',x=feed['x'],y=feed['y'])
-    if not proposal or proposal.get('action')!='phone':return
-    verb=proposal.get('target')
-    data=proposal.get('input') or {}
-    if verb=='tap':
-        x,y=data.get('x'),data.get('y')
-        if not isinstance(x,int) or not isinstance(y,int):return
-        # Preserve deliberate creator and engagement controls on the right rail.
-        if 230<=y<885 and (x>=800 or any(abs(n['x']-x)<25 and abs(n['y']-y)<25
-                and (_label(n).endswith(' profile') or _label(n).startswith(('@','follow ')) or
-                     any(_label(p)==_label(n)+' profile' for p in nodes)) for n in nodes)):
-            return
-    elif verb not in ('swipe','open','back','home'):return
-    return nav._action('swipe','Discover the next For You video',x=455,y=740,x2=455,y2=270)
+    # An already visible feed is a planning opportunity. Never substitute
+    # an unrelated gesture for the model's chosen control.
+    return None
 
 
 def rail_identity(nodes):

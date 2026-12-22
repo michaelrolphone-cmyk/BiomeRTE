@@ -795,6 +795,8 @@ def deliberate(config,obs,service,frame):
             state['evidenceRule']='Work toward the open effects. A subtask, a message or a performance cannot prove them.'
         if obs.get('feedChoice'):
             state['liveOptions']={'feed_choice':obs['feedChoice']['controls']}
+            if 'phone' in actions:
+                state['effects']['phone']='Navigate elsewhere or inspect another control. Use feed_choice to evaluate the current item, including a decision to skip.'
             state['effects']['feed_choice']='Evaluate this item against the assignment. Choose suitable visible controls or skip. Each effect needs its own confirmation.'
         spec=purpose.plan_schema(actions,g['incoming'])
         if missing or g['incoming'] or not g.get('attempts') or not g.get('tests') or (obs.get('deviceFocus') and not g.get('verified') and t.get('status')!='done'):
@@ -1106,9 +1108,9 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         if tasks.tiktok.feed.discovery(objective,observation.get('android')):
             guide+=(' Discover new creators on Home > For You. Friends is for existing connections. '
                     'Each For You clip has a separate personal choice turn for likes, follows and comments. '
-                    'After that choice, swipe up from (455,740) '
-                    'to (455,270) for the next video. Never tap the video or reselect Home to advance. '
-                    'Check the creator and caption changed. Avoid contact sync and suggested contacts.')
+                    'Choose navigation from current evidence. Check the creator and caption after moving. '
+                    'If they stayed the same, change the gesture or approach. '
+                    'Do not toggle engagement controls directly. Avoid contact sync and suggested contacts.')
         if objective.get('mode')=='profile_setup':
             fields=tasks.remaining(objective['profile'])
             if fields:
@@ -1147,10 +1149,6 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         if config.get('structured',True):
             body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':schema}}
         decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'decision',service,content)
-        if focused:
-            correction=tasks.tiktok.feed.discovery_step(objective,observation.get('android'),decision)
-            if correction and correction['target'] in observation['available']['phone']:
-                return correction
         action=decision.get('action')
         if focused and action not in actions:raise ValueError('Continue the current phone task first')
         allowed=observation['available'].get(action,[]) if isinstance(action,str) else []

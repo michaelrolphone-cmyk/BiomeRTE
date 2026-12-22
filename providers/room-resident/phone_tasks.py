@@ -204,9 +204,19 @@ def permission_step(ui,t):
 def fingerprint(ui):
     # Ignore clocks, animation and transient counters. Never store the actual screen.
     nodes=ui.get('nodes',[])
+    item=None
+    if (ui['package'] in nav.TIKTOK and tiktok.feed._feed(nodes) and not tiktok.feed._panel_close(nodes)
+            and not any(n.get('editable') for n in nodes)):
+        item=tiktok.feed._video(nodes)
+        if item:
+            # Compare the item and interactive controls, not transient inert
+            # subtitles. This route key never authorizes an input or effect.
+            nodes=[n for n in nodes if n.get('clickable') or n.get('selected') or 'checked' in n
+                   or n['x']>=765 or n['y']<230 or n['y']>884]
     labels=tiktok.counter_labels(nodes) if ui['package'] in nav.TIKTOK else {}
     rows=[(re.sub(r'\b\d{1,2}:\d{2}\b','',labels.get(i,n['label'])),n['editable'],n['focused'],
            n.get('selected'),n.get('checked')) for i,n in enumerate(nodes) if n.get('y',100)>32]
+    if item:rows.append(('item',item))
     return hashlib.sha256(json.dumps([ui.get('device'),ui['package'],rows,ui.get('sensitive')]).encode()).hexdigest()[:24]
 
 def fresh(now,goal,kind='use',package='',request=0):
