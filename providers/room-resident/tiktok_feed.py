@@ -374,6 +374,19 @@ def _state(n, kind, handle):
     return None
 
 
+def reaction_at(ui,action):
+    # A toggle and its nested icon can expose different accessible names.
+    # Check both before allowing a navigation gesture anywhere in the player.
+    if (action.get('target') not in ('tap','hold') or ui.get('package') not in nav.TIKTOK
+            or not _feed(ui['nodes']) or any(n.get('editable') for n in ui['nodes'])):return
+    x,y=action['input']['x'],action['input']['y']
+    for n in ui['nodes']:
+        if n['x']<765 or not 200<n['y']<875 or abs(x-n['x'])>34 or abs(y-n['y'])>25:continue
+        for kind in ACTIONS:
+            if _state(n,kind,None) is not None:return kind
+        if _label(n).startswith(('follow ','following ','unfollow ')):return 'follow'
+
+
 def _engage(r, nodes):
     kind, handle = r['kind'], r.get('handle')
     profile = _profile(nodes) if kind == 'follow' else None

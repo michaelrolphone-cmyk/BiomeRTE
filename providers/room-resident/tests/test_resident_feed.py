@@ -381,3 +381,15 @@ class PersonalFeed(unittest.TestCase):
         self.assertIsNone(feed.pending(self.w,self.now))
         self.assertNotIn('reviewedOffers',self.w.snapshot(self.now))
         self.assertFalse(self.w.s['activity'])
+
+    def test_navigation_cannot_undo_a_reaction_via_the_nested_icon(self):
+        rows=[n for n in clip() if n['label']!='Like']
+        self.screen(*rows,node('Video liked',925,426,clickable=True),
+                    node('Like',928,417,selected=True),node('gl_',925,417,clickable=True))
+        for x,y in ((925,417),(928,417),(925,426)):
+            with self.assertRaisesRegex(ValueError,'cannot toggle'):
+                self.w.begin(dict(action='phone',target='tap',input=dict(x=x,y=y),
+                                  view=self.ui['view'],intent='Inspect'),self.now)
+        self.assertIsNone(self.w.s['activity'])
+        self.assertIsNone(feed.tiktok.feed.reaction_at(self.ui,dict(target='tap',input=dict(x=500,y=500))))
+        self.assertIsNone(feed.tiktok.feed.reaction_at(self.ui,dict(target='swipe',input=dict(x=925,y=417))))

@@ -750,6 +750,10 @@ class World:
                 ui=self.device.current(now)
                 running=task and task['status']=='active' and (task.get('directed') or
                     (task.get('routine') or {}).get('kind')=='browse')
+                if not (running and task.get('routine')):
+                    reaction=tiktok.feed.reaction_at(ui,a)
+                    if reaction:
+                        raise ValueError('Navigation cannot toggle '+reaction+'. Inspect its state and use the item decision if offered.')
                 if a['target']=='compose' and not (running and task.get('routine')):
                     raise ValueError('Choose one synced capture with a TikTok routine')
                 if running:
