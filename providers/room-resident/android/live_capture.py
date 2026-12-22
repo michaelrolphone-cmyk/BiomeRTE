@@ -52,11 +52,20 @@ class Capture:
         phone.adb("push",str(jar),REMOTE)
         phone.adb("shell","chmod","444",REMOTE)
         command="CLASSPATH=/system/framework/android.test.runner.jar:/system/framework/uiautomator.jar:"+REMOTE
-        self.proc=subprocess.Popen(["adb","-s",phone.serial,"exec-out",
-            command+" app_process /system/bin RoomCapture 2>/dev/null"],stdout=subprocess.PIPE)
+        # Shell v2 separates stderr from the binary frame stream. Wait briefly
+        # for a timed-out snapshot dump to release Android's automation service.
+        for _ in range(8):
+            if b"uiautomator" not in phone.adb("shell","ps","-A","-o","NAME",timeout=3).split():
+                break
+            time.sleep(.25)
+        self.proc=subprocess.Popen(["adb","-s",phone.serial,"shell","-T",
+            command+" exec app_process /system/bin RoomCapture"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         self.lock=threading.Condition()
         self.latest=None
         self.dead=False
+        self.started=time.monotonic()
+        self.last_frame=None
+        self.failure="worker exited"
         self.thread=threading.Thread(target=self.read,daemon=True)
         self.thread.start()
 
@@ -65,10 +74,13 @@ class Capture:
             while True:
                 data=packet(self.proc.stdout)
                 with self.lock:
-                    self.latest=(time.monotonic(),data)
+                    now=time.monotonic()
+                    if data[4]:
+                        self.last_frame=now
+                    self.latest=(now,data)
                     self.lock.notify_all()
-        except (OSError,EOFError,ValueError):
-            pass
+        except (OSError,EOFError,ValueError) as exc:
+            self.failure=type(exc).__name__
         finally:
             with self.lock:
                 self.dead=True
@@ -77,8 +89,19 @@ class Capture:
     def take(self,after=0):
         with self.lock:
             lower=max(after,time.monotonic()-.35)
-            if not self.lock.wait_for(lambda:self.dead or self.latest and self.latest[0]>lower,timeout=6) or self.dead:
+            ready=self.lock.wait_for(
+                lambda:self.dead or self.latest and self.latest[0]>lower,timeout=3)
+            now=time.monotonic()
+            age=now-(self.started if self.last_frame is None else self.last_frame)
+            # Invalidate the old view promptly. Allow a cold Android process to
+            # finish connecting without launching a competing UIAutomator dump.
+            limit=15 if self.last_frame is None else 9
+            if self.dead or age>=limit:
+                reason=self.failure if self.dead else ("empty packets" if ready else "no packets")
+                print(f"Play capture reset: {reason}, {age:.1f}s without a frame",flush=True)
                 raise EOFError("Android capture unavailable")
+            if not ready:
+                return ("",0,0,b"",b"")
             _,data=self.latest
             self.latest=None
             return data

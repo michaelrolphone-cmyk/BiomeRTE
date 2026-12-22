@@ -88,3 +88,44 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(start.call_count,3)
             second.close.assert_called_once()
             self.assertIsNone(phone.capture_stream)
+
+    def test_empty_packets_cannot_keep_a_failed_session_alive(self):
+        stream=live.Capture.__new__(live.Capture)
+        stream.lock=live.threading.Condition()
+        stream.started=0
+        stream.dead=False
+        stream.last_frame=2
+        empty=("",0,0,b"",b"")
+        with patch.object(live.time,"monotonic",return_value=4) as clock:
+            stream.latest=(4,empty)
+            self.assertEqual(stream.take(),empty)
+            clock.return_value=11
+            stream.latest=(11,empty)
+            with self.assertRaises(EOFError):
+                stream.take()
+
+    def test_slow_start_never_replays_or_discloses_old_pixels(self):
+        stream=live.Capture.__new__(live.Capture)
+        stream.lock=Mock()
+        stream.lock.__enter__=Mock()
+        stream.lock.__exit__=Mock(return_value=False)
+        stream.lock.wait_for.return_value=False
+        stream.started=0
+        stream.last_frame=None
+        stream.dead=False
+        stream.latest=None
+        with patch.object(live.time,"monotonic",return_value=7) as clock:
+            self.assertEqual(stream.take(),("",0,0,b"",b""))
+            clock.return_value=15
+            with self.assertRaises(EOFError):
+                stream.take()
+
+    @patch("live_capture.threading.Thread")
+    @patch("live_capture.subprocess.Popen")
+    @patch("live_capture.time.sleep")
+    def test_retry_waits_for_snapshot_process(self,sleep,popen,thread):
+        phone=Mock(physical=False,mode="play",serial="emulator-5580")
+        phone.adb.side_effect=[b"",b"",b"",b"NAME\nuiautomator\n",b"NAME\n"]
+        live.Capture(phone,"capture.jar")
+        sleep.assert_called_once_with(.25)
+        self.assertEqual(popen.call_args.args[0][3:5],["shell","-T"])
