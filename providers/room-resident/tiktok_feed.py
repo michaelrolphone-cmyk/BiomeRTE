@@ -369,6 +369,16 @@ def _engage(r, nodes):
             controls=[dict(n,label=_label(n).removesuffix(' '+name))
                       if _label(n) in ('follow '+name,'following '+name) else n for n in controls]
     candidates = [(n, _state(n, kind, profile)) for n in controls]
+    # A button can expose both a clickable accessible description and
+    # an inert icon label. Collapse only the adjacent decoration under
+    # one unambiguous action. A second button or distant label still vetoes.
+    buttons = [n for n,state in candidates if state is not None and n.get('clickable')]
+    if len(buttons)==1:
+        button=buttons[0]
+        candidates=[(n,state) for n,state in candidates if not (
+            not n.get('clickable') and not n.get('checked') and not n.get('selected')
+            and _label(n)==kind and _label(button).startswith((kind+' ', 'un'+kind+' '))
+            and abs(n['x']-button['x'])<=20 and abs(n['y']-button['y'])<=20)]
     hit = _one(pair for pair in candidates if pair[1] is not None)
     if hit and hit[1]:
         if kind == 'follow' and _label(hit[0]).split(' ')[0] == 'requested':

@@ -109,6 +109,23 @@ class PersonalFeed(unittest.TestCase):
         self.assertFalse(self.w.s['phoneTask'].get('verifyOnly'))
         self.assertEqual(self.run_step('tap')['y'],345)
 
+    def test_nested_icon_is_not_a_second_action(self):
+        rail=[n for n in clip() if n['label']!='Like']
+        button=node('Like video. 297.2K likes',925,426,clickable=True)
+        decoration=node('Like',928,417)
+        layout=node('gl_',925,426,clickable=True)
+        for other in (dict(decoration,clickable=True),dict(decoration,y=560)):
+            self.screen(*rail,button,layout,other)
+            self.assertNotIn('like',feed.options(self.ui)['controls'])
+        self.screen(*rail,button,layout,decoration)
+        seen=feed.pending(self.w,self.now)
+        self.assertIn('like',seen['controls'])
+        feed.apply_choice(self.w,self.now,seen,dict(like=True))
+        self.assertEqual(self.run_step('tap'),dict(x=925,y=426))
+        self.screen(*rail,dict(button,label='Unlike video. 297.2K likes'),layout,decoration)
+        self.run_step()
+        self.assertEqual(self.w.s['phoneTask']['step'],'Video liked')
+
     def test_live_like_receipt(self):
         self.screen(*clip())
         feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))
