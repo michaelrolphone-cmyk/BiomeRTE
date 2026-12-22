@@ -20,6 +20,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import appearance
+import motor
+import observation
 from owner_touch import OwnerTouch
 import brain
 import resident_reset
@@ -46,6 +48,8 @@ def live_motion(state):
             'outfit','hair','hairSet','phoneHeld','closetOpen','lamp','hour','makeup','paused','walkSegment',
             'ringLight','ringPhoneMix')
     pose={k:p[k] for k in fields if k in p}
+    if p['action']=='change' and p.get('motor'):
+        pose['motor']={k:p['motor'][k] for k in ('layer','incoming','point','shared','retry','bias','onePiece')}
     if (p.get('grip') or {}).get('id')=='ring_light':
         pose['grip']=p['grip']
     if p['action'] in roll.CAPTURES:
@@ -225,6 +229,7 @@ class Resident(LiveView):
         lip_rig=bool(self.silk and marker.is_file() and
                      hmac.compare_digest(self.portrait,marker.read_text().strip()))
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
+        if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
         self.stop=threading.Event()
         self.screen=self.eye=None
@@ -283,6 +288,8 @@ class Resident(LiveView):
 
     def fitting(self):
         state=self.world.snapshot(time.time())
+        if state.get('motor',{}).get('layer'):
+            return state['target'] if state['motor']['incoming'] else state['outfit']
         if state['action']=='change' and state['progress']>=.55:
             return state['target']
         return state['outfit']
@@ -319,6 +326,8 @@ class Resident(LiveView):
                 or any(type(cmd[k]) not in (float,int) or not -1<=cmd[k]<=1 for k in ('x','y'))):
             raise ValueError('Invalid clothing gesture')
         if cmd['phase']=='start':
+            if (self.world.s['activity'] or {}).get('action')=='change':
+                raise ValueError('Wait for the change or use owner assist')
             # Steering retains the last JPEG while its replacement is in
             # flight. A pick must refer to the camera that drew those pixels.
             if (not camera.observer_frame or not camera.observer_pose or
@@ -728,6 +737,7 @@ class Handler(BaseHTTPRequestHandler):
                         service.cameras()
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
+                if role=='owner': state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
                 state.update(snapshotAt=now,portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
@@ -967,6 +977,7 @@ def main():
             if app.world.frame_seen or getattr(app.world,'renderer_fit_at',None):break
         if not app.stop.is_set():appearance.standby(app)
     sensors=run(standby) if app.sensing else None
+    if app.silk: run(observation.watch,app)
     monitor=None if args.no_render else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)

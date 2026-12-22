@@ -5,7 +5,7 @@ import { buildBedroom } from './bedroom.js';
 import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
-import { mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
+import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit;
 
 const $=s=>document.querySelector(s);
@@ -1527,6 +1527,7 @@ async function mount(){
   }
   // Send body-relative measurements straight from the last solver step.
   // There is only one authoritative rig and no queue of stale readings.
+  const vision=eyeFeedback();
   let sensing=false,lastSense=-Infinity;
   async function sense(start){
     if(!s.silk||s.paused||sensing||drawn!==s)return;
@@ -1535,6 +1536,10 @@ async function mount(){
     try{
       const reading=body.clothingFit?.(),hair=body.hairFit?.();
       if(!reading&&!hair)return;
+      if(reading?.motorReport){
+        const visual=vision.take(s);
+        if(visual)reading.motorReport.visual=visual;
+      }
       lastSense=start;
       await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
         headers:{'Content-Type':'application/json'},
@@ -1579,6 +1584,7 @@ async function mount(){
     // Observer frames share the WebGL context, never the phone's framing.
     if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
     draw(which);
+    if(which==='eyes')vision.observe(canvas,s);
     const revision=s.roomRevision;
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;

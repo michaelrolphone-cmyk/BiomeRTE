@@ -1150,9 +1150,9 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
     const amount=action==='open_closet'?sliding : action==='close_closet'?1-sliding :
       state.closetOpen ? 1 : 0;
     door.position.x=1.96+.815*amount;
-    const changing=action==='change' && Object.hasOwn(clothes,state.target);
+    const changing=action==='change' && !state.motor && Object.hasOwn(clothes,state.target);
     for(const [name,{garment}] of Object.entries(clothes)){
-      garment.visible=name!==(changing && t>=.55 ? state.target : state.outfit);
+      garment.visible=name!==(state.motor?.incoming||changing && t>=.55 ? state.target : state.outfit);
       if(!garment.visible)continue;
       // Return the previous outfit along its own slot, reversing the reach.
       const returning=changing && name===state.outfit && clothes===portraitClothes;

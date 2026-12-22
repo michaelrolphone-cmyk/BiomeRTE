@@ -10,7 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
-import {garmentControls,prepareLining} from './garments.js';
+import {garmentControls,prepareLining,motorBones} from './garments.js';
 import {preparePortraitHair,measureHair,bindLocks} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
@@ -337,7 +337,7 @@ export function buildBody(scene,{preview=false}={}) {
     const gesture=a==='style_room'?envelope():0;
     const slide=a==='open_closet'||a==='close_closet';
     const door=a==='close_closet'?1-phase(.18,.80):phase(.18,.80);
-    const change=a==='change', switching=a==='switch_lamp';
+    const change=a==='change'&&!state.motor, switching=a==='switch_lamp';
     const cosmetic=a==='apply'||a==='remove', pickup=a==='pick_up'||a==='put_down';
     const nearTable=pickup?(a==='pick_up'?1-phase(.30,.68):phase(.29,.67)):0;
     const touch=cosmetic&&!state.grip?envelope(.02,.25,.80,.98):0;
@@ -426,7 +426,7 @@ export function buildBody(scene,{preview=false}={}) {
     setPose(eyes,offset(neck,headQ,0,.093,dims ? .113 : .138),headQ.clone().multiply(rot(0,PI)));
     blink.scale.y=a==='sleep' ? .04 : 1-.95*Math.pow(max(0,cos(1.37*time)),185);
     const makeup=cosmetic&&t>.54?(a==='remove'?'none':target):state.makeup;
-    const outfit=change&&t>=.55?choice:state.outfit;
+    const outfit=state.motor?.incoming?target:change&&t>=.55?choice:state.outfit;
     body.style(outfit,makeup);
     const handOut=change?envelope(.06,.30,.55,.67):0;
     // Follow the front sleeve as the selected garment moves off its rail.
@@ -992,7 +992,7 @@ async function bindPortrait(gltf,physics,kit){
     const style=state.action==='hair'&&state.progress>=.55?state.target:state.hair;
     const hair=style==='HairLoose'?'HairLoose':'HairBraid';
     const pieces=fabric?.layers(state,outfit)??wardrobe[outfit];
-    const layers=pieces.join('|');
+    const layers=pieces.join('|')+(state.motor?.layer==='lower'&&!state.motor.shared?'|lower':'');
     const change=layers!==currentLayers||hair!==currentHair;
     // The garment solvers initialize each newly visible pattern. A global
     // reset here would also discard the other layer's drape and velocity.
@@ -1004,7 +1004,8 @@ async function bindPortrait(gltf,physics,kit){
     previousProgress=state.progress;
     if(change){
       const visible=new Set([...whole,hair,...pieces]);
-      for(const {o,k} of list)o.visible=visible.has(k);
+      for(const it of list)it.o.visible=visible.has(it.k)&&
+        !(state.motor?.layer==='lower'&&!state.motor.shared&&it.cloth&&fabric.upperPanel(it));
       facial?.show();
       currentHair=hair;currentLayers=layers;
     }
@@ -1016,8 +1017,9 @@ async function bindPortrait(gltf,physics,kit){
     face.morphTargetInfluences.fill(0);
     skin.apply(body,makeup,phone,hold,tap);
     const {action,target}=state, t=clamp(state.progress||0);
-    const pose=action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
-    const motion=action==='dance'?smooth(0,.06,t)*(1-smooth(.94,1,t)):0;
+    const policy=state.motor?.pose;
+    const pose=!policy&&action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
+    const motion=!policy&&action==='dance'?smooth(0,.06,t)*(1-smooth(.94,1,t)):0;
     const frame=target==='Steps'?300+239*t:299*t;
     if(motion)dance(frame,motion);
     const edits=editor.values;
@@ -1039,7 +1041,7 @@ async function bindPortrait(gltf,physics,kit){
       for(const name of fingers)setDigit(name+side,w,18,54,26,0);
     };
     if(action==='open_closet'||action==='close_closet')grasp('R',smooth(.15,.22,t)*(1-smooth(.76,.83,t)));
-    if(action==='change')grasp('L',smooth(.25,.32,t)*(1-smooth(.53,.62,t)));
+    if(action==='change'&&!state.motor)grasp('L',smooth(.25,.32,t)*(1-smooth(.53,.62,t)));
     if(action==='apply'||action==='remove')grasp('R',smooth(.2,.28,t)*(1-smooth(.75,.83,t)));
     if(action==='hair'){
       const comb=smooth(.13,.32,t)*(1-smooth(.7,.9,t)),gather=sin(PI*smooth(.3,.68,t));
@@ -1065,6 +1067,23 @@ async function bindPortrait(gltf,physics,kit){
       setDigit('Index'+side,weight,-2.37,-4.69,-2.78,-3.13);
       for(const name of ['Middle','Ring','Little'])setDigit(name+side,weight,45,62,30,0);
     }
+    const detail=state.motor?.controls;
+    const readings={},channels={},headAngles={};
+    if(detail){
+      for(const [key,value] of Object.entries(detail)){
+        const [name,axis]=key.split('.');
+        if(name.startsWith('head_')){
+          const n=T.MathUtils.clamp(value,-.65,.65);
+          headAngles[name]=n;readings[name]=n;continue;
+        }
+        if(axis===undefined){channels[name]=value;continue}
+        if(!edits[name]||axis>=edits[name].length)continue;
+        const range=name.startsWith('Thumb')?[40,45]:[60,80,55,22];
+        const [,hi,lo]=segments.find(s=>s.key===name).axes[axis];
+        edits[name][axis]=T.MathUtils.clamp(value*range[axis],lo,hi);
+        readings[key]=edits[name][axis]/range[axis];
+      }
+    }
     const coat=outfit==='Blush',elapsed=time-previousTime;
     // A slow live renderer can take longer than a playback seek threshold.
     // Bound its integration step below, preserving the current drape even
@@ -1084,7 +1103,7 @@ async function bindPortrait(gltf,physics,kit){
     }
     try{
       if(!state.fitMotion)fabric?.prepare(state,outfit,t);
-      const training=state.motionTrack&&performTrack(state.motionTrack,t,rest,editor.values);
+      const training=!policy&&state.motionTrack&&performTrack(state.motionTrack,t,rest,editor.values);
       // Ballistic height is measured in the room, independent of body size.
       if(training?.flight)training.flight/=portraitScale;
       articulate(body.limbs.map(l=>l.contact).filter(Boolean),edits);
@@ -1101,14 +1120,33 @@ async function bindPortrait(gltf,physics,kit){
         sim.root.updateMatrixWorld(true);
         sim.skel.update();
       }
+      if(policy){
+        // Network outputs local rotations and the pelvis translation. The
+        // renderer only reconstructs the skeleton and resolves contact.
+        motorBones.forEach((k,i)=>joints[k].quaternion.fromArray(policy,4*i).normalize());
+        joints.Pelvis.position.fromArray(policy,4*motorBones.length);
+        if(Object.keys(headAngles).length){
+          const {head_pitch=0,head_yaw=0,head_roll=0}=headAngles;
+          joints.Head.quaternion.multiply(Q().setFromEuler(new T.Euler(head_pitch,head_yaw,head_roll,'YXZ')));
+        }
+        sim.root.updateMatrixWorld(true);
+        ground(joints,0);
+        sim.root.updateMatrixWorld(true);
+        sim.skel.update();
+      }
       sim.contact=true;
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
       sim.deform(true,coat);
       followLace?.();
       settleHair?.(hairState,dt,reset);
-      facial?.apply(state,time);
-      fabric?.finish(state,t,dt);
+      const look=detail?{...state,expression:'Rest',expressionStrength:1,faceChannels:channels}:state;
+      facial?.apply(look,time);
+      if(detail&&kit.sampleRoomFace){
+        const sampled=kit.sampleRoomFace(look).values;
+        for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];
+      }
+      fabric?.finish(state,t,dt,readings);
     }finally{
       if(fabric){
         model.matrixWorldAutoUpdate=auto;

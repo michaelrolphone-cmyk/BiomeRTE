@@ -1,0 +1,449 @@
+"""Optional private Wi-Fi access for the room owner on macOS.
+
+Start the room first. Run python3 lan.py for this session or add --install
+to start on login. Use --uninstall to remove only this LaunchAgent.
+Installation pins the interface, subnet, router and Bonjour host. The
+listener follows DHCP address changes only on that same trusted network.
+Browse to https://<Mac Bonjour name>.local:18766 on the same subnet.
+The self-signed leaf is in data/lan/room.crt. Check its --fingerprint output
+against the Mac over an independent trusted channel before entering the
+room's private access key. If the browser cannot verify the fingerprint,
+use a trusted local tunnel instead. Recheck after a DHCP or hostname change.
+The proxy never installs a CA, opens the firewall, or registers public DNS.
+"""
+import argparse
+import json
+import secrets
+import time
+import hashlib
+import hmac
+import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+
+DATA = Path.home() / '.local/share/biome-room/data'
+LABEL = 'org.biomerte.room-lan'
+PORT = 18766
+UPSTREAM = ('127.0.0.1', 18765)
+PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css','/gallery.js','/optics.js',
+          '/motion.js','/hands.js','/objects.json','/garments.js','/fit.js','/brush.js'}
+GET = {'/api/play-terms', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
+POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control',
+        '/api/observer','/api/fabric','/api/style','/api/memory'}
+
+
+def local_interface(ip, mask):
+    interface = ipaddress.IPv4Interface((ip, mask))
+    if not any(interface.network.subnet_of(n) for n in PRIVATE):
+        raise ValueError('Private IPv4 required')
+    return interface
+
+
+def output(*args):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=10, text=True).strip()
+
+
+def discover(expected_interface=None, *, original_ip=None):
+    route = output('/sbin/route', '-n', 'get', 'default')
+    match = re.search(r'^\s*interface:\s*(en[0-9]+)\s*$', route, re.M)
+    if not match:
+        raise ValueError('No primary Ethernet or Wi-Fi interface')
+    interface = match[1]
+    if expected_interface and interface != expected_interface:
+        raise ValueError('Unexpected default interface')
+    ip = output('/usr/sbin/ipconfig', 'getifaddr', interface)
+    config = output('/sbin/ifconfig', interface)
+    mask = re.search(r'\binet ' + re.escape(ip) + r'\s+netmask (0x[0-9a-fA-F]+)', config)
+    if not mask:
+        raise ValueError('No netmask')
+    name = output('/usr/sbin/scutil', '--get', 'LocalHostName').lower()
+    if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', name):
+        raise ValueError('Invalid Bonjour hostname')
+    address = local_interface(ip, str(ipaddress.IPv4Address(int(mask[1], 16))))
+    gateway = re.search(r'^\s*gateway:\s*([.0-9]+)\s*$', route, re.M)
+    if not gateway or ipaddress.IPv4Address(gateway[1]) not in address.network:
+        raise ValueError('No local IPv4 gateway')
+    arp = output('/usr/sbin/arp', '-n', gateway[1])
+    mac = re.search(r' at ((?:[0-9a-f]{1,2}:){5}[0-9a-f]{1,2}) on ' + interface + r'\b', arp, re.I)
+    if not mac:
+        raise ValueError('No active gateway')
+    original = address
+    if original_ip is not None:
+        original = ipaddress.IPv4Interface((original_ip, address.network.prefixlen))
+        if original.network != address.network:
+            raise ValueError('Wi-Fi subnet changed')
+    identity = f'{interface} {original} {gateway[1]} {mac[1].lower()} {name}'
+    return address, name + '.local', hashlib.sha256(identity.encode()).hexdigest()
+
+
+def pinned_network(data, pin, interface=None):
+    """Verify the original pin even after a lease renewal. Never learn a new router."""
+    current = discover(interface)
+    address, name, active_pin = current
+    baseline = data/'lan'/'network.json'
+    if active_pin == pin:
+        original_ip = str(address.ip)
+    else:
+        saved = json.loads(baseline.read_bytes()) if baseline.is_file() else {}
+        if saved.get('pin') == pin:
+            original_ip = saved['ip']
+        else:
+            # Existing installations recorded the old address in the TLS
+            # identity. It is only a candidate. The pinned digest must match.
+            identity = (data/'lan'/'identity').read_text()
+            if not identity.startswith(f'DNS:{name},IP:'):
+                raise ValueError('Wi-Fi hostname changed')
+            original_ip = identity.split('IP:', 1)[1]
+        check = discover(interface, original_ip=original_ip)
+        if check[:2] != current[:2] or not hmac.compare_digest(check[2], pin):
+            raise ValueError('Wi-Fi network pin changed')
+    # Persist before certificate renewal replaces the previous IP address.
+    record = dict(pin=pin, ip=original_ip)
+    if not baseline.exists() or json.loads(baseline.read_bytes()) != record:
+        save_auth(baseline.parent, baseline.name, record)
+    return current
+
+
+def check_key(data):
+    path = data / 'owner.token'
+    if path.is_symlink() or path.stat().st_mode & 0o077:
+        raise ValueError('Owner token permissions')
+    key = path.read_bytes().strip()
+    if not re.fullmatch(rb'[a-zA-Z0-9_-]{24,256}', key):
+        raise ValueError('Owner token unavailable')
+    return b'Bearer ' + key
+
+
+def certificate(directory, ip, name):
+    """Issue a server-only leaf for this address and keep its key private."""
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.is_symlink() or directory.stat().st_mode & 0o077:
+        raise ValueError('Private directory required')
+    cert, key = directory/'room.crt', directory/'room.key'
+    identity = f'DNS:{name},IP:{ip}'
+    record = directory/'identity'
+    openssl = '/usr/bin/openssl'
+    if (cert.is_file() and key.is_file() and record.is_file()
+            and record.read_text() == identity and not key.stat().st_mode & 0o077
+            and subprocess.run([openssl, 'x509', '-in', cert, '-noout', '-checkend', '86400'],
+                               capture_output=True, timeout=10).returncode == 0):
+        return cert, key
+    with tempfile.TemporaryDirectory(dir=directory) as td:
+        tmp = Path(td)
+        config = tmp/'tls.cnf'
+        config.write_text(f"""[req]
+distinguished_name=dn
+prompt=no
+x509_extensions=server
+[dn]
+CN=Biome room owner
+[server]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName={identity}
+""")
+        subprocess.run([openssl, 'req', '-x509', '-sha256', '-newkey', 'rsa:2048',
+                        '-nodes', '-days', '365', '-config', config, '-out', tmp/cert.name,
+                        '-keyout', tmp/key.name], capture_output=True, check=True, timeout=30)
+        (tmp/key.name).chmod(0o600)
+        (tmp/record.name).write_text(identity)
+        for path in (key, cert, record):
+            os.replace(tmp/path.name, path)
+    return cert, key
+
+
+PAIR_LOCK = threading.Lock()
+
+
+def digest(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def save_auth(directory, name, value):
+    fd, path = tempfile.mkstemp(dir=directory)
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(value, stream)
+    os.replace(path, directory / name)
+
+
+def invite(data):
+    """Single-use pairing code. Only its digest is stored."""
+    code = secrets.token_hex(8)
+    save_auth(data / 'lan', 'invite.json', dict(hash=digest(code), until=time.time() + 48*3600))
+    return code
+
+
+def exchange(data, code):
+    folder = data / 'lan'
+    with PAIR_LOCK:
+        invitation = folder / 'invite.json'
+        if not invitation.is_file(): return None
+        grant = json.loads(invitation.read_bytes())
+        if time.time() > grant['until'] or not hmac.compare_digest(grant['hash'], digest(code)):
+            return None
+        invitation.unlink()
+        device = secrets.token_urlsafe(32)
+        save_auth(folder, 'paired.json', dict(hash=digest(device)))
+        return device
+
+
+def paired(data, value):
+    device = data / 'lan' / 'paired.json'
+    if not device.is_file() or not value.startswith('Bearer '): return False
+    return hmac.compare_digest(json.loads(device.read_bytes())['hash'], digest(value[7:]))
+
+
+def owner_route(verb, path):
+    """An explicit allowlist. A new loopback route always starts private."""
+    if verb == 'GET':
+        if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master))?)?',path):
+            return 'owner'
+        if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
+            return 'static'
+        if re.fullmatch(r'/api/memory(?:\?q=(?:[a-zA-Z0-9_.~+!*()-]|%[0-9a-fA-F]{2}){0,480})?',path):
+            return 'owner'
+        if path in GET or re.fullmatch(r'/api/image/[1-9][0-9]{0,18}|/model/(rose|sage|indigo)\.glb', path):
+            return 'owner'
+    if verb == 'POST' and path == '/api/pair': return 'pair'
+    if verb == 'POST' and (path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/retry',path)):
+        return 'owner'
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *args):
+        pass
+
+    def send_error(self, code, *args):
+        self.close_connection = True
+        self.send_response_only(code)
+        self.send_header('Connection', 'close')
+        self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        # Rejected POSTs can still have unread TLS body bytes. Finish the
+        # response before the socket closes, so clients get the status code.
+        self.connection.shutdown(socket.SHUT_WR)
+
+    def handle_expect_100(self):
+        self.send_error(417)
+        return False
+
+    def do_GET(self):
+        h = self.headers
+        host = h.get('Host', '').lower()
+        # A link from another app may navigate to the public login shell.
+        landing = self.command == 'GET' and self.path == '/' and h.get('Sec-Fetch-Mode') == 'navigate'
+        if (len(h.get_all('Host', [])) != 1 or host not in self.server.authorities
+                or any(origin.lower() != 'https://' + host for origin in h.get_all('Origin', []))
+                or (not landing and h.get('Sec-Fetch-Site') == 'cross-site')):
+            return self.send_error(403)
+        route = owner_route(self.command, self.path)
+        if route is None or self.requestline.split()[1] != self.path:
+            return self.send_error(404)
+        headers = {}
+        if route == 'owner':
+            try:
+                auth = check_key(self.server.data)
+            except (OSError, ValueError):
+                return self.send_error(503)
+            if (len(h.get_all('Authorization', [])) != 1
+                    or not (hmac.compare_digest(h['Authorization'].encode('latin-1'), auth)
+                            or paired(self.server.data, h['Authorization']))):
+                return self.send_error(401)
+            headers['Authorization'] = auth
+        size = h.get('Content-Length', '0')
+        if ('Transfer-Encoding' in h or len(h.get_all('Content-Length', [])) > 1
+                or not re.fullmatch('[0-9]{1,5}', size)):
+            return self.send_error(400)
+        size = int(size)
+        if self.command == 'POST':
+            if not 0 < size <= (65536 if self.path=='/api/style' else 16384):
+                return self.send_error(413)
+            headers['Content-Type'] = 'application/json'
+        elif size:
+            return self.send_error(400)
+        body = self.rfile.read(size) if size else None
+        if size and len(body) != size:
+            return self.send_error(400)
+        if route == 'pair':
+            if size > 100 or h.get('Content-Type') != 'application/json': return self.send_error(400)
+            try: code = json.loads(body)['code']
+            except (TypeError, KeyError, ValueError): return self.send_error(400)
+            if not isinstance(code, str): return self.send_error(400)
+            device = exchange(self.server.data, code)
+            if not device: return self.send_error(401)
+            result = json.dumps(dict(key=device)).encode()
+            self.send_response_only(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(result)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(result)
+            return
+        if self.path=='/model/portrait.gz' or self.path.endswith('/master'):
+            self.connection.settimeout(90)
+        upstream = http.client.HTTPConnection(*UPSTREAM, timeout=10)
+        started = False
+        try:
+            upstream.request(self.command, self.path, body, headers)
+            response = upstream.getresponse()
+            if response.status != 200:
+                return self.send_error(response.status if response.status in (401, 403, 404, 409, 503) else 502)
+            if response.length is None:
+                return self.send_error(502)
+            self.send_response_only(200)
+            started = True
+            for name in ('Content-Type', 'Content-Length', 'Content-Security-Policy', 'X-View',
+                         'X-Observer','X-Observer-Pose'):
+                if name in response.headers:
+                    self.send_header(name, response.headers[name])
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            shutil.copyfileobj(response, self.wfile)
+            if response.length:
+                self.close_connection = True
+        except (OSError, http.client.HTTPException):
+            if not started:
+                return self.send_error(502)
+            self.close_connection = True
+        finally:
+            upstream.close()
+
+    do_POST = do_GET
+
+
+class OwnerServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 32
+    last_check = 0
+    moved = False
+
+    def service_actions(self):
+        # launchd restarts the enrolled listener on a new lease. Existing
+        # per-connection checks still reject a changed network immediately.
+        if not self.network.is_private or self.network.is_loopback:
+            return
+        now = time.monotonic()
+        if now - self.last_check < 10:
+            return
+        self.last_check = now
+        try:
+            if discover()[2] != self.pin and not self.moved:
+                self.moved = True
+                threading.Thread(target=self.shutdown, daemon=True).start()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+
+    def __init__(self, data, interface, name, pin):
+        check_key(data)
+        self.pin = pin
+        self.data = data
+        self.network = interface.network
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(*certificate(data/'lan', interface.ip, name))
+        self.capacity = threading.BoundedSemaphore(24)
+        super().__init__((str(interface.ip), PORT), Handler)
+        self.authorities = {f'{interface.ip}:{self.server_port}', f'{name}:{self.server_port}'}
+
+    def verify_request(self, request, address):
+        return ipaddress.IPv4Address(address[0]) in self.network and self.capacity.acquire(False)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            request.settimeout(10)
+            with self.context.wrap_socket(request, server_side=True) as tls:
+                # Recheck on each new connection even if the same LAN IP is reused.
+                if discover()[2] != self.pin:
+                    return
+                self.finish_request(tls, client_address)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        finally:
+            request.close()
+            self.capacity.release()
+
+    def handle_error(self, *args):
+        pass
+
+
+def launch_agent(remove, interface):
+    plist = Path.home()/'Library/LaunchAgents'/(LABEL + '.plist')
+    domain = f'gui/{os.getuid()}'
+    if remove:
+        if subprocess.run(['/bin/launchctl', 'print', domain + '/' + LABEL], capture_output=True).returncode == 0:
+            subprocess.run(['/bin/launchctl', 'bootout', domain + '/' + LABEL], check=True, capture_output=True)
+        plist.unlink(missing_ok=True)
+        return
+    check_key(DATA)
+    address, name, pin = discover(interface)
+    certificate(DATA/'lan', address.ip, name)
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    with plist.open('xb') as f:
+        plistlib.dump(dict(Label=LABEL, RunAtLoad=True, KeepAlive=True, ThrottleInterval=30,
+                           ProgramArguments=[sys.executable, str(Path(__file__).resolve()), '--pin', pin]), f)
+    try:
+        subprocess.run(['/bin/launchctl', 'bootstrap', domain, plist], check=True, capture_output=True)
+    except Exception:
+        plist.unlink()
+        raise
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--invite', action='store_true')
+    mode.add_argument('--revoke', action='store_true')
+    mode.add_argument('--install', action='store_true')
+    mode.add_argument('--uninstall', action='store_true')
+    mode.add_argument('--fingerprint', action='store_true')
+    mode.add_argument('--pin', help=argparse.SUPPRESS)
+    parser.add_argument('--interface', help='require this Ethernet or Wi-Fi interface to own the default route')
+    args = parser.parse_args()
+    if args.invite:
+        print(invite(DATA))
+        return
+    if args.revoke:
+        for name in ['invite.json', 'paired.json']:
+            (DATA/'lan'/name).unlink(missing_ok=True)
+        return
+    if args.fingerprint:
+        der = ssl.PEM_cert_to_DER_cert((DATA/'lan/room.crt').read_text())
+        print(hashlib.sha256(der).digest().hex(':').upper())
+        return
+    if args.install or args.uninstall:
+        launch_agent(args.uninstall, args.interface)
+        return
+    address, name, pin = (pinned_network(DATA, args.pin, args.interface)
+                          if args.pin else discover(args.interface))
+    with OwnerServer(DATA, address, name, pin) as server:
+        server.serve_forever()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except Exception:
+        sys.exit('Owner HTTPS unavailable. Check the local room, Wi-Fi, permissions and port availability.')
