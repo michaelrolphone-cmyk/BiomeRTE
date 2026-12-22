@@ -269,9 +269,9 @@ class ConversationViewTest(unittest.TestCase):
         obs=dict(purpose=g,available=dict(phone=['tap','type','back'],wait=[]),phoneHeld=True,
                  phoneTask=dict(request=7,status='active',mode='general',requestText='Reply to friend'),
                  externalConversation=view,android=u,ownerReadThrough=7)
-        proposed=dict(change='continue',goal='Reply to friend',steps=['Type a reply'],tests=['Reply delivered'],checks=[],result='proceed',gap='',next='phone')
+        proposed=dict(change='continue',goal='Reply to friend',steps=['Type a reply'],tests=['Reply delivered'],checks=[],result='proceed',gap='',next='phone',operation='phone/type',controlIndex=-1)
         cfg=dict(model='local',slot=False,vision=True,personality='')
-        with patch.object(brain,'_complete',side_effect=[proposed,dict(approve=True,condition='Focused editor')]) as calls:
+        with patch.object(brain,'_complete',side_effect=[proposed,dict(approve=True,condition='Focused editor',operation='phone/type',controlIndex=-1)]) as calls:
             _,ok,_=brain.deliberate(cfg,obs,None,None,b'fake_png')
             self.assertTrue(ok)
         for call in calls.call_args_list:

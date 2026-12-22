@@ -143,8 +143,8 @@ class GeneralAndroid(unittest.TestCase):
                  phoneTask=dict(request=7,status='active',mode='general'),phoneHeld=True,
                  android=screen(pkg,[node('Friend A'),node('Message',800,True,True)]),
                  routine=True,routineParkable=True)
-        p=dict(change='continue',goal='Click an intermediate button',tests=['Reply delivered'],steps=['Tap the message field'],checks=[],result='proceed',gap='',next='phone')
-        with patch.object(brain,'_complete',side_effect=[p,dict(approve=True,condition='Screen')]) as call:
+        p=dict(change='continue',goal='Click an intermediate button',tests=['Reply delivered'],steps=['Tap the message field'],checks=[],result='proceed',gap='',next='phone',operation='phone/tap',controlIndex=1)
+        with patch.object(brain,'_complete',side_effect=[p,dict(approve=True,condition='Screen',operation='phone/tap',controlIndex=1)]) as call:
             proposed,ok,_=brain.deliberate(dict(model='local',slot=False,vision=True),obs,None,None,b'fake_png')
         self.assertTrue(ok);self.assertEqual(proposed['goal'],'Reply to friend')
         body=call.call_args_list[0].args[0]
@@ -395,9 +395,9 @@ class GeneralAndroid(unittest.TestCase):
                  phoneTask=task,composerState=tasks.composer_state(task,u,'Reply to friend'),
                  phoneHeld=True,android=u,ownerReadThrough=7)
         proposal=dict(change='continue',goal='Reply to friend',tests=['Reply delivered'],steps=['Rewrite draft'],checks=[],
-                      next='phone',gap='',result='proceed',recoveryVerb='replace')
+                      next='phone',gap='',result='proceed',recoveryVerb='replace',operation='phone/replace',controlIndex=-1)
         cfg=dict(model='local',slot=False,vision=True,personality='')
-        with patch.object(brain,'_complete',side_effect=[proposal,dict(approve=True,condition='Rewrite',recoveryVerb='replace')]) as call:
+        with patch.object(brain,'_complete',side_effect=[proposal,dict(approve=True,condition='Rewrite',recoveryVerb='replace',operation='phone/replace',controlIndex=-1)]) as call:
             p,ok,c=brain.deliberate(cfg,obs,None,None,b'fake_png')
         self.assertTrue(ok)
         spec=call.call_args_list[0].args[0]['response_format']['json_schema']['schema']
@@ -413,9 +413,102 @@ class GeneralAndroid(unittest.TestCase):
         with patch.object(brain,'_complete',return_value=dict(action='phone',target='replace',intent='New reply',text='Nice to meet you')) as call:
             a=brain.choose(cfg,obs,screen=b'fake_png')
         spec=call.call_args.args[0]['response_format']['json_schema']['schema']
-        self.assertEqual(spec['properties']['target']['enum'],['','replace'])
+        self.assertEqual(spec['properties']['target']['enum'],['replace'])
         self.assertEqual(a['input'],{'text':'Nice to meet you'})
         self.assertEqual(a['target'],'replace')
+
+    def test_plan_operation_and_independent_review_require_agreement(self):
+        for pkg in ('org.example.chat','org.example.notes','org.example.calendar'):
+            g=dict(purpose.fresh(),goal='Use current app',ids=[7],instructions=['Use current app'],
+                   assignment=dict(goal='Use current app',ids=[7]),tests=['Observed result'])
+            u=screen(pkg,[node('Thread',80),node('Draft',800,True,True),node('Send',850,x=930)])
+            task=dict(request=7,status='active',mode='general',requestText='Use current app')
+            obs=dict(purpose=g,available=dict(phone=['tap','type','back'],memory=['recall','save'],wait=[]),
+                     phoneTask=task,android=u,phoneHeld=True,ownerReadThrough=7)
+            cfg=dict(model='local',slot=False,vision=True,personality='')
+            proposal=dict(change='continue',goal='Use current app',steps=['Tap visible control'],
+                          tests=['Observed result'],checks=[],result='proceed',gap='',next='phone',
+                          operation='phone/tap',controlIndex=2)
+            # Historical bug: immediate tap with memory selected.
+            mismatch=dict(proposal,next='memory')
+            with patch.object(brain,'_complete',return_value=mismatch) as call:
+                _,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')
+            self.assertFalse(ok)
+            self.assertEqual(call.call_count,1)
+            # Reviewer must select an operation and control independently; its
+            # approval boolean cannot override an inconsistent selection.
+            for review in (dict(approve=True,condition='Tap it',operation='memory/recall',controlIndex=-1),
+                           dict(approve=True,condition='Tap different control',operation='phone/tap',controlIndex=0)):
+                with patch.object(brain,'_complete',side_effect=[proposal.copy(),review]):
+                    _,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')
+                self.assertFalse(ok)
+            review=dict(approve=True,condition='Tap visible control',operation='phone/tap',controlIndex=2)
+            with patch.object(brain,'_complete',side_effect=[proposal.copy(),review]):
+                p,ok,c=brain.deliberate(cfg,obs,None,None,b'frame')
+            self.assertTrue(ok)
+            state=dict(purpose=g,phoneTask=task);purpose.apply(state,p,c,1)
+            self.assertEqual(state['purpose']['checkedOperation'],'phone/tap')
+            obs['purpose']=state['purpose']
+            # Even if the small model violates constrained JSON, no unrelated
+            # typing, action substitution, or tap of another control executes.
+            for invalid in (dict(action='phone',target='type',text='I',intent='Type'),
+                            dict(action='phone',target='tap',text='',intent='Tap other',input=dict(x=300,y=80))):
+                with patch.object(brain,'_complete',return_value=invalid),self.assertRaises(ValueError):
+                    brain.choose(cfg,obs,screen=b'frame')
+            actual=dict(action='phone',target='tap',text='',intent='Tap',input=dict(x=930,y=850))
+            with patch.object(brain,'_complete',return_value=actual) as call:
+                self.assertEqual(brain.choose(cfg,obs,screen=b'frame'),actual)
+            self.assertEqual(call.call_args.args[0]['response_format']['json_schema']['schema']['properties']['target']['enum'],['tap'])
+
+    def test_memory_barrier_survives_restart_and_requires_reconciled_device_change(self):
+        pkg='org.example.chat'
+        g=dict(purpose.fresh(),goal='Watch received media',ids=[7],instructions=['Watch received media'],
+               assignment=dict(goal='Watch received media',ids=[7]),tests=['Observed video'])
+        t=dict(request=7,status='active',mode='general',requestText='Watch received media')
+        u=screen(pkg,[node('Selected attachment',400),node('Message',800,True,True)])
+        before=tasks.fingerprint(u)
+        purpose.mark_device_memory(g,t,before)
+        g=json.loads(json.dumps(g))
+        t=json.loads(json.dumps(t))
+        self.assertTrue(purpose.recall_blocked(g,t,before))
+        # Screen churn or input ack without a reconciled result does not unlock.
+        changed=screen(pkg,[node('Playing',400)])
+        after=tasks.fingerprint(changed)
+        self.assertTrue(purpose.recall_blocked(g,t,after))
+        t['proof']=dict(id='new-input')
+        self.assertTrue(purpose.recall_blocked(g,t,after))
+        t.pop('proof')
+        t['lastObservedChange']=dict(operation='new-input',before=before,after=after)
+        self.assertFalse(purpose.recall_blocked(g,t,after))
+        purpose.mark_device_memory(g,t,after)
+        self.assertTrue(purpose.recall_blocked(g,t,after))
+        # A new request can independently consult preferences.
+        self.assertFalse(purpose.recall_blocked(g,dict(t,request=8),after))
+        # A remembered claim cannot count as actual external progress.
+        g['phase']='act';g['next']='memory'
+        state=dict(purpose=g,phoneTask=t,time=1,last='Found notebook note')
+        purpose.finished(state,dict(action='memory',target='recall'),None)
+        self.assertEqual(g['attempts'],0)
+        self.assertFalse(g['verified'])
+        obs=dict(purpose=dict(g,phase='plan',trace=[dict(action='memory recall',status='observed')]),
+                 available=dict(phone=['tap','back'],memory=['recall','save']),phoneTask=t,
+                 android=changed,phoneHeld=True,ownerReadThrough=7,
+                 memories=[dict(kind='episode',title='I watched it',note='Invented playback'),
+                           dict(kind='preference',title='Music she likes',note='Disco')])
+        cfg=dict(model='local',slot=False,vision=True,personality='')
+        proposed=dict(change='continue',goal='Watch received media',tests=['Observed video'],steps=['Inspect the player'],
+                      checks=[],result='proceed',gap='',next='phone',operation='phone/tap',controlIndex=-1)
+        reviewed=dict(approve=True,condition='Inspect player',operation='phone/tap',controlIndex=-1)
+        with patch.object(brain,'_complete',side_effect=[proposed,reviewed]) as call:
+            output,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')
+        self.assertTrue(ok)
+        spec=call.call_args_list[0].args[0]['response_format']['json_schema']['schema']
+        self.assertNotIn('memory',spec['properties']['next']['enum'])
+        context=json.loads(call.call_args_list[0].args[0]['messages'][1]['content'][0]['text'])
+        self.assertIn('memoryBarrier',context)
+        self.assertIn('notebook context',context['memories'][0]['evidence'])
+        self.assertEqual(context['memories'][0]['title'],'Music she likes')
+        self.assertFalse(g['verified'])
 
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):

@@ -268,11 +268,11 @@ def restore(w):
     recover_assignment(w,w.s.get('purpose'))
     g=w.s.get('purpose') or {}
     t=w.s.get('phoneTask') or {}
-    if t.get('mode')=='general' and g.get('assignment') and not g.get('closed') and g.get('planContextVersion')!=3:
+    if t.get('mode')=='general' and g.get('assignment') and not g.get('closed') and g.get('planContextVersion')!=4:
         # An actuator must never execute a plan approved under the old context.
         g['retiredPlan']={k:g[k] for k in ('steps','next','gap','condition','checks') if k in g}
-        for k in ('steps','next','gap','condition','checks','failedStep','opportunity'):g.pop(k,None)
-        g.update(phase='plan',planContextVersion=3,revision=g.get('revision',0)+1)
+        for k in ('steps','next','gap','condition','checks','failedStep','opportunity','checkedOperation','checkedControl'):g.pop(k,None)
+        g.update(phase='plan',planContextVersion=4,revision=g.get('revision',0)+1)
 
 
 def read(s,ident,anchor=None):
@@ -415,9 +415,45 @@ def attempt_key(s,d):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def phone_bound(g,t):
+    return bool(t and not t.get('viewer') and not g.get('closed') and
+                t.get('request') in g.get('ids',[]) and
+                t.get('status') in ('active','blocked','retrying','waiting'))
+
+
+def recall_blocked(g,t,screen):
+    # A new frame, clock tick, different query or paraphrase cannot supply
+    # new external evidence. A later actual device attempt must have a
+    # reconciled, changed observation (not just an accepted input).
+    gate=g.get('deviceMemoryGate') or {}
+    if not gate or gate.get('request')!=t.get('request'):return False
+    if not screen or t.get('proof'):return True
+    observed=t.get('lastObservedChange') or {}
+    return not (observed.get('operation') and observed['operation']!=gate.get('operation')
+                and observed.get('before')!=observed.get('after') and observed.get('after')==screen
+                and screen!=gate.get('screen'))
+
+
+def mark_device_memory(g,t,screen):
+    if phone_bound(g,t) and t.get('mode')=='general':
+        g['deviceMemoryGate']=dict(request=t['request'],screen=screen,
+            operation=(t.get('lastObservedChange') or {}).get('operation'))
+
+
+def checked_operation(g,action,target):
+    op=g.get('checkedOperation','')
+    if op.startswith(('phone/','memory/')) and (str(action)+'/'+str(target))!=op:
+        raise ValueError('Actual operation differs from the reviewed operation. Replan from the current observation.')
+
+
 def guard(s,d,a):
     g=s.get('purpose') or {}
     if g.get('phase')!='act':return
+    # Owner intake and independent room housekeeping can interrupt a
+    # plan. Only its external capability operations are bound here;
+    # the model actuator checks the whole reviewed operation as well.
+    if a.get('action') in ('phone','memory'):
+        checked_operation(g,a.get('action'),a.get('target'))
     key=attempt_key(s,d)
     if not key:return
     if g.get('opportunity') and d.get('action')==g['opportunity']['next']:
@@ -449,7 +485,10 @@ def finished(s,a,error):
     # A gesture in a checked routine is internal. Its adapter reports the verified
     # outcome separately, including uncertainty at a submission boundary.
     if a['action']=='phone' and (s.get('phoneTask') or {}).get('routine'):return
-    record(s,a['action']+' · '+str(s['last']),a['action'] not in ('phone','wait','look'))
+    progress=a['action'] not in ('phone','wait','look')
+    if a['action']=='memory' and phone_bound(g,s.get('phoneTask') or {}):
+        progress=False  # notebook access is not progress on an external effect
+    record(s,a['action']+' · '+str(s['last']),progress)
 
 
 def output(w,data,goal,vision):
@@ -628,7 +667,10 @@ def apply(s,p,condition,now,book=None):
     if t.get('status')=='active' and p['next'] in ('phone','phone_result','device_routine','feed_choice'):
         # Start the controller's idle window at handoff, not at intake.
         t['updated']=now
-    g.pop('recoveryVerb',None)
+    for key in ('checkedOperation','checkedControl','recoveryVerb'):g.pop(key,None)
+    if p.get('checkedOperation'):
+        g['checkedOperation']=p['checkedOperation']
+        if p.get('checkedControl'):g['checkedControl']=p['checkedControl']
     if p['next']=='phone' and p.get('recoveryVerb'):
         g['recoveryVerb']=p['recoveryVerb']
     g.update(phase='act',tests=p['tests'],steps=p['steps'],next=p['next'],gap=p['gap'])

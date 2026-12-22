@@ -872,7 +872,12 @@ def inspect(t,ui,now):
         same=view==proof['before']
         if same and now-proof['at']<.8:return False
         verb=proof['verb']
-        if t.get('mode')=='general':inspect_observation(t,proof,ui)
+        if t.get('mode')=='general':
+            inspect_observation(t,proof,ui)
+            if not same:
+                # A new actual post-input observation, not a command ack,
+                # frame tick, memory entry or synthetic retry.
+                t['lastObservedChange']=dict(operation=proof['id'],before=proof['before'],after=view)
         observe_route(t,proof,view)
         t['stalled']=t.get('stalled',0)+1 if same else 0
         trace=t.setdefault('trace',[])

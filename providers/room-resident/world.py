@@ -812,6 +812,18 @@ class World:
             if s['activity'] or s['paused']: raise ValueError('busy')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
             purpose.guard(s,d,a)
+            g=s.get('purpose') or {}
+            current_task=s.get('phoneTask') or {}
+            if a['action']=='memory' and purpose.phone_bound(g,current_task) and current_task.get('mode')=='general':
+                ui=self.device.current(now)
+                memory_screen=tasks.fingerprint(ui) if ui and not ui.get('sensitive') else ''
+                if purpose.recall_blocked(g,current_task,memory_screen):
+                    raise ValueError('Observe a changed device result before another memory operation.')
+            else:memory_screen=None
+            if a['action']=='phone' and g.get('phase')=='act' and g.get('checkedControl'):
+                hit=android.control(self.device.current(now) or {},a['target'],a['input'])
+                if not hit or any(hit.get(k)!=v for k,v in g['checkedControl'].items()):
+                    raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='prefer_fit':
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
@@ -872,6 +884,7 @@ class World:
             # Phone outcomes are recorded from the receipt in tasks.learn.
             note=None if a['action'] in ('phone','phone_result') else self.vault.apply(d,now)
             if note: a['noteResult']=note
+            if memory_screen is not None:purpose.mark_device_memory(g,current_task,memory_screen)
             if a['action']=='pose' and d.get('limitedAxes'):
                 a['limitedPose']=True
             if a['action']=='move_object' and isinstance(d.get('destination'),str):
