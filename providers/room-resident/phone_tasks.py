@@ -408,22 +408,84 @@ def editor_mismatch(t,ui,message):
     return ''
 
 
+def focused_editor(ui):
+    fields=[n for n in ui.get('nodes',[]) if n.get('editable') and n.get('focused')]
+    return fields[0] if len(fields)==1 else None
+
+
+def editor_empty(field):
+    return (not field.get('label','').strip() or field.get('textUnits')==0 or
+            bool(field.get('hint') and field['label'].casefold()==field['hint'].casefold()))
+
+
+def composer_anchors(ui):
+    # Bind the draft to a stable toolbar, not the scrolling timeline or
+    # expanding keyboard. Require same package and exact header anchors.
+    return thread_anchors(dict(ui,nodes=[n for n in ui.get('nodes',[]) if n.get('y',1000)<145]))
+
+
+def binding_matches(t,ui,field):
+    b=t.get('composerBinding') or {}
+    return (b.get('package')==ui.get('package') and b.get('request')==t.get('request') and
+            b.get('key')==label_hash(field.get('label','')) and b.get('anchors') and
+            b['anchors']==composer_anchors(ui))
+
+
+def composer_state(t,ui,message):
+    if not ui or ui.get('sensitive') or t.get('mode')!='general' or not android.communication_request(message):return {}
+    field=focused_editor(ui)
+    if not field:return {}
+    text=field.get('label','')
+    # Submission controls are context, not permission. Only use a visible
+    # near-composer action to avoid mistaking a placeholder for real text
+    # when the accessibility bridge did not expose text size or hint.
+    submissions=[dict(label=n['label'],x=n['x'],y=n['y']) for n in ui.get('nodes',[])
+                 if not n.get('editable') and abs(n.get('y',1000)-field['y'])<=100
+                 and re.search(r'\b(?:send|submit|publish|post)\b',n.get('label',''),re.I)]
+    stale=t.get('staleComposer') or {}
+    same_stale=(stale.get('package')==ui['package'] and stale.get('key')==label_hash(text))
+    if editor_empty(field):status='empty'
+    elif binding_matches(t,ui,field):status='bound'
+    elif same_stale or submissions or field.get('textUnits',0)>0:status='unbound'
+    else:status='unconfirmed'
+    choices=['replace','delete','back','home','recent','open','tap','hold','swipe']
+    available=android.targets(ui) if 'sensitive' in ui and 'internet' in ui and 'apps' in ui and 'catalog' in ui else choices
+    return dict(status=status,text=text,canReplace=bool(ui.get('canReplace')),submitControls=submissions,
+        recoveryVerbs=[v for v in choices if v in available],
+        instruction=('Existing text is not a reply composed and verified for this assignment. Choose a fresh meaningful reply '
+                     'and replace the entire draft if supported, or clear/leave it and inspect. Do not append or submit it.' if status=='unbound'
+                     else 'Use type to add characters to the focused editor, replace to rewrite the whole draft; inspect exact text before submitting.'))
+
+
 def stale_submission(t,a,ui,message):
-    if t.get('mode')!='general' or not android.communication_request(message):return False
+    state=composer_state(t,ui,message)
+    if not state or state['status']=='empty' or state['status']=='bound':return False
+    # A placeholder with no submission affordance remains unconfirmed, but
+    # an actual send cannot inherit authority from any earlier issued keystroke.
     if a['target'] not in ('tap','enter'):return False
-    fields=[n for n in ui.get('nodes',[]) if n.get('editable') and n.get('focused')
-            and (n.get('textUnits',0)>0 if 'textUnits' in n else n.get('label','').strip() and
-                 n.get('label','').casefold()!=n.get('hint','').casefold())]
-    if not fields:return False
+    field=focused_editor(ui)
     hit=android.control(ui,a['target'],a['input'])
-    if hit and hit.get('editable'):return False  # selecting the composer is not submission
+    if hit and hit.get('editable') and a['target']=='tap':return False
     if a['target']=='tap' and hit and not android.CONFIRM.search(hit['label']):return False
-    if a['target']=='tap' and not hit and not any(abs(n['y']-a['input']['y'])<125 for n in fields):return False
-    observed=t.get('draftObservation') or {}
-    if observed.get('package')==ui['package'] and any(label_hash(n['label'])==observed.get('key') for n in fields):return False
-    issued=t.get('typedInAssignment') or {}
-    if issued.get('package')==ui['package'] and issued.get('request')==t.get('request'):return False
+    if a['target']=='tap' and not hit and abs(field['y']-a['input']['y'])>=125:return False
     return True
+
+
+def remember_stale_composer(t,ui):
+    field=focused_editor(ui)
+    if field:t['staleComposer']=dict(package=ui['package'],key=label_hash(field.get('label','')))
+    t.pop('typedInAssignment',None)
+    t.pop('composerBinding',None)
+
+
+def stale_typing(t,a,ui,message):
+    state=composer_state(t,ui,message)
+    if not state or a['target']!='type':return ''
+    if state['status']=='unbound':
+        return 'Existing draft is unbound. Choose a fresh reply and replace it, clear it or leave the editor; do not append text.'
+    if state['status']=='bound' and label_hash(a['input'].get('text',''))==label_hash(state['text']):
+        return 'That text is already in the editor. Do not append a duplicate; replace it to revise or inspect before sending.'
+    return ''
 
 
 def prepare_observation(t,a,ui):
@@ -432,15 +494,28 @@ def prepare_observation(t,a,ui):
     if verb in ('type','replace'):
         a['typedPackage']=ui['package']
         text=a['input'].get('text','')
+        current=focused_editor(ui)
+        # Type adds to a known verified draft; replace is exact. For a blank or
+        # unconfirmed editor, only exact fresh input readback binds it.
+        if verb=='type' and current and binding_matches(t,ui,current):
+            text=current['label']+text
+        t.pop('composerBinding',None);t.pop('draftObservation',None)
+        t.pop('typedInAssignment',None)
         if text and len(text)<=100:
             key=label_hash(text)
             a['deviceObservation']=dict(kind='draft',package=ui['package'],key=key,
+                request=t.get('request'),composerAnchors=composer_anchors(ui),
                 before=occurrences(ui,key,False),anchors=thread_anchors(ui))
     elif verb in ('tap','enter') and t.get('draftObservation'):
         draft=t['draftObservation']
         if (draft['package']==ui['package'] and occurrences(ui,draft['key'],True)
                 and draft['anchors'] and draft['anchors']==thread_anchors(ui)):
-            a['deviceObservation']=dict(draft,kind='submission',before=occurrences(ui,draft['key'],False))
+            hit=android.control(ui,verb,a['input'])
+            # A focus tap is not a submission. Preserve a bound draft.
+            if not (verb=='tap' and hit and (hit.get('editable') or not android.CONFIRM.search(hit['label']))):
+                a['deviceObservation']=dict(draft,kind='submission',before=occurrences(ui,draft['key'],False))
+    elif verb in ('back','home','open','recent','delete'):
+        t.pop('composerBinding',None);t.pop('draftObservation',None)
 
 
 def inspect_observation(t,proof,ui):
@@ -449,6 +524,14 @@ def inspect_observation(t,proof,ui):
     key=o['key'];anchors=set(o['anchors']) if o['anchors'] and o['anchors']==thread_anchors(ui) else set()
     if o['kind']=='draft':
         if occurrences(ui,key,True) and anchors:t['draftObservation']=dict(o)
+        field=focused_editor(ui)
+        header=o.get('composerAnchors') or []
+        if (field and not editor_empty(field) and label_hash(field['label'])==key and
+                o.get('request')==t.get('request') and header and header==composer_anchors(ui)):
+            t['composerBinding']=dict(package=ui['package'],request=t.get('request'),key=key,anchors=header)
+            t.pop('staleComposer',None)
+        elif field and not editor_empty(field):
+            remember_stale_composer(t,ui)
         return
     if o['kind']=='submission':
         if anchors and not occurrences(ui,key,True) and occurrences(ui,key,False)>o['before']:
@@ -457,6 +540,7 @@ def inspect_observation(t,proof,ui):
         elif not occurrences(ui,key,True):
             t['uncertainSubmission']=dict(key=key,package=ui['package'],anchors=sorted(anchors))
             t.pop('draftObservation',None)
+        t.pop('composerBinding',None)
 
 
 def begin(s,d,a,ui,now):
@@ -570,10 +654,11 @@ def finish(s,a,now,error):
         return True
     t['errors']=0
     if t.get('mode')=='general':
-        if verb in ('type','replace'):
-            t['typedInAssignment']=dict(package=a.get('typedPackage') or t.get('package',''),request=t.get('request'))
-        elif verb in ('tap','enter','back','home','open'):
-            t.pop('typedInAssignment',None)
+        # A successfully issued keystroke is not composition provenance.
+        # Only inspect_observation can bind the complete visible draft.
+        t.pop('typedInAssignment',None)
+        if verb in ('back','home','open','recent','delete'):
+            t.pop('composerBinding',None)
     if a.get('profileStep'):
         t['profile'].update(a['profileStep'])
     # Bind the next check to this exact gesture. A new image, foreground, or

@@ -190,7 +190,84 @@ class GeneralAndroid(unittest.TestCase):
         self.assertTrue(tasks.stale_submission(t,send,ui,'Reply to your friend'))
         self.assertFalse(tasks.stale_submission(t,dict(target='back',input={}),ui,'Reply to your friend'))
         t['typedInAssignment']=dict(package=ui['package'],request=7)
-        self.assertFalse(tasks.stale_submission(t,send,ui,'Reply to your friend'))
+        self.assertTrue(tasks.stale_submission(t,send,ui,'Reply to your friend'))  # issued input alone proves nothing
+
+    def test_unbound_draft_requires_explicit_replacement_and_readback(self):
+        for pkg in ('org.example.chat','com.example.forum','com.example.group'):
+            t=dict(mode='general',request=7,status='active')
+            def u(text,send=True):
+                nodes=[node('Friend A',80),node(text,800,True,True)]
+                if send:nodes.append(node('Send',850,x=930))
+                return screen(pkg,nodes)
+            old=u('Hr')
+            tap=dict(target='tap',input=dict(x=930,y=850))
+            self.assertEqual(tasks.composer_state(t,old,'Reply to your friend')['status'],'unbound')
+            self.assertTrue(tasks.stale_submission(t,tap,old,'Reply to your friend'))
+            self.assertTrue(tasks.stale_typing(t,dict(target='type',input={'text':'Hello'}),old,'Reply to your friend'))
+            self.assertFalse(tasks.stale_typing(t,dict(target='replace',input={'text':'Hello'}),old,'Reply to your friend'))
+            replace=dict(target='replace',input={'text':'Hello'})
+            tasks.prepare_observation(t,replace,old)
+            self.assertNotIn('composerBinding',t)  # accepted input has no authority
+            tasks.inspect_observation(t,dict(id='1',deviceObservation=replace['deviceObservation']),u('HrHello'))
+            self.assertTrue(tasks.stale_submission(t,tap,u('HrHello'),'Reply to your friend'))
+            self.assertEqual(tasks.composer_state(t,u('HrHello'),'Reply to your friend')['status'],'unbound')
+            tasks.prepare_observation(t,replace,u('HrHello'))
+            tasks.inspect_observation(t,dict(id='2',deviceObservation=replace['deviceObservation']),u('Hello'))
+            self.assertEqual(tasks.composer_state(t,u('Hello'),'Reply to your friend')['status'],'bound')
+            self.assertFalse(tasks.stale_submission(t,tap,u('Hello'),'Reply to your friend'))
+            self.assertTrue(tasks.stale_typing(t,dict(target='type',input={'text':'Hello'}),u('Hello'),'Reply to your friend'))
+            # A valid incremental edit of the bound complete text is allowed,
+            # and the newly visible result must exactly match expected append.
+            append=dict(target='type',input={'text':' there'})
+            self.assertFalse(tasks.stale_typing(t,append,u('Hello'),'Reply to your friend'))
+            tasks.prepare_observation(t,append,u('Hello'))
+            tasks.inspect_observation(t,dict(id='3',deviceObservation=append['deviceObservation']),u('Hello there'))
+            self.assertEqual(tasks.composer_state(t,u('Hello there'),'Reply to your friend')['status'],'bound')
+            self.assertFalse(tasks.stale_submission(t,tap,u('Hello there'),'Reply to your friend'))
+            other=screen(pkg,[node('Friend B',80),node('Hello there',800,True,True),node('Send',850,x=930)])
+            self.assertTrue(tasks.stale_submission(t,tap,other,'Reply to your friend'))
+
+    def test_placeholder_or_empty_editor_can_be_typed_but_not_assumed_sent(self):
+        pkg='org.example.chat';t=dict(mode='general',request=7,status='active')
+        u=screen(pkg,[node('Friend A',80),node('Placeholder',800,True,True)])
+        self.assertEqual(tasks.composer_state(t,u,'Reply to friend')['status'],'unconfirmed')
+        action=dict(target='type',input={'text':'Hi'})
+        self.assertFalse(tasks.stale_typing(t,action,u,'Reply to friend'))
+        tasks.prepare_observation(t,action,u)
+        filled=screen(pkg,[node('Friend A',80),node('Hi',800,True,True),node('Send',850,x=930)])
+        tasks.inspect_observation(t,dict(id='1',deviceObservation=action['deviceObservation']),filled)
+        self.assertEqual(tasks.composer_state(t,filled,'Reply to friend')['status'],'bound')
+        self.assertFalse(tasks.stale_submission(t,dict(target='tap',input=dict(x=930,y=850)),filled,'Reply to friend'))
+
+    def test_recovery_plan_selects_verb_and_actuator_cannot_substitute_send(self):
+        pkg='org.example.chat'
+        u=screen(pkg,[node('Friend A',80),node('Hr',800,True,True),node('Send',850,x=930)])
+        task=dict(request=7,status='active',mode='general',requestText='Reply to friend')
+        g=dict(purpose.fresh(),goal='Reply to friend',assignment=dict(goal='Reply to friend',ids=[7]),ids=[7],
+               instructions=['Reply to friend'],incoming=[],tests=['Reply delivered'])
+        obs=dict(purpose=g,available=dict(phone=['tap','type','replace','back','enter'],wait=[]),
+                 phoneTask=task,composerState=tasks.composer_state(task,u,'Reply to friend'),
+                 phoneHeld=True,android=u,ownerReadThrough=7)
+        proposal=dict(change='continue',goal='Reply to friend',tests=['Reply delivered'],steps=['Rewrite draft'],checks=[],
+                      next='phone',gap='',result='proceed',recoveryVerb='replace')
+        cfg=dict(model='local',slot=False,vision=True,personality='')
+        with patch.object(brain,'_complete',side_effect=[proposal,dict(approve=True,condition='Rewrite',recoveryVerb='replace')]) as call:
+            p,ok,c=brain.deliberate(cfg,obs,None,None,b'fake_png')
+        self.assertTrue(ok)
+        spec=call.call_args_list[0].args[0]['response_format']['json_schema']['schema']
+        self.assertNotIn('type',spec['properties']['recoveryVerb']['enum'])
+        self.assertIn('replace',spec['properties']['recoveryVerb']['enum'])
+        st=dict(purpose=g,phoneTask=task)
+        purpose.apply(st,p,c,1)
+        obs['purpose']=st['purpose']
+        # The actuator may independently choose the wording but not swap the
+        # checked replace operation for Send after the reviewer.
+        with patch.object(brain,'_complete',return_value=dict(action='phone',target='replace',intent='New reply',text='Nice to meet you')) as call:
+            a=brain.choose(cfg,obs,screen=b'fake_png')
+        spec=call.call_args.args[0]['response_format']['json_schema']['schema']
+        self.assertEqual(spec['properties']['target']['enum'],['','replace'])
+        self.assertEqual(a['input'],{'text':'Nice to meet you'})
+        self.assertEqual(a['target'],'replace')
 
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):

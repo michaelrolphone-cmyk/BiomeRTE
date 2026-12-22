@@ -628,6 +628,9 @@ def apply(s,p,condition,now,book=None):
     if t.get('status')=='active' and p['next'] in ('phone','phone_result','device_routine','feed_choice'):
         # Start the controller's idle window at handoff, not at intake.
         t['updated']=now
+    g.pop('recoveryVerb',None)
+    if p['next']=='phone' and p.get('recoveryVerb'):
+        g['recoveryVerb']=p['recoveryVerb']
     g.update(phase='act',tests=p['tests'],steps=p['steps'],next=p['next'],gap=p['gap'])
     s['intent']='Continue the current assignment' if g['ids'] else g['goal'][:220]
     if p['result']=='revise':

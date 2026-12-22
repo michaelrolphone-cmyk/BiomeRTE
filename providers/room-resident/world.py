@@ -857,7 +857,13 @@ class World:
                             and not hit.get('editable') and re.search(r'\b(?:send|submit|post|publish)\b',hit['label'],re.I)):
                         raise ValueError(mismatch)
                 if task and tasks.stale_submission(task,a,ui,self.phone_instruction(task)):
-                    raise ValueError('This editor was not composed for the current assignment. Inspect or navigate to the intended destination before sending.')
+                    tasks.remember_stale_composer(task,ui)
+                    raise ValueError('Unbound draft: replace the entire text with a fresh meaningful reply, clear or leave the editor. Do not submit it.')
+                if task:
+                    reason=tasks.stale_typing(task,a,ui,self.phone_instruction(task))
+                    if reason:
+                        tasks.remember_stale_composer(task,ui)
+                        raise ValueError(reason)
                 if task and task['status']=='active' and tasks.repeats_route(task,a,ui):
                     raise ValueError('That control led back to this screen twice. Check a different control or route.')
                 if task and task.get('uncertainInput') and tasks.input_key(a,ui)==task['uncertainInput']:
@@ -1366,6 +1372,8 @@ class World:
                     p['phoneTask']['cycle']=list(route['verbs'])
                 if task['status']=='active' and 0<task.get('request',0)<=self.s['readThrough']:
                     if not task.get('viewer'):p['phoneTask']['requestText']=self.phone_instruction(task)
+                    composer=tasks.composer_state(task,ui,p['phoneTask'].get('requestText',''))
+                    if composer:p['composerState']=composer
                     for key in ('mode','directed','profile','tab','reverse','navigation'):
                         if key in task:p['phoneTask'][key]=json.loads(json.dumps(task[key]))
             # Index only authored notes and milestones. The incoming message
