@@ -10,7 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
-import {garmentControls,prepareLining,motorBones} from './garments.js';
+import {garmentControls,prepareBodySurface,motorBones} from './garments.js';
 import {preparePortraitHair,measureHair,bindLocks} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
@@ -965,7 +965,7 @@ async function bindPortrait(gltf,physics,kit){
     if(!systems.has(key))throw Error('Missing Portrait mesh '+key);
   }
   const skin=bindSkin(model,{},true);
-  const followLace=prepareLining(kit,list);
+  prepareBodySurface(list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
   // Bind authored tissue anchors first. Mechanics restores each surface
   // from its source every frame, then samples it for clothing collisions.
@@ -1138,7 +1138,6 @@ async function bindPortrait(gltf,physics,kit){
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
       sim.deform(true,coat);
-      followLace?.();
       settleHair?.(hairState,dt,reset);
       const look=detail?{...state,expression:'Rest',expressionStrength:1,faceChannels:channels}:state;
       facial?.apply(look,time);

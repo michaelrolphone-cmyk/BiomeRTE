@@ -1,23 +1,21 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import {garmentControls,laceTile} from '../web/garments.js';
+import {garmentControls,prepareBodySurface} from '../web/garments.js';
 
-test('lace scales to one third about the original seam without clipping the motif',()=>{
-  let y=0,scale=1;
-  const ctx=new Proxy({
-    translate(x,dy){y+=dy*scale},
-    scale(x,sy){scale*=sy}
-  },{get:(obj,key)=>obj[key]??(()=>{})});
-  const tile=laceTile({getContext:()=>ctx});
-  const seam=.11;
-  // Check the binding cord and the outermost arch against the full-size tile.
-  for(const row of [0,21,163,329.5,365]){
-    const oldV=(31+row*1.12)/512;
-    const newV=(y+row*scale)/tile.height;
-    assert.ok(Math.abs(newV-seam-(oldV-seam)/3)<1e-6);
-    assert.ok(newV>0&&newV<1);
-  }
+test('retain authored body geometry and material without generated lining or lace',()=>{
+  const g=new T.PlaneGeometry(.3,.3);
+  const colors=new T.Float32BufferAttribute(new Float32Array(g.attributes.position.count*3).fill(.72),3);
+  g.setAttribute('color',colors);
+  const material=new T.MeshStandardMaterial({vertexColors:true,roughness:.69});
+  const surface=new T.Mesh(g,material),before=Array.from(g.index.array);
+  prepareBodySurface([{o:surface,k:'Foundation'}]);
+  assert.equal(surface.material,material);
+  assert.equal(g.attributes.color,colors);
+  assert.equal(g.attributes.edgeSample,colors);
+  assert.deepEqual(Array.from(g.index.array),before);
+  assert.deepEqual(Array.from(g.userData.sourceTriangles),[0,1]);
+  assert.equal(surface.children.length,0);
 });
 
 function fixture(updates={}){
