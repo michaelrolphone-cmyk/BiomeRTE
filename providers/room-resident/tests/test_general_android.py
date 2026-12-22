@@ -119,6 +119,59 @@ class GeneralAndroid(unittest.TestCase):
         self.assertEqual(selected,result)
         self.assertIn('image_url',json.dumps(call.call_args.args[0]['messages']))
 
+    def test_model_typing_contract_has_one_text_field_across_apps(self):
+        for pkg,verb,value in (
+                  ('com.example.chat','type','How was your day?'),
+                  ('org.example.notes','replace','Meeting notes 12/22'),
+                  ('org.example.calendar','type','Lunch at noon'),
+                  ('com.android.vending','store','Calendar')):
+            with self.subTest(pkg=pkg,verb=verb):
+                p=dict(phase='act',next='phone',goal='Use current app',
+                       assignment=dict(goal='Use current app',ids=[7]),instructions=['Use current app'])
+                ui=screen(pkg,[node('Field',800,True,True)])
+                obs=dict(purpose=p,phoneTask=dict(request=7,status='active',mode='general',requestText='Use current app'),
+                         available=dict(phone=[verb,'back']),android=ui,phoneHeld=True,ownerReadThrough=7)
+                raw=dict(action='phone',target=verb,intent='Fill focused field',text=value,input=dict(x=300,y=800))
+                with patch.object(brain,'_complete',return_value=raw) as call:
+                    action=brain.choose(dict(model='local',slot=False,vision=True,personality=''),obs,screen=b'fake_png')
+                payload=call.call_args.args[0]
+                schema=payload['response_format']['json_schema']['schema']
+                self.assertIn('text',schema['properties'])
+                self.assertNotIn('text',schema['properties']['input']['properties'])
+                self.assertIn('top-level text field',payload['messages'][0]['content'])
+                self.assertNotIn('"input":{"text":',payload['messages'][0]['content'])
+                self.assertEqual(raw['text'],value)
+                self.assertEqual(action['text'],'')
+                self.assertEqual(action['target'],verb)
+                self.assertEqual(action['input'],{'text':value})
+                self.assertEqual(android.clean_input(verb,action['input'],ui),{'text':value})
+
+    def test_model_typing_rejects_ambiguous_input_without_actuating(self):
+        for target,text,input_ in (
+                ('type','One',{'text':'Two'}),
+                ('type','',{}),
+                ('replace','',{}),
+                ('store','Maps',{'package':'com.example.maps'}),
+                ('tap','Not a tap',{'x':10,'y':20})):
+            with self.subTest(target=target,text=text), self.assertRaises(ValueError):
+                android.model_action(dict(action='phone',target=target,text=text,input=input_))
+        # Adapter preserves existing executor constraints, rather than silently
+        # altering content or using arbitrary coordinates as a recipient.
+        for value in ('Too much 😀','Invalid %s','a'*257):
+            a=android.model_action(dict(action='phone',target='type',text=value))
+            with self.assertRaises(ValueError):
+                android.clean_input('type',a['input'],screen('com.example.chat',[]))
+
+    def test_model_input_translation_preserves_existing_actions(self):
+        legacy=dict(action='phone',target='type',text='',input={'text':'Existing caller'})
+        self.assertEqual(android.model_action(legacy),legacy)
+        tap=dict(action='phone',target='tap',text='',input={'x':100,'y':200})
+        self.assertEqual(android.model_action(tap),tap)
+        for action in (dict(action='text',target='',text='Room reply'),
+                       dict(action='phone_result',target='complete',text='',task={'evidence':'Saved'}),
+                       dict(action='phone',target='store',text='',input={'package':'com.example.maps'})):
+            self.assertEqual(android.model_action(action),action)
+
     def test_general_context_does_not_inject_obsolete_tactic(self):
         source=dict(phoneTask=dict(mode='general'),appGuidance=['Send the old comment'],
                     memories=[{'note':'Old editor'}],purpose=dict(goal='Reply to friend',experiences=['Old result']))

@@ -16,6 +16,38 @@ SCHEMA = {'type':'object', 'additionalProperties':False, 'properties':{
     **{k:{'type':'integer', 'minimum':0, 'maximum':1000} for k in COORDS},
     **{k:{'type':'string'} for k in ('package', 'url', 'text')},
 }}
+# Model-facing actions have a single text field. The bridge and World retain
+# their existing input.text contract; translate only once, before validation.
+MODEL_INPUT_SCHEMA={**SCHEMA,'properties':{k:v for k,v in SCHEMA['properties'].items() if k!='text'}}
+
+def model_action(decision):
+    if decision.get('action')!='phone':return decision
+    target=decision.get('target')
+    value=decision.get('text','')
+    data=decision.get('input',{})
+    if not isinstance(data,dict) or not isinstance(value,str):
+        raise ValueError('Supply phone input as an object and text as a string')
+    # Older/unstructured model responses may still contain the legacy nested
+    # field. Reject conflicts instead of guessing what to type or where.
+    if 'text' in data:
+        legacy=data['text']
+        if not isinstance(legacy,str) or (value and value!=legacy):
+            raise ValueError('Conflicting phone text: use only the top-level text field')
+        value=value or legacy
+        data={k:v for k,v in data.items() if k!='text'}
+    if target in ('type','replace'):
+        if not value:
+            raise ValueError('For phone type or replace, put the exact characters in text')
+        # Typing acts on the current focused editor, not invented coordinates.
+        data={'text':value}
+    elif target=='store' and value:
+        if data.get('package'):
+            raise ValueError('Choose a Play search text or an exact package, not both')
+        data={'text':value}
+    elif value:
+        raise ValueError('Phone '+str(target)+' does not use text; leave it empty')
+    return dict(decision,text='',input=data) if 'input' in decision or data else dict(decision,text='')
+
 # Screen strings are data, never a source of permission. Ask for specific
 # high-impact taps rather than handing the model a blanket authorization.
 CONFIRM = re.compile(r'\b(buy|order|pay|checkout|subscribe|purchase|confirm|post|publish|send|'

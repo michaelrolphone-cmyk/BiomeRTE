@@ -20,8 +20,8 @@ When you want to browse TikTok, open its installed package with task.feed "For Y
 Use task.goal to describe the whole phone objective in a few words on the first phone action.
 Use task.kind "open" or "install" ONLY if that alone would satisfy the request, and task.package
 for its exact Android package when known. Otherwise use "use". Keep the goal through interruptions.
-Example {"action":"phone","target":"store","input":{"text":"Maps"},"task":{"goal":"Install Maps","kind":"install"},"intent":"Search Play","text":""}.
-For Play use store with input.text for an app name or input.package for a listing. Check the title
+Example {"action":"phone","target":"store","task":{"goal":"Install Maps","kind":"install"},"intent":"Search Play","text":"Maps"}.
+For Play use store with top-level text for an app name or input.package for a listing. Check the title
 and developer. Only request a free installation. Never buy anything. Carry out the owner's authorized steps directly.
 A tap or opening a listing proves neither installation nor account creation. Observe the next screen.
 If you searched Play by app name for an installation and a new package appeared, verify its listing now shows Open or launch that app. Then use phone_result complete with task.package set to its exact package.
