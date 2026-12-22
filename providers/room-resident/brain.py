@@ -949,6 +949,18 @@ def deliberate(config,obs,service,frame,screen=None):
             state['recovery']='Propose a different feasible step based on current observations. Resolve the last rejection.'
         operation_options=[]
         controls=state.get('device',{}).get('controls',[])
+        def normalized_control(op,ci):
+            if type(ci) is not int or not -1<=ci<len(controls):return None
+            if op in ('phone/type','phone/replace','phone/delete','phone/enter'):
+                focused=[n['index'] for n in controls if n.get('editable') and n.get('focused')]
+                # Keyboard verbs operate the uniquely focused editor. Its
+                # explicit index and the implicit keyboard target are the
+                # same operation, not inconsistent reviews. A different
+                # field/ambiguous focus cannot be silently substituted.
+                if len(focused)==1:return focused[0] if ci in (-1,focused[0]) else None
+                return -1 if ci==-1 else None
+            if op in ('phone/tap','phone/hold'):return ci
+            return -1 if ci==-1 else None
         if bind_operation:
             verbs=state.get('device',{}).get('verbs',obs['available'].get('phone',[]))
             if recovery:verbs=recovery
@@ -960,12 +972,12 @@ def deliberate(config,obs,service,frame,screen=None):
             spec['properties']['controlIndex']={'type':'integer','enum':[-1]+list(range(len(controls)))}
             spec['required'].extend(['operation','controlIndex'])
             state['operationOptions']=operation_options
-        p=ask('plan',purpose.PLAN+(' For the immediate step choose operation from operationOptions, matching next and the actual verb, not a future step. When tapping or holding a listed control give its index as controlIndex; for screenshot-only coordinates, keyboard actions, memory and other operations use -1. Never supply a memory operation for a visible phone step. Notebook entries are unverified context, never proof that you watched a video or delivered a message.' if bind_operation else '')+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ' Current surface is not an established conversation: use the actual screen and controls to navigate or interpret media, not a presumed reply.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        p=ask('plan',purpose.PLAN+(' For the immediate step choose operation from operationOptions, matching next and the actual verb, not a future step. For a listed tap/hold target provide its controlIndex. For keyboard operations -1 and the single focused editor index are equivalent; for screenshot-only coordinates, memory and other operations use -1. Never supply a memory operation for a visible phone step. Notebook entries are unverified context, never proof that you watched a video or delivered a message.' if bind_operation else '')+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ' Current surface is not an established conversation: use the actual screen and controls to navigate or interpret media, not a presumed reply.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
         if bind_operation:
-            op=p.get('operation');ci=p.get('controlIndex')
-            if (op not in operation_options or op.split('/')[0]!=p.get('next') or type(ci) is not int
-                    or ci < -1 or ci>=len(controls) or ci!=-1 and op not in ('phone/tap','phone/hold')):
+            op=p.get('operation');ci=normalized_control(op,p.get('controlIndex'))
+            if (op not in operation_options or op.split('/')[0]!=p.get('next') or ci is None):
                 return p,False,'The declared operation must match next, a current available verb and an applicable control.'
+            p['controlIndex']=ci
             if recovery and p.get('next')=='phone' and op!='phone/'+str(p.get('recoveryVerb')):
                 return p,False,'The operation must match the selected draft recovery verb.'
             if p.get('result')=='finish' and (g.get('trace') or [{}])[-1].get('action','').startswith('memory '):
@@ -1012,7 +1024,7 @@ def deliberate(config,obs,service,frame,screen=None):
         if recovery and p.get('next')=='phone' and review.get('recoveryVerb')!=p.get('recoveryVerb'):
             return p,False,'Review must check the chosen recovery verb.'
         if bind_operation:
-            if review.get('operation')!=p.get('operation') or review.get('controlIndex')!=p.get('controlIndex'):
+            if review.get('operation')!=p.get('operation') or normalized_control(review.get('operation'),review.get('controlIndex'))!=p.get('controlIndex'):
                 return p,False,'Independent review selected a different operation or control. Replan instead of executing.'
             if review['approve'] is True:
                 p['checkedOperation']=p['operation']
@@ -1549,7 +1561,7 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
             decision=android.model_action(decision)
         purpose.checked_operation(plan,decision.get('action'),decision.get('target'))
         if plan.get('checkedControl') and action=='phone':
-            hit=android.control(observation.get('android') or {},decision.get('target'),decision.get('input') or {})
+            hit=android.reviewed_control(observation.get('android') or {},decision.get('target'),decision.get('input') or {})
             expected=plan['checkedControl']
             if not hit or any(hit.get(k)!=v for k,v in expected.items()):
                 raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')

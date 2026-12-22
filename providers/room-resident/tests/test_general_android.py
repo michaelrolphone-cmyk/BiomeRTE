@@ -460,6 +460,39 @@ class GeneralAndroid(unittest.TestCase):
                 self.assertEqual(brain.choose(cfg,obs,screen=b'frame'),actual)
             self.assertEqual(call.call_args.args[0]['response_format']['json_schema']['schema']['properties']['target']['enum'],['tap'])
 
+    def test_focused_editor_index_and_implicit_keyboard_operation_are_equivalent(self):
+        for pkg in ('org.example.chat','org.example.notes','org.example.calendar'):
+            for verb in ('type','replace'):
+                g=dict(purpose.fresh(),goal='Use app',ids=[7],instructions=['Use app'],
+                       assignment=dict(goal='Use app',ids=[7]),tests=['Observed result'])
+                u=screen(pkg,[node('Thread',80),node('Focused field',800,True,True),node('Separate field',850,True,False,x=850)])
+                t=dict(request=7,status='active',mode='general',requestText='Use app')
+                obs=dict(purpose=g,available=dict(phone=[verb,'back']),phoneTask=t,android=u,phoneHeld=True,ownerReadThrough=7)
+                cfg=dict(model='local',slot=False,vision=True,personality='')
+                plan=dict(change='continue',goal='Use app',tests=['Observed result'],steps=['Enter text'],
+                          checks=[],result='proceed',gap='',next='phone',operation='phone/'+verb,controlIndex=-1)
+                review=dict(approve=True,condition='Use focused editor',operation='phone/'+verb,controlIndex=1)
+                with patch.object(brain,'_complete',side_effect=[plan.copy(),review]):
+                    p,ok,c=brain.deliberate(cfg,obs,None,None,b'frame')
+                self.assertTrue(ok)
+                self.assertEqual(p['controlIndex'],1)
+                state=dict(purpose=g,phoneTask=t);purpose.apply(state,p,c,1)
+                obs['purpose']=state['purpose']
+                self.assertEqual(state['purpose']['checkedControl']['label'],'Focused field')
+                with patch.object(brain,'_complete',return_value=dict(action='phone',target=verb,text='Meaningful text',intent='Enter text')):
+                    selected=brain.choose(cfg,obs,screen=b'frame')
+                self.assertEqual(selected['input'],{'text':'Meaningful text'})
+                # A different editable field, even if focused later, must
+                # force fresh review rather than silently redirecting entry.
+                shifted=screen(pkg,[node('Thread',80),node('Focused field',800,True,False),node('Separate field',850,True,True,x=850)])
+                with patch.object(brain,'_complete',return_value=dict(action='phone',target=verb,text='Meaningful text',intent='Enter text')),self.assertRaises(ValueError):
+                    brain.choose(cfg,dict(obs,android=shifted),screen=b'frame')
+                # The review cannot point to a different, unfocused editor.
+                g=dict(g,phase='plan')
+                with patch.object(brain,'_complete',side_effect=[plan.copy(),dict(review,controlIndex=2)]):
+                    _,ok,_=brain.deliberate(cfg,dict(obs,purpose=g),None,None,b'frame')
+                self.assertFalse(ok)
+
     def test_memory_barrier_survives_restart_and_requires_reconciled_device_change(self):
         pkg='org.example.chat'
         g=dict(purpose.fresh(),goal='Watch received media',ids=[7],instructions=['Watch received media'],

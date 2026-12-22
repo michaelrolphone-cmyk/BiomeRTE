@@ -593,6 +593,13 @@ def control(ui,target,data):
     return hits[0] if len(hits)==1 else None
 
 
+def reviewed_control(ui,target,data):
+    if target in ('type','replace','delete','enter'):
+        hits=[n for n in ui.get('nodes',[]) if n.get('editable') and n.get('focused')]
+        return hits[0] if len(hits)==1 else None
+    return control(ui,target,data)
+
+
 def approval(ui, target, data):
     if target in ('open','browse','home','recent','back','store','swipe','install'): return ''
     if ui['physical'] or ui['sensitive'] or ui['package'] in ('com.android.settings','com.android.permissioncontroller',
