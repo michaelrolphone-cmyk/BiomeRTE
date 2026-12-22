@@ -302,3 +302,34 @@ class PersonalFeed(unittest.TestCase):
         self.run_step()
         self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'follow')
         self.assertEqual(self.run_step('tap')['y'],359)
+
+    def test_ongoing_assignment_rejects_stale_result_before_inference(self):
+        obs=dict(available=dict(phone_result=['complete','help']),phoneTask=dict(mode='friendship'),
+                 purpose=dict(phase='act',next='phone_result'))
+        with patch.object(brain,'_complete') as model:
+            with self.assertRaisesRegex(ValueError,'single screen'):
+                brain.choose({},obs)
+            model.assert_not_called()
+
+    def test_result_uses_current_device_evidence_across_apps(self):
+        import json
+        obs=dict(available=dict(phone_result=['complete','help']),phoneTask=dict(mode='app_use'),
+                 purpose=dict(phase='act',next='phone_result',instructions=['Check sync']),
+                 android=dict(package='example.notes',nodes=[node('Synced')]),
+                 motionHistory='x'*65000,room='y'*65000)
+        cfg=dict(model='local',slot=False,vision=True,personality='Sophia')
+        with patch.object(brain,'_complete',return_value=dict(action='phone_result',target='complete')) as model:
+            brain.choose(cfg,obs,eyes=b'x',photo=b'y',screen=b'z')
+        messages=model.call_args.args[0]['messages']
+        state=json.loads(messages[1]['content'])
+        self.assertEqual(state['android']['nodes'][0]['label'],'Synced')
+        self.assertLess(len(json.dumps(messages)),10000)
+        self.assertEqual(state['purpose']['instructions'],['Check sync'])
+
+    def test_persistent_context_overflow_returns_step_for_replanning(self):
+        from urllib.error import HTTPError
+        error=HTTPError('local',400,'size',{},None)
+        error.context_overflow=True
+        with patch.object(brain,'_complete',side_effect=error):
+            with self.assertRaisesRegex(ValueError,'smaller'):
+                brain._infer({}, {}, 'Choose', {}, 'decision', None)
