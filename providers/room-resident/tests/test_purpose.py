@@ -722,11 +722,18 @@ class Purpose(unittest.TestCase):
         self.assertIn('No phone access',review['scope'])
         self.assertEqual(g['verified'],{})
 
+    def test_item_citation_cannot_authorize_another_item(self):
+        g=dict(specificTarget=True,instructions=['Save interesting articles','Share this one'])
+        output=dict(share='M2',standing_share='M2',save='none',standing_save='M1')
+        with patch.object(brain,'_complete',return_value=output):
+            effects=brain.infer_effects(dict(model='local',slot=False),g,dict(save='Saved',share='Sent'),None)
+        self.assertEqual(effects,dict(share='Share this one',standing_save='Save interesting articles'))
+
     def test_semantic_effect_contract_generalizes_across_apps(self):
         config=dict(model='local',slot=False)
         for capability,words in [('archive','File this in my old work'),('star','Mark that song as a favorite')]:
             g=dict(purpose.fresh(),instructions=[words])
-            with patch.object(brain,'_complete',return_value={capability:words,'share':'Imaginary clause'}):
+            with patch.object(brain,'_complete',return_value={capability:'M1','share':'Imaginary clause'}):
                 g['requiredEffects']=brain.infer_effects(config,g,{capability:'Changed visibly','share':'Sent'},None)
             self.assertEqual(g['requiredEffects'],{capability:words})
             g.update(attempts=1,tests=['Entry changed'])

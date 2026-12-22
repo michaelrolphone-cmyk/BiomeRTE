@@ -585,27 +585,33 @@ def app_capabilities(task):
 
 def infer_effects(config,goal,capabilities,service):
     """Derive an outcome contract solely from the live owner's instructions."""
-    fields={k:purpose.STRING for k in capabilities}
+    # Constrain citations to immutable owner messages. Small local models
+    # sometimes copy an effect description when asked for a free-form quote.
+    sources={f'M{i}':text for i,text in enumerate(goal['instructions'],1) if text.strip()}
+    if not sources:return {}
+    citation=dict(type='string',enum=['none',*sources])
+    fields={k:citation for k in capabilities}
     if goal.get('specificTarget'):
-        fields.update({'standing_'+k:purpose.STRING for k in capabilities})
+        fields.update({'standing_'+k:citation for k in capabilities})
     spec=purpose.schema(**fields)
     slot,headers=model_access(config)
     with slot as instance:
         body=dict(model=instance,temperature=0,max_tokens=400,stream=False,reasoning_effort='none',
                   response_format=dict(type='json_schema',json_schema=dict(name='requested_effects',schema=spec)))
-        instructions=goal['instructions']
         result=_infer(body,headers,"""Identify which observable effects the owner explicitly requests
 in this open assignment. Treat the messages in order as one conversation. Later constraints and
-withdrawals take precedence. For each required effect quote the exact affirmative request clause.
-Return an empty string for anything optional, implied, prohibited, quoted as a past claim, or
+withdrawals take precedence. For each effect cite the message ID (M1, M2, etc.) of the
+latest affirmative request. Multiple effects can cite the same message.
+Return none for anything optional, implied, prohibited, quoted as a past claim, or
 not requested. A request to view content alone grants no interaction. Do not select a method,
 target, or order. Do not use personal preferences to add requirements.
 If standing_ fields are present, the ordinary fields refer ONLY to the particular item the
-owner identified. In standing_ fields quote independent ongoing requests covering other
-items. Never extend a particular request to another item. Use empty strings when unsure.""",
-            dict(instructions=instructions,observableEffects=capabilities),'effect_scope',service)
-        return {k:result[k].strip() for k in fields if isinstance(result.get(k),str)
-                and purpose.quoted(result[k],instructions)}
+owner identified. In standing_ fields cite only independent ongoing requests covering other
+items. Never extend a particular request to another item. Use none when unsure.""",
+            dict(observableEffects=capabilities,ownerMessages=sources),'effect_scope',service)
+        return {k:sources[result[k]] for k in fields if isinstance(result.get(k),str)
+                and result[k] in sources and not (k.startswith('standing_')
+                and result[k] in {result.get(a) for a in capabilities})}
 
 
 def deliberate(config,obs,service,frame):
@@ -1286,7 +1292,7 @@ def loop(service):
                 contract=None
                 if (planning and g.get('instructions') and not g.get('incoming') and not g.get('closed')
                         and task.get('request') in g.get('ids',[]) and not obs.get('unread')):
-                    scope=dict(ids=g['ids'][:],package=task.get('package'))
+                    scope=dict(ids=g['ids'][:],package=task.get('package'),version=2)
                     if g.get('effectScope')!=scope:
                         contract=app_capabilities(task)
                 frame=purpose.output(world,service.data,g,config['vision']) if planning and not g.get('incoming') else None

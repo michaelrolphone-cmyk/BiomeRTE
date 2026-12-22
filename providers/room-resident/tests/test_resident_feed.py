@@ -97,6 +97,18 @@ class PersonalFeed(unittest.TestCase):
         self.assertEqual(compact[1]['content'][1]['type'],'image_url')
         self.assertEqual(json.loads(compact[1]['content'][0]['text'])['conversation'],[7,8,9,10,11])
 
+    def test_delayed_confirmation_resumes_other_choices(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))
+        self.run_step('tap',ack=False)
+        uid=self.w.s['activity']['id']
+        self.w.ack(dict(id=uid,ok=False,error='Lost response'),self.now)
+        self.assertTrue(self.w.s['phoneTask']['verifyOnly'])
+        self.screen(*clip(liked=True))
+        self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'follow')
+        self.assertFalse(self.w.s['phoneTask'].get('verifyOnly'))
+        self.assertEqual(self.run_step('tap')['y'],345)
+
     def test_live_like_receipt(self):
         self.screen(*clip())
         feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,follow=True))

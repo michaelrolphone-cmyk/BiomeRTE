@@ -1078,6 +1078,11 @@ class World:
                     and self.latest()==self.s['readThrough'] and tasks.inspect(t,dev.ui,now)):
                 if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
                     self.finish(now)
+                if t.get('residentChoice') and t['status']=='done':
+                    # A delayed observation after a lost receipt must settle
+                    # through the same ledger and resume the suspended work.
+                    import resident_feed
+                    resident_feed.advance(self,t,now,t['step'])
                 purpose.observe_phone(self.s,t)
                 tasks.learn(t,self.vault,now)
                 self.persist()
