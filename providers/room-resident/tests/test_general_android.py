@@ -119,4 +119,24 @@ class GeneralAndroid(unittest.TestCase):
         self.assertEqual(selected,result)
         self.assertIn('image_url',json.dumps(call.call_args.args[0]['messages']))
 
+    def test_general_context_does_not_inject_obsolete_tactic(self):
+        source=dict(phoneTask=dict(mode='general'),appGuidance=['Send the old comment'],
+                    memories=[{'note':'Old editor'}],purpose=dict(goal='Reply to friend',experiences=['Old result']))
+        scoped=brain.general_device_context(source)
+        self.assertNotIn('appGuidance',scoped)
+        self.assertNotIn('memories',scoped)
+        self.assertNotIn('experiences',scoped['purpose'])
+        self.assertEqual(scoped['purpose']['goal'],'Reply to friend')
+        self.assertIn('appGuidance',source)
+        self.assertIn('experiences',source['purpose'])
+
+    def test_stale_composer_cannot_override_current_conversation(self):
+        t=dict(mode='general',request=7)
+        ui=screen('org.example.chat',[node('Other thread'),node('Old unrelated draft',800,True,True),node('Send',850,x=930)])
+        send=dict(target='tap',input=dict(x=930,y=850))
+        self.assertTrue(tasks.stale_submission(t,send,ui,'Reply to your friend'))
+        self.assertFalse(tasks.stale_submission(t,dict(target='back',input={}),ui,'Reply to your friend'))
+        t['typedInAssignment']=dict(package=ui['package'],request=7)
+        self.assertFalse(tasks.stale_submission(t,send,ui,'Reply to your friend'))
+
 if __name__=='__main__':unittest.main()

@@ -393,10 +393,29 @@ def occurrences(ui,key,editable):
                if bool(n.get('editable'))==editable)
 
 
+def stale_submission(t,a,ui,message):
+    if t.get('mode')!='general' or not android.communication_request(message):return False
+    if a['target'] not in ('tap','enter'):return False
+    fields=[n for n in ui.get('nodes',[]) if n.get('editable') and n.get('focused')
+            and (n.get('textUnits',0)>0 if 'textUnits' in n else n.get('label','').strip() and
+                 n.get('label','').casefold()!=n.get('hint','').casefold())]
+    if not fields:return False
+    hit=android.control(ui,a['target'],a['input'])
+    if hit and hit.get('editable'):return False  # selecting the composer is not submission
+    if a['target']=='tap' and hit and not android.CONFIRM.search(hit['label']):return False
+    if a['target']=='tap' and not hit and not any(abs(n['y']-a['input']['y'])<125 for n in fields):return False
+    observed=t.get('draftObservation') or {}
+    if observed.get('package')==ui['package'] and any(label_hash(n['label'])==observed.get('key') for n in fields):return False
+    issued=t.get('typedInAssignment') or {}
+    if issued.get('package')==ui['package'] and issued.get('request')==t.get('request'):return False
+    return True
+
+
 def prepare_observation(t,a,ui):
     if ui.get('sensitive') or ui.get('physical'):return
     verb=a['target']
     if verb in ('type','replace'):
+        a['typedPackage']=ui['package']
         text=a['input'].get('text','')
         if text and len(text)<=100:
             key=label_hash(text)
@@ -535,6 +554,11 @@ def finish(s,a,now,error):
             failure(t,now,'The screen changed before input. Review the phone.')
         return True
     t['errors']=0
+    if t.get('mode')=='general':
+        if verb in ('type','replace'):
+            t['typedInAssignment']=dict(package=a.get('typedPackage') or t.get('package',''),request=t.get('request'))
+        elif verb in ('tap','enter','back','home','open'):
+            t.pop('typedInAssignment',None)
     if a.get('profileStep'):
         t['profile'].update(a['profileStep'])
     # Bind the next check to this exact gesture. A new image, foreground, or

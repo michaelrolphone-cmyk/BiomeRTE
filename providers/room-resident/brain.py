@@ -660,7 +660,23 @@ def can_report_result(task):
     return task.get('mode') not in ('friendship','general') and not task.get('checking')
 
 
+def general_device_context(obs):
+    # Old app tips are not the current assignment. Do not let a previous
+    # instruction or mistaken verification hypothesis seize a general route.
+    # The notebook remains available for deliberate task-specific recall.
+    if (obs.get('phoneTask') or {}).get('mode')!='general':return obs
+    obs=dict(obs);g=dict(obs.get('purpose') or {})
+    trace=g.get('trace',[])
+    explicit=bool(trace and trace[-1].get('action')=='memory recall' and trace[-1].get('status')=='observed')
+    obs.pop('appGuidance',None)
+    g.pop('experiences',None)
+    if not explicit:obs.pop('memories',None)
+    obs['purpose']=g
+    return obs
+
+
 def deliberate(config,obs,service,frame,screen=None):
+    obs=general_device_context(obs)
     output_ready=frame and obs['purpose'].get('media',{}).get('status') in ('ready','original')
     task=obs.get('phoneTask') or {}
     owner_phone=bool(task.get('request') in obs['purpose'].get('ids',[]) and task.get('status') in ('active','blocked','retrying') and 'phone' in obs.get('available',{}))
@@ -731,7 +747,8 @@ def deliberate(config,obs,service,frame,screen=None):
                   'device_routine':'Optional checked helper, only when it serves the original goal.',
                   'feed_choice':'Evaluate the current clip and decide how to engage.',
                   'wait':'Await a scheduled retry or pending event.',
-                  'room_tools':'Switch to the room to plan physical activity or other work.'}
+                  'room_tools':'Switch to the room to plan physical activity or other work.',
+                  'memory':'Optionally recall a relevant notebook skill; past tips are examples, not assignments.'}
         actions[:]=[a for a in actions if a in controls]+['room_tools']
         state['available']={a:controls[a] for a in actions}
         state['focus']=('Device screen. Use visible controls for the next step. '
@@ -985,6 +1002,7 @@ def keyboard_revision(instance,headers,service,text,limit):
 
 
 def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
+    observation=general_device_context(observation)
     objective=observation.get('phoneTask') or {}
     original_task=objective
     plan=observation.get('purpose') or {}
@@ -1184,6 +1202,8 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                +HANDSET+tasks.GUIDE)
         if objective.get('mode')=='general':
             guide+=(' The original assignment is independent of this Android step. Use the live screenshot even if control labels are incomplete. '
+                    'Use prior context only to resolve the current request; do not execute old memories or stale directives. '
+                    'If the current screen is an unrelated editor, navigate to the requested destination first. Do not submit existing text from a previous assignment. '
                     'Choose the actual conversation or feature, observe the destination before composing, and press the actual send/save control when explicitly requested. '
                     'A draft or accepted tap is not completion. Inspect delivery, avoid repeating uncertain input, and continue toward the original assignment.')
         if objective.get('mode')=='friendship':

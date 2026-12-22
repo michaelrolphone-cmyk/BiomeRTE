@@ -41,6 +41,9 @@ The active assignment is the immutable original owner outcome, never a tactic, h
 Refinement changes constraints and tactics, never replaces that outcome. A distinct request is interrupt,
 append or explicitly authorized replace. Use current visual controls; optional app helpers must not
 take precedence over the assignment. A typed draft, input acknowledgment or navigation label is not delivery.
+Identify whether the current screen belongs to the requested destination before considering an effect.
+Past owner context clarifies references only; never execute its old tasks. If a stale editor or unrelated
+draft is visible, navigate to the current requested destination rather than submitting that draft.
 Do not invent side errands or prerequisites. Keep every requested condition including constraints. Do not add speculative tests.
 The first remaining step must match next. Wait only for a specific external change.
 measuredSupportsNow maps changed objects to the surfaces they physically rest on NOW.
@@ -64,7 +67,8 @@ Independently check the proposed plan against the original instructions, latest 
 available resources and observed state. Does it cover every condition? Is the next step
 feasible, necessary and safe given side effects and past failures? Reject a repeated
 unsuccessful tactic. For finish independently check each test against the actual output.
-Check the next action against the first remaining step and immutable original assignment. Require actual observed outcome, not draft, helper, or accepted input. Tests must cover
+Check the next action against the first remaining step and immutable original assignment. Require actual observed outcome, not draft, helper, or accepted input.
+Reject a submission or interaction on a different screen, recipient, or prior assignment. Navigation away from an unrelated editor is a valid next step. Tests must cover
 the requested outcome, not merely access to the tools needed to pursue it. Partial progress
 is useful. A check of prerequisites alone cannot settle the assignment. Reject idle waiting
 without an external dependency. Reject unsupported claims. Return JSON with approve and a concise observable gap or

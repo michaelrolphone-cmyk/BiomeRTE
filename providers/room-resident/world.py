@@ -841,6 +841,8 @@ class World:
                     # Refuse this candidate only. The planner can choose another
                     # route immediately without parking a gesture or waiting on a person.
                     raise ValueError('Choose a different control within the current phone objective.')
+                if task and tasks.stale_submission(task,a,ui,self.phone_instruction(task)):
+                    raise ValueError('This editor was not composed for the current assignment. Inspect or navigate to the intended destination before sending.')
                 if task and task['status']=='active' and tasks.repeats_route(task,a,ui):
                     raise ValueError('That control led back to this screen twice. Check a different control or route.')
                 if task and task.get('uncertainInput') and tasks.input_key(a,ui)==task['uncertainInput']:
