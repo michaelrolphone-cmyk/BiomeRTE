@@ -454,7 +454,7 @@ function stylePanel(api,getState){
       const seen=document.createElement('optgroup');
       seen.label='Learned by watching';
       for(const [name,info] of Object.entries(state.observedMovements||{})){
-        seen.append(new Option(labelFor(name)+' · '+info.views+' observations','dance/'+name));
+        seen.append(new Option(labelFor(name)+' · '+info.views+' observations'+(info.popularity!=null?' · interest '+Math.round(info.popularity*100):''),'dance/'+name));
       }
       if(seen.children.length)list.append(seen);
       for(const [kind,label,saved] of [['practice','Poses',false],['routine','Routines',false],

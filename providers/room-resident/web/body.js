@@ -1067,6 +1067,23 @@ async function bindPortrait(gltf,physics,kit){
       setDigit('Index'+side,weight,-2.37,-4.69,-2.78,-3.13);
       for(const name of ['Middle','Ring','Little'])setDigit(name+side,weight,45,62,30,0);
     }
+    const detail=state.motor?.controls;
+    const readings={},channels={},headAngles={};
+    if(detail){
+      for(const [key,value] of Object.entries(detail)){
+        const [name,axis]=key.split('.');
+        if(name.startsWith('head_')){
+          const n=T.MathUtils.clamp(value,-.65,.65);
+          headAngles[name]=n;readings[name]=n;continue;
+        }
+        if(axis===undefined){channels[name]=value;continue}
+        if(!edits[name]||axis>=edits[name].length)continue;
+        const range=name.startsWith('Thumb')?[40,45]:[60,80,55,22];
+        const [,hi,lo]=segments.find(s=>s.key===name).axes[axis];
+        edits[name][axis]=T.MathUtils.clamp(value*range[axis],lo,hi);
+        readings[key]=edits[name][axis]/range[axis];
+      }
+    }
     const coat=outfit==='Blush',elapsed=time-previousTime;
     // A slow live renderer can take longer than a playback seek threshold.
     // Bound its integration step below, preserving the current drape even
@@ -1108,6 +1125,10 @@ async function bindPortrait(gltf,physics,kit){
         // renderer only reconstructs the skeleton and resolves contact.
         motorBones.forEach((k,i)=>joints[k].quaternion.fromArray(policy,4*i).normalize());
         joints.Pelvis.position.fromArray(policy,4*motorBones.length);
+        if(Object.keys(headAngles).length){
+          const {head_pitch=0,head_yaw=0,head_roll=0}=headAngles;
+          joints.Head.quaternion.multiply(Q().setFromEuler(new T.Euler(head_pitch,head_yaw,head_roll,'YXZ')));
+        }
         sim.root.updateMatrixWorld(true);
         ground(joints,0);
         sim.root.updateMatrixWorld(true);
@@ -1119,8 +1140,13 @@ async function bindPortrait(gltf,physics,kit){
       sim.deform(true,coat);
       followLace?.();
       settleHair?.(hairState,dt,reset);
-      facial?.apply(state,time);
-      fabric?.finish(state,t,dt);
+      const look=detail?{...state,expression:'Rest',expressionStrength:1,faceChannels:channels}:state;
+      facial?.apply(look,time);
+      if(detail&&kit.sampleRoomFace){
+        const sampled=kit.sampleRoomFace(look).values;
+        for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];
+      }
+      fabric?.finish(state,t,dt,readings);
     }finally{
       if(fabric){
         model.matrixWorldAutoUpdate=auto;

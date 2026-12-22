@@ -883,7 +883,7 @@ export function garmentControls(kit,sim){
         goals=dressingPose(kit,sim,state.motor);
       }else gesture(kit,sim,state,t,plan);
     },
-    finish(state,t,dt){
+    finish(state,t,dt,readings){
       // A reach alone does not establish contact. Retain the solver's
       // matching hand and garment hit so a slower sensor can see it after
       // release, even if the foreground has advanced to a new action.
@@ -934,6 +934,12 @@ export function garmentControls(kit,sim){
         const pose=motorBones.flatMap(k=>sim.joints[k].quaternion.toArray());
         pose.push(...sim.joints.Pelvis.position.toArray());
         feedback={serial:m.serial,bin:m.bin,phase:m.phase,drift,pose:pose.map(n=>+n.toFixed(6))};
+        if(m.controls&&readings){
+          feedback.controls=readings;
+          // The separate head policy already applies this residual. Never
+          // teach the base network to apply the same rotation a second time.
+          if(m.controls.head_yaw!=null)feedback.pose.splice(16,4,...m.pose.slice(16,20).map(x=>x/Math.hypot(...m.pose.slice(16,20))));
+        }
       }else stance=null;
       if(!changing&&kit.wardrobe[outfit]){
         regions??=seamMap(sim,outfit,kit.wardrobe[outfit]);

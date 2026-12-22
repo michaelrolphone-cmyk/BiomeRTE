@@ -12,6 +12,7 @@ import tempfile
 import time
 
 import motor
+import imitation
 import motor_net as nn
 
 IDENTITY = [0.,0.,0.,1.]
@@ -263,7 +264,7 @@ def learn(book,seq,lines,source):
         net=nn.fit(rows,None,False)
         if not net or not all(motor.valid_pose(nn.predict(net,i/80,ZERO),.66,1.34) for i in range(81)):
             continue
-        meta=dict(kind=kind,seconds=round(max(3.,min(24.,seconds)),2),views=views,labels=aliases,sources=sources)
+        meta=dict(original.get('observed',{}),kind=kind,seconds=round(max(3.,min(24.,seconds)),2),views=views,labels=aliases,sources=sources)
         skill=dict(original,observed=meta,anchor={'body':net})
         if original.get('runs'):
             # Keep the resident's practice corrections. Only adapt them if
@@ -296,7 +297,9 @@ def extract(ui):
     captions=[n['label'] for n in nodes if 525<=n.get('y',0)<=920 and n.get('x',1000)<820 and
               not n.get('editable') and not re.match(r'^(like|comments?|share|follow|save|home|profile|friends|inbox)\b',n['label'],re.I)]
     stable=' '.join(re.sub(r'\b[\d.,]+[km]?\b','',v.casefold()) for v in captions if len(v)>5)
-    return hashlib.sha256(stable.encode()).hexdigest()[:16],captions
+    # Counts are preference evidence only. Exclude them from video identity.
+    engagement=[n['label'] for n in nodes if n.get('x',0)>=820 and not n.get('editable')]
+    return hashlib.sha256(stable.encode()).hexdigest()[:16],captions+engagement
 
 
 def offer(app,now):
@@ -336,13 +339,16 @@ class Collector:
 
     def clear(self):
         self.seq=[]
+        self.details=[]
+        self.scenes=[]
         self.lines=[]
         self.source=self.heading=None
 
     def close(self):
         seq,lines,source=self.seq,self.lines,self.source
+        details,scenes=self.details,self.scenes
         self.clear()
-        if len(seq)<7:
+        if len(details)<7:
             return
         w=self.world
         with w.lock:
@@ -350,11 +356,14 @@ class Collector:
             versions={k:v.get('version') for k,v in book.items()}
             session=w.s
         changes=learn(book,seq,lines,source)
-        if not changes:
+        imitation.decorate(book,changes,details,lines,source,label(lines),scenes)
+        if not changes and not scenes:
             return
         with w.lock,w.db:
             if session is not w.s:
                 return
+            if scenes:
+                imitation.remember(w.s,source,scenes,lines,label(lines))
             current=w.s.setdefault('motorSkills',{})
             active=((w.s.get('activity') or {}).get('motor') or {}).get('name')
             for k,v in changes.items():
@@ -366,15 +375,22 @@ class Collector:
                                 and versions[name]==x.get('version')]
                     if not candidates:
                         continue
-                    del current[min(candidates,key=lambda name:current[name]['observed']['views'])]
+                    victim=min(candidates,key=lambda name:imitation.priority(current[name]))
+                    if imitation.priority(current[victim])>imitation.priority(v):continue
+                    del current[victim]
                 current[k]=v
             w.persist()
 
     def put(self,stamp,meta,observation):
         source,lines=meta
-        if self.seq and (source!=self.source or stamp-self.seq[-1][0]>1.15 or
-                         stamp-self.seq[0][0]>=18 or len(self.seq)>=144):
+        if self.details and (source!=self.source or stamp-self.details[-1][0]>1.45 or
+                             stamp-self.details[0][0]>=18 or len(self.details)>=144):
             self.close()
+        self.source=source
+        self.details.append((stamp,imitation.controls(observation)))
+        self.lines=list(dict.fromkeys(self.lines+lines+observation.get('lines',[])))[:48]
+        if scene:=imitation.context(observation,lines):
+            self.scenes.append(scene)
         if not observation.get('xyz') or observation.get('confidence',0)<.35:
             return
         try:
@@ -386,7 +402,6 @@ class Collector:
             return
         self.heading,self.source=heading,source
         self.seq.append((stamp,pose))
-        self.lines=list(dict.fromkeys(self.lines+lines+observation.get('lines',[])))[:48]
 
 
 def watch(app):
@@ -420,11 +435,13 @@ def watch(app):
                 if read:ocr=stamp
                 proc.stdin.write(struct.pack('>IB',len(frame),read)+frame)
                 proc.stdin.flush()
-                if not select.select([proc.stdout],[],[],12)[0]:
+                if not select.select([proc.stdout],[],[],45)[0]:
                     raise TimeoutError()
-                result=json.loads(proc.stdout.readline(8192))
+                result=json.loads(proc.stdout.readline(65536))
                 stats.update(status='observing',frames=stats['frames']+1,
-                             poses=stats['poses']+int(bool(result.get('xyz'))))
+                             poses=stats['poses']+int(bool(result.get('xyz'))),
+                             faces=stats.get('faces',0)+int(bool(result.get('face'))),
+                             hands=stats.get('hands',0)+len(result.get('hands',{})))
                 collector.put(stamp,meta,result)
             except (OSError,ValueError,ArithmeticError,TypeError,KeyError,subprocess.SubprocessError) as exc:
                 stats.update(status='retrying',error=type(exc).__name__)

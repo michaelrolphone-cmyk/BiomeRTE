@@ -1,6 +1,7 @@
 """Short-lived sensory observations from the resident's authenticated rig."""
 import json
 import motor
+import effects
 from pathlib import Path
 import select
 import subprocess
@@ -67,6 +68,7 @@ def receive(world, data, now, source='renderer'):
             world.fit.release(now)
         world.fit_source = source
         world.fit_samples = getattr(world, 'fit_samples', 0) + 1
+    if cloth: effects.sense(world,now,True)
     sample = data.get('hair')
     if (not isinstance(sample, dict) or sample.get('style') != s.get('hair')
             or action.get('action') == 'hair'
@@ -78,6 +80,7 @@ def receive(world, data, now, source='renderer'):
     world.hair_at = now - max(0., lag)
     world.hair_sample = {k: sample[k] for k in ('style', *ZONES)}
     world.hair_samples = getattr(world, 'hair_samples', 0) + 1
+    effects.sense(world,now,cloth)
     return True
 
 
