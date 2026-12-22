@@ -675,8 +675,8 @@ def discovery_step(task, ui):
 
 
 def rail_identity(nodes):
-    # A sheet can cover the caption. Keep the original creator plus two
-    # independent feed controls with their positions and exact descriptions.
+    # A sheet can cover the caption. Bind creator, soundtrack, reaction
+    # state and control positions. Opening a thread refreshes its totals.
     rail=[n for n in nodes if n['x']>=765 and 200<n['y']<875 and not n.get('editable')]
     signature=[]
     for pattern in (r'.+ profile',r'(?:un)?like video[.,] [\d.,]+[kmb]? likes?|video liked',
@@ -686,7 +686,13 @@ def rail_identity(nodes):
         signature.append((n['x'],n['y'],_label(n)))
     sound=_one(n for n in rail if n.get('clickable') and _label(n).startswith('sound'))
     if signature[1][2]=='video liked' and not sound:return
-    if sound:signature.append((sound['x'],sound['y'],_label(sound)))
+    if sound:
+        # Normalize only validated counter suffixes with independent
+        # creator and audio evidence. Retain every coordinate and verb.
+        for i in (1,2):
+            x,y,label=signature[i]
+            signature[i]=(x,y,re.sub(r'[\d.,]+[kmb]? (likes?|comments?)$',r'# \1',label))
+        signature.append((sound['x'],sound['y'],_label(sound)))
     return _digest(str(signature))
 
 

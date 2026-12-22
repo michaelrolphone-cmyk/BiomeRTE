@@ -114,3 +114,27 @@ class Comments(unittest.TestCase):
         self.assertEqual(self.run_step('tap'),dict(x=925,y=510))
         self.screen(*drawer('Existing draft'))
         self.run_step()
+
+    def test_thread_refresh_retains_creator_sound_and_selected_state(self):
+        f=tiktok.feed
+        before=video()[:2]+[node('Studio profile',927,327,clickable=True),
+            node('Sound: Track',925,763,clickable=True),node('Video liked',925,426,clickable=True),
+            node('Like',928,417,selected=True)]
+        def count(n):return node('Read or add comments. %d comments'%n,925,510,clickable=True)
+        ui=dict(nodes=before+[count(28),node('Studio',139,804,clickable=True),node('Dance',358,804)],
+                package=APP,surface='c'*64)
+        r=f.bind(dict(kind='comment',text='Nice rhythm!'),ui)
+        r.update(f.step(r,ui)['after'])
+        panel=before+[count(32),node('Close',900,325,clickable=True),node('Reply',180,650),
+                      node('Reply',180,730)]
+        def step(nodes):return f.step(r,dict(ui,nodes=nodes))
+        self.assertEqual(step(panel+drawer())['target'],'type')
+        for x,label in ((927,'Other profile'),(925,'Sound: Another track')):
+            changed=[dict(n,label=label) if n['x']==x and n['y'] in (327,763) else n for n in panel]
+            self.assertNotIn('target',step(changed+drawer()))
+        r.update(typed=True)
+        self.assertTrue(step(panel+drawer('Nice rhythm!'))['after']['submitted'])
+        r.update(submitted=True)
+        refreshed=[count(33) if n['y']==510 else n for n in panel]+drawer()
+        self.assertNotIn('done',step(refreshed))
+        self.assertIn('done',step(refreshed+[node('Nice rhythm!',150,610)]))
