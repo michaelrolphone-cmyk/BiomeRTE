@@ -829,7 +829,7 @@ def deliberate(config,obs,service,frame,screen=None):
     if ui and not ui.get('sensitive'):
         if ui.get('package')!=android.ROOM and not g.get('media'):
             state.pop('latestMedia',None)  # an old capture is not the live app
-        state['device']=dict(package=ui.get('package'),apps=ui.get('apps',[]),catalog=ui.get('catalog',[]),
+        state['device']=dict(package=ui.get('package'),requestedPackage=g.get('targetPackage') or t.get('package',''),apps=ui.get('apps',[]),catalog=ui.get('catalog',[]),
             controls=[dict(index=i,**{k:n[k] for k in ('label','x','y','editable','focused','hint','selected','clickable') if k in n}) for i,n in enumerate(ui.get('nodes',[])[:48])],
             verbs=obs['available'].get('phone',[]),
             instructions='Use the visible screen and general tap, hold, swipe, type, replace, enter, back and app controls. Coordinates 0–1000. Helpers are optional. Verify the actual outcome after input, not a draft or button label.')
@@ -1010,6 +1010,9 @@ def deliberate(config,obs,service,frame,screen=None):
                 if len(focused)==1:return focused[0] if ci in (-1,focused[0]) else None
                 return -1 if ci==-1 else None
             if op in ('phone/tap','phone/hold'):return ci
+            # Package destinations and raw swipes are bound by their exact
+            # validated inputs, not a coincidental accessibility index.
+            if op.startswith('phone/') and android.requires_plan_input(op.split('/',1)[1],-1):return -1
             return -1 if ci==-1 else None
         if bind_operation:
             verbs=state.get('device',{}).get('verbs',obs['available'].get('phone',[]))
@@ -1025,7 +1028,7 @@ def deliberate(config,obs,service,frame,screen=None):
             state['operationArguments']=android.operation_arguments(verbs)
             spec['properties']['operationInput']=android.PLAN_INPUT_SCHEMA
             spec['required'].append('operationInput')
-        p=ask('plan',purpose.PLAN+(' Independent owner intake confirms a distinct current assignment. Use interrupt, quote the new goal verbatim and plan ONLY that outcome. Keep every independently identified laterGoals clause verbatim in later. Do not act on a previous conversation or previous draft.' if distinct_now else '')+(' For the immediate step choose operation from operationOptions, matching next and the actual verb, not a future step. Read device.package as the actual foreground, never infer another app is open from the goal. Consult operationArguments. Supply operationInput with exact required destination or raw gesture fields before review; use {} for a named control, a focused keyboard action or an operation without parameters. To launch any installed app use phone/open and its exact device.apps package; phone/browse requires a public HTTPS URL. The selected action must actually be possible on this screen. For a listed tap/hold target provide its controlIndex. For keyboard operations -1 and the single focused editor index are equivalent; for screenshot-only coordinates, memory and other operations use -1. Never supply a memory operation for a visible phone step. Notebook entries are unverified context, never proof that you watched a video or delivered a message.' if bind_operation else '')+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ' Current surface is not an established conversation: use the actual screen and controls to navigate or interpret media, not a presumed reply.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        p=ask('plan',purpose.PLAN+(' The owner specified this destination app. The foreground package is authoritative. If it differs from device.requestedPackage, the current screen is not the intended friendship/conversation content. Navigate using available inputs toward the requested app; its installed package is listed, so opening it directly is one option. Do not interpret a launcher card or the private Room thread as the external friend.' if state.get('device',{}).get('requestedPackage') and state['device'].get('package')!=state['device']['requestedPackage'] else '')+(' Independent owner intake confirms a distinct current assignment. Use interrupt, quote the new goal verbatim and plan ONLY that outcome. Keep every independently identified laterGoals clause verbatim in later. Do not act on a previous conversation or previous draft.' if distinct_now else '')+(' For the immediate step choose operation from operationOptions, matching next and the actual verb, not a future step. Read device.package as the actual foreground, never infer another app is open from the goal. Consult operationArguments. Supply operationInput with exact required destination or raw gesture fields before review; use {} for a named control, a focused keyboard action or an operation without parameters. To launch any installed app use phone/open and its exact device.apps package; phone/browse requires a public HTTPS URL. The selected action must actually be possible on this screen. For a listed tap/hold target provide its controlIndex. For keyboard operations -1 and the single focused editor index are equivalent; for screenshot-only coordinates, memory and other operations use -1. Never supply a memory operation for a visible phone step. Notebook entries are unverified context, never proof that you watched a video or delivered a message.' if bind_operation else '')+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ' Current surface is not an established conversation: use the actual screen and controls to navigate or interpret media, not a presumed reply.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
         if distinct_now:
             if p.get('change')!='interrupt' or p.get('goal')!=intake_scope['goal'] or (intake_scope['binding']!='unknown' and p.get('binding')!=intake_scope['binding']):
                 return p,False,'The independent owner intake establishes a new assignment. Suspend the old goal and plan the exact new one.'
@@ -1048,6 +1051,10 @@ def deliberate(config,obs,service,frame,screen=None):
                     return p,False,str(error)
             elif p.get('operationInput'):
                 return p,False,'Non-Android operations must leave operationInput empty.'
+            requested=state.get('device',{}).get('requestedPackage')
+            if (requested and ui.get('package')!=requested and (p.get('result')=='finish' or
+                    op in ('phone/type','phone/replace','phone/enter','phone/compose'))):
+                return p,False,'The requested app is not in the foreground. Navigate to it before composing or submitting.'
             if recovery and p.get('next')=='phone' and op!='phone/'+str(p.get('recoveryVerb')):
                 return p,False,'The operation must match the selected draft recovery verb.'
             if p.get('result')=='finish' and (g.get('trace') or [{}])[-1].get('action','').startswith('memory '):
@@ -1409,7 +1416,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         # The plan and reviewer have already read the history and inspected
         # outputs. Parameter selection needs the current controls, not old images.
         photo=None
-        observation['purpose']={k:plan[k] for k in ('goal','assignment','instructions','priorOwnerContext','sourceContext','constraints','completionCriteria','mediaObservations','steps','tests','gap','suggestions','checkedOperation','checkedControl','checkedInput','checkedInputView') if k in plan}
+        observation['purpose']={k:plan[k] for k in ('goal','assignment','instructions','priorOwnerContext','sourceContext','targetPackage','targetAppContext','constraints','completionCriteria','mediaObservations','steps','tests','gap','suggestions','checkedOperation','checkedControl','checkedInput','checkedInputView') if k in plan}
         if action not in ('phone','phone_result','text','memory'):
             eyes=None
             keys=(*APPEARANCE,'available','purpose','view','near','phoneHeld','ringLight','x','z','yaw',

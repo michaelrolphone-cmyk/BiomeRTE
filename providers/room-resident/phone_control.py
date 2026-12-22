@@ -592,7 +592,16 @@ def requires_plan_input(verb,control_index=-1):
 def checked_plan_input(verb,raw,ui,control_index=-1):
     if not isinstance(raw,dict):raise ValueError('operationInput must be an object')
     if not requires_plan_input(verb,control_index):
-        if raw:raise ValueError('This operation uses its reviewed control or generates text during the action; operationInput must be empty')
+        if raw and verb in ('tap','hold') and control_index>=0:
+            # A supplied coordinate can be the same reviewed named control.
+            # Reject cross-control parameters, not a redundant exact address.
+            if set(raw)!=set(COORDS[:2]) or control_index>=len(ui.get('nodes',[])):
+                raise ValueError('Supply coordinates for the reviewed visible control only')
+            point=clean_input(verb,raw,ui)
+            hit=reviewed_control(ui,verb,point)
+            if hit!=ui['nodes'][control_index]:
+                raise ValueError('Supplied coordinate does not match the reviewed control')
+        elif raw:raise ValueError('This operation uses its reviewed control or generates text during the action; operationInput must be empty')
         return None
     fields=PLAN_INPUTS[verb][0]
     accepted={fields}

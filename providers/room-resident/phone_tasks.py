@@ -255,13 +255,14 @@ def generalize(s,ui,now,request,message):
             parked=s.setdefault('parkedPhoneTasks',[])
             parked.append({k:t[k] for k in ('id','request','status','goal','kind','history','attempts') if k in t})
             del parked[:-12]
-        package=t.get('package','') if t.get('request')==request else ''
+        package=g.get('targetPackage') or (t.get('package','') if t.get('request')==request else '')
         t=s['phoneTask']=fresh(now,(g.get('assignment') or g)['goal'],package=package,request=request)
         if prior_composer:
             t['foreignComposer']={k:prior_composer[k] for k in ('package','key','composerAnchors','anchors') if k in prior_composer}
     t.update(goal=summary((g.get('assignment') or g)['goal']),mode='general',directed=True,
              kind='use',request=request,authorityIds=g['ids'].copy(),assignmentKey=assignment_key,
              device=ui.get('device','') if ui else t.get('device',''),effectAuthority=g.get('effectAuthority',{}).copy())
+    if g.get('targetPackage'):t['package']=g['targetPackage']
     if t.get('status')!='active':update(t,now,'active','Replan from the current screen')
     if g.get('evidenceContract'):
         g['requiredEffects']=g['evidenceContract'].copy()

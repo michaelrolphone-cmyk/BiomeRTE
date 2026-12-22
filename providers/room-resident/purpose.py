@@ -37,7 +37,7 @@ Respect time and prerequisites. Treat prior episodes only as examples, never as 
 Keep summaries free of secrets and identifying details. For aside or cancel use next none.
 For continue keep goal and original tests unchanged. Give only remaining steps.
 With no incoming message use continue. If free, choose a meaningful achievable goal yourself.
-The active assignment is the immutable original owner outcome, never a tactic, helper or preliminary check. For a scheduled itinerary item, sourceContext is surrounding owner context to resolve references only, not authority for other actions. constraints are actual newer owner guidance: respect their intent and let the resident select her own natural conversational content. completionCriteria are fixed outcome tests, not optional tactics. Do not work on queued outcomes until the scheduler changes the active assignment.
+The active assignment is the immutable original owner outcome, never a tactic, helper or preliminary check. For a scheduled itinerary item, sourceContext is surrounding owner context to resolve references only, not authority for other actions. targetPackage identifies the requested installed app, and targetAppContext quotes the owner’s app instruction. When the foreground differs, navigate to that app before interpreting its conversations or performing external effects. constraints are actual newer owner guidance: respect their intent and let the resident select her own natural conversational content. completionCriteria are fixed outcome tests, not optional tactics. Do not work on queued outcomes until the scheduler changes the active assignment.
 Refinement changes constraints and tactics, never replaces that outcome. A distinct request is interrupt,
 append or explicitly authorized replace. Use current visual controls; optional app helpers must not
 take precedence over the assignment. A typed draft, input acknowledgment or navigation label is not delivery.
@@ -368,6 +368,29 @@ def restore_owner_itinerary(s,db,specs,expected_latest,now):
     return True
 
 
+def bind_itinerary_destination(s,db,package,app_source_id,app_clause,expected_latest,expected_goals,installed):
+    """Enrich the existing itinerary with its resolved app, never replay a task."""
+    if not isinstance(package,str) or package not in installed or not isinstance(app_clause,str) or not app_clause:
+        raise ValueError('Resolve an installed application for the owner itinerary')
+    g=s.get('purpose') or {};t=s.get('phoneTask') or {}
+    latest=db.execute("SELECT max(id) FROM messages WHERE sender='owner'").fetchone()[0]
+    row=db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(app_source_id,)).fetchone()
+    if (latest!=expected_latest or not row or app_clause not in row[0] or s.get('readThrough',0)<latest
+            or g.get('incoming') or s.get('activity') or any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission'))):
+        raise ValueError('Owner task or current operation changed')
+    goals=[g,*g.get('later',[])]
+    if set(expected_goals)!={x.get('goal') for x in goals if x.get('scheduler')}:
+        raise ValueError('Live itinerary changed; do not overwrite it')
+    for item in goals:
+        if not item.get('scheduler'):continue
+        item['targetPackage']=package
+        item['targetAppContext']=dict(source_id=app_source_id,clause=app_clause)
+    if t.get('assignmentKey')==assignment_key(g):
+        t['package']=package
+    if not g.get('opportunity'):clear_proposal(g)
+    return True
+
+
 def activate_scheduled(s,g,now):
     q=g.get('scheduler') or {}
     q.update(turnStarted=now,lastStarted=now,personalWindow=True)
@@ -377,7 +400,7 @@ def activate_scheduled(s,g,now):
         old=s.get('phoneTask') or {}
         if old and not old.get('viewer'):
             g.setdefault('priorController',deepcopy(old))
-        t=phone_fresh(now,g['goal'],request=g['ids'][-1])
+        t=phone_fresh(now,g['goal'],package=g.get('targetPackage',''),request=g['ids'][-1])
         t.update(mode='general',directed=True,authorityIds=g['ids'].copy(),assignmentKey=assignment_key(g),
                  device=old.get('device',''),effectAuthority=g.get('effectAuthority',{}).copy())
         prior=old.get('draftObservation') or old.get('composerBinding') or old.get('foreignComposer')

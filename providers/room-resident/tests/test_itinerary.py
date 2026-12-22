@@ -84,6 +84,42 @@ class Itinerary(unittest.TestCase):
         self.assertFalse(g['verified'])  # only a caller with the verified effect can write a receipt
         self.assertIn('media_view',purpose.missing_results(g))
 
+    def test_bind_resolved_app_does_not_requeue_or_change_verified_history(self):
+        db,s,specs=self.build()
+        purpose.restore_owner_itinerary(s,db,specs,3,10)
+        g=s['purpose'];g['verified']['message']=1
+        goals=[x['goal'] for x in [g,*g['later']]]
+        old_task=s['phoneTask']['id']
+        self.assertTrue(purpose.bind_itinerary_destination(s,db,'com.example.chat',1,'Ask your friend a question.',3,goals,['com.example.chat']))
+        self.assertEqual([x['goal'] for x in [g,*g['later']]],goals)
+        self.assertEqual(g['verified'],{'message':1})
+        self.assertEqual(s['phoneTask']['id'],old_task)
+        self.assertEqual(s['phoneTask']['package'],'com.example.chat')
+        self.assertTrue(all(x['targetPackage']=='com.example.chat' for x in [g,*g['later']]))
+        self.assertEqual(db.execute('select count(*) from messages').fetchone()[0],3)
+        with self.assertRaises(ValueError):purpose.bind_itinerary_destination(s,db,'com.example.notinstalled',1,'Ask your friend a question.',3,goals,['com.example.chat'])
+
+    def test_app_open_uses_exact_destination_not_incidental_control_index(self):
+        db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
+        g=s['purpose'];g['targetPackage']='org.example.chat';t=s['phoneTask'];t['package']='org.example.chat'
+        ui=dict(package='org.example.launcher',nodes=[dict(label='Unrelated preview',x=400,y=500,editable=False,focused=False)],
+                apps=['org.example.chat','org.example.launcher'],catalog=[],device='play',sensitive=False,physical=False,
+                internet=True,blocked='',canReplace=False,canCompose=False)
+        obs=dict(purpose=dict(g,instructions=[g['goal']]),available=dict(phone=['open','back','type']),phoneTask=t,android=ui,phoneHeld=True,ownerReadThrough=3)
+        cfg=dict(model='local',slot=False,vision=False,personality='')
+        proposed=dict(change='continue',goal=g['goal'],tests=g['tests'],steps=['Open the installed messaging app'],
+                      checks=[],result='proceed',gap='',next='phone',operation='phone/open',operationInput=dict(package='org.example.chat'),controlIndex=0)
+        reviewed=dict(approve=True,condition='Open installed app',operation='phone/open',controlIndex=-1)
+        with patch.object(brain,'_complete',side_effect=[proposed.copy(),reviewed]):
+            result,ok,reason=brain.deliberate(cfg,obs,None,None)
+        self.assertTrue(ok,reason)
+        self.assertEqual(result['checkedInput'],dict(package='org.example.chat'))
+        bad=dict(proposed,operation='phone/type',operationInput={},controlIndex=-1)
+        with patch.object(brain,'_complete',return_value=bad):
+            _,ok,reason=brain.deliberate(cfg,obs,None,None)
+        self.assertFalse(ok)
+        self.assertIn('foreground',reason)
+
     def test_refuse_recovery_after_new_owner_instruction_or_uncertain_send(self):
         db,s,specs=self.build()
         s['phoneTask']['pendingSubmission']={'operation':'pending'}
