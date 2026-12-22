@@ -265,3 +265,40 @@ class PersonalFeed(unittest.TestCase):
         self.assertEqual(w.s['phoneTask']['status'],'waiting')
         self.assertIsNone(w.handset(self.ui,self.now+30)['command'])
         self.assertFalse(brain.quick_work(w,self.now+30))
+
+    def test_observe_original_after_temporary_change_and_duplicate_selected_icon(self):
+        self.screen(*clip())
+        feed.apply_choice(self.w,self.now,feed.pending(self.w,self.now),dict(like=True,comment='Nice turn!'))
+        self.run_step('tap')
+        self.screen(*clip('different',liked=True))
+        self.run_step()
+        self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'like')
+        selected=node('Unlike video. 297.2K likes',925,426,clickable=True,selected=True)
+        icon=node('Liked',928,417,selected=True)
+        rows=[n for n in clip() if n['label']!='Like']
+        self.screen(*rows,selected,dict(icon,clickable=True))
+        self.run_step()
+        self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'like')
+        self.screen(*rows,selected,icon)
+        self.run_step()
+        self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'comment')
+        self.assertEqual(self.run_step('tap')['y'],510)
+
+    def test_static_caption_span_and_like_feedback_on_separate_row(self):
+        common=video()[:2]+[node('Sample profile',927,327,clickable=True),
+            node('Follow Sample',927,359,clickable=True),node('Sound: Studio',925,763,clickable=True),
+            node('Sample',139,804,clickable=True),node('Practice',358,804),
+            node('Read or add comments. 28 comments',925,510,clickable=True)]
+        self.screen(*common,node('Like video. 52 likes',925,426,clickable=True),node('Like',928,417))
+        item=feed.pending(self.w,self.now)
+        feed.apply_choice(self.w,self.now,item,dict(like=True,follow=True,comment='Nice turn!'))
+        self.run_step('tap')
+        self.screen(*common,node('Video liked',925,426,clickable=True),node('Like',928,417,selected=True),
+                    node('Transient message',254,755))
+        self.assertEqual(feed.tiktok.feed._video(self.ui['nodes']),item['item'])
+        self.assertTrue(feed.tiktok.feed.rail_identity(self.ui['nodes']))
+        self.assertNotEqual(feed.tiktok.feed._video([dict(n,label='New') if n['x']==358 else n
+                                                    for n in self.ui['nodes']]),item['item'])
+        self.run_step()
+        self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'follow')
+        self.assertEqual(self.run_step('tap')['y'],359)

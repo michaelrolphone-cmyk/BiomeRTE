@@ -201,7 +201,10 @@ def _video(nodes):
     profile=_one(v for v in rail if v.endswith(' profile'))
     sound=_one(v for v in rail if v.startswith('sound'))
     if profile and sound:
-        caption=_video_labels([n for n in nodes if n.get('clickable') and n['y']>=735])
+        # A caption row may contain clickable and static spans. Keep
+        # both. A toast or subtitle on a separate row is not part of it.
+        rows={n['y'] for n in nodes if n.get('clickable') and n['x']<770 and 735<=n['y']<=884}
+        caption=_video_labels([n for n in nodes if n['y'] in rows])
         if len(caption)>=2:return _digest('\n'.join([profile,sound,*caption]))
     return _legacy_video(nodes)
 
@@ -392,6 +395,7 @@ def _engage(r, nodes):
     if not item:
         return dict(wait='Waiting for the current video identity.')
     if r.get('item') and r['item'] != item:
+        if r.get('acted'):return dict(wait='Waiting for the original item after input. No repeat tap.')
         return dict(blocked='The TikTok item changed. Check the current item.')
     # TikTok also labels the rail controls "Follow <display name>" and
     # "Like video. 1,234 likes". Require a matching creator profile label.
@@ -408,10 +412,16 @@ def _engage(r, nodes):
     buttons = [n for n,state in candidates if state is not None and n.get('clickable')]
     if len(buttons)==1:
         button=buttons[0]
-        candidates=[(n,state) for n,state in candidates if not (
-            not n.get('clickable') and not n.get('checked') and not n.get('selected')
-            and _label(n)==kind and _label(button).startswith((kind+' ', 'un'+kind+' '))
-            and abs(n['x']-button['x'])<=20 and abs(n['y']-button['y'])<=20)]
+        active=_state(button,kind,profile)
+        def decoration(n,state):
+            if (n.get('clickable') or abs(n['x']-button['x'])>20
+                    or abs(n['y']-button['y'])>20):return False
+            # The selected icon can change its own label after a successful
+            # action. Agreement is observation only, never an extra input.
+            if kind=='like' and active and state:return True
+            return (not n.get('checked') and not n.get('selected') and _label(n)==kind
+                    and _label(button).startswith((kind+' ', 'un'+kind+' ')))
+        candidates=[(n,state) for n,state in candidates if not decoration(n,state)]
     hit = _one(pair for pair in candidates if pair[1] is not None)
     if hit and hit[1]:
         if kind == 'follow' and _label(hit[0]).split(' ')[0] == 'requested':
@@ -679,11 +689,14 @@ def rail_identity(nodes):
     # independent feed controls with their positions and exact descriptions.
     rail=[n for n in nodes if n['x']>=765 and 200<n['y']<875 and not n.get('editable')]
     signature=[]
-    for pattern in (r'.+ profile',r'(?:un)?like video[.,] [\d.,]+[kmb]? likes?',
+    for pattern in (r'.+ profile',r'(?:un)?like video[.,] [\d.,]+[kmb]? likes?|video liked',
                     r'read or add comments[.,] [\d.,]+[kmb]? comments?'):
         n=_one(n for n in rail if re.fullmatch(pattern,_label(n)))
         if not n:return
         signature.append((n['x'],n['y'],_label(n)))
+    sound=_one(n for n in rail if n.get('clickable') and _label(n).startswith('sound'))
+    if signature[1][2]=='video liked' and not sound:return
+    if sound:signature.append((sound['x'],sound['y'],_label(sound)))
     return _digest(str(signature))
 
 
