@@ -51,12 +51,32 @@ public final class RoomCapture {
             if(child!=null)walk(child,b,depth+1,rect);
         }
     }
+    // TaskInfo reports the resolved class, but WindowManager can identify
+    // the very same activity by its manifest alias. Use only the alias
+    // attached to this top activity, never another activity in the task.
+    static String windowName(Object task,Object cn) throws Exception {
+        String resolved=value(cn,"flattenToShortString");
+        try {
+            Object info=task.getClass().getField("topActivityInfo").get(task);
+            if(info==null)return resolved;
+            Class<?> type=info.getClass();
+            String pkg=(String)type.getField("packageName").get(info);
+            String alias=(String)type.getField("name").get(info);
+            String target=(String)type.getField("targetActivity").get(info);
+            if(target!=null && alias!=null && pkg!=null && pkg.equals(value(cn,"getPackageName"))
+                    && target.equals(value(cn,"getClassName"))
+                    && !target.matches("(?i).*(ChooseAccount|AccountPicker|AddAccount|SignInActivity|CredentialManager|ConfirmDeviceCredential|GrantCredentials).*")){
+                return pkg+"/"+(alias.startsWith(pkg+".")?alias.substring(pkg.length()):alias);
+            }
+        } catch(NoSuchFieldException unavailable) { /* retain the exact resolved identity */ }
+        return resolved;
+    }
     static String foreground(Object atm) throws Exception {
         List<?> tasks=(List<?>)call(atm,"getTasks",1,false,false,0);
         if(tasks.isEmpty())return "";
         Object task=tasks.get(0);
         Object cn=task.getClass().getField("topActivity").get(task);
-        return cn==null?"":value(cn,"flattenToShortString");
+        return cn==null?"":windowName(task,cn);
     }
 
     public static void main(String[] args) throws Exception {
