@@ -149,7 +149,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     hair=context.setdefault('hairFit',dict(status='unavailable'))
     text=json.dumps(context,ensure_ascii=False)
     awareness=PRESENTATION
-    if kind in ('plan','preflight','owner_report','reply'):
+    if kind in ('plan','preflight','owner_report','reply','effect_scope'):
         awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
                    'Do not make personal preferences, memories or unrelated sensor readings into prerequisites. '
                    'Judge progress against the actual owner request. Keep observations private.')
@@ -591,8 +591,6 @@ def infer_effects(config,goal,capabilities,service):
     if not sources:return {}
     citation=dict(type='string',enum=['none',*sources])
     fields={k:citation for k in capabilities}
-    if goal.get('specificTarget'):
-        fields.update({'standing_'+k:citation for k in capabilities})
     spec=purpose.schema(**fields)
     slot,headers=model_access(config)
     with slot as instance:
@@ -605,13 +603,29 @@ latest affirmative request. Multiple effects can cite the same message.
 Return none for anything optional, implied, prohibited, quoted as a past claim, or
 not requested. A request to view content alone grants no interaction. Do not select a method,
 target, or order. Do not use personal preferences to add requirements.
-If standing_ fields are present, the ordinary fields refer ONLY to the particular item the
-owner identified. In standing_ fields cite only independent ongoing requests covering other
-items. Never extend a particular request to another item. Use none when unsure.""",
-            dict(observableEffects=capabilities,ownerMessages=sources),'effect_scope',service)
-        return {k:sources[result[k]] for k in fields if isinstance(result.get(k),str)
-                and result[k] in sources and not (k.startswith('standing_')
-                and result[k] in {result.get(a) for a in capabilities})}
+When scope is current item, only cite requests about that particular item.""",
+            dict(observableEffects=capabilities,ownerMessages=sources,
+                 scope='current item' if goal.get('specificTarget') else 'assignment'),'effect_scope',service)
+        effects={k:sources[result[k]] for k in fields if isinstance(result.get(k),str) and result[k] in sources}
+        if not goal.get('specificTarget'):return effects
+        # Model recency bias can erase an earlier general objective. Review
+        # it independently, with later restrictions still visible. Never
+        # expand a single-item citation into ongoing authority.
+        candidates={key:text for key,text in sources.items() if text not in effects.values()}
+        if not candidates:return effects
+        options=dict(type='string',enum=['none',*candidates])
+        ongoing=purpose.schema(**{k:options for k in fields})
+        request=dict(body,response_format=dict(type='json_schema',json_schema=dict(name='ongoing_effects',schema=ongoing)))
+        standing=_infer(request,headers,"""Which ongoing effects does the owner explicitly request on
+other qualifying items? Review the earlier messages independently. A conditional instruction for a
+class of items remains applicable within its stated limits. A newer example does not by itself
+cancel that objective. Honor later withdrawals and restrictions. Never generalize a request about
+one item or infer authorization from a preference. Cite the candidate message ID for each requested
+effect, or none for absent, prohibited, ambiguous or item-specific requests. Do not choose a method.""",
+            dict(conversation=sources,observableEffects=capabilities,candidates=candidates),'effect_scope',service)
+        effects.update({'standing_'+k:candidates[standing[k]] for k in fields
+                        if isinstance(standing.get(k),str) and standing[k] in candidates})
+        return effects
 
 
 def deliberate(config,obs,service,frame):
@@ -1124,7 +1138,7 @@ def quick_work(world,now):
         if (task.get('routine',{}).get('kind')=='browse' and not task.get('proof')
                 and not g.get('closed') and g.get('phase')=='plan'
                 and task.get('request') in g.get('ids',[]) and g.get('boundItem')
-                and (g.get('effectScope') or {}).get('version')!=2 and app_capabilities(task)):
+                and (g.get('effectScope') or {}).get('version')!=3 and app_capabilities(task)):
             return False
         return not resident_feed.pending(world,now)
     ui=world.device.current(now)
@@ -1300,7 +1314,7 @@ def loop(service):
                 contract=None
                 if (planning and g.get('instructions') and not g.get('incoming') and not g.get('closed')
                         and task.get('request') in g.get('ids',[]) and not obs.get('unread')):
-                    scope=dict(ids=g['ids'][:],package=task.get('package'),version=2)
+                    scope=dict(ids=g['ids'][:],package=task.get('package'),version=3)
                     if g.get('effectScope')!=scope:
                         contract=app_capabilities(task)
                 frame=purpose.output(world,service.data,g,config['vision']) if planning and not g.get('incoming') else None

@@ -724,8 +724,8 @@ class Purpose(unittest.TestCase):
 
     def test_item_citation_cannot_authorize_another_item(self):
         g=dict(specificTarget=True,instructions=['Save interesting articles','Share this one'])
-        output=dict(share='M2',standing_share='M2',save='none',standing_save='M1')
-        with patch.object(brain,'_complete',return_value=output):
+        output=dict(share='M2',save='none')
+        with patch.object(brain,'_complete',side_effect=[output,dict(share='M2',save='M1')]):
             effects=brain.infer_effects(dict(model='local',slot=False),g,dict(save='Saved',share='Sent'),None)
         self.assertEqual(effects,dict(share='Share this one',standing_save='Save interesting articles'))
 
@@ -792,7 +792,7 @@ class Purpose(unittest.TestCase):
         item=resident_feed.options(self.ui)['item']
         g.update(boundItem=item,phase='plan')
         self.assertFalse(brain.quick_work(self.w,self.now))
-        g.update(effectScope=dict(ids=g['ids'][:],package=APP,version=2),requiredEffects={},standingEffects={'comment':'Discuss other items'})
+        g.update(effectScope=dict(ids=g['ids'][:],package=APP,version=3),requiredEffects={},standingEffects={'comment':'Discuss other items'})
         other=clip('green')
         for n in other:n.pop('selected',None)
         self.screen(*other)
