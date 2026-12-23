@@ -221,6 +221,7 @@ function memoryControls(){
       $('#note-body').focus();
     }catch{$('#note-status').textContent='Could not open TikTok criteria. Try again.'}
   };
+  personalityControls();
   $('#note-cancel').onclick=()=>closeMemoryEditor();
   $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
   window.addEventListener('resize',sizeEditor);
@@ -234,10 +235,37 @@ function memoryControls(){
     if(editingMemory&&confirm('Archive this memory? She will no longer recall it.'))void saveMemory(true);
   };
 }
+let personalitySaving=false,personalityLoading=false;
+function personalityControls(){
+  const dlg=$('#personality-dialog'),field=$('#personality-text'),status=$('#personality-status'),save=$('#personality-save'),cancel=$('#personality-cancel');
+  $('#personality-edit').onclick=async()=>{
+    if(personalityLoading||personalitySaving)return;
+    personalityLoading=true;$('#personality-edit').disabled=true;
+    try{
+      const result=await (await api('/api/personality-instructions')).json();
+      if(typeof result.instructions!=='string')throw Error('Invalid saved instructions');
+      field.value=result.instructions;status.textContent='';dlg.showModal();sizeEditor();
+    }catch{$('#note-status').textContent='Could not open personality instructions. Try again.'}
+    finally{personalityLoading=false;$('#personality-edit').disabled=false}
+  };
+  const close=()=>{if(!personalitySaving)dlg.close()};
+  cancel.onclick=close;dlg.oncancel=e=>{e.preventDefault();close()};
+  $('#personality-form').onsubmit=async e=>{
+    e.preventDefault();if(personalitySaving)return;
+    personalitySaving=true;save.disabled=cancel.disabled=field.disabled=true;status.textContent='Saving…';
+    const draft=field.value;
+    try{
+      const result=await (await api('/api/personality-instructions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({instructions:draft})})).json();
+      if(result.instructions!==draft)throw Error('Save not confirmed');
+      dlg.close();$('#note-status').textContent='Personality instructions saved. Applied to her next thought.';
+    }catch{status.textContent='Save not confirmed. Your draft is still here.'}
+    finally{personalitySaving=false;save.disabled=cancel.disabled=field.disabled=false}
+  };
+}
 let editingMemory=null,memorySaving=false;
 function sizeEditor(){
-  const dialog=$('#note-dialog');
-  if(!dialog.open)return;
+  const dialog=$('#note-dialog[open],#personality-dialog[open]');
+  if(!dialog)return;
   const v=window.visualViewport,h=v?.height||window.innerHeight;
   dialog.style.setProperty('--note-space',h+'px');
   dialog.style.setProperty('--note-center',((v?.offsetTop||0)+h/2)+'px');

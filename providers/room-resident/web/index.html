@@ -242,6 +242,7 @@
     </div>
     <button id="note-new" type="button">Add memory</button>
     <button id="note-tiktok" type="button">TikTok criteria</button>
+    <button id="personality-edit" type="button">Personality instructions</button>
     <button id="reset-resident" type="button">Reset resident</button>
     <p id="reset-progress" role="status" aria-live="polite"></p>
     <p id="note-status" role="status"></p>
@@ -276,6 +277,21 @@
         <button id="note-archive" type="button" hidden>Archive</button>
       </div>
     </form>
+</dialog>
+<dialog id="personality-dialog" aria-labelledby="personality-title">
+  <form id="personality-form">
+    <h2 id="personality-title">Personality instructions</h2>
+    <div class="note-fields">
+      <p>These are your persistent additions to Sophia's baseline personality. She sees them in each new thought.</p>
+      <label for="personality-text">Custom instructions</label>
+      <textarea id="personality-text" rows="8" autocomplete="off" spellcheck="true"></textarea>
+    </div>
+    <p id="personality-status" role="status" aria-live="polite"></p>
+    <div class="note-actions">
+      <button id="personality-save" type="submit">Save</button>
+      <button id="personality-cancel" type="button">Cancel</button>
+    </div>
+  </form>
 </dialog>
 <dialog id="media-dialog" aria-labelledby="media-title">
   <div id="media-top">

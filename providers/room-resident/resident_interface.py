@@ -1,5 +1,7 @@
 """Resident action interface: a single native decision with action-specific arguments."""
 from copy import deepcopy
+from pathlib import Path
+import os,tempfile
 import phone_control as android
 import performance
 from room_style import appearance_schema,ROOM_SCHEMA
@@ -114,3 +116,20 @@ def decode(decision):
     result.setdefault('text','')
     result.setdefault('intent',str(result.get('action','')))
     return result
+
+
+def read_personality_instructions(data):
+    path=Path(data)/'personality-instructions.txt'
+    return path.read_text(encoding='utf-8') if path.is_file() else ''
+
+def save_personality_instructions(data,instructions):
+    if not isinstance(instructions,str):raise ValueError('Personality instructions must be text')
+    raw=instructions.encode('utf-8')
+    root=Path(data);name=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root,prefix='.personality-',delete=False) as f:
+            name=f.name;os.fchmod(f.fileno(),0o600);f.write(raw);f.flush();os.fsync(f.fileno())
+        os.replace(name,root/'personality-instructions.txt');name=None
+    finally:
+        if name:Path(name).unlink(missing_ok=True)
+    return read_personality_instructions(root)

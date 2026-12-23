@@ -974,6 +974,15 @@ class Handler(BaseHTTPRequestHandler):
                 if verb=='POST' and p=='/api/play-setup':
                     service.play.request(self.data())
                     return self.reply()
+            if p=='/api/personality-instructions':
+                import resident_interface
+                if get:return self.reply(200,{'instructions':resident_interface.read_personality_instructions(service.data)})
+                if verb=='POST':
+                    edit=self.data(131072)
+                    if set(edit)!={'instructions'}:raise ValueError('Supply personality instructions text')
+                    with w.lock: saved=resident_interface.save_personality_instructions(service.data,edit['instructions'])
+                    return self.reply(200,{'instructions':saved})
+                return self.reply(405)
             if get and p=='/api/memory':
                 qs=parse_qs(urlsplit(self.path).query,keep_blank_values=True,max_num_fields=1)
                 term=qs.get('q',[''])[0]

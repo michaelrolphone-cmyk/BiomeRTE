@@ -41,6 +41,24 @@ frame.onload = async () => {
     find('#log-close').click();
     find('[data-tab="memory"]').click();
     await until(() => find('#notes .note-edit'), 'load-notes');
+    find('#personality-edit').click();
+    await until(()=>find('#personality-dialog').open,'open-personality');
+    const custom=find('#personality-text');
+    check(custom.value==='','initial custom instructions');
+    const customText='Be curious and friendly.\nTry your own ideas.';
+    custom.value=customText;
+    frame.style.height='280px';
+    await until(()=>w.innerHeight===280,'personality keyboard viewport');
+    const customSave=find('#personality-save'), customRect=customSave.getBoundingClientRect();
+    check(customRect.top>=0&&customRect.bottom<=w.innerHeight,'personality save clipped');
+    customSave.click();
+    await until(()=>!find('#personality-dialog').open,'personality saved');
+    find('#personality-edit').click();
+    await until(()=>find('#personality-dialog').open,'reopen-personality');
+    check(custom.value===customText,'personality exact readback');
+    find('#personality-cancel').click();
+    frame.style.height='550px';
+    await until(()=>w.innerHeight===550,'restore height after personality edit');
     const mode=name=>find('#room-layout [data-layout='+name+']').click();
     const world=find('#world'), tools=find('#workspace > aside'), area=find('#workspace');
     for(const width of [360,1280,320]){

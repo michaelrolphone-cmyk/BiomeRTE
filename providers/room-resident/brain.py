@@ -2037,6 +2037,9 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
     guide+='\n'+RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[1]
     persona=str(config.get('personality',''))
     if persona:guide+='\n'+persona
+    if service:
+        instructions=resident_interface.read_personality_instructions(service.data)
+        if instructions:guide+='\nOwner-provided personality instructions:\n'+instructions
     content=[]
     if config.get('vision'):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
