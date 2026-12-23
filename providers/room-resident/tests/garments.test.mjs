@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import {garmentControls,prepareBodySurface} from '../web/garments.js';
+import {garmentControls,prepareBodySurface,viewerSpring} from '../web/garments.js';
 
 test('retain authored body geometry and material without generated lining or lace',()=>{
   const g=new T.PlaneGeometry(.3,.3);
@@ -51,6 +51,22 @@ function fixture(updates={}){
   const send=(phase,x=0,id=1,objects=[])=>controls.input({id,x,y:0,phase},camera,objects);
   return {controls,contact15,send,shirt,door,liner,root,sim};
 }
+
+test('viewer spring scales with pull distance for all material groups',()=>{
+  const point=new T.Vector3(),offset=new T.Vector3();
+  for(const id of ['outer','tops','pants','fittedShorts','socks']){
+    const hit={id,k:0,patch:[{i:0,offset,weight:1}]};
+    const pull=distance=>{
+      const p=new Float32Array(3);
+      viewerSpring(hit,p,point.set(distance,0,0),1/120);
+      return p[0];
+    };
+    const short=pull(10),long=pull(50),far=pull(100);
+    assert.ok(short>0);
+    assert.ok(Math.abs(long/short-5)<1e-5);
+    assert.ok(Math.abs(far/short-10)<1e-5);
+  }
+});
 
 test('grab tracks a visible fabric point in the moving rig and releases only its owner',()=>{
   const {send,contact15,controls}=fixture();

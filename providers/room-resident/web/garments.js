@@ -427,6 +427,7 @@ function retainCloth(sim){
   const {weave,contact15,skel}=sim;
   if(!weave||!contact15.live||!skel?.boneMatrices)return;
   const leg=vec(),axis=vec(),target=vec(),d=vec(),chest=new T.Matrix4(),changes=new WeakMap();
+  const adjusted=new WeakMap();
 
   // Scatter a particle correction with the same material weights as the
   // solver. Keep the existing fold, seam and thickness offsets on the mesh.
@@ -476,6 +477,10 @@ function retainCloth(sim){
       const v=pants?.v??upper?.V??coat?.V??fit?.v;
       if(!v||p.length!==v.length)continue;
       let delta;
+      const pointer=contact15.pointer,reach=pointer?.hit?.id===key?pointer.viewerReach||0:0;
+      const weights=reach?new Map(pointer.hit.patch.map(q=>[q.i/3,q.weight])):null;
+      let allowance=adjusted.get(p);
+      if(reach&&!allowance){allowance=new Float32Array(p.length/3);adjusted.set(p,allowance)}
       for(let i=0;i<p.length;i+=3){
         const k=i/3;
         let radius;
@@ -512,7 +517,17 @@ function retainCloth(sim){
           radius=fit.seam[k]===1?13:fit.seam[k]?19:26;
         }
         d.fromArray(p,i).sub(target);
-        if(d.lengthSq()<=radius*radius)continue;
+        // Permit the selected pattern to respond to the applied pull. On
+        // release keep only the attained displacement, not the requested
+        // travel: the solver may relax naturally without a hard snap back.
+        const length=d.length(),base=radius;
+        if(allowance){
+          // The pull is local to its material patch. Other parts of the
+          // same garment continue to be supported by the existing contacts.
+          radius+=Math.max(reach*.12*(weights?.get(k)||0),allowance[k]);
+          allowance[k]=Math.max(0,Math.min(radius,length)-base);
+        }
+        if(length<=radius)continue;
         if(!delta){
           delta=changes.get(p);
           if(delta)delta.fill(0);
@@ -601,9 +616,30 @@ function relaxKnit(rows,p,temp,lift){
   }
 }
 
+// Implicit spring integration: correction is proportional to displacement
+// from the user's contact point, with a stable time-step coefficient.
+// No absolute travel cap and no inverse-distance saturation. Skin contact,
+// sewn edges and fabric constraints remain in the normal solver.
+export function viewerSpring(hit,p,point,dt){
+  const strength=1-Math.exp(-45*Math.max(0,Math.min(dt,1/30)));
+  for(const {i,offset,weight} of hit.patch){
+    const x=point.x+offset.x-p[i],y=point.y+offset.y-p[i+1],z=point.z+offset.z-p[i+2];
+    if(i===hit.k)hit.error=Math.hypot(x,y,z);
+    const alpha=weight*strength;
+    p[i]+=x*alpha;p[i+1]+=y*alpha;p[i+2]+=z*alpha;
+  }
+}
+
 export function garmentControls(kit,sim){
   const c=sim.contact15;
   if(!c||!kit.dragPlane)return null;
+  if(typeof c.drag==='function'){
+    const nativeDrag=c.drag;
+    c.drag=function(hit,p,point,dt){
+      if(this.pointer?.hit===hit)return viewerSpring(hit,p,point,dt);
+      return nativeDrag.call(this,hit,p,point,dt);
+    };
+  }
   let grip=null,outfit='',changing=false,previous=0,settleUntil=0;
   let previousTension=null,tunedShorts=null;
   let measured=null,plan=null,regions=null,settling=0;
@@ -663,9 +699,12 @@ export function garmentControls(kit,sim){
       if(!q)return false;
       const delta=q.sub(grip.origin).divideScalar(unit);
       if(!Number.isFinite(delta.lengthSq()))return false;
-      if(barrier)delta.clampLength(0,24);
+      const before=c.pointer.cursor.clone();
       c.pointer.cursor.copy(delta.add(grip.spot));
-      barrier?.limit(grip.spot,c.pointer.cursor);
+      // Sweep from the last collision-safe target, permitting a tangent
+      // pull along the surface rather than pinning all motion to the pick.
+      barrier?.limit(before,c.pointer.cursor);
+      c.pointer.viewerReach=grip.spot.distanceTo(c.pointer.cursor);
       return true;
     },
     stepTime(elapsed,reset){
