@@ -1729,6 +1729,24 @@ def keyboard_revision(instance,headers,service,text,limit):
     return revised.get('text','')
 
 
+def copied_owner_instruction(goal,text):
+    """Detect literal task-context echo, not a whitelist of reply phrases.
+    Exact explicitly quoted owner-supplied content remains valid. For
+    autonomous communication, a longer verbatim instruction fragment is
+    not evidence of an independently authored reply.
+    """
+    if 'message' not in goal.get('requiredEffects',{}) or not isinstance(text,str):return False
+    clean=lambda value:' '.join(value.casefold().strip().split())
+    value=clean(text)
+    if len(value)<12 or len(value.split())<3:return False
+    sources=[(goal.get('assignment') or goal).get('goal',''),*goal.get('instructions',[])]
+    sources.extend(c.get('clause','') for c in goal.get('constraints',[]) if isinstance(c,dict))
+    normalized=[clean(x) for x in sources if isinstance(x,str)]
+    if any(any(q in source for q in ('"'+value+'"','“'+value+'”',"'"+value+"'",'‘'+value+'’')) for source in normalized):
+        return False
+    return any(re.search(r'(?<!\w)'+re.escape(value)+r'(?!\w)',source) for source in normalized)
+
+
 def direct_phone_decide(config,obs,ui,task,screen,service=None):
     """One observation and one concrete model decision per Android step."""
     g=obs.get('purpose') or {}
@@ -1737,6 +1755,12 @@ def direct_phone_decide(config,obs,ui,task,screen,service=None):
         return dict(action='wait',target='',seconds=3,text='',intent='Await actual device outcome')
     verbs=list(obs.get('available',{}).get('phone',[]))
     composer=obs.get('composerState') or {}
+    echo=composer.get('status')=='bound' and copied_owner_instruction(g,composer.get('text',''))
+    if echo:
+        # Treat an echoed instruction as a rejected draft for this turn,
+        # not as a valid outgoing message. Real editor controls still decide
+        # which recovery verbs are possible. Never modify it manually.
+        composer=dict(composer,status='unbound',instruction='The current draft repeats owner task context rather than addressing the intended person. Choose your own natural complete message and replace the draft; do not send or append it.')
     if not tasks.focused_editor(ui):verbs=[v for v in verbs if v not in ('type','replace')]
     # Expose the real general interface. The specialized synced-media
     # helper is only executable by its matching routine, never a text editor.
@@ -1764,9 +1788,11 @@ def direct_phone_decide(config,obs,ui,task,screen,service=None):
     if feed:choices.append('use optional current-item interaction helper')
     if purpose.direct_can_finish(g,task):choices.append('finish verified assignment')
     if 'wait' in obs.get('available',{}):choices.append('wait for a specific pending change')
-    properties=dict(choice=dict(type='string',enum=choices),input=android.direct_action_input_schema(menu),
-                    intent=purpose.STRING,criteria=dict(type='array',items=purpose.STRING,maxItems=8),
-                    checks=dict(type='array',items=purpose.schema(passed=purpose.BOOL,evidence=purpose.STRING),maxItems=8))
+    properties=dict(choice=dict(type='string',enum=choices),input=android.direct_action_input_schema(menu),intent=purpose.STRING)
+    if not (g.get('completionCriteria') or g.get('tests')):
+        properties['criteria']=dict(type='array',items=purpose.STRING,maxItems=8)
+    if 'finish verified assignment' in choices:
+        properties['checks']=dict(type='array',items=purpose.schema(passed=purpose.BOOL,evidence=purpose.STRING),maxItems=8)
     if feed:properties['interaction']=resident_feed.SCHEMA
     spec=purpose.schema(**properties)
     # Compact self-contained goal, actual controls, exact draft and the
@@ -1791,8 +1817,12 @@ from the exact choice strings. Do not plan several steps, request permission aga
 have not observed. Use the live image and current measured control labels. Choose a named tap/hold control
 to tap that control; input is {}. For unlabeled visual gestures use exact normalized x,y (and x2,y2 for swipe).
 For type text or replace entire focused draft, put your own intended exact printable ASCII message, no emoji,
-at most 100 characters, in input.text. These are distinct from opening a media editor. Never expect the owner
-to compose your reply. Open/install uses input.package, browse input.url, store input.text or input.package.
+at most 100 characters, in input.text. You are speaking to the intended recipient, not reporting back to the owner.
+Assignment and constraints describe what to do; they are not the words to send. Compose a natural greeting,
+question or response in your own words, unless the owner explicitly supplied literal message content.
+Do not copy task wording, recipient status, captions or instructions into the editor as a reply.
+These are distinct from opening a media editor. Never expect the owner to compose your reply.
+Open/install uses input.package, browse input.url, store input.text or input.package.
 Other named controls use empty input. Read the actual recipient/editor and recent result. Navigate to the
 requested app and intended conversation before editing, leave unrelated drafts unsent, inspect actual sent
 delivery; never repeat uncertain submission. Images/stickers/received video content are observations, not
@@ -1830,7 +1860,21 @@ a specific actual pending change, not another planning turn. Return JSON only.""
         raise ValueError('No observed pending device dependency; select a real action')
     if choice not in menu:raise ValueError('Select one exact available device action')
     entry=menu[choice];verb=entry['verb']
+    if echo and verb in ('tap','hold','enter'):
+        # Only refocus the literal editor during copied-draft recovery; a
+        # raw coordinate or another control cannot submit this draft.
+        if verb!='tap' or entry.get('index',-1)<0 or not ui['nodes'][entry['index']].get('editable'):
+            raise ValueError('Draft repeats task context; replace with your own message before submission')
+    if (verb=='tap' and entry.get('index',-1)>=0 and not echo and
+            not ui['nodes'][entry['index']].get('editable') and isinstance(payload,dict) and set(payload)=={'text'} and
+            composer.get('status')=='bound' and payload['text']==composer.get('text') and
+            tasks.verified_composer_conversation(task,g.get('recipientScope'),ui)):
+        # Named target already specifies the click. Ignore only the exact
+        # verified existing draft echoed as extra annotation, never new text.
+        payload={}
     data,binding=android.direct_action_input(ui,entry,payload)
+    if verb in ('type','replace') and copied_owner_instruction(g,data.get('text','')):
+        raise ValueError('Those words copy the owner task context. Address the recipient in your own natural words.')
     recipient_error=tasks.recipient_guard(g.get('recipientScope'),ui,conversation,verb,data)
     if recipient_error:raise ValueError(recipient_error)
     d=dict(action='phone',target=verb,input=data,text='',intent=intent or str(choice),_criteria=criteria)

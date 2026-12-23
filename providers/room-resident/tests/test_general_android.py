@@ -952,6 +952,37 @@ class GeneralAndroid(unittest.TestCase):
                          [dict(index=0,text=first),dict(index=1,text='Also you made a new friend. '+second)])
         self.assertIn('Independently',context[0]['content'])
 
+    def test_autonomous_message_cannot_echo_owner_task_context(self):
+        for goal,echo in [("Contact Avery; they are online now.","they are online now."),
+                          ("Write to Casey, their appointment is tomorrow.","their appointment is tomorrow.")]:
+            g=dict(assignment=dict(goal=goal),instructions=[goal],requiredEffects={'message':goal})
+            self.assertTrue(brain.copied_owner_instruction(g,echo))
+            self.assertFalse(brain.copied_owner_instruction(g,'Hi! What have you been up to?'))
+        literal='I hope you are well.'
+        g=dict(assignment=dict(goal='Send "'+literal+'"'),requiredEffects={'message':'explicit'})
+        self.assertFalse(brain.copied_owner_instruction(g,literal))
+        self.assertFalse(brain.copied_owner_instruction(dict(assignment=dict(goal='Type this note: '+literal)),literal))
+
+    def test_copied_verified_editor_draft_requires_original_replacement(self):
+        pkg='org.example.chat';goal='Text Avery; they are online now.'
+        g=dict(purpose.fresh(),goal=goal,assignment=dict(goal=goal,ids=[7]),instructions=[goal],ids=[7],
+               requiredEffects={'message':goal},completionCriteria=['Actual reply'])
+        scope=dict(package=pkg,mode='exact',label='Avery',thread=tasks.label_hash('Avery'))
+        g['recipientScope']=scope
+        t=dict(mode='general',request=7,status='active',effectAuthority={'message':goal})
+        txt='they are online now.'
+        u=screen(pkg,[node('Avery',80),dict(node(txt,800,True,True),clickable=True,bounds=[150,750,700,850]),
+                      dict(node('Send',800,x=930),clickable=True,bounds=[850,750,980,850])])
+        t['composerBinding']=dict(package=pkg,request=7,key=tasks.label_hash(txt),anchors=tasks.composer_anchors(u))
+        obs=dict(purpose=g,composerState=tasks.composer_state(t,u,goal),available=dict(phone=['tap','type','replace','delete','enter','back'],wait=[]))
+        cfg=dict(model='local',slot=False,vision=False)
+        with patch.object(brain,'_complete',return_value=dict(choice='replace entire focused draft',input={'text':'Hi! How has your day been?'},intent='Speak directly to Avery')) as call:
+            d=brain.direct_phone_decide(cfg,obs,u,t,None)
+        spec=call.call_args.args[0]['response_format']['json_schema']['schema']
+        self.assertNotIn('tap #2: Send',spec['properties']['choice']['enum'])
+        self.assertNotIn('criteria',spec['properties']);self.assertNotIn('checks',spec['properties'])
+        self.assertEqual(d['target'],'replace')
+
     def test_direct_action_menu_binds_measured_controls_and_preserves_raw_gestures(self):
         for package in ('org.example.chat','org.example.notes'):
             editor=dict(node('Message...',900,True,False),clickable=True,bounds=[100,850,600,950])
