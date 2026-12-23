@@ -46,11 +46,11 @@ class CaptureTests(unittest.TestCase):
             parts=data.decode().rstrip("\n").split(" ")
             self.assertEqual(base64.b64decode(parts[6]).decode(),"Old")
             expected=base64.b64decode(parts[7]).decode()
-            self.assertEqual(expected,"A deliberate question?")
+            self.assertEqual(expected,"A deliberate café question? ✨ 🧑‍🎨 100%s")
             stream.receipts[parts[1]]="ok"
         stream.proc.stdin.write.side_effect=write
-        stream.take=Mock(side_effect=[first,sample("A deliberate q"),sample("A deliberate question?",64)])
-        stream.edit_text(component,field,"A deliberate question?",True)
+        stream.take=Mock(side_effect=[first,sample("A deliberate q"),sample("A deliberate café question? ✨ 🧑‍🎨 100%s",64)])
+        stream.edit_text(component,field,"A deliberate café question? ✨ 🧑‍🎨 100%s",True)
         self.assertEqual(stream.take.call_count,3)
         stream.proc.stdin.write.assert_called_once()
         with self.assertRaises(bridge.handset.Declined):

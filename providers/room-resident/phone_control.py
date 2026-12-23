@@ -4,6 +4,7 @@ import json
 import re
 import uuid
 from urllib.parse import urlsplit
+from android.text_input import clean_text
 
 ROOM = 'org.biomerte.room'
 PLAY = 'com.android.vending'
@@ -528,10 +529,7 @@ def clean_input(target, data, ui):
         return {k:coordinate(data.get(k)) for k in (COORDS if target=='swipe' else COORDS[:2])}
     if target in KEYS: return {}
     if target in ('type','replace'):
-        value = data.get('text')
-        if not isinstance(value,str) or not re.fullmatch('[ -~]{1,256}',value) or '%s' in value:
-            raise ValueError('Use 1–256 printable ASCII characters without %s')
-        return dict(text=value)
+        return dict(text=clean_text(data.get('text')))
     if target == 'browse':
         url = data.get('url')
         if not isinstance(url,str) or not re.fullmatch(r'https://[!-~]{1,1000}', url):

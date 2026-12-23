@@ -248,6 +248,25 @@ class AndroidInput(unittest.TestCase):
                 handset.perform(device, command("replace", text=value), s)
         device.assert_not_called()
 
+    def test_literal_play_editor_preserves_unicode_without_shell(self):
+        class Phone:
+            mode = "play"
+            capture_stream = Mock()
+            def adb(self, *args, **kwargs):
+                raise AssertionError("literal input must not reach shell")
+        phone = Phone()
+        s = dict(state(), device="play", physical=False, canReplace=True)
+        s["nodes"] = [dict(n, editorState="text") if n.get("editable") else n for n in s["nodes"]]
+        field = next(n for n in s["nodes"] if n["editable"] and n["focused"])
+        text = "It’s café ✨ 🧑‍🎨 100%s"
+        with patch.object(handset, "same_foreground", return_value=ACTIVITY):
+            handset.perform(phone.adb, command("type", text=text), s)
+            handset.perform(phone.adb, command("replace", text=text), s)
+        self.assertEqual(phone.capture_stream.edit_text.call_args_list[0].args,
+                         (ACTIVITY, field, text, False))
+        self.assertEqual(phone.capture_stream.edit_text.call_args_list[1].args,
+                         (ACTIVITY, field, text, True))
+
     def test_dispatch_in_screen_pixels_and_literal_text(self):
         def action(target, **args):
             device = Mock(return_value=b"priority=0 isDefault=false\ncom.example.browser/.Launcher.Green\n")

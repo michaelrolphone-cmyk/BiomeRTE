@@ -7,6 +7,10 @@ import struct
 import subprocess
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree as ET
+try:
+    from .text_input import clean_text
+except ImportError:
+    from text_input import clean_text
 
 APP = "org.biomerte.room"
 PLAY = "com.android.vending"
@@ -310,9 +314,10 @@ def perform(adb, cmd, state):
             end = position(args, "2", state) if target == "swipe" else start
             argv = ["input", "swipe", *start, *end, "400" if target == "swipe" else "850"]
     elif target in ("type", "replace"):
-        text = args.get("text")
-        if not isinstance(text, str) or not re.fullmatch(r"[ -~]{1,256}", text) or "%s" in text:
-            raise Declined("Keyboard requires 1-256 printable ASCII characters without %s")
+        try:
+            text = clean_text(args.get("text"))
+        except ValueError as error:
+            raise Declined(str(error)) from error
         fields = [row for row in state["nodes"] if row["editable"] and row["focused"]]
         if len(fields) != 1:
             raise Declined("Tap an editable field first")
@@ -330,6 +335,10 @@ def perform(adb, cmd, state):
                 raise Declined("Replacement needs a verified nonempty editor")
             stream.edit_text(component,fields[0],text,target=="replace")
             return None
+        # The legacy ADB key-event transport cannot deliver arbitrary literal
+        # Unicode or %s. Do not silently alter text or partially select a field.
+        if not re.fullmatch(r"[ -~]{1,256}", text) or "%s" in text:
+            raise Declined("Literal Unicode editor transport is unavailable on this device")
         if target == "replace":
             select_field(adb, state, fields[0])
         argv = ["input", "text", text]

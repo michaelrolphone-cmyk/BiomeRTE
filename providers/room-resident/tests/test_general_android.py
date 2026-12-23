@@ -202,12 +202,14 @@ class GeneralAndroid(unittest.TestCase):
                 ('tap','Not a tap',{'x':10,'y':20})):
             with self.subTest(target=target,text=text), self.assertRaises(ValueError):
                 android.model_action(dict(action='phone',target=target,text=text,input=input_))
-        # Adapter preserves existing executor constraints, rather than silently
-        # altering content or using arbitrary coordinates as a recipient.
-        for value in ('Too much 😀','Invalid %s','a'*257):
+        # Literal Unicode and percent signs remain data, not executable input.
+        for value in ('It’s a test ✨','Art 🧑‍🎨 café','100%s'):
             a=android.model_action(dict(action='phone',target='type',text=value))
+            self.assertEqual(android.clean_input('type',a['input'],screen('com.example.chat',[])),{'text':value})
+        self.assertEqual(android.clean_input('type',{'text':'A\x00B\x7f✨'},screen('com.example.chat',[])),{'text':'AB✨'})
+        for value in ('a'*257,'\x00'):
             with self.assertRaises(ValueError):
-                android.clean_input('type',a['input'],screen('com.example.chat',[]))
+                android.clean_input('type',{'text':value},screen('com.example.chat',[]))
 
     def test_model_input_translation_preserves_existing_actions(self):
         legacy=dict(action='phone',target='type',text='',input={'text':'Existing caller'})

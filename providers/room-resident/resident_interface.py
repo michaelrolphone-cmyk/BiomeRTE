@@ -114,7 +114,7 @@ def schema(available,observation):
                 if verbs:add(action,verbs,fields,req)
             phone_group(offered('tap','hold'),{'input':obj({k:android.MODEL_INPUT_SCHEMA['properties'][k] for k in ('x','y')},['x','y'])},['input'])
             phone_group(offered('swipe'),{'input':obj({k:android.MODEL_INPUT_SCHEMA['properties'][k] for k in android.COORDS},android.COORDS)},['input'])
-            phone_group(offered('type','replace'),{'text':{'type':'string','description':'Exact printable ASCII characters for the focused editor'}},['text'])
+            phone_group(offered('type','replace'),{'text':{'type':'string','description':'Literal text for the focused editor, including Unicode punctuation and emoji'}},['text'])
             phone_group(offered('open','install','store'),{'input':obj({'package':STR},['package'])},['input'])
             phone_group(offered('store'),{'text':STR},['text'])
             phone_group(offered('browse'),{'input':obj({'url':STR},['url'])},['input'])
