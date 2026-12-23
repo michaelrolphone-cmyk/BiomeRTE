@@ -130,12 +130,21 @@ class LocalModels:
         key = matches[0]['key']
         instances = [i['id'] for m in models if m.get('key')==key for i in m.get('loaded_instances',[])]
         keep = requested if requested in instances else next(iter(instances),None)
+        cfg = self.config()
+        default = key == cfg['default_llm_model']
+        # Per-model load preferences keep a selected model's context size
+        # across image eviction or switching to another LLM. Unconfigured
+        # models retain their previous loading and idle policy.
+        override = cfg.get('model_load_overrides', {}).get(key, {})
+        options = dict(cfg.get('default_load', {}) if default else {})
+        options.update(override)
+        idle_seconds = self.idle_seconds(cfg) if default else None
+        if keep and override:
+            loaded = next(i for m in matches for i in m.get('loaded_instances',[]) if i['id']==keep)
+            effective=loaded.get('config',{})
+            if any(effective.get(k)!=v for k,v in override.items()):keep=None
         self.unload_llms(keep)
         if keep is None:
-            cfg = self.config()
-            default = key == cfg['default_llm_model']
-            options = cfg.get('default_load', {}) if default else {}
-            idle_seconds = self.idle_seconds(cfg) if default else None
             try:
                 if idle_seconds is None:
                     keep = self.lm('/api/v1/models/load', {'model': key, **options})['instance_id']
@@ -144,7 +153,9 @@ class LocalModels:
             except Exception:
                 raise ModelLoadError('Requested model could not be loaded') from None
         confirmed = self.models()
-        if not any(m.get('key')==key and any(i['id']==keep for i in m.get('loaded_instances',[])) for m in confirmed):
+        if not any(m.get('key')==key and any(i['id']==keep and
+                    all(i.get('config',{}).get(k)==v for k,v in override.items())
+                    for i in m.get('loaded_instances',[])) for m in confirmed):
             raise ModelLoadError('Requested model load was not confirmed')
         return keep
 

@@ -21,7 +21,7 @@ can submit and watch many independent requests concurrently.
 
 `model_runtime.py` is installed at `~/.local/share/biome-model-runtime/`.
 `config.json` holds `default_llm_model` and `default_load` settings, with the
-existing coding context length retained. The idle helper is a launch agent named
+existing coding context length retained. Optional `model_load_overrides` maps selected model keys to explicit load options (e.g. context length and parallelism), preserving other models and the default policy. A mismatching loaded instance is reloaded only under model admission. The idle helper is a launch agent named
 `org.biomerte.model-runtime`. Queue inspection: `ModelRuntime().state()`.
 
 The image runtime requires the additive `/biome/model-memory` loopback routes

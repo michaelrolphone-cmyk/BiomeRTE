@@ -70,3 +70,27 @@ class DefaultModelIdleTests(unittest.TestCase):
         ) as api:
             self.assertEqual(self.models.select("qwen3.5-9b"), "qwen3.5-9b")
             api.assert_called_once()
+
+    def test_explicit_model_override_survives_eviction_and_reuses_exact_instance(self):
+        key='resident-model'
+        self.config['model_load_overrides']={key:{'context_length':16384,'parallel':4}}
+        self.write_config()
+        resident={'type':'llm','key':key,'loaded_instances':[
+            {'id':key,'config':{'context_length':8192,'parallel':4}}]}
+        def api(path, body):
+            if path=='/api/v1/models/unload':
+                self.assertEqual(body,{'instance_id':key})
+                resident['loaded_instances']=[]
+                return {}
+            self.assertEqual(path,'/api/v1/models/load')
+            self.assertEqual(body,{'model':key,'context_length':16384,'parallel':4})
+            resident['loaded_instances']=[{'id':key,'config':{'context_length':16384,'parallel':4}}]
+            return {'instance_id':key}
+        with patch.object(self.models,'models',return_value=[self.catalog,resident]), patch.object(self.models,'lm',side_effect=api) as lm:
+            self.assertEqual(self.models.select(key),key)
+            self.assertEqual(lm.call_count,2)
+            self.assertEqual(self.models.select(key),key)
+            self.assertEqual(lm.call_count,2)
+            resident['loaded_instances']=[]
+            self.assertEqual(self.models.select(key),key)
+            self.assertEqual(lm.call_count,3)
