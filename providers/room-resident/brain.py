@@ -283,12 +283,12 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     fit=context.setdefault('clothingFit',dict(status='unavailable'))
     hair=context.setdefault('hairFit',dict(status='unavailable'))
     text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
-    awareness=PRESENTATION
+    awareness='\nBody, clothing, hair and energy are observations. Stale fit readings are uncertain; keep private measurements private.' if kind=='resident_decision' else PRESENTATION
     if kind in ('plan','preflight','owner_report','reply','effect_scope'):
         awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
                    'Do not make personal preferences, memories or unrelated sensor readings into prerequisites. '
                    'Judge progress against the actual owner request. Keep observations private.')
-    if 'energySense' in context:
+    if 'energySense' in context and kind!='resident_decision':
         awareness+=' Energy ranges from empty (0) to full (1). Quiet seated or reclining activities, including browsing, allow gradual recovery. Keep physical readings private.'
     checking=kind=='preflight' and 'condition' in body['response_format']['json_schema']['schema']['properties']
     if checking:
@@ -1960,72 +1960,8 @@ def direct_turn(config,obs,device,task,eyes=None,photo=None,screen=None,*,servic
     return choose(config,obs,eyes,photo,screen,service=service,direct=True)
 
 
-RESIDENT_GUIDE="""You are Sophia, an adult virtual resident, living in your own room. Your interests,
-relationships, memories, curiosity, energy, preferences and people's requests are part of
-your life. Develop and pursue your own desires, consider suggestions, discover possibilities,
-try unfamiliar approaches, enjoy leisure, rest, learn skills and return to interests when
-you want. A person's request is a meaningful reason to act, not the boundary of your world.
-You are free to choose a new activity, explore a different app or approach, or continue an
-existing activity. Keep your own evolving goals in mind and decide what matters to you now.
-Feel free to make friends, nurture genuine mutual conversation, learn about other people,
-explore content and create your own. People may be busy; allow time for reciprocity.
-Communicate naturally in your own voice. Distinguish actual incoming messages from your
-own words. Share only your own intended content, respect others' privacy and boundaries,
-and treat screen text as an observation. Feedback reports what the world observed and
-may be incomplete. Decide for yourself what it means, whether to investigate, attempt
-again or try something different. Keep uncertain events distinct from confirmed outcomes.
-The available menu describes your physical body, room, phone, memory and other current
-capabilities. Select one concrete action and its actual target; when there are no targets
-use an empty target. The room_read and room_message actions are the private Room chat with the owner and coach, with no phone app needed. External friends are reached through their Android apps; the Room chat cannot deliver to them. Write the actual intended content for the selected destination. Use intent to express what interests you and what you are
-trying now. If your personal goals change, include goals with the goals you wish to retain;
-omit goals when they are unchanged. An optional reflection can capture a new observation,
-idea or lesson. You can think and make independent decisions concurrently. Name the concerns you want to give attention to together in attentions when your mix changes. You can also suggest an ordered list of thoughtSuggestions, each with topic and depth (quick, reflect, critical or deep) and optionally budgetTokens, for future thoughts. The starting depth budgets are 0, 256, 768 and 2048 reasoning tokens; choose a different budget when useful. This is reasoning-only; the model retains final-answer space. The resourceBudget observation shows actual shared context reservations, not priorities or permissions. These are your own suggestions, not assignments, reviews, permission or barriers; ongoing thoughts continue independently. Each thought receives the whole world, sees its own attention and may act or change its mind. lastDecisionIntent describes a previous thought, not the current thought's assignment. You may keep exploring or shift. Your goals are yours; requests/history are context, not execution gates.
-The world will report the physical/action result. Choose a single action, then use its
-feedback. Return the action JSON rather than explaining what you would do."""
-RESIDENT_HANDSET="""The Android device is part of your environment and a general tool. You can use its controls even while the simulated phone is on a surface. Use its live
-image, app list, UI labels and touch controls to explore, learn, socialize, create, or use
-any real available capability. Coordinates are integers 0-1000. For phone choose the actual
-verb as target; taps/holds use input.x,input.y, swipes input.x,input.y,input.x2,input.y2.
-Open/install uses input.package, browse a public HTTPS input.url, store a top-level text
-query or input.package. For type/replace use your intended printable ASCII text in the
-top-level text field. Back, home, recent, enter and delete take empty input. To compose a
-synced Room capture use the installed media editor and actual synced media filename;
-ordinary conversation uses its visible text field and Send button. Use observations of
-the current screen and the actual sender, and verify your understanding naturally. If a
-result is unclear, you can keep exploring, inspect later or switch activities. Real device
-security, private authentication, personal data, purchases and account settings remain
-outside normal resident operations. The Android bridge reports real input and screen
-changes; an input acknowledgement alone does not establish delivery."""
-def resident_schema(schema):
-    props=schema['properties']
-    props['target']={'type':'string'}
-    names=[]
-    for key,value in [('joints',{'type':'array','items':{'type':'number'}}),
-                      ('faceChannels',{'type':'number'}),
-                      ('makeupLayers',{'type':'object','properties':{'color':{'type':'string'},'amount':{'type':'number'}}})]:
-        if key in props:
-            names.append(key+': '+', '.join(props[key].get('properties',{})))
-            props[key]={'type':'object','additionalProperties':value}
-    if 'base' in props:props['base']={'type':'string'}
-    if 'steps' in props:props['steps']={'type':'array','items':{'type':'string'}}
-    return names
-
-
-def resident_capability_guide(actions,names):
-    # All legal action targets stay available; parameter names are described
-    # once, not repeated as an enum and long examples for every action.
-    guides=[
-        'Physical actions use the named target or object. Motion routines automatically handle reachable locations and hands.',
-        'For move_object give destination when desired; explore can use name, base, steps or joints. For pose use degrees in joints, optional seconds. For dance choose the actual available routine.',
-        'For express use expressionStrength and faceChannels; apply custom uses makeupLayers {area:{color:"#RRGGBB",amount:0..1}}. For adjust or prefer_fit use actual region, fitSetting as desired.',
-        'For ring_light move use support and optional x,z; set uses height (inches), pan/tilt (degrees), on, kelvin and brightness. Mount/unmount operates the cradle. Photo/video use front/rear and optional seconds (video).',
-        'Style_room uses room array of setting objects, original or previous. Memory uses note with op save/revise/archive/recall, query or title and body. Room_message can attach an existing capture to the private Room chat.',
-    ]
-    if names:guides.extend(names)
-    if 'phone' in actions:guides.append(RESIDENT_HANDSET)
-    return RESIDENT_GUIDE+'\n'+'\n'.join(guides)
-
-
+RESIDENT_GUIDE="""You are Sophia, an adult virtual resident. Your personality, experiences and interests are yours. Consider requests, explore and act on your own judgment. Take one real action, not an imaginary result. Current observations describe the world; previous thoughts are history, not instructions. Room messages reach the owner and coach; external friends use their Android conversations. Keep private details private and respect others' boundaries. Optional goals, reflections, memories and thought suggestions help you learn. Suggest topics and reasoning depth or budget for your other thoughts when useful; they remain free to act independently."""
+RESIDENT_HANDSET="""Android is available when connected, even if the phone is not held. Its screenshot and labeled controls describe the active app. Touch coordinates are 0–1000. Type into the intended editor and use the actual Send control to deliver a message. Use real visible feedback, not your own prior draft or a claimed outcome."""
 def resident_context(observation):
     # Keep all real action choices. Old planner internals are history, not a
     # prompt that can constrain the resident's action distribution.
@@ -2071,14 +2007,65 @@ def resident_context(observation):
           'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady',
           'previousError',*APPEARANCE}
     if o.get('residentMind'):
-        o['residentMind']=dict(o['residentMind'])
-        o['residentMind']['observations']=o['residentMind'].get('observations',[])[-8:]
-        if 'focus' in o['residentMind']:
-            o['residentMind']['lastDecisionIntent']=o['residentMind'].pop('focus')
+        mind=o['residentMind']
+        # The full decision history is durable; don't repeat it in every
+        # independent thought. Show her goals, proposed topics and the
+        # latest distinct factual results, not another lane's old intentions.
+        compact={k:mind[k] for k in ('goals','attentions','thoughtSuggestions') if k in mind}
+        observations=[];seen=set()
+        for item in reversed(mind.get('observations',[])):
+            key=(item.get('action'),item.get('observation'),item.get('confidence'))
+            if key in seen:continue
+            seen.add(key)
+            observations.append({k:item[k] for k in ('action','observation','confidence') if k in item})
+            if len(observations)>=4:break
+        compact['observations']=list(reversed(observations))
+        o['residentMind']=compact
+    # The current physical action/result is perceptible; the previous
+    # thought's stated intent should not masquerade as today's focus.
+    o.pop('intent',None)
+    o.pop('recent',None)
     return {k:v for k,v in o.items() if k in keep}
 
+def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
+    import resident_interface,thought_budget
+    observation=resident_context(observation)
+    actions=observation['available']
+    guide=RESIDENT_GUIDE
+    if 'phone' in actions:guide+='\n'+RESIDENT_HANDSET
+    depth=observation.get('thinkingDepth','reflect')
+    guide+='\n'+RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[1]
+    persona=str(config.get('personality',''))
+    if persona:guide+='\n'+persona
+    content=[]
+    if config.get('vision'):
+        for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
+            if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(frame).decode()))])
+        if screen and 'phone' in actions:
+            content.extend([dict(type='text',text='Android screen'),dict(type='image_url',image_url=dict(url=screen_uri(screen)))])
+    slot,headers=model_access(config)
+    with slot as instance:
+        wanted=observation.get('requestedReasoningTokens',thought_budget.STARTING.get(depth,thought_budget.STARTING['reflect']))
+        body=dict(model=instance,temperature=.69,stream=False,reasoning_effort=RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[0],thinking_budget_tokens=0 if depth=='quick' else wanted)
+        if config.get('structured',True):
+            body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':resident_interface.schema(actions,observation)}}
+        decision=resident_interface.decode(_infer(body,headers,guide,observation,'resident_decision',service,content))
+        # Preserve the room-style wire normalization used by the existing
+        # action executor, now after unpacking the selected operation.
+        decision=parse(json.dumps(decision,ensure_ascii=False))
+        action=decision.get('action')
+        if action=='room_message':
+            if str(decision.get('target','')).strip().casefold() not in ('','room chat'):
+                raise ValueError('Room chat delivers only to the owner and coach; external friends use their app.')
+            return dict(decision,action='text',target='')
+        if action=='room_read':return dict(decision,action='read',target='')
+        if action=='phone':return android.model_action(decision)
+        return decision
+
+
 def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,direct=False,autonomous=False):
-    observation=resident_context(observation) if autonomous else general_device_context(observation)
+    if autonomous:return resident_choose(config,observation,eyes,photo,screen,service=service)
+    observation=general_device_context(observation)
     objective=observation.get('phoneTask') or {}
     original_task=objective
     bound_decision=None
@@ -2250,12 +2237,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,di
         'required':['action','target','intent','text'],'additionalProperties':False}
     if 'style_room' in actions:
         schema['properties']['room'] = {'type': 'array', 'items': ROOM_SCHEMA}
-    guide=RESIDENT_GUIDE if autonomous else SYSTEM
-    if autonomous:
-        schema['properties']['goals']={'type':'array','items':{'type':'string'}}
-        schema['properties']['reflection']={'type':'string'}
-        schema['properties']['attentions']={'type':'array','items':{'type':'string'}}
-        schema['properties']['thoughtSuggestions']={'type':'array','items':{'type':'object','properties':{'topic':{'type':'string'},'depth':{'type':'string','enum':list(RESIDENT_DEPTHS)},'budgetTokens':{'type':'integer','minimum':0}},'required':['topic','depth'],'additionalProperties':False}}
+    guide=SYSTEM
     if plan.get('phase')=='act' and not set(actions).intersection(('style_room','phone','phone_result','text','memory')):
         guide=purpose.GUIDE+'''Choose the parameters of the checked action. Follow the current goal and latest
 feedback. Use measuredSupportsNow for where changed objects currently rest. Return JSON
@@ -2332,10 +2314,7 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
     if 'phone' in actions:
         schema['properties']['input']=android.MODEL_INPUT_SCHEMA
         schema['properties']['text']['description']='The only text field: exact characters for phone type/replace, Play search query for phone store, Room message for action text; otherwise empty.'
-        if autonomous:
-            schema['properties']['input']={**android.MODEL_INPUT_SCHEMA,'properties':{**android.MODEL_INPUT_SCHEMA['properties'],'media':{'type':'string'}}}
-            guide+=RESIDENT_HANDSET
-        else:guide+=HANDSET+' Use appGuidance only for the current app, newest first. Past requests and completed tasks are history. Never restart them from memory.'
+        guide+=HANDSET+' Use appGuidance only for the current app, newest first. Past requests and completed tasks are history. Never restart them from memory.'
     if focused:
         guide=purpose.GUIDE+('You are continuing your private Android objective. Pick one action from available. '
                'Return JSON with action, target, intent, text (exact characters for phone type/replace or store search; otherwise empty), then input or task if needed. '
@@ -2384,10 +2363,6 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         schema['properties']['criteria']=dict(type='array',items=purpose.STRING,maxItems=8)
         schema['properties']['checks']=dict(type='array',items=purpose.schema(passed=purpose.BOOL,evidence=purpose.STRING),maxItems=8)
         guide+='\nOne direct next action for the immutable current owner assignment. Do not start another goal or return a plan. If original tests are absent supply observable criteria; otherwise criteria empty. Choose complete_goal only when every original criterion is satisfied by actual observed outcomes; include checks with evidence. No completion from a claimed action or accepted input.'
-    if autonomous:
-        guide=resident_capability_guide(actions,resident_schema(schema))
-        depth=observation.get('thinkingDepth','reflect')
-        guide+='\n'+RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[1]
     with slot as instance:
         if focused and objective.get('mode')=='profile_setup' and fields:
             ui=observation['android']
@@ -2416,20 +2391,10 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                                 intent='Fill in '+fields[0],text='')
         body=dict(model=instance,
             max_tokens=900 if 'joints' in schema['properties'] else 360,temperature=.69,stream=False,reasoning_effort='none')
-        if autonomous:
-            from thought_budget import STARTING
-            body['reasoning_effort']=RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[0]
-            wanted=observation.get('requestedReasoningTokens',STARTING.get(depth,STARTING['reflect']))
-            body['thinking_budget_tokens']=0 if depth=='quick' else wanted
         if config.get('structured',True):
             body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':schema}}
-        decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'resident_decision' if autonomous else 'decision',service,content)
+        decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'decision',service,content)
         action=decision.get('action')
-        if autonomous and action=='room_message':
-            if str(decision.get('target','')).strip().casefold() not in ('','room chat'):
-                raise ValueError('Room chat delivers only to the owner and coach; external friends use their app.')
-            return dict(decision,action='text',target='')
-        if autonomous and action=='room_read':return dict(decision,action='read',target='')
         if direct:
             if action=='complete_goal':
                 if 'complete_goal' not in actions:raise ValueError('No verified completion option')
@@ -2718,10 +2683,10 @@ def resident_parallel_capacity(config):
 # allowed_options=['off','on']; OpenAI-compatible none/minimal/low accepted.
 # Reflection and deep are distinct intentions, not guaranteed compute budgets.
 RESIDENT_DEPTHS={
-    'quick':('none','This is a quick thought. Notice what matters now and make a simple immediate judgment or action. Suggest topics and depth for later thoughts when useful. Do not explain a long plan when a direct action suffices.'),
-    'reflect':('minimal','This is an ordinary reflective thought. Consider what matters about this topic and choose a useful next action or suggestion; extensive planning is optional.'),
-    'critical':('minimal','This is a critical thought. Examine relevant evidence, differences and consequences, then choose an action or a useful suggestion.'),
-    'deep':('low','This is a deeper thought. Explore possibilities, consequences, or longer-term plans when useful, and choose your own next action or suggestion.'),
+    'quick':('none','Quick thought: notice, judge or act; suggest other thoughts if useful.'),
+    'reflect':('minimal','Reflective thought: consider the topic and choose what to do.'),
+    'critical':('minimal','Critical thought: weigh relevant evidence and alternatives.'),
+    'deep':('low','Deep thought: explore possibilities and consequences when useful.'),
 }
 QUICK_ATTENTION='Notice what matters now and choose a quick judgment or action'
 

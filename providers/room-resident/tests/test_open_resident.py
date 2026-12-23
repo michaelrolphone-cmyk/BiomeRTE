@@ -49,7 +49,7 @@ class OpenResident(unittest.TestCase):
         body=infer.call_args.args[0]
         self.assertEqual(body['reasoning_effort'],'minimal')
         self.assertNotIn('max_tokens',body)
-        actions=body['response_format']['json_schema']['schema']['properties']['action']['enum']
+        actions=[a for v in body['response_format']['json_schema']['schema']['properties']['operation']['oneOf'] for a in v['properties']['action']['enum']]
         self.assertIn('phone',actions);self.assertIn('pose',actions);self.assertIn('walk',actions)
         self.assertNotIn('Do not start another goal',body['messages'][0]['content'])
         self.assertNotIn('approved next step',body['messages'][0]['content'])
@@ -210,14 +210,14 @@ class OpenResident(unittest.TestCase):
             self.assertEqual(request['thinking_budget_tokens'],budget)
             self.assertNotIn('max_tokens',request)
             self.assertEqual(infer.call_count,1)
-            self.assertIn('phone',request['response_format']['json_schema']['schema']['properties']['action']['enum'])
+            self.assertIn('phone',[a for v in request['response_format']['json_schema']['schema']['properties']['operation']['oneOf'] for a in v['properties']['action']['enum']])
             self.assertEqual(d['thoughtSuggestions'][0]['topic'],'Another idea')
             context=request['messages'][1]['content']
             if isinstance(context,list):context=context[0]['text']
             context=json.loads(context)
             self.assertEqual(context['thinkingDepth'],depth)
             self.assertNotIn('focus',context['residentMind'])
-            self.assertEqual(context['residentMind']['lastDecisionIntent'],'Prior shared intent')
+            self.assertNotIn('lastDecisionIntent',context['residentMind'])
 
     def test_initial_tiers_and_resident_selected_reasoning_budget(self):
         plan=brain.resident_attention_plan(dict(goals=['A','B','C']),{}, {},4)
@@ -229,6 +229,53 @@ class OpenResident(unittest.TestCase):
             brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
         self.assertEqual(infer.call_args.args[0]['thinking_budget_tokens'],921)
         self.assertNotIn('max_tokens',infer.call_args.args[0])
+
+    def test_compact_context_preserves_history_in_store_not_in_prompt(self):
+        self.w.s['residentMind']=dict(goals=['Find something interesting'],focus='Old expression fixation',
+            decisions=[dict(intent='Repeating old plan',action='express') for _ in range(30)],
+            observations=[dict(action='express',observation='Face adjusted') for _ in range(12)])
+        o=self.w.observe(self.now);o.update(attention='Learn something new',thinkingDepth='quick',thoughtLane=1)
+        persona='A playful, curious persona.'
+        with patch.object(brain,'_complete',return_value=dict(operation=dict(action='phone',target='tap',input=dict(x=700,y=800)),intent='See the result')) as infer:
+            d=brain.choose(dict(model='local',slot=False,vision=False,personality=persona),o,autonomous=True)
+        self.assertEqual(d['action'],'phone')
+        self.assertEqual(d['input'],{'x':700,'y':800})
+        req=infer.call_args.args[0]
+        self.assertIn(persona,req['messages'][0]['content'])
+        self.assertNotIn('Quietly notice your outfit',req['messages'][0]['content'])
+        self.assertNotIn('Pelvis, Spine, Chest',req['messages'][0]['content'])
+        self.assertLess(len(req['messages'][0]['content']),1800)
+        payload=json.loads(req['messages'][1]['content'])
+        self.assertNotIn('decisions',payload['residentMind'])
+        self.assertNotIn('focus',payload['residentMind'])
+        self.assertEqual(len(payload['residentMind']['observations']),1)
+        self.assertEqual(len(self.w.s['residentMind']['decisions']),30)
+        self.assertIn('Find something interesting',payload['residentMind']['goals'])
+        self.assertEqual(infer.call_count,1)
+
+    def test_action_variants_separate_native_arguments(self):
+        import resident_interface
+        o=brain.resident_context(self.w.observe(self.now))
+        # This fixture otherwise has the basic portrait rig rather than
+        # the deployed Silk rig; exercise its actual exposed expression shape.
+        o['available']['express']=['Joy','custom'];o['lipRig']=True
+        spec=resident_interface.schema(o['available'],o)
+        variants=spec['properties']['operation']['oneOf']
+        self.assertEqual({a for v in variants for a in v['properties']['action']['enum']},set(o['available']))
+        expr=next(v for v in variants if v['properties']['action']['enum']==['express'])
+        self.assertIn('faceChannels',expr['properties'])
+        self.assertNotIn('text',expr['properties'])
+        self.assertNotIn('note',expr['properties'])
+        self.assertNotIn('makeupLayers',expr['properties'])
+        tap=next(v for v in variants if v['properties']['action']['enum']==['phone'] and 'tap' in v['properties']['target']['enum'])
+        self.assertNotIn('text',tap['properties'])
+        self.assertEqual(set(tap['properties']['input']['properties']),{'x','y'})
+        msg=next(v for v in variants if v['properties']['action']['enum']==['room_message'])
+        self.assertEqual(set(msg['required']),{'action','text'})
+        self.assertNotIn('target',msg['properties'])
+        self.assertEqual(resident_interface.decode(dict(operation=dict(action='room_message',text='Hello')))['text'],'Hello')
+        expr=resident_interface.decode(dict(operation=dict(action='express',target='custom',faceChannels=[dict(channel='smileR',value=.3)])))
+        self.assertEqual(expr['faceChannels'],{'smileR':.3})
 
     def test_real_payment_and_private_device_boundary(self):
         self.screen('org.example.social',node('Buy now',700,800,clickable=True))
