@@ -264,7 +264,7 @@ function personalityControls(){
 }
 let editingMemory=null,memorySaving=false;
 function sizeEditor(){
-  const dialog=$('#note-dialog[open],#personality-dialog[open]');
+  const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open]');
   if(!dialog)return;
   const v=window.visualViewport,h=v?.height||window.innerHeight;
   dialog.style.setProperty('--note-space',h+'px');
@@ -1892,7 +1892,7 @@ function resetControls(){
   const marker='room-reset-ticket';
   async function watch(ticket){
     button.disabled=true;
-    status.textContent='Restarting the resident and reloading the model…';
+    status.textContent='Resetting the selected categories…';
     for(let n=0;sessionStorage.getItem(marker)===ticket;n++){
       await wait(1500);
       let job;
@@ -1923,8 +1923,17 @@ function resetControls(){
     }
 
   }
-  button.onclick=async()=>{
-    if(!confirm('Reset the resident? This permanently clears all Room messages, memories, LLM logs, learned routines, pending actions and model context. The room, appearance, photos, phone and accounts stay intact. This cannot be undone.'))return;
+  const dialog=$('#reset-dialog'),form=$('#reset-form'),submit=$('#reset-confirm');
+  const choices=()=>Array.from(form.querySelectorAll('input[name="reset-category"]:checked'),e=>e.value);
+  button.onclick=()=>{form.reset();submit.disabled=true;dialog.showModal();sizeEditor();};
+  form.onchange=()=>{submit.disabled=!choices().length;};
+  $('#reset-cancel').onclick=()=>dialog.close();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const selected=choices();
+    if(!selected.length)return;
+    if(!confirm('Permanently reset the checked categories? This cannot be undone.'))return;
+    dialog.close();
     button.disabled=true;
     let ticket;
     try{
@@ -1933,7 +1942,7 @@ function resetControls(){
       if(!ticket)throw Error();
       sessionStorage.setItem(marker,ticket);
       if(!['pending','model'].includes(job.status)){
-        const result=await call({operation:'reset-resident',confirm:ticket});
+        const result=await call({operation:'reset-resident',confirm:ticket,selected});
         if(result.status!=='pending'){
           sessionStorage.removeItem(marker);
           ticket=null;
@@ -1953,7 +1962,7 @@ function resetControls(){
   if(pending)void watch(pending);
   if(sessionStorage.getItem('room-reset-done')){
     sessionStorage.removeItem('room-reset-done');
-    status.textContent='Reset complete. Memory and model context cleared.';
+    status.textContent='Reset complete. Selected categories cleared.';
     setTimeout(()=>$('[data-tab="memory"]').click(),0);
   }
 }

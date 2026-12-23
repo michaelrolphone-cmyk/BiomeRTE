@@ -126,11 +126,21 @@ frame.onload = async () => {
     let asked=0;
     w.confirm=()=>{asked++;return false};
     reset.click();
-    check(asked===1 && !reset.disabled, 'reset-cancel');
-    w.confirm=()=>true;
+    check(find('#reset-dialog').open && find('#reset-confirm').disabled,'reset selection starts empty');
+    check(find('#reset-dialog').querySelectorAll('input[type=checkbox]').length===5,'five reset categories');
+    const resetRect=find('#reset-confirm').getBoundingClientRect();
+    check(resetRect.bottom<=w.innerHeight&&resetRect.top>=0,'reset button clipped');
+    find('#reset-cancel').click();
+    check(!find('#reset-dialog').open&&!asked&&!reset.disabled,'reset-cancel');
     reset.click();
+    find('#reset-dialog input[value=logs]').click();
+    check(!find('#reset-confirm').disabled,'enable selected reset');
+    find('#reset-confirm').click();
+    check(asked===1&&find('#reset-dialog').open&&!reset.disabled,'reset confirm canceled');
+    w.confirm=()=>true;
+    find('#reset-confirm').click();
     await until(()=>w.sessionStorage.getItem('room-reset-ticket'), 'reset-request');
-    await until(()=>find('#reset-progress').textContent.includes('Restarting'), 'reset-progress');
+    await until(()=>find('#reset-progress').textContent.includes('Resetting'), 'reset-progress');
     document.body.dataset.result = 'mobile-memory-passed';
   } catch (e) { document.body.dataset.result = String(e.message).slice(0,100); }
 };
@@ -193,6 +203,7 @@ class MobileMemory(unittest.TestCase):
             self.assertEqual(marker, b'mobile-memory-passed')
             self.assertTrue(resident.stop.is_set())
             self.assertEqual(json.loads((resident.data/'reset.json').read_text())['status'], 'pending')
+            self.assertEqual(json.loads((resident.data/'reset.json').read_text())['selected'], ['logs'])
             with world.lock:
                 self.assertEqual([n['note'] for n in world.vault.search()],
                                  [])

@@ -77,7 +77,7 @@ class ResetTest(unittest.TestCase):
     def test_owner_restart(self):
         w = self.app.world
         with w.db:
-            w.s.update(turns=4, intent='old', phoneTask={'old': True}, readThrough=1)
+            w.s.update(turns=4, intent='old', phoneTask={'old': True}, readThrough=1, graspSkills={'phone':{'tries':4}}, repertoire={'wink':{'steps':[1]}}, motorSkills={'dance':{'model':[1,2]}}, visualNotes={'dance':{'views':4}}, actionEffects={'brush':{'samples':5}}, lastPractice={'name':'dance'})
             w.persist()
             w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','old',1)")
             w.db.execute("INSERT INTO journal(note,stamp) VALUES('old',1)")
@@ -86,11 +86,14 @@ class ResetTest(unittest.TestCase):
             w.vault._remember('old memory', 1)
         w.vault.export()
         ticket = self.post(operation='reset-status')['challenge']
-        body = dict(operation='reset-resident', confirm=ticket)
+        body = dict(operation='reset-resident', confirm=ticket, selected=list(reset.CATEGORIES))
         for role in ('coach','renderer','phone'):
             with self.assertRaises(HTTPError):
                 self.post(role, **body)
         self.assertEqual('invalid', self.post(operation='reset-resident')['status'])
+        for invalid in ([],['skills'],['notes','notes'],['notes',{}]):
+            self.assertEqual('invalid',self.post(operation='reset-resident',confirm=ticket,selected=invalid)['status'])
+        self.assertEqual('invalid',self.post(operation='reset-resident',confirm=ticket)['status'])
         self.assertFalse(self.app.stop.is_set())
         self.assertEqual('pending', self.post(**body)['status'])
         self.assertTrue(self.app.stop.is_set())
@@ -134,9 +137,51 @@ class ResetTest(unittest.TestCase):
                 self.assertFalse(w.db.execute('SELECT 1 FROM '+t).fetchone(), t)
         self.assertEqual((0,0,''), (w.s['turns'],w.s['readThrough'],w.s['intent']))
         self.assertFalse(w.s.get('phoneTask'))
+        for key,value in {'graspSkills':{'phone':{'tries':4}},'repertoire':{'wink':{'steps':[1]}},'motorSkills':{'dance':{'model':[1,2]}},'visualNotes':{'dance':{'views':4}},'actionEffects':{'brush':{'samples':5}},'lastPractice':{'name':'dance'}}.items():
+            self.assertEqual(w.s[key],value,key)
         self.assertTrue(w.db.execute('SELECT 1 FROM photos').fetchone())
         self.assertFalse(list((self.data/'Memory').glob('Note-*.md')))
 
+
+    def test_each_category_is_independent_and_skills_survive(self):
+        import sqlite3
+        from itertools import combinations
+        skills=dict(graspSkills={'phone':{'successes':8}},repertoire={'wink':{'steps':[1,2]}},
+                    motorSkills={'dance':{'model':[1,2,3]}},visualNotes={'dance':{'examples':[1]}},
+                    actionEffects={'brush':{'samples':4}},lastPractice={'name':'dance'})
+        for count in range(1,len(reset.CATEGORIES)+1):
+            for selected in combinations(reset.CATEGORIES,count):
+                with self.subTest(selected=selected), tempfile.TemporaryDirectory() as tmp:
+                    data=Path(tmp)
+                    w=server.Resident(data).world
+                    with w.db:
+                        w.s.update(skills)
+                        w.s.update(readThrough=5,turns=7,phoneTask={'goal':'old'},
+                                   purpose={'goal':'old'},residentMind={'goal':'old'})
+                        w.persist()
+                        w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','old',1)")
+                        w.db.execute("INSERT INTO journal(note,stamp) VALUES('old',1)")
+                        w.db.execute("INSERT INTO photos VALUES('kept',X'01','renderer')")
+                        w.vault._remember('old memory',1)
+                        w.db.execute("INSERT INTO app_guides VALUES(1,'example.app')")
+                        w.db.execute("CREATE TABLE IF NOT EXISTS model_calls(id INTEGER PRIMARY KEY)")
+                        w.db.execute("INSERT INTO model_calls(id) VALUES(1)")
+                    w.vault.export()
+                    (data/'personality-instructions.txt').write_text('owner setting')
+                    w.db.close()
+                    reset.clear_history(data,list(selected))
+                    with sqlite3.connect(data/'room.sqlite') as db:
+                        state=json.loads(db.execute("SELECT data FROM state WHERE id=1").fetchone()[0])
+                        for key,value in skills.items(): self.assertEqual(state[key],value)
+                        for table,category in (('vault_notes','notes'),('app_guides','notes'),
+                                               ('messages','conversation'),('journal','logs'),('model_calls','logs')):
+                            self.assertEqual(bool(db.execute("SELECT 1 FROM "+table).fetchone()),category not in selected,table)
+                        self.assertEqual(state['readThrough'],0 if 'conversation' in selected else 5)
+                        self.assertEqual('purpose' in state,'thoughts' not in selected)
+                        self.assertEqual('residentMind' in state,'thoughts' not in selected)
+                        self.assertEqual('phoneTask' in state,'thoughts' not in selected)
+                        self.assertTrue(db.execute("SELECT 1 FROM photos").fetchone())
+                    self.assertEqual((data/'personality-instructions.txt').read_text(),'owner setting')
 
     def test_cold_start(self):
         runtime = MagicMock()

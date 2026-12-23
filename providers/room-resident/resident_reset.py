@@ -9,48 +9,65 @@ import sys
 import time
 import traceback
 
-TABLES = ('messages', 'journal', 'memories', 'vault_links', 'vault_files',
-          'vault_retired', 'vault_fts', 'vault_notes', 'receipts')
+# Reset saved knowledge, not trained skills or the physical world.
+CATEGORIES = ('notes', 'conversation', 'thoughts', 'logs', 'context')
+NOTE_TABLES = ('app_guides', 'memories', 'vault_links', 'vault_files',
+               'vault_retired', 'vault_fts', 'vault_notes')
+TABLES = NOTE_TABLES + ('messages', 'journal', 'receipts')
+THOUGHT_KEYS = ('lastStarted', 'lastOutcome', 'phoneTask', 'photoSource',
+                'pendingReview', 'residentMind', 'residentSubmissionHistory',
+                'purpose', 'parkedPhoneTasks', 'itineraryArchives', 'itineraryResults',
+                'reviewedClips', 'reviewedOffers', 'attemptedEffects', 'recentComments')
 
 
-def clear_history(data):
+def selection(value):
+    if (not isinstance(value,list) or not value or
+            any(not isinstance(v,str) or v not in CATEGORIES for v in value) or
+            len(value)!=len(set(value))):
+        raise ValueError('Select reset categories')
+    return [v for v in CATEGORIES if v in value]
+
+
+def clear_history(data, selected=None):
+    chosen=set(selection(list(CATEGORIES) if selected is None else selected))
     folder = data / 'Memory'
     controller = data / 'controller'
-    if folder.is_symlink() or controller.is_symlink():
+    if ('notes' in chosen and folder.is_symlink()) or ('thoughts' in chosen and controller.is_symlink()):
         raise ValueError('Unexpected storage link')
     db = sqlite3.connect((data / 'room.sqlite').as_uri() + '?mode=rw', uri=True)
     try:
         db.execute('PRAGMA secure_delete=ON')
         db.execute('BEGIN IMMEDIATE')
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='model_calls'").fetchone():
-            db.execute('DELETE FROM model_calls')
-        state = json.loads(db.execute('SELECT data FROM state WHERE id=1').fetchone()[0])
-        for name in TABLES:
-            if name == 'vault_fts' and not db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE name='vault_fts'").fetchone():
+        tables=[]
+        if 'notes' in chosen: tables.extend(NOTE_TABLES)
+        if 'conversation' in chosen: tables.append('messages')
+        if 'thoughts' in chosen: tables.append('receipts')
+        if 'logs' in chosen: tables.extend(('journal','model_calls'))
+        for name in tables:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(name,)).fetchone():
                 continue
             db.execute('DELETE FROM ' + name)
             if db.execute('SELECT 1 FROM ' + name + ' LIMIT 1').fetchone():
                 raise RuntimeError('Reset verification failed')
-        for key in ('lastStarted', 'lastOutcome', 'phoneTask', 'photoSource', 'pendingReview', 'residentMind', 'residentSubmissionHistory'):
-            state.pop(key, None)
-        state.update(activity=None, readThrough=0, intent='', last='', turns=0,
-                     photoId=None, graspSkills={}, repertoire={}, time=time.time())
-        if state.get('paused'):
-            state['pauseTime'] = state['time']
+        state = json.loads(db.execute('SELECT data FROM state WHERE id=1').fetchone()[0])
+        if 'conversation' in chosen: state['readThrough']=0
+        if 'thoughts' in chosen:
+            for key in THOUGHT_KEYS: state.pop(key,None)
+            state.update(activity=None, intent='', last='', turns=0, photoId=None, time=time.time())
+            if state.get('paused'): state['pauseTime']=state['time']
         db.execute('UPDATE state SET data=? WHERE id=1', (json.dumps(state),))
-        db.execute('INSERT INTO vault_files(id,dirty) VALUES(0,1)')
+        if 'notes' in chosen: db.execute('INSERT INTO vault_files(id,dirty) VALUES(0,1)')
         db.commit()
         db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
     finally:
         db.close()
-    for path in [folder / 'Home.md', *folder.glob('Note-*.md')]:
-        if path.name == 'Home.md' or re.fullmatch(r'Note-[0-9]{6,}\.md', path.name):
-            path.unlink(missing_ok=True)
-    # The embedded resident cycle has its own private local workflow store.
-    # A pending effect cannot be reconciled once its action has been cleared.
-    for suffix in ('-wal', '-shm', '-journal', ''):
-        (controller / ('local.sqlite' + suffix)).unlink(missing_ok=True)
+    if 'notes' in chosen:
+        for path in [folder / 'Home.md', *folder.glob('Note-*.md')]:
+            if path.name == 'Home.md' or re.fullmatch(r'Note-[0-9]{6,}\.md', path.name):
+                path.unlink(missing_ok=True)
+    if 'thoughts' in chosen:
+        for suffix in ('-wal', '-shm', '-journal', ''):
+            (controller / ('local.sqlite' + suffix)).unlink(missing_ok=True)
 
 
 def cold_start(data):
@@ -68,9 +85,9 @@ def cold_start(data):
             raise RuntimeError('Model reload failed')
 
 
-def record(data, ticket, status):
+def record(data, ticket, status, selected=None):
     tmp = data / '.reset.tmp'
-    tmp.write_text(json.dumps(dict(ticket=ticket, status=status)))
+    tmp.write_text(json.dumps(dict(ticket=ticket, status=status, selected=selected or list(CATEGORIES))))
     os.replace(tmp, data / 'reset.json')
 
 
@@ -84,12 +101,13 @@ def resume(data):
     job = read(data)
     if job.get('status') == 'pending':
         try:
-            clear_history(data)
+            chosen=selection(job.get('selected',list(CATEGORIES)))
+            clear_history(data,chosen)
         except Exception:
             traceback.print_exc()
-            record(data, job['ticket'], 'failed')
+            record(data, job['ticket'], 'failed', job.get('selected'))
         else:
-            record(data, job['ticket'], 'model')
+            record(data, job['ticket'], 'model' if 'context' in chosen else 'complete', chosen)
 
 
 def start_workers(app, run, brain):
@@ -107,7 +125,7 @@ def start_workers(app, run, brain):
             while not app.stop.is_set():
                 try:
                     cold_start(app.data)
-                    record(app.data, job['ticket'], 'complete')
+                    record(app.data, job['ticket'], 'complete',job.get('selected'))
                     break
                 except Exception:
                     traceback.print_exc()
@@ -130,11 +148,14 @@ def handle(service, request):
                 service.reset_ticket = secrets.token_hex(16)
             return dict(job, challenge=service.reset_ticket)
         ticket = getattr(service, 'reset_ticket', None)
-        if not ticket or request != {'operation': 'reset-resident', 'confirm': ticket}:
+        if not ticket or set(request)!={'operation','confirm','selected'} or request.get('operation')!='reset-resident' or request.get('confirm')!=ticket:
             return {'status': 'invalid'}
+        try: chosen=selection(request['selected'])
+        except ValueError: return {'status':'invalid'}
         if service.stop.is_set() or job.get('status') in ('pending', 'model'):
             return {'status': 'busy'}
-        record(service.data, ticket, 'pending')
+        record(service.data, ticket, 'pending', chosen)
+        service.reset_ticket=None
         service.epoch += 1
         service.stop.set()
         return {'status': 'pending', 'ticket': ticket}
