@@ -176,12 +176,14 @@ def schema(available,observation):
         'thoughtSuggestions':{'type':'array','items':obj({'topic':STR,'depth':enum(['quick','reflect','critical','deep']),'budgetTokens':{'type':'integer','minimum':0}},['topic','depth'])}}
     import resident_working_memory
     cognitive=resident_working_memory.schema_fields()
-    # Give missing cognitive state an explicit place in the native output,
-    # before the action. Empty metadata is valid; actions are never withheld
-    # because the resident chooses no interpretation or intention.
+    # Current request is a separate informational report, not a task
+    # assignment, classification gate, or required focus for the action.
     required=[]
-    if observation.get('ownerRequests',{}).get('uninterpretedIds'):required.append('inputInterpretations')
-    if not observation.get('workingMemory',{}).get('ownIntention'):required.append('intention')
+    cognitive['currentRequest']={'type':'object','additionalProperties':False,
+        'description':'Report what the owner is currently asking you to do, as information only; null when you understand no request. This does not instruct you to act or constrain your chosen operation.',
+        'properties':{'messageId':{'type':['integer','null']},'request':{'type':['string','null']}},
+        'required':['messageId','request']}
+    if observation.get('ownerRequests',{}).get('unreportedRequestIds'):required.append('currentRequest')
     common={**cognitive,**common}
     result=obj(common,[*required,'operation'])
     if defs:result['$defs']=defs

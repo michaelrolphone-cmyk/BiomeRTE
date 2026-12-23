@@ -1,4 +1,4 @@
-import json,tempfile,unittest,time,threading
+import json,tempfile,unittest,time,threading,copy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch,Mock
@@ -27,17 +27,17 @@ class WorkingMemory(unittest.TestCase):
         w.acknowledge_room_observation(o['incomingMessages'])
         mind=w.s['residentMind'];ident=wm.apply(mind,decision,o,1,'two',13)
         self.assertEqual(brain.resident_context(w.observe(14))['ownerRequests']['current']['ids'],[req])
-        self.assertEqual(wm.view(mind,1)['ownIntention']['description'],'Sit down to rest')
-        self.assertEqual(wm.view(mind,2)['ownIntention'],None)
+        self.assertEqual(wm.view(mind,1)['sharedIntentions'][0]['description'],'Sit down to rest')
+        self.assertEqual(wm.view(mind,1),wm.view(mind,2))
         op=w.begin(decision,14,resident=True);wm.link_operation(mind,ident,op,'two','sit')
         w.tick(100);self.assertEqual(w.s['posture'],'sitting');self.assertTrue(w.s['lastOutcome']['ok'])
-        result=wm.view(mind,1)['ownIntention']['outcomes'][-1]
+        result=wm.view(mind,1)['sharedIntentions'][0]['outcomes'][-1]
         self.assertEqual(result['operation'],op);self.assertEqual(result['confidence'],'observed')
         with w.db:w.persist()
         w2=world.World(Path(self.tmp.name)/'room.sqlite',101,portrait=True,silk=True)
         try:
-            self.assertEqual(wm.view(w2.s['residentMind'],1)['ownIntention']['id'],ident)
-            self.assertEqual(wm.view(w2.s['residentMind'],1)['ownIntention']['outcomes'][-1]['operation'],op)
+            self.assertEqual(wm.view(w2.s['residentMind'],1)['sharedIntentions'][0]['id'],ident)
+            self.assertEqual(wm.view(w2.s['residentMind'],1)['sharedIntentions'][0]['outcomes'][-1]['operation'],op)
         finally:w2.db.close()
 
     def test_no_interpretation_does_not_block_action_or_lose_event(self):
@@ -56,16 +56,16 @@ class WorkingMemory(unittest.TestCase):
         a=wm.apply(mind,{'intention':{'description':'Rest','sourceMessageIds':[1]}},o,1,'a',10)
         b=wm.apply(mind,{'intention':{'description':'Explore the room'}},o,2,'b',10)
         self.assertNotEqual(a,b)
-        self.assertEqual(wm.apply(mind,{},o,1,'c',11),a)
-        self.assertEqual(wm.apply(mind,{'intention':{'description':'Rest by sitting'}},o,1,'d',12),a)
-        self.assertEqual(wm.view(mind,2)['ownIntention']['id'],b)
+        self.assertIsNone(wm.apply(mind,{},o,1,'c',11))
+        self.assertEqual(wm.apply(mind,{'intention':{'id':a,'description':'Rest by sitting'}},o,3,'d',12),a)
+        self.assertIn(b,[i['id'] for i in wm.view(mind,2)['sharedIntentions']])
         wm.link_operation(mind,a,'op','d','sit')
         event={'kind':'action result','operation':'op','action':'sit','confidence':'observed failure','observation':'busy','at':13}
         wm.record_outcome(mind,event)
-        self.assertEqual(wm.view(mind,1)['ownIntention']['outcomes'][0]['observation'],'busy')
-        self.assertEqual(wm.view(mind,2)['ownIntention']['outcomes'],[])
+        self.assertEqual(wm.view(mind,1)['sharedIntentions'][0]['outcomes'][0]['observation'],'busy')
+        self.assertEqual(wm.view(mind,2)['sharedIntentions'][1]['outcomes'],[])
         self.assertIsNone(wm.apply(mind,{'retireIntentions':[a]},o,1,'e',14))
-        self.assertEqual(wm.view(mind,2)['ownIntention']['id'],b)
+        self.assertIn(b,[i['id'] for i in wm.view(mind,2)['sharedIntentions']])
 
     def test_real_loop_persists_model_input_interpretation_before_action(self):
         w=self.w;mid=w.inbox('Please sit down.','real-loop-request',time.time())
@@ -99,7 +99,7 @@ class WorkingMemory(unittest.TestCase):
         context=brain.resident_context(w.observe(time.time()+11))
         self.assertEqual(context['ownerRequests']['current']['ids'],[mid])
         self.assertEqual(w.s['posture'],'sitting')
-        own=wm.view(w.s['residentMind'],1)['ownIntention']
+        own=wm.view(w.s['residentMind'],1)['sharedIntentions'][0]
         self.assertEqual(own['description'],'Sit down to rest')
         self.assertTrue(any(r.get('operation') for r in own['outcomes']))
         self.assertEqual(w.s['readThrough'],mid)
@@ -151,6 +151,64 @@ class WorkingMemory(unittest.TestCase):
         w.tick(20)
         self.assertTrue(w.s['lastOutcome']['ok'])
 
+    def test_latest_request_and_model_owned_correction_are_informational(self):
+        mind={}
+        first={'inputEvents':[{'id':1,'from':'owner','text':'Inspect the book.','time':1}]}
+        a=wm.apply(mind,{'inputInterpretations':[{'messageId':1,'kind':'request','meaning':'Inspect the book.'}],
+                         'intention':{'description':'Inspect the book','sourceMessageIds':[1]}},first,1,'old',2)
+        self.assertEqual(wm.request_view(mind,first)['current']['goal'],'Inspect the book.')
+        second={'inputEvents':[{'id':1,'from':'owner','text':'Inspect the book.','time':1},
+                               {'id':2,'from':'coach','text':'Correction: inspect the lamp instead.','time':3}],
+                'residentMind':copy.deepcopy(mind)}
+        b=wm.apply(mind,{'inputInterpretations':[{'messageId':2,'kind':'correction','meaning':'Correction to the earlier request.',
+                         'revisesMessageIds':[1],'requestMeaning':'Inspect the lamp instead.'}],
+                         'intention':{'description':'Inspect a lamp'}},second,2,'new',4)
+        self.assertEqual(wm.request_view(mind,second)['current']['goal'],'Inspect the lamp instead.')
+        self.assertNotEqual(a,b)
+        self.assertIsNone(wm.apply(mind,{},second,1,'unrelated',5))
+        self.assertEqual(wm.view(mind,1),wm.view(mind,4))
+        self.assertNotIn('lanes',wm.get(mind))
+        # The model remains free to explicitly revisit any shared intention.
+        self.assertEqual(wm.apply(mind,{'intention':{'id':a}},second,4,'revisit',6),a)
+
+    def test_concurrent_stale_interpretation_does_not_overwrite_newer_snapshot(self):
+        mind={};source={'inputEvents':[{'id':1,'from':'owner','text':'Inspect the book.','time':1}]}
+        i=wm.apply(mind,{'inputInterpretations':[{'messageId':1,'kind':'request','meaning':'Inspect the book.'}],
+                         'intention':{'description':'Inspect book'}},source,1,'initial',2)
+        older=dict(source,residentMind=copy.deepcopy(mind))
+        wm.apply(mind,{'inputInterpretations':[{'messageId':1,'kind':'request','meaning':'Inspect book from the other side.'}],
+                       'intention':{'id':i,'description':'Inspect book from the other side.'}},older,2,'newer',3)
+        wm.apply(mind,{'inputInterpretations':[{'messageId':1,'kind':'request','meaning':'Inspect the book.'}],
+                       'intention':{'id':i,'description':'Inspect the book.'}},older,1,'late',4)
+        self.assertEqual(wm.request_view(mind,source)['current']['goal'],'Inspect book from the other side.')
+        self.assertEqual(wm.view(mind,1)['sharedIntentions'][0]['description'],'Inspect book from the other side.')
+        self.assertTrue(wm.get(mind)['interpretationHistory'])
+        self.assertTrue(wm.get(mind)['intentionHistory'])
+
+    def test_direct_request_reports_do_not_depend_on_kind_or_bind_slot(self):
+        mind={}
+        initial={'inputEvents':[{'id':1,'from':'owner','text':'Please sit down.','time':1}]}
+        self.assertIsNone(wm.apply(mind,{'currentRequest':{'messageId':1,'request':'Sit down.'},
+                        'inputInterpretations':[{'messageId':1,'kind':'conversation','meaning':'Asked me to sit.'}]},initial,1,'first',2))
+        self.assertEqual(wm.request_view(mind,initial)['current']['goal'],'Sit down.')
+        self.assertEqual(wm.request_view(mind,initial)['unreportedRequestIds'],[])
+        second={'inputEvents':[{'id':1,'from':'owner','text':'Please sit down.','time':1},
+                               {'id':2,'from':'owner','text':'Actually stand up.','time':3}],
+                'residentMind':copy.deepcopy(mind)}
+        self.assertIsNone(wm.apply(mind,{'currentRequest':{'messageId':2,'request':'Stand up.'}},second,2,'second',4))
+        self.assertEqual(wm.request_view(mind,second)['current']['goal'],'Stand up.')
+        third={'inputEvents':[{'id':3,'from':'owner','text':'Nice work.','time':5}],
+               'residentMind':copy.deepcopy(mind)}
+        wm.apply(mind,{'currentRequest':{'messageId':3,'request':None}},third,3,'remark',6)
+        self.assertEqual(wm.request_view(mind,third)['current']['goal'],'Stand up.')
+        self.assertEqual(wm.request_view(mind,third)['unreportedRequestIds'],[])
+        # A late observation cannot overwrite a newer report, and unrelated
+        # intent selection remains independent of either input.
+        wm.apply(mind,{'currentRequest':{'messageId':2,'request':'Stand up by the bed.'}},dict(second,residentMind=copy.deepcopy(mind)),4,'revision',7)
+        wm.apply(mind,{'currentRequest':{'messageId':2,'request':'Old stand instruction.'}},second,1,'late',8)
+        self.assertEqual(wm.request_view(mind,second)['current']['goal'],'Stand up by the bed.')
+        self.assertTrue(wm.get(mind)['requestHistory'])
+
     def test_native_schema_contains_optional_interpretation_and_intention(self):
         o=self.w.observe(11)
         with patch.object(brain,'_complete',return_value={'operation':{'action':'wait'}}) as call:
@@ -158,11 +216,11 @@ class WorkingMemory(unittest.TestCase):
         schema=call.call_args.args[0]['response_format']['json_schema']['schema']
         self.assertIn('inputInterpretations',schema['properties'])
         self.assertIn('intention',schema['properties'])
-        self.assertEqual(schema['required'],['intention','operation'])
+        self.assertEqual(schema['required'],['operation'])
         self.w.inbox('Please sit down.','schema-source-1',12)
         o=self.w.observe(13)
         with patch.object(brain,'_complete',return_value={'operation':{'action':'wait'},'inputInterpretations':[],'intention':{}}) as call:
             d=brain.resident_choose(self.cfg,o)
         schema=call.call_args.args[0]['response_format']['json_schema']['schema']
-        self.assertEqual(schema['required'],['inputInterpretations','intention','operation'])
+        self.assertEqual(schema['required'],['currentRequest','operation'])
         self.assertEqual(d['action'],'wait')
