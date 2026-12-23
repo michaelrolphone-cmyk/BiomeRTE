@@ -130,6 +130,54 @@ class CaptureTests(unittest.TestCase):
             second.close.assert_called_once()
             self.assertIsNone(phone.capture_stream)
 
+    def test_warm_capture_loss_runs_snapshot_before_next_stream_start(self):
+        # Old behavior restarted immediately: its deadline was fixed at
+        # stream creation, and poll returned before taking any snapshot.
+        phone=bridge.Handset("test","play","emulator-5580")
+        phone.refresh_at=float("inf")
+        first,second=Mock(),Mock()
+        first.take.side_effect=EOFError()
+        with patch.object(live,"build",return_value="jar"), \
+             patch.object(live,"Capture",side_effect=[first,second]) as start, \
+             patch.object(live.time,"monotonic",return_value=0) as clock, \
+             patch.object(phone,"poll_snapshot") as snapshot:
+            with live.session(phone,Mock(root=live.Path("."))) as ensure:
+                self.assertIs(phone.capture_stream,first)
+                clock.return_value=120  # warmed stream; initial retry elapsed
+                phone.poll()
+                first.close.assert_called_once()
+                snapshot.assert_called_once()
+                self.assertTrue(phone.capture_fallback_pending)
+                self.assertEqual(phone.capture_retry_at,135)
+                ensure();self.assertIsNone(phone.capture_stream)
+                self.assertEqual(start.call_count,1)
+                clock.return_value=134.9
+                ensure();phone.poll()
+                self.assertEqual(snapshot.call_count,2)
+                self.assertEqual(start.call_count,1)
+                clock.return_value=135
+                ensure()
+                self.assertIs(phone.capture_stream,second)
+                self.assertEqual(start.call_count,2)
+
+    def test_recovered_snapshot_publishes_current_frame_and_control_state(self):
+        phone=bridge.Handset("test","play","emulator-5580")
+        phone.capture_fallback_pending=True
+        component="com.example.chat/.Thread"
+        state=dict(package="com.example.chat",sensitive=False,view="a"*64,nodes=[])
+        with patch.object(bridge.handset,"focus",return_value=component), \
+             patch.object(bridge.handset,"observation",return_value=state), \
+             patch.object(phone,"capture",return_value=b"fresh"), \
+             patch.object(bridge,"display_frame",return_value=b"fresh-image"), \
+             patch.object(phone,"screen") as screen, \
+             patch.object(phone,"post",return_value={"command":{"id":"gesture"}}) as post, \
+             patch.object(phone,"dispatch") as dispatch:
+            phone.poll_snapshot()
+            screen.assert_called_once_with(b"fresh-image","a"*64)
+            post.assert_called_once_with("/api/handset",state)
+            dispatch.assert_called_once_with({"id":"gesture"},state,component)
+            self.assertFalse(phone.capture_fallback_pending)
+
     def test_empty_packets_cannot_keep_a_failed_session_alive(self):
         stream=live.Capture.__new__(live.Capture)
         stream.lock=live.threading.Condition()

@@ -183,11 +183,11 @@ class Capture:
 @contextlib.contextmanager
 def session(phone,a):
     phone.capture_stream=None
-    retry_at=0.0
+    phone.capture_retry_at=0.0
+    phone.capture_fallback_pending=False
 
     def ensure_stream():
-        nonlocal retry_at
-        if phone.capture_stream is not None or time.monotonic()<retry_at:
+        if phone.capture_stream is not None or time.monotonic()<phone.capture_retry_at:
             return
         try:
             jar=build(a.sdk,a.root/"capture")
@@ -196,8 +196,10 @@ def session(phone,a):
         except (ValueError,RuntimeError,subprocess.SubprocessError,OSError) as error:
             print("Play capture fallback",type(error).__name__,flush=True)
         finally:
-            # A broken child may start successfully and exit on its first frame.
-            retry_at=time.monotonic()+15
+            # Failed starts must leave time for the checked snapshot path.
+            # A warm stream failure sets a fresh deadline in Handset.poll,
+            # rather than reusing this timestamp from an earlier launch.
+            phone.capture_retry_at=time.monotonic()+15
 
     try:
         ensure_stream()

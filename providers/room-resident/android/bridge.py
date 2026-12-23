@@ -381,10 +381,17 @@ class Handset:
             try:
                 capture=stream.take(getattr(self,"after_input",0))
             except EOFError:
-                stream.close()
+                # A warmed stream may fail long after its launch cooldown.
+                # Retire it first, establish a new recovery window measured
+                # from this failure, then actually use the snapshot path.
                 self.capture_stream=None
-                print("Persistent capture stopped, reverting to checked snapshots",flush=True)
-                return
+                self.capture_fallback_pending=True
+                try:
+                    stream.close()
+                finally:
+                    self.capture_retry_at=time.monotonic()+15
+                print("Persistent capture stopped; checked snapshot recovery before stream retry",flush=True)
+                return self.poll_snapshot()
             component=capture[0]
             state=handset.observation(self.adb,component,None,capture=capture)
             frame=b"" if state['sensitive'] else capture[4]
@@ -412,6 +419,9 @@ class Handset:
                 try:self.dispatch(cmd,state,component)
                 finally:self.after_input=time.monotonic()+.08
             return
+        return self.poll_snapshot()
+
+    def poll_snapshot(self):
         component = handset.focus(self.adb)
         if component.startswith(handset.PLAY + "/"):self.refresh_at=min(self.refresh_at,time.monotonic()+3)
         png = self.capture() if component and not handset.authentication(component) else None
@@ -423,6 +433,7 @@ class Handset:
                                  and any(p in self.inventory for p in handset.TIKTOK)),
                      internet=os.getenv("ROOM_INTERNET") == "1",
                      catalog=catalog.apps() if catalog and not self.physical else [])
+        frame=None
         if not state["sensitive"]:
             frame=display_frame(png)
             if frame is not None:
@@ -432,6 +443,9 @@ class Handset:
                 # labels and their coordinates on a high-resolution phone.
                 state["view"]=hashlib.sha256(("nodes/"+state["view"]).encode()).hexdigest()
         cmd = self.post("/api/handset", state).get("command")
+        if frame is not None and getattr(self,"capture_fallback_pending",False):
+            self.capture_fallback_pending=False
+            print("Checked snapshot restored after persistent capture loss",flush=True)
         if cmd:
             self.dispatch(cmd, state, component)
 
