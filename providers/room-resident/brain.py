@@ -2674,7 +2674,7 @@ def loop(service):
                 ('message' in g.get('requiredEffects',{}) and not scope_now.get('thread')))
             if (not replying and screen and config.get('vision') and need_perception and
                     android.conversation_candidate(obs.get('android'),g,obs.get('phoneTask') or {})):
-                obs['externalConversation']=sense_conversation(config,obs['android'],screen,service,pending=(direct_task or task).get('pendingSubmission'))
+                obs['externalConversation']=sense_conversation(config,device,screen,service,pending=(direct_task or task).get('pendingSubmission'))
                 recipient_scope=g.get('recipientScope')
                 if (planning or direct) and recipient_scope and recipient_scope.get('mode')=='distinct' and not recipient_scope.get('thread'):
                     bound=verify_recipient(config,recipient_scope,device,obs['externalConversation'],service)
