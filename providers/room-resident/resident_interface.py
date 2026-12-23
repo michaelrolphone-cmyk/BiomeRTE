@@ -1,7 +1,7 @@
 """Resident action interface: a single native decision with action-specific arguments."""
 from copy import deepcopy
 from pathlib import Path
-import os,tempfile
+import os,tempfile,re
 import phone_control as android
 import performance
 from room_style import appearance_schema,ROOM_SCHEMA
@@ -133,3 +133,31 @@ def save_personality_instructions(data,instructions):
     finally:
         if name:Path(name).unlink(missing_ok=True)
     return read_personality_instructions(root)
+
+
+def read_system_prompt(data,default):
+    if data is None:return default
+    path=Path(data)/'system-prompt.txt'
+    return path.read_text(encoding='utf-8') if path.is_file() else default
+
+
+def save_system_prompt(data,template):
+    if not isinstance(template,str):raise ValueError('System prompt must be text')
+    root=Path(data);name=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root,prefix='.system-prompt-',delete=False) as f:
+            name=f.name;os.fchmod(f.fileno(),0o600);f.write(template.encode('utf-8'));f.flush();os.fsync(f.fileno())
+        os.replace(name,root/'system-prompt.txt');name=None
+    finally:
+        if name:Path(name).unlink(missing_ok=True)
+    return read_system_prompt(root,'')
+
+
+def render_system_prompt(template,depth,phone,custom):
+    # Only documented optional template blocks and the explicit custom field
+    # are expanded. Everything else is literal owner-controlled text.
+    active={'phone':phone,'quick':depth=='quick','reflect':depth=='reflect',
+            'critical':depth=='critical','deep':depth=='deep','custom':bool(custom)}
+    pattern=r'\{\{#(phone|quick|reflect|critical|deep|custom)\}\}(.*?)\{\{/\1\}\}'
+    expanded=re.sub(pattern,lambda m:m.group(2) if active[m.group(1)] else '',template,flags=re.S)
+    return expanded.replace('{{custom_personality}}',custom)

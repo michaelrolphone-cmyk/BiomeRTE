@@ -294,6 +294,21 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(json.loads(self.call(route)[1]),{'instructions':value})
         self.assertEqual(self.call(route,body=json.dumps({'instructions':''}))[0],200)
 
+    def test_full_system_prompt_editor_over_existing_relay(self):
+        route='/api/personality-instructions'
+        read=json.dumps({'operation':'read-system-prompt'})
+        save=json.dumps({'operation':'save-system-prompt','template':'My edited prompt.'})
+        for role in (None,'phone','renderer','coach'):
+            self.assertEqual(self.call(route,role,read)[0],401)
+            self.assertEqual(self.call(route,role,save)[0],401)
+        code,data=self.call(route,body=read)
+        self.assertEqual(code,200)
+        self.assertIn('Room messages reach',json.loads(data)['template'])
+        self.assertEqual(self.call(route,body=save,Origin='https://foreign.invalid')[0],403)
+        self.assertEqual(json.loads(self.call(route,body=save)[1]),{'template':'My edited prompt.'})
+        self.assertEqual(json.loads(self.call(route,body=read)[1]),{'template':'My edited prompt.'})
+        (self.data/'system-prompt.txt').unlink()
+
     def test_owner_memory_write_role_and_revision(self):
         path='/api/memory'
         body=json.dumps(dict(op='save',title='Owner test note',body='Test memory for revision',kind='fact'))

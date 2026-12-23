@@ -59,6 +59,23 @@ frame.onload = async () => {
     find('#personality-cancel').click();
     frame.style.height='550px';
     await until(()=>w.innerHeight===550,'restore height after personality edit');
+    find('#system-prompt-edit').click();
+    await until(()=>find('#system-prompt-dialog').open,'system prompt opens');
+    const systemField=find('#system-prompt-text');
+    check(systemField.value.includes('Room messages reach'),'complete default visible');
+    systemField.value='My precise system prompt.\n';
+    frame.style.height='280px';
+    await until(()=>w.innerHeight===280,'system prompt keyboard viewport');
+    const sysRect=find('#system-prompt-save').getBoundingClientRect();
+    check(sysRect.top>=0&&sysRect.bottom<=w.innerHeight,'system prompt save clipped');
+    find('#system-prompt-save').click();
+    await until(()=>!find('#system-prompt-dialog').open,'system prompt saved');
+    find('#system-prompt-edit').click();
+    await until(()=>find('#system-prompt-dialog').open,'system prompt reopens');
+    check(systemField.value==='My precise system prompt.\n','system prompt exact readback');
+    find('#system-prompt-cancel').click();
+    frame.style.height='550px';
+    await until(()=>w.innerHeight===550,'restore after system editor');
     const mode=name=>find('#room-layout [data-layout='+name+']').click();
     const world=find('#world'), tools=find('#workspace > aside'), area=find('#workspace');
     for(const width of [360,1280,320]){

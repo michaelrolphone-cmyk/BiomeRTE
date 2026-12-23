@@ -979,6 +979,12 @@ class Handler(BaseHTTPRequestHandler):
                 if get:return self.reply(200,{'instructions':resident_interface.read_personality_instructions(service.data)})
                 if verb=='POST':
                     edit=self.data(131072)
+                    if edit=={'operation':'read-system-prompt'}:
+                        default=brain.default_resident_prompt(brain.read_config(service.data))
+                        return self.reply(200,{'template':resident_interface.read_system_prompt(service.data,default)})
+                    if set(edit)=={'operation','template'} and edit['operation']=='save-system-prompt':
+                        with w.lock:saved=resident_interface.save_system_prompt(service.data,edit['template'])
+                        return self.reply(200,{'template':saved})
                     if set(edit)!={'instructions'}:raise ValueError('Supply personality instructions text')
                     with w.lock: saved=resident_interface.save_personality_instructions(service.data,edit['instructions'])
                     return self.reply(200,{'instructions':saved})

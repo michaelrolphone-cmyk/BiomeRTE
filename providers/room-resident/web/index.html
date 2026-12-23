@@ -243,6 +243,7 @@
     <button id="note-new" type="button">Add memory</button>
     <button id="note-tiktok" type="button">TikTok criteria</button>
     <button id="personality-edit" type="button">Personality instructions</button>
+    <button id="system-prompt-edit" type="button">System prompt</button>
     <button id="reset-resident" type="button">Reset memory…</button>
     <p id="reset-progress" role="status" aria-live="polite"></p>
     <p id="note-status" role="status"></p>
@@ -305,6 +306,21 @@
     <div class="note-actions">
       <button id="personality-save" type="submit">Save</button>
       <button id="personality-cancel" type="button">Cancel</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="system-prompt-dialog" aria-labelledby="system-prompt-title">
+  <form id="system-prompt-form">
+    <h2 id="system-prompt-title">System prompt</h2>
+    <div class="note-fields">
+      <p>Edit the complete resident system prompt. Conditional sections mark text used for the active thought depth, available Android controls or your custom personality instructions. You can edit, replace, or remove these sections. The live world observations and action schema are separate inputs.</p>
+      <label for="system-prompt-text">System prompt template</label>
+      <textarea id="system-prompt-text" rows="16" autocomplete="off" spellcheck="false"></textarea>
+    </div>
+    <p id="system-prompt-status" role="status" aria-live="polite"></p>
+    <div class="note-actions">
+      <button id="system-prompt-save" type="submit">Save</button>
+      <button id="system-prompt-cancel" type="button">Cancel</button>
     </div>
   </form>
 </dialog>

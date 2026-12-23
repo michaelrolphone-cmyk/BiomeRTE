@@ -221,7 +221,7 @@ function memoryControls(){
       $('#note-body').focus();
     }catch{$('#note-status').textContent='Could not open TikTok criteria. Try again.'}
   };
-  personalityControls();
+  personalityControls();systemPromptControls();
   $('#note-cancel').onclick=()=>closeMemoryEditor();
   $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
   window.addEventListener('resize',sizeEditor);
@@ -262,9 +262,37 @@ function personalityControls(){
     finally{personalitySaving=false;save.disabled=cancel.disabled=field.disabled=false}
   };
 }
+function systemPromptControls(){
+  const button=$('#system-prompt-edit'),dlg=$('#system-prompt-dialog'),field=$('#system-prompt-text'),status=$('#system-prompt-status'),save=$('#system-prompt-save'),cancel=$('#system-prompt-cancel');
+  let busy=false;
+  const call=async payload=>(await api('/api/personality-instructions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).json();
+  button.onclick=async()=>{
+    if(busy)return;
+    busy=button.disabled=true;
+    try{
+      const result=await call({operation:'read-system-prompt'});
+      if(typeof result.template!=='string')throw Error('Invalid template');
+      field.value=result.template;status.textContent='';dlg.showModal();sizeEditor();
+    }catch{$('#note-status').textContent='Could not open system prompt. Try again.'}
+    finally{busy=button.disabled=false}
+  };
+  const close=()=>{if(!busy)dlg.close()};
+  cancel.onclick=close;dlg.oncancel=e=>{e.preventDefault();close()};
+  $('#system-prompt-form').onsubmit=async e=>{
+    e.preventDefault();if(busy)return;
+    busy=save.disabled=cancel.disabled=field.disabled=true;
+    const draft=field.value;status.textContent='Saving…';
+    try{
+      const result=await call({operation:'save-system-prompt',template:draft});
+      if(result.template!==draft)throw Error('Save not confirmed');
+      dlg.close();$('#note-status').textContent='System prompt saved. Applied to her next thought.';
+    }catch{status.textContent='Save not confirmed. Your draft is still here.'}
+    finally{busy=save.disabled=cancel.disabled=field.disabled=false}
+  };
+}
 let editingMemory=null,memorySaving=false;
 function sizeEditor(){
-  const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open]');
+  const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#system-prompt-dialog[open]');
   if(!dialog)return;
   const v=window.visualViewport,h=v?.height||window.innerHeight;
   dialog.style.setProperty('--note-space',h+'px');

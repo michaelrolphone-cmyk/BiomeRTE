@@ -283,7 +283,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     fit=context.setdefault('clothingFit',dict(status='unavailable'))
     hair=context.setdefault('hairFit',dict(status='unavailable'))
     text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
-    awareness='\nBody, clothing, hair and energy are observations. Stale fit readings are uncertain; keep private measurements private.' if kind=='resident_decision' else PRESENTATION
+    awareness='' if kind=='resident_decision' else PRESENTATION
     if kind in ('plan','preflight','owner_report','reply','effect_scope'):
         awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
                    'Do not make personal preferences, memories or unrelated sensor readings into prerequisites. '
@@ -2027,19 +2027,27 @@ def resident_context(observation):
     o.pop('recent',None)
     return {k:v for k,v in o.items() if k in keep}
 
+def default_resident_prompt(config):
+    # The editable default explicitly contains every static system instruction.
+    def block(name,body):return '{{#'+name+'}}'+body+'{{/'+name+'}}'
+    result=RESIDENT_GUIDE+block('phone','\n'+RESIDENT_HANDSET)
+    for depth,(_,guidance) in RESIDENT_DEPTHS.items():result+=block(depth,'\n'+guidance)
+    persona=str(config.get('personality',''))
+    if persona:result+='\n'+persona
+    result+=block('custom','\nOwner-provided personality instructions:\n{{custom_personality}}')
+    return result+'\nBody, clothing, hair and energy are observations. Stale fit readings are uncertain; keep private measurements private.'
+
+
 def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
     import resident_interface,thought_budget
     observation=resident_context(observation)
     actions=observation['available']
-    guide=RESIDENT_GUIDE
-    if 'phone' in actions:guide+='\n'+RESIDENT_HANDSET
     depth=observation.get('thinkingDepth','reflect')
-    guide+='\n'+RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[1]
-    persona=str(config.get('personality',''))
-    if persona:guide+='\n'+persona
-    if service:
-        instructions=resident_interface.read_personality_instructions(service.data)
-        if instructions:guide+='\nOwner-provided personality instructions:\n'+instructions
+    if depth not in RESIDENT_DEPTHS:depth='reflect'
+    data=getattr(service,'data',None)
+    template=resident_interface.read_system_prompt(data,default_resident_prompt(config))
+    custom=resident_interface.read_personality_instructions(data) if data is not None else ''
+    guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)
     content=[]
     if config.get('vision'):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
