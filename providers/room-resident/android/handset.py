@@ -316,9 +316,21 @@ def perform(adb, cmd, state):
         fields = [row for row in state["nodes"] if row["editable"] and row["focused"]]
         if len(fields) != 1:
             raise Declined("Tap an editable field first")
+        if target == "replace" and set(args) != {"text"}:
+            raise Declined("Supply only the replacement text")
+        # Play's existing automation session can atomically set the literal
+        # focused editor instead of injecting dozens of lossy IME key events.
+        stream=getattr(getattr(adb,"__self__",None),"capture_stream",None)
+        if (state.get("device")=="play" and not state.get("physical")
+                and state["package"]!=APP and getattr(getattr(adb,"__self__",None),"mode",None)=="play"):
+            if stream is None:
+                raise Declined("Exact editor entry awaits a fresh Android capture")
+            component=same_foreground(adb,state)
+            if target=="replace" and (not state.get("canReplace") or fields[0].get("editorState")!="text"):
+                raise Declined("Replacement needs a verified nonempty editor")
+            stream.edit_text(component,fields[0],text,target=="replace")
+            return None
         if target == "replace":
-            if set(args) != {"text"}:
-                raise Declined("Supply only the replacement text")
             select_field(adb, state, fields[0])
         argv = ["input", "text", text]
     elif target == "compose":

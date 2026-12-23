@@ -17,6 +17,47 @@ class CaptureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 live.packet(io.BytesIO(bad))
 
+    def test_exact_editor_receipt_and_malformed_frame(self):
+        ident="a"*32
+        for status in ("ok","rejected"):
+            meta=f"@edit {ident} {status}".encode()
+            self.assertEqual(live.packet(io.BytesIO(struct.pack(">II",len(meta),0)+meta)),
+                             ("@edit",0,0,meta,b""))
+        meta=b"arbitrary payload"
+        with self.assertRaises(ValueError):
+            live.packet(io.BytesIO(struct.pack(">II",len(meta),0)+meta))
+
+    def test_literal_editor_readback_requires_full_exact_value(self):
+        from xml.sax.saxutils import escape
+        component="com.example.chat/.Thread"
+        def sample(value, y=32, private=False):
+            raw=escape(value).replace('"','&quot;')
+            xml=('<hierarchy><node package="com.example.chat" class="android.widget.EditText" '
+                 f'editable="true" focused="true" showing-hint="false" text="{raw}" '
+                 f'bounds="[0,{y}][720,{y+96}]" password="{str(private).lower()}"/></hierarchy>').encode()
+            return (component,720,1280,xml,b"frame")
+        first=sample("Old")
+        field,_=live.Capture.editor(first,component)
+        stream=live.Capture.__new__(live.Capture)
+        stream.lock=live.threading.Condition()
+        stream.receipts={};stream.dead=False;stream.proc=Mock()
+        def write(data):
+            import base64
+            parts=data.decode().rstrip("\n").split(" ")
+            self.assertEqual(base64.b64decode(parts[6]).decode(),"Old")
+            expected=base64.b64decode(parts[7]).decode()
+            self.assertEqual(expected,"A deliberate question?")
+            stream.receipts[parts[1]]="ok"
+        stream.proc.stdin.write.side_effect=write
+        stream.take=Mock(side_effect=[first,sample("A deliberate q"),sample("A deliberate question?",64)])
+        stream.edit_text(component,field,"A deliberate question?",True)
+        self.assertEqual(stream.take.call_count,3)
+        stream.proc.stdin.write.assert_called_once()
+        with self.assertRaises(bridge.handset.Declined):
+            live.Capture.editor(sample("private",private=True),component)
+        with self.assertRaises(bridge.handset.Declined):
+            live.Capture.editor(first,"com.example.other/.Other")
+
     @patch("bridge.call",return_value=(200,None,b"{}"))
     def test_private_drops_pixels_and_uses_no_adb(self,call):
         phone=bridge.Handset("test","play","emulator-5580")

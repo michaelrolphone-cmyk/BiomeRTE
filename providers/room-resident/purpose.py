@@ -489,6 +489,17 @@ def itinerary_tick(s,now,device_ready):
     t=s.get('phoneTask') or {}
     if any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission')):return False
     blocked=(t.get('status') in ('blocked','waiting','retrying') and t.get('assignmentKey')==assignment_key(g)) or (q.get('kind')=='android' and not device_ready)
+    # A queued item is not a deadline that can destroy an active operation.
+    # Allow an exact approved action, an observed draft and its correction to
+    # reach their outcome while the task is making progress. Bound a stalled
+    # recovery by observed progress time; failed or unavailable work can yield.
+    owned=t.get('assignmentKey')==assignment_key(g)
+    progressing=owned and t.get('status')=='active' and device_ready
+    if progressing:
+        draft=t.get('draftObservation') or t.get('composerBinding') or t.get('staleComposer')
+        last=max(t.get('updated',0),q.get('turnStarted',0))
+        if (g.get('phase')=='act' or draft) and now-last<180 and g.get('rejections',0)<3:
+            return False
     over_slice=now-q.get('turnStarted',now)>=180
     reject_loop=g.get('rejections',0)>=3
     candidates=[(i,x) for i,x in enumerate(g.get('later',[])) if x.get('scheduler') and

@@ -64,6 +64,22 @@ class Itinerary(unittest.TestCase):
         s['purpose']['opportunity']={'personalChoice':True,'next':'express'}
         self.assertFalse(purpose.itinerary_tick(s,300,True))
 
+    def test_active_draft_and_approved_action_get_safe_completion_boundary(self):
+        db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
+        g=s['purpose'];t=s['phoneTask']
+        t.update(status='active',updated=195,staleComposer={'key':'malformed'})
+        g['phase']='plan'
+        self.assertFalse(purpose.itinerary_tick(s,200,True))
+        self.assertIs(s['purpose'],g)
+        t.pop('staleComposer');g['phase']='act'
+        self.assertFalse(purpose.itinerary_tick(s,200,True))
+        g['phase']='plan';t['draftObservation']={'key':'exact'}
+        self.assertFalse(purpose.itinerary_tick(s,220,True))
+        # Itinerary cannot monopolize the phone without progress.
+        self.assertTrue(purpose.itinerary_tick(s,400,True))
+        self.assertEqual(s['purpose']['goal'],specs[1]['clause'])
+        self.assertEqual(s['purpose']['later'][-1]['parkedController']['draftObservation'],{'key':'exact'})
+
     def test_media_provenance_multiple_frames_and_no_unverified_credit(self):
         db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
         g=s['purpose']['later'][1]

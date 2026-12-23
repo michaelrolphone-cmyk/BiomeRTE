@@ -1,6 +1,10 @@
 """Local Play AVD only. Keep a single fresh image/hierarchy pair, never a FIFO."""
+import base64
 import contextlib
+import uuid
+from xml.etree import ElementTree as ET
 import hashlib
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -34,6 +38,11 @@ def packet(stream):
     head=stream.read(8)
     if len(head)!=8:raise EOFError
     m,n=struct.unpack(">II",head)
+    if 0<m<=128 and n==0:
+        receipt=stream.read(m).decode("ascii")
+        if not re.fullmatch(r"@edit [a-f0-9]{32} (?:ok|rejected)",receipt):
+            raise ValueError("Invalid edit receipt")
+        return ("@edit",0,0,receipt.encode(),b"")
     if m>4000000 or n>4500000 or bool(m)!=bool(n):raise ValueError("Invalid capture lengths")
     if not m:return ("",0,0,b"",b"")
     meta,frame=stream.read(m),stream.read(n)
@@ -59,9 +68,10 @@ class Capture:
                 break
             time.sleep(.25)
         self.proc=subprocess.Popen(["adb","-s",phone.serial,"shell","-T",
-            command+" exec app_process /system/bin RoomCapture"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            command+" exec app_process /system/bin RoomCapture"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         self.lock=threading.Condition()
         self.latest=None
+        self.receipts={}
         self.dead=False
         self.started=time.monotonic()
         self.last_frame=None
@@ -74,6 +84,11 @@ class Capture:
             while True:
                 data=packet(self.proc.stdout)
                 with self.lock:
+                    if data[0]=="@edit":
+                        _,ident,status=data[3].decode().split()
+                        self.receipts[ident]=status
+                        self.lock.notify_all()
+                        continue
                     now=time.monotonic()
                     if data[4]:
                         self.last_frame=now
@@ -111,11 +126,58 @@ class Capture:
         if data[0]!=component:raise handset.Declined("Editor changed")
         return data[3]
 
+    @staticmethod
+    def editor(data,component):
+        if data[0]!=component or not data[4]:
+            raise handset.Declined("Editor changed")
+        rows,private=handset.hierarchy(data[3],data[1],data[2])
+        fields=[n for n in rows if n["editable"] and n["focused"]]
+        if private or len(fields)!=1 or fields[0].get("editorState")=="unknown":
+            raise handset.Declined("Editor is private or unverified")
+        raw=[n.attrib for n in ET.fromstring(data[3]).iter("node")
+             if n.get("editable")=="true" and n.get("focused")=="true"
+             and n.get("enabled")!="false" and n.get("visible-to-user")!="false"]
+        if len(raw)!=1 or raw[0].get("showing-hint") not in ("true","false"):
+            raise handset.Declined("Editor raw value unavailable")
+        return fields[0], "" if raw[0]["showing-hint"]=="true" else raw[0].get("text","")
+
+    def edit_text(self,component,field,text,replace):
+        data=self.take(time.monotonic())
+        actual,before=self.editor(data,component)
+        if actual!=field:
+            raise handset.Declined("Editor changed before text entry")
+        expected=text if replace else before+text
+        ident=uuid.uuid4().hex
+        encode=lambda x:base64.b64encode(x.encode()).decode()
+        x=round(field["x"]*data[1]/1000);y=round(field["y"]*data[2]/1000)
+        deadline=int((time.time()+5)*1000)
+        line=" ".join(("edit",ident,str(deadline),encode(component),str(x),str(y),encode(before),encode(expected)))+"\n"
+        with self.lock:
+            self.receipts.clear()
+            try:
+                self.proc.stdin.write(line.encode());self.proc.stdin.flush()
+            except OSError:
+                raise handset.Declined("Editor transport unavailable")
+            self.lock.wait_for(lambda:self.dead or ident in self.receipts,timeout=6)
+            status=self.receipts.pop(ident,None)
+        if status!="ok":
+            raise handset.Declined("Android did not accept exact editor text")
+        # A native success is not proof of value. Wait for fresh independent
+        # accessible observations and accept only the entire literal string.
+        end=time.monotonic()+5
+        while time.monotonic()<end:
+            fresh=self.take(time.monotonic())
+            new,_value=self.editor(fresh,component)
+            if _value==expected:
+                return
+        raise handset.Declined("Android editor did not contain exact requested text")
+
     def close(self):
         self.proc.kill()
         self.proc.wait(timeout=4)
         self.thread.join(2)
         self.proc.stdout.close()
+        if self.proc.stdin:self.proc.stdin.close()
 
 
 @contextlib.contextmanager

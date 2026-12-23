@@ -85,6 +85,50 @@ public final class RoomCapture {
         return cn==null?"":windowName(task,cn);
     }
 
+    static String decoded(String text) throws Exception {
+        return new String(Base64.getDecoder().decode(text),"UTF-8");
+    }
+    static void editors(Object n,List<Object> found,int depth) throws Exception {
+        if(depth>80||++count>1600)throw new IOException("large tree");
+        if(Boolean.TRUE.equals(call(n,"isPassword")))password=true;
+        if(Boolean.TRUE.equals(call(n,"isEditable"))&&Boolean.TRUE.equals(call(n,"isFocused"))
+                &&Boolean.TRUE.equals(call(n,"isVisibleToUser"))&&Boolean.TRUE.equals(call(n,"isEnabled")))found.add(n);
+        int size=(Integer)call(n,"getChildCount");
+        for(int i=0;i<size&&!password;i++){
+            Object child=call(n,"getChild",i);
+            if(child!=null)editors(child,found,depth+1);
+        }
+    }
+    // This private stdio operation is not an input-method or accessibility
+    // service installation. It reuses the existing enrolled Play capture
+    // session and writes only one freshly verified focused editor.
+    static boolean setText(String[] cmd,Object ui,Object atm,Object wm,Object rect) throws Exception {
+        if(cmd.length!=8||!cmd[0].equals("edit")||System.currentTimeMillis()>Long.parseLong(cmd[2]))return false;
+        String component=decoded(cmd[3]),before=decoded(cmd[6]),after=decoded(cmd[7]);
+        if(after.length()>512||after.isEmpty()||!component.equals(foreground(atm))
+                ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
+        Object root=call(ui,"getRootInActiveWindow");
+        if(root==null||!component.startsWith(value(root,"getPackageName")+"/"))return false;
+        List<Object> found=new ArrayList<>();count=0;password=false;
+        editors(root,found,0);
+        if(password||found.size()!=1)return false;
+        Object field=found.get(0);
+        if(!component.startsWith(value(field,"getPackageName")+"/"))return false;
+        call(field,"getBoundsInScreen",rect);
+        int x=Integer.parseInt(cmd[4]),y=Integer.parseInt(cmd[5]);
+        if(!Boolean.TRUE.equals(call(rect,"contains",x,y)))return false;
+        String current=Boolean.TRUE.equals(call(field,"isShowingHintText"))?"":value(field,"getText");
+        if(!current.equals(before)||!component.equals(foreground(atm))
+                ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked"))||System.currentTimeMillis()>Long.parseLong(cmd[2]))return false;
+        Object bundle=Class.forName("android.os.Bundle").getConstructor().newInstance();
+        call(bundle,"putCharSequence","ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE",after);
+        return Boolean.TRUE.equals(call(field,"performAction",2097152,bundle));
+    }
+    static void editReceipt(DataOutputStream out,String id,boolean ok) throws IOException {
+        byte[] receipt=("@edit "+id+" "+(ok?"ok":"rejected")).getBytes("UTF-8");
+        out.writeInt(receipt.length);out.writeInt(0);out.write(receipt);out.flush();
+    }
+
     public static void main(String[] args) throws Exception {
         DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
         System.setOut(System.err);
@@ -97,9 +141,20 @@ public final class RoomCapture {
             Object rect=Class.forName("android.graphics.Rect").getConstructor().newInstance();
             Object jpeg=Class.forName("android.graphics.Bitmap$CompressFormat").getField("JPEG").get(null);
             ByteArrayOutputStream bytes=new ByteArrayOutputStream(200000);
+            BufferedReader input=new BufferedReader(new InputStreamReader(System.in,"UTF-8"));
             int failures=0;
             for(;;){
                 long start=System.nanoTime();
+                if(input.ready()){
+                    String line=input.readLine();
+                    if(line==null)break;
+                    String[] cmd=line.split(" ",-1);
+                    if(cmd.length>=2&&cmd[1].matches("[a-f0-9]{32}")){
+                        boolean ok=false;
+                        try{ok=setText(cmd,ui,atm,wm,rect);}catch(Exception ignored){}
+                        editReceipt(out,cmd[1],ok);
+                    }
+                }
                 Object bitmap=null;
                 byte[] meta=new byte[0];
                 bytes.reset();
