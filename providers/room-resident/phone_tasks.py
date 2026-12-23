@@ -355,11 +355,15 @@ def public(t):
     return result
 
 def learn(t,vault,now):
-    # Progress, failures and cancellations belong to the live task only.
-    if not t or t['status']!='done': return
+    if not t: return
     text=t['status'].capitalize()+'. '+t['step']+'. '+t['reason']
-    note=vault.project('Android · '+t['goal'][:80],text.strip(),now)
-    vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
+    if t['status']=='done':
+        note=vault.project('Android · '+t['goal'][:80],text.strip(),now)
+        vault.episode('Phone outcome',t['goal']+'. '+text.strip(),now,[note] if note else [])
+    else:
+        # A partial result, failed attempt or cancellation is experience,
+        # not proof of completion. Keep the observations without raw UI text.
+        vault.episode('Phone experience',text.strip(),now)
 
 def valid_result(t,d,ui):
     if t.get('routine'):raise ValueError('Wait for the verified TikTok outcome')

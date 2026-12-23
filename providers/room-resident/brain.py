@@ -2806,17 +2806,25 @@ def loop(service):
             thought=dict(id=ticket,attention=topic,depth=slot['depth'],action=decision.get('action'),intent=mind['focus'],at=now)
             if intention:thought['intentionId']=intention
             history.append(thought);del history[:-32]
+            # Cognitive notes are independent of the physical capability selected.
+            # A rejected action, occupied hand or stale view cannot erase them.
+            memory_only=decision.get('action')=='memory'
+            note_decision={k:decision.pop(k) for k in ('note','remember') if k in decision}
+            if memory_only:
+                note_decision.update(action='memory',target=decision.get('target',''))
             try:
-                if decision['action']=='phone':
+                if memory_only:
+                    result=world.vault.apply(note_decision,now)
+                    thought.update(result='memory operation',feedback=result)
+                    purpose.resident_event(world.s,dict(kind='memory result',thoughtId=ticket,action='memory',
+                        observation=result,confidence='observed',at=now,intentionId=intention))
+                elif decision['action']=='phone':
                     decision['view']=android.decision_view(device,world.device.current(now),decision)
-                # No coordinator approves, weights, or queues outcomes.
-                # Every independently chosen action is attempted against the
-                # actual current world; collisions/failures become feedback.
-                action=world.begin(decision,now,resident=True)
-                # World.begin owns real physical feasibility. The old single
-                # action BPMN token is not an autonomous thought dependency.
-                resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
-                thought.update(operation=action,result='started')
+                if not memory_only:
+                    # Attempt every chosen physical action against the actual world.
+                    action=world.begin(decision,now,resident=True)
+                    resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
+                    thought.update(operation=action,result='started')
             except Exception as exc:
                 reason=str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__
                 thought.update(result='attempt failed',feedback=reason)
@@ -2824,6 +2832,16 @@ def loop(service):
                     observation=reason,confidence='observed failure',at=now)
                 if intention:event['intentionId']=intention
                 purpose.resident_event(world.s,event)
+                if not memory_only:world.vault.experience(decision.get('action','thought'),reason,'observed failure',now)
+            if note_decision and not memory_only:
+                try:
+                    saved=world.vault.apply(note_decision,now)
+                except ValueError as exc:
+                    saved='Note not saved: '+str(exc)
+                if saved:
+                    thought['memoryResult']=saved
+                    purpose.resident_event(world.s,dict(kind='memory result',thoughtId=ticket,action='memory',
+                        observation=saved,confidence='observed',at=now,intentionId=intention))
             slot.update(last=dict(thought,finished=now));publish_threads()
             world.persist()
     while not service.stop.wait(.35):

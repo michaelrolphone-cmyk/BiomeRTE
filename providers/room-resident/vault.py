@@ -19,7 +19,6 @@ import unicodedata
 
 OPS = ['save', 'revise', 'archive', 'recall']
 KINDS = ['fact', 'person', 'preference', 'project', 'goal', 'skill', 'episode']
-EPISODES = 160
 NOTE_SCHEMA = {'type':'object', 'additionalProperties':False, 'properties':{
     'op':{'type':'string', 'enum':OPS},
     'id':{'type':'integer', 'minimum':1},
@@ -259,10 +258,13 @@ class Vault:
             i=self._write(title,summary,'episode',now,links,auto=True)
         except ValueError:
             return None
-        for (old,) in self.db.execute('SELECT id FROM vault_notes WHERE auto=1 ORDER BY stamp DESC,id DESC '
-                                      'LIMIT -1 OFFSET ?',(EPISODES,)).fetchall():
-            self._remove(old,prune=True)
         return i
+
+    def experience(self,action,observation,confidence,now):
+        # Observed feedback may be useful even when an action did not start.
+        # Never confuse an accepted input with a verified external outcome.
+        return self.episode('Experience · '+str(action)[:65],
+                            str(confidence)+': '+str(observation)[:300],now)
 
     def apply(self,decision,now,*,owner=False):
         """Apply only the intentional note fields of an accepted decision."""

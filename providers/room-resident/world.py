@@ -936,9 +936,13 @@ class World:
                     raise ValueError('That control led back to this screen twice. Check a different control or route.')
                 if task and task.get('uncertainInput') and tasks.input_key(a,ui)==task['uncertainInput']:
                     raise ValueError('Inspect the result instead of repeating an uncertain input.')
-            # An incidental note from a model cannot derail a phone command.
-            # Phone outcomes are recorded from the receipt in tasks.learn.
-            note=None if a['action'] in ('phone','phone_result') else self.vault.apply(d,now)
+            # Incidental note writes and real actions are independent.
+            # The autonomous loop retains its notes even if this action fails.
+            try:
+                note=self.vault.apply(d,now)
+            except ValueError as exc:
+                if a['action']=='memory':raise
+                note='Note not saved: '+str(exc)
             if note: a['noteResult']=note
             if memory_screen is not None:purpose.mark_device_memory(g,current_task,memory_screen)
             if a['action']=='pose' and d.get('limitedAxes'):
@@ -1067,7 +1071,13 @@ class World:
         if tasks.finish(s,a,now,error):
             if not a.get('autonomousResident'):purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
-        if not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
+        if a.get('autonomousResident') and a['action']!='memory':
+            # Save observed experience across all capabilities; do not copy
+            # conversation contents or private screen text into automatic notes.
+            observation=error or (a['action']+' '+str(a.get('target','')) if a['action'] in ('text','read') else s['last'])
+            confidence='observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed'
+            self.vault.experience(a['action'],observation,confidence,now)
+        elif not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
         if a['action'] in roll.CAPTURES:

@@ -195,18 +195,23 @@ class NotebookTests(unittest.TestCase):
             self.assertEqual(Vault(db,p).stats()['active'],0)
         db.close()
 
-    def test_bounded_milestones_with_stable_project_and_no_duplicate_progress(self):
-        with self.db,patch.object(vault,'EPISODES',2):
+    def test_milestones_retained_with_stable_project_and_no_duplicate_progress(self):
+        with self.db:
             project=self.v.project('Art project','Find drawing app',10)
             self.assertEqual(project,self.v.project('Art project','Drawing app open',20))
             a=self.v.episode('Progress','Installed drawing app',30,links=[project])
             self.assertEqual(a,self.v.episode('Progress','Installed drawing app',31))
             self.v.episode('Progress','Started sketch',40,links=[project])
             self.v.episode('Progress','Exported sketch',50,links=[project])
-        self.assertEqual(self.v.stats()['active'],3)
-        self.assertFalse(self.v.search('#'+str(a)))
+        self.assertEqual(self.v.stats()['active'],4)
+        self.assertTrue(self.v.search('#'+str(a)))
         self.assertEqual(self.v.search('#1')[0]['note'],'Drawing app open')
-        self.assertEqual(len(self.v.search('#1')[0]['backlinks']),2)
+        self.assertEqual(len(self.v.search('#1')[0]['backlinks']),3)
+        with self.db:
+            for i in range(161):
+                self.v.experience('test',f'Attempt {i} failed', 'observed failure',60+i)
+        self.assertEqual(self.v.stats()['active'],165)
+        self.assertTrue(self.v.search('#'+str(a)))
 
     def test_no_raw_phone_or_conversation_ingestion(self):
         with self.db:

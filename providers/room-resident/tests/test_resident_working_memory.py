@@ -106,6 +106,41 @@ class WorkingMemory(unittest.TestCase):
         service.cycle.ready.assert_not_called()
         service.cycle.record.assert_not_called()
 
+    def test_failed_action_retains_independent_note_and_observed_failure(self):
+        w=self.w
+        stop=threading.Event();service=SimpleNamespace(world=w,data=Path(self.tmp.name),
+            cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,
+            display=lambda now:None)
+        calls=[]
+        def model(config,observation,**kwargs):
+            calls.append(observation)
+            if len(calls)>1:stop.set();return {'action':'wait','target':''}
+            return {'action':'look','target':'unavailable-test-object','intent':'Inspect an object',
+                    'note':{'op':'save','title':'Test learning','kind':'skill','body':'Different objects have different affordances.'}}
+        with patch.object(brain,'resident_parallel_capacity',return_value=1),patch.object(brain,'choose',side_effect=model):
+            worker=threading.Thread(target=brain.loop,args=(service,),daemon=True)
+            worker.start();worker.join(6);stop.set();worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(w.vault.search('Test learning'))
+        self.assertTrue(any('observed failure' in n['note'] for n in w.vault.search('Experience')))
+        self.assertNotEqual((w.s.get('activity') or {}).get('action'),'look')
+
+    def test_notebook_action_is_independent_of_physical_activity(self):
+        w=self.w
+        stop=threading.Event();service=SimpleNamespace(world=w,data=Path(self.tmp.name),
+            cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,
+            display=lambda now:None)
+        calls=[]
+        def model(config,observation,**kwargs):
+            calls.append(observation)
+            if len(calls)>1:stop.set();return {'action':'wait','target':''}
+            return {'action':'memory','target':'save','note':{'title':'Independent note','body':'A physical movement does not prevent learning.'}}
+        with patch.object(w,'begin',side_effect=AssertionError('Memory must not acquire physical body')),patch.object(brain,'resident_parallel_capacity',return_value=1),patch.object(brain,'choose',side_effect=model):
+            worker=threading.Thread(target=brain.loop,args=(service,),daemon=True)
+            worker.start();worker.join(6);stop.set();worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(w.vault.search('Independent note'))
+
     def test_owner_physical_action_does_not_consult_stale_legacy_cycle_in_autonomous_room(self):
         w=self.w
         cycle=Mock();cycle.ready.side_effect=RuntimeError('Resident effect does not match the pending action')

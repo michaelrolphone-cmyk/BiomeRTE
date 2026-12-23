@@ -171,7 +171,7 @@ def schema(available,observation):
     if plain_empty:add(plain_empty)
     common={'operation':{'oneOf':variants},'intent':STR,
         'goals':{'type':'array','items':STR},
-        'reflection':STR,'remember':STR,
+        'reflection':STR,'remember':STR,'note':deepcopy(vault.NOTE_SCHEMA),
         'attentions':{'type':'array','items':STR},
         'thoughtSuggestions':{'type':'array','items':obj({'topic':STR,'depth':enum(['quick','reflect','critical','deep']),'budgetTokens':{'type':'integer','minimum':0}},['topic','depth'])}}
     import resident_working_memory

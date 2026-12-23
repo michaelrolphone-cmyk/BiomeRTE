@@ -314,7 +314,7 @@ class TikTokWorld(unittest.TestCase):
         self.assertFalse(self.w.vault.search('TikTok'))
         phone_tasks.block(t,self.now,'Retry later')
         phone_tasks.learn(t,self.w.vault,self.now)
-        self.assertFalse(self.w.vault.search('retry'))
+        self.assertTrue(self.w.vault.search('retry'))
         self.assertFalse(phone_tasks.request({'readThrough':1},'Do not make friends on TikTok',1))
 
     def test_owner_pair_is_bound_and_verified(self):
