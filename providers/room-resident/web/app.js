@@ -906,11 +906,11 @@ function makeMotionPreview(world,image){
   const cam=new T.PerspectiveCamera(43,1,.03,65);
   const eyes=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eyes);body.phone.add(phone);phone.position.set(-.023,.057,-.008);
-  for(const name of ['pointerdown','pointerup','pointermove','pointercancel','lostpointercapture','wheel']){
+  for(const name of ['pointerdown','pointerup','pointermove','pointercancel','lostpointercapture','wheel','contextmenu']){
     canvas['on'+name]=image['on'+name];
   }
   world.prepend(canvas);
-  return {canvas,draw(motion,[yaw,pitch,zoom,aspect]){
+  return {canvas,draw(motion,[yaw,pitch,zoom,aspect,panX=0,panY=0]){
     const state={...s,target:undefined,ringPhoneMix:undefined,grip:undefined,lens:undefined,...motion};
     body.update(state,state.clock);room.update(state,state.clock);
     const eye=lens==='eyes',selfie=lens==='phone',follow=lens==='follow';
@@ -926,15 +926,17 @@ function makeMotionPreview(world,image){
       }else cam.position.set(-.67,2.88,Math.max(5.95,7.12/aspect));
       const p=new T.Spherical().setFromVector3(cam.position.sub(at));
       p.theta+=yaw;
-      p.phi=T.MathUtils.clamp(p.phi-pitch,follow?.35:.01,follow?1.69:1.53);
+      p.phi=T.MathUtils.clamp(p.phi-pitch,.012,Math.PI-.012);
       const max=follow?5:11;
       p.radius=T.MathUtils.clamp(Math.min(max,p.radius)/zoom,follow?.52:1.5,max);
       cam.position.setFromSpherical(p).add(at);cam.lookAt(at);
       cam.fov=follow?39:43;cam.aspect=aspect;cam.updateProjectionMatrix();
+      observerPan(cam,at,panX,panY,aspect);
     }
     const w=Math.round(384*Math.min(aspect,1)),h=Math.round(384/Math.max(aspect,1));
     if(w!==canvas.width||h!==canvas.height)renderer.setSize(w,h,false);
-    renderer.render(scene,camera);
+    const paint=()=>renderer.render(scene,camera);
+    if(camera===cam)observerCutaway(room.root,body,camera,paint);else paint();
   }};
 }
 async function observeRoom(){
@@ -949,9 +951,9 @@ async function observeRoom(){
   $('#view').hidden=true;
   const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const fingers=new Map();
-  let yaw=0,pitch=0,zoom=1,frame,epoch=0;
+  let yaw=0,pitch=0,zoom=1,panX=0,panY=0,frame,epoch=0;
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
-  const requestedPose=()=>[yaw,pitch,zoom,displayAspect()];
+  const requestedPose=()=>[yaw,pitch,zoom,displayAspect(),...(panX||panY?[panX,panY]:[])];
   let generation,texture,revision,deadline,shownAt,after,staleTimer;
   let preview,previewRev,motionTimer,drawJob,motion,failed=false;
   function hideMotion(){
@@ -1037,7 +1039,7 @@ async function observeRoom(){
   waiting();
   for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
     lens=b.dataset.view;
-    yaw=pitch=0;zoom=1;fingers.clear();
+    yaw=pitch=panX=panY=0;zoom=1;fingers.clear();
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
     waiting();
   };
@@ -1046,21 +1048,35 @@ async function observeRoom(){
     const [a,b]=fingers.values();
     return Math.max(1,Math.hypot(a.x-b.x,a.y-b.y));
   }
+  function midpoint(){
+    const [a,b]=fingers.values();return {x:(a.x+b.x)/2,y:(a.y+b.y)/2};
+  }
+  function pan(dx,dy,element){
+    panX=clamp(panX-dx/Math.max(1,element.clientWidth),-4,4);
+    panY=clamp(panY+dy/Math.max(1,element.clientHeight),-4,4);
+  }
   image.onpointerdown=e=>{
     if(!movable()||fingers.size>=2)return;
+    e.preventDefault?.();
     (e.currentTarget||image).setPointerCapture(e.pointerId);
-    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,pan:e.button===1||e.button===2||e.shiftKey});
   };
+  image.oncontextmenu=e=>{if(movable())e.preventDefault()};
   image.onpointermove=e=>{
     const last=fingers.get(e.pointerId);
     if(!last)return;
-    const before=fingers.size===2?distance():0;
-    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY});
-    if(before)zoom=clamp(zoom*distance()/before,.4,3);
+    const element=e.currentTarget||image;
+    const before=fingers.size===2?distance():0,center=before?midpoint():null;
+    fingers.set(e.pointerId,{...last,x:e.clientX,y:e.clientY});
+    if(before){
+      const after=midpoint();
+      zoom=clamp(zoom*distance()/before,.4,3);
+      pan(after.x-center.x,after.y-center.y,element);
+    }else if(last.pan||e.shiftKey)pan(e.clientX-last.x,e.clientY-last.y,element);
     else{
-      yaw-=(e.clientX-last.x)*Math.PI*2/(e.currentTarget||image).clientWidth;
+      yaw-=(e.clientX-last.x)*Math.PI*2/Math.max(1,element.clientWidth);
       yaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));
-      pitch=clamp(pitch+(e.clientY-last.y)*Math.PI/(e.currentTarget||image).clientHeight,-1.5,1.5);
+      pitch=clamp(pitch+(e.clientY-last.y)*Math.PI/Math.max(1,element.clientHeight),-Math.PI,Math.PI);
     }
   };
   image.onpointerup=image.onpointercancel=image.onlostpointercapture=e=>fingers.delete(e.pointerId);
@@ -1097,7 +1113,7 @@ async function observeRoom(){
     if(old)URL.revokeObjectURL(old);
     sceneStatus('');
   }
-  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect()});
+  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{})});
   let cooldown=0,socketRetry=0;
   async function connected(useWS){
     const abort=new AbortController();
@@ -1214,7 +1230,7 @@ async function observeRoom(){
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({viewer,after,lens,yaw,pitch,zoom,aspect,waitForFrame:true})});
+        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true})});
       if(ticket!==epoch)continue;
       const id=r.headers.get('X-Observer'),view=r.headers.get('X-View')||'';
       if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
@@ -1418,6 +1434,54 @@ function observerDisplay(screen,glass,camera,w,h,view,paint){
     return live?view:'';
   }finally{screen.material=original}
 }
+// Pan in the camera image plane. A viewport-height gesture moves one
+// viewport height at the current distance/FOV, including after pinch zoom.
+function observerPan(camera,target,panX=0,panY=0,aspect=camera.aspect){
+  if(!panX&&!panY)return;
+  camera.updateWorldMatrix(true,false);
+  const height=2*camera.position.distanceTo(target)*Math.tan(T.MathUtils.degToRad(camera.fov/2));
+  const right=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,0);
+  const up=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,1);
+  const offset=right.multiplyScalar(panX*height*aspect).addScaledVector(up,panY*height);
+  camera.position.add(offset);target.add(offset);camera.lookAt(target);
+  camera.updateWorldMatrix(true,false);
+}
+function observerCutaway(roomRoot,body,camera,paint){
+  // This affects the owner lens alone. Never change the resident's pose,
+  // collision world, mirror configuration, or camera/eye capture. Only
+  // directly obstructing geometry between this camera and the resident
+  // is suppressed, and all visibility flags are restored immediately.
+  roomRoot.updateWorldMatrix(true,true);body.root.updateWorldMatrix(true,true);
+  camera.updateWorldMatrix(true,false);
+  const head=body.eyes.getWorldPosition(new T.Vector3()),base=body.root.getWorldPosition(new T.Vector3());
+  const points=[head,head.clone().lerp(base,.35),head.clone().lerp(base,.65)];
+  const origin=camera.getWorldPosition(new T.Vector3()),meshes=[];
+  roomRoot.traverseVisible(o=>{
+    if(!o.isMesh)return;
+    const mats=Array.isArray(o.material)?o.material:[o.material];
+    if(mats.every(m=>!m||m.visible===false||m.transparent&&m.opacity<.3))return;
+    meshes.push(o);
+  });
+  const hidden=new Set(),ray=new T.Raycaster();
+  function assembly(mesh){
+    for(let p=mesh;p&&p!==roomRoot;p=p.parent)
+      if(p.userData.observerStructure||p.userData.roomObject)return p;
+    return mesh;
+  }
+  for(const p of points){
+    const clip=p.clone().project(camera);
+    if(Math.abs(clip.x)>1.1||Math.abs(clip.y)>1.1||clip.z< -1||clip.z>1)continue;
+    const direction=p.clone().sub(origin),distance=direction.length();
+    if(distance<=camera.near+.04)continue;
+    ray.set(origin,direction.normalize());
+    ray.near=camera.near;ray.far=distance-.035;
+    for(const hit of ray.intersectObjects(meshes,false))hidden.add(assembly(hit.object));
+  }
+  // Do not restore originally hidden parts or change shared materials.
+  const changed=[...hidden].filter(o=>o.visible);
+  for(const o of changed)o.visible=false;
+  try{return paint()}finally{for(const o of changed)o.visible=true}
+}
 async function mount(){
   const canvas=$('#view');
   if(source)canvas.dataset.lite='1';
@@ -1432,15 +1496,16 @@ async function mount(){
   // Align the field of view with the hardware lens, never the observer's orbit.
   const orbit=new OrbitControls(cam,canvas);
   orbit.target.set(0,1.08,-.25);orbit.minDistance=1.5;orbit.maxDistance=11;
-  orbit.maxPolarAngle=1.53;orbit.enableDamping=true;
+  orbit.minPolarAngle=.012;orbit.maxPolarAngle=Math.PI-.012;orbit.enableDamping=true;
+  orbit.enablePan=true;orbit.touches.TWO=T.TOUCH.DOLLY_PAN;
   // The close observer camera has independent framing. Neither zooming nor
   // following the animated head can change the resident's vision or lens.
   const close=new T.PerspectiveCamera(39,1,.025,40);
   const follow=new OrbitControls(close,canvas);
-  follow.enabled=false;follow.enablePan=false;
+  follow.enabled=false;follow.enablePan=true;follow.touches.TWO=T.TOUCH.DOLLY_PAN;
   follow.minDistance=.52;follow.maxDistance=5;
-  follow.maxPolarAngle=1.69;follow.minPolarAngle=.35;
-  let centerFollow=true,wasPerforming=false;
+  follow.maxPolarAngle=Math.PI-.012;follow.minPolarAngle=.012;
+  let centerFollow=true,wasPerforming=false,followAnchor=null;
   function track(){
     const at=body.eyes.getWorldPosition(new T.Vector3());
     const performing=!!s.motionTrack||s.action==='dance'||s.action==='pose';
@@ -1455,13 +1520,11 @@ async function mount(){
       const bearing=s.z<-.95 ? .45 : s.x>1.1 ? .35 : s.yaw;
       const radius=performing ? 3.25 : 1.46;
       close.position.copy(at).addScaledVector(new T.Vector3(Math.sin(bearing),.13,Math.cos(bearing)),radius);
-      centerFollow=false;
+      followAnchor=at.clone();follow.target.copy(at);centerFollow=false;
     }else{
-      const delta=at.clone().sub(follow.target).multiplyScalar(.28);
-      close.position.add(delta);
-      at.copy(follow.target).add(delta);
+      const delta=at.clone().sub(followAnchor).multiplyScalar(.28);
+      close.position.add(delta);follow.target.add(delta);followAnchor.add(delta);
     }
-    follow.target.copy(at);
     follow.update();
   }
   function resize(){
@@ -1545,8 +1608,8 @@ async function mount(){
     // Use the current pose and actual viewport, including camera parents.
     camera.updateWorldMatrix(true,false);
     scene.updateMatrixWorld();
-    const hit=body.fabric({...command,width:canvas.width,height:canvas.height},
-      camera,scene.children.filter(obj=>obj!==body.root));
+    const hit=observerCutaway(room.root,body,camera,()=>body.fabric({...command,width:canvas.width,height:canvas.height},
+      camera,scene.children.filter(obj=>obj!==body.root)));
     if(hit||command.phase==='end')clothUntil=performance.now()+2200;
     return hit;
   }
@@ -1613,8 +1676,11 @@ async function mount(){
     const fine=!source||!!s.shutter;
     const paint=()=>fine && paintPortrait && (c===close || (c===phone&&w===canvas.width&&h===canvas.height))
       ? paintPortrait(scene,c,true) : renderer.render(scene,c);
-    if(demand)return observerDisplay(body.screen,glass,c,w,h,screenView,paint);
-    paint();
+    if(demand){
+      const shot=()=>observerDisplay(body.screen,glass,c,w,h,screenView,paint);
+      return ['room','follow'].includes(which)?observerCutaway(room.root,body,c,shot):shot();
+    }
+    if(!source&&['room','follow'].includes(which))observerCutaway(room.root,body,c,paint);else paint();
   }
   async function capture(which){
     // Observer frames share the WebGL context, never the phone's framing.
@@ -1634,7 +1700,7 @@ async function mount(){
     // Offsets are absolute relative to the current, animated subject.
     // Rebuild the starting orbit so holding a drag does not accumulate spin.
     if(face){centerFollow=true;track()}
-    else c.position.set(-.67,2.88,Math.max(5.95,7.12/aspect));
+    else{control.target.set(0,1.08,-.25);c.position.set(-.67,2.88,Math.max(5.95,7.12/aspect))}
     const delta=c.position.clone().sub(control.target);
     const polar=new T.Spherical().setFromVector3(delta);
     const clamp=T.MathUtils.clamp;
@@ -1645,6 +1711,7 @@ async function mount(){
       control.minDistance,control.maxDistance);
     c.position.copy(control.target).add(delta.setFromSpherical(polar));
     c.lookAt(control.target);c.aspect=aspect;c.updateProjectionMatrix();
+    observerPan(c,control.target,demand.panX||0,demand.panY||0,aspect);
   }
   let observerSize=448,fastFrames=0;
   async function observe(demand){
@@ -1667,7 +1734,7 @@ async function mount(){
       await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(5500),
         headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
           'X-Observer-Outfit':garment,
-          'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect])}});
+          'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
     }catch(e){
       // Expired demands and owner disconnects must never stall a shutter.
       if(!['HTTP 409','HTTP 404'].includes(e.message))console.warn(e);

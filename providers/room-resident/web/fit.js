@@ -175,7 +175,7 @@ export function pinchSteps(previous,current){
 export function matchesPose(header,requested){
   try{
     const pose=JSON.parse(header);
-    return Array.isArray(pose)&&pose.length===4&&pose.every((v,i)=>v===requested[i]);
+    return Array.isArray(pose)&&Array.isArray(requested)&&[4,6].includes(pose.length)&&pose.length===requested.length&&pose.every((v,i)=>v===requested[i]);
   }catch{return false}
 }
 

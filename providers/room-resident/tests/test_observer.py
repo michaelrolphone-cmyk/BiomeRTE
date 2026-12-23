@@ -230,3 +230,12 @@ class ObserverContinuity(unittest.TestCase):
                         self.assertEqual(bool(r.observer_context),t<=(58 if view else 70))
                     clock.monotonic.return_value=82
                     self.assertIsNone(r.observer_demand())
+
+
+class PanProtocol(unittest.TestCase):
+    def test_pose_identity_keeps_legacy_and_includes_pan(self):
+        from server import camera_pose
+        old=dict(lens='follow',yaw=0,pitch=0,zoom=1,aspect=1)
+        self.assertEqual(camera_pose(old),[0,0,1,1])
+        self.assertEqual(camera_pose(dict(old,panX=.15,panY=-.20)),[0,0,1,1,.15,-.20])
+        self.assertEqual(camera_pose(dict(old,panX=0,panY=0)),[0,0,1,1])

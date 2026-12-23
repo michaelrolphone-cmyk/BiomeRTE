@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
+import * as T from 'three';
 
 // Run the viewer loop itself with deterministic HTTP, timer and decode events.
 const src=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
@@ -184,4 +185,53 @@ test('only repeated valid same-camera reads can authorize a labelled still acros
   assert.equal(delay,undefined);
   await p.feed('wait',null,'',{stillFor:15000});
   assert.equal(p.img.hidden,true);
+});
+
+test('two fingers translate the view while pinching; a right drag pans without orbiting',async()=>{
+  const p=player();p.img.clientWidth=400;p.img.clientHeight=680;p.img.setPointerCapture=()=>{};
+  const event=(id,x,y,button=0)=>({pointerId:id,clientX:x,clientY:y,button,currentTarget:p.img,preventDefault(){}});
+  p.img.onpointerdown(event(1,100,200));p.img.onpointerdown(event(2,200,200));
+  p.img.onpointermove(event(1,140,240));p.img.onpointermove(event(2,240,240));
+  await p.feed('wait');
+  assert.ok(Math.abs(p.controls().panX+.1)<1e-9);
+  assert.ok(Math.abs(p.controls().panY-40/680)<1e-9);
+  assert.ok(Math.abs(p.controls().zoom-1)<1e-9);
+  p.img.onpointerup(event(1,140,240));p.img.onpointerup(event(2,240,240));
+  p.img.onpointerdown(event(3,100,200,2));p.img.onpointermove(event(3,140,200,2));
+  await p.feed('wait');
+  assert.ok(Math.abs(p.controls().panX+.2)<1e-9);
+  assert.equal(p.controls().yaw,0);
+  p.img.onpointerup(event(3,140,200,2));
+  p.img.onpointerdown(event(4,150,100));p.img.onpointermove(event(4,150,670));
+  await p.feed('wait');assert.ok(p.controls().pitch>1.5,'can tilt upwards beyond old cap');
+});
+
+test('observer camera pan translates camera and target together',()=>{
+  const helpers=vm.runInNewContext(src.slice(src.indexOf('function observerPan('),src.indexOf('async function mount('))+';({observerPan,observerCutaway})',{T});
+  const camera=new T.PerspectiveCamera(45,1,.03,40),target=new T.Vector3(0,1,0);
+  camera.position.set(0,1,4);camera.lookAt(target);
+  const before=camera.position.clone().sub(target);
+  helpers.observerPan(camera,target,.25,-.2,1);
+  assert.ok(target.x>.8&&target.y<1);
+  assert.ok(camera.position.clone().sub(target).distanceTo(before)<1e-9);
+});
+
+test('observer cutaway hides only actual obstructions and restores every scene flag',()=>{
+  const helpers=vm.runInNewContext(src.slice(src.indexOf('function observerPan('),src.indexOf('async function mount('))+';({observerPan,observerCutaway})',{T});
+  const scene=new T.Scene(),room=new T.Group(),root=new T.Group(),eyes=new T.Group();scene.add(room,root);root.add(eyes);eyes.position.y=1.5;
+  function obstruction(name,x,z,tag='roomObject'){
+    const group=new T.Group();group.name=name;group.userData[tag]=true;
+    group.add(new T.Mesh(new T.BoxGeometry(.8,2,.3),new T.MeshBasicMaterial()));
+    group.position.set(x,1,z);room.add(group);return group;
+  }
+  const front=obstruction('front wall',0,2,'observerStructure'),side=obstruction('side cabinet',2,1),far=obstruction('far wall',0,-2,'observerStructure');
+  const furniture=obstruction('front object',0,1);
+  const camera=new T.PerspectiveCamera(50,1,.03,40);camera.position.set(0,1,4);camera.lookAt(0,1,0);scene.updateMatrixWorld(true);
+  helpers.observerCutaway(room,{root,eyes},camera,()=>{
+    assert.equal(front.visible,false);assert.equal(furniture.visible,false);
+    assert.equal(side.visible,true);assert.equal(far.visible,true);assert.equal(root.visible,true);
+  });
+  for(const x of [front,furniture,side,far])assert.equal(x.visible,true);
+  assert.throws(()=>helpers.observerCutaway(room,{root,eyes},camera,()=>{throw Error('paint failed')}),/paint failed/);
+  assert.equal(front.visible,true);assert.equal(furniture.visible,true);
 });

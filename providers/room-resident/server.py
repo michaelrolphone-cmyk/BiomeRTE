@@ -37,10 +37,15 @@ from world import World, OUTFITS, COACH_PREFIXES, sample
 HERE=Path(__file__).resolve().parent
 DEFAULT=Path.home()/'.local/share/biome-room/data'
 CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-OBSERVER_LIMITS={'yaw':(-3.142,3.142),'pitch':(-1.5,1.5),'zoom':(.4,3),'aspect':(.45,2.5)}
+OBSERVER_LIMITS={'yaw':(-3.142,3.142),'pitch':(-3.142,3.142),'zoom':(.4,3),'aspect':(.45,2.5)}
+PAN_LIMITS={'panX':(-4.,4.),'panY':(-4.,4.)}
 
 def camera_pose(controls):
-    return [controls[key] for key in OBSERVER_LIMITS]
+    pose=[controls[key] for key in OBSERVER_LIMITS]
+    pan=[controls.get(key,0) for key in PAN_LIMITS]
+    # Retain the original four-field wire format for centered views and
+    # older clients; a panned camera carries its full pose identity.
+    return pose+pan if any(pan) else pose
 
 def live_motion(state):
     """Sample the body under the world lock. Never send the full state or arbitrary targets."""
@@ -117,12 +122,18 @@ class LiveView:
         return self.observer
 
     def observe(self,controls,*,wait=False):
-        if (controls.keys()!=OBSERVER_LIMITS.keys()|{'lens'} or
-                controls['lens'] not in ('room','follow','eyes','phone')):
+        required=OBSERVER_LIMITS.keys()|{'lens'}
+        if (not required<=controls.keys() or not controls.keys()<=required|PAN_LIMITS.keys()
+                or controls['lens'] not in ('room','follow','eyes','phone')):
             raise ValueError('Invalid observer')
         for key,(low,high) in OBSERVER_LIMITS.items():
             if type(controls[key]) not in (int,float) or not low<=controls[key]<=high:
                 raise ValueError('Invalid observer control')
+        for key,(low,high) in PAN_LIMITS.items():
+            value=controls.get(key,0)
+            if type(value) not in (int,float) or not low<=value<=high:
+                raise ValueError('Invalid observer pan')
+        controls=dict(controls,**{key:controls.get(key,0) for key in PAN_LIMITS})
         current=self.observer_demand()
         # A drag changes the requested pose faster than a JPEG can arrive.
         # Retain the generation while steering, but never cross camera lenses.
@@ -154,9 +165,10 @@ class LiveView:
             raise ValueError('Expired observer frame')
         if pose is not None:
             values=json.loads(pose) if len(pose)<=160 else None
-            if (not isinstance(values,list) or len(values)!=4 or
+            limits=[*OBSERVER_LIMITS.values(),*PAN_LIMITS.values()]
+            if (not isinstance(values,list) or len(values) not in (4,6) or
                     any(type(v) not in (int,float) or not lo<=v<=hi
-                        for v,(lo,hi) in zip(values,OBSERVER_LIMITS.values()))):
+                        for v,(lo,hi) in zip(values,limits))):
                 raise ValueError('Invalid observer pose')
             pose=json.dumps(values,separators=(',',':'))
         self.observer_pose=pose

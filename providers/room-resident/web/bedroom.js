@@ -423,12 +423,17 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
   const wallHeight=2.94;
   const groundMat=new THREE.MeshStandardMaterial({roughness:.59,map:paint(1536,1280,(ctx,w,h)=>floorboards(ctx,w,h,legacy))});
   groundMat.name='Floorboards';
-  part(fixed,new THREE.PlaneGeometry(6,5),groundMat,0,0,0).rotation.x=-PI/2;
-  box(fixed,0,-.076,0,6.03,.148,5.03,walnut,.022);
-  part(fixed,new THREE.PlaneGeometry(6,5),cream,0,wallHeight,0).rotation.x=PI/2;
+  // Keep architectural surfaces independently addressable for observer
+  // cutaways. They are still permanent scene geometry for resident vision.
+  const floor=group(fixed),ceiling=group(fixed);
+  floor.name='Floor';ceiling.name='Ceiling';
+  part(floor,new THREE.PlaneGeometry(6,5),groundMat,0,0,0).rotation.x=-PI/2;
+  box(floor,0,-.076,0,6.03,.148,5.03,walnut,.022);
+  part(ceiling,new THREE.PlaneGeometry(6,5),cream,0,wallHeight,0).rotation.x=PI/2;
   for (const [x,z,a,w,base] of [[0,-2.5,0,6,0xe3a895],[-3,0,PI/2,5,cream],
                                 [3,0,-PI/2,5,0xedd6bb],[0,2.5,PI,6,0xf1ccb8]]){
     const wall=group(fixed,x,0,z,a);
+    wall.name='Wall '+x+','+z;
     const plaster=part(wall,new THREE.PlaneGeometry(w,wallHeight,32,16),tint('walls',base),0,wallHeight/2,0);
     const color=plaster.geometry.attributes.color,uv=plaster.geometry.attributes.uv;
     for(let i=0;i<uv.count;i++){
@@ -475,8 +480,13 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
   const architecture=group(root);
   while(fixed.children.length) architecture.add(fixed.children[0]);
   architecture.name='Architecture';
-  pack(architecture);
-  architecture.children.forEach(o=>o.castShadow=false);
+  // Batch each structural assembly independently so hiding the near
+  // obstructing wall never erases the far wall, floor or ceiling.
+  for(const assembly of architecture.children){
+    assembly.userData.observerStructure=true;
+    pack(assembly);
+    assembly.traverse(o=>o.castShadow=false);
+  }
 
   function picture(parent,x,y,z,w,h) {
     box(parent,x,y,z,w+.075,h+.075,.043,walnut,.01);
