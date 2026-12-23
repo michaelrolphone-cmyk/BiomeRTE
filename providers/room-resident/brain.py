@@ -270,7 +270,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
         context['outfitDescription']=performance.wardrobe_description(context['outfit'])
     fit=context.setdefault('clothingFit',dict(status='unavailable'))
     hair=context.setdefault('hairFit',dict(status='unavailable'))
-    text=json.dumps(context,ensure_ascii=False)
+    text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
     awareness=PRESENTATION
     if kind in ('plan','preflight','owner_report','reply','effect_scope'):
         awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
@@ -1976,6 +1976,36 @@ result is unclear, you can keep exploring, inspect later or switch activities. R
 security, private authentication, personal data, purchases and account settings remain
 outside normal resident operations. The Android bridge reports real input and screen
 changes; an input acknowledgement alone does not establish delivery."""
+def resident_schema(schema):
+    props=schema['properties']
+    props['target']={'type':'string'}
+    names=[]
+    for key,value in [('joints',{'type':'array','items':{'type':'number'}}),
+                      ('faceChannels',{'type':'number'}),
+                      ('makeupLayers',{'type':'object','properties':{'color':{'type':'string'},'amount':{'type':'number'}}})]:
+        if key in props:
+            names.append(key+': '+', '.join(props[key].get('properties',{})))
+            props[key]={'type':'object','additionalProperties':value}
+    if 'base' in props:props['base']={'type':'string'}
+    if 'steps' in props:props['steps']={'type':'array','items':{'type':'string'}}
+    return names
+
+
+def resident_capability_guide(actions,names):
+    # All legal action targets stay available; parameter names are described
+    # once, not repeated as an enum and long examples for every action.
+    guides=[
+        'Physical actions use the named target or object. Motion routines automatically handle reachable locations and hands.',
+        'For move_object give destination when desired; explore can use name, base, steps or joints. For pose use degrees in joints, optional seconds. For dance choose the actual available routine.',
+        'For express use expressionStrength and faceChannels; apply custom uses makeupLayers {area:{color:"#RRGGBB",amount:0..1}}. For adjust or prefer_fit use actual region, fitSetting as desired.',
+        'For ring_light move use support and optional x,z; set uses height (inches), pan/tilt (degrees), on, kelvin and brightness. Mount/unmount operates the cradle. Photo/video use front/rear and optional seconds (video).',
+        'Style_room uses room array of setting objects, original or previous. Memory uses note with op save/revise/archive/recall, query or title and body. Text can attach an existing capture.',
+    ]
+    if names:guides.extend(names)
+    if 'phone' in actions:guides.append(RESIDENT_HANDSET)
+    return RESIDENT_GUIDE+'\n'+'\n'.join(guides)
+
+
 def resident_context(observation):
     # Keep all real action choices. Old planner internals are history, not a
     # prompt that can constrain the resident's action distribution.
@@ -1995,9 +2025,17 @@ def resident_context(observation):
         o.pop(key,None)
     # Memory and real action labels remain present. Large learned geometry is
     # represented by its actual callable actions instead of prompt payloads.
-    o['conversation']=o.get('conversation',[])[-8:]
-    o['recent']=o.get('recent',[])[-7:]
-    if isinstance(o.get('memories'),list):o['memories']=o['memories'][:5]
+    o['conversation']=[{k:m[k] for k in ('id','from','text') if k in m} for m in o.get('conversation',[])[-6:]]
+    o['recent']=o.get('recent',[])[-6:]
+    if isinstance(o.get('memories'),list):
+        o['memories']=[{k:m[k] for k in ('id','title','kind','note') if k in m} for m in o['memories'][:4]]
+    if o.get('placement'):
+        # Original supports need not be listed twice; preserve changes and
+        # every concrete selectable object in available.move_object.
+        o['placement']={k:v.get('on') for k,v in o['placement'].items() if v.get('on')!=v.get('original')}
+    if o.get('ownerRequests'):
+        owned=o.get('residentMind',{}).get('goals',[])
+        o['ownerRequests']['other']=[x for x in o['ownerRequests'].get('other',[]) if x not in owned]
     if o.get('android'):
         ui=o['android']
         o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result') if k in ui}
@@ -2319,6 +2357,8 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         schema['properties']['criteria']=dict(type='array',items=purpose.STRING,maxItems=8)
         schema['properties']['checks']=dict(type='array',items=purpose.schema(passed=purpose.BOOL,evidence=purpose.STRING),maxItems=8)
         guide+='\nOne direct next action for the immutable current owner assignment. Do not start another goal or return a plan. If original tests are absent supply observable criteria; otherwise criteria empty. Choose complete_goal only when every original criterion is satisfied by actual observed outcomes; include checks with evidence. No completion from a claimed action or accepted input.'
+    if autonomous:
+        guide=resident_capability_guide(actions,resident_schema(schema))
     with slot as instance:
         if focused and objective.get('mode')=='profile_setup' and fields:
             ui=observation['android']
