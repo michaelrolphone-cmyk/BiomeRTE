@@ -573,7 +573,7 @@ EFFECTS={
 }
 
 
-def independent_plan(config,obs,service):
+def independent_plan(config,obs,service,admitted=None):
     """Select one independently reviewable unit of work, then poll the original dependency."""
     g=obs['purpose']
     # Reserve the device and its capture path for pending work.
@@ -608,7 +608,9 @@ in one action now. Name the concrete target in step and a directly observable te
 Do not claim it happened. Return goal, next, step, test."""
     spec=purpose.schema(goal=purpose.STRING,next=dict(type='string',enum=list(available)),
                         step=purpose.STRING,test=purpose.STRING)
-    slot,headers=model_access(config)
+    # A personal-time branch of deliberate() already owns the non-reentrant
+    # model admission slot. Reuse that exact admitted instance, not a nested lease.
+    slot,headers=model_access(config) if admitted is None else (nullcontext(admitted[0]),admitted[1])
     with slot as instance:
         def ask(name,instruction,schema,tokens):
             body=dict(model=instance,temperature=.4,max_tokens=tokens,stream=False,reasoning_effort='none',
@@ -1056,7 +1058,7 @@ def deliberate(config,obs,service,frame,screen=None):
             if p.get('result')=='finish' and (g.get('trace') or [{}])[-1].get('action','').startswith('memory '):
                 return p,False,'Notebook access is not evidence of an external outcome. Inspect the actual app result.'
         if personal and p.get('next')=='personal_time' and not recovery:
-            own=independent_plan(config,obs,service)
+            own=independent_plan(config,obs,service,admitted=(instance,headers))
             if own:
                 own[0]['personalChoice']=True
                 return own

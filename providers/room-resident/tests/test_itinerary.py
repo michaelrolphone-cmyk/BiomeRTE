@@ -1,4 +1,4 @@
-import json,sqlite3,unittest
+import json,sqlite3,unittest,contextlib
 from types import SimpleNamespace
 from unittest.mock import patch
 import brain,purpose,phone_tasks as tasks,world,phone_control as android
@@ -119,6 +119,35 @@ class Itinerary(unittest.TestCase):
             _,ok,reason=brain.deliberate(cfg,obs,None,None)
         self.assertFalse(ok)
         self.assertIn('foreground',reason)
+
+    def test_personal_choice_reuses_outer_nonreentrant_model_admission(self):
+        db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
+        g=s['purpose'];g['scheduler']['personalWindow']=True
+        original=json.loads(json.dumps(g))
+        obs=dict(purpose=dict(g,instructions=[g['goal']]),available=dict(express=['wink'],wait=[]))
+        cfg=dict(model='local',slot=True,vision=False,personality='')
+        plan=dict(change='continue',goal=g['goal'],tests=g['tests'],steps=['Choose a short personal activity'],
+                  checks=[],result='proceed',gap='',next='personal_time')
+        chosen=dict(goal='Practice winking',next='express',step='Wink',test='Visible expression')
+        admission={'running':False,'count':0}
+        @contextlib.contextmanager
+        def slot():
+            self.assertFalse(admission['running'],'nested exclusive model admission')
+            admission['running']=True;admission['count']+=1
+            try:yield 'admitted-local'
+            finally:admission['running']=False
+        def access(config):
+            self.assertFalse(admission['running'],'attempt to reacquire exclusive model admission')
+            return slot(),{'Content-Type':'application/json'}
+        with patch.object(brain,'model_access',side_effect=access),patch.object(brain,'_complete',side_effect=[plan,chosen,dict(approve=True,condition='Expression available')]) as infer:
+            result,ok,reason=brain.deliberate(cfg,obs,None,None)
+        self.assertTrue(ok,reason)
+        self.assertTrue(result['personalChoice'])
+        self.assertEqual(result['next'],'express')
+        self.assertEqual(admission,{'running':False,'count':1})
+        self.assertEqual(infer.call_count,3)
+        self.assertTrue(all(call.args[0]['model']=='admitted-local' for call in infer.call_args_list))
+        self.assertEqual(g,original)
 
     def test_refuse_recovery_after_new_owner_instruction_or_uncertain_send(self):
         db,s,specs=self.build()
