@@ -393,6 +393,35 @@ class Purpose(unittest.TestCase):
         self.apply()
         self.assertEqual(purpose.context(self.w)['instructions'],['Practice balance now.'])
 
+    def test_owner_confirmation_handoff_retires_only_prior_effect(self):
+        for app,first,new in [('org.chat','Send a greeting to Kai','find new friends and comment on their work'),
+                              ('org.mail','Email the invoice','review other inbox items')]:
+            utterance='Now that the first task is done, '+new
+            g=dict(purpose.fresh(),goal=first,assignment=dict(goal=first,ids=[9]),ids=[9],incoming=[10],
+                   targetPackage=app,later=[dict(purpose.fresh(),goal='Existing queued task',ids=[7])])
+            pending=dict(request=9,operation='sent-op',key='exact-draft',package=app,cleared=True,newLabel=True)
+            t=dict(id='old',request=9,goal=first,status='active',mode='general',package=app,device='play',
+                   pendingSubmission=pending.copy(),uncertainSubmission=dict(key='exact-draft',package=app))
+            state=dict(purpose=g,phoneTask=t,activity=None)
+            report=dict(speechAct='instruction',settled=True,quote='Now that the first task is done',more=True,
+                        assignmentRelation='new_now',newGoal=new,binding='general',laterGoals=[],workKind='android',sameApp=True)
+            observed=dict(g,incoming=[utterance])
+            proposal=purpose.owner_report(observed,report)
+            self.assertEqual(proposal['handoff']['goal'],new)
+            purpose.apply(state,proposal,'Owner confirmed completion',10)
+            actual=state['purpose']
+            self.assertEqual(actual['assignment'],dict(goal=new,ids=[10]))
+            self.assertEqual([i['goal'] for i in actual['later']],['Existing queued task'])
+            self.assertEqual(actual['verified'],{})
+            self.assertEqual(actual['history'][-1]['by'],'owner')
+            self.assertEqual(state['phoneTask']['request'],10)
+            self.assertNotIn('pendingSubmission',state['phoneTask'])
+            old=next(iter(state['itineraryResults'].values()))
+            self.assertEqual(old['ownerCompletion']['pendingSubmission'],pending)
+            self.assertEqual(old['by'],'owner')
+            self.assertEqual(old['verified'],{})
+            self.assertFalse(purpose.corroborated(report['quote'],dict(form='request',completedWords='',wholeOutcome=False)))
+
     def test_settlement_preserves_queue_and_new_phone_controller(self):
         g=dict(purpose.fresh(),goal='First',ids=[1],incoming=[2],later=[dict(purpose.fresh(),goal='Second',ids=[1])])
         s=dict(purpose=g,phoneTask=dict(status='active',request=2))

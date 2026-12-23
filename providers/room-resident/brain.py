@@ -1017,6 +1017,26 @@ def deliberate(config,obs,service,frame,screen=None):
     obs=general_device_context(obs)
     output_ready=frame and obs['purpose'].get('media',{}).get('status') in ('ready','original')
     task=obs.get('phoneTask') or {}
+    if task.get('pendingSubmission') and obs['purpose'].get('incoming') and obs['purpose'].get('goal'):
+        goal=obs['purpose']
+        # Owner completion takes precedence over outstanding machine receipt
+        # inference. The existing receipt check is sufficient; do not ask the
+        # app planner to re-review or release the owner's new instruction.
+        slot,headers=model_access(config)
+        with slot as instance:
+            body=dict(model=instance,temperature=0,max_tokens=320,stream=False,reasoning_effort='none',
+                      response_format=dict(type='json_schema',json_schema=dict(name='owner_report',schema=purpose.REPORT_SCHEMA)))
+            report=_infer(body,headers,purpose.OWNER_REPORT,
+                          {k:goal.get(k) for k in ('goal','instructions','incoming')},'owner_handoff',service)
+            try:settled=purpose.owner_report(goal,report)
+            except ValueError:settled=None
+            if settled:
+                body.update(response_format=dict(type='json_schema',json_schema=dict(name='receipt_check',schema=purpose.RECEIPT_SCHEMA)))
+                review=_infer(body,headers,purpose.RECEIPT_CHECK,
+                    dict(assignment=goal['goal'],owner=goal['incoming'][settled['index']],clause=report['quote']),'owner_handoff',service)
+                if purpose.corroborated(report['quote'],review):
+                    return settled,True,'Owner confirmed completion; advance their next instruction'
+        return dict(change='continue',next='none'),False,'Pending submission awaits an actual result or explicit owner completion.'
     owner_phone=bool((task.get('request') in obs['purpose'].get('ids',[]) or
                       obs['purpose'].get('incoming') and task.get('request') and not task.get('viewer'))
                      and task.get('status') in ('active','blocked','retrying') and 'phone' in obs.get('available',{}))
@@ -2779,7 +2799,7 @@ def loop(service):
                     # Accept only a high-level revision for the same request.
                     # Actual controls are observed and checked on a fresh turn.
                     if (not intake or intake!=intake_version(world) or
-                            proposal.get('change') not in ('refine','append','aside','ordered_intake')):continue
+                            proposal.get('change') not in ('refine','append','aside','ordered_intake','settled')):continue
                 if planning:
                     # Change the observation scope on the next turn, without
                     # holding the model lease or executing a synthetic action.
