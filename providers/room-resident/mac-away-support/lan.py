@@ -39,9 +39,9 @@ UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css','/gallery.js','/optics.js',
           '/motion.js','/hands.js','/objects.json','/garments.js','/fit.js','/brush.js'}
-GET = {'/api/play-terms', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
+GET = {'/api/play-terms', '/api/personality-instructions', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
 POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control',
-        '/api/observer','/api/fabric','/api/style','/api/memory'}
+        '/api/observer','/api/fabric','/api/style','/api/memory','/api/personality-instructions'}
 
 
 def local_interface(ip, mask):
@@ -273,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         size = int(size)
         if self.command == 'POST':
-            if not 0 < size <= (65536 if self.path=='/api/style' else 16384):
+            if not 0 < size <= (131072 if self.path=='/api/personality-instructions' else 65536 if self.path=='/api/style' else 16384):
                 return self.send_error(413)
             headers['Content-Type'] = 'application/json'
         elif size:

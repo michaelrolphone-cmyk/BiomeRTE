@@ -48,7 +48,7 @@ def unpack(envelope, secret, now):
     if route not in ('owner','static'):
         raise PermissionError('Not an owner route')
     body=base64.b64decode(packet['body'],validate=True)
-    if (verb=='GET' and body) or (verb=='POST' and not 0<len(body)<=(65536 if path=='/api/style' else 16384)):
+    if (verb=='GET' and body) or (verb=='POST' and not 0<len(body)<=(131072 if path=='/api/personality-instructions' else 65536 if path=='/api/style' else 16384)):
         raise ValueError('Invalid body size')
     SEEN[identifier]=now
     return path,verb,route,body

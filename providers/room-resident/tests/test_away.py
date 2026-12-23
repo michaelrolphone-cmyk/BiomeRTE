@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 import unittest
 import uuid
+import importlib.util
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import away
@@ -44,6 +46,21 @@ class RoomAwayTests(unittest.TestCase):
                        self.packet('POST','/api/controls',b'{}'),self.packet('GET','//elsewhere')):
             with self.assertRaises(PermissionError):
                 away.unpack(packet,self.key,self.now)
+
+    def test_personality_instructions_on_signed_relay(self):
+        path='/api/personality-instructions'
+        body=json.dumps({'instructions':'Be curious. ' * 3000}).encode()
+        for src in ('lan.py','mac-away-support/lan.py'):
+            spec=importlib.util.spec_from_file_location('candidate_lan',Path(__file__).resolve().parents[1]/src)
+            relay=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(relay)
+            with patch.object(away,'lan',relay):
+                self.assertEqual(away.unpack(self.packet('GET',path),self.key,self.now),(path,'GET','owner',b''))
+                self.assertEqual(away.unpack(self.packet('POST',path,body),self.key,self.now),(path,'POST','owner',body))
+                with self.assertRaises(PermissionError):
+                    away.unpack(self.packet('PUT',path,body),self.key,self.now)
+                with self.assertRaises(ValueError):
+                    away.unpack(self.packet('POST',path,b'x'*131073),self.key,self.now)
 
     def test_observer_and_limits(self):
         self.assertEqual(away.unpack(self.packet('POST','/api/observer',b'{}'),self.key,self.now)[2],'owner')

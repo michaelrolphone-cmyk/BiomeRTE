@@ -279,6 +279,21 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.call('/api/memory?q='+'Z'*121)[0],409)
         self.assertEqual(self.call('/api/phone-goal',body=b'{}')[0],409)
 
+    def test_personality_instructions_over_real_owner_relay(self):
+        route='/api/personality-instructions'
+        value='My own instructions.\nBe curious. ' * 1000
+        body=json.dumps({'instructions':value})
+        for role in (None,'phone','renderer','coach'):
+            self.assertEqual(self.call(route,role)[0],401)
+            self.assertEqual(self.call(route,role,body)[0],401)
+        self.assertEqual(self.call(route,body=body,Origin='https://foreign.invalid')[0],403)
+        self.assertEqual(self.call(route)[0],200)
+        code,data=self.call(route,body=body)
+        self.assertEqual(code,200)
+        self.assertEqual(json.loads(data),{'instructions':value})
+        self.assertEqual(json.loads(self.call(route)[1]),{'instructions':value})
+        self.assertEqual(self.call(route,body=json.dumps({'instructions':''}))[0],200)
+
     def test_owner_memory_write_role_and_revision(self):
         path='/api/memory'
         body=json.dumps(dict(op='save',title='Owner test note',body='Test memory for revision',kind='fact'))
