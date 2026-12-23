@@ -205,6 +205,168 @@ def resolve_intake_review(g,report,review):
     return intake_scope(g,dict(report,speechAct='instruction',newGoal=goals[0],laterGoals=goals[1:]))
 
 
+ORDERED_INTAKE_GUIDE="""Read EVERY numbered owner message in its original order, with the actual
+current assignment as context. Return one entry for every numbered message, including
+messages with no task. Distinguish a separately achievable new outcome from guidance
+about how to achieve an existing outcome. A tactic, tone, preference, criterion,
+constraint, prerequisite or reminder is refine, never an independent goal. Ordinary
+discussion or a question seeking an answer is dialogue. New_now is a distinct actionable
+outcome the owner requests now, new_later is a distinct outcome explicitly deferred.
+Quote actual outcome clauses verbatim from that message, not from previous context;
+put independent additional outcomes in laterGoals, never quote the same outcome twice.
+An explicit priority instruction (e.g. prioritize an outcome or make it the only focus)
+is a constraint on that outcome, not another goal. priority exclusive ONLY if the owner
+explicitly makes that outcome their sole focus, urgent if explicitly prioritizing;
+quote the exact priorityClause or use normal and empty priorityClause. Give binding
+general/current_item/unknown based on the actual words. Work kind android for operating
+an app/device, room for room work, general otherwise; sameApp true only if the requested
+outcome clearly uses the existing app. For refine, quote the actual guidance in guidance
+and choose guidanceFor current or next only when the words clearly apply to the current
+assignment or the new requested outcome; otherwise current. Never use an older tactic
+to displace a newer explicit priority. Empty goal/laterGoals for refine or dialogue.
+A genuine withdrawal, completed outcome or uncertainty must be classified accordingly.
+Do not infer action authorization from context or the words of another message."""
+
+def ordered_intake_schema(count):
+    row=schema(index=dict(type='integer',enum=list(range(count))),
+        relation=dict(type='string',enum=['new_now','new_later','refine','dialogue','cancel','completed','uncertain']),
+        goal=STRING,laterGoals=dict(type='array',items=STRING,maxItems=8),
+        guidance=dict(type='array',items=STRING,maxItems=8),
+        guidanceFor=dict(type='string',enum=['current','next','none']),
+        priority=dict(type='string',enum=['normal','urgent','exclusive']),priorityClause=STRING,
+        binding=dict(type='string',enum=['general','current_item','unknown']),
+        workKind=dict(type='string',enum=['android','room','general']),sameApp=BOOL)
+    return schema(items=dict(type='array',items=row,minItems=count,maxItems=count))
+
+
+def checked_ordered_intake(inputs,result):
+    rows=result.get('items') if isinstance(result,dict) else None
+    if not isinstance(rows,list) or len(rows)!=len(inputs):return None
+    validated=[]
+    for index,(text,row) in enumerate(zip(inputs,rows)):
+        if not isinstance(row,dict) or type(row.get('index')) is not int or row['index']!=index:return None
+        kind=row.get('relation')
+        if kind not in ('new_now','new_later','refine','dialogue','cancel','completed','uncertain'):return None
+        goal=row.get('goal','');later=row.get('laterGoals',[]);guidance=row.get('guidance',[])
+        if not isinstance(goal,str) or not isinstance(later,list) or not isinstance(guidance,list):return None
+        if any(not isinstance(x,str) or not x.strip() or x not in text for x in [*later,*guidance]):return None
+        if kind in ('new_now','new_later'):
+            if not goal.strip() or goal not in text or goal in later or len(set(later))!=len(later):return None
+        elif goal or later:return None
+        if kind=='refine' and not guidance:return None
+        priority=row.get('priority');clause=row.get('priorityClause','')
+        if (priority not in ('normal','urgent','exclusive') or not isinstance(clause,str)
+                or (priority=='normal' and clause) or (priority!='normal' and (kind!='new_now' or not clause.strip() or clause not in text))):return None
+        if row.get('binding') not in ('general','current_item','unknown') or row.get('workKind') not in ('android','room','general') or type(row.get('sameApp')) is not bool:return None
+        if row.get('guidanceFor') not in ('current','next','none'):return None
+        validated.append(deepcopy(row))
+    return validated
+
+
+def agree_ordered_intake(inputs,first,second):
+    a=checked_ordered_intake(inputs,first);b=checked_ordered_intake(inputs,second)
+    if a is None or b is None:return None
+    def common(x,y):
+        if x==y:return x
+        if x and y and (x in y or y in x):return max((x,y),key=len)
+        return None
+    result=[]
+    for x,y,text in zip(a,b,inputs):
+        if x['relation']!=y['relation'] or x['relation']=='uncertain':return None
+        kind=x['relation']
+        if kind in ('new_now','new_later'):
+            for key in ('priority','binding','workKind','sameApp'):
+                if x[key]!=y[key]:return None
+            goal=common(x['goal'],y['goal']);priority_clause=common(x['priorityClause'],y['priorityClause'])
+            if not goal or priority_clause is None or len(x['laterGoals'])!=len(y['laterGoals']):return None
+            later=[common(u,v) for u,v in zip(x['laterGoals'],y['laterGoals'])]
+            if any(v is None for v in later) or goal in later or len(set(later))!=len(later):return None
+            x.update(goal=goal,laterGoals=later,priorityClause=priority_clause)
+        # Whole exact refine message retains the owner's context even when
+        # the two classifiers select differently sized literal subclauses.
+        if kind=='refine':
+            x['guidance']=[text]
+            x['guidanceFor']=x['guidanceFor'] if x['guidanceFor']==y['guidanceFor'] and x['guidanceFor']!='none' else 'current'
+        else:
+            x['guidance']=[c for c in x['guidance'] if any(common(c,z) is not None for z in y['guidance'])]
+            if x['guidanceFor']!=y['guidanceFor']:x['guidanceFor']='current'
+        result.append(x)
+    return result
+
+
+def apply_ordered_intake(s,proposal,now):
+    g=s['purpose'];ids=list(g.get('incoming',[]));inputs=proposal.get('ownerSourceTexts',[])
+    rows=checked_ordered_intake(inputs,dict(items=proposal.get('orderedIntake')))
+    if not rows or len(ids)!=len(inputs):
+        raise ValueError('Ordered intake no longer matches exact pending messages')
+    if any((s.get('phoneTask') or {}).get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission')):
+        raise ValueError('Resolve the pending device outcome before ordered intake')
+    if any(r['relation'] in ('cancel','completed','uncertain') for r in rows):
+        raise ValueError('Withdrawal and completion require independent receipt handling')
+    old=deepcopy(g)
+    existing=list(g.get('later',[]));guidance=[];new=[]
+    for row in rows:
+        i=row['index'];ident=ids[i]
+        for clause in row['guidance']:
+            guidance.append((row['guidanceFor'],dict(source_id=ident,clause=clause)))
+        if row['relation']=='dialogue':
+            consume_dialogue(s,ident)
+        if row['relation'] not in ('new_now','new_later'):continue
+        for offset,clause in enumerate([row['goal'],*row['laterGoals']]):
+            priority=row['priority'] if offset==0 else 'normal'
+            kind=row['workKind'] if offset==0 else 'general'
+            item=scheduled_item(ident,clause,now,kind=kind,context=inputs[i],
+                                priority=2 if priority=='exclusive' else 1 if priority=='urgent' else 0)
+            if priority=='exclusive':
+                item['scheduler']['exclusive']=True
+                item['constraints']=[dict(source_id=ident,clause=row['priorityClause'])]
+            if kind=='android' and row['sameApp'] and g.get('targetPackage'):
+                item['targetPackage']=g['targetPackage']
+                if g.get('targetAppContext'):item['targetAppContext']=deepcopy(g['targetAppContext'])
+                explicit=explicitly_named_recipient(g.get('recipientScope') or {},clause,ident)
+                if explicit:item['recipientScope']=explicit
+            item['binding']=row['binding'] if offset==0 else 'unknown'
+            new.append((row['relation'] if offset==0 else 'new_later',priority,item))
+    # All messages are accounted for; only exact directive IDs may grant
+    # a new assignment capability. Guidance does not become unrelated work.
+    for scope,record in guidance:
+        if scope!='next' or not any(rel=='new_now' for rel,_,_ in new):
+            if record not in g.setdefault('constraints',[]):g['constraints'].append(record)
+    g['incoming']=[]
+    immediate=[(i,p,item) for i,(rel,p,item) in enumerate(new) if rel=='new_now']
+    if not immediate:
+        for _,_,item in new:
+            if assignment_key(item) not in {assignment_key(x) for x in existing}:existing.append(item)
+        g['later']=existing
+        if new or guidance:clear_proposal(g)
+        elif not g.get('closed'):g['phase']='plan'
+        return
+    # Explicit latest priority wins; otherwise respect original message
+    # order. The displaced assignments are parked, never marked complete.
+    preferred=[x for x in immediate if x[1]=='exclusive'] or [x for x in immediate if x[1]=='urgent']
+    selected=preferred[-1] if preferred else immediate[0]
+    index,_,root=selected
+    for scope,record in guidance:
+        if scope=='next' and record not in root.setdefault('constraints',[]):root['constraints'].append(record)
+    tail=[item for i,(_,_,item) in enumerate(new) if i!=index]
+    deferred=[x for x in existing if x.get('deferredHandoff')]
+    rest=[x for x in existing if not x.get('deferredHandoff')]
+    for x in deferred:x.pop('deferredHandoff',None)
+    tail.extend(deferred)
+    if g.get('goal') and not g.get('closed'):
+        g['later']=[];clear_proposal(g);tail.append(g)
+    seen={assignment_key(root)}
+    preserved=[]
+    for x in [*tail,*rest]:
+        key=assignment_key(x)
+        if key not in seen:preserved.append(x);seen.add(key)
+    root.update(later=preserved,history=deepcopy(old.get('history',[])),revision=old.get('revision',0)+1,
+                contextIds=[i for i in ids if i not in root['ids']])
+    s['purpose']=root
+    activate_scheduled(s,root,now)
+    root['scheduler']['personalWindow']=False
+
+
 def assignment_key(g):
     return hashlib.sha256(json.dumps(g.get('assignment') or dict(goal=g.get('goal',''),ids=g.get('ids',[])),
                                     sort_keys=True,separators=(',',':')).encode()).hexdigest()
@@ -352,6 +514,10 @@ def restore_owner_itinerary(s,db,specs,expected_latest,now):
                 raise ValueError('Constraint must quote an acknowledged owner instruction')
             constraints.append(dict(source_id=cid,clause=quote))
         if constraints:item['constraints']=constraints
+        if spec.get('exclusive'):
+            priority=spec.get('exclusiveClause')
+            if not isinstance(priority,str) or not priority.strip() or priority not in row[0]:raise ValueError('Exclusive focus requires exact owner priority clause')
+            item['scheduler']['exclusive']=True
         if spec.get('mediaSource'):item['mediaSource']=spec['mediaSource']
         key=assignment_key(item)
         if key in keys:raise ValueError('Duplicate outcome')
@@ -485,7 +651,7 @@ def activate_scheduled(s,g,now):
 def itinerary_tick(s,now,device_ready):
     """Yield independent blocked work at safe boundaries, without claiming completion."""
     g=s.get('purpose') or {};q=g.get('scheduler')
-    if not q or g.get('incoming') or s.get('activity') or g.get('closed') or (g.get('opportunity') or {}).get('personalChoice'):return False
+    if not q or q.get('exclusive') or g.get('incoming') or s.get('activity') or g.get('closed') or (g.get('opportunity') or {}).get('personalChoice'):return False
     t=s.get('phoneTask') or {}
     if any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission')):return False
     blocked=(t.get('status') in ('blocked','waiting','retrying') and t.get('assignmentKey')==assignment_key(g)) or (q.get('kind')=='android' and not device_ready)
@@ -1088,6 +1254,9 @@ def apply(s,p,condition,now,book=None):
         return
     if change=='settled':
         settle(s,p,now,book)
+        return
+    if change=='ordered_intake':
+        apply_ordered_intake(s,p,now)
         return
     if change=='aside' and p.get('confirmedDialogue') and len(g.get('incoming',[]))==1:
         # Two independent owner-only classifications agreed this was a

@@ -312,3 +312,36 @@ class CompactPlanTests(unittest.TestCase):
                     with self.assertRaises(HTTPError):brain._complete(body,{})
                 self.assertEqual(call.call_count,2)
             finally:model_log.context.reset(token)
+
+class SelectiveReasoningTests(unittest.TestCase):
+    def body(self,name):
+        return dict(model='local',reasoning_effort='none',max_tokens=650,
+                    response_format=dict(json_schema=dict(name=name)),
+                    messages=[dict(role='system',content='Test guide'),dict(role='user',content='Exact data')])
+    def test_only_planning_and_semantic_intake_think(self):
+        for name,kind in [('plan','plan'),('owner_report','owner_report'),('ordered_owner_intake','owner_report')]:
+            body=self.body(name)
+            selected=brain.selective_reasoning_body(body,kind)
+            self.assertEqual(selected['reasoning_effort'],'low')
+            self.assertEqual(selected['max_tokens'],1162)
+            self.assertEqual(selected['messages'][1],body['messages'][1])
+            self.assertEqual(body['reasoning_effort'],'none')
+        for name,kind in [('conversation_view','conversation_view'),('preflight','preflight'),('owner_dialogue_route','owner_report'),('action','decision')]:
+            body=self.body(name)
+            self.assertIs(brain.selective_reasoning_body(body,kind),body)
+    def test_budget_exhaustion_falls_back_once_without_losing_original_input(self):
+        from unittest.mock import patch
+        body=self.body('plan')
+        with patch.object(brain,'_complete',side_effect=[brain.TruncatedResponse('budget'),{'result':'proceed'}]) as call:
+            self.assertEqual(brain.complete_deliberation(body,{},'plan'),{'result':'proceed'})
+        self.assertEqual(call.call_args_list[0].args[0]['reasoning_effort'],'low')
+        self.assertEqual(call.call_args_list[1].args[0],body)
+    def test_rejected_effort_uses_default_thinking_not_global_disable(self):
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        err=HTTPError('http://local',400,'unsupported',{},None);err.reasoning_rejected=True
+        body=self.body('plan')
+        with patch.object(brain,'_complete',side_effect=[err,{'result':'proceed'}]) as call:
+            self.assertEqual(brain.complete_deliberation(body,{},'plan'),{'result':'proceed'})
+        self.assertNotIn('reasoning_effort',call.call_args_list[1].args[0])
+        self.assertEqual(call.call_args_list[1].args[0]['max_tokens'],1162)

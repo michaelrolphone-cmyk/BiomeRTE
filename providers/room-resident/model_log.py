@@ -63,6 +63,11 @@ def complete(client, req, model, decode):
             raw = exc.read()
             exc.context_overflow=(status==400 and (b'exceed_context_size_error' in raw
                                   or b'exceeds the available context size' in raw))
+            # The OpenAI-compatible endpoint has its own accepted effort
+            # labels; distinguish a rejected reasoning setting from a
+            # real model/runtime failure. Never retry arbitrary HTTP errors.
+            exc.reasoning_rejected=(status==400 and b'reasoning' in raw.lower()
+                    and any(v in raw.lower() for v in (b'invalid_value',b'unsupported',b'not support',b'supported values')))
         except OSError:
             pass
         raise

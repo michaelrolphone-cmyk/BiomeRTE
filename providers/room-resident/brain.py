@@ -201,6 +201,42 @@ def _complete(body,headers,*,retry=True):
             raise
         return _complete(compact,headers,retry=False)
 
+def selective_reasoning_body(body,kind):
+    # The owner enabled reasoning for deliberation, not every vision frame
+    # or measured input. Bounded output includes both think and final tokens.
+    name=body.get('response_format',{}).get('json_schema',{}).get('name')
+    if kind not in ('plan','owner_report') or name not in ('plan','owner_report','ordered_owner_intake'):
+        return body
+    guide,user=body['messages']
+    prompt=guide['content']+'\nThink briefly about the actual assignment and constraints, then give the required final JSON. Keep reasoning concise; do not repeat the input.'
+    return dict(body,reasoning_effort='low',max_tokens=min(4096,int(body['max_tokens'])+512),
+                messages=[dict(guide,content=prompt),user])
+
+
+def complete_deliberation(body,headers,kind):
+    selected=selective_reasoning_body(body,kind)
+    if selected is body:return _complete(body,headers)
+    try:
+        try:
+            return _complete(selected,headers)
+        except HTTPError as exc:
+            if not getattr(exc,'reasoning_rejected',False):raise
+            # Some model configurations expose only on/off via the native
+            # API; the OpenAI-compatible default can still enable thinking.
+            default=dict(selected);default.pop('reasoning_effort',None)
+            return _complete(default,headers)
+    except (TruncatedResponse,json.JSONDecodeError):
+        # A bounded thinking attempt may exhaust its output before final
+        # JSON; recover once from the same read-only evidence. No action
+        # has been dispatched and independent preflight is still required.
+        return _complete(body,headers)
+    except HTTPError as exc:
+        if not getattr(exc,'context_overflow',False):raise
+        # Keep the loaded 8K context unchanged. If thinking plus the entire
+        # observed input exceeds it, use the existing compact direct path.
+        return _complete(body,headers)
+
+
 # Even narrowly scoped inference (a single phone field or a pose correction)
 # keeps this private sensory context. Never copy the rest of the room into it.
 APPEARANCE=('outfit','hair','hairSet','posture','makeup','makeupLayers','makeupStrokeCount',
@@ -269,7 +305,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     token=model_log.context.set((getattr(service,'data',None),kind))
     try:
         try:
-            reply=_complete(body,headers)
+            reply=complete_deliberation(body,headers,kind)
         except HTTPError as exc:
             # An oversized step is deterministic. After the bounded compact
             # retry, reject the proposal so planning can choose a smaller step.
@@ -1092,6 +1128,61 @@ def deliberate(config,obs,service,frame,screen=None):
                       response_format=dict(type='json_schema',json_schema=dict(name=name,schema=spec)))
             return _infer(body,headers,guide,state,name,service,images)
         intake_scope=purpose.intake_scope(g,{})
+        # A multi-message batch must be classified as a complete ordered
+        # set, not as a candidate excerpt selected from an older utterance.
+        # Both passes see every actual message and the active assignment;
+        # neither sees the other's output or the live Android content.
+        if len(g.get('incoming',[]))>1 and not (intake_scope and intake_scope.get('confirmed')):
+            if any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission')):
+                return dict(change='continue',next='none'),False,'Reconcile the pending device outcome before ordered intake.'
+            inputs=list(g['incoming'])
+            evidence=dict(assignment=(g.get('assignment') or g).get('goal',''),
+                          existingApp=g.get('targetPackage',''),
+                          messages=[dict(index=i,text=clause) for i,clause in enumerate(inputs)])
+            schema=purpose.ordered_intake_schema(len(inputs))
+            def classify(guide):
+                body=dict(model=instance,temperature=0,max_tokens=min(3000,320*len(inputs)+220),stream=False,reasoning_effort='none',
+                    response_format=dict(type='json_schema',json_schema=dict(name='ordered_owner_intake',schema=schema)))
+                # Intake-only context: no appearance sensors, app screenshot,
+                # earlier model verdict, or unrelated memories.
+                body['messages']=[dict(role='system',content=guide),
+                                  dict(role='user',content=json.dumps(evidence,ensure_ascii=False))]
+                import model_log
+                token=model_log.context.set((getattr(service,'data',None),'owner_report'))
+                try:return complete_deliberation(body,headers,'owner_report')
+                finally:model_log.context.reset(token)
+            first=classify(purpose.ORDERED_INTAKE_GUIDE)
+            second=classify('Independently identify actual actionable outcomes versus advice, not grammar alone. Account for every indexed message. '+purpose.ORDERED_INTAKE_GUIDE)
+            rows=purpose.agree_ordered_intake(inputs,first,second)
+            if rows is None:
+                return dict(change='continue',next='none'),False,'Ordered owner intake lacks agreement on every incoming message; retain the active assignment.'
+            special=[r for r in rows if r['relation'] in ('cancel','completed')]
+            if special:
+                # A verified completion retires only the active outcome.
+                # Existing settlement preserves all other pending messages
+                # for the next pass, without treating them as results.
+                completed=next((r for r in special if r['relation']=='completed'),None)
+                if completed is not None and g.get('goal'):
+                    index=completed['index'];utterance=inputs[index]
+                    body=dict(model=instance,temperature=0,max_tokens=320,stream=False,reasoning_effort='none',
+                        response_format=dict(type='json_schema',json_schema=dict(name='owner_report',schema=purpose.REPORT_SCHEMA)))
+                    report=_infer(body,headers,purpose.OWNER_REPORT,
+                        dict(goal=g['goal'],incoming=[utterance]),'owner_report',service)
+                    try:settled=purpose.owner_report(dict(g,incoming=[utterance]),report)
+                    except ValueError:settled=None
+                    if settled:
+                        body.update(response_format=dict(type='json_schema',json_schema=dict(name='receipt_check',schema=purpose.RECEIPT_SCHEMA)))
+                        review=_infer(body,headers,purpose.RECEIPT_CHECK,
+                            dict(assignment=g['goal'],owner=utterance,clause=report['quote']),'owner_report',service)
+                        if purpose.corroborated(report['quote'],review):
+                            settled['index']=index
+                            return settled,True,'Owner confirmed completion; other messages retained'
+                if all(r['relation'] in ('cancel','dialogue') for r in rows):
+                    confirmation=ask('preflight',purpose.STOP_CHECK,purpose.STOP_SCHEMA,120)
+                    if confirmation.get('stop') and purpose.quoted(confirmation.get('quote',''),inputs):
+                        return dict(change='cancel',next='none'),True,'Owner explicitly stopped work'
+                return dict(change='continue',next='none'),False,'Resolve withdrawal/completion evidence before processing the mixed owner batch.'
+            return dict(change='ordered_intake',orderedIntake=rows,ownerSourceTexts=inputs,next='none'),True,'Each incoming owner message independently classified; apply exact work and guidance before planning'
         if g.get('goal') and g.get('incoming') and not g.get('closed') and not (intake_scope and intake_scope.get('confirmed')):
             # Classify owner evidence separately from old attempts, app state
             # and action selection. It can end work but never issue an action.
@@ -2447,7 +2538,7 @@ def loop(service):
                     # Accept only a high-level revision for the same request.
                     # Actual controls are observed and checked on a fresh turn.
                     if (not intake or intake!=intake_version(world) or
-                            proposal.get('change') not in ('refine','append','aside')):continue
+                            proposal.get('change') not in ('refine','append','aside','ordered_intake')):continue
                 if planning:
                     # Change the observation scope on the next turn, without
                     # holding the model lease or executing a synthetic action.

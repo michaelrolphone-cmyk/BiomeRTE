@@ -845,23 +845,72 @@ class GeneralAndroid(unittest.TestCase):
         u=screen('org.example.chat',[node('Conversation',80),node('Back',97,x=45)])
         obs=dict(purpose=g,available=dict(phone=['tap','back']),phoneTask=t,android=u,phoneHeld=True,ownerReadThrough=10)
         cfg=dict(model='local',slot=False,vision=True,personality='')
-        report=dict(speechAct='instruction',settled=False,quote='',more=False,assignmentRelation='new_now',
-                    newGoal=immediate,laterGoals=[second],binding='general')
-        proposal=dict(change='interrupt',goal=immediate,binding='general',suggestions=[],later=[],
-                      tests=['Reply observed'],steps=['Inspect recipient'],checks=[],result='proceed',gap='',
-                      next='phone',operation='phone/back',controlIndex=-1)
-        with patch.object(brain,'_complete',side_effect=[report,proposal.copy()]):
+        rows=[self.intake_row(0,'new_now',immediate),self.intake_row(1,'new_now',second)]
+        report=dict(items=rows)
+        # A partial classifier cannot consume the unseen second message.
+        with patch.object(brain,'_complete',side_effect=[report,dict(items=rows[:1])]):
             _,ok,_=brain.deliberate(cfg,obs,None,None,b'frame')
         self.assertFalse(ok)
-        proposal['later']=[dict(goal=second,suggestions=[])]
-        with patch.object(brain,'_complete',side_effect=[report,proposal,dict(approve=True,condition='Inspect',operation='phone/back',controlIndex=-1)]):
+        with patch.object(brain,'_complete',side_effect=[report,report]):
             p,ok,c=brain.deliberate(cfg,obs,None,None,b'frame')
-        self.assertTrue(ok)
+        self.assertTrue(ok);self.assertEqual(p['change'],'ordered_intake')
         state=dict(purpose=dict(g,incoming=[9,10]),phoneTask=t,readThrough=10)
         purpose.apply(state,p,c,1)
         current=state['purpose']
-        self.assertEqual(current['assignment']['goal'],immediate)
+        self.assertEqual(current['assignment'],dict(goal=immediate,ids=[9]))
         self.assertEqual([a['goal'] for a in current['later']],[second,deferred,old])
+        self.assertEqual(current['later'][0]['assignment']['ids'],[10])
+
+    @staticmethod
+    def intake_row(i,relation,goal='',guidance=(),priority='normal',priorityClause='',**other):
+        return dict(index=i,relation=relation,goal=goal,laterGoals=[],guidance=list(guidance),
+                    guidanceFor='next' if relation=='refine' else 'none',
+                    priority=priority,priorityClause=priorityClause,binding='general',
+                    workKind='general',sameApp=False,**other)
+
+    def test_ordered_intake_retains_latest_exclusive_goal_not_earlier_tactic(self):
+        for pkg,old,tactic,outcome,recipient in [
+            ('org.example.chat','Reply to friend','Start generic and get more specific as she warms up to you','Text Jamie now. It is your only focus.','Jamie'),
+            ('org.example.mail','Review daily mail','Use a polite opening and a formal tone','Email Casey now. It is your only focus.','Casey')]:
+            guide='Remember what matters to each person.'
+            inputs=[tactic,guide,outcome]
+            g=dict(purpose.fresh(),goal=old,assignment=dict(goal=old,ids=[7]),ids=[7],
+                   incoming=inputs,instructions=[old],targetPackage=pkg,
+                   scheduler=dict(kind='android',priority=4),
+                   recipientScope=dict(package=pkg,mode='exact',label=recipient,thread=tasks.label_hash(recipient)),
+                   verified={'message':1})
+            t=tasks.fresh(0,old,package=pkg,request=7);t.update(mode='general',directed=True,authorityIds=[7])
+            obs=dict(purpose=g,available=dict(phone=['tap','back']),phoneTask=t,
+                     android=screen(pkg,[node(recipient,80),node('Back',97,x=45)]),phoneHeld=True,ownerReadThrough=10)
+            rows=[self.intake_row(0,'refine',guidance=[tactic]),self.intake_row(1,'refine',guidance=[guide]),
+                  dict(self.intake_row(2,'new_now',outcome,priority='exclusive',priorityClause='It is your only focus.'),workKind='android',sameApp=True)]
+            cfg=dict(model='local',slot=False,vision=False,personality='')
+            report=dict(items=rows)
+            with patch.object(brain,'_complete',side_effect=[report,report]) as complete:
+                p,ok,c=brain.deliberate(cfg,obs,None,None)
+            self.assertTrue(ok,c)
+            for call in complete.call_args_list:
+                data=json.loads(call.args[0]['messages'][1]['content'])
+                self.assertEqual([x['text'] for x in data['messages']],inputs)
+            state=dict(purpose=dict(g,incoming=[8,9,10]),phoneTask=t,readThrough=10)
+            purpose.apply(state,p,c,1)
+            current=state['purpose']
+            self.assertEqual(current['assignment'],dict(goal=outcome,ids=[10]))
+            self.assertEqual(current['targetPackage'],pkg);self.assertEqual(current['recipientScope']['label'],recipient)
+            self.assertEqual(state['phoneTask']['request'],10)
+            self.assertEqual([x['source_id'] for x in current['constraints']],[10,8,9])
+            self.assertEqual(current['later'][0]['assignment']['ids'],[7])
+            self.assertEqual(current['later'][0]['verified'],{'message':1})
+            self.assertTrue(current['scheduler']['exclusive'])
+            self.assertFalse(purpose.itinerary_tick(state,9999,True))
+
+    def test_ordered_intake_rejects_tactic_as_goal_or_latest_omission(self):
+        inputs=['Keep this brief.','Send the report now.']
+        normal=[self.intake_row(0,'refine',guidance=[inputs[0]]),self.intake_row(1,'new_now',inputs[1])]
+        wrong=[self.intake_row(0,'new_now',inputs[0]),self.intake_row(1,'dialogue')]
+        self.assertIsNone(purpose.agree_ordered_intake(inputs,dict(items=normal),dict(items=wrong)))
+        self.assertIsNone(purpose.agree_ordered_intake(inputs,dict(items=normal),dict(items=normal[:1])))
+        self.assertIsNone(purpose.agree_ordered_intake(inputs,dict(items=normal),dict(items=[normal[0],normal[0]])))
 
     def test_contradictory_intake_review_uses_only_grounded_new_owner_clauses(self):
         old='Check messages'; first='Tell her why you like her'; second='Ask her something personal'
@@ -899,8 +948,9 @@ class GeneralAndroid(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(len(complete.call_args_list),2)
         context=complete.call_args_list[1].args[0]['messages']
-        self.assertEqual(json.loads(context[1]['content']),[dict(id=0,clause=first),dict(id=1,clause=second)])
-        self.assertNotIn(old,context[0]['content'])
+        self.assertEqual(json.loads(context[1]['content'])['messages'],
+                         [dict(index=0,text=first),dict(index=1,text='Also you made a new friend. '+second)])
+        self.assertIn('Independently',context[0]['content'])
 
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):
