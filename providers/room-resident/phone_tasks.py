@@ -594,6 +594,12 @@ def recipient_context(scope,ui,observation):
             status='matched' if identity==scope['thread'] else 'wrong'
         elif scope.get('mode')=='distinct':
             status='excluded' if identity in {x['thread'] for x in scope.get('exclude',[])} else 'candidate'
+    elif (not identity and scope.get('thread') and (ui or {}).get('package')==scope.get('package')
+          and not ui.get('sensitive') and scope['thread'] in composer_anchors(ui) and draft_editor(ui)):
+        # An independently bound exact toolbar identity plus the unique real
+        # composer still identifies the draft recipient when visual timeline
+        # classification is incomplete. It is not a delivered-message receipt.
+        status='matched_header';label=scope.get('label','')
     return dict(status=status,mode=scope.get('mode'),label=scope.get('label',''),
                 exclude=[x['label'] for x in scope.get('exclude',[])],
                 actualLabel=label,identity=identity,clause=scope.get('clause',''),
@@ -603,6 +609,13 @@ def recipient_context(scope,ui,observation):
 def recipient_guard(scope,ui,observation,verb,data):
     context=recipient_context(scope,ui,observation)
     if not context or context['status']=='matched':return ''
+    if context['status']=='matched_header':
+        if verb=='enter':return 'Verify the conversation timeline before sending the draft.'
+        if verb in ('tap','hold') and isinstance(data,dict) and all(k in data for k in ('x','y')):
+            hit=android.reviewed_control(ui,verb,data)
+            if hit and not hit.get('editable') and android.CONFIRM.search(hit.get('label','')):
+                return 'Verify the conversation timeline before sending the draft.'
+        return ''
     if verb in ('type','replace','delete','enter','compose'):
         return 'Recipient not verified for this assignment. Navigate to the intended conversation before editing or sending.'
     if verb in ('tap','hold') and (ui or {}).get('package')==scope.get('package'):

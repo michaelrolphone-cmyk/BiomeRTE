@@ -238,6 +238,11 @@ class Itinerary(unittest.TestCase):
             old=ui('Existing friend');other_ui=ui('Different friend')
             scope=exact['recipientScope'];distinct=other['recipientScope']
             self.assertEqual(tasks.recipient_context(scope,old,conv('Existing friend'))['status'],'matched')
+            incomplete=dict(surface='inbox',threadLabelObserved=False)
+            self.assertEqual(tasks.recipient_context(scope,old,incomplete)['status'],'matched_header')
+            self.assertFalse(tasks.recipient_guard(scope,old,incomplete,'type',{'text':'hello'}))
+            self.assertTrue(tasks.recipient_guard(scope,old,incomplete,'tap',{'x':920,'y':850}))
+            self.assertTrue(tasks.recipient_guard(scope,old,incomplete,'enter',{}))
             self.assertEqual(tasks.recipient_context(distinct,old,conv('Existing friend'))['status'],'excluded')
             self.assertTrue(tasks.recipient_guard(distinct,old,conv('Existing friend'),'type',{'text':'hi'}))
             self.assertTrue(tasks.recipient_guard(distinct,old,conv('Existing friend'),'tap',{'x':300,'y':800}))
@@ -272,6 +277,42 @@ class Itinerary(unittest.TestCase):
             self.assertEqual(scope['clause'],clause)
             self.assertIsNone(purpose.explicitly_named_recipient(prior,'Text someone else',7))
             self.assertIsNone(purpose.explicitly_named_recipient(prior,'Text '+name+'s',7))
+
+    def test_named_owner_reference_transfers_when_excerpt_omits_name(self):
+        db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
+        g=s['purpose'];g['recipientScope']=dict(mode='exact',package='example.chat',thread=tasks.label_hash('Existing Friend'),
+                label='Existing Friend',source_id=3,clause=g['goal'])
+        g['targetPackage']='example.chat';g['incoming']=[7]
+        clause='Text Existing Friend and ask her a personal question'
+        plan=dict(change='interrupt',goal='ask her a personal question',checkedOperation='phone/back',next='phone',
+                  checks=[],tests=['Actual response'],steps=['Navigate'],gap='',result='proceed',
+                  _recipientSource=dict(index=0,clause=clause))
+        purpose.apply(s,plan,'Navigate',11)
+        self.assertEqual(s['purpose']['recipientScope']['label'],'Existing Friend')
+        self.assertEqual(s['purpose']['recipientScope']['clause'],clause)
+        self.assertEqual(s['purpose']['recipientScope']['source_id'],7)
+        self.assertEqual(s['purpose']['targetPackage'],'example.chat')
+
+    def test_admit_exact_named_instruction_preserves_old_outcomes(self):
+        db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
+        g=s['purpose'];g['recipientScope']=dict(mode='exact',package='example.chat',thread=tasks.label_hash('Existing Friend'),
+                                               label='Existing Friend',source_id=3,clause=g['goal'])
+        g['targetPackage']='example.chat';g['verified']['message']=1
+        original=[x['assignment'] for x in [g,*g['later']]]
+        text='Text Existing Friend and ask her a personal question'
+        db.execute('insert into messages values(4,?,?)',('owner',text))
+        g['incoming']=[4];s['readThrough']=4
+        self.assertTrue(purpose.admit_explicit_recipient_assignment(s,db,4,text,['Actual delivered personal question'],12))
+        current=s['purpose']
+        self.assertEqual(current['assignment'],dict(goal=text,ids=[4]))
+        self.assertEqual(current['recipientScope']['thread'],tasks.label_hash('Existing Friend'))
+        self.assertEqual(current['requiredEffects'],{'message':text})
+        self.assertFalse(current['verified'])
+        self.assertEqual([x['assignment'] for x in current['later']],original[1:]+original[:1])
+        self.assertEqual(current['later'][-1]['verified'],{'message':1})
+        self.assertEqual(db.execute('select count(*) from messages').fetchone()[0],4)
+        self.assertEqual(s['phoneTask']['request'],4)
+        self.assertFalse(current['incoming'])
 
     def test_refuse_recovery_after_new_owner_instruction_or_uncertain_send(self):
         db,s,specs=self.build()

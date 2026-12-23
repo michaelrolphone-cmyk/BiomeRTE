@@ -950,7 +950,7 @@ def deliberate(config,obs,service,frame,screen=None):
     recipient=tasks.recipient_context(g.get('recipientScope'),ui,obs.get('externalConversation'))
     if recipient:
         state['recipientContext']=recipient
-        if recipient['status']!='matched':
+        if recipient['status'] not in ('matched','matched_header'):
             state.pop('externalConversation',None)
             state.pop('composerState',None)
     if bind_operation and 'memory' in actions and purpose.recall_blocked(g,t,tasks.fingerprint(ui) if ui and not ui.get('sensitive') else ''):
@@ -1153,7 +1153,7 @@ def deliberate(config,obs,service,frame,screen=None):
                 # The next valid action is its actual visible focus control.
                 verbs=[v for v in verbs if v not in ('type','replace','delete','enter')]
                 if 'device' in state:state['device']['verbs']=verbs
-            if recipient and recipient['status']!='matched' and not distinct_now:
+            if recipient and recipient['status'] not in ('matched','matched_header') and not distinct_now:
                 verbs=[v for v in verbs if v in ('open','back','home','recent','tap','hold','swipe')]
                 if 'device' in state:state['device']['verbs']=verbs
                 state['recipientNavigation']='Navigate to the verified target; this is not the requested recipient. No composer focus, typing or submission.'
@@ -1174,11 +1174,25 @@ def deliberate(config,obs,service,frame,screen=None):
             if p.get('change')!='interrupt' or p.get('goal')!=intake_scope['goal'] or (intake_scope['binding']!='unknown' and p.get('binding')!=intake_scope['binding']):
                 return p,False,'The independent owner intake establishes a new assignment. Suspend the old goal and plan the exact new one.'
             expected=intake_scope.get('laterGoals',[])
+            # A redundant copy of the exact immediate outcome does not
+            # become a second assignment. Keep every distinct owner clause.
+            p['later']=[x for x in p.get('later',[]) if x.get('goal')!=p.get('goal')]
             if expected and not all(any(x.get('goal')==clause for x in p.get('later',[])) for clause in expected):
                 return p,False,'Preserve each additional independently identified owner outcome in later; do not drop it.'
         elif intake_scope and intake_scope['relation']=='new_later':
             if p.get('change')!='append' or not any(x.get('goal')==intake_scope['goal'] for x in p.get('later',[])):
                 return p,False,'The independent owner intake establishes a distinct later assignment. Queue the exact new goal.'
+        # The independently extracted outcome can omit a named recipient
+        # stated in the surrounding owner clause. Preserve the literal
+        # source from the actual owner intake, never a model-invented name.
+        p.pop('_recipientSource',None)
+        prior=g.get('recipientScope') or {}
+        if g.get('incoming') and p.get('change') in ('replace','interrupt','refine'):
+            candidates=[(i,clause) for i,clause in enumerate(g['incoming'])
+                        if purpose.explicitly_named_recipient(prior,clause,i) and
+                           (p.get('change')=='refine' or p.get('goal','') in clause)]
+            if len(candidates)==1:
+                i,clause=candidates[0];p['_recipientSource']=dict(index=i,clause=clause)
         approved_input=None
         if bind_operation:
             op=p.get('operation');ci=normalized_control(op,p.get('controlIndex'))

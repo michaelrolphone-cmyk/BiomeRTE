@@ -431,6 +431,36 @@ def bind_itinerary_recipients(s,db,specs,expected_latest,now,expected_pending=()
     return True
 
 
+def admit_explicit_recipient_assignment(s,db,source_id,clause,criteria,now):
+    # An already-read, exact owner instruction to contact an independently
+    # verified named person can be admitted without replaying the message
+    # or making the resident repeatedly classify it. Caller supplies only
+    # the owner's exact outcome and observable criteria, never reply content.
+    g=s.get('purpose') or {};t=s.get('phoneTask') or {}
+    latest=db.execute("SELECT max(id) FROM messages WHERE sender='owner'").fetchone()[0]
+    row=db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(source_id,)).fetchone()
+    if (latest!=source_id or not row or row[0]!=clause or g.get('incoming')!=[source_id]
+            or s.get('readThrough',0)<source_id or s.get('activity') or
+            any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission'))):
+        raise ValueError('No safe exact pending recipient instruction')
+    scope=explicitly_named_recipient(g.get('recipientScope') or {},clause,source_id)
+    if not scope or not scope.get('package'):raise ValueError('Recipient name must match an independently verified existing contact')
+    existing=g.get('later',[]).copy()
+    prior_priority=max((x.get('scheduler',{}).get('priority',0) for x in [g,*existing]),default=0)
+    item=scheduled_item(source_id,clause,now,priority=prior_priority+1,criteria=criteria,
+                        effects=['message'],kind='android',context=clause)
+    item.update(recipientScope=scope,targetPackage=scope['package'],
+                effectAuthority={'message':clause},history=deepcopy(g.get('history',[])),
+                revision=g.get('revision',0)+1)
+    if g.get('targetAppContext'):item['targetAppContext']=deepcopy(g['targetAppContext'])
+    g['incoming']=[];g['later']=[];clear_proposal(g)
+    item['later']=[*existing,g] if g.get('goal') and not g.get('closed') else existing
+    s['purpose']=item
+    activate_scheduled(s,item,now)
+    item['scheduler']['personalWindow']=False
+    return True
+
+
 def activate_scheduled(s,g,now):
     q=g.get('scheduler') or {}
     q.update(turnStarted=now,lastStarted=now,personalWindow=True)
@@ -1143,7 +1173,11 @@ def apply(s,p,condition,now,book=None):
         g['assignment']=dict(goal=g.get('goal') or p['goal'],ids=g['ids'].copy())
     g['goal']=g['assignment']['goal']
     if ids and change in ('replace','interrupt','refine'):
-        explicit=explicitly_named_recipient(prior_recipient,p.get('goal',''),ids[-1])
+        reference=p.get('_recipientSource') or {}
+        index=reference.get('index')
+        exact_source=reference.get('clause','') if type(index) is int and 0<=index<len(ids) else p.get('goal','')
+        ident=ids[index] if type(index) is int and 0<=index<len(ids) else ids[-1]
+        explicit=explicitly_named_recipient(prior_recipient,exact_source,ident)
         if explicit:
             g['recipientScope']=explicit
             g['targetPackage']=explicit['package']
