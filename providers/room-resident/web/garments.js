@@ -699,11 +699,11 @@ export function garmentControls(kit,sim){
       if(!q)return false;
       const delta=q.sub(grip.origin).divideScalar(unit);
       if(!Number.isFinite(delta.lengthSq()))return false;
-      const before=c.pointer.cursor.clone();
       c.pointer.cursor.copy(delta.add(grip.spot));
-      // Sweep from the last collision-safe target, permitting a tangent
-      // pull along the surface rather than pinning all motion to the pick.
-      barrier?.limit(before,c.pointer.cursor);
+      // Contact removes only the component into the skin. Follow the skin
+      // tangentially for the remaining pull instead of stopping at its first
+      // touch. Recompute from the pick, so stationary input cannot drift.
+      barrier?.slide(grip.spot,c.pointer.cursor);
       c.pointer.viewerReach=grip.spot.distanceTo(c.pointer.cursor);
       return true;
     },
@@ -1394,6 +1394,48 @@ export function garmentBarrier(sim){
       to.lerpVectors(from,to,(i-1)/n);
       break;
     }
+  };
+  // Project a user's requested displacement along the exterior. The
+  // incremental sweep uses the same occupancy field as the cloth collision
+  // solver, so it cannot tunnel to the far side of a limb. Each inward
+  // increment is redirected along the local tangent, not discarded.
+  solve.slide=(from,to)=>{
+    const s=scale*unit;
+    if(!(s>0))return;
+    const delta=to.clone().sub(from),n=Math.min(1024,Math.max(1,Math.ceil(2*s*delta.length())));
+    const step=delta.divideScalar(n),current=from.clone(),candidate=vec(),normal=vec(),motion=vec();
+    const depth=p=>sample(p.x*s+ox,p.y*s+oy,p.z*s+oz);
+    function outward(p){
+      const x=p.x*s+ox,y=p.y*s+oy,z=p.z*s+oz,h=.8;
+      return normal.set(sample(x-h,y,z)-sample(x+h,y,z),
+        sample(x,y-h,z)-sample(x,y+h,z),
+        sample(x,y,z-h)-sample(x,y,z+h)).normalize();
+    }
+    for(let i=0;i<n;i++){
+      candidate.copy(current).add(step);
+      if(depth(candidate)<=.32){current.copy(candidate);continue}
+      outward(candidate);
+      if(normal.lengthSq()<.5)continue;
+      motion.copy(step);
+      const into=motion.dot(normal);
+      if(into<0)motion.addScaledVector(normal,-into);
+      candidate.copy(current).add(motion);
+      // The curved surface can bend into a straight-line tangent. A small
+      // outward projection keeps the target on the same exterior shell.
+      for(let j=0;j<4;j++){
+        const d=depth(candidate);
+        if(d<=.24)break;
+        outward(candidate);
+        if(normal.lengthSq()<.5)break;
+        candidate.addScaledVector(normal,Math.min(.8,d-.16)/s);
+      }
+      if(depth(candidate)>.32)continue;
+      const safe=candidate.clone();
+      solve.limit(current,safe);
+      if(safe.distanceTo(candidate)<=1e-5)current.copy(candidate);
+      else current.copy(safe);
+    }
+    to.copy(current);
   };
   solve.reset=()=>{frame++};
   solve.restore=()=>{

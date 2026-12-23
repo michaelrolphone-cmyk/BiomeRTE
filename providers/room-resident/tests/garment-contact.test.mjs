@@ -63,6 +63,22 @@ test('a rapid grab and a handoff stop on the entry side even when both endpoints
   }
 });
 
+test('dragging against a surface redirects tangential motion without tunneling',()=>{
+  const {solve,barrier}=fixture();
+  solve(.06);
+  const unit=.0024,from=new T.Vector3(0,0,.06/unit);
+  const straight=new T.Vector3(0,0,-.06/unit);
+  barrier.slide(from,straight);
+  assert.ok(straight.z*unit>=.04,'normal pull cannot cross the body');
+  const diagonal=new T.Vector3(0,.03/unit,-.01/unit);
+  barrier.slide(from,diagonal);
+  assert.ok(diagonal.y*unit>.02,'tangent component must continue after contact');
+  assert.ok(diagonal.z*unit>=.04,'tangent pull must remain on the exterior');
+  const repeat=new T.Vector3(0,.03/unit,-.01/unit);
+  barrier.slide(from,repeat);
+  assert.ok(repeat.distanceTo(diagonal)<1e-9,'stationary input must not drift');
+});
+
 test('recording preserves the original corner order across a moving contact seam',()=>{
   const g=new T.PlaneGeometry(1,1);
   const p=g.attributes.position.array;

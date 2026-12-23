@@ -60,3 +60,49 @@ test('a sustained oblique pull cannot drive trousers through the pelvis or drop 
     assert.ok(travel>.002,'the pointer should still be able to tug the cloth');
     assert.ok(drift<.04,'the fabric did not settle back around the waist');
   });
+
+
+// Exercise the original user-facing drag on a real cloth material point,
+// not merely target position or the proportional spring's coefficient.
+test('upward fabric adjustment slides along the body and responds to larger pulls',
+  {skip:!process.env.PORTRAIT_PACK},async t=>{
+    async function trial(amount){
+      const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+      const scene=new T.Scene(),body=buildBody(scene);
+      let picked,clock=1;
+      await body.loadPortrait(gltf,physics,{...kit,materialPoint(sim,item,group,hit){
+        picked={sim,item,group,hit};return kit.materialPoint(sim,item,group,hit);
+      }});
+      const step=()=>{body.update({outfit:'Pink',silk:true,action:'wait',x:0,z:0},clock+=1/30);scene.updateMatrixWorld(true)};
+      for(let i=0;i<8;i++)step();
+      const camera=new T.PerspectiveCamera(43,1,.02,12);
+      camera.position.set(0,1,1.7);camera.lookAt(0,.88,0);camera.updateMatrixWorld();
+      const aim=new T.Vector3(0,1.10,.12).project(camera);
+      const send=(phase,y)=>body.fabric({id:7,phase,x:aim.x,y,width:512,height:512},camera);
+      assert.ok(send('start',aim.y));
+      const {sim,item,group,hit}=picked;
+      assert.equal(group,'tops');
+      const {a,b,c}=hit.face;
+      const point=()=>T.Triangle.getInterpolatedAttribute(item.o.geometry.attributes.position,a,b,c,
+        hit.barycoord,new T.Vector3()).applyMatrix4(item.o.matrixWorld);
+      const start=point(),ray=new T.Raycaster(new T.Vector3(),new T.Vector3(0,0,-1));
+      const bodySurface=sim.list.find(i=>i.o.visible&&i.k==='Foundation').o;
+      let peak=0,reach=0;
+      for(let i=1;i<=20;i++){
+        assert.ok(send('move',aim.y+amount*Math.min(1,i/8)));step();
+        const p=point();peak=Math.max(peak,p.y-start.y);
+        reach=Math.max(reach,sim.contact15.pointer.viewerReach*.0024);
+        ray.ray.origin.set(p.x,p.y,1);
+        const surface=ray.intersectObject(bodySurface,false)[0];
+        assert.ok(surface&&p.z>=surface.point.z-1e-5,'held material must stay outside skin');
+      }
+      assert.ok(send('end',aim.y+amount));
+      return {peak,reach};
+    }
+    const small=await trial(.2),large=await trial(.5);
+    t.diagnostic(JSON.stringify({small,large}));
+    assert.ok(small.peak>.04,'real upward adjustment must exceed a few centimeters');
+    assert.ok(small.reach>.08,'collision must not clamp tangential cursor travel');
+    assert.ok(large.peak>small.peak+.01,'larger pull must produce larger actual material movement');
+    assert.ok(large.reach>small.reach*1.8,'larger pull must not saturate at first contact');
+  });
