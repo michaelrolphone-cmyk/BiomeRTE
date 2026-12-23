@@ -205,7 +205,7 @@ def selective_reasoning_body(body,kind):
     # The owner enabled reasoning for deliberation, not every vision frame
     # or measured input. Bounded output includes both think and final tokens.
     name=body.get('response_format',{}).get('json_schema',{}).get('name')
-    if kind=='resident_decision' and name=='decision':
+    if kind=='resident_reflect' and name=='decision':
         # Native thinking belongs to the one resident decision, not a
         # separate task planner, reviewer or validation phase.
         guide,user=body['messages']
@@ -316,7 +316,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
         except HTTPError as exc:
             # An oversized step is deterministic. After the bounded compact
             # retry, reject the proposal so planning can choose a smaller step.
-            if getattr(exc,'context_overflow',False) and kind in ('decision','resident_decision','for_you'):
+            if getattr(exc,'context_overflow',False) and kind in ('decision','resident_decision','resident_reflect','for_you'):
                 raise ValueError('This step exceeded model capacity. Split it into a smaller observation or action.') from exc
             raise
         except (TruncatedResponse,json.JSONDecodeError):
@@ -1964,7 +1964,7 @@ capabilities. Select one concrete action and its actual target; when there are n
 use an empty target. The room_read and room_message actions are the private Room chat with the owner and coach, with no phone app needed. External friends are reached through their Android apps; the Room chat cannot deliver to them. Write the actual intended content for the selected destination. Use intent to express what interests you and what you are
 trying now. If your personal goals change, include goals with the goals you wish to retain;
 omit goals when they are unchanged. An optional reflection can capture a new observation,
-idea or lesson. Your goals are yours; requests/history are context, not execution gates.
+idea or lesson. If you want extra native thinking for your next decision, set thinkMore true. Otherwise use your ordinary thought process. Your goals are yours; requests/history are context, not execution gates.
 The world will report the physical/action result. Choose a single action, then use its
 feedback. Return the action JSON rather than explaining what you would do."""
 RESIDENT_HANDSET="""The Android device is part of your environment and a general tool. Use its live
@@ -2237,6 +2237,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,di
     if autonomous:
         schema['properties']['goals']={'type':'array','items':{'type':'string'}}
         schema['properties']['reflection']={'type':'string'}
+        schema['properties']['thinkMore']={'type':'boolean'}
     if plan.get('phase')=='act' and not set(actions).intersection(('style_room','phone','phone_result','text','memory')):
         guide=purpose.GUIDE+'''Choose the parameters of the checked action. Follow the current goal and latest
 feedback. Use measuredSupportsNow for where changed objects currently rest. Return JSON
@@ -2397,7 +2398,8 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
             max_tokens=900 if 'joints' in schema['properties'] else 360,temperature=.69,stream=False,reasoning_effort='none')
         if config.get('structured',True):
             body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':schema}}
-        decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'resident_decision' if autonomous else 'decision',service,content)
+        kind=('resident_reflect' if (observation.get('residentMind') or {}).get('thinkMore') else 'resident_decision') if autonomous else 'decision'
+        decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,kind,service,content)
         action=decision.get('action')
         if autonomous and action=='room_message':
             if str(decision.get('target','')).strip().casefold() not in ('','room chat'):
@@ -2725,6 +2727,7 @@ def loop(service):
                 if isinstance(reflection,str) and reflection.strip():
                     mind['reflection']=reflection[:500]
                     world.vault.episode('Resident observation',reflection[:350],now)
+                mind['thinkMore']=decision.pop('thinkMore',False) is True
                 mind['focus']=str(decision.get('intent',''))[:220]
                 mind['updated']=now
                 if decision['action']=='phone':
@@ -2740,6 +2743,9 @@ def loop(service):
             failures+=1
             reason=str(e)[:180] if isinstance(e,ValueError) else type(e).__name__
             with world.lock,world.db:
+                # A request for additional native thinking is one decision,
+                # not a mode that can trap the resident in a timeout loop.
+                world.s.setdefault('residentMind',{})['thinkMore']=False
                 purpose.resident_event(world.s,dict(kind='action feedback',observation=reason,at=time.time(),confidence='observed failure'))
                 world.persist()
             service.brain.update(status='retry',error=reason,failures=failures)
