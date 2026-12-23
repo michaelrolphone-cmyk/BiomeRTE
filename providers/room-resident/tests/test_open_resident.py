@@ -73,6 +73,18 @@ class OpenResident(unittest.TestCase):
         self.assertIn('Make friends',mind['goals'])
         self.assertEqual(self.w.s['purpose']['assignment']['ids'],[1])
         self.assertNotIn('checkedOperation',self.w.s['purpose'])
+    def test_private_room_and_external_app_destinations_are_distinct(self):
+        o=self.w.observe(self.now)
+        cfg=dict(model='local',slot=False,vision=False,personality='')
+        with patch.object(brain,'_complete',return_value=dict(action='room_message',target='Room chat',intent='Say hello',text='Hello')):
+            self.assertEqual(brain.choose(cfg,o,autonomous=True)['action'],'text')
+        with patch.object(brain,'_complete',return_value=dict(action='room_message',target='Friend on another app',intent='Chat',text='Hi')):
+            with self.assertRaisesRegex(ValueError,'external friends'):
+                brain.choose(cfg,o,autonomous=True)
+        self.assertIn('room_message',brain.resident_context(o)['available'])
+        self.assertIn('phone',brain.resident_context(o)['available'])
+        self.assertNotIn('text',brain.resident_context(o)['available'])
+
     def test_real_payment_and_private_device_boundary(self):
         self.screen('org.example.social',node('Buy now',700,800,clickable=True))
         with self.assertRaises(ValueError):

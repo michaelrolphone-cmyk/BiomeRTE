@@ -1955,8 +1955,7 @@ may be incomplete. Decide for yourself what it means, whether to investigate, at
 again or try something different. Keep uncertain events distinct from confirmed outcomes.
 The available menu describes your physical body, room, phone, memory and other current
 capabilities. Select one concrete action and its actual target; when there are no targets
-use an empty target. For read and text the Room chat is direct, with no phone app needed.
-Write actual text for a message. Use intent to express what interests you and what you are
+use an empty target. The room_read and room_message actions are the private Room chat with the owner and coach, with no phone app needed. External friends are reached through their Android apps; the Room chat cannot deliver to them. Write the actual intended content for the selected destination. Use intent to express what interests you and what you are
 trying now. If your personal goals change, include goals with the goals you wish to retain;
 omit goals when they are unchanged. An optional reflection can capture a new observation,
 idea or lesson. Your goals are yours; requests/history are context, not execution gates.
@@ -1999,7 +1998,7 @@ def resident_capability_guide(actions,names):
         'For move_object give destination when desired; explore can use name, base, steps or joints. For pose use degrees in joints, optional seconds. For dance choose the actual available routine.',
         'For express use expressionStrength and faceChannels; apply custom uses makeupLayers {area:{color:"#RRGGBB",amount:0..1}}. For adjust or prefer_fit use actual region, fitSetting as desired.',
         'For ring_light move use support and optional x,z; set uses height (inches), pan/tilt (degrees), on, kelvin and brightness. Mount/unmount operates the cradle. Photo/video use front/rear and optional seconds (video).',
-        'Style_room uses room array of setting objects, original or previous. Memory uses note with op save/revise/archive/recall, query or title and body. Text can attach an existing capture.',
+        'Style_room uses room array of setting objects, original or previous. Memory uses note with op save/revise/archive/recall, query or title and body. Room_message can attach an existing capture to the private Room chat.',
     ]
     if names:guides.extend(names)
     if 'phone' in actions:guides.append(RESIDENT_HANDSET)
@@ -2017,6 +2016,9 @@ def resident_context(observation):
     o['deviceFeedback']={k:t[k] for k in ('status','step','reason','recent','lastObservedChange') if k in t}
     o['available']=dict(o.get('available',{}))
     o['available'].pop('phone_result',None)
+    # These are two different communications transports, not goal rules.
+    if 'text' in o['available']:o['available'].pop('text');o['available']['room_message']=['Room chat']
+    if 'read' in o['available']:o['available'].pop('read');o['available']['room_read']=[]
     for key in ('composerState','externalConversation','deliveryPending','deviceFocus','feedChoice','feedMemory',
                 'routine','routineParkable','recoveryOption','targetChanged','retryCount','objectNames','graspSkills',
                 'learnedActions','movementOptions','observedMovements','actionEffects','visualReferences','styleGuide',
@@ -2391,6 +2393,11 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
             body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':schema}}
         decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'decision',service,content)
         action=decision.get('action')
+        if autonomous and action=='room_message':
+            if str(decision.get('target','')).strip().casefold() not in ('','room chat'):
+                raise ValueError('Room chat delivers only to the owner and coach; external friends use their app.')
+            return dict(decision,action='text',target='')
+        if autonomous and action=='room_read':return dict(decision,action='read',target='')
         if direct:
             if action=='complete_goal':
                 if 'complete_goal' not in actions:raise ValueError('No verified completion option')

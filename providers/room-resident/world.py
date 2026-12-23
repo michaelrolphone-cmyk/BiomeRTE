@@ -823,6 +823,8 @@ class World:
         with self.lock,self.db:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
+            if resident and d.get('action')=='text' and d.get('target'):
+                raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
             if not resident:purpose.guard(s,d,a)
             if resident:a['autonomousResident']=True

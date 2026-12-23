@@ -222,7 +222,7 @@ class Purpose(unittest.TestCase):
         svc.stop=fixtures.Mock()
         svc.stop.wait.side_effect=[False,True]
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
-                patch.object(brain,'_complete',return_value=dict(action='text',target='',intent='Talk honestly',text='I am still exploring.')) as infer:
+                patch.object(brain,'_complete',return_value=dict(action='room_message',target='Room chat',intent='Talk honestly',text='I am still exploring.')) as infer:
             brain.loop(svc)
         self.assertEqual(infer.call_count,1)
         a=self.w.s['activity']
