@@ -719,6 +719,64 @@ def checked_plan_input(verb,raw,ui,control_index=-1):
     return clean_input(verb,raw,ui)
 
 
+def direct_action_menu(ui,verbs):
+    """One selector represents one real available operation/target.
+    Named controls bind measured geometry; raw visual gestures remain open.
+    """
+    menu={}
+    aliases={'type':'type text in focused editor','replace':'replace entire focused draft',
+             'compose':'open synced media editor (not text)','enter':'press keyboard Enter',
+             'delete':'press keyboard Backspace','open':'open installed app','store':'search or view store listing'}
+    for verb in verbs:
+        if verb in ('tap','hold'):
+            seen=set()
+            for i,node in enumerate(ui.get('nodes',[])):
+                if not (node.get('clickable') or node.get('editable') or canonical_control_index(ui,i)!=i):continue
+                index=canonical_control_index(ui,i)
+                if index in seen:continue
+                try:data=named_control_input(ui,verb,index,{})
+                except ValueError:continue
+                seen.add(index);n=ui['nodes'][index]
+                role=' [editable field]' if n.get('editable') else ''
+                name=f'{verb} #{index}: {n["label"] or "visible control"}{role}'
+                menu[name]=dict(verb=verb,index=index,input=data)
+            menu[verb+' at visual coordinates']=dict(verb=verb,index=-1)
+        else:menu[aliases.get(verb,verb)]=dict(verb=verb,index=-1)
+    return menu
+
+
+def direct_action_input_schema(menu):
+    variants=[plan_input_schema('back')]
+    for entry in menu.values():
+        verb=entry['verb'];index=entry['index']
+        if verb in ('type','replace'):
+            variants.append(dict(type='object',properties={'text':{'type':'string','minLength':1,'maxLength':100}},required=['text'],additionalProperties=False))
+        elif requires_plan_input(verb,index):
+            variants.append(plan_input_schema(verb,index))
+            if verb=='store':variants.append(plan_input_schema(verb,proposal={'text':''}))
+    unique=[]
+    for v in variants:
+        if v not in unique:unique.append(v)
+    return unique[0] if len(unique)==1 else {'anyOf':unique}
+
+
+def direct_action_input(ui,entry,payload):
+    if not isinstance(payload,dict):raise ValueError('Choose one exact action input object')
+    verb=entry['verb'];index=entry['index']
+    if index>=0:
+        n=ui['nodes'][index]
+        # A named editor focus is not text entry, even if a small model
+        # eagerly echoes a future reply. Do not transfer that text.
+        if verb=='tap' and n.get('editable') and set(payload)<= {'text','media'}:payload={}
+        data=named_control_input(ui,verb,index,payload)
+        return data,{k:n[k] for k in ('label','x','y','editable','clickable','bounds') if k in n}|{'package':ui['package']}
+    if verb in ('type','replace'):
+        if set(payload)!={'text'} or not isinstance(payload['text'],str) or len(payload['text'])>100:
+            raise ValueError('Use one exact printable text of at most 100 characters for verified readback')
+        return clean_input(verb,payload,ui),None
+    return checked_plan_input(verb,payload,ui,index) or {},None
+
+
 def inside_control(node,data,strict=False):
     b=node.get('bounds')
     if not isinstance(b,list) or len(b)!=4:return False

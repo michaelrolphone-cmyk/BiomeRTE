@@ -1079,6 +1079,46 @@ def mark_device_memory(g,t,screen):
             operation=(t.get('lastObservedChange') or {}).get('operation'))
 
 
+def direct_can_finish(g,t):
+    if not g or not g.get('goal') or g.get('incoming') or g.get('closed') or missing_results(g):return False
+    if not g.get('attempts') or not (g.get('completionCriteria') or g.get('tests')):return False
+    if any((t or {}).get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission')):return False
+    if phone_bound(g,t or {}) and not g.get('verified') and (t or {}).get('status')!='done':return False
+    if g.get('standingEffects'):return False
+    return True
+
+
+def begin_direct(s,decision,ui=None):
+    g=s.get('purpose') or {}
+    if not g.get('goal') or g.get('incoming') or g.get('closed'):raise ValueError('No active immutable assignment')
+    for k in ('checkedOperation','checkedControl','checkedInput','checkedInputView','recoveryVerb','opportunity'):
+        g.pop(k,None)
+    if not (g.get('completionCriteria') or g.get('tests')):
+        criteria=decision.get('_criteria') or []
+        if isinstance(criteria,list) and criteria and all(isinstance(x,str) and x.strip() for x in criteria):
+            g['tests']=criteria[:8]
+    action=decision['action']
+    g.update(phase='act',next=action,steps=[str(decision.get('intent') or action)[:180]],revision=g.get('revision',0)+1)
+    if action=='phone':
+        g['checkedOperation']='phone/'+decision['target']
+        g['checkedInput']=deepcopy(decision.get('input') or {})
+        if decision.get('_directControl'):g['checkedControl']=deepcopy(decision['_directControl'])
+        if decision['target'] in ('tap','hold','swipe') and not decision.get('_directControl'):
+            g['checkedInputView']=decision['view']
+
+
+def complete_direct(s,decision,now,frame=None,book=None):
+    g=s['purpose'];t=s.get('phoneTask') or {}
+    if not direct_can_finish(g,t):raise ValueError('Original assignment lacks verified outcome evidence')
+    checks=decision.get('checks')
+    p=dict(change='continue',goal=g['goal'],tests=g.get('completionCriteria') or g.get('tests'),
+           steps=[],checks=checks if isinstance(checks,list) else [],next='none',result='finish',gap='')
+    if not isinstance(checks,list) or len(checks)!=len(p['tests']):raise ValueError('Check every original outcome criterion')
+    issue=validate(g,p,[],frame)
+    if issue:raise ValueError(issue)
+    apply(s,p,'Verified against original outcome',now,book)
+
+
 def checked_operation(g,action,target):
     op=g.get('checkedOperation','')
     if op.startswith(('phone/','memory/')) and (str(action)+'/'+str(target))!=op:

@@ -952,6 +952,20 @@ class GeneralAndroid(unittest.TestCase):
                          [dict(index=0,text=first),dict(index=1,text='Also you made a new friend. '+second)])
         self.assertIn('Independently',context[0]['content'])
 
+    def test_direct_action_menu_binds_measured_controls_and_preserves_raw_gestures(self):
+        for package in ('org.example.chat','org.example.notes'):
+            editor=dict(node('Message...',900,True,False),clickable=True,bounds=[100,850,600,950])
+            send=dict(node('Send',900,x=930),clickable=True,bounds=[850,850,990,950])
+            u=screen(package,[editor,send])
+            menu=android.direct_action_menu(u,['tap','hold','swipe','type','open'])
+            focus=menu['tap #0: Message... [editable field]']
+            data,binding=android.direct_action_input(u,focus,{'text':'future reply'})
+            self.assertEqual(data,{'x':300,'y':900});self.assertEqual(binding['package'],package)
+            self.assertIn('tap at visual coordinates',menu);self.assertIn('swipe',menu)
+            with self.assertRaises(ValueError):android.direct_action_input(u,focus,{'x':930,'y':900})
+            with self.assertRaises(ValueError):android.direct_action_input(u,menu['tap #1: Send'],{'text':'unreviewed'})
+            with self.assertRaises(ValueError):android.direct_action_input(u,menu['type text in focused editor'],{'text':'x'*101})
+
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):
             ui=screen(pkg,[node('A different creator'),dict(label='Add comment...',x=400,y=850,editable=True,focused=True)])

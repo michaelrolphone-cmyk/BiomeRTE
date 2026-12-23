@@ -53,7 +53,7 @@ def complete(client, req, model, decode):
                   (time.time(), kind, model, req.data))
     status = raw = error = None
     try:
-        with client.open(req, timeout=210 if kind in ('plan','preflight','decision','conversation_view') else 95) as response:
+        with client.open(req, timeout=210 if kind in ('plan','preflight','decision','conversation_view') else 140 if kind=='direct_action' else 95) as response:
             status = getattr(response, 'status', 200)
             raw = response.read()
         return decode(raw)

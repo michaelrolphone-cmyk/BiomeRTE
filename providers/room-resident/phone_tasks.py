@@ -606,6 +606,21 @@ def recipient_context(scope,ui,observation):
                 instruction='A visible thread is not the requested recipient unless independently bound. Navigate to and verify the intended recipient before composing, not an older or excluded thread.')
 
 
+def verified_composer_conversation(t,scope,ui):
+    # The previously independently identified exact recipient, unique current
+    # composer and exact full native draft readback together identify the
+    # destination before submission. This is header/editor evidence only,
+    # never a visual timeline, authorship judgment or delivery receipt.
+    if not scope or not scope.get('thread') or not scope.get('label') or not ui or ui.get('sensitive') or ui.get('physical'):return None
+    if ui.get('package')!=scope.get('package') or t.get('pendingSubmission') or t.get('uncertainSubmission'):return None
+    field=draft_editor(ui)
+    if not field or editor_empty(field) or field.get('editorState')=='unknown' or not binding_matches(t,ui,field):return None
+    if len([n for n in ui.get('nodes',[]) if n.get('editable')])!=1:return None
+    if scope['thread'] not in composer_anchors(ui) or scope['thread']!=label_hash(scope['label']):return None
+    return dict(surface='thread',thread=scope['label'],threadLabelObserved=True,
+                order='unknown',items=[],latestTurn=None,evidenceSource='exact_bound_composer_header')
+
+
 def recipient_guard(scope,ui,observation,verb,data):
     context=recipient_context(scope,ui,observation)
     if not context or context['status']=='matched':return ''

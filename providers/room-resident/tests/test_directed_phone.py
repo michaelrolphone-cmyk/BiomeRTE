@@ -89,6 +89,65 @@ class Directed(unittest.TestCase):
         self.screen(node("Message list",500,80))
         self.assertIsNone(self.w.s.get('activity'))
 
+    def test_direct_loop_focus_type_send_verify_one_call_per_action(self):
+        import purpose
+        for pkg in (APP,'org.example.chat'):
+            self.w.s['phoneHeld']=True
+            if self.w.s.get('activity'):self.fail('Previous test action still active')
+            self.screen(package=pkg)
+            self.read('Text Friend A.')
+            request=self.w.s['readThrough'];goal='Text Friend A.'
+            criteria=['Verify actual outgoing message for the intended friend']
+            scope=dict(package=pkg,mode='exact',label='Friend A',thread=tasks.label_hash('Friend A'))
+            self.w.s['purpose']=dict(purpose.fresh(),goal=goal,assignment=dict(goal=goal,ids=[request]),ids=[request],
+                 incoming=[],phase='plan',targetPackage=pkg,recipientScope=scope,completionCriteria=criteria,tests=criteria,
+                 requiredEffects={'message':goal},effectAuthority={'message':goal})
+            t=self.w.s['phoneTask']=tasks.fresh(self.time,goal,package=pkg,request=request)
+            t.update(mode='general',directed=True,authorityIds=[request],effectAuthority={'message':goal},device='play',
+                     recipientScope=scope,assignmentKey=purpose.assignment_key(self.w.s['purpose']))
+            cfg=dict(brain.read_config(self.home),slot=False,vision=False)
+            header=node('Friend A',300,80)
+            field=node('Message...',330,820,editable=True,focused=False,clickable=True,bounds=[100,790,700,870],showingHint=True,editorState='empty',textUnits=0)
+            send=node('Send',930,840,clickable=True,bounds=[865,790,980,880])
+            self.screen(header,field,send,package=pkg)
+            def choose_and_dispatch(choice,value):
+                current=self.w.device.current(self.time);task=self.w.s['phoneTask']
+                obs=self.w.observe(self.time)
+                with patch.object(brain,'_complete',return_value=dict(choice=choice,input=value,intent='Perform current direct step',criteria=[],checks=[])) as calls:
+                    d=brain.direct_turn(cfg,obs,current,task)
+                    self.assertEqual(calls.call_count,1)
+                d['view']=android.decision_view(current,current,d)
+                d['_verifiedConversation']=tasks.verified_composer_conversation(task,scope,current)
+                purpose.begin_direct(self.w.s,d,current)
+                uid=self.w.begin(d,self.time)
+                self.time+=3
+                cmd=self.w.handset(self.ui,self.time)['command']
+                self.assertIsNotNone(cmd)
+                self.assertEqual(cmd['id'],uid)
+                self.w.ack(dict(id=uid,ok=True),self.time)
+                return cmd
+            self.assertEqual(choose_and_dispatch('tap #1: Message... [editable field]',{} )['input'],{'x':330,'y':820})
+            field=dict(field,focused=True)
+            self.screen(header,field,send,package=pkg)
+            message='Hi! What have you been enjoying lately?'
+            self.assertEqual(choose_and_dispatch('type text in focused editor',{'text':message})['input'],{'text':message})
+            typed=dict(field,label=message,showingHint=False,editorState='text',textUnits=len(message))
+            self.screen(header,typed,send,package=pkg)
+            self.assertEqual(tasks.composer_state(t,self.w.device.current(self.time),goal)['status'],'bound')
+            self.assertIsNotNone(tasks.verified_composer_conversation(t,scope,self.w.device.current(self.time)))
+            self.assertEqual(choose_and_dispatch('tap #2: Send',{})['input'],{'x':930,'y':840})
+            self.screen(header,node(message,720,500),field,send,package=pkg)
+            self.assertIn('pendingSubmission',t)
+            self.assertFalse(self.w.s['purpose']['verified'])
+            actual=self.w.device.current(self.time)
+            turn=dict(kind='text',region='timeline',author='self',attribution='visual_inference',evidence='grouping',support='screen_and_label',content=message,x=720,y=500)
+            conv=dict(surface='thread',thread='Friend A',threadLabelObserved=True,order='top_to_bottom',items=[turn],latestTurn=turn)
+            self.assertTrue(tasks.resolve_submission(t,actual,conv))
+            purpose.observe_phone(self.w.s,t)
+            self.assertEqual(self.w.s['purpose']['verified'],{'message':1})
+            purpose.complete_direct(self.w.s,dict(checks=[dict(passed=True,evidence='Actual new outgoing message visible')]),self.time)
+            self.assertEqual(self.w.s['purpose']['phase'],'done')
+
     def test_general_retrying_editor_keeps_draft_recovery_observation(self):
         import purpose
         self.read('Reply to your friend')

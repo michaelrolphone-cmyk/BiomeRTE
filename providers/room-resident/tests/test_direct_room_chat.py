@@ -169,6 +169,28 @@ class DirectRoomChat(unittest.TestCase):
         self.assertIn(new,w.s['purpose']['dialogueReceipts'])
         self.assertNotIn('dialogueReceipts',purpose.context(w))
 
+    def test_direct_room_action_uses_one_decision_and_actual_world_receipt(self):
+        w=self.w
+        owner=w.inbox('Walk to the vanity.','owner-room-direct',self.now)
+        self.finish(dict(action='read'))
+        self.finish(dict(action='text',text='Okay.'))
+        g=dict(purpose.fresh(),goal='Walk to the vanity.',ids=[owner],
+               assignment=dict(goal='Walk to the vanity.',ids=[owner]),tests=['At vanity'])
+        w.s['purpose']=g;w.s['phoneTask']=None
+        cfg=dict(brain.read_config(self.path.parent),slot=False,vision=False)
+        obs=w.observe(self.now)
+        with patch.object(brain,'_complete',return_value=dict(action='walk',target='vanity',intent='Reach vanity',text='')) as calls:
+            decision=brain.direct_turn(cfg,obs,None,{})
+        self.assertEqual(calls.call_count,1)
+        self.assertEqual(decision['action'],'walk')
+        purpose.begin_direct(w.s,decision)
+        w.begin(decision,self.now)
+        self.assertEqual(w.s['activity']['target'],'vanity')
+        self.now+=w.s['activity']['duration']+.5;w.tick(self.now)
+        self.assertIsNone(w.s['activity'])
+        self.assertGreater(w.s['purpose']['attempts'],0)
+        self.assertEqual(w.s['purpose']['assignment']['ids'],[owner])
+
     def test_room_preview_is_not_external_conversation_perception(self):
         ui=dict(package='org.example.launcher',sensitive=False,blocked='',nodes=[])
         task=dict(mode='general',status='active')
