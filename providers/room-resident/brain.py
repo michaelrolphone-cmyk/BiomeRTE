@@ -918,6 +918,7 @@ Return only operation, controlIndex and operationInput.''',spec,160)
             return p,False,'Wrong foreground: select one available navigation operation.'
         verb=op.split('/',1)[1]
         if verb not in ('tap','hold'):ci=-1
+        elif ci>=0:ci=android.canonical_control_index(ui,ci)
         if ci>=0:
             node=controls[ci]
             if node.get('editable') or android.CONFIRM.search(node.get('label','')):
@@ -925,7 +926,7 @@ Return only operation, controlIndex and operationInput.''',spec,160)
         try:
             if verb=='open' and (not isinstance(raw,dict) or raw.get('package')!=target):
                 raise ValueError('Open only the exact requested installed app.')
-            checked=android.checked_plan_input(verb,raw,ui,ci)
+            raw,checked=android.selected_plan_input(verb,raw,ui,ci)
         except ValueError as exc:return p,False,str(exc)
         p.update(operation=op,controlIndex=ci,operationInput=raw)
         state['proposal']=dict(operation=op,controlIndex=ci,operationInput=raw)
@@ -938,13 +939,16 @@ valid navigation action toward that exact destination. Return approve, condition
 controlIndex; operation must match the reviewed proposal.''',check,120)
         ri=review.get('controlIndex')
         if verb not in ('tap','hold') and type(ri) is int and -1<=ri<len(controls):ri=-1
+        elif verb in ('tap','hold') and type(ri) is int and ri>=0:ri=android.canonical_control_index(ui,ri)
         if review.get('approve') is not True or review.get('operation')!=op or ri!=ci:
             return p,False,'Navigation review did not approve the same operation.'
         p['checkedOperation']=op
         if checked is not None:
             p['checkedInput']=checked
-            if verb in android.TOUCH:p['checkedInputView']=ui.get('view')
-        if ci>=0:p['checkedControl']={k:controls[ci][k] for k in ('label','x','y','editable') if k in controls[ci]}
+            if verb in android.TOUCH and ci<0:p['checkedInputView']=ui.get('view')
+        if ci>=0:
+            p['checkedControl']={k:ui['nodes'][ci][k] for k in ('label','x','y','editable','clickable','bounds') if k in ui['nodes'][ci]}
+            p['checkedControl']['package']=ui['package']
         issue=purpose.validate(g,p,list(obs['available']),None)
         return p,not bool(issue),issue or review['condition']
 
@@ -1207,7 +1211,7 @@ def deliberate(config,obs,service,frame,screen=None):
                 # field/ambiguous focus cannot be silently substituted.
                 if len(focused)==1:return focused[0] if ci in (-1,focused[0]) else None
                 return -1 if ci==-1 else None
-            if op in ('phone/tap','phone/hold'):return ci
+            if op in ('phone/tap','phone/hold'):return android.canonical_control_index(ui,ci) if ci>=0 else ci
             # Package destinations and raw swipes are bound by their exact
             # validated inputs, not a coincidental accessibility index.
             if op.startswith('phone/') and android.requires_plan_input(op.split('/',1)[1],-1):return -1
@@ -1284,6 +1288,19 @@ def deliberate(config,obs,service,frame,screen=None):
                         p['operationInput']=raw
                     except ValueError as second:return p,False,str(second)
                 state['selectedOperationSchema']=android.plan_input_schema(verb,ci,ui,raw)
+                # A selected and validated next operation is already an
+                # ordered first step. Recover only an empty list, not missing
+                # owner goals/tests or conflicting prose; the independent
+                # preflight and all World/bridge guards remain unchanged.
+                if (p.get('steps')==[] and p.get('change')=='continue' and p.get('result') in ('proceed','revise')
+                        and (approved_input is not None or verb in ('back','home','recent','delete','enter','type','replace'))):
+                    if ci>=0 and verb in ('tap','hold'):
+                        description=verb.capitalize()+' the visible “'+controls[ci]['label']+'” control'
+                    elif approved_input:
+                        description=verb.capitalize()+' using the selected Android input '+json.dumps(approved_input,ensure_ascii=False)
+                    else:
+                        description=verb.capitalize()+' using the selected Android operation'
+                    p['steps']=[description+'; inspect the actual result.']
                 if recipient and not distinct_now:
                     action_data=approved_input if approved_input is not None else raw
                     if verb in ('tap','hold') and not action_data and ci>=0:action_data={k:controls[ci][k] for k in ('x','y')}
@@ -1353,11 +1370,12 @@ def deliberate(config,obs,service,frame,screen=None):
                 p['checkedOperation']=p['operation']
                 if approved_input is not None:
                     p['checkedInput']=approved_input
-                    if p['operation'].split('/',1)[1] in android.TOUCH:
+                    if p['operation'].split('/',1)[1] in android.TOUCH and p['controlIndex']<0:
                         p['checkedInputView']=ui.get('view')
                 if p['controlIndex']>=0:
-                    n=controls[p['controlIndex']]
-                    p['checkedControl']={k:n[k] for k in ('label','x','y','editable') if k in n}
+                    n=ui['nodes'][p['controlIndex']]
+                    p['checkedControl']={k:n[k] for k in ('label','x','y','editable','clickable','bounds') if k in n}
+                    p['checkedControl']['package']=ui['package']
         if review['approve'] is True and g.get('incoming') and p.get('later'):
             mapping=purpose.scoped_owner_clauses(g['incoming'],p)
             if not mapping:return p,False,'Each independent requested outcome must cite its own exact owner clause.'
@@ -1639,7 +1657,9 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
                 if plan.get('checkedControl') and verb in ('tap','hold'):
                     data=android.clean_input(verb,plan['checkedInput'],ui)
                     hit=android.reviewed_control(ui,verb,data)
-                    if not hit or any(hit.get(k)!=v for k,v in plan['checkedControl'].items()):
+                    binding=plan['checkedControl']
+                    if (not hit or (binding.get('package') and binding['package']!=ui.get('package'))
+                            or any(hit.get(k)!=v for k,v in binding.items() if k!='package')):
                         raise ValueError('The reviewed visible control changed. Replan.')
                 else:data=android.checked_plan_input(verb,plan['checkedInput'],ui)
                 if data!=plan['checkedInput']:
@@ -1930,9 +1950,11 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
             decision=android.model_action(decision)
         purpose.checked_operation(plan,decision.get('action'),decision.get('target'))
         if plan.get('checkedControl') and action=='phone':
-            hit=android.reviewed_control(observation.get('android') or {},decision.get('target'),decision.get('input') or {})
+            ui=observation.get('android') or {}
+            hit=android.reviewed_control(ui,decision.get('target'),decision.get('input') or {})
             expected=plan['checkedControl']
-            if not hit or any(hit.get(k)!=v for k,v in expected.items()):
+            if (not hit or (expected.get('package') and expected['package']!=ui.get('package'))
+                    or any(hit.get(k)!=v for k,v in expected.items() if k!='package')):
                 raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
         if action=='text' and service:
             decision['text']=check_message(instance,headers,service,plan,original_task,'',decision['text'])

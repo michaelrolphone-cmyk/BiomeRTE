@@ -459,6 +459,80 @@ class GeneralAndroid(unittest.TestCase):
             changed=screen(pkg,[node('Thread',80),node('Draft',800,True,True),node('Different control',850,x=930)])
             with self.assertRaises(ValueError):brain.choose(cfg,dict(obs,android=changed),screen=b'frame')
 
+    def test_duplicate_visible_label_is_bound_to_unique_clickable_parent(self):
+        # Two unrelated apps with the same accessibility-tree pattern.
+        for pkg,label in (("org.example.chat","Messages"),("org.example.calendar","Events")):
+            parent=dict(node(label,930,x=700),clickable=True,bounds=[600,897,800,962])
+            child=node(label,944,x=700)
+            different=dict(node("Other",930,x=900),clickable=True,bounds=[800,897,1000,962])
+            u=screen(pkg,[parent,child,different])
+            self.assertEqual(android.canonical_control_index(u,1),0)
+            for index in (0,1):
+                raw,bound=android.selected_plan_input("tap",{"x":700,"y":944},u,index)
+                self.assertEqual(raw,{})
+                self.assertEqual(bound,{"x":700,"y":930})
+            with self.assertRaises(ValueError):
+                android.selected_plan_input("tap",{"x":900,"y":930},u,0)
+            # Same text elsewhere is not the same target.
+            other_child=node(label,944,x=900)
+            ambiguous=screen(pkg,[parent,child,different,other_child])
+            self.assertEqual(android.canonical_control_index(ambiguous,3),3)
+            with self.assertRaises(ValueError):
+                android.selected_plan_input("tap",{"x":900,"y":944},ambiguous,0)
+            # A child inside overlapping actionable regions is ambiguous:
+            # no cross-control or submit authority is gained.
+            overlay=dict(node("Send",944,x=710),clickable=True,bounds=[690,938,740,953])
+            conflict=screen(pkg,[parent,child,overlay])
+            self.assertEqual(android.canonical_control_index(conflict,1),1)
+            with self.assertRaises(ValueError):
+                android.selected_plan_input("tap",{"x":700,"y":944},conflict,0)
+            # Native accessible layouts may expose a full-screen clickable
+            # canvas behind a smaller navigation control. Its center is
+            # elsewhere; it must not invalidate the uniquely nested control.
+            canvas=dict(node("Content canvas",481,x=500),clickable=True,bounds=[0,0,1000,962])
+            nested=screen(pkg,[parent,child,canvas])
+            self.assertEqual(android.canonical_control_index(nested,1),0)
+            self.assertEqual(android.selected_plan_input("tap",{"x":700,"y":944},nested,0)[1],
+                             {"x":700,"y":930})
+
+    def test_empty_prose_list_uses_only_validated_structured_action(self):
+        pkg="org.example.chat";goal="Reply to your friend"
+        g=dict(purpose.fresh(),goal=goal,ids=[7],instructions=[goal],
+               assignment=dict(goal=goal,ids=[7]),tests=["Verified delivered reply"])
+        parent=dict(node("Messages",930,x=700),clickable=True,bounds=[600,897,800,962])
+        child=node("Messages",944,x=700)
+        other=dict(node("Profile",930,x=900),clickable=True,bounds=[800,897,1000,962])
+        u=screen(pkg,[parent,child,other]);u["view"]="old"
+        task=dict(request=7,status="active",mode="general",requestText=goal)
+        obs=dict(purpose=g,available=dict(phone=["tap","back"]),phoneTask=task,android=u,
+                 phoneHeld=True,ownerReadThrough=7)
+        cfg=dict(model="local",slot=False,vision=False,personality="")
+        proposal=dict(change="continue",goal=goal,tests=["Verified delivered reply"],steps=[],checks=[],
+                      result="proceed",gap="",next="phone",operation="phone/tap",controlIndex=0,
+                      operationInput={"x":700,"y":944})
+        review=dict(approve=True,condition="Navigate to Messages",operation="phone/tap",controlIndex=1)
+        with patch.object(brain,"_complete",side_effect=[proposal.copy(),review]):
+            p,ok,reason=brain.deliberate(cfg,obs,None,None)
+        self.assertTrue(ok,reason);self.assertEqual(p["controlIndex"],0)
+        self.assertIn("Messages",p["steps"][0]);self.assertEqual(p["checkedInput"],{"x":700,"y":930})
+        self.assertEqual(p["operationInput"],{});self.assertNotIn("checkedInputView",p)
+        s=dict(purpose=g,phoneTask=task);purpose.apply(s,p,reason,1)
+        self.assertEqual(s["purpose"]["assignment"]["goal"],goal)
+        # An unrelated frame may animate while the named control remains
+        # at exactly the verified position and package.
+        changed=dict(u,view="new")
+        with patch.object(brain,"_complete",side_effect=AssertionError("already reviewed")):
+            actual=brain.choose(cfg,dict(obs,purpose=s["purpose"],android=changed))
+        self.assertEqual(actual["input"],{"x":700,"y":930})
+        # Changed target identity, package, or a raw coordinate must not be
+        # treated as the reviewed named control.
+        wrong=dict(changed,package="org.example.other")
+        with self.assertRaises(ValueError):brain.choose(cfg,dict(obs,purpose=s["purpose"],android=wrong))
+        other_review=dict(review,controlIndex=2)
+        with patch.object(brain,"_complete",side_effect=[proposal.copy(),other_review]):
+            _,ok,_=brain.deliberate(cfg,obs,None,None)
+        self.assertFalse(ok)
+
     def test_selected_focus_and_keyboard_use_exact_operation_contract(self):
         for pkg in ('org.example.chat','org.example.notes'):
             g=dict(purpose.fresh(),goal='Reply',ids=[7],instructions=['Reply'],assignment=dict(goal='Reply',ids=[7]),tests=['Actual reply'])
