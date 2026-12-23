@@ -33,7 +33,7 @@
     "appearance_rig.mjs": "ad647f4fc7b1929f7af3a47dc4ed984afc8f159781dc3c32b71168fb6baeedd7",
     "away.py": "0c5353c274b89e0953f8df19ca47a1e78f41b8e45fecf0131d3bb5c9af25d7b1",
     "biome_cycle.py": "cc347073803cdd0c32fa44353ab945820013b0d21768d981660007e4b86caaf7",
-    "brain.py": "86eac4d4442df6f9204044d561df89d9977a557497dd5721aae6892451a35127",
+    "brain.py": "9d36f97c50c36adb16da39e38c56be689d443ddd074dca8289930680c4d9387a",
     "browser_page.py": "4450466f8e11f3086bf0941e88951f7045443ad4e9ff45849bdb619c61ce8f7d",
     "camera_roll.py": "7b841a00afcdee8612798138eb8fe9e233ec6312e39f68aca55a2fc07d74d6a9",
     "chin.js": "546ee1ea5ed24591afe72c85051fafb5173d3455a8585b3fc33eb3f08042d1ea",
@@ -68,17 +68,17 @@
     "package.json": "fcf65659a88cf7e67031934245d2637ca4e293fae83fea1eb733bbfc28693700",
     "performance.py": "cb53bbfbdc14ff3974bf94bd385308f6bc441d86ddf13408632bd5739ccdd607",
     "phone_album.py": "eefd3dd3f74f6be4ab5dc34136968203a6000826610fb55a751a035a3322e498",
-    "phone_control.py": "c2507e540c37ab99257e05a333773218453ee9d2daec314a74f1d1a5c818eaf2",
+    "phone_control.py": "abb63ba70fb8ce156f0fecbd6bab836995d89c7e86a5c09d87ba66b8462d2218",
     "phone_navigation.py": "6a4ca92d1c4c63d16ba9974613cdaf5d6e77eb39f67b36afb67a0e81bbc92592",
-    "phone_tasks.py": "c396b7df2d8e4674a520ddce9a8d3256536e606e315e22fd8d48c2dc1c2de876",
+    "phone_tasks.py": "b5f3f4a82e8059ab7b254cd48872ee68e13dd04a18724d388ab0fc4f6eedc562",
     "play_setup.py": "b4c5c55e3fd193cffb771f107b85a524df0c641fe8fa4fc7fab9ae21730780bb",
     "portrait_face.js": "b94db4206e7fa52228eb26b00fdb16b4dd1a35f15fc148a4d0b53e52ba9944c1",
     "prepare_portrait.py": "63ab592820794fcc8121b50499ec7696581e6a9f7b52aa1c97ac8125945878e9",
-    "purpose.py": "27a957a47287a28e58af1c4b69f4c569b1679033149c56e5c455de33a7f2c8d5",
+    "purpose.py": "117a686ec749a4d137a1fd96631826f53275e6ce7c282f74a1a940ad34ce421d",
     "repertoire.py": "179a72ad971bb1eb65e24eff8e4a2bea0bca92f56200a6c895c764c9b4e3f490",
     "resident.bpmn": "fdb801f242baf0275586fe4a979cded1a729d6eb4f4137c8fc979af42a6c6817",
     "resident_feed.py": "499e32e7eee023dbc389ca9874280f1188e2ee501ff944b25a6e38b2f4778240",
-    "resident_reset.py": "47cc23e53d2ea959382750d6bfe7bd09c10b3551a3ef2d8477bd04786bf410d0",
+    "resident_reset.py": "15d69410faab4aeb97c3376d555b35cb54d8baa358ee31ed4ebb6d693f560644",
     "ring_light.py": "27276a02215ecbec2606d771e41136e095699e86bd43a38a902862682dcbbdb7",
     "room_paths.py": "6cdc6cee7fb3618ecdd1f778a13b051e10e7d6effd3fe0da1669d6a17cf510a9",
     "room_style.py": "9e04b42bd43c4366c8678d36c18abba86a254ce472c866a7f207ebe6df240978",
@@ -107,6 +107,6 @@
     "web/optics.js": "9a9e5c142c0adf5f1c8d457c2f73469651c23ebbae29b72c520117b3caeea4b3",
     "web/portrait_hair.js": "25237bf06c718817e33d14eeaea287ff74dd56c9418cd979d5db2775c5f40103",
     "web/room.css": "09663f452447e37335130d1c7905458e28446571de2147558234654cb5960710",
-    "world.py": "ca3f5cef9f4c733712376069eccce1b4c535125bbafc300675cd5d2d67e59592"
+    "world.py": "5bd2c946135fa57b2277a0e30418fb54f90cd5e965908965ece93534157293ff"
   }
 }

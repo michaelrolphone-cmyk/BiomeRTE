@@ -851,6 +851,34 @@ def approval(ui, target, data):
     return ''
 
 
+def resident_effect_safe(ui,target,data):
+    """Capability/security boundary for ordinary resident app interactions.
+
+    The actual device/surface and selected control determine the risk;
+    owner task words, prior goal, and receipt success never control access.
+    """
+    if ui.get('physical') or ui.get('sensitive'):
+        return target in ('back','home')
+    package=ui.get('package','')
+    if package in ('com.android.settings','com.android.permissioncontroller',
+                   'com.google.android.permissioncontroller','com.android.packageinstaller',
+                   'com.google.android.packageinstaller'):
+        return target in ('back','home','recent','open')
+    hit=control(ui,target,data)
+    label=(hit or {}).get('label','')
+    # Actual financial, identity/account, destructive and privileged effects
+    # remain separate from free social, content and navigation choices.
+    protected=re.compile(r"\b(?:buy|purchase|pay|checkout|order|transfer|subscribe|start trial|free trial|"
+                         r"redeem|factory reset|uninstall|delete account|erase|grant|allow|permission|"
+                         r"sign[ -]?up|sign[ -]?in|log[ -]?in|create account|password|payment|call)\b|[$£€¥₹]\s*\d",re.I)
+    if target in ('tap','hold','enter'):
+        if protected.search(label):return False
+        if not hit and target in ('tap','hold'):
+            nearby=[n for n in ui.get('nodes',[]) if abs(n['x']-data['x'])<=145 and abs(n['y']-data['y'])<=48]
+            if any(protected.search(n.get('label','')) for n in nearby):return False
+    return True
+
+
 # Only an already-read owner instruction for this live objective can
 # authorize a step. Never take authority from model input, memory or Web UI.
 EFFECTS = (

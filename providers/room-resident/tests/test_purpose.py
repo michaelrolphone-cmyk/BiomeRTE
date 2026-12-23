@@ -209,12 +209,12 @@ class Purpose(unittest.TestCase):
         self.assertEqual(g['assignment'],assignment)
         self.assertIs(self.w.s['phoneTask'],t)
 
-    def test_reply_gets_a_turn_despite_repeated_rejections(self):
+    def test_resident_can_reply_despite_previous_rejections(self):
         self.w.s['phoneTask']=None
         self.read('Any progress?')
         g=self.w.s['purpose']
         purpose.rejected(self.w.s,dict(action='look'),'Missing evidence')
-        before=json.loads(json.dumps(g))
+        newest=self.w.owner_read()
         svc=self.service
         svc.data=self.folder
         svc.eye_revision=None
@@ -222,22 +222,14 @@ class Purpose(unittest.TestCase):
         svc.stop=fixtures.Mock()
         svc.stop.wait.side_effect=[False,True]
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
-                patch.object(brain,'_complete',side_effect=[dict(text='I finished it.',feedFeedback=''),
-                                                          dict(intent='report',excerpt='Any progress?'),
-                                                          dict(requested_report='assignment',draft_claims_result=True,draft_recipient='owner')]) as infer:
+                patch.object(brain,'_complete',return_value=dict(action='text',target='',intent='Talk honestly',text='I am still exploring.')) as infer:
             brain.loop(svc)
-        self.assertEqual(infer.call_count,3)
-        evidence=json.loads(infer.call_args_list[2].args[0]['messages'][1]['content'])
-        self.assertNotIn('confirmedResults',evidence)
-        self.assertEqual(evidence['draft'],'I finished it.')
+        self.assertEqual(infer.call_count,1)
         a=self.w.s['activity']
-        self.assertEqual(a['text'],'I haven’t verified the result yet.')
+        self.assertEqual(a['text'],'I am still exploring.')
         self.assertEqual(a['action'],'text')
-        self.now+=5
-        self.w.phone(self.now)
-        self.w.ack(dict(id=a['id'],ok=True,text=a['text']),self.now)
-        self.assertEqual(before,g)
-        self.assertFalse(brain.reply_due(self.w.observe(self.now)))
+        self.assertIn(newest,self.w.s['residentMind']['ownerInputs'])
+        self.assertEqual(g['verified'],{})
 
     def test_clarification_preserves_controller_and_discards_obsolete_preview(self):
         t=self.assign()
@@ -266,7 +258,7 @@ class Purpose(unittest.TestCase):
         self.assertEqual(call.call_count,3)
         self.assertIsNone(purpose.owner_report(obs['purpose'],dict(report,speechAct='instruction',more=False)))
 
-    def test_rejected_plan_never_reaches_actuator(self):
+    def test_resident_receives_physical_failure_without_plan_preflight(self):
         self.w.s['phoneTask']=None
         self.read('Let’s do something for balance. Do not reply.')
         svc=self.service
@@ -276,11 +268,11 @@ class Purpose(unittest.TestCase):
         svc.stop=fixtures.Mock()
         svc.stop.wait.side_effect=[False,True]
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
-                patch.object(brain,'_complete',side_effect=[self.proposal(),dict(approve=False,condition='Obstruction')]) as infer:
+                patch.object(brain,'_complete',return_value=dict(action='walk',target='not a real place',intent='Explore',text='')) as infer:
             brain.loop(svc)
-        self.assertEqual(infer.call_count,2)
+        self.assertEqual(infer.call_count,1)
         self.assertIsNone(self.w.s['activity'])
-        self.assertEqual(self.w.s['purpose']['gap'],'Obstruction')
+        self.assertEqual(self.w.s['residentMind']['observations'][-1]['confidence'],'observed failure')
         svc.cycle.record.assert_not_called()
 
     def test_physical_routine_does_not_grant_device_control(self):

@@ -32,7 +32,7 @@ def clear_history(data):
             db.execute('DELETE FROM ' + name)
             if db.execute('SELECT 1 FROM ' + name + ' LIMIT 1').fetchone():
                 raise RuntimeError('Reset verification failed')
-        for key in ('lastStarted', 'lastOutcome', 'phoneTask', 'photoSource', 'pendingReview'):
+        for key in ('lastStarted', 'lastOutcome', 'phoneTask', 'photoSource', 'pendingReview', 'residentMind', 'residentSubmissionHistory'):
             state.pop(key, None)
         state.update(activity=None, readThrough=0, intent='', last='', turns=0,
                      photoId=None, graspSkills={}, repertoire={}, time=time.time())
@@ -115,6 +115,7 @@ def start_workers(app, run, brain):
                         return
                     delay = min(60, delay * 2)
         if not app.stop.is_set():
+            app.world.autonomous_resident=True
             gate.set()
             brain.loop(app)
     return run(shortcuts), run(ready)

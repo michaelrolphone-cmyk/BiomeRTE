@@ -1,0 +1,86 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import brain
+import phone_control as android
+import phone_tasks as tasks
+import purpose
+from world import World
+
+def node(label,x=500,y=500,**kw):
+    return dict(label=label,x=x,y=y,**kw)
+
+class OpenResident(unittest.TestCase):
+    def setUp(self):
+        d=tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.w=World(Path(d.name)/'room.sqlite',0,portrait=True)
+        self.addCleanup(self.w.db.close)
+        self.w.autonomous_resident=True
+        self.w.s['phoneHeld']=True
+        self.now=2
+        self.screen('org.example.social',node('Like',700,800,clickable=True),node('Feed',200,900))
+        g=dict(purpose.fresh(),goal='Make friends',assignment=dict(goal='Make friends',ids=[1]),ids=[1],
+               scheduler=dict(exclusive=True),phase='plan',requiredEffects={'message':'make friends'})
+        self.w.s['purpose']=g
+        self.w.s['phoneTask']=dict(tasks.fresh(self.now,'Old message',package='org.example.social',request=1),mode='general',directed=True,
+            pendingSubmission=dict(operation='old-send',key='old-hash',request=1,package='org.example.social'),
+            uncertainSubmission=dict(key='old-hash',package='org.example.social'))
+    def screen(self,pkg,*nodes,**extra):
+        self.now+=2
+        self.ui=dict(view=format(self.now,'064x'),device='play',apps=['org.example.social','org.example.art',android.ROOM],
+                     package=pkg,internet=True,nodes=list(nodes),canReplace=True,**extra)
+        self.assertIsNone(self.w.handset(self.ui,self.now)['command'])
+    def test_all_real_room_and_app_choices_available_despite_active_goal_and_pending(self):
+        o=self.w.observe(self.now)
+        self.assertIn('phone',o['available'])
+        self.assertIn('walk',o['available'])
+        self.assertIn('pose',o['available'])
+        self.assertIn('memory',o['available'])
+        with patch.object(brain,'_complete',return_value=dict(action='walk',target='bed',intent='Rest and reflect',text='',goals=['Make friends','Rest'])) as infer:
+            d=brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
+        self.assertEqual(infer.call_count,1)
+        body=infer.call_args.args[0]
+        actions=body['response_format']['json_schema']['schema']['properties']['action']['enum']
+        self.assertIn('phone',actions);self.assertIn('pose',actions);self.assertIn('walk',actions)
+        self.assertNotIn('Do not start another goal',body['messages'][0]['content'])
+        self.assertNotIn('approved next step',body['messages'][0]['content'])
+        self.assertEqual(d['action'],'walk')
+        self.w.begin(d,self.now,resident=True)
+        self.assertEqual(self.w.s['activity']['action'],'walk')
+        self.assertTrue(self.w.s['phoneTask']['pendingSubmission'])
+    def test_non_owner_social_action_reaches_real_bridge_and_archives_uncertain_feedback(self):
+        d=dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=700,y=800),intent='I enjoyed that',text='')
+        uid=self.w.begin(d,self.now,resident=True)
+        self.now+=2
+        cmd=self.w.handset(self.ui,self.now)['command']
+        self.assertEqual(cmd['id'],uid)
+        self.assertEqual(cmd['input'],{'x':700,'y':800})
+        self.assertNotIn('pendingSubmission',self.w.s['phoneTask'])
+        self.assertTrue(self.w.s['phoneTask']['residentAutonomous'])
+        self.assertEqual(self.w.s['residentSubmissionHistory'][0]['operation'],'old-send')
+        self.w.ack(dict(id=uid,ok=True),self.now)
+        self.screen('org.example.social',node('Unlike',700,800,clickable=True))
+        self.assertFalse(self.w.s['activity'])
+        self.assertTrue(any(x.get('operation')==uid for x in self.w.s['residentMind']['observations']))
+    def test_owner_messages_and_goals_are_advisory_and_never_destroyed(self):
+        self.w.s['purpose']['incoming']=[2,3]
+        purpose.resident_intake(self.w.s)
+        mind=self.w.s['residentMind']
+        self.assertEqual(mind['ownerInputs'],[2,3])
+        self.assertIn('Make friends',mind['goals'])
+        self.assertEqual(self.w.s['purpose']['assignment']['ids'],[1])
+        self.assertNotIn('checkedOperation',self.w.s['purpose'])
+    def test_real_payment_and_private_device_boundary(self):
+        self.screen('org.example.social',node('Buy now',700,800,clickable=True))
+        with self.assertRaises(ValueError):
+            self.w.begin(dict(action='phone',target='tap',view=self.ui['view'],input=dict(x=700,y=800),intent='Buy',text=''),self.now,resident=True)
+        self.assertFalse(self.w.s['activity'])
+        # Separate content creation/interaction is not an owner-word matching whitelist.
+        for label in ('Send','Post','Follow','Comment','Like'):
+            self.assertTrue(android.resident_effect_safe(dict(package='org.example.social',nodes=[node(label,700,800)],physical=False,sensitive=False),'tap',dict(x=700,y=800)))
+        self.assertFalse(android.resident_effect_safe(dict(package='org.example.art',nodes=[node('Send',700,800)],physical=True,sensitive=False),'tap',dict(x=700,y=800)))
+
+if __name__=='__main__':unittest.main()

@@ -420,7 +420,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -695,17 +695,19 @@ class World:
         goal=self.s.get('purpose') or {}
         reconsider=bool(held and t.get('status') in ('blocked','waiting') and not goal.get('closed')
                         and t.get('request') in goal.get('ids',[]) and tasks.may_generalize(t))
+        autonomous=getattr(self,'autonomous_resident',False)
         if (ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual
-                and (not held or reconsider) and not t.get('proof')):
+                and (autonomous or (not held or reconsider) and not t.get('proof'))):
             a['phone']=android.targets(ui)
         if 'text' in a:
             # Conversation is turn-based. Let the other person reply before
             # a new spontaneous check-in. Incoming messages lift this immediately.
             last=self.db.execute('SELECT sender,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
-            if last and last[0]=='resident' and now-last[1]<self.followup_seconds:
+            if not autonomous and last and last[0]=='resident' and now-last[1]<self.followup_seconds:
                 a.pop('text')
-            if self.latest()>self.s['readThrough']: a.pop('text',None)
-            else: a.pop('read',None)
+            if self.latest()>self.s['readThrough'] and not autonomous: a.pop('text',None)
+            elif self.latest()<=self.s['readThrough']: a.pop('read',None)
+        if autonomous:a.pop('phone_result',None)
         return a
 
     def phone_instruction(self,t):
@@ -817,21 +819,22 @@ class World:
             if cycle: cycle.record(self.s['activity'])
             return dict(ok=True,actionId=uid)
 
-    def begin(self,d,now):
+    def begin(self,d,now,*,resident=False):
         with self.lock,self.db:
             s=self.s
             if s['activity'] or s['paused']: raise ValueError('busy')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
-            purpose.guard(s,d,a)
+            if not resident:purpose.guard(s,d,a)
+            if resident:a['autonomousResident']=True
             g=s.get('purpose') or {}
             current_task=s.get('phoneTask') or {}
-            if a['action']=='memory' and purpose.phone_bound(g,current_task) and current_task.get('mode')=='general':
+            if not resident and a['action']=='memory' and purpose.phone_bound(g,current_task) and current_task.get('mode')=='general':
                 ui=self.device.current(now)
                 memory_screen=tasks.fingerprint(ui) if ui and not ui.get('sensitive') else ''
                 if purpose.recall_blocked(g,current_task,memory_screen):
                     raise ValueError('Observe a changed device result before another memory operation.')
             else:memory_screen=None
-            if a['action']=='phone' and g.get('phase')=='act' and g.get('checkedControl'):
+            if not resident and a['action']=='phone' and g.get('phase')=='act' and g.get('checkedControl'):
                 if not android.matches_reviewed_control(self.device.current(now) or {},a['target'],a['input'],g['checkedControl']):
                     raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
@@ -846,7 +849,21 @@ class World:
                 raise ValueError('take a photo before attaching one')
             if a['action']=='phone_result':
                 tasks.valid_result(s['phoneTask'],d,self.device.current(now))
-            if a['action']=='phone':
+            if a['action']=='phone' and resident:
+                ui=self.device.current(now)
+                if not android.resident_effect_safe(ui,a['target'],a['input']):
+                    raise ValueError('This device control involves a protected account, private screen or financial effect.')
+                # Physical bridge feasibility, not task authorization.
+                purpose.resident_feedback(s,retire_unresolved=True)
+                previous=s.get('phoneTask') or {}
+                if not previous.get('residentAutonomous'):
+                    if previous:s.setdefault('parkedPhoneTasks',[]).append(deepcopy(previous))
+                    s['phoneTask']=tasks.fresh(now,d.get('intent') or 'Explore the phone',package=ui['package'],request=0)
+                task=s['phoneTask']
+                task.update(mode='general',residentAutonomous=True,directed=False,status='active',device=ui['device'],package=ui['package'])
+                a['approval']=''
+                a['duration']=.4 if a['target'] in ('tap','back','home','open','enter') else .7
+            elif a['action']=='phone':
                 task=s.get('phoneTask')
                 if self.latest()>s['readThrough']:raise ValueError('Read the new phone instruction first')
                 ui=self.device.current(now)
@@ -1017,14 +1034,17 @@ class World:
                 general_pending=(old.get('mode')=='general' and purpose.phone_bound(current_goal,old)
                     and not re.match(r'^(?:please )?(?:stop|never mind|nevermind|cancel|resume|continue|try again|keep going)(?:[.! ]|$)',
                                      incoming['body'].casefold().strip()))
-                if not saved and not general_pending and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
+                if not getattr(self,'autonomous_resident',False) and not saved and not general_pending and tasks.request(request_state,incoming['body'],now,self.device.current(now),db=self.db,anchor=anchor):
                     s['phoneTask']=request_state.get('phoneTask')
                     tasks.learn(s.get('phoneTask'),self.vault,now)
         if not error and a.get('correspondence') and a.get('action')=='text' and a.get('dialogueOwnerId'):
             purpose.consume_dialogue(s,a['dialogueOwnerId'])
-        purpose.finished(s,a,error)
+        if a.get('autonomousResident'):
+            purpose.resident_event(s,dict(kind='action result',operation=a['id'],action=a['action'],
+                observation=str(error or s['last'])[:220],confidence='observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
+        else:purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):
-            purpose.observe_phone(s,s.get('phoneTask'))
+            if not a.get('autonomousResident'):purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
         if not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
@@ -1238,7 +1258,7 @@ class World:
             self.tick(now)
             dev=self.device
             dev.update(data,now)
-            resident_feed.restore_assignment(self,now)
+            if not getattr(self,'autonomous_resident',False):resident_feed.restore_assignment(self,now)
             a=self.s['activity']
             t=self.s.get('phoneTask')
             stale=(t and t['status']=='blocked' and
@@ -1270,14 +1290,19 @@ class World:
                          and t.get('device')=='play' and not dev.manual
                          and tiktok.feed.panel_option(t.get('routine') or {},dev.ui))
             if (not self.s['paused'] and (not a or a.get('directRoom') or a['action'] not in PHONE|{'phone_result'})
-                    and self.latest()==self.s['readThrough'] and not considering and tasks.inspect(t,dev.ui,now)):
+                    and (getattr(self,'autonomous_resident',False) or self.latest()==self.s['readThrough']) and not considering and tasks.inspect(t,dev.ui,now)):
                 if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
                     self.finish(now)
                 if t.get('residentChoice') and t['status']=='done':
                     # A delayed observation after a lost receipt must settle
                     # through the same ledger and resume the suspended work.
                     resident_feed.advance(self,t,now,t['step'])
-                purpose.observe_phone(self.s,t)
+                if t and t.get('residentAutonomous'):
+                    purpose.resident_feedback(self.s)
+                    if t.get('lastObservedChange'):
+                        change=t['lastObservedChange']
+                        purpose.resident_event(self.s,dict(kind='device result',operation=change.get('operation'),observation=t.get('step','Screen changed'),confidence='observed',at=now))
+                else:purpose.observe_phone(self.s,t)
                 tasks.learn(t,self.vault,now)
                 self.persist()
             if self.s['paused']:
@@ -1429,6 +1454,9 @@ class World:
             p['recent']=[r[0] for r in self.db.execute('SELECT note FROM journal ORDER BY id DESC LIMIT 14')][::-1]
             p['conversation']=self.thread(True)[-16:]
             p['ownerReadThrough']=self.owner_read()
+            if getattr(self,'autonomous_resident',False):
+                ids=(self.s.get('residentMind') or {}).get('ownerInputs',[])[-8:]
+                p['ownerInputHistory']=[dict(id=i,text=r[0]) for i in ids for r in self.db.execute("SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
             goal=purpose.context(self)
             if goal and not p['unread']:p['purpose']=goal
             task=self.s.get('phoneTask') or {}

@@ -1477,3 +1477,42 @@ def apply(s,p,condition,now,book=None):
         experience(book,g,'revised',now)
     if ids or p['result']=='revise':
         remember(book,g,now,'revised' if p['result']=='revise' else 'planned')
+
+
+def resident_event(s,event):
+    mind=s.setdefault('residentMind',{})
+    events=mind.setdefault('observations',[])
+    if event.get('operation') and any(e.get('operation')==event['operation'] and e.get('kind')==event.get('kind') for e in events):return
+    events.append(deepcopy(event))
+    del events[:-24]
+
+
+def resident_intake(s):
+    g=s.get('purpose') or {};mind=s.setdefault('residentMind',{})
+    if 'goals' not in mind:
+        mind['goals']=[x for x in [g.get('goal'),*(a.get('goal') for a in g.get('later',[]))] if x]
+    # Retain actual acknowledged identifiers; their text stays in messages.
+    # Taking notice of an owner message is not an action transaction.
+    if g.get('incoming'):
+        ids=mind.setdefault('ownerInputs',[])
+        ids.extend(i for i in g['incoming'] if i not in ids)
+        g['incoming']=[]
+    for key in ('opportunity','checkedOperation','checkedControl','checkedInput','checkedInputView','recoveryVerb','steps','checks','condition'):
+        g.pop(key,None)
+    if g and not g.get('closed'):g['phase']='plan'
+
+
+def resident_feedback(s,*,retire_unresolved=False):
+    t=s.get('phoneTask') or {};pending=t.get('pendingSubmission')
+    if pending and (pending.get('cleared') and pending.get('newLabel') or retire_unresolved):
+        observed=bool(pending.get('cleared') and pending.get('newLabel'))
+        resident_event(s,dict(kind='submission',operation=pending.get('operation'),package=pending.get('package'),
+            observation='Editor cleared and exact text appeared as a new noneditable label' if observed else 'Submission outcome remains uncertain',
+            confidence='likely' if observed else 'unknown'))
+        history=s.setdefault('residentSubmissionHistory',[])
+        if not any(x.get('operation')==pending.get('operation') for x in history):
+            history.append(deepcopy(pending))
+        t.pop('pendingSubmission',None);t.pop('uncertainSubmission',None)
+    if retire_unresolved and t.get('proof'):
+        proof=t.pop('proof')
+        resident_event(s,dict(kind='input',operation=proof.get('id'),observation='Input acknowledged; subsequent result not yet established',confidence='unknown'))

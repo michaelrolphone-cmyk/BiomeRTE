@@ -896,6 +896,8 @@ def finish(s,a,now,error):
             if patch.get('seen') or patch.get('typed') or patch.get('advanced'):
                 t.pop('retryCount',None)
     if error:
+        if t.get('residentAutonomous'):
+            update(t,now,'active','Device response: '+str(error)[:120]);return True
         if a.get('issued') or a.get('approval') or error.startswith('paused'):
             if a.get('issued') and a.get('inputKey') and verb in ('tap','enter','type','replace','install'):
                 t['uncertainInput']=a['inputKey']
@@ -933,7 +935,23 @@ def play_signin(ui):
 
 def inspect(t,ui,now):
     """Return True only when durable progress changes. Never dispatch from a poll."""
-    if not t or t['status'] not in ('active','blocked'):return False
+    if not t:return False
+    if t.get('residentAutonomous'):
+        # Read-back is a sensory observation, not a retry scheduler. The
+        # next action remains the resident's choice even without a match.
+        if ui.get('blocked') or ui.get('sensitive'):return False
+        proof=t.get('proof')
+        if not proof:return refresh_submission(t,ui)
+        view=fingerprint(ui);same=view==proof['before']
+        if same and now-proof['at']<.8:return False
+        inspect_observation(t,proof,ui)
+        t['lastObservedChange']=dict(operation=proof['id'],before=proof['before'],after=view)
+        t.pop('proof',None)
+        updated=proof['verb']+(' · no visible change' if same else ' · screen changed')+' · '+ui['package']
+        update(t,now,'active',updated)
+        t['history']=(t['history']+[updated])[-6:]
+        return True
+    if t['status'] not in ('active','blocked'):return False
     if t.get('device') and ui.get('device') and t['device']!=ui['device']:
         if t['status']=='blocked':return False
         block(t,now,'The phone changed. Verify the new device before resuming.')
