@@ -3,6 +3,7 @@ from copy import deepcopy
 import camera_roll
 import hashlib
 import json
+import re
 
 GUIDE = """
 Build real friendships through shared interests and mutual conversation. Learn from past
@@ -391,6 +392,45 @@ def bind_itinerary_destination(s,db,package,app_source_id,app_clause,expected_la
     return True
 
 
+def bind_itinerary_recipients(s,db,specs,expected_latest,now,expected_pending=()):
+    # Attach destination identity without replacing the assignment, tests,
+    # queue order, receipts or controller. Exact owner clauses and an
+    # independently observed thread are required by the maintenance caller.
+    from phone_tasks import label_hash
+    g=s.get('purpose') or {};t=s.get('phoneTask') or {}
+    newest=db.execute("SELECT max(id) FROM messages WHERE sender='owner'").fetchone()[0]
+    if (newest!=expected_latest or s.get('readThrough',0)<newest or tuple(g.get('incoming',[]))!=tuple(expected_pending)
+            or s.get('activity') or any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission'))):
+        raise ValueError('Owner instruction or live operation changed')
+    changes=[]
+    for spec in specs:
+        ident=spec['source_id'];clause=spec['clause']
+        row=db.execute("SELECT body FROM messages WHERE id=? AND sender='owner'",(ident,)).fetchone()
+        matches=[x for x in [g,*g.get('later',[])] if x.get('assignment',{}).get('goal')==clause
+                 and ident in x.get('assignment',{}).get('ids',[])]
+        if not row or clause not in row[0] or len(matches)!=1:raise ValueError('Recipient must cite an exact existing owner assignment')
+        item=matches[0];package=item.get('targetPackage')
+        if not package or spec.get('package')!=package:raise ValueError('Recipient app does not match assignment')
+        scope=dict(package=package,mode=spec['mode'],source_id=ident,clause=clause,
+                   evidence=spec.get('evidence',''),observedAt=now)
+        if scope['mode']=='exact':
+            if not spec.get('label') or not spec.get('evidence'):raise ValueError('Exact recipient requires observed identity')
+            scope.update(label=spec['label'],thread=label_hash(spec['label']))
+        elif scope['mode']=='distinct':
+            exclusions=spec.get('exclude') or []
+            if not exclusions or not spec.get('evidence'):raise ValueError('Distinct recipient needs observed exclusions')
+            scope['exclude']=[dict(label=x,thread=label_hash(x)) for x in exclusions if x]
+            if not scope['exclude']:raise ValueError('Missing excluded recipient')
+        else:raise ValueError('Unknown recipient scope')
+        changes.append((item,scope))
+    for item,scope in changes:
+        item['recipientScope']=scope
+        if item is g:
+            t['recipientScope']=deepcopy(scope)
+            if not g.get('incoming'):clear_proposal(g)
+    return True
+
+
 def activate_scheduled(s,g,now):
     q=g.get('scheduler') or {}
     q.update(turnStarted=now,lastStarted=now,personalWindow=True)
@@ -403,6 +443,7 @@ def activate_scheduled(s,g,now):
         t=phone_fresh(now,g['goal'],package=g.get('targetPackage',''),request=g['ids'][-1])
         t.update(mode='general',directed=True,authorityIds=g['ids'].copy(),assignmentKey=assignment_key(g),
                  device=old.get('device',''),effectAuthority=g.get('effectAuthority',{}).copy())
+        if g.get('recipientScope'):t['recipientScope']=deepcopy(g['recipientScope'])
         prior=old.get('draftObservation') or old.get('composerBinding') or old.get('foreignComposer')
         if prior:t['foreignComposer']={k:prior[k] for k in ('package','key','composerAnchors','anchors') if k in prior}
         s['phoneTask']=t
@@ -747,6 +788,9 @@ def outcome(s,kind,verified,*,source='',target='',operation=''):
     # Only a consumer of an observed result can write an effect. Keep no
     # screen content, handles or message bodies in the decision ledger.
     g=s.get('purpose')
+    recipient=(g or {}).get('recipientScope')
+    if kind=='message' and recipient and (not recipient.get('thread') or recipient['thread']!=target):
+        verified=False
     if g and (operation or target):
         receipts=g.setdefault('receipts',[])
         key=hashlib.sha256(json.dumps([source,target,kind,operation]).encode()).hexdigest()
@@ -979,6 +1023,17 @@ def remember(book,g,now,event):
                  ' | '+detail[:90])[:350],now)
 
 
+def explicitly_named_recipient(prior,owner_clause,source_id):
+    # An owner's exact explicit name can refer to an already observed
+    # recipient across a new assignment, rather than inheriting whichever
+    # conversation happens to be foreground. Case/punctuation are not identity.
+    if not owner_clause or not prior.get('thread') or not prior.get('label'):return None
+    name=prior['label'].strip()
+    if not re.search(r'(?<![\w])'+re.escape(name)+r'(?![\w])',owner_clause,re.I):return None
+    scope=deepcopy(prior);scope.update(mode='exact',source_id=source_id,clause=owner_clause)
+    return scope
+
+
 def apply(s,p,condition,now,book=None):
     g=s['purpose']
     change=p['change']
@@ -992,6 +1047,8 @@ def apply(s,p,condition,now,book=None):
     g.pop('rejections',None)
     g.pop('ownerConfirmedIntake',None)
     ids=g['incoming']
+    prior_recipient=deepcopy(g.get('recipientScope') or {})
+    prior_app_context=deepcopy(g.get('targetAppContext') or {})
     targets={str(i):g['targets'][str(i)] for i in ids if str(i) in g.get('targets',{})}
     t=s.get('phoneTask') or {}
     if change in ('cancel','replace','interrupt') and t and not t.get('viewer'):
@@ -1085,6 +1142,13 @@ def apply(s,p,condition,now,book=None):
     if not g.get('assignment'):
         g['assignment']=dict(goal=g.get('goal') or p['goal'],ids=g['ids'].copy())
     g['goal']=g['assignment']['goal']
+    if ids and change in ('replace','interrupt','refine'):
+        explicit=explicitly_named_recipient(prior_recipient,p.get('goal',''),ids[-1])
+        if explicit:
+            g['recipientScope']=explicit
+            g['targetPackage']=explicit['package']
+            if prior_app_context:g['targetAppContext']=prior_app_context
+            if t.get('request') in ids:t['recipientScope']=deepcopy(explicit)
     if t.get('status')=='active' and p['next'] in ('phone','phone_result','device_routine','feed_choice'):
         # Start the controller's idle window at handoff, not at intake.
         t['updated']=now

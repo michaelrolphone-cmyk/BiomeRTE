@@ -584,6 +584,51 @@ def conversation_identity(ui,observation):
     return title if title in composer_anchors(ui) else None
 
 
+def recipient_context(scope,ui,observation):
+    if not scope:return None
+    identity=conversation_identity(ui or {},observation)
+    label=(observation or {}).get('thread','') if identity else ''
+    status='unverified'
+    if identity and (ui or {}).get('package')==scope.get('package'):
+        if scope.get('thread'):
+            status='matched' if identity==scope['thread'] else 'wrong'
+        elif scope.get('mode')=='distinct':
+            status='excluded' if identity in {x['thread'] for x in scope.get('exclude',[])} else 'candidate'
+    return dict(status=status,mode=scope.get('mode'),label=scope.get('label',''),
+                exclude=[x['label'] for x in scope.get('exclude',[])],
+                actualLabel=label,identity=identity,clause=scope.get('clause',''),
+                instruction='A visible thread is not the requested recipient unless independently bound. Navigate to and verify the intended recipient before composing, not an older or excluded thread.')
+
+
+def recipient_guard(scope,ui,observation,verb,data):
+    context=recipient_context(scope,ui,observation)
+    if not context or context['status']=='matched':return ''
+    if verb in ('type','replace','delete','enter','compose'):
+        return 'Recipient not verified for this assignment. Navigate to the intended conversation before editing or sending.'
+    if verb in ('tap','hold') and (ui or {}).get('package')==scope.get('package'):
+        if not isinstance(data,dict) or not all(k in data for k in ('x','y')):
+            return 'A navigation gesture needs a verified visible control or exact coordinates.'
+        hit=android.reviewed_control(ui,verb,data)
+        field=draft_editor(ui)
+        if hit and (hit.get('editable') or android.CONFIRM.search(hit.get('label',''))):
+            return 'Recipient mismatch. Do not focus an unrelated composer or submit an interaction.'
+        if field and not hit and (android.inside_control(field,data) or abs(field['y']-data['y'])<125):
+            return 'Unidentified control near an unrelated composer; navigate away instead.'
+    return ''
+
+
+def candidate_recipient(scope,ui,observation):
+    context=recipient_context(scope,ui,observation)
+    if not context or context['status']!='candidate':return None
+    # Only independently labelled actual incoming turns are candidate
+    # evidence. An old header, thumbnail title, timestamp, own text or
+    # unresolved author cannot establish a different recipient.
+    turns=[i for i in (observation or {}).get('items',[]) if i.get('region')=='timeline'
+           and i.get('author')=='other' and i.get('kind') in ('text','sticker','image')
+           and i.get('content','').strip() and i.get('attribution')=='visual_inference']
+    return dict(context=context,turns=turns) if turns else None
+
+
 def same_submission_thread(pending,ui):
     if not ui or ui.get('sensitive') or ui.get('physical') or pending.get('package')!=ui.get('package'):return False
     if pending.get('surface') and pending['surface']!=ui.get('surface'):return False

@@ -449,16 +449,46 @@ class GeneralAndroid(unittest.TestCase):
             state=dict(purpose=g,phoneTask=task);purpose.apply(state,p,c,1)
             self.assertEqual(state['purpose']['checkedOperation'],'phone/tap')
             obs['purpose']=state['purpose']
-            # Even if the small model violates constrained JSON, no unrelated
-            # typing, action substitution, or tap of another control executes.
-            for invalid in (dict(action='phone',target='type',text='I',intent='Type'),
-                            dict(action='phone',target='tap',text='',intent='Tap other',input=dict(x=300,y=80))):
-                with patch.object(brain,'_complete',return_value=invalid),self.assertRaises(ValueError):
-                    brain.choose(cfg,obs,screen=b'frame')
-            actual=dict(action='phone',target='tap',text='',intent='Tap',input=dict(x=930,y=850))
-            with patch.object(brain,'_complete',return_value=actual) as call:
-                self.assertEqual(brain.choose(cfg,obs,screen=b'frame'),actual)
-            self.assertEqual(call.call_args.args[0]['response_format']['json_schema']['schema']['properties']['target']['enum'],['tap'])
+            # The exact reviewed named control is now the bound actuator
+            # input. No third model call can substitute text or another tap.
+            with patch.object(brain,'_complete',return_value=dict(action='phone',target='type',text='Bad')) as call:
+                actual=brain.choose(cfg,obs,screen=b'frame')
+            call.assert_not_called()
+            self.assertEqual((actual['action'],actual['target'],actual['input']),('phone','tap',dict(x=930,y=850)))
+            self.assertEqual(state['purpose']['checkedInput'],dict(x=930,y=850))
+            changed=screen(pkg,[node('Thread',80),node('Draft',800,True,True),node('Different control',850,x=930)])
+            with self.assertRaises(ValueError):brain.choose(cfg,dict(obs,android=changed),screen=b'frame')
+
+    def test_selected_focus_and_keyboard_use_exact_operation_contract(self):
+        for pkg in ('org.example.chat','org.example.notes'):
+            g=dict(purpose.fresh(),goal='Reply',ids=[7],instructions=['Reply'],assignment=dict(goal='Reply',ids=[7]),tests=['Actual reply'])
+            u=screen(pkg,[node('Thread',80),node('Message...',800,True,False)])
+            task=dict(request=7,status='active',mode='general',requestText='Reply')
+            obs=dict(purpose=g,available=dict(phone=['tap','type','back']),phoneTask=task,android=u,phoneHeld=True,ownerReadThrough=7)
+            cfg=dict(model='local',slot=False,vision=False,personality='')
+            proposal=dict(change='continue',goal='Reply',steps=['Focus editor'],tests=['Actual reply'],checks=[],
+                          result='proceed',gap='',next='phone',operation='phone/tap',controlIndex=1,
+                          operationInput={'text':'Draft for later'})
+            review=dict(approve=True,condition='Focus editor',operation='phone/tap',controlIndex=1)
+            with patch.object(brain,'_complete',side_effect=[proposal,review]) as model:
+                p,ok,reason=brain.deliberate(cfg,obs,None,None)
+                inspected=json.loads(model.call_args_list[-1].args[0]['messages'][1]['content'])
+                self.assertEqual(inspected['proposal']['operationInput'],{})
+                self.assertEqual(inspected['selectedOperationSchema']['properties'],{})
+            self.assertTrue(ok,reason)
+            self.assertEqual(p['checkedInput'],{'x':300,'y':800})
+            self.assertNotIn('text',p['checkedInput'])
+            state=dict(purpose=g,phoneTask=task);purpose.apply(state,p,reason,1)
+            with patch.object(brain,'_complete') as model:
+                decision=brain.choose(cfg,dict(obs,purpose=state['purpose']))
+                model.assert_not_called()
+            self.assertEqual(decision['input'],{'x':300,'y':800})
+            self.assertEqual(decision['target'],'tap')
+            # Unrelated text is never an input for an unlabelled gesture,
+            # nor for the selected installed app destination.
+            with self.assertRaises(ValueError):android.selected_plan_input('tap',{'text':'x'},u,-1)
+            self.assertEqual(android.plan_input_schema('swipe')['required'],['x','y','x2','y2'])
+            self.assertEqual(android.plan_input_schema('type',1)['properties'],{})
 
     def test_invalid_package_browse_is_rejected_then_open_is_bound_to_exact_app(self):
         for installed in ('com.example.chat','org.example.notes'):

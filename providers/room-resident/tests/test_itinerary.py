@@ -213,6 +213,66 @@ class Itinerary(unittest.TestCase):
                 self.assertIn('phone/recent',state['operationOptions'])
             self.assertTrue(ok,reason)
 
+    def test_recipient_identity_is_independent_of_plan_and_prevents_wrong_thread(self):
+        for pkg in ('example.chat','example.messages'):
+            db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
+            g=s['purpose'];goals=[g,*g['later']]
+            for item in goals:item['targetPackage']=pkg
+            s['phoneTask']['package']=pkg
+            exact,other=goals[:2]
+            actual_quote=exact['assignment']['goal'];other_quote=other['assignment']['goal']
+            configs=[dict(source_id=3,clause=actual_quote,mode='exact',label='Existing friend',package=pkg,evidence='observed header'),
+                     dict(source_id=3,clause=other_quote,mode='distinct',exclude=['Existing friend'],package=pkg,evidence='observed header')]
+            count=db.execute('select count(*) from messages').fetchone()[0]
+            before=[x['assignment'] for x in goals]
+            self.assertTrue(purpose.bind_itinerary_recipients(s,db,configs,3,11))
+            self.assertEqual(before,[x['assignment'] for x in goals])
+            self.assertEqual(db.execute('select count(*) from messages').fetchone()[0],count)
+            def ui(name):
+                return dict(package=pkg,view='same',nodes=[dict(label=name,x=300,y=88,editable=False,focused=False),
+                      dict(label='Message',x=300,y=800,editable=True,focused=True),
+                      dict(label='Send',x=920,y=850,editable=False,focused=False)])
+            def conv(name):
+                return dict(surface='thread',thread=name,threadLabelObserved=True,items=[dict(region='timeline',author='other',
+                  attribution='visual_inference',kind='text',content='Hello!')])
+            old=ui('Existing friend');other_ui=ui('Different friend')
+            scope=exact['recipientScope'];distinct=other['recipientScope']
+            self.assertEqual(tasks.recipient_context(scope,old,conv('Existing friend'))['status'],'matched')
+            self.assertEqual(tasks.recipient_context(distinct,old,conv('Existing friend'))['status'],'excluded')
+            self.assertTrue(tasks.recipient_guard(distinct,old,conv('Existing friend'),'type',{'text':'hi'}))
+            self.assertTrue(tasks.recipient_guard(distinct,old,conv('Existing friend'),'tap',{'x':300,'y':800}))
+            self.assertTrue(tasks.recipient_guard(distinct,old,conv('Existing friend'),'tap',{'x':920,'y':850}))
+            self.assertFalse(tasks.recipient_guard(distinct,old,conv('Existing friend'),'back',{}))
+            self.assertTrue(tasks.recipient_guard(scope,other_ui,conv('Different friend'),'type',{'text':'hi'}))
+            candidate=tasks.candidate_recipient(distinct,other_ui,conv('Different friend'))
+            self.assertTrue(candidate)
+            self.assertIsNone(tasks.candidate_recipient(distinct,old,conv('Existing friend')))
+            # Only exact independent semantic evidence can bind a candidate.
+            cfg=dict(model='local',slot=False,vision=False)
+            with patch.object(brain,'_complete',return_value=dict(matches=True,index=0,quote='Hello!')):
+                verified=brain.verify_recipient(cfg,distinct,other_ui,conv('Different friend'),None)
+            self.assertEqual(verified['thread'],tasks.label_hash('Different friend'))
+            with patch.object(brain,'_complete',return_value=dict(matches=True,index=0,quote='Invented')):
+                self.assertIsNone(brain.verify_recipient(cfg,distinct,other_ui,conv('Different friend'),None))
+            purpose.outcome(s,'message',True,target=tasks.label_hash('Different friend'),operation='wrong')
+            self.assertFalse(g['verified'])
+            purpose.outcome(s,'message',True,target=tasks.label_hash('Existing friend'),operation='right')
+            self.assertEqual(g['verified']['message'],1)
+            purpose.advance(s,g,12,'resident')
+            self.assertEqual(s['purpose']['recipientScope']['mode'],'distinct')
+            self.assertEqual(s['phoneTask']['recipientScope']['exclude'][0]['thread'],tasks.label_hash('Existing friend'))
+
+    def test_explicit_owner_named_recipient_survives_new_assignment(self):
+        for name in ['Current Friend','Another Contact']:
+            prior=dict(mode='exact',package='example.chat',thread=tasks.label_hash(name),label=name,source_id=3,clause='Previous request')
+            clause='Text '+name.lower()+' and ask a personal question'
+            scope=purpose.explicitly_named_recipient(prior,clause,7)
+            self.assertEqual(scope['thread'],prior['thread'])
+            self.assertEqual(scope['source_id'],7)
+            self.assertEqual(scope['clause'],clause)
+            self.assertIsNone(purpose.explicitly_named_recipient(prior,'Text someone else',7))
+            self.assertIsNone(purpose.explicitly_named_recipient(prior,'Text '+name+'s',7))
+
     def test_refuse_recovery_after_new_owner_instruction_or_uncertain_send(self):
         db,s,specs=self.build()
         s['phoneTask']['pendingSubmission']={'operation':'pending'}

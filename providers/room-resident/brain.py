@@ -758,6 +758,31 @@ def general_device_context(obs):
     return obs
 
 
+def verify_recipient(config,scope,ui,conversation,service):
+    candidate=tasks.candidate_recipient(scope,ui,conversation)
+    if not candidate:return None
+    turns=candidate['turns']
+    state=dict(request=scope['clause'],actualRecipient=candidate['context']['actualLabel'],
+               excludedRecipients=candidate['context']['exclude'],
+               incoming=[dict(index=i,kind=x['kind'],content=x['content']) for i,x in enumerate(turns)])
+    schema=purpose.schema(matches=purpose.BOOL,index=dict(type='integer',enum=[-1]+list(range(len(turns)))),quote=purpose.STRING)
+    slot,headers=model_access(config)
+    with slot as instance:
+        body=dict(model=instance,temperature=0,max_tokens=120,stream=False,reasoning_effort='none',
+                  response_format=dict(type='json_schema',json_schema=dict(name='recipient_check',schema=schema)))
+        result=_infer(body,headers,'''Determine whether this separately observed conversation is the actual
+recipient described by the owner's exact request. Excluded known participants cannot be the distinct
+recipient. Require a real incoming turn whose content directly supports the owner's description;
+do not infer identity from a username, a suggested action, a preview, an old goal, or your own text.
+If ambiguous return matches false, index -1 and empty quote. Otherwise cite the exact content of
+one actual incoming turn with its index. Do not generate a reply or choose an action.''',state,'recipient_check',service)
+    i=result.get('index')
+    if result.get('matches') is not True or type(i) is not int or not 0<=i<len(turns) or result.get('quote')!=turns[i]['content']:
+        return None
+    return dict(thread=candidate['context']['identity'],label=candidate['context']['actualLabel'],
+                evidence=tasks.label_hash(turns[i]['content']),view=ui.get('view'))
+
+
 def acquire_app(config,obs,service,screen=None):
     # Destination acquisition is an intermediate capability, never the goal.
     # Keep task content, conversation history and unverified model conclusions
@@ -922,6 +947,12 @@ def deliberate(config,obs,service,frame,screen=None):
                         'A repeated path, scheduled retry or accepted input is not progress. '
                         'Reviewer: reject a proposal that just restates that path or assumes an effect.')
     ui=obs.get('android') or {}
+    recipient=tasks.recipient_context(g.get('recipientScope'),ui,obs.get('externalConversation'))
+    if recipient:
+        state['recipientContext']=recipient
+        if recipient['status']!='matched':
+            state.pop('externalConversation',None)
+            state.pop('composerState',None)
     if bind_operation and 'memory' in actions and purpose.recall_blocked(g,t,tasks.fingerprint(ui) if ui and not ui.get('sensitive') else ''):
         actions.remove('memory')
         state['available'].pop('memory',None)
@@ -1117,6 +1148,16 @@ def deliberate(config,obs,service,frame,screen=None):
         if bind_operation:
             verbs=state.get('device',{}).get('verbs',obs['available'].get('phone',[]))
             if recovery:verbs=recovery
+            if tasks.draft_editor(ui) and not tasks.focused_editor(ui):
+                # An unfocused composer cannot receive a keyboard operation.
+                # The next valid action is its actual visible focus control.
+                verbs=[v for v in verbs if v not in ('type','replace','delete','enter')]
+                if 'device' in state:state['device']['verbs']=verbs
+            if recipient and recipient['status']!='matched' and not distinct_now:
+                verbs=[v for v in verbs if v in ('open','back','home','recent','tap','hold','swipe')]
+                if 'device' in state:state['device']['verbs']=verbs
+                state['recipientNavigation']='Navigate to the verified target; this is not the requested recipient. No composer focus, typing or submission.'
+                state['navigationControls']=[n for n in controls if not n.get('editable') and not android.CONFIRM.search(n.get('label',''))]
             operation_options=['phone/'+v for v in verbs if 'phone' in actions]
             if 'memory' in actions:operation_options.extend('memory/'+v for v in obs['available'].get('memory',[]))
             if not recovery:operation_options.extend(a for a in actions if a not in ('phone','memory'))
@@ -1145,10 +1186,28 @@ def deliberate(config,obs,service,frame,screen=None):
                 return p,False,'The declared operation must match next, a current available verb and an applicable control.'
             p['controlIndex']=ci
             if op.startswith('phone/'):
+                verb=op.split('/',1)[1]
                 try:
-                    approved_input=android.checked_plan_input(op.split('/',1)[1],p.get('operationInput',{}),ui,ci)
+                    raw,approved_input=android.selected_plan_input(verb,p.get('operationInput',{}),ui,ci)
+                    p['operationInput']=raw
                 except ValueError as error:
-                    return p,False,str(error)
+                    # A raw gesture has a separately constrained parameter
+                    # decision. Recover a malformed gesture without changing
+                    # the selected verb or inventing a destination/text.
+                    if verb not in android.TOUCH or not android.requires_plan_input(verb,ci):
+                        return p,False,str(error)
+                    exact=android.plan_input_schema(verb,ci,ui,p.get('operationInput'))
+                    raw=ask('gesture_parameters','Choose only the exact normalized coordinates for the already selected visible gesture. Do not change the verb, submit text or infer a destination. Return only the required coordinates.',exact,100)
+                    try:
+                        raw,approved_input=android.selected_plan_input(verb,raw,ui,ci)
+                        p['operationInput']=raw
+                    except ValueError as second:return p,False,str(second)
+                state['selectedOperationSchema']=android.plan_input_schema(verb,ci,ui,raw)
+                if recipient and not distinct_now:
+                    action_data=approved_input if approved_input is not None else raw
+                    if verb in ('tap','hold') and not action_data and ci>=0:action_data={k:controls[ci][k] for k in ('x','y')}
+                    reason=tasks.recipient_guard(g.get('recipientScope'),ui,obs.get('externalConversation'),verb,action_data)
+                    if reason:return p,False,reason
             elif p.get('operationInput'):
                 return p,False,'Non-Android operations must leave operationInput empty.'
             requested=state.get('device',{}).get('requestedPackage')
@@ -1490,13 +1549,18 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
             if kind!=action or verb not in observation['available'][action]:
                 raise ValueError('Reviewed operation no longer available. Replan on the current observation.')
             observation['available'][action]=[verb]
-            if kind=='phone' and android.requires_plan_input(verb,0 if plan.get('checkedControl') else -1):
+            if kind=='phone' and ('checkedInput' in plan or android.requires_plan_input(verb,0 if plan.get('checkedControl') else -1)):
                 if 'checkedInput' not in plan:
                     raise ValueError('Replan the required Android input before execution.')
                 ui=observation.get('android') or {}
                 if plan.get('checkedInputView') is not None and ui.get('view')!=plan['checkedInputView']:
                     raise ValueError('The reviewed screenshot changed. Replan the gesture.')
-                data=android.checked_plan_input(verb,plan['checkedInput'],ui)
+                if plan.get('checkedControl') and verb in ('tap','hold'):
+                    data=android.clean_input(verb,plan['checkedInput'],ui)
+                    hit=android.reviewed_control(ui,verb,data)
+                    if not hit or any(hit.get(k)!=v for k,v in plan['checkedControl'].items()):
+                        raise ValueError('The reviewed visible control changed. Replan.')
+                else:data=android.checked_plan_input(verb,plan['checkedInput'],ui)
                 if data!=plan['checkedInput']:
                     raise ValueError('The reviewed Android input changed. Replan.')
                 # The model has chosen, and the independent review approved,
@@ -1516,7 +1580,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
         # The plan and reviewer have already read the history and inspected
         # outputs. Parameter selection needs the current controls, not old images.
         photo=None
-        observation['purpose']={k:plan[k] for k in ('goal','assignment','instructions','priorOwnerContext','sourceContext','targetPackage','targetAppContext','constraints','completionCriteria','mediaObservations','steps','tests','gap','suggestions','checkedOperation','checkedControl','checkedInput','checkedInputView') if k in plan}
+        observation['purpose']={k:plan[k] for k in ('goal','assignment','instructions','priorOwnerContext','sourceContext','targetPackage','targetAppContext','recipientScope','constraints','completionCriteria','mediaObservations','steps','tests','gap','suggestions','checkedOperation','checkedControl','checkedInput','checkedInputView') if k in plan}
         if action not in ('phone','phone_result','text','memory'):
             eyes=None
             keys=(*APPEARANCE,'available','purpose','view','near','phoneHeld','ringLight','x','z','yaw',
@@ -2082,6 +2146,23 @@ def loop(service):
             if (not replying and screen and config.get('vision') and
                     android.conversation_candidate(obs.get('android'),g,obs.get('phoneTask') or {})):
                 obs['externalConversation']=sense_conversation(config,obs['android'],screen,service)
+                recipient_scope=g.get('recipientScope')
+                if planning and recipient_scope and recipient_scope.get('mode')=='distinct' and not recipient_scope.get('thread'):
+                    bound=verify_recipient(config,recipient_scope,device,obs['externalConversation'],service)
+                    if bound:
+                        with world.lock,world.db:
+                            active=world.s.get('purpose') or {};live=world.s.get('phoneTask') or {}
+                            current_device=world.device.current(time.time())
+                            if (epoch==service.epoch and not world.s['paused'] and not world.s['activity']
+                                    and seen==world.latest() and goal_state==task_version(world)
+                                    and active.get('recipientScope')==recipient_scope
+                                    and current_device and current_device.get('view')==bound['view']):
+                                active['recipientScope'].update(thread=bound['thread'],label=bound['label'],
+                                    evidence=bound['evidence'],observedAt=time.time())
+                                live['recipientScope']=dict(active['recipientScope'])
+                                purpose.clear_proposal(active);world.persist()
+                                next_turn=0
+                                continue
                 # Reconcile the actual post-send timeline before another plan
                 # can recompose the same message. This is a trusted capture,
                 # not a model-generated claimed receipt.

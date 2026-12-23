@@ -874,6 +874,8 @@ class World:
                     # Refuse this candidate only. The planner can choose another
                     # route immediately without parking a gesture or waiting on a person.
                     raise ValueError('Choose a different control within the current phone objective.')
+                recipient_error=tasks.recipient_guard(g.get('recipientScope'),ui,d.get('_verifiedConversation'),a['target'],a['input'])
+                if recipient_error:raise ValueError(recipient_error)
                 mismatch=tasks.editor_mismatch(task or {},ui,self.phone_instruction(task))
                 if mismatch:
                     hit=android.control(ui,a['target'],a['input'])
