@@ -733,6 +733,13 @@ def reviewed_control(ui,target,data):
     return control(ui,target,data)
 
 
+def matches_reviewed_control(ui,target,data,binding):
+    """One exact binding check at review, model actuation and World dispatch."""
+    hit=reviewed_control(ui,target,data)
+    return bool(hit and (not binding.get('package') or binding['package']==ui.get('package'))
+                and all(hit.get(k)==v for k,v in binding.items() if k!='package'))
+
+
 def approval(ui, target, data):
     if target in ('open','browse','home','recent','back','store','swipe','install'): return ''
     if ui['physical'] or ui['sensitive'] or ui['package'] in ('com.android.settings','com.android.permissioncontroller',

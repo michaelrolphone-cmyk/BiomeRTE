@@ -1656,10 +1656,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
                     raise ValueError('The reviewed screenshot changed. Replan the gesture.')
                 if plan.get('checkedControl') and verb in ('tap','hold'):
                     data=android.clean_input(verb,plan['checkedInput'],ui)
-                    hit=android.reviewed_control(ui,verb,data)
-                    binding=plan['checkedControl']
-                    if (not hit or (binding.get('package') and binding['package']!=ui.get('package'))
-                            or any(hit.get(k)!=v for k,v in binding.items() if k!='package')):
+                    if not android.matches_reviewed_control(ui,verb,data,plan['checkedControl']):
                         raise ValueError('The reviewed visible control changed. Replan.')
                 else:data=android.checked_plan_input(verb,plan['checkedInput'],ui)
                 if data!=plan['checkedInput']:
@@ -1951,10 +1948,7 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
         purpose.checked_operation(plan,decision.get('action'),decision.get('target'))
         if plan.get('checkedControl') and action=='phone':
             ui=observation.get('android') or {}
-            hit=android.reviewed_control(ui,decision.get('target'),decision.get('input') or {})
-            expected=plan['checkedControl']
-            if (not hit or (expected.get('package') and expected['package']!=ui.get('package'))
-                    or any(hit.get(k)!=v for k,v in expected.items() if k!='package')):
+            if not android.matches_reviewed_control(ui,decision.get('target'),decision.get('input') or {},plan['checkedControl']):
                 raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
         if action=='text' and service:
             decision['text']=check_message(instance,headers,service,plan,original_task,'',decision['text'])

@@ -832,8 +832,7 @@ class World:
                     raise ValueError('Observe a changed device result before another memory operation.')
             else:memory_screen=None
             if a['action']=='phone' and g.get('phase')=='act' and g.get('checkedControl'):
-                hit=android.reviewed_control(self.device.current(now) or {},a['target'],a['input'])
-                if not hit or any(hit.get(k)!=v for k,v in g['checkedControl'].items()):
+                if not android.matches_reviewed_control(self.device.current(now) or {},a['target'],a['input'],g['checkedControl']):
                     raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
             if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='prefer_fit':

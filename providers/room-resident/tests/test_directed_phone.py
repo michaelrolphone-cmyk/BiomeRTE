@@ -59,6 +59,36 @@ class Directed(unittest.TestCase):
         self.w.ack(dict(id=uid,ok=True),self.time)
         return cmd['input']
 
+    def test_reviewed_named_control_reaches_world_bridge_with_package_binding(self):
+        import purpose
+        self.read("Reply to your friend")
+        request=self.w.s['readThrough'];goal="Reply to your friend"
+        parent=node("Messages",700,930,clickable=True,bounds=[600,897,800,962])
+        child=node("Messages",700,944)
+        canvas=node("Content canvas",500,481,clickable=True,bounds=[0,0,1000,962])
+        self.screen(parent,child,canvas)
+        g=dict(purpose.fresh(),goal=goal,assignment=dict(goal=goal,ids=[request]),ids=[request],
+               incoming=[],phase='plan',instructions=[goal],tests=["Verified reply"])
+        self.w.s['purpose']=g
+        t=self.w.s['phoneTask']=tasks.fresh(self.time,goal,package=APP,request=request)
+        t.update(mode='general',directed=True,authorityIds=[request],device='play',assignmentKey=purpose.assignment_key(g))
+        cfg=dict(brain.read_config(self.home),slot=False,vision=False)
+        observed=self.w.observe(self.time)
+        plan=dict(change='continue',goal=goal,tests=["Verified reply"],steps=[],checks=[],
+                  result='proceed',gap='',next='phone',operation='phone/tap',controlIndex=0,
+                  operationInput={'x':700,'y':944})
+        review=dict(approve=True,condition="Navigate to Messages",operation='phone/tap',controlIndex=1)
+        with patch.object(brain,'_complete',side_effect=[plan,review]):
+            p,ok,why=brain.deliberate(cfg,observed,None,None)
+        self.assertTrue(ok,why)
+        purpose.apply(self.w.s,p,why,self.time)
+        # This is a real World+bridge entry-point test, not a model-only
+        # replay. Change just the screen reference; the named target stays.
+        self.screen(parent,child,canvas)
+        self.assertEqual(self.act('tap'),{'x':700,'y':930})
+        self.screen(node("Message list",500,80))
+        self.assertIsNone(self.w.s.get('activity'))
+
     def test_general_retrying_editor_keeps_draft_recovery_observation(self):
         import purpose
         self.read('Reply to your friend')
