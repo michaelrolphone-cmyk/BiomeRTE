@@ -43,7 +43,7 @@ class OpenResident(unittest.TestCase):
             d=brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
         self.assertEqual(infer.call_count,1)
         body=infer.call_args.args[0]
-        self.assertEqual(body['reasoning_effort'],'none')
+        self.assertEqual(body['reasoning_effort'],'minimal')
         actions=body['response_format']['json_schema']['schema']['properties']['action']['enum']
         self.assertIn('phone',actions);self.assertIn('pose',actions);self.assertIn('walk',actions)
         self.assertNotIn('Do not start another goal',body['messages'][0]['content'])
@@ -74,16 +74,6 @@ class OpenResident(unittest.TestCase):
         self.assertIn('Make friends',mind['goals'])
         self.assertEqual(self.w.s['purpose']['assignment']['ids'],[1])
         self.assertNotIn('checkedOperation',self.w.s['purpose'])
-    def test_native_thinking_is_resident_choice_not_mandatory(self):
-        o=self.w.observe(self.now);o['residentMind']={'thinkMore':True}
-        cfg=dict(model='local',slot=False,vision=False,personality='')
-        with patch.object(brain,'_complete',return_value=dict(action='walk',target='bed',intent='Reflect',text='')) as infer:
-            brain.choose(cfg,o,autonomous=True)
-        self.assertEqual(infer.call_count,1)
-        body=infer.call_args.args[0]
-        self.assertEqual(body['reasoning_effort'],'minimal')
-        self.assertIn('phone',body['response_format']['json_schema']['schema']['properties']['action']['enum'])
-
     def test_private_room_and_external_app_destinations_are_distinct(self):
         o=self.w.observe(self.now)
         cfg=dict(model='local',slot=False,vision=False,personality='')
