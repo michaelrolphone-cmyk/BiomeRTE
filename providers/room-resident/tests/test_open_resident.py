@@ -48,6 +48,7 @@ class OpenResident(unittest.TestCase):
         self.assertEqual(infer.call_count,1)
         body=infer.call_args.args[0]
         self.assertEqual(body['reasoning_effort'],'minimal')
+        self.assertNotIn('max_tokens',body)
         actions=body['response_format']['json_schema']['schema']['properties']['action']['enum']
         self.assertIn('phone',actions);self.assertIn('pose',actions);self.assertIn('walk',actions)
         self.assertNotIn('Do not start another goal',body['messages'][0]['content'])
@@ -151,6 +152,22 @@ class OpenResident(unittest.TestCase):
             self.w.acknowledge_room_observation(received)
             self.assertEqual(self.w.s['readThrough'],3)
             self.assertEqual(self.w.s['residentMind']['ownerInputs'],[1,3])
+
+    def test_resident_thought_uses_native_context_and_never_retries_without_reasoning(self):
+        body=dict(model='local',max_tokens=900,reasoning_effort='none',
+            response_format=dict(json_schema=dict(name='decision')),
+            messages=[dict(role='system',content='You are Sophia.'),dict(role='user',content='Observe')])
+        with patch.object(brain,'_complete',return_value={'action':'wait'}) as call:
+            self.assertEqual(brain.complete_deliberation(body,{},'resident_decision'),{'action':'wait'})
+            self.assertEqual(call.call_count,1)
+            self.assertNotIn('max_tokens',call.call_args.args[0])
+            self.assertEqual(call.call_args.args[0]['reasoning_effort'],'minimal')
+        for error in (brain.TruncatedResponse('actual model context limit'),json.JSONDecodeError('invalid','',0)):
+            with patch.object(brain,'_complete',side_effect=error) as call:
+                with self.assertRaises(type(error)):
+                    brain.complete_deliberation(body,{},'resident_decision')
+                self.assertEqual(call.call_count,1)
+        self.assertEqual(body['max_tokens'],900)
 
     def test_real_payment_and_private_device_boundary(self):
         self.screen('org.example.social',node('Buy now',700,800,clickable=True))

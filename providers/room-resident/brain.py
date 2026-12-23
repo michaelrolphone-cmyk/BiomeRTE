@@ -209,8 +209,12 @@ def selective_reasoning_body(body,kind):
         # Native thinking belongs to the one resident decision, not a
         # separate task planner, reviewer or validation phase.
         guide,user=body['messages']
-        return dict(body,reasoning_effort='minimal',max_tokens=max(1800,int(body['max_tokens'])),
+        selected=dict(body,reasoning_effort='minimal',
                     messages=[dict(guide,content=guide['content']+'\nReflect as useful, then choose your own next action.'),user])
+        # Let the native provider apply its loaded model context. A fixed
+        # output budget cuts off reasoning and wastes the whole thought.
+        selected.pop('max_tokens',None)
+        return selected
     if (kind not in ('plan','owner_report','direct_action') or
             name not in ('plan','owner_report','ordered_owner_intake','direct_action')):
         return body
@@ -223,6 +227,10 @@ def selective_reasoning_body(body,kind):
 def complete_deliberation(body,headers,kind):
     selected=selective_reasoning_body(body,kind)
     if selected is body:return _complete(body,headers)
+    if kind=='resident_decision':
+        # One genuine resident thought, no retry with reasoning disabled.
+        # The actual provider error is observable feedback to the resident.
+        return _complete(selected,headers,retry=False)
     try:
         try:
             return _complete(selected,headers)
