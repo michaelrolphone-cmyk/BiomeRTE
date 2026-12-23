@@ -47,7 +47,7 @@ def live_motion(state):
     p=sample(state,state['pauseTime'] if state['paused'] else time.time())
     fields=('x','z','yaw','clock','distance','moving','progress','action','posture','platform',
             'outfit','hair','hairSet','phoneHeld','closetOpen','lamp','hour','makeup','paused','walkSegment',
-            'ringLight','ringPhoneMix')
+            'ringLight','ringPhoneMix','directRoom')
     pose={k:p[k] for k in fields if k in p}
     if p['action']=='change' and p.get('motor'):
         pose['motor']={k:p['motor'][k] for k in ('layer','incoming','point','shared','retry','bias','onePiece')}

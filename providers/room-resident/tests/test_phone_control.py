@@ -67,8 +67,8 @@ class AndroidControl(unittest.TestCase):
         self.assertEqual(self.w.observe(51)['android']['package'],APPS[2])
         self.w.inbox('hi','external-1',52)
         uid=self.w.begin(dict(action='read'),52)
-        self.assertEqual(self.w.handset(UI,53)['command'],dict(action='return'))
-        self.assertEqual(self.w.phone(54)['command']['id'],uid)
+        self.assertIsNone(self.w.handset(UI,53)['command'])
+        self.assertIsNone(self.w.phone(54)['command'])
         self.w.ack(dict(id=uid,ok=True),54)
         self.assertEqual(self.w.observe(55)['conversation'][-1]['text'],'hi')
 
@@ -250,10 +250,12 @@ class AndroidControl(unittest.TestCase):
         with patch.object(brain,'SHARE',self.path.parent), patch.object(brain.LOCAL,'open',
                 return_value=io.BytesIO(json.dumps(reply).encode())) as call:
             decision=brain.choose(brain.read_config(self.path.parent),obs)
-        schema=json.loads(call.call_args.args[0].data)['response_format']['json_schema']['schema']
-        self.assertEqual(schema['properties']['action']['enum'],['read'])
+        call.assert_not_called()
+        self.assertEqual(decision['action'],'read')
         self.w.begin(decision,1)
-        self.assertFalse(self.w.observe(2)['conversation'])
+        self.assertFalse(self.w.observe(1.1)['conversation'])
+        self.w.tick(1.3)
+        self.assertEqual(self.w.observe(1.3)['conversation'][-1]['text'],'incoming')
 
     def test_model_sees_android_screen_and_appropriate_actions(self):
         obs=self.w.observe(1)

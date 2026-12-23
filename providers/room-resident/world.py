@@ -45,7 +45,10 @@ DURATION = dict(prefer_fit=.4,memory=.65,phone_result=.6,sit=2.3, lie=3, stand=2
                 adjust=3.6, express=.5, groom=appearance.GROOM_SECONDS,
                 close_closet=2.4, change=6, apply=4.8, remove=4.2, pose=5, switch_lamp=1.6, style_room=3.2,
                 read=1.5, text=2, photo=1.8, look=1.7, wait=12, sleep=300)
-NATIVE = {'read', 'text', *roll.CAPTURES}
+ROOM_CHAT = {'read','text'}
+# Keep legacy native read/text acknowledgements for persisted pre-upgrade
+# inputs; newly created Room correspondence never enters Android.
+NATIVE = ROOM_CHAT | set(roll.CAPTURES)
 PHONE = NATIVE | {'phone'}
 OUTFITS = ['rose','sage','indigo']
 MAKEUP = ['coral','berry']
@@ -103,6 +106,7 @@ def _physical(s,online=True,render=True):
     a={'wait':[], 'look':list(PLACES)} if s['posture']!='lying' else {'sleep':[],'sit':[]}
     # A room gesture is available anywhere, even when the phone is offline.
     a['memory']=vault.OPS
+    a.update(read=[],text=[])  # Room correspondence is independent of the Android handset.
     if (s.get('phoneTask') or {}).get('status')=='active': a['phone_result']=['complete','help']
     a['style_room'] = ['custom', 'original']
     if s.get('silk'):
@@ -117,7 +121,6 @@ def _physical(s,online=True,render=True):
         if s['phoneHeld']:
             a.pop('sleep',None)
             a['wait']=[]
-            if online:a.update(read=[],text=[])
         return a
     layout=places(s)
     def turn(name):
@@ -126,7 +129,6 @@ def _physical(s,online=True,render=True):
         return abs(angle(h-s['yaw']))>.025
     a['look']=[name for name in PLACES if turn(name)]
     if s['phoneHeld'] and online:
-        a.update(read=[],text=[])
         if render:
             a['photo']=['rear','front']
             a['video']=['front','rear']
@@ -389,11 +391,12 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
     msg=decision.get('text','') if k=='text' else ''
     if k=='text' and (not isinstance(msg,str) or not msg.strip() or len(msg)>1200):
         raise ValueError('text must contain 1–1200 characters')
-    if k=='text': dur+=min(len(msg)/14,7)
+    if k in ROOM_CHAT:dur=.2 if k=='read' else .3
     result = dict(id=uuid.uuid4().hex,action=k,target=arg,text=msg,
                 attach=k=='text' and decision.get('attach') is True and bool(s['photoId']),
                 start=now,duration=dur,poses=poses,issued=False,through=0)
     result.update(style)
+    if k in ROOM_CHAT:result['directRoom']=True
     return result
 
 def sample(s,now):
@@ -417,7 +420,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -445,6 +448,7 @@ def sample(s,now):
         result.update({k+'Target':deepcopy(v) for k,v in a['lookTarget'].items()})
     elapsed=max(0,now-a['start'])
     result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
+    if a.get('directRoom'):result['directRoom']=True
     if 'groom' in a:
         result['hairMotion']=dict(target=a['groom'],progress=min(1.,elapsed/DURATION['groom']))
     if 'fitDelta' in a:
@@ -835,6 +839,7 @@ class World:
             if a['action']=='prefer_fit':
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
             if a['action']=='text':
+                if a.get('directRoom'):a['through']=s['readThrough']
                 last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
                 if last and last[0]=='resident' and last[1]==a['text'] and now-last[2]<3600:
                     raise ValueError('already sent that message')
@@ -969,6 +974,7 @@ class World:
         a=s['activity']
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
+        if a.get('directRoom'):s['lastOutcome']['transport']='room-direct'
         if a['action']=='read' and not error:
             # One Android read may cover both speakers. Only a newly read
             # owner message can create a phone task. Preserve its exact ID
@@ -1031,6 +1037,35 @@ class World:
             purpose.restore(self)
         self.persist()
 
+    def direct_correspondence(self,a,now):
+        """Commit the server-owned Room read/send and finish atomically.
+
+        The normal inbound owner intake and outbound delivery ledgers are
+        still used. No Android command, foreground change, draft edit, or
+        phone acknowledgement is issued. A duplicate legacy ack is harmless.
+        """
+        assert a.get('directRoom') and a['action'] in ROOM_CHAT
+        payload=dict(id=a['id'],ok=True)
+        if a['action']=='read':
+            a['through']=self.latest()
+        else:
+            # Do not deliver a stale answer to a previous turn.
+            if self.latest()>a['through']:
+                self.finish(now,'New Room message arrived; read it before replying')
+                return
+            payload['text']=a['text']
+        digest=hashlib.sha256(json.dumps([payload,None],sort_keys=True).encode()).hexdigest()
+        receipt=self.db.execute('SELECT digest FROM receipts WHERE id=?',(a['id'],)).fetchone()
+        if receipt and receipt[0]!=digest:
+            self.finish(now,'Room delivery receipt conflict')
+            return
+        if not receipt:
+            if a['action']=='text':
+                self.db.execute("INSERT INTO messages(sender,body,stamp,photo,nonce) VALUES('resident',?,?,?,?)",
+                                (a['text'],now,self.s['photoId'] if a['attach'] else None,a['id']))
+            self.db.execute('INSERT INTO receipts VALUES(?,?)',(a['id'],digest))
+        self.finish(now)
+
     def tick(self,now):
         with self.lock,self.db:
             s=self.s
@@ -1062,7 +1097,8 @@ class World:
                         self.finish(now,m.get('failed','Lost clothing contact feedback'))
                     return
             if a and now>=a['start']+a['duration']:
-                if a['action'] not in PHONE: self.finish(now)
+                if a.get('directRoom') and a['action'] in ROOM_CHAT:self.direct_correspondence(a,now)
+                elif a['action'] not in PHONE: self.finish(now)
                 elif a['action']=='phone':
                     timeout=300 if a['target']=='install' else 45
                     if a.get('approval') and not a['issued']:
@@ -1232,7 +1268,7 @@ class World:
                          and not t.get('proof') and not t.get('verifyOnly') and not t.get('unsafeResume')
                          and t.get('device')=='play' and not dev.manual
                          and tiktok.feed.panel_option(t.get('routine') or {},dev.ui))
-            if (not self.s['paused'] and (not a or a['action'] not in PHONE|{'phone_result'})
+            if (not self.s['paused'] and (not a or a.get('directRoom') or a['action'] not in PHONE|{'phone_result'})
                     and self.latest()==self.s['readThrough'] and not considering and tasks.inspect(t,dev.ui,now)):
                 if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
                     self.finish(now)
@@ -1245,7 +1281,7 @@ class World:
                 self.persist()
             if self.s['paused']:
                 a=dev.manual
-            elif a and a['action'] in NATIVE:
+            elif a and a['action'] in NATIVE and not a.get('directRoom'):
                 if dev.ui['package'] != android.ROOM: return dict(command=dict(action='return'))
                 return dict(command=None)
             if a and a['action']=='phone' and not a['issued']:
@@ -1268,7 +1304,7 @@ class World:
             self.phone_seen=now
             self.tick(now)
             a=self.s['activity']
-            cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] and a['action'] in NATIVE else None
+            cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] and a['action'] in NATIVE and not a.get('directRoom') else None
             # Android owns the shutter and confirms the recorded interval's
             # poster. The full video is produced from the room simulation.
             if cmd and cmd['action']=='video': cmd['action']='photo'
@@ -1446,7 +1482,6 @@ class World:
                 senders={r[0] for r in self.db.execute("""SELECT DISTINCT sender FROM messages
                          WHERE id>? AND sender IN ('owner','coach')""",(p['readThrough'],))}
                 who='owner and Routine Coach' if len(senders)>1 else ('Routine Coach' if 'coach' in senders else 'owner')
-                step='Unmount the phone' if ring_light.mounted(p) else 'Hold the phone'
-                p['notification']='Unread message from '+who+'. '+step+' and read.'
-            p['phoneService']='available' if p['online'] else 'offline, cannot text or read now'
+                p['notification']='Unread message from '+who+'. Read directly in the Room; Android does not need to change apps.'
+            p['phoneService']='available' if p['online'] else 'Android unavailable; direct Room conversation remains available'
             return p

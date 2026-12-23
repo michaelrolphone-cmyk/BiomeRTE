@@ -222,6 +222,10 @@ def nonconversation(surface,label='',evidence=''):
 def conversation_candidate(ui,purpose,task):
     if not ui or ui.get('sensitive') or ui.get('blocked') or ui.get('package')==ROOM:
         return False
+    # A screenshot of the task switcher or private Room chat is not the
+    # conversation inside the owner-specified destination app.
+    destination=purpose.get('targetPackage')
+    if destination and ui.get('package')!=destination:return False
     if task.get('mode') not in ('general','friendship','app_use','use') or task.get('status')!='active':
         return False
     # General app use can contain a read-only or image-only thread with no

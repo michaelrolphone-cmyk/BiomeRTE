@@ -821,7 +821,7 @@ function info(){
   $('#pause').textContent=s.paused?'Return control':'Take control';
   $('#action').textContent=s.paused?'Manual control':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
   $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.ringLight?.mounted?'Phone on ring light':s.objects?.phone?'Phone set down':'Phone on vanity';
-  $('#receipt').textContent=!s.online?'Android offline · messages saved':s.unread?'Delivered · unread':'Android connected';
+  $('#receipt').textContent=s.unread?'Room message · unread':!s.online?'Room chat available · Android offline':'Room chat available · Android connected';
   $('#receipt').classList.toggle('off',!s.online);
   $('#intent').textContent=s.intent;
   const list=$('dl');

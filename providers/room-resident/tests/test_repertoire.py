@@ -159,7 +159,7 @@ class PersistentPractice(unittest.TestCase):
                         obs = room.observe(now)
                         if obs['unread']:
                             self.assertNotIn(text, [m['text'] for m in obs['conversation']])
-                        decision = brain.choose({},obs)
+                        decision = brain.directed_movement(obs) or brain.choose({},obs)
                         uid = room.begin(decision,now)
                         now += room.s['activity']['duration'] + .01
                         room.tick(now)
@@ -169,7 +169,7 @@ class PersistentPractice(unittest.TestCase):
                         if decision['action'] not in ('walk','pick_up','read'):
                             break
                     self.assertEqual(room.s['last'],result)
-                    self.assertTrue(room.s['phoneHeld'])
+                    self.assertFalse(room.s['phoneHeld'])  # Direct chat never makes her pick up the phone.
                     self.assertIsNone(brain.directed_movement(room.observe(now)))
                 self.assertEqual(room.s['makeup'],'coral')
                 self.assertIn('brush',room.s['objects'])

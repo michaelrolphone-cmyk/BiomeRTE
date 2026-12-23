@@ -346,11 +346,11 @@ export function buildBody(scene,{preview=false}={}) {
     const usingPhone=a==='phone'&&state.phoneHeld;
     const mounted=state.ringLight?.mounted;
     const mountMix=state.ringPhoneMix??(mounted?1:0);
-    const read=(usingPhone||a==='read'||a==='text')?phase(.015,.24):0, photo=a==='photo'&&!mounted?phase(.01,.30):0;
+    const read=(usingPhone||(!state.directRoom&&(a==='read'||a==='text')))?phase(.015,.24):0, photo=a==='photo'&&!mounted?phase(.01,.30):0;
     const selfie=state.lens==='front'?photo:0;
     const recording=state.captureKind==='video'?photo:0;
     const tap=usingPhone?(target==='inspect'?0:envelope(.09,.29,.79,.97)):
-      a==='text'?read:a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
+      !state.directRoom&&a==='text'?read:!state.directRoom&&a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
     const look=a==='look'?envelope():0, wave=sin(2*PI*t);
     const choice=change&&Object.hasOwn(rig?.wardrobe??outfits,target)?target:state.outfit;
     const rackShift=change?(1.92-closetPose(choice).x)*.86*envelope(0,.25,.7,1):0;

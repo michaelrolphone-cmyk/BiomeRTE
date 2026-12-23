@@ -58,15 +58,15 @@ class AppearanceTest(unittest.TestCase):
                    android=dict(package='com.zhiliaoapp.musically',nodes=[]),
                    phoneTask=dict(status='active',request=1,requestText='Choose a username.'))
         with patch.object(brain.tasks,'next_step',return_value=None),patch.object(brain,'_complete',
-                side_effect=[dict(action='read'),dict(action='wait'),dict(value='test_name')]) as infer:
-            brain.choose(self.cfg,read)
+                side_effect=[dict(action='wait'),dict(value='test_name')]) as infer:
+            self.assertEqual(brain.choose(self.cfg,read)['action'],'read')
             brain.choose(self.cfg,phone,screen=b'screen')
             phone['phoneTask'].update(mode='profile_setup',profile=dict(fields=['username'],verified=[],draft=True))
             phone['android']['nodes']=[dict(label='',editable=True,focused=True,hint='username')]
             action=brain.choose(self.cfg,phone)
         self.assertEqual(action['input'],dict(text='test_name'))
-        request,step,profile=[self.payload(call) for call in infer.call_args_list]
-        for data in (request,step,profile):
+        step,profile=[self.payload(call) for call in infer.call_args_list]
+        for data in (step,profile):
             self.assertEqual(data['clothingFit'],self.measured['clothingFit'])
             self.assertEqual(data['hairFit'],self.measured['hairFit'])
         self.assertEqual(set(step['available']),{'phone','wait'})

@@ -33,8 +33,10 @@ class Geometry(unittest.TestCase):
         with self.assertRaises(ValueError): brain.parse('[{"action":"text"}]')
         s=initial(0)
         for bad in [None,'open_shell',dict(action='teleport'),dict(action='walk',target='../x'),
-                    dict(action='apply',target='berry'),dict(action='read'),dict(action='text',text='x')]:
+                    dict(action='apply',target='berry'),dict(action='text',text='')]:
             with self.assertRaises(ValueError): motion(s,bad,0)
+        self.assertTrue(motion(s,dict(action='read'),0,online=False)['directRoom'])
+        self.assertTrue(motion(s,dict(action='text',text='x'),0,online=False)['directRoom'])
 
 class WorldTest(unittest.TestCase):
     def setUp(self):
@@ -117,7 +119,7 @@ class WorldTest(unittest.TestCase):
         self.w.ack(dict(id=self.act('read'),ok=True),self.now)
         uid=self.act('text',text='Héllo 🌱')
         with self.assertRaises(ValueError): self.w.ack(dict(id=uid,ok=True,text='wrong'),self.now)
-        self.assertEqual(len(self.w.thread()),2)
+        self.assertEqual(len(self.w.thread()),3) # Room already committed once, not waiting for Android.
         payload=dict(id=uid,ok=True,text='Héllo 🌱')
         self.w.ack(payload,self.now)
         self.reopen()
@@ -151,7 +153,9 @@ class WorldTest(unittest.TestCase):
         self.assertIsNone(self.w.s['photoId'])
     def test_pause_cancels_unsent(self):
         self.hold()
-        msg=dict(id=self.act('text',text='example'),ok=True,text='example')
+        uid=self.w.begin(dict(action='text',text='example'),self.now)
+        msg=dict(id=uid,ok=True,text='example')
+        self.now+=.01
         self.w.pause(True,self.now)
         self.w.pause(False,self.now+1)
         with self.assertRaises(ValueError): self.w.ack(msg,self.now+2)

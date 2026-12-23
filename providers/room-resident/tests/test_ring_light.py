@@ -127,8 +127,9 @@ class PortableLight(unittest.TestCase):
         self.w.s['yaw']+=1.
         self.w.phone_seen=self.w.frame_seen=self.now
         choices=self.w.choices(self.now)
-        for k in ('phone','text','read','pick_up','put_down'):
+        for k in ('phone','read','pick_up','put_down'):
             self.assertNotIn(k,choices)
+        self.assertIn('text',choices) # direct Room channel doesn't consume a mounted phone
         for k in ('photo','video'):
             self.assertIn('front',choices[k])
         self.w.begin(dict(action='video',target='front',seconds=2),self.now)
@@ -154,7 +155,7 @@ class PortableLight(unittest.TestCase):
         self.assertEqual([p['motion']['action'] for p in self.w.s['activity']['phases']],['walk','ring_light'])
         self.finish()
         self.w.inbox('hello','new-message',self.now)
-        self.assertIn('Unmount',self.w.observe(self.now)['notification'])
+        self.assertIn('Read directly in the Room',self.w.observe(self.now)['notification'])
         self.start('unmount')
         self.assertFalse(self.finish()['mounted'])
         self.assertTrue(self.w.s['phoneHeld'])

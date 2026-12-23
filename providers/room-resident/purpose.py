@@ -857,6 +857,10 @@ def guard(s,d,a):
 def finished(s,a,error):
     g=s.get('purpose')
     if not g or g['phase'] in ('done','cancelled') or a['action']=='read' or a.get('correspondence'):return
+    if a.get('directRoom') and a['action']=='text' and phone_bound(g,s.get('phoneTask') or {}):
+        # A private Room conversation is not proof of an external message.
+        record(s,'Room correspondence · not an app effect',False)
+        return
     if a.get('independent'):
         record_independent(g,a['independent'],s.get('time'),str(error or s['last']),bool(error),a.get('attemptKey'))
         return
