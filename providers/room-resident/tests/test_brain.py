@@ -245,3 +245,70 @@ class ReviewRecovery(unittest.TestCase):
             with self.assertRaises(json.JSONDecodeError):
                 brain._infer(body,{},'Review',{},'preflight',None)
         self.assertEqual(complete.call_count,2)
+
+
+class CompactPlanTests(unittest.TestCase):
+    def fixture(self):
+        import copy
+        controls=[dict(index=i,label="Control "+str(i),x=i*20,y=700,editable=False,
+                       focused=False,clickable=True,selected=(i==7)) for i in range(48)]
+        controls[0].update(editable=True,focused=True,hint="Distinct hint")
+        goal="Ask the intended friend a personal question"
+        purpose_state=dict(goal=goal,assignment=dict(goal=goal,ids=[93]),instructions=[goal],
+            constraints=["Keep the conversation natural"],later=["Watch her video","Discover other friends"],
+            completionCriteria=["Observed delivery"],tests=["Observed delivery"],recipientScope={"label":"Friend"},
+            verified={"message":1},requiredEffects={"message":goal},effectAuthority={"message":goal},
+            events=[str(i) for i in range(10)],trace=[{"action":str(i)} for i in range(10)])
+        state=dict(purpose=purpose_state,device=dict(controls=controls,package="org.example.chat"),
+            navigationControls=controls[1:],proposal=dict(operation="phone/tap",controlIndex=7,operationInput={}),
+            externalConversation={"thread":"Friend","items":[{"author":"other","content":"Hello"}]},
+            memories=[{"title":"Relevant memory"}],composerState={"status":"unbound","text":"stale"},
+            deliveryPending={"key":"receipt"})
+        body=dict(model="local",max_tokens=650,response_format={"type":"json_schema","json_schema":{"schema":{"type":"object"}}},
+            messages=[dict(role="system",content="Preserve exact assignment."),
+                      dict(role="user",content=[dict(type="text",text=json.dumps(state)),
+                          dict(type="image_url",image_url={"url":"data:image/jpeg;base64,AAAA"})])])
+        return state,body
+
+    def test_compact_plan_keeps_exact_original_and_all_controls(self):
+        import copy
+        state,body=self.fixture();original=copy.deepcopy(body)
+        result=brain._compact_planning(body)
+        self.assertEqual(body,original)
+        self.assertEqual(result["response_format"],body["response_format"])
+        self.assertEqual(result["messages"][1]["content"][1:],body["messages"][1]["content"][1:])
+        actual=json.loads(result["messages"][1]["content"][0]["text"])
+        self.assertNotIn("navigationControls",actual)
+        self.assertEqual(actual["navigationControlIndices"],list(range(1,48)))
+        for k,v in state["purpose"].items():
+            if k!="tests":self.assertEqual(actual["purpose"][k],v,k)
+        for k in ("proposal","externalConversation","memories","composerState","deliveryPending"):
+            self.assertEqual(actual[k],state[k],k)
+        for old,new in zip(state["device"]["controls"],actual["device"]["controls"]):
+            for k,v in old.items():
+                self.assertEqual(new.get(k,False) if k in ("editable","focused","clickable") else new.get(k),v,k)
+        self.assertLess(len(result["messages"][1]["content"][0]["text"]),len(body["messages"][1]["content"][0]["text"])*.68)
+        retry=json.loads(brain._compact_planning(result,retry=True)["messages"][1]["content"][0]["text"])
+        self.assertEqual(retry["purpose"]["events"],state["purpose"]["events"][-4:])
+        self.assertEqual(retry["purpose"]["trace"],state["purpose"]["trace"][-4:])
+        self.assertEqual(retry["purpose"]["later"],state["purpose"]["later"])
+
+    def test_plan_and_review_overflow_retries_once_with_same_evidence(self):
+        from urllib.error import HTTPError
+        import model_log
+        _,body=self.fixture()
+        for kind in ("plan","preflight"):
+            error=HTTPError("http://local",400,"context overflow",{},None);error.context_overflow=True
+            token=model_log.context.set((None,kind))
+            try:
+                with patch.object(model_log,"complete",side_effect=[error,{"result":"proceed"}]) as call:
+                    self.assertEqual(brain._complete(body,{}),{"result":"proceed"})
+                self.assertEqual(call.call_count,2)
+                first,second=[json.loads(c.args[1].data) for c in call.call_args_list]
+                self.assertEqual(first["response_format"],second["response_format"])
+                self.assertEqual(first["messages"][1]["content"][1:],second["messages"][1]["content"][1:])
+                self.assertEqual(json.loads(second["messages"][1]["content"][0]["text"])["proposal"],{"operation":"phone/tap","controlIndex":7,"operationInput":{}})
+                with patch.object(model_log,"complete",side_effect=[error,error]) as call:
+                    with self.assertRaises(HTTPError):brain._complete(body,{})
+                self.assertEqual(call.call_count,2)
+            finally:model_log.context.reset(token)

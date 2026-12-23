@@ -114,6 +114,64 @@ def _compact_decision(body):
     return dict(body,messages=[dict(guide,content=prompt),dict(user,content=content)])
 
 
+def _compact_planning(body, *, retry=False):
+    """Compact only the model's read-only projection, never the assignment or receipts."""
+    guide,user=body['messages']
+    parts=user['content']
+    state=json.loads(parts[0]['text'] if isinstance(parts,list) else parts)
+    if not isinstance(state,dict):
+        return body
+    device=state.get('device')
+    instructions=[]
+    if isinstance(device,dict) and isinstance(device.get('controls'),list):
+        controls=device['controls']
+        by_index={n.get('index'):n for n in controls if isinstance(n,dict)}
+        navigation=state.get('navigationControls')
+        # The navigation list is a subset of the exact same indexed controls.
+        # Do not duplicate their labels, coordinates, or flags. Keep the
+        # indices explicitly, and preserve every control in the main list.
+        if (isinstance(navigation,list) and all(isinstance(n,dict) and
+                n.get('index') in by_index and n==by_index[n['index']] for n in navigation)):
+            state.pop('navigationControls')
+            state['navigationControlIndices']=[n['index'] for n in navigation]
+            instructions.append('For recipient navigation use only device.controls whose index is in navigationControlIndices.')
+        # The control contract is unchanged: omitted false flags are false.
+        # Keep coordinates, labels, true flags, selected/checked states and
+        # all hints, including controls the model has never used.
+        device['controls']=[{k:v for k,v in n.items()
+                             if not (k in ('editable','focused','clickable') and v is False)}
+                            if isinstance(n,dict) else n for n in controls]
+        instructions.append('In device.controls, omitted editable, focused or clickable flags mean false.')
+    purpose_state=state.get('purpose')
+    if isinstance(purpose_state,dict):
+        # Immutable assignment, exact owner instructions/constraints, queued
+        # goals, verification requirements, recipient, and effect receipts
+        # always remain. Trim only old execution narration on an overflow
+        # retry, keeping the most recent evidence and explicit failure.
+        if retry:
+            for key in ('events','trace'):
+                if isinstance(purpose_state.get(key),list):
+                    purpose_state[key]=purpose_state[key][-4:]
+            if isinstance(state.get('memories'),list):
+                state['memories']=state['memories'][:3]
+        # Each identical test list otherwise repeats every completion
+        # criterion verbatim. Maintain the canonical outcome criteria and
+        # give its equality explicitly; the actual proposal still has its
+        # own tests, never changed here.
+        if (purpose_state.get('completionCriteria') and
+                purpose_state.get('tests')==purpose_state['completionCriteria']):
+            purpose_state.pop('tests')
+            instructions.append('The current purpose.tests are identical to purpose.completionCriteria; use those exact criteria.')
+    prompt=guide['content']
+    # Retry is one bounded smaller projection of the same reviewed operation,
+    # not another task, a different destination or a different response schema.
+    for instruction in instructions:
+        if instruction not in prompt:prompt+='\n'+instruction
+    text=json.dumps(state,ensure_ascii=False,separators=(',',':'))
+    content=[dict(parts[0],text=text),*parts[1:]] if isinstance(parts,list) else text
+    return dict(body,messages=[dict(guide,content=prompt),dict(user,content=content)])
+
+
 class TruncatedResponse(ValueError):
     pass
 
@@ -132,9 +190,16 @@ def _complete(body,headers,*,retry=True):
     try:
         return model_log.complete(LOCAL,req,body['model'],decode)
     except HTTPError as exc:
-        if not (retry and getattr(exc,'context_overflow',False) and model_log.context.get()[1]=='decision'):
+        if not (retry and getattr(exc,'context_overflow',False)):
             raise
-        return _complete(_compact_decision(body),headers,retry=False)
+        kind=model_log.context.get()[1]
+        if kind=='decision':
+            compact=_compact_decision(body)
+        elif kind in ('plan','preflight'):
+            compact=_compact_planning(body,retry=True)
+        else:
+            raise
+        return _complete(compact,headers,retry=False)
 
 # Even narrowly scoped inference (a single phone field or a pose correction)
 # keeps this private sensory context. Never copy the rest of the room into it.
@@ -186,6 +251,8 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
                       dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
     if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
         body=_compact_decision(body)
+    elif kind in ('plan','preflight') and isinstance(context.get('device'),dict):
+        body=_compact_planning(body)
     if service:
         # Public telemetry contains only counts and measurement availability.
         # Record a submission separately from a completed model response.
