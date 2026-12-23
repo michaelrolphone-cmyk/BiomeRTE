@@ -107,4 +107,11 @@ class WorkingMemory(unittest.TestCase):
         schema=call.call_args.args[0]['response_format']['json_schema']['schema']
         self.assertIn('inputInterpretations',schema['properties'])
         self.assertIn('intention',schema['properties'])
-        self.assertEqual(schema['required'],['operation'])
+        self.assertEqual(schema['required'],['intention','operation'])
+        self.w.inbox('Please sit down.','schema-source-1',12)
+        o=self.w.observe(13)
+        with patch.object(brain,'_complete',return_value={'operation':{'action':'wait'},'inputInterpretations':[],'intention':{}}) as call:
+            d=brain.resident_choose(self.cfg,o)
+        schema=call.call_args.args[0]['response_format']['json_schema']['schema']
+        self.assertEqual(schema['required'],['inputInterpretations','intention','operation'])
+        self.assertEqual(d['action'],'wait')

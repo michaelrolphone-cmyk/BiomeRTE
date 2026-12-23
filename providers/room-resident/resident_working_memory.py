@@ -46,7 +46,8 @@ def request_view(mind,observation):
     return dict(current=requests[0] if requests else None,other=requests[1:8],
                 uninterpretedIds=[i for i in source_events(observation) if str(i) not in classifications],
                 interpretations=[r for r in sorted(classifications.values(),key=lambda r:r['messageId'],reverse=True)[:8]],
-                meaning='Current is the latest message you recognized as a request, not a prescribed assignment. Interpret incoming events in inputInterpretations if useful.')
+                interpretationKinds={'request':'asks for an activity or change to the world','question':'asks for information or a conversational answer','conversation':'social exchange or remark','correction':'changes or clarifies an earlier meaning','other':'another event','uncertain':'not enough evidence'},
+                meaning='Current is the latest message you recognized as a request, not a prescribed assignment. Record understanding of source event IDs in inputInterpretations; an empty list means no new interpretation.')
 
 
 def view(mind,lane):
@@ -57,7 +58,7 @@ def view(mind,lane):
             for i,r in intentions.items() if not r.get('retired')]
     return dict(ownIntention=deepcopy(intentions.get(own)) if own else None,
                 activeIntentions=active,
-                meaning='An intention is something you want to accomplish. Select an existing id, describe a new or revised intention, or retire ones you decide to leave. Outcomes report actual effects; no intention is an execution gate.')
+                meaning='An intention is the purpose motivating this thought, not just the action name. Select an existing id, describe a new or revised intention, or retire ones you decide to leave. An empty intention object leaves your own intention unchanged. Outcomes report actual effects; no intention is an execution gate.')
 
 
 def schema_fields():
