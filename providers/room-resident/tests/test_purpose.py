@@ -221,7 +221,9 @@ class Purpose(unittest.TestCase):
         svc.display=lambda now:None
         svc.stop=fixtures.Mock()
         svc.stop.wait.side_effect=[False,True]
+        svc.stop.is_set.return_value=False
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
+                patch('thought_budget.measure',return_value=(16384,1000)), \
                 patch.object(brain,'_complete',return_value=dict(action='room_message',target='Room chat',intent='Talk honestly',text='I am still exploring.')) as infer:
             brain.loop(svc)
         self.assertEqual(infer.call_count,1)
@@ -267,7 +269,9 @@ class Purpose(unittest.TestCase):
         svc.display=lambda now:None
         svc.stop=fixtures.Mock()
         svc.stop.wait.side_effect=[False,True]
+        svc.stop.is_set.return_value=False
         with patch.object(brain.time,'time',return_value=self.now),patch.object(brain,'SHARE',self.folder), \
+                patch('thought_budget.measure',return_value=(16384,1000)), \
                 patch.object(brain,'_complete',return_value=dict(action='walk',target='not a real place',intent='Explore',text='')) as infer:
             brain.loop(svc)
         self.assertEqual(infer.call_count,1)

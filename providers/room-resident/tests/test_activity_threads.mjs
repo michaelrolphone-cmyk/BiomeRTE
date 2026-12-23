@@ -22,10 +22,11 @@ for(let i=0;i<4;i++){
  assert.equal(card.children[1].textContent,'Topic '+(i+1));
  assert.match(card.children[3].textContent,new RegExp('Previous '+(i+1)));
 }
-threads[0].depth='quick';threads[0].reasoning=false;threads[1].depth='deep';threads[1].reasoning=true;
+threads[0].depth='quick';threads[0].reasoning=false;threads[1].depth='deep';threads[1].reasoning=true;threads[2].depth='critical';threads[2].reasoning=true;
 context.renderThoughtStreams({threads},false);
 assert.equal(root.children[1].children[0].textContent,'Thread 1 · Thinking · Quick (reasoning off)');
 assert.equal(root.children[2].children[0].textContent,'Thread 2 · Thinking · Deep');
+assert.equal(root.children[3].children[0].textContent,'Thread 3 · Thinking · Critical');
 context.renderThoughtStreams({threads},true);
 assert.equal(root.children[4].children[0].textContent,'Thread 4 · Paused');
 context.renderThoughtStreams({},false);

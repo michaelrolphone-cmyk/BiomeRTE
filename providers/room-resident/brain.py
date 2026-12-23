@@ -206,9 +206,9 @@ def selective_reasoning_body(body,kind):
     # or measured input. Bounded output includes both think and final tokens.
     name=body.get('response_format',{}).get('json_schema',{}).get('name')
     if kind=='resident_decision':
-        # The chosen depth belongs to this one resident decision. The
-        # local Qwen instance advertises binary native reasoning on/off.
+        # Native reasoning-only budget ends thinking, not the response.
         selected=dict(body)
+        selected.setdefault('thinking_budget_tokens',0 if selected.get('reasoning_effort')=='none' else 256)
         # Let the native provider apply its loaded model context. A fixed
         # output budget cuts off reasoning and wastes the whole thought.
         selected.pop('max_tokens',None)
@@ -319,7 +319,15 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     token=model_log.context.set((getattr(service,'data',None),kind))
     try:
         try:
-            reply=complete_deliberation(body,headers,kind)
+            if kind=='resident_decision' and service and getattr(service,'thought_budget',None):
+                import thought_budget
+                capacity,prompt=thought_budget.measure(body)
+                lane=context.get('thoughtLane',1)
+                wanted=body.get('thinking_budget_tokens',0)
+                with service.thought_budget.reserve(lane,capacity,prompt,wanted) as allowed:
+                    body['thinking_budget_tokens']=allowed
+                    reply=complete_deliberation(body,headers,kind)
+            else:reply=complete_deliberation(body,headers,kind)
         except HTTPError as exc:
             # An oversized step is deterministic. After the bounded compact
             # retry, reject the proposal so planning can choose a smaller step.
@@ -1971,7 +1979,7 @@ capabilities. Select one concrete action and its actual target; when there are n
 use an empty target. The room_read and room_message actions are the private Room chat with the owner and coach, with no phone app needed. External friends are reached through their Android apps; the Room chat cannot deliver to them. Write the actual intended content for the selected destination. Use intent to express what interests you and what you are
 trying now. If your personal goals change, include goals with the goals you wish to retain;
 omit goals when they are unchanged. An optional reflection can capture a new observation,
-idea or lesson. You can think and make independent decisions concurrently. Name the concerns you want to give attention to together in attentions when your mix changes. You can also suggest an ordered list of thoughtSuggestions, each with topic and depth (quick, reflect or deep), for future thoughts. These are your own suggestions, not assignments, reviews, permission or barriers; ongoing thoughts continue independently. Each thought receives the whole world, sees its own attention and may act or change its mind. lastDecisionIntent describes a previous thought, not the current thought's assignment. You may keep exploring or shift. Your goals are yours; requests/history are context, not execution gates.
+idea or lesson. You can think and make independent decisions concurrently. Name the concerns you want to give attention to together in attentions when your mix changes. You can also suggest an ordered list of thoughtSuggestions, each with topic and depth (quick, reflect, critical or deep) and optionally budgetTokens, for future thoughts. The starting depth budgets are 0, 256, 768 and 2048 reasoning tokens; choose a different budget when useful. This is reasoning-only; the model retains final-answer space. The resourceBudget observation shows actual shared context reservations, not priorities or permissions. These are your own suggestions, not assignments, reviews, permission or barriers; ongoing thoughts continue independently. Each thought receives the whole world, sees its own attention and may act or change its mind. lastDecisionIntent describes a previous thought, not the current thought's assignment. You may keep exploring or shift. Your goals are yours; requests/history are context, not execution gates.
 The world will report the physical/action result. Choose a single action, then use its
 feedback. Return the action JSON rather than explaining what you would do."""
 RESIDENT_HANDSET="""The Android device is part of your environment and a general tool. You can use its controls even while the simulated phone is on a surface. Use its live
@@ -2057,7 +2065,7 @@ def resident_context(observation):
         o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint') if k in n and n[k] is not False}
                                for n in (ui.get('nodes') or [])[:48]]
     keep={'available','ownerRequests','ownerInputHistory','residentMind','deviceFeedback','android','attention','concurrentAttention','availableInferenceSlots',
-          'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane',
+          'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady',
@@ -2247,7 +2255,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,di
         schema['properties']['goals']={'type':'array','items':{'type':'string'}}
         schema['properties']['reflection']={'type':'string'}
         schema['properties']['attentions']={'type':'array','items':{'type':'string'}}
-        schema['properties']['thoughtSuggestions']={'type':'array','items':{'type':'object','properties':{'topic':{'type':'string'},'depth':{'type':'string','enum':list(RESIDENT_DEPTHS)}},'required':['topic','depth'],'additionalProperties':False}}
+        schema['properties']['thoughtSuggestions']={'type':'array','items':{'type':'object','properties':{'topic':{'type':'string'},'depth':{'type':'string','enum':list(RESIDENT_DEPTHS)},'budgetTokens':{'type':'integer','minimum':0}},'required':['topic','depth'],'additionalProperties':False}}
     if plan.get('phase')=='act' and not set(actions).intersection(('style_room','phone','phone_result','text','memory')):
         guide=purpose.GUIDE+'''Choose the parameters of the checked action. Follow the current goal and latest
 feedback. Use measuredSupportsNow for where changed objects currently rest. Return JSON
@@ -2408,7 +2416,11 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
                                 intent='Fill in '+fields[0],text='')
         body=dict(model=instance,
             max_tokens=900 if 'joints' in schema['properties'] else 360,temperature=.69,stream=False,reasoning_effort='none')
-        if autonomous:body['reasoning_effort']=RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[0]
+        if autonomous:
+            from thought_budget import STARTING
+            body['reasoning_effort']=RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[0]
+            wanted=observation.get('requestedReasoningTokens',STARTING.get(depth,STARTING['reflect']))
+            body['thinking_budget_tokens']=0 if depth=='quick' else wanted
         if config.get('structured',True):
             body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':schema}}
         decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'resident_decision' if autonomous else 'decision',service,content)
@@ -2708,6 +2720,7 @@ def resident_parallel_capacity(config):
 RESIDENT_DEPTHS={
     'quick':('none','This is a quick thought. Notice what matters now and make a simple immediate judgment or action. Suggest topics and depth for later thoughts when useful. Do not explain a long plan when a direct action suffices.'),
     'reflect':('minimal','This is an ordinary reflective thought. Consider what matters about this topic and choose a useful next action or suggestion; extensive planning is optional.'),
+    'critical':('minimal','This is a critical thought. Examine relevant evidence, differences and consequences, then choose an action or a useful suggestion.'),
     'deep':('low','This is a deeper thought. Explore possibilities, consequences, or longer-term plans when useful, and choose your own next action or suggestion.'),
 }
 QUICK_ATTENTION='Notice what matters now and choose a quick judgment or action'
@@ -2719,7 +2732,9 @@ def resident_suggestions(items):
         if not isinstance(item,dict):continue
         t=item.get('topic');depth=item.get('depth')
         if isinstance(t,str) and t.strip() and isinstance(depth,str) and depth in RESIDENT_DEPTHS and t not in seen:
-            seen.add(t);suggestions.append(dict(topic=t[:300],depth=depth))
+            seen.add(t);entry=dict(topic=t[:300],depth=depth)
+            if type(item.get('budgetTokens')) is int and item['budgetTokens']>=0:entry['budgetTokens']=item['budgetTokens']
+            suggestions.append(entry)
     return suggestions
 
 def resident_attention_plan(mind,lanes,running,capacity):
@@ -2734,7 +2749,7 @@ def resident_attention_plan(mind,lanes,running,capacity):
     depths={x['topic']:x['depth'] for x in suggestions}
     topics=list(dict.fromkeys([*depths,*resident_attentions(mind)]))
     topics=[t for t in topics if t not in running.values() and t!=QUICK_ATTENTION]
-    for i,t in zip(idle,topics):result.append((i,t,depths.get(t,'reflect')))
+    for i,t in zip(idle,topics):result.append((i,t,depths.get(t,('quick','reflect','critical','deep')[min(i,3)])))
     return result
 
 def resident_attentions(mind):
@@ -2769,7 +2784,9 @@ def loop(service):
     results=queue.Queue();running={};lanes={}
     config=dict(read_config(service.data),shared_resident_inference=True)
     capacity=resident_parallel_capacity(config)
-    slots=[dict(slot=i+1,status='idle',depth='quick' if i==0 else 'reflect') for i in range(capacity)]
+    from thought_budget import SharedContext,STARTING
+    service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop)
+    slots=[dict(slot=i+1,status='idle',depth=('quick','reflect','critical','deep')[min(i,3)]) for i in range(capacity)]
     def publish_threads():
         service.brain['threads']=copy.deepcopy(slots)
     publish_threads()
@@ -2862,7 +2879,9 @@ def loop(service):
             for lane,topic,depth in launch:
                 ticket=uuid.uuid4().hex
                 context=copy.deepcopy(obs)
-                context.update(attention=topic,concurrentAttention=list(running.values()),availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1)
+                suggested=next((x for x in resident_suggestions(mind.get('thoughtSuggestions')) or [] if x['topic']==topic),{})
+                wanted=suggested.get('budgetTokens',STARTING[depth]);wanted=0 if depth=='quick' else wanted
+                context.update(attention=topic,concurrentAttention=list(running.values()),availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted,resourceBudget=service.thought_budget.snapshot())
                 running[ticket]=topic
                 lanes[ticket]=lane
                 slots[lane].update(status='thinking',attention=topic,depth=depth,reasoning=RESIDENT_DEPTHS[depth][0]!='none',started=time.time(),ticket=ticket);publish_threads()

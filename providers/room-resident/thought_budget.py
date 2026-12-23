@@ -1,0 +1,114 @@
+"""Shared native context accounting for the resident's independent thoughts."""
+import base64,contextlib,io,json,math,os,shutil,subprocess,threading
+from pathlib import Path
+
+# Reasoning-only starting budgets. A resident can suggest any other budget
+# within actual resource capacity; these do not limit final output.
+STARTING={'quick':0,'reflect':256,'critical':768,'deep':2048}
+DEPTHS=tuple(STARTING)
+FINAL_RESERVE=768 # space reserved for a complete structured decision, not a cutoff
+SDK_SCRIPT=r'''
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';
+const input=JSON.parse(fs.readFileSync(0,'utf8'));
+const roots=[process.env.ROOM_LMSTUDIO_SDK_ROOT,input.root,path.join(os.homedir(),'.lmstudio/extensions/plugins/lmstudio/rag-v1')].filter(Boolean);
+let sdk;
+for(const root of roots){try{sdk=await import(pathToFileURL(createRequire(path.join(root,'package.json')).resolve('@lmstudio/sdk')).href);break;}catch(e){}}
+if(!sdk)throw Error('The local LM Studio token-count capability is unavailable');
+const apiToken=fs.readFileSync(path.join(os.homedir(),'.local/share/biome-lmstudio/api-token'),'utf8').trim();
+const c=new sdk.LMStudioClient({baseUrl:'ws://127.0.0.1:1234',apiToken});
+try{
+ const m=(await c.llm.listLoaded()).find(x=>x.identifier===input.model);
+ if(!m)throw Error('The requested inference instance is not loaded');
+ const template=await m.applyPromptTemplate(sdk.Chat.from(input.messages));
+ console.log(JSON.stringify({context:await m.getContextLength(),textTokens:await m.countTokens(template)}));
+}finally{await c[Symbol.asyncDispose]();}
+'''
+
+def measure(body):
+    # Use the actual loaded model's tokenizer and context length, not a
+    # character-count heuristic or a second inference. The current Qwen3.5
+    # vision grid uses 32-pixel merged patches; ceil plus marker allowance
+    # conservatively matches live 360x640 frames (observed 222 image tokens).
+    from PIL import Image
+    messages=[];visual=0
+    for m in body['messages']:
+        c=m['content']
+        if isinstance(c,list):
+            text=[]
+            for part in c:
+                if part.get('type')=='text':text.append(part['text'])
+                elif part.get('type')=='image_url':
+                    uri=part['image_url']['url']
+                    with Image.open(io.BytesIO(base64.b64decode(uri.split(',',1)[1]))) as img:
+                        w,h=img.size
+                    grid=32 if 'qwen3.5' in body['model'].lower() else 16
+                    visual+=math.ceil(w/grid)*math.ceil(h/grid)+16
+            c='\n'.join(text)
+        messages.append(dict(role=m['role'],content=c))
+    node=(shutil.which('node') or next((str(p) for p in (Path('/usr/local/bin/node'),Path.home()/'.lmstudio/.internal/utils/node') if p.is_file()),None))
+    if not node:raise ValueError('Native token measurement is unavailable: Node runtime not found')
+    args=dict(root=str(Path(__file__).parent),model=body['model'],messages=messages)
+    result=subprocess.run([node,'--input-type=module','-e',SDK_SCRIPT],input=json.dumps(args),text=True,capture_output=True)
+    if result.returncode:raise ValueError('Native model token measurement failed; check the provider')
+    out=json.loads(result.stdout.strip().splitlines()[-1])
+    return int(out['context']),int(out['textTokens'])+visual+16
+
+class SharedContext:
+    """Conservative actual token reservations, not task or action priority.
+
+    Do not assume that two prompts share native KV cells. The quick thought's
+    measured footprint is kept available if possible; other requests wait only
+    when actual cache accounting says they cannot fit. No elapsed deadline.
+    """
+    def __init__(self,publish,stop):
+        self.publish=publish;self.stop=stop;self.cv=threading.Condition()
+        self.capacity=0;self.quick_need=0;self.active={};self.waiting={}
+
+    def snapshot(self):
+        with self.cv:
+            return dict(capacity=self.capacity,reserved=sum(v['total'] for v in self.active.values()),
+                        active={str(k):dict(v) for k,v in self.active.items()},
+                        waiting={str(k):dict(v) for k,v in self.waiting.items()})
+
+    @contextlib.contextmanager
+    def reserve(self,lane,capacity,prompt,wanted):
+        # This is a reservation for answer space, not max_tokens; the
+        # provider continues the same inference to its natural final answer.
+        base=prompt+FINAL_RESERVE
+        if base>capacity:raise ValueError('Observed input and required answer space do not fit the loaded context')
+        if type(wanted) is not int or wanted<0:raise ValueError('Invalid chosen reasoning budget')
+        with self.cv:
+            if self.active and self.capacity!=capacity:raise ValueError('The loaded model context changed during active inference')
+            self.capacity=capacity
+            if lane==1:self.quick_need=base
+            self.waiting[lane]=dict(prompt=prompt,requested=wanted,state='waiting for shared cache')
+            self.publish(self.snapshot());self.cv.notify_all()
+            try:
+                while True:
+                    if self.stop.is_set():raise ValueError('Resident stopped')
+                    remaining=self.capacity-sum(v['total'] for v in self.active.values())
+                    # Reserve room for a measured rapid thought even if it
+                    # is between calls. Don't create a deadlock if a large
+                    # individual prompt physically cannot coexist with it.
+                    fast=0
+                    if lane!=1 and 1 not in self.active:
+                        fast=self.quick_need or base
+                        if base+fast>capacity and not self.active and 1 not in self.waiting:fast=0
+                    space=remaining-fast
+                    if space>=base:
+                        allocated=min(wanted,space-base)
+                        # A nonzero reasoning request should not silently
+                        # turn into zero merely while other work occupies KV.
+                        if allocated<wanted and self.active and wanted<=capacity-fast-base:
+                            self.cv.wait(.3);continue
+                        self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,
+                                               answerReserve=FINAL_RESERVE,total=base+allocated,state='generating')
+                        self.waiting.pop(lane,None);self.publish(self.snapshot())
+                        break
+                    self.cv.wait(.3)
+            except BaseException:
+                self.waiting.pop(lane,None);self.publish(self.snapshot());self.cv.notify_all();raise
+        try:yield allocated
+        finally:
+            with self.cv:
+                self.active.pop(lane,None);self.publish(self.snapshot());self.cv.notify_all()

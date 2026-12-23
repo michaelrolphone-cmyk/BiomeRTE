@@ -166,9 +166,11 @@ class AppearanceTest(unittest.TestCase):
                 svc=SimpleNamespace(world=w,data=data,cycle=Mock(),brain={},stop=Mock(),epoch=4,
                                     fabric=[],eye_revision=None)
                 svc.stop.wait.side_effect=[False,True]
+                svc.stop.is_set.return_value=False
                 step=dict(action='walk',target='rug',intent='Practice',text='')
                 w.s['purpose']=dict(brain.purpose.fresh(),phase='act',next='walk',goal='Practice')
                 with patch.object(brain,'SHARE',data),patch.object(brain.time,'time',return_value=100.), \
+                        patch('thought_budget.measure',return_value=(16384,1000)), \
                         patch.object(brain,'_complete',return_value=step) as model:
                     brain.loop(svc)
                 model.assert_called_once()

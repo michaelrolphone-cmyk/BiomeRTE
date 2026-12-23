@@ -115,6 +115,7 @@ class OpenResident(unittest.TestCase):
                 self.assertEqual(service.brain['threads'][0]['depth'],'quick')
                 self.assertFalse(service.brain['threads'][0]['reasoning'])
                 self.assertTrue(all(t['reasoning'] for t in service.brain['threads'][1:]))
+                self.assertEqual([t['depth'] for t in service.brain['threads']],['quick','reflect','critical','deep'])
                 self.assertEqual(self.w.s['readThrough'],0)
                 release.set()
                 for _ in range(60):
@@ -200,12 +201,13 @@ class OpenResident(unittest.TestCase):
         # A quick lane never waits for its deeper peers to complete.
         self.assertEqual(brain.resident_attention_plan(self.w.s['residentMind'],{'one':1,'two':2,'three':3},{'one':'Invent a routine','two':'Check a question','three':'Notice the light'},4),[(0,brain.QUICK_ATTENTION,'quick')])
         cfg=dict(model='local',slot=False,vision=False,personality='')
-        for depth,effort in [('quick','none'),('reflect','minimal'),('deep','low')]:
+        for depth,effort,budget in [('quick','none',0),('reflect','minimal',256),('critical','minimal',768),('deep','low',2048)]:
             o=self.w.observe(self.now);o.update(attention='Independent topic',thinkingDepth=depth,thoughtLane=2)
             with patch.object(brain,'_complete',return_value=dict(action='walk',target='bed',intent='Rest',text='',thoughtSuggestions=[dict(topic='Another idea',depth='deep')])) as infer:
                 d=brain.choose(cfg,o,autonomous=True)
             request=infer.call_args.args[0]
             self.assertEqual(request['reasoning_effort'],effort)
+            self.assertEqual(request['thinking_budget_tokens'],budget)
             self.assertNotIn('max_tokens',request)
             self.assertEqual(infer.call_count,1)
             self.assertIn('phone',request['response_format']['json_schema']['schema']['properties']['action']['enum'])
@@ -216,6 +218,15 @@ class OpenResident(unittest.TestCase):
             self.assertEqual(context['thinkingDepth'],depth)
             self.assertNotIn('focus',context['residentMind'])
             self.assertEqual(context['residentMind']['lastDecisionIntent'],'Prior shared intent')
+
+    def test_initial_tiers_and_resident_selected_reasoning_budget(self):
+        plan=brain.resident_attention_plan(dict(goals=['A','B','C']),{}, {},4)
+        self.assertEqual([x[2] for x in plan],['quick','reflect','critical','deep'])
+        o=self.w.observe(self.now);o.update(thinkingDepth='critical',thoughtLane=3,requestedReasoningTokens=921)
+        with patch.object(brain,'_complete',return_value=dict(action='wait',target='',intent='Think',text='')) as infer:
+            brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
+        self.assertEqual(infer.call_args.args[0]['thinking_budget_tokens'],921)
+        self.assertNotIn('max_tokens',infer.call_args.args[0])
 
     def test_real_payment_and_private_device_boundary(self):
         self.screen('org.example.social',node('Buy now',700,800,clickable=True))
