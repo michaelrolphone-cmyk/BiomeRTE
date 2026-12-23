@@ -104,7 +104,7 @@ public final class RoomCapture {
     // service installation. It reuses the existing enrolled Play capture
     // session and writes only one freshly verified focused editor.
     static boolean setText(String[] cmd,Object ui,Object atm,Object wm,Object rect) throws Exception {
-        if(cmd.length!=8||!cmd[0].equals("edit")||System.currentTimeMillis()>Long.parseLong(cmd[2]))return false;
+        if(cmd.length!=8||!cmd[0].equals("edit"))return false;
         String component=decoded(cmd[3]),before=decoded(cmd[6]),after=decoded(cmd[7]);
         if(after.isEmpty()||!component.equals(foreground(atm))
                 ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
@@ -120,7 +120,7 @@ public final class RoomCapture {
         if(!Boolean.TRUE.equals(call(rect,"contains",x,y)))return false;
         String current=Boolean.TRUE.equals(call(field,"isShowingHintText"))?"":value(field,"getText");
         if(!current.equals(before)||!component.equals(foreground(atm))
-                ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked"))||System.currentTimeMillis()>Long.parseLong(cmd[2]))return false;
+                ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
         Object bundle=Class.forName("android.os.Bundle").getConstructor().newInstance();
         call(bundle,"putCharSequence","ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE",after);
         return Boolean.TRUE.equals(call(field,"performAction",2097152,bundle));

@@ -1988,10 +1988,10 @@ def resident_context(observation):
         o['placement']={k:v.get('on') for k,v in o['placement'].items() if v.get('on')!=v.get('original')}
     if o.get('android'):
         ui=o['android']
-        o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result') if k in ui}
-        o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint') if k in n and n[k] is not False}
+        o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result','observedAt','observationAgeSeconds') if k in ui}
+        o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint','bounds','editorState','textUnits','showingHint') if k in n and n[k] is not False}
                                for n in (ui.get('nodes') or [])[:48]]
-    keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','android','attention','concurrentAttention','availableInferenceSlots',
+    keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','android','suggestedTopic','availableInferenceSlots',
           'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
@@ -2002,7 +2002,7 @@ def resident_context(observation):
         # The full decision history is durable; don't repeat it in every
         # independent thought. Show her goals, proposed topics and the
         # latest distinct factual results, not another lane's old intentions.
-        compact={k:mind[k] for k in ('goals','attentions','thoughtSuggestions') if k in mind}
+        compact={k:mind[k] for k in ('goals',) if k in mind}
         observations=[];seen=set()
         for item in reversed(mind.get('observations',[])):
             key=(item.get('action'),item.get('observation'),item.get('confidence'))
@@ -2011,8 +2011,8 @@ def resident_context(observation):
             observations.append({k:item[k] for k in ('action','observation','confidence') if k in item})
             if len(observations)>=4:break
         compact['observations']=list(reversed(observations))
-        if mind.get('sharedStateHistory'):
-            compact['previousStateIdeas']=mind['sharedStateHistory'][-3:]
+        # Previous topic proposals and attentions remain in durable history.
+        # They are not repeated to new thoughts as unfinished assignments.
         if o.get('thinkingDepth')=='deep' and 'experienceReview' in o:
             o['experienceReview']['recentOperations']=resident_working_memory.experience_review(mind)
         o['residentMind']=compact
@@ -2723,32 +2723,17 @@ def resident_suggestions(items):
             suggestions.append(entry)
     return suggestions
 
-def resident_attention_plan(mind,lanes,running,capacity,*,seed_depths=False):
-    # Reserve one rapid lane for a new situational judgment. The other threads
-    # use her own suggested topics/depth, independently; no cancellation,
-    # approval, or waiting for an answer from the rapid lane.
+def resident_attention_plan(pending,lanes,running,capacity,*,seed_depths=False):
+    """Dispatch each fresh advisory proposal once; idle lanes choose for themselves."""
     idle=[i for i in range(capacity) if i not in lanes.values()]
     result=[]
-    if 0 in idle:
-        result.append((0,QUICK_ATTENTION,'quick'));idle.remove(0)
-    suggestions=resident_suggestions(mind.get('thoughtSuggestions')) or []
-    depths={x['topic']:x['depth'] for x in suggestions}
-    topics=list(dict.fromkeys([*depths,*resident_attentions(mind)]))
-    topics=[t for t in topics if t not in running.values() and t!=QUICK_ATTENTION]
-    for i,t in zip(idle,topics):
-        initial=('quick','reflect','critical','deep')[min(i,3)]
-        result.append((i,t,initial if seed_depths else depths.get(t,initial)))
+    for i in idle:
+        depth=('quick','reflect','critical','deep')[min(i,3)]
+        proposal=pending.pop(0) if i and pending and not seed_depths else {}
+        if proposal:
+            depth=proposal['depth']
+        result.append((i,proposal.get('topic',''),depth,proposal.get('budgetTokens')))
     return result
-
-def resident_attentions(mind):
-    # The resident chooses her own topics. Before her first explicit list,
-    # offer her already-held interests as possible simultaneous thoughts.
-    topics=mind.get('attentions')
-    if topics is None:topics=[mind.get('focus'),*mind.get('goals',[])]
-    unique=[]
-    for t in topics:
-        if isinstance(t,str) and t.strip() and t not in unique:unique.append(t)
-    return unique or ['Whatever seems interesting now']
 
 
 def loop(service):
@@ -2769,7 +2754,7 @@ def loop(service):
         purpose.resident_intake(world.s)
         world.persist()
     service.brain.update(status='ready',model=read_config(service.data)['model'])
-    results=queue.Queue();running={};lanes={}
+    results=queue.Queue();running={};lanes={};pending=[]
     config=dict(read_config(service.data),shared_resident_inference=True)
     capacity=resident_parallel_capacity(config)
     from thought_budget import SharedContext,STARTING
@@ -2806,10 +2791,18 @@ def loop(service):
                 value=decision.pop(field,None)
                 if isinstance(value,list):updates[field]=[str(x)[:300] for x in value if isinstance(x,str) and x.strip()]
             suggestions=resident_suggestions(decision.pop('thoughtSuggestions',None))
+            snapshot=observation.get('residentMind',{})
+            current_revision=mind.get('sharedStateVersions',{}).get('thoughtSuggestions',0)
+            proposal_current=(snapshot.get('sharedStateVersions',{}).get('thoughtSuggestions',0)==current_revision
+                              and snapshot.get('thoughtSuggestions')==mind.get('thoughtSuggestions'))
             if suggestions is not None:updates['thoughtSuggestions']=suggestions
             reported_intent=str(decision.get('intent',''))[:220]
             updates['focus']=reported_intent
             resident_working_memory.merge_shared(mind,updates,observation,ticket,now)
+            # A proposal is a one-time invitation, not persistent lane assignment.
+            # Older concurrent results remain history rather than resetting pending work.
+            if suggestions is not None and proposal_current:
+                pending[:]=suggestions
             reflection=decision.pop('reflection','')
             if isinstance(reflection,str) and reflection.strip():
                 mind['reflection']=reflection[:500]
@@ -2871,7 +2864,7 @@ def loop(service):
                 received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
                 if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
                 mind=world.s.setdefault('residentMind',{})
-                launch=resident_attention_plan(mind,lanes,running,capacity,seed_depths=seed_depths)
+                launch=resident_attention_plan(pending,lanes,running,capacity,seed_depths=seed_depths)
                 free=capacity-len(running)
                 active_list=list(running.values())
                 changed=received or mind.get('parallelCapacity')!=capacity or mind.get('activeAttentions')!=active_list
@@ -2893,13 +2886,16 @@ def loop(service):
                 epoch=service.epoch
                 service.brain.update(status='thinking',model=config['model'],vision=bool(screen or eyes),parallelCapacity=capacity)
                 world.persist()
-            for lane,topic,depth in launch:
+            for lane,suggested,depth,budget in launch:
                 ticket=uuid.uuid4().hex
                 context=copy.deepcopy(obs)
-                suggested=next((x for x in resident_suggestions(mind.get('thoughtSuggestions')) or [] if x['topic']==topic),{})
-                wanted=STARTING[depth] if seed_depths else suggested.get('budgetTokens',STARTING[depth]);wanted=0 if depth=='quick' else wanted
-                context.update(attention=topic,concurrentAttention=list(running.values()),availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted,resourceBudget=service.thought_budget.snapshot())
-                resident_learning_context(world,context,topic,depth)
+                wanted=STARTING[depth] if budget is None else budget
+                wanted=0 if depth=='quick' else wanted
+                topic=suggested or (QUICK_ATTENTION if depth=='quick' else 'Independent thought')
+                # Present the proposal as optional context, never as a fixed assignment.
+                context.update(availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted,resourceBudget=service.thought_budget.snapshot())
+                if suggested:context['suggestedTopic']={'topic':suggested,'meaning':'An earlier thought suggested this for consideration. Choose what matters now.'}
+                resident_learning_context(world,context,suggested,depth)
                 running[ticket]=topic
                 lanes[ticket]=lane
                 slots[lane].update(status='thinking',attention=topic,depth=depth,reasoning=RESIDENT_DEPTHS[depth][0]!='none',started=time.time(),ticket=ticket);publish_threads()

@@ -71,6 +71,7 @@ class Capture:
             command+" exec app_process /system/bin RoomCapture"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         self.lock=threading.Condition()
         self.latest=None
+        self.editor_latest=None
         self.receipts={}
         self.dead=False
         self.started=time.monotonic()
@@ -93,6 +94,7 @@ class Capture:
                     if data[4]:
                         self.last_frame=now
                     self.latest=(now,data)
+                    self.editor_latest=(now,data)
                     self.lock.notify_all()
         except (OSError,EOFError,ValueError) as exc:
             self.failure=type(exc).__name__
@@ -121,6 +123,14 @@ class Capture:
             self.latest=None
             return data
 
+    def editor_frame(self,after):
+        with self.lock:
+            self.lock.wait_for(lambda:self.dead or
+                (self.editor_latest is not None and self.editor_latest[0]>after))
+            if self.dead:raise EOFError("Editor capture disconnected")
+            stamp,data=self.editor_latest
+            return stamp,data
+
     def selection(self,component):
         data=self.take(time.monotonic()+.08)
         if data[0]!=component:raise handset.Declined("Editor changed")
@@ -142,35 +152,42 @@ class Capture:
         return fields[0], "" if raw[0]["showing-hint"]=="true" else raw[0].get("text","")
 
     def edit_text(self,component,field,text,replace):
-        data=self.take(time.monotonic())
+        stamp,data=self.editor_frame(time.monotonic())
         actual,before=self.editor(data,component)
         if actual!=field:
             raise handset.Declined("Editor changed before text entry")
         expected=text if replace else before+text
+        if expected==before:return
         ident=uuid.uuid4().hex
         encode=lambda x:base64.b64encode(x.encode()).decode()
         x=round(field["x"]*data[1]/1000);y=round(field["y"]*data[2]/1000)
-        deadline=int((time.time()+5)*1000)
-        line=" ".join(("edit",ident,str(deadline),encode(component),str(x),str(y),encode(before),encode(expected)))+"\n"
+        line=" ".join(("edit",ident,"0",encode(component),str(x),str(y),encode(before),encode(expected)))+"\n"
         with self.lock:
-            self.receipts.clear()
             try:
                 self.proc.stdin.write(line.encode());self.proc.stdin.flush()
-            except OSError:
-                raise handset.Declined("Editor transport unavailable")
-            self.lock.wait_for(lambda:self.dead or ident in self.receipts,timeout=6)
-            status=self.receipts.pop(ident,None)
-        if status!="ok":
-            raise handset.Declined("Android did not accept exact editor text")
-        # A native success is not proof of value. Wait for fresh independent
-        # accessible observations and accept only the entire literal string.
-        end=time.monotonic()+5
-        while time.monotonic()<end:
-            fresh=self.take(time.monotonic())
-            new,_value=self.editor(fresh,component)
-            if _value==expected:
-                return
-        raise handset.Declined("Android editor did not contain exact requested text")
+            except OSError as error:
+                raise handset.Uncertain("Editor transport disconnected during write; outcome unknown") from error
+        # Ordinary bridge polling continues. A receipt clock does not decide
+        # the effect: compare successive actual editor observations.
+        try:
+            while True:
+                stamp,fresh=self.editor_frame(stamp)
+                try:new,value=self.editor(fresh,component)
+                except handset.Declined as error:
+                    raise handset.Uncertain("Editor changed before write outcome was observed") from error
+                with self.lock:
+                    status=self.receipts.get(ident)
+                if value==expected:return
+                if status=="rejected" and value==before:
+                    raise handset.Declined("Android rejected the write; observed original text unchanged")
+                if value!=before:
+                    if status=="ok":
+                        raise handset.Declined("Android editor changed but did not contain the exact requested text")
+                    raise handset.Uncertain("Editor changed before the write result was established")
+        except EOFError as error:
+            raise handset.Uncertain("Editor capture disconnected; write outcome unknown") from error
+        finally:
+            with self.lock:self.receipts.pop(ident,None)
 
     def close(self):
         self.proc.kill()

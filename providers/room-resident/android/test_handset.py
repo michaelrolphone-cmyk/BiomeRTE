@@ -267,7 +267,37 @@ class AndroidInput(unittest.TestCase):
         self.assertEqual(phone.capture_stream.edit_text.call_args_list[1].args,
                          (ACTIVITY, field, text, True))
 
+    def test_editor_worker_keeps_polling_and_acknowledges_only_observed_result(self):
+        phone=bridge.Handset("test","play","emulator-5580")
+        phone.capture_stream=Mock()
+        phone.adb=Mock()
+        phone.acknowledge=Mock()
+        phone.refresh_at=float("inf")
+        phone.worker.shutdown(wait=False)
+        job=Mock()
+        job.done.return_value=False
+        phone.worker=Mock()
+        phone.worker.submit.return_value=job
+        s=dict(state(),device="play",physical=False)
+        cmd=command("type",text="Neutral ✨")
+        with patch.object(handset,"focus",return_value=ACTIVITY):
+            phone.dispatch(cmd,s,ACTIVITY)
+        self.assertEqual(phone.editing[0],cmd['id'])
+        phone.acknowledge.assert_not_called()
+        phone.capture_stream=None
+        phone.poll_snapshot=Mock()
+        phone.poll()
+        phone.poll_snapshot.assert_called_once()
+        phone.acknowledge.assert_not_called()
+        job.done.return_value=True
+        job.result.return_value=None
+        phone.poll()
+        self.assertIsNone(phone.editing)
+        self.assertEqual(phone.receipt,dict(id=cmd["id"],ok=True))
+        phone.acknowledge.assert_called_once()
+
     def test_dispatch_in_screen_pixels_and_literal_text(self):
+
         def action(target, **args):
             device = Mock(return_value=b"priority=0 isDefault=false\ncom.example.browser/.Launcher.Green\n")
             s = state()

@@ -997,6 +997,14 @@ def _binding(ui, target, data):
         if not (any(n['y']>840 and tab(n)=='home' for n in rows) and
                 any(n['y']<230 and tab(n) in ('for you','for you page','fyp') for n in rows)):
             return None
+    elif target in ('type','replace'):
+        # Compare what was actually visible: the focused editor and its text,
+        # plus visible surrounding labels on this same app surface. Unrelated
+        # layout/selection metadata changing is not itself a new destination.
+        fields=[n for n in ui['nodes'] if n.get('editable') and n.get('focused')]
+        if len(fields)!=1:return None
+        rows=[dict(editor=fields[0]),dict(context=sorted(
+            (n.get('label',''),bool(n.get('editable'))) for n in ui['nodes'] if n is not fields[0]))]
     elif target=='tap':
         # Only the center of a named control is eligible. Preserve all its
         # neighbors, including a new prompt that overlays the intended tap.
@@ -1060,8 +1068,8 @@ class Handset:
         self.await_next = False
 
     def current(self, now):
-        if self.seen is not None and 0 <= now-self.seen < TIMEOUT:
-            return self.ui
+        if self.seen is not None:
+            return dict(self.ui,observedAt=self.seen,observationAgeSeconds=max(0,now-self.seen))
 
     def public(self, now):
         ui = self.current(now)
@@ -1085,7 +1093,7 @@ class Handset:
         self.ui = observation(data)
         self.seen = now
         self.await_next = False
-        if self.manual and self.manual['expires'] <= now:
+        if self.manual and self.manual['target'] not in ('type','replace') and self.manual['expires'] <= now:
             self.complete('Android timed out. Check the screen before retrying.')
 
     def dispatch(self, action):

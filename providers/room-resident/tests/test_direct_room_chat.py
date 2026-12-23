@@ -179,6 +179,7 @@ class DirectRoomChat(unittest.TestCase):
         row=w.db.execute("SELECT body FROM messages WHERE sender='resident' ORDER BY id DESC LIMIT 1").fetchone()
         self.assertEqual(row[0],text)
 
+    def test_direct_room_action_uses_one_decision_and_actual_world_receipt(self):
 
         w=self.w
         owner=w.inbox('Walk to the vanity.','owner-room-direct',self.now)

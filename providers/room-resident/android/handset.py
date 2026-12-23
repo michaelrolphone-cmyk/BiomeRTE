@@ -29,6 +29,9 @@ STATUS = re.compile(r"clock|status_bar|battery|mobile_signal|wifi_signal|system_
 class Declined(ValueError):
     """Fixed user-readable errors. Never include private command data."""
 
+class Uncertain(Declined):
+    """A dispatched operation may have taken effect; do not claim failure."""
+
 
 def packages(adb):
     raw = adb("shell", "cmd", "package", "query-activities", "--components",

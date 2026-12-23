@@ -47,11 +47,11 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(parts[6]).decode(),"Old")
             expected=base64.b64decode(parts[7]).decode()
             self.assertEqual(expected,("A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700))
-            stream.receipts[parts[1]]="ok"
+            pass # Simulate a delayed/lost transport receipt; fresh exact editor proves the effect.
         stream.proc.stdin.write.side_effect=write
-        stream.take=Mock(side_effect=[first,sample("A deliberate q"),sample(("A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700),64)])
+        stream.editor_frame=Mock(side_effect=[(1,first),(300,first),(600,sample(("A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700),64))])
         stream.edit_text(component,field,("A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700),True)
-        self.assertEqual(stream.take.call_count,3)
+        self.assertEqual(stream.editor_frame.call_count,3)
         stream.proc.stdin.write.assert_called_once()
         initial = "A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700
         extra = "\r\nNext line 🌈"
@@ -63,9 +63,9 @@ class CaptureTests(unittest.TestCase):
             parts=data.decode().rstrip("\n").split(" ")
             self.assertEqual(base64.b64decode(parts[6]).decode(),initial)
             self.assertEqual(base64.b64decode(parts[7]).decode(),initial+extra)
-            stream.receipts[parts[1]]="ok"
+            pass # Simulate a delayed/lost transport receipt; fresh exact editor proves the effect.
         stream.proc.stdin.write.side_effect=append_receipt
-        stream.take=Mock(side_effect=[current,sample(initial+extra)])
+        stream.editor_frame=Mock(side_effect=[(1000,current),(1300,current),(1600,sample(initial+extra))])
         stream.edit_text(component,focused,extra,False)
         stream.proc.stdin.write.assert_called_once()
         with self.assertRaises(bridge.handset.Declined):

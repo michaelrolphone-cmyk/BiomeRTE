@@ -45,7 +45,8 @@ class AndroidControl(unittest.TestCase):
         self.assertNotIn('tap',obs['available']['phone'])
         self.assertNotIn('store',obs['available']['phone'])
         self.assertIn('install',obs['available']['phone'])
-        self.assertNotIn('phone',self.w.choices(24))
+        self.assertIn('phone',self.w.choices(24))
+        self.assertEqual(self.w.device.current(24)['observationAgeSeconds'],21)
 
     def test_ack_and_delivery_across_restart(self):
         uid=self.gesture('open',package=APPS[2])
@@ -207,7 +208,27 @@ class AndroidControl(unittest.TestCase):
         pending['approval']=''
         self.assertFalse(phone_control.rebind(pending,dict(protected,view='f'*64)))
 
+    def test_text_decision_survives_age_and_unrelated_metadata(self):
+        base=dict(UI,surface='d'*64,nodes=[
+            dict(label='Neutral editor',x=500,y=700,editable=True,focused=True,editorState='text',textUnits=14),
+            dict(label='Private neutral test',x=500,y=100,clickable=True)])
+        device=phone_control.Handset()
+        device.update(base,1)
+        before=device.current(1)
+        after=device.current(301)
+        self.assertEqual(after['view'],before['view'])
+        self.assertEqual(after['observationAgeSeconds'],300)
+        decision=dict(action='phone',target='type',input={'text':'Neutral ✨'})
+        self.assertEqual(phone_control.decision_view(before,after,decision),before['view'])
+        changed=dict(base,view='e'*64,nodes=[base['nodes'][0],dict(base['nodes'][1],selected=True)])
+        device.update(changed,302)
+        self.assertEqual(phone_control.decision_view(before,device.current(302),decision),'e'*64)
+        changed['nodes']=[base['nodes'][0],dict(base['nodes'][1],label='Another editor context')]
+        changed['view']='f'*64;device.update(changed,303)
+        with self.assertRaises(ValueError):phone_control.decision_view(before,device.current(303),decision)
+
     def test_reject_arbitrary_and_stale_input(self):
+
         for target,inputs in [('install',dict(package='com.random.app')),('open',dict(package=';echo test')),
                     ('store',dict(package=APPS[1])),('browse',dict(url='http://example.org')),
                     ('browse',dict(url='https://127.0.0.1')),('browse',dict(url='https://user:password@test.com')),

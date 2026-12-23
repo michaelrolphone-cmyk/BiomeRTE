@@ -998,13 +998,13 @@ class World:
             # A deliberate sleeve roll or cuff pull should stay in place.
             self.fit.expect_adjustment(s,a,now)
         if error:
-            s['last']=s['activity']['action']+' failed — '+error
+            s['last']=s['activity']['action']+(' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
         else:
             s['last']=reduce_motion(s,now)
             if s['activity'].get('failure'):
                 # A failed trial still has a measured endpoint and feedback.
                 error=s['activity']['failure']
-                s['last']=s['activity']['action']+' failed — '+error
+                s['last']=s['activity']['action']+(' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
             if s['activity'].get('limitedPose'):
                 s['last']+=' (joint limits applied)'
             if a['action'] in ('groom','hair') or 'groom' in a:
@@ -1020,6 +1020,7 @@ class World:
         a=s['activity']
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
+        if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
         if a.get('directRoom'):s['lastOutcome']['transport']='room-direct'
         if a['action']=='read' and not error:
             # One Android read may cover both speakers. Only a newly read
@@ -1071,7 +1072,7 @@ class World:
             import resident_working_memory
             purpose.resident_event(s,dict(kind='action result',operation=a['id'],action=a['action'],target=a.get('target',''),
                 before=a.get('residentBefore',{}),after=resident_working_memory.physical_facts(s),
-                observation=str(error or s['last'])[:220],confidence='observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
+                observation=str(error or s['last'])[:220],confidence='unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
         else:purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):
             if not a.get('autonomousResident'):purpose.observe_phone(s,s.get('phoneTask'))
@@ -1080,7 +1081,7 @@ class World:
             # Save observed experience across all capabilities; do not copy
             # conversation contents or private screen text into automatic notes.
             observation=error or (a['action']+' '+str(a.get('target','')) if a['action'] in ('text','read') else s['last'])
-            confidence='observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed'
+            confidence='unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed'
             self.vault.experience(a['action'],observation,confidence,now,before=a.get('residentBefore'),after=resident_working_memory.physical_facts(s))
         elif not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
@@ -1133,7 +1134,7 @@ class World:
             s['clock']+=dt
             self.fit.tick(s,now)
             t=s.get('phoneTask')
-            if t and t.get('proof') and now-t['proof']['at']>25:
+            if t and not t.get('residentAutonomous') and t.get('proof') and now-t['proof']['at']>25:
                 tasks.block(t,now,'Waiting for a fresh screen after input.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
@@ -1141,7 +1142,7 @@ class World:
             # A slow plan plus its review can outlast the timeout. Blocking and
             # resuming mid-review would invalidate that same plan forever.
             planning=(s.get('purpose') or {}).get('phase')=='plan'
-            if t and t['status']=='active' and not a and not planning and now-t['updated']>180:
+            if t and not t.get('residentAutonomous') and t['status']=='active' and not a and not planning and now-t['updated']>180:
                 tasks.block(t,now,'Replanning after no progress.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
@@ -1160,7 +1161,7 @@ class World:
                     timeout=300 if a['target']=='install' else 45
                     if a.get('approval') and not a['issued']:
                         self.finish(now,'Replan the old Android decision')
-                    elif now > a['start']+a['duration']+timeout:
+                    elif a['target'] not in ('type','replace') and now > a['start']+a['duration']+timeout:
                         self.finish(now,'Android confirmation timed out. Check the screen.')
                 elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
                 elif not a['issued'] and (a['action'] not in roll.CAPTURES or (self.fresh(now) and self.frame_action==a['id'])):
@@ -1414,6 +1415,7 @@ class World:
             if k=='phone':
                 self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
+            if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True
             self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160])
 
     def snapshot(self,now):

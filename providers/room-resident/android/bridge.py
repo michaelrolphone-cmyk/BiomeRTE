@@ -216,7 +216,7 @@ class Handset:
                 raise ValueError("Physical mode requires an explicitly selected USB serial")
         self.inventory = []
         self.refresh_at = 0.
-        self.receipt = self.installing = None
+        self.receipt = self.installing = self.editing = None
         self.pending = False
         self.worker = ThreadPoolExecutor(max_workers=1)
 
@@ -313,6 +313,11 @@ class Handset:
         if self.receipt and uid == self.receipt["id"]:
             self.acknowledge()
             return
+        if getattr(self,"editing",None):
+            if uid != self.editing[0]:
+                self.receipt=dict(id=uid,ok=False,error="An actual editor write is still awaiting its result")
+                self.acknowledge()
+            return
         if self.installing:
             if uid != self.installing[0]:
                 self.receipt=dict(id=uid, ok=False, error="Another Android installation is still running")
@@ -328,12 +333,18 @@ class Handset:
                     raise handset.Declined("Not in the phone catalog")
                 self.installing = (uid, self.worker.submit(catalog.install, package, self.adb))
                 return
+            if (self.mode=="play" and not self.physical and cmd.get("target") in ("type","replace")
+                    and state.get("package")!=APP and getattr(self,"capture_stream",None)):
+                self.editing=(uid,self.worker.submit(handset.perform,self.adb,cmd,state))
+                return
             expected = handset.perform(self.adb, cmd, state)
             if expected:
                 self.confirm_launch(expected)
             if state["package"] == handset.PLAY or expected == handset.PLAY:
                 self.refresh_at = 0
             self.receipt = dict(id=uid, ok=True)
+        except handset.Uncertain as exc:
+            self.receipt = dict(id=uid, ok=False, uncertain=True, error=str(exc))
         except handset.Declined as exc:
             self.receipt = dict(id=uid, ok=False, error=str(exc))
         except (TypeError, KeyError, ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
@@ -359,6 +370,19 @@ class Handset:
         # Only the bridge sees these endpoints. No new APK permissions or
         # untrusted arguments are needed to interact with another app.
         if self.pending:
+            self.acknowledge()
+        if getattr(self,"editing",None) and self.editing[1].done():
+            uid,job=self.editing
+            try:
+                job.result()
+                self.receipt=dict(id=uid,ok=True)
+            except handset.Uncertain as exc:
+                self.receipt=dict(id=uid,ok=False,uncertain=True,error=str(exc))
+            except handset.Declined as exc:
+                self.receipt=dict(id=uid,ok=False,error=str(exc))
+            except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):
+                self.receipt=dict(id=uid,ok=False,uncertain=True,error="Editor transport interrupted; outcome unknown")
+            self.editing=None
             self.acknowledge()
         if self.installing and self.installing[1].done():
             uid, job = self.installing

@@ -898,7 +898,14 @@ def finish(s,a,now,error):
                 t.pop('retryCount',None)
     if error:
         if t.get('residentAutonomous'):
-            update(t,now,'active','Device response: '+str(error)[:120]);return True
+            if a.get('outcomeUncertain') and a.get('issued'):
+                # Reuse the same actual-operation proof after reconnect;
+                # a missing receipt is not evidence that the editor stayed unchanged.
+                t['proof']=dict(id=a['id'],before=a.get('priorScreen',''),verb=verb,at=now,uncertain=True)
+                if a.get('deviceObservation'):t['proof']['deviceObservation']=a['deviceObservation']
+                update(t,now,'active','Input outcome unknown; observe the editor')
+            else:update(t,now,'active','Device response: '+str(error)[:120])
+            return True
         if a.get('issued') or a.get('approval') or error.startswith('paused'):
             if a.get('issued') and a.get('inputKey') and verb in ('tap','enter','type','replace','install'):
                 t['uncertainInput']=a['inputKey']
@@ -944,7 +951,7 @@ def inspect(t,ui,now):
         proof=t.get('proof')
         if not proof:return refresh_submission(t,ui)
         view=fingerprint(ui);same=view==proof['before']
-        if same and now-proof['at']<.8:return False
+        if same and (proof.get('uncertain') or now-proof['at']<.8):return False
         inspect_observation(t,proof,ui)
         t['lastObservedChange']=dict(operation=proof['id'],before=proof['before'],after=view)
         t.pop('proof',None)

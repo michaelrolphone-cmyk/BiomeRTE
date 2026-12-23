@@ -1,3 +1,4 @@
+import copy
 import json
 import tempfile
 import threading
@@ -100,17 +101,17 @@ class OpenResident(unittest.TestCase):
             cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,display=lambda now:None)
         def decide(config,obs,**kwargs):
             with guard:
-                topics.append(obs['attention'])
+                topics.append(obs['thoughtLane'])
                 if len(topics)>=4:entered.set()
             release.wait(5)
-            return dict(action='walk',target='bed',intent='Try '+obs['attention'],text='')
+            return dict(action='walk',target='bed',intent='Try lane '+str(obs['thoughtLane']),text='')
         with patch.object(brain,'resident_parallel_capacity',return_value=4),patch.object(brain,'choose',side_effect=decide):
             worker=threading.Thread(target=brain.loop,args=(service,),daemon=True);worker.start()
             try:
                 self.assertTrue(entered.wait(6),'Four decisions must be in flight before any returns')
                 self.assertEqual(len(set(topics[:4])),4)
                 self.assertEqual(len(service.brain['threads']),4)
-                self.assertEqual({t['attention'] for t in service.brain['threads']},set(topics[:4]))
+                self.assertEqual({t['slot'] for t in service.brain['threads']},set(topics[:4]))
                 self.assertTrue(all(t['status']=='thinking' for t in service.brain['threads']))
                 self.assertEqual(service.brain['threads'][0]['depth'],'quick')
                 self.assertFalse(service.brain['threads'][0]['reasoning'])
@@ -193,13 +194,32 @@ class OpenResident(unittest.TestCase):
         self.w.autonomous_resident=False
         self.assertNotIn('phone',self.w.choices(self.now))
 
+    def test_editor_operation_survives_delayed_receipt(self):
+        self.screen('org.example.art',node('Neutral editor',editable=True,focused=True,editorState='text',textUnits=14),surface='a'*64)
+        d=dict(action='phone',target='type',view=self.ui['view'],input=dict(text='Neutral ✨'),intent='Private editor test',text='')
+        uid=self.w.begin(d,self.now,resident=True)
+        self.now+=2
+        self.assertEqual(self.w.handset(self.ui,self.now)['command']['id'],uid)
+        self.now+=180
+        self.w.tick(self.now)
+        self.assertEqual(self.w.s['activity']['id'],uid)
+        self.w.ack(dict(id=uid,ok=False,uncertain=True,error='Transport disconnected; result unknown'),self.now)
+        self.assertTrue(self.w.s['lastOutcome']['uncertain'])
+        self.assertNotIn('failed',self.w.s['last'])
+        self.assertIsNone(self.w.s['activity'])
+        self.assertEqual(self.w.s['phoneTask']['proof']['id'],uid)
+
     def test_resident_depth_modes_and_advisory_suggestions(self):
+
         self.w.s['residentMind']=dict(focus='Prior shared intent',goals=['A','B','C','D'],
             thoughtSuggestions=[dict(topic='Invent a routine',depth='deep'),dict(topic='Check a question',depth='reflect'),dict(topic='Notice the light',depth='quick')])
-        plan=brain.resident_attention_plan(self.w.s['residentMind'],{}, {},4)
-        self.assertEqual(plan,[(0,brain.QUICK_ATTENTION,'quick'),(1,'Invent a routine','deep'),(2,'Check a question','reflect'),(3,'Notice the light','quick')])
-        # A quick lane never waits for its deeper peers to complete.
-        self.assertEqual(brain.resident_attention_plan(self.w.s['residentMind'],{'one':1,'two':2,'three':3},{'one':'Invent a routine','two':'Check a question','three':'Notice the light'},4),[(0,brain.QUICK_ATTENTION,'quick')])
+        proposals=copy.deepcopy(self.w.s['residentMind']['thoughtSuggestions'])
+        plan=brain.resident_attention_plan(proposals,{}, {},4)
+        self.assertEqual(plan,[(0,'','quick',None),(1,'Invent a routine','deep',None),(2,'Check a question','reflect',None),(3,'Notice the light','quick',None)])
+        self.assertEqual(proposals,[])
+        # No completed proposal can restart itself, and the rapid lane remains independent.
+        self.assertEqual(brain.resident_attention_plan(proposals,{'one':1,'two':2,'three':3},{'one':'Invent a routine','two':'Check a question','three':'Notice the light'},4),[(0,'','quick',None)])
+        self.assertEqual(brain.resident_attention_plan(proposals,{}, {},4),[(0,'','quick',None),(1,'','reflect',None),(2,'','critical',None),(3,'','deep',None)])
         cfg=dict(model='local',slot=False,vision=False,personality='')
         for depth,effort,budget in [('quick','none',0),('reflect','minimal',256),('critical','minimal',768),('deep','low',2048)]:
             o=self.w.observe(self.now);o.update(attention='Independent topic',thinkingDepth=depth,thoughtLane=2)
@@ -218,11 +238,13 @@ class OpenResident(unittest.TestCase):
             self.assertEqual(context['thinkingDepth'],depth)
             self.assertNotIn('focus',context['residentMind'])
             self.assertNotIn('lastDecisionIntent',context['residentMind'])
+            self.assertNotIn('attentions',context['residentMind'])
+            self.assertNotIn('thoughtSuggestions',context['residentMind'])
 
     def test_initial_tiers_and_resident_selected_reasoning_budget(self):
-        plan=brain.resident_attention_plan(dict(goals=['A','B','C']),{}, {},4)
+        plan=brain.resident_attention_plan([],{}, {},4)
         self.assertEqual([x[2] for x in plan],['quick','reflect','critical','deep'])
-        seeded=brain.resident_attention_plan(dict(goals=['A','B','C'],thoughtSuggestions=[dict(topic='A',depth='quick'),dict(topic='B',depth='reflect')]),{}, {},4,seed_depths=True)
+        seeded=brain.resident_attention_plan([dict(topic='A',depth='quick'),dict(topic='B',depth='reflect')],{}, {},4,seed_depths=True)
         self.assertEqual([x[2] for x in seeded],['quick','reflect','critical','deep'])
         o=self.w.observe(self.now);o.update(thinkingDepth='critical',thoughtLane=3,requestedReasoningTokens=921)
         with patch.object(brain,'_complete',return_value=dict(action='wait',target='',intent='Think',text='')) as infer:

@@ -17,11 +17,11 @@ class ResidentLearning(unittest.TestCase):
         wm.merge_shared(mind,delayed,older,'late',3)
         for k,v in new.items():self.assertEqual(mind[k],v)
         self.assertEqual([r['value'] for r in mind['sharedStateHistory'] if r.get('thoughtId')=='late'],list(delayed.values()))
-        self.assertEqual(brain.resident_attention_plan(mind,{}, {},4)[1][1],'New matter')
+        self.assertEqual(brain.resident_attention_plan(copy.deepcopy(mind['thoughtSuggestions']),{}, {},4)[1][1],'New matter')
         fresh={'residentMind':copy.deepcopy(mind)}
         wm.merge_shared(mind,delayed,fresh,'fresh',4)
         self.assertEqual(mind['goals'],['Old'])
-        self.assertEqual(brain.resident_attention_plan(mind,{}, {},4)[1][1],'Old matter')
+        self.assertEqual(brain.resident_attention_plan(copy.deepcopy(mind['thoughtSuggestions']),{}, {},4)[1][1],'Old matter')
 
     def test_nonconflicting_updates_and_aba(self):
         mind=dict(goals=['A'],attentions=['B'])
