@@ -112,6 +112,9 @@ class OpenResident(unittest.TestCase):
                 self.assertEqual(len(service.brain['threads']),4)
                 self.assertEqual({t['attention'] for t in service.brain['threads']},set(topics[:4]))
                 self.assertTrue(all(t['status']=='thinking' for t in service.brain['threads']))
+                self.assertEqual(service.brain['threads'][0]['depth'],'quick')
+                self.assertFalse(service.brain['threads'][0]['reasoning'])
+                self.assertTrue(all(t['reasoning'] for t in service.brain['threads'][1:]))
                 self.assertEqual(self.w.s['readThrough'],0)
                 release.set()
                 for _ in range(60):
@@ -154,7 +157,7 @@ class OpenResident(unittest.TestCase):
             self.assertEqual(self.w.s['residentMind']['ownerInputs'],[1,3])
 
     def test_resident_thought_uses_native_context_and_never_retries_without_reasoning(self):
-        body=dict(model='local',max_tokens=900,reasoning_effort='none',
+        body=dict(model='local',max_tokens=900,reasoning_effort='minimal',
             response_format=dict(json_schema=dict(name='decision')),
             messages=[dict(role='system',content='You are Sophia.'),dict(role='user',content='Observe')])
         with patch.object(brain,'_complete',return_value={'action':'wait'}) as call:
@@ -168,6 +171,51 @@ class OpenResident(unittest.TestCase):
                     brain.complete_deliberation(body,{},'resident_decision')
                 self.assertEqual(call.call_count,1)
         self.assertEqual(body['max_tokens'],900)
+
+    def test_android_action_and_receipt_without_phone_held(self):
+        self.w.s['phoneHeld']=False
+        self.w.s['posture']='lying'
+        o=self.w.observe(self.now)
+        self.assertIn('phone',o['available'])
+        self.assertIn('android',o)
+        with patch.object(brain,'_complete',return_value=dict(action='phone',target='tap',intent='Try the control',text='',input={'x':700,'y':800})):
+            d=brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
+        d['view']=self.ui['view']
+        uid=self.w.begin(d,self.now,resident=True)
+        self.now+=2
+        cmd=self.w.handset(self.ui,self.now)['command']
+        self.assertEqual(cmd['id'],uid)
+        self.assertEqual(cmd['input'],{'x':700,'y':800})
+        self.w.ack(dict(id=uid,ok=True),self.now)
+        self.assertFalse(self.w.s['phoneHeld'])
+        self.assertFalse(self.w.s['activity'])
+        self.w.autonomous_resident=False
+        self.assertNotIn('phone',self.w.choices(self.now))
+
+    def test_resident_depth_modes_and_advisory_suggestions(self):
+        self.w.s['residentMind']=dict(focus='Prior shared intent',goals=['A','B','C','D'],
+            thoughtSuggestions=[dict(topic='Invent a routine',depth='deep'),dict(topic='Check a question',depth='reflect'),dict(topic='Notice the light',depth='quick')])
+        plan=brain.resident_attention_plan(self.w.s['residentMind'],{}, {},4)
+        self.assertEqual(plan,[(0,brain.QUICK_ATTENTION,'quick'),(1,'Invent a routine','deep'),(2,'Check a question','reflect'),(3,'Notice the light','quick')])
+        # A quick lane never waits for its deeper peers to complete.
+        self.assertEqual(brain.resident_attention_plan(self.w.s['residentMind'],{'one':1,'two':2,'three':3},{'one':'Invent a routine','two':'Check a question','three':'Notice the light'},4),[(0,brain.QUICK_ATTENTION,'quick')])
+        cfg=dict(model='local',slot=False,vision=False,personality='')
+        for depth,effort in [('quick','none'),('reflect','minimal'),('deep','low')]:
+            o=self.w.observe(self.now);o.update(attention='Independent topic',thinkingDepth=depth,thoughtLane=2)
+            with patch.object(brain,'_complete',return_value=dict(action='walk',target='bed',intent='Rest',text='',thoughtSuggestions=[dict(topic='Another idea',depth='deep')])) as infer:
+                d=brain.choose(cfg,o,autonomous=True)
+            request=infer.call_args.args[0]
+            self.assertEqual(request['reasoning_effort'],effort)
+            self.assertNotIn('max_tokens',request)
+            self.assertEqual(infer.call_count,1)
+            self.assertIn('phone',request['response_format']['json_schema']['schema']['properties']['action']['enum'])
+            self.assertEqual(d['thoughtSuggestions'][0]['topic'],'Another idea')
+            context=request['messages'][1]['content']
+            if isinstance(context,list):context=context[0]['text']
+            context=json.loads(context)
+            self.assertEqual(context['thinkingDepth'],depth)
+            self.assertNotIn('focus',context['residentMind'])
+            self.assertEqual(context['residentMind']['lastDecisionIntent'],'Prior shared intent')
 
     def test_real_payment_and_private_device_boundary(self):
         self.screen('org.example.social',node('Buy now',700,800,clickable=True))

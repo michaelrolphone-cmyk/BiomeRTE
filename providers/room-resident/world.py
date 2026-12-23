@@ -284,9 +284,9 @@ def _routine(s,decision,now):
     motor.plan(s,routine)
     return routine
 
-def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=None):
+def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=None,phone_independent=False):
     legal=(_physical if _direct else affordances)(s,online,render)
-    if ui and online and s['phoneHeld']: legal['phone']=android.targets(ui)
+    if ui and online and (phone_independent or s['phoneHeld']): legal['phone']=android.targets(ui)
     if not isinstance(decision,dict): raise ValueError('expected one JSON object')
     k=decision.get('action')
     if _at is not None and k=='walk': legal['walk']=[decision['target']]
@@ -709,7 +709,7 @@ class World:
         reconsider=bool(held and t.get('status') in ('blocked','waiting') and not goal.get('closed')
                         and t.get('request') in goal.get('ids',[]) and tasks.may_generalize(t))
         autonomous=getattr(self,'autonomous_resident',False)
-        if (ui and self.s['phoneHeld'] and not self.device.await_next and not self.device.manual
+        if (ui and (autonomous or self.s['phoneHeld']) and not self.device.await_next and not self.device.manual
                 and (autonomous or (not held or reconsider) and not t.get('proof'))):
             a['phone']=android.targets(ui)
         if 'text' in a:
@@ -843,7 +843,7 @@ class World:
                 raise ValueError('busy')
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
-            a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))
+            a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now),phone_independent=resident)
             if not resident:purpose.guard(s,d,a)
             if resident:a['autonomousResident']=True
             g=s.get('purpose') or {}

@@ -823,7 +823,7 @@ function renderThoughtStreams(brain,paused){
   const heading=document.createElement('h3');heading.textContent='Concurrent thoughts';root.append(heading);
   for(const thread of threads){
     const card=document.createElement('article');card.className='thought-stream';
-    const title=document.createElement('strong');title.textContent='Thread '+thread.slot+' · '+(paused?'Paused':thread.status==='thinking'?'Thinking':'Idle');card.append(title);
+    const title=document.createElement('strong');title.textContent='Thread '+thread.slot+' · '+(paused?'Paused':thread.status==='thinking'?'Thinking':'Idle')+(thread.depth?' · '+({quick:'Quick',reflect:'Reflective',deep:'Deep'}[thread.depth]||thread.depth)+(thread.reasoning===false?' (reasoning off)':''):'');card.append(title);
     const detail=document.createElement('p');detail.textContent=thread.status==='thinking'?(thread.attention||'Considering the world'):(thread.last?.attention||'No thought yet');card.append(detail);
     if(thread.status==='thinking'&&thread.started){const elapsed=document.createElement('small');elapsed.textContent=Math.max(0,Math.floor(Date.now()/1000-thread.started))+'s elapsed';card.append(elapsed);}
     if(thread.last){const prior=document.createElement('small');const t=thread.last;prior.textContent=[t.intent||t.attention,t.action,t.result||t.status,t.feedback].filter(Boolean).join(' · ');card.append(prior);}
