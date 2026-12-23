@@ -747,6 +747,9 @@ def consume_dialogue(s,ident):
     g=s.get('purpose') or {}
     if ident not in g.get('incoming',[]):return False
     g['incoming']=[i for i in g['incoming'] if i!=ident]
+    # An exact consumed dialogue identity, not an authorization. Only these
+    # IDs may release an ephemeral reviewed plan held across correspondence.
+    g['dialogueReceipts']=(g.get('dialogueReceipts',[])+[ident])[-32:]
     g.get('targets',{}).pop(str(ident),None)
     g.get('excerpts',{}).pop(str(ident),None)
     g['revision']=g.get('revision',0)+1
@@ -765,6 +768,7 @@ def context(w):
     view=deepcopy(g)
     view.pop('previous',None)
     view.pop('legacyRecovery',None)
+    view.pop('dialogueReceipts',None)
     for key in ('retiredAssignment','parkedController','priorController'):
         view.pop(key,None)
     view['priorOwnerContext']=messages(g.get('contextIds',[])[-6:])
@@ -1084,6 +1088,12 @@ def apply(s,p,condition,now,book=None):
         return
     if change=='settled':
         settle(s,p,now,book)
+        return
+    if change=='aside' and p.get('confirmedDialogue') and len(g.get('incoming',[]))==1:
+        # Two independent owner-only classifications agreed this was a
+        # question/discussion, not a changed assignment. Preserve every
+        # prior outcome, plan field, controller and effect receipt.
+        consume_dialogue(s,g['incoming'][0])
         return
     g.pop('rejections',None)
     g.pop('ownerConfirmedIntake',None)

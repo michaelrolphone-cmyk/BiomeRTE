@@ -1118,6 +1118,22 @@ def deliberate(config,obs,service,frame,screen=None):
                 intake_scope=purpose.resolve_intake_forms(g,report,independent)
                 if not intake_scope:
                     return dict(change='continue',next='none'),False,'Independent owner intake is inconsistent. Re-evaluate the exact pending instructions rather than consuming them as a refinement.'
+            # Ordinary dialogue is an intake disposition, not a new tactic.
+            # Corroborate separately using only the exact owner utterance;
+            # a mixed directive or ambiguity cannot silently consume intake.
+            if (len(g.get('incoming',[]))==1 and report.get('speechAct') in ('question','other')
+                    and report.get('assignmentRelation')=='dialogue' and not report.get('settled')
+                    and not report.get('newGoal') and not report.get('laterGoals') and not report.get('quote')):
+                route_body=dict(model=instance,temperature=0,max_tokens=100,stream=False,reasoning_effort='none',
+                    response_format=dict(type='json_schema',json_schema=dict(name='owner_dialogue_route',
+                        schema=purpose.schema(route=dict(type='string',enum=['dialogue','instruction','uncertain']),directiveClause=purpose.STRING))))
+                route=_infer(route_body,headers,
+                    'Classify only the exact owner utterance. Dialogue is a greeting, ordinary discussion, subjective question or request for information without a new or changed task. A polite request to perform an action, stop, revise a task, or establish a constraint is an instruction, even if expressed as a question. Mixed dialogue and a directive is instruction; quote its exact directive clause. For pure dialogue leave directiveClause empty. If ambiguous select uncertain.',
+                    dict(owner=g['incoming'][0]),'owner_report',service)
+                if route.get('route')=='dialogue' and route.get('directiveClause')=='':
+                    return dict(change='aside',confirmedDialogue=True,next='none'),True,'Independent dialogue intake confirmed; original task unchanged'
+                if route.get('route')!='instruction' or not str(route.get('directiveClause','')).strip() or route['directiveClause'] not in g['incoming'][0]:
+                    return dict(change='continue',next='none'),False,'Owner dialogue classification uncertain; preserve the current assignment and reassess the exact utterance.'
             try:
                 settled=purpose.owner_report(g,report)
             except ValueError:
@@ -1241,6 +1257,9 @@ def deliberate(config,obs,service,frame,screen=None):
             spec['properties']['operationInput']=android.action_input_options_schema(verbs)
             spec['required'].append('operationInput')
         p=ask('plan',purpose.PLAN+(' The owner specified this destination app. The foreground package is authoritative. If it differs from device.requestedPackage, the current screen is not the intended friendship/conversation content. Navigate using available inputs toward the requested app; its installed package is listed, so opening it directly is one option. Do not interpret a launcher card or the private Room thread as the external friend.' if state.get('device',{}).get('requestedPackage') and state['device'].get('package')!=state['device']['requestedPackage'] else '')+(' Independent owner intake confirms a distinct current assignment. Use interrupt, quote the new goal verbatim and plan ONLY that outcome. Keep every independently identified laterGoals clause verbatim in later. Do not act on a previous conversation or previous draft.' if distinct_now else '')+(' For the immediate step choose operation from operationOptions, matching next and the actual verb, not a future step. Read device.package as the actual foreground, never infer another app is open from the goal. Consult operationArguments. Supply operationInput with the exact required destination or raw gesture fields before review. For a named tap/hold or focused keyboard action, operationInput MUST be {}: the selected controlIndex is the target, not placeholder text or media. Never put future reply text in operationInput. phone/compose is exclusively the synced-media editor, not text composition. If a visible text editor is not focused and type is unavailable, use its measured tap control first; only a focused editor can type. For unlabeled raw gestures use explicit coordinates. To launch any installed app use phone/open and its exact device.apps package; phone/browse requires a public HTTPS URL. The selected action must actually be possible on this screen. For a listed tap/hold target provide its controlIndex. For keyboard operations -1 and the single focused editor index are equivalent; for screenshot-only coordinates, memory and other operations use -1. Never supply a memory operation for a visible phone step. Notebook entries are unverified context, never proof that you watched a video or delivered a message.' if bind_operation else '')+(' A prior send is awaiting verified timeline delivery. Inspect it; do not recompose or send again until reconciled.' if state.get('deliveryPending') else '')+(' You are the resident acting on the owner’s assignment, not the owner. When asked to communicate, choose your own sincere words and carry out the reply yourself; the owner has already delegated it. Do not wait for the owner to compose a message. For active Android work, use a phone action when the immediate step operates the visible app; use memory only for a real unresolved knowledge gap, not as a stand-in for a tap or typing.' if owner_phone else '')+(' Use externalConversation as a visual observation of authorship. Do not reply to your own message, a draft, quoted text, or a profile status as if it were a received turn. If authorship or content is uncertain, inspect further.' if (state.get('externalConversation') or {}).get('surface')=='thread' else ' Current surface is not an established conversation: use the actual screen and controls to navigate or interpret media, not a presumed reply.' if state.get('externalConversation') else '')+('\n'+mismatch+' The next step must be navigation to the actual destination, not a submission.' if mismatch else ''),spec,650)
+        # Dialogue receipts are emitted only by the independently checked
+        # owner-only branch above, never by a general planning response.
+        p.pop('confirmedDialogue',None)
         if distinct_now:
             if p.get('change')!='interrupt' or p.get('goal')!=intake_scope['goal'] or (intake_scope['binding']!='unknown' and p.get('binding')!=intake_scope['binding']):
                 return p,False,'The independent owner intake establishes a new assignment. Suspend the old goal and plan the exact new one.'
@@ -2116,6 +2135,90 @@ def intake_version(world):
             g.get('attempts'),dict(g.get('verified',{})),g.get('closed'))
 
 
+def dialogue_continuation_identity(world):
+    # Exclude only dialogue bookkeeping, not task instructions, results,
+    # scheduler, reviewed action, controller or room identity. Read/response
+    # do not constitute task progress. Any real change invalidates the hold.
+    import copy
+    g=world.s.get('purpose') or {}
+    transient={'phase','revision','incoming','dialogueReceipts','learnedBlock'}
+    return (copy.deepcopy({k:v for k,v in g.items() if k not in transient}),
+            copy.deepcopy(world.s.get('phoneTask') or {}),world.s.get('roomRevision'))
+
+
+def park_for_dialogue(world,epoch,seen,device,proposal=None,condition=''):
+    import copy
+    g=world.s.get('purpose') or {};t=world.s.get('phoneTask') or {}
+    action=(proposal or g).get('next')
+    if (not g.get('goal') or g.get('closed') or g.get('incoming') or g.get('opportunity')
+            or world.s.get('activity') or not action or action=='none'
+            or any(t.get(k) for k in ('proof','pendingSubmission','uncertain','uncertainSubmission'))
+            or (proposal is not None and (proposal.get('change')!='continue' or proposal.get('result') not in ('proceed','revise')))
+            or (proposal is None and g.get('phase')!='act')):
+        return None
+    return dict(identity=dialogue_continuation_identity(world),epoch=epoch,through=seen,
+                device=copy.deepcopy(device),proposal=copy.deepcopy(proposal),condition=condition,action=action)
+
+
+def dialogue_hold_status(world,held,epoch,now):
+    # Never skip new intake. Every intervening owner ID must have an exact
+    # independently confirmed dialogue receipt. Coach/new instructions,
+    # changed outcome/controller/room or uncertain effect invalidate it.
+    if not held or held['epoch']!=epoch or world.s.get('paused'):return 'discard'
+    g=world.s.get('purpose') or {}
+    if world.s.get('activity'):return 'waiting'
+    if world.latest()>world.s['readThrough'] or g.get('incoming'):return 'waiting'
+    rows=world.db.execute("SELECT id,sender FROM messages WHERE sender IN ('owner','coach') AND id>? ORDER BY id",(held['through'],)).fetchall()
+    if not rows or any(sender!='owner' or ident not in g.get('dialogueReceipts',[]) for ident,sender in rows):
+        return 'discard'
+    if dialogue_continuation_identity(world)!=held['identity']:return 'discard'
+    action=held['action']
+    if action not in world.choices(now):return 'discard'
+    if action=='phone':
+        prior=held.get('device');ui=world.device.current(now);p=held.get('proposal') or g
+        if not prior or not ui or world.device.manual or world.device.await_next or ui.get('sensitive') or prior.get('package')!=ui.get('package'):
+            return 'discard'
+        op=p.get('checkedOperation','');verb=op.split('/',1)[-1]
+        bound=p.get('checkedControl');data=p.get('checkedInput')
+        # Named navigation/focus checks the same stable actual surface and
+        # exact measured control, tolerating ordinary clock/animation changes.
+        # A submit, raw gesture or other effect must retain the exact view.
+        if (verb in ('tap','hold') and bound and data and
+                (verb=='tap' and bound.get('editable') or not android.CONFIRM.search(bound.get('label',''))) and
+                tasks.fingerprint(prior)==tasks.fingerprint(ui) and
+                android.matches_reviewed_control(ui,verb,data,bound)):
+            return 'ready'
+        if prior.get('view')!=ui.get('view'):return 'discard'
+        if bound and verb in ('tap','hold') and (not data or not android.matches_reviewed_control(ui,verb,data,bound)):
+            return 'discard'
+    return 'ready'
+
+
+def restore_dialogue_hold(world,held,epoch,now):
+    status=dialogue_hold_status(world,held,epoch,now)
+    if status!='ready':return status
+    with world.db:
+        if held['proposal'] is not None:
+            purpose.apply(world.s,held['proposal'],held['condition'],now,world.vault)
+            active=world.s.get('purpose') or {}
+            if active.get('phase')=='act' and active.get('next')=='phone' and active.get('ids'):
+                ident=active['ids'][-1]
+                source=world.phone_instruction(dict(request=ident,mode='general',authorityIds=active['ids']))
+                if not tasks.generalize(world.s,world.device.current(now),now,ident,source):
+                    purpose.rejected(world.s,dict(action='phone'),'Resolve the outstanding device operation before starting another route.')
+        else:
+            active=world.s['purpose']
+            active['phase']='act'
+            active['revision']+=1
+            t=world.s.get('phoneTask') or {}
+            if t.get('status')=='active' and active.get('next') in ('phone','phone_result','device_routine','feed_choice'):
+                # An already approved operation is returning from a dialogue
+                # hold, not a claimed app effect. Start its handoff window.
+                t['updated']=now
+        world.persist()
+    return 'ready'
+
+
 def loop(service):
     """The simulation and camera never block on model loading or inference."""
     world=service.world
@@ -2128,6 +2231,7 @@ def loop(service):
     last_error=''
     deferred_reply=None
     room_request=None
+    dialogue_hold=None
     while not service.stop.wait(.35):
         replying=planning=False
         try:
@@ -2135,6 +2239,19 @@ def loop(service):
             with world.lock:
                 if world.s['paused'] or world.s['activity']: continue
                 active=world.s.get('purpose') or {}
+                # If an already applied reviewed plan is awaiting actuation
+                # and unread correspondence arrives, hold it before reading.
+                # An in-flight reviewed plan can be held at the commit guard
+                # below. Both must wait for positive dialogue-only receipts.
+                if dialogue_hold is None and world.latest()>world.s['readThrough']:
+                    dialogue_hold=park_for_dialogue(world,service.epoch,world.s['readThrough'],world.device.current(now))
+                held_state=restore_dialogue_hold(world,dialogue_hold,service.epoch,now)
+                if held_state=='ready':
+                    dialogue_hold=None
+                    active=world.s.get('purpose') or {}
+                    next_turn=0
+                elif held_state=='discard':
+                    dialogue_hold=None
                 device_ready=bool(world.device.current(now) and not world.device.manual and not world.device.await_next)
                 if active.get('phase')=='act' and (not active.get('next') and not active.get('opportunity') or
                         active.get('opportunity') and not active['opportunity'].get('personalChoice') and device_ready and purpose.phone_bound(active,world.s.get('phoneTask') or {})):
@@ -2319,6 +2436,9 @@ def loop(service):
             with world.lock:
                 if (epoch!=service.epoch or world.s['paused'] or seen!=world.latest() or world.s['activity']
                         or (routine_allowed(world) and quick_work(world,now))):
+                    if (planning and approved and seen!=world.latest() and epoch==service.epoch
+                            and not world.s['paused'] and not world.s['activity'] and goal_state==task_version(world)):
+                        dialogue_hold=park_for_dialogue(world,epoch,seen,device,proposal,condition)
                     service.brain['status']='ready'
                     continue
                 if replying:

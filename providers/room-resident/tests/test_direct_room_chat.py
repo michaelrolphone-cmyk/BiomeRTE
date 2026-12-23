@@ -72,6 +72,103 @@ class DirectRoomChat(unittest.TestCase):
         self.assertEqual(w.thread()[-1]['text'],'Pretty good!')
         self.assertEqual(w.db.execute('select count(*) from messages where nonce=?',(uid,)).fetchone()[0],1)
 
+    def prepared_phone(self):
+        w=self.w;w.s['phoneHeld']=True
+        ui=dict(view='a'*64,device='play',apps=['org.example.chat',android.ROOM],package='org.example.chat',
+                internet=True,nodes=[dict(label='Message...',editable=True,focused=False,clickable=True,x=300,y=900,bounds=[100,850,550,950])])
+        w.handset(ui,self.now)
+        owner=w.inbox('Reply to my friend.','original-pending',self.now)
+        self.finish(dict(action='read'))
+        g=dict(purpose.fresh(),goal='Reply to my friend.',ids=[owner],
+               assignment=dict(goal='Reply to my friend.',ids=[owner]),tests=['Actual reply'])
+        w.s['purpose']=g
+        task=phone_tasks.fresh(self.now,g['goal'],package='org.example.chat',request=owner)
+        task.update(mode='general',directed=True,authorityIds=[owner],assignmentKey=purpose.assignment_key(g))
+        w.s['phoneTask']=task
+        proposal=dict(change='continue',goal=g['goal'],tests=g['tests'],steps=['Focus the editor'],checks=[],
+                      next='phone',gap='',result='proceed',checkedOperation='phone/tap',
+                      checkedControl=dict(label='Message...',x=300,y=900,editable=True,clickable=True,
+                                          bounds=[100,850,550,950],package='org.example.chat'),
+                      checkedInput=dict(x=300,y=900))
+        return owner,ui,proposal
+
+    def read_and_reply_dialogue(self,owner_id):
+        w=self.w
+        self.finish(dict(action='read'))
+        uid=w.begin(dict(action='text',text='I feel good today!'),self.now)
+        w.s['activity'].update(correspondence=True,dialogueOwnerId=owner_id)
+        self.now+=1;w.tick(self.now)
+        self.assertIsNone(w.phone(self.now)['command'])
+        self.assertIn(owner_id,w.s['purpose']['dialogueReceipts'])
+
+    def test_inflight_review_survives_confirmed_dialogue_and_dispatches_fresh(self):
+        w=self.w;owner,ui,proposal=self.prepared_phone()
+        fresh=w.inbox('How are you feeling?','ordinary-dialogue',self.now)
+        held=brain.park_for_dialogue(w,1,owner,w.device.current(self.now),proposal,'Reviewed exact editor')
+        self.assertIsNotNone(held)
+        self.assertEqual(brain.restore_dialogue_hold(w,held,1,self.now),'waiting')
+        self.read_and_reply_dialogue(fresh)
+        # A new frame of the exact same measured screen, no editor mutation.
+        changed=dict(ui,view='b'*64);w.handset(changed,self.now)
+        self.assertEqual(brain.restore_dialogue_hold(w,held,1,self.now),'ready')
+        self.assertEqual(w.s['purpose']['phase'],'act')
+        self.assertEqual(w.s['purpose']['assignment']['ids'],[owner])
+        self.assertFalse(w.s['purpose']['verified'])
+        with patch.object(brain,'_complete',side_effect=AssertionError('reviewed already')):
+            decision=brain.choose(dict(model='local',slot=False,vision=False),w.observe(self.now))
+        self.assertEqual(decision['input'],{'x':300,'y':900})
+        self.assertEqual(decision['target'],'tap')
+        # Through the same fresh view-binding used by the loop and World.begin.
+        current=w.device.current(self.now)
+        decision['view']=android.decision_view(current,current,decision)
+        w.begin(decision,self.now)
+        self.assertEqual(w.s['activity']['target'],'tap')
+        self.assertEqual(w.s['activity']['input'],{'x':300,'y':900})
+
+    def test_applied_plan_waits_for_pure_dialogue_and_rejects_changed_screen(self):
+        w=self.w;owner,ui,proposal=self.prepared_phone()
+        purpose.apply(w.s,proposal,'Reviewed',self.now)
+        new=w.inbox('What do you think?','dialogue-2',self.now)
+        held=brain.park_for_dialogue(w,1,owner,w.device.current(self.now))
+        self.assertEqual(brain.dialogue_hold_status(w,held,1,self.now),'waiting')
+        self.read_and_reply_dialogue(new)
+        self.assertEqual(brain.dialogue_hold_status(w,held,1,self.now),'ready')
+        other=dict(ui,view='c'*64,nodes=[dict(ui['nodes'][0],label='Other editor')])
+        w.handset(other,self.now)
+        self.assertEqual(brain.restore_dialogue_hold(w,held,1,self.now),'discard')
+        self.assertEqual(w.s['purpose']['phase'],'plan')
+        self.assertEqual(brain.dialogue_hold_status(w,held,2,self.now),'discard')
+
+    def test_unclassified_or_new_instruction_never_resumes_old_action(self):
+        w=self.w;owner,ui,proposal=self.prepared_phone()
+        fresh=w.inbox('Stop that, do something else.','new-instruction',self.now)
+        held=brain.park_for_dialogue(w,1,owner,w.device.current(self.now),proposal,'Reviewed')
+        self.finish(dict(action='read'))
+        self.assertEqual(brain.restore_dialogue_hold(w,held,1,self.now),'waiting')
+        # A normal task planner aside is not an independently confirmed
+        # dialogue receipt, so cannot resume the parked action.
+        purpose.apply(w.s,dict(change='aside'),'No reviewed dialogue classification',self.now)
+        self.assertEqual(brain.restore_dialogue_hold(w,held,1,self.now),'discard')
+
+    def test_independent_dialogue_classification_consumes_only_exact_owner_id(self):
+        w=self.w;owner,ui,proposal=self.prepared_phone()
+        new=w.inbox('What do you think?','dialogue-three',self.now)
+        self.finish(dict(action='read'))
+        obs=w.observe(self.now)
+        report=dict(speechAct='question',settled=False,quote='',more=False,assignmentRelation='dialogue',
+                    newGoal='',binding='unknown',laterGoals=[])
+        cfg=dict(model='local',slot=False,vision=False,personality='')
+        with patch.object(brain,'_complete',side_effect=[report,dict(route='dialogue',directiveClause='')]):
+            p,ok,reason=brain.deliberate(cfg,obs,None,None)
+        self.assertTrue(ok,reason);self.assertTrue(p['confirmedDialogue'])
+        original=copy.deepcopy(w.s['phoneTask'])
+        purpose.apply(w.s,p,reason,self.now)
+        self.assertEqual(w.s['phoneTask'],original)
+        self.assertEqual(w.s['purpose']['assignment']['ids'],[owner])
+        self.assertEqual(w.s['purpose']['incoming'],[])
+        self.assertIn(new,w.s['purpose']['dialogueReceipts'])
+        self.assertNotIn('dialogueReceipts',purpose.context(w))
+
     def test_room_preview_is_not_external_conversation_perception(self):
         ui=dict(package='org.example.launcher',sensitive=False,blocked='',nodes=[])
         task=dict(mode='general',status='active')
