@@ -72,6 +72,10 @@ class WorkingMemory(unittest.TestCase):
         stop=threading.Event();service=SimpleNamespace(world=w,data=Path(self.tmp.name),
             cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,
             display=lambda now:None)
+        # An old controller token may refer to a different completed action.
+        # The autonomous loop must use the actual world and never consult it.
+        service.cycle.ready.side_effect=RuntimeError('Resident effect does not match the pending action')
+        service.cycle.record.side_effect=RuntimeError('Resident effect does not match the pending action')
         calls=[]
         def model(config,observation,**kwargs):
             calls.append(observation)
@@ -99,6 +103,18 @@ class WorkingMemory(unittest.TestCase):
         self.assertEqual(own['description'],'Sit down to rest')
         self.assertTrue(any(r.get('operation') for r in own['outcomes']))
         self.assertEqual(w.s['readThrough'],mid)
+        service.cycle.ready.assert_not_called()
+        service.cycle.record.assert_not_called()
+
+    def test_owner_physical_action_does_not_consult_stale_legacy_cycle_in_autonomous_room(self):
+        w=self.w
+        cycle=Mock();cycle.ready.side_effect=RuntimeError('Resident effect does not match the pending action')
+        cycle.record.side_effect=RuntimeError('Resident effect does not match the pending action')
+        outcome=w.style({'action':'express','target':'Joy'},10,cycle=cycle)
+        self.assertTrue(outcome['ok'])
+        cycle.ready.assert_not_called();cycle.record.assert_not_called()
+        w.tick(20)
+        self.assertTrue(w.s['lastOutcome']['ok'])
 
     def test_native_schema_contains_optional_interpretation_and_intention(self):
         o=self.w.observe(11)

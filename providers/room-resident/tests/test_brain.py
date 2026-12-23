@@ -178,7 +178,10 @@ class AppearanceTest(unittest.TestCase):
                 self.assertEqual(svc.epoch,4)
                 self.assertEqual(w.fit.motion['target'],'left_strap')
                 self.assertEqual(w.s['activity']['action'],'walk')
-                svc.cycle.record.assert_called_once_with(w.s['activity'])
+                # Autonomous physical actions are recorded by their real world receipt, not a legacy BPMN token.
+                svc.cycle.record.assert_not_called()
+                svc.cycle.ready.assert_not_called()
+                self.assertIsNotNone(w.s['activity'])
             finally:
                 w.db.close()
 

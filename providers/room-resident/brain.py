@@ -2522,10 +2522,11 @@ def routine_turn(service,now):
                 service.epoch+=1
             return
         d=dict(action='phone',target=plan['target'],input=plan['input'],intent=plan['step'],view=ui['view'])
-    if not service.cycle.ready(w):return
+    legacy=not getattr(w,'autonomous_resident',False)
+    if legacy and not service.cycle.ready(w):return
     w.begin(d,now)
     service.epoch+=1
-    service.cycle.record(s['activity'])
+    if legacy:service.cycle.record(s['activity'])
     service.brain.update(status='ready',lastTurn=now)
 
 
@@ -2812,7 +2813,8 @@ def loop(service):
                 # Every independently chosen action is attempted against the
                 # actual current world; collisions/failures become feedback.
                 action=world.begin(decision,now,resident=True)
-                service.cycle.record(world.s['activity'])
+                # World.begin owns real physical feasibility. The old single
+                # action BPMN token is not an autonomous thought dependency.
                 resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                 thought.update(operation=action,result='started')
             except Exception as exc:
@@ -2833,7 +2835,6 @@ def loop(service):
             with world.lock,world.db:
                 if world.s['paused']:continue
                 comfort_turn(service,now)
-                if not service.cycle.ready(world) and not world.s.get('activity'):continue
                 g=world.s.get('purpose') or {};t=world.s.get('phoneTask') or {}
                 received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
                 if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)

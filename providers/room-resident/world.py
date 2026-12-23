@@ -828,10 +828,11 @@ class World:
                 # An invalid request must not interrupt the existing activity.
                 motion(self.s,data,now)
                 self.finish(now)
-            if cycle and not cycle.ready(self):
+            legacy_cycle=cycle if not getattr(self,'autonomous_resident',False) else None
+            if legacy_cycle and not legacy_cycle.ready(self):
                 raise ValueError('The previous action is still settling')
             uid=self.begin(data,now)
-            if cycle: cycle.record(self.s['activity'])
+            if legacy_cycle: legacy_cycle.record(self.s['activity'])
             return dict(ok=True,actionId=uid)
 
     def begin(self,d,now,*,resident=False):
