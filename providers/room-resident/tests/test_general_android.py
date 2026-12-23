@@ -564,6 +564,25 @@ class GeneralAndroid(unittest.TestCase):
             self.assertEqual(android.plan_input_schema('swipe')['required'],['x','y','x2','y2'])
             self.assertEqual(android.plan_input_schema('type',1)['properties'],{})
 
+    def test_action_grammar_excludes_cross_verb_argument_mixtures(self):
+        grammar=android.action_input_options_schema(['tap','hold','swipe','open','browse','store','compose','type'])
+        shapes={frozenset(v['required']) for v in grammar['anyOf']}
+        self.assertEqual(shapes,{frozenset(x) for x in ((),('x','y'),('x','y','x2','y2'),('package',),('url',),('text',),('package','media'))})
+        self.assertTrue(all(v['additionalProperties'] is False for v in grammar['anyOf']))
+        self.assertEqual(android.action_input_options_schema(['back','type'])['properties'],{})
+
+    def test_actual_placeholder_echo_focus_is_general_and_never_types_or_submits(self):
+        for pkg,label in [('org.example.chat','Message...'),('org.example.notes','New note')]:
+            u=screen(pkg,[node('Thread',80),node(label,800,True,False),dict(node('Send',930),clickable=True)])
+            raw={'text':label,'media':'placeholder'}
+            normalized,bound=android.selected_plan_input('tap',raw,u,1)
+            self.assertEqual(normalized,{})
+            self.assertEqual(bound,{'x':300,'y':800})
+            for index in (-1,0,2):
+                with self.assertRaises(ValueError):android.selected_plan_input('tap',raw,u,index)
+            with self.assertRaises(ValueError):android.selected_plan_input('tap',{'text':'Wrong target','media':'placeholder'},u,1)
+            with self.assertRaises(ValueError):android.selected_plan_input('tap',dict(raw,x=300,y=930),u,1)
+
     def test_invalid_package_browse_is_rejected_then_open_is_bound_to_exact_app(self):
         for installed in ('com.example.chat','org.example.notes'):
             goal='Use installed app'

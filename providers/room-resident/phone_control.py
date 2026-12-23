@@ -607,6 +607,21 @@ def plan_input_schema(verb,control_index=-1,ui=None,proposal=None):
     return dict(type='object',properties=properties,required=list(fields),additionalProperties=False)
 
 
+def action_input_options_schema(verbs):
+    """Grammar admits only complete parameter shapes, not arbitrary mixtures.
+    Bind the chosen operation to its exact shape independently afterwards.
+    """
+    options=[plan_input_schema('back')]
+    for verb in verbs:
+        if verb in PLAN_INPUTS:
+            options.append(plan_input_schema(verb))
+            if verb=='store':options.append(plan_input_schema(verb,proposal={'text':''}))
+    unique=[]
+    for candidate in options:
+        if candidate not in unique:unique.append(candidate)
+    return unique[0] if len(unique)==1 else {'anyOf':unique}
+
+
 def canonical_control_index(ui,index):
     """Resolve a measured nonclickable duplicate label to its unique clickable parent."""
     nodes=ui.get('nodes',[])
@@ -664,9 +679,19 @@ def selected_plan_input(verb,raw,ui,control_index=-1):
     # chosen focus/keyboard step. The operation selector has no authority to
     # write that string. Canonicalize a named, visibly editable focus only;
     # the subsequent typing decision remains independent.
-    if isinstance(raw,dict) and set(raw)=={'text'}:
-        if verb in ('type','replace') or (verb=='tap' and 0<=control_index<len(ui.get('nodes',[]))
-                and ui['nodes'][control_index].get('editable')):
+    if isinstance(raw,dict):
+        nodes=ui.get('nodes',[])
+        editor=nodes[control_index] if verb=='tap' and 0<=control_index<len(nodes) and nodes[control_index].get('editable') else None
+        if set(raw)=={'text'} and (verb in ('type','replace') or editor):
+            raw={}
+        # A declarative focus step occasionally echoes the editor's literal
+        # placeholder as text/media. These are descriptions, not tap
+        # coordinates or authorization to enter text. Normalize only the
+        # exact observed editable target; do not sanitize destinations,
+        # raw gestures, unrelated controls or a proposed submission.
+        elif (editor and set(raw)=={'text','media'} and
+                isinstance(raw.get('text'),str) and isinstance(raw.get('media'),str) and
+                raw['text'] in (editor.get('label'),editor.get('hint'))):
             raw={}
     if verb in ('tap','hold') and control_index>=0:
         if not isinstance(raw,dict):raise ValueError('operationInput must be an object')
