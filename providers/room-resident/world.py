@@ -846,7 +846,10 @@ class World:
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now),phone_independent=resident)
             if not resident:purpose.guard(s,d,a)
-            if resident:a['autonomousResident']=True
+            if resident:
+                import resident_working_memory
+                a['autonomousResident']=True
+                a['residentBefore']=resident_working_memory.physical_facts(s)
             g=s.get('purpose') or {}
             current_task=s.get('phoneTask') or {}
             if not resident and a['action']=='memory' and purpose.phone_bound(g,current_task) and current_task.get('mode')=='general':
@@ -1065,7 +1068,9 @@ class World:
         if not error and a.get('correspondence') and a.get('action')=='text' and a.get('dialogueOwnerId'):
             purpose.consume_dialogue(s,a['dialogueOwnerId'])
         if a.get('autonomousResident'):
-            purpose.resident_event(s,dict(kind='action result',operation=a['id'],action=a['action'],
+            import resident_working_memory
+            purpose.resident_event(s,dict(kind='action result',operation=a['id'],action=a['action'],target=a.get('target',''),
+                before=a.get('residentBefore',{}),after=resident_working_memory.physical_facts(s),
                 observation=str(error or s['last'])[:220],confidence='observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
         else:purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):
@@ -1076,7 +1081,7 @@ class World:
             # conversation contents or private screen text into automatic notes.
             observation=error or (a['action']+' '+str(a.get('target','')) if a['action'] in ('text','read') else s['last'])
             confidence='observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed'
-            self.vault.experience(a['action'],observation,confidence,now)
+            self.vault.experience(a['action'],observation,confidence,now,before=a.get('residentBefore'),after=resident_working_memory.physical_facts(s))
         elif not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])

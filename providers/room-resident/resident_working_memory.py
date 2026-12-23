@@ -210,3 +210,43 @@ def record_outcome(mind,event,intention=None):
     record['updated']=event.get('at',record.get('updated'))
     if event.get('kind')=='action result' and event.get('operation'):
         wm['operations'].pop(event['operation'],None)
+
+
+def merge_shared(mind, updates, observation, thought, now):
+    """Reconcile each observed field separately; late ideas stay in history.
+
+    A completion can never overwrite a value changed after its observation.
+    This only merges model-owned metadata; actions, notes and feedback proceed.
+    """
+    snapshot=observation.get('residentMind') or {}
+    observed=snapshot.get('sharedStateVersions',{})
+    versions=mind.setdefault('sharedStateVersions',{})
+    for key,value in updates.items():
+        current=mind.get(key)
+        if current==value:continue
+        conflict=(versions.get(key,0)!=observed.get(key,0) or current!=snapshot.get(key))
+        if conflict:
+            record=dict(field=key,value=deepcopy(value),thoughtId=thought,at=now,
+                        observedVersion=observed.get(key,0),currentVersion=versions.get(key,0))
+            mind.setdefault('sharedStateHistory',[]).append(record)
+            continue
+        if key in mind:
+            mind.setdefault('sharedStateHistory',[]).append(dict(field=key,value=deepcopy(current),
+                replacedBy=thought,at=now,version=versions.get(key,0)))
+        mind[key]=deepcopy(value)
+        versions[key]=versions.get(key,0)+1
+
+
+def experience_review(mind):
+    """Group actual recent evidence by operation, not by claimed intention."""
+    groups={}
+    for index,event in enumerate(mind.get('observations',[])):
+        ident=event.get('operation') or event.get('thoughtId') or 'event-'+str(index)
+        facts={k:deepcopy(event[k]) for k in ('kind','action','target','observation','confidence','before','after') if k in event}
+        groups.setdefault(ident,[]).append(facts)
+    # Bounded prompt view only; the underlying experience records are unchanged.
+    return [dict(reference=k,evidence=v) for k,v in list(groups.items())[-8:]]
+
+def physical_facts(state):
+    """Small factual state sample, never a list of action prerequisites."""
+    return {k:deepcopy(state[k]) for k in ('posture','phoneHeld','lamp','closetOpen') if k in state}

@@ -127,7 +127,11 @@ def schema(available,observation):
             add(action)
         elif action=='memory':
             fields=deepcopy(vault.NOTE_SCHEMA['properties']);fields.pop('op',None)
-            add(action,targets,{'note':obj(fields)})
+            # Match the notebook executor's required arguments. A selected
+            # save with no title/body cannot create any memory.
+            for target in targets:
+                required={'save':('title','body'),'revise':('id','body'),'archive':('id',)}.get(target,())
+                add(action,[target],{'note':obj(fields,required)},('note',))
         elif action=='express':
             channels=look['faceChannels']['properties']
             face=obj({'channel':enum(channels),'value':{'type':'number'}},['channel','value'])

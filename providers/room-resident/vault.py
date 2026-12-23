@@ -260,11 +260,18 @@ class Vault:
             return None
         return i
 
-    def experience(self,action,observation,confidence,now):
+    def experience(self,action,observation,confidence,now,*,before=None,after=None):
         # Observed feedback may be useful even when an action did not start.
         # Never confuse an accepted input with a verified external outcome.
+        context=''
+        if before:
+            changed={k:v for k,v in before.items() if after is not None and k in after and v!=after[k]}
+            if changed:
+                context='; observed change '+', '.join(f'{k}={v} → {after[k]}' for k,v in changed.items())
+            elif confidence=='observed failure':
+                context='; observed before '+', '.join(f'{k}={v}' for k,v in before.items())
         return self.episode('Experience · '+str(action)[:65],
-                            str(confidence)+': '+str(observation)[:300],now)
+                            str(confidence)+': '+str(observation)[:200]+context[:100],now)
 
     def apply(self,decision,now,*,owner=False):
         """Apply only the intentional note fields of an accepted decision."""
@@ -426,6 +433,44 @@ class Vault:
                 add(self._get(link['id']))
         for n in self.search('',limit): add(n)
         return list(notes.values())
+
+    def learning_evidence(self,query='',limit=10):
+        """Retrieve diverse measured episodes, keeping their original confidence wording."""
+        notes={}
+        def add(n):
+            if n and len(notes)<limit:notes[n['id']]=n
+        # Retrieve relevant past experiences and recent evidence of distinct
+        # outcomes. This is selection for context, not deletion or admission.
+        if query:
+            for n in self.search(query,24):
+                if n['kind']=='episode' and len(notes)<3:add(n)
+        conditions=("body LIKE 'observed failure:%'","body LIKE 'input accepted:%'",
+                    "body LIKE 'observed:%'","1=1")
+        for where in conditions:
+            rows=self.db.execute("SELECT id FROM vault_notes WHERE archived=0 AND auto=1 AND kind='episode' AND "+where+" ORDER BY stamp DESC,id DESC LIMIT 4").fetchall()
+            added=0
+            for (i,) in rows:
+                if i in notes:continue
+                before=len(notes);add(self._get(i))
+                added+=len(notes)-before
+                if added==2:break
+        def evidence(n):
+            body=n['note']
+            confidence,sep,fact=body.partition(': ')
+            known=confidence in ('observed','observed failure','input accepted','unknown') and sep
+            return dict(id=n['id'],title=n['title'],kind=n['kind'],
+                        confidence=confidence if known else 'historical note; outcome unverified',
+                        note=fact if known else body)
+        return [evidence(n) for n in notes.values()]
+
+    def learning_skills(self,query='',limit=3):
+        notes={}
+        if query:
+            for n in self.search(query,24):
+                if n['kind']=='skill' and len(notes)<limit:notes[n['id']]=n
+        for (i,) in self.db.execute("SELECT id FROM vault_notes WHERE archived=0 AND kind='skill' ORDER BY stamp DESC,id DESC LIMIT ?",(limit,)):
+            if len(notes)<limit and i not in notes:notes[i]=self._get(i)
+        return [{k:n[k] for k in ('id','title','kind','note')} for n in notes.values() if n]
 
     def stats(self):
         active,archived=self.db.execute('SELECT count(*)-coalesce(sum(archived),0),coalesce(sum(archived),0) '
