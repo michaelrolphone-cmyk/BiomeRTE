@@ -645,7 +645,7 @@ function relaxKnit(rows,p,temp,lift){
 // No absolute travel cap and no inverse-distance saturation. Skin contact,
 // sewn edges and fabric constraints remain in the normal solver.
 export function viewerSpring(hit,p,point,dt){
-  const strength=1-Math.exp(-65*Math.max(0,Math.min(dt,1/30)));
+  const strength=1-Math.exp(-195*Math.max(0,Math.min(dt,1/30)));
   for(const {i,offset,weight} of hit.patch){
     const x=point.x+offset.x-p[i],y=point.y+offset.y-p[i+1],z=point.z+offset.z-p[i+2];
     if(i===hit.k)hit.error=Math.hypot(x,y,z);
