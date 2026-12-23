@@ -184,3 +184,39 @@ test('posed clothing clears the skin and liner in every enrolled outfit',
       assert.equal(result.errors,0);
     }
   });
+
+
+// Long manual adjustments must move a real, originally picked cloth
+// material point a foot where the garment geometry can accommodate it,
+// without skin intersections or losing the rendered pattern.
+test('foot-scale trouser hem and sleeve adjustment preserves physical contact',
+  {skip:!process.env.PORTRAIT_PACK},async t=>{
+    for(const [outfit,x,y,amount,want] of [['Pink',.12,.12,.72,.30],['Blush',.18,.91,.42,.28],['Blush',.18,.91,.7,.28]]){
+      const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+      const scene=new T.Scene(),body=buildBody(scene);let picked,clock=1;
+      await body.loadPortrait(gltf,physics,{...kit,materialPoint(sim,item,group,hit){
+        picked={sim,item,group,hit};return kit.materialPoint(sim,item,group,hit);
+      }});
+      const step=()=>{body.update({outfit,silk:true,action:'wait',x:0,z:0},clock+=1/30);scene.updateMatrixWorld(true)};
+      for(let i=0;i<8;i++)step();
+      const camera=new T.PerspectiveCamera(43,1,.02,12);camera.position.set(0,.9,2.2);camera.lookAt(0,.83,0);camera.updateMatrixWorld();
+      const aim=new T.Vector3(x,y,.12).project(camera);
+      const send=(phase,ay)=>body.fabric({id:1,phase,x:aim.x,y:ay,width:512,height:512},camera);
+      assert.ok(send('start',aim.y));
+      const {sim,item,group,hit}=picked,{a,b,c}=hit.face;
+      const point=()=>T.Triangle.getInterpolatedAttribute(item.o.geometry.attributes.position,a,b,c,hit.barycoord,new T.Vector3()).applyMatrix4(item.o.matrixWorld);
+      const start=point(),original=item.o.geometry.userData.garmentPattern?.length??item.o.geometry.index.count;
+      let peak=0,retained=1;
+      for(let i=1;i<=24;i++){
+        assert.ok(send('move',aim.y+amount*Math.min(1,i/12)));step();
+        peak=Math.max(peak,point().distanceTo(start));
+        retained=Math.min(retained,item.o.geometry.index.count/original);
+        if(i===12||i===24)assert.equal(crossings(sim).errors,0,'triangle contact during active long pull');
+      }
+      assert.ok(send('end',aim.y+amount));for(let i=0;i<8;i++)step();
+      assert.equal(crossings(sim).errors,0,'triangle contact after release');
+      t.diagnostic(JSON.stringify({outfit,group,amount,peak,retained}));
+      assert.ok(peak>=want,'long loose fabric pull was artificially constrained');
+      assert.ok(retained>.95,'strong grip lost exterior fabric');
+    }
+  });

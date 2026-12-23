@@ -124,11 +124,24 @@ function pick(kit,sim,outfit,command,camera,occluders){
     const binding=kit.materialPoint?.(sim,item,group,hit);
     if(kit.materialPoint&&!binding)continue;
     const spot=hit.point.clone().divideScalar(unit);
+    // A screen drag on worn cloth pulls along its material surface, not
+    // through the body just because the viewing camera is oblique. Resolve
+    // the actual picked face normal in the same local frame as the solver.
+    const normal=hit.face?.normal?.clone().applyMatrix3(
+      new T.Matrix3().getNormalMatrix(inverse.clone().multiply(item.o.matrixWorld))).normalize();
+    if(normal&&normal.dot(localCamera.getWorldPosition(vec()).sub(hit.point))<0)normal.negate();
     if(!sim.contact15.setPointer(group,spot,binding))continue;
     const plane=kit.dragPlane(localCamera,hit,item,sim);
     ray.setFromCamera({x,y},camera);
     const origin=ray.ray.applyMatrix4(inverse).intersectPlane(plane,vec());
-    if(origin)return {id,plane,origin,spot};
+    if(origin){
+      // A closed sleeve can bunch along the limb up to its actual sewn
+      // shoulder attachment, but the cuff cannot be pulled past that seam
+      // by treating a screen displacement as infinite elastic material.
+      const sleeve=/^Pullover_Arm([LR])/.exec(item.id);
+      const attachment=sleeve&&sim.weave?.outer?.garments[0]?.arms?.both[sleeve[1]==='L'?0:1];
+      return {id,plane,origin,spot,normal,attachment};
+    }
     sim.contact15.drop();
   }
 }
@@ -480,7 +493,8 @@ function retainCloth(sim){
       const pointer=contact15.pointer,reach=pointer?.hit?.id===key?pointer.viewerReach||0:0;
       const weights=reach?new Map(pointer.hit.patch.map(q=>[q.i/3,q.weight])):null;
       let allowance=adjusted.get(p);
-      if(reach&&!allowance){allowance=new Float32Array(p.length/3);adjusted.set(p,allowance)}
+      if(reach&&!allowance){allowance=new Float32Array(p.length);adjusted.set(p,allowance)}
+      const extension=vec();
       for(let i=0;i<p.length;i+=3){
         const k=i/3;
         let radius;
@@ -517,16 +531,26 @@ function retainCloth(sim){
           radius=fit.seam[k]===1?13:fit.seam[k]?19:26;
         }
         d.fromArray(p,i).sub(target);
-        // Permit the selected pattern to respond to the applied pull. On
-        // release keep only the attained displacement, not the requested
-        // travel: the solver may relax naturally without a hard snap back.
-        const length=d.length(),base=radius;
+        // A local material grip can move along the full externally applied
+        // displacement. Extend the support envelope only in that direction
+        // rather than increasing an isotropic radius (which let the native
+        // particles jump across the body). The surrounding sewn pattern
+        // continues to support the rest of the garment.
         if(allowance){
-          // The pull is local to its material patch. Other parts of the
-          // same garment continue to be supported by the existing contacts.
-          radius+=Math.max(reach*.12*(weights?.get(k)||0),allowance[k]);
-          allowance[k]=Math.max(0,Math.min(radius,length)-base);
+          const weight=weights?.get(k)||0;
+          if(weight&&pointer.viewerDisplacement)extension.copy(pointer.viewerDisplacement).multiplyScalar(weight);
+          else extension.fromArray(allowance,i);
+          const span=extension.lengthSq();
+          if(span>1e-8){
+            const t=T.MathUtils.clamp(d.dot(extension)/span,0,1);
+            extension.multiplyScalar(t);
+            d.sub(extension);
+            // Remember only displacement attained by this material point.
+            // Release does not snap the envelope back to its sewn address.
+            extension.toArray(allowance,i);
+          }
         }
+        const length=d.length();
         if(length<=radius)continue;
         if(!delta){
           delta=changes.get(p);
@@ -621,7 +645,7 @@ function relaxKnit(rows,p,temp,lift){
 // No absolute travel cap and no inverse-distance saturation. Skin contact,
 // sewn edges and fabric constraints remain in the normal solver.
 export function viewerSpring(hit,p,point,dt){
-  const strength=1-Math.exp(-45*Math.max(0,Math.min(dt,1/30)));
+  const strength=1-Math.exp(-65*Math.max(0,Math.min(dt,1/30)));
   for(const {i,offset,weight} of hit.patch){
     const x=point.x+offset.x-p[i],y=point.y+offset.y-p[i+1],z=point.z+offset.z-p[i+2];
     if(i===hit.k)hit.error=Math.hypot(x,y,z);
@@ -699,12 +723,28 @@ export function garmentControls(kit,sim){
       if(!q)return false;
       const delta=q.sub(grip.origin).divideScalar(unit);
       if(!Number.isFinite(delta.lengthSq()))return false;
+      if(barrier&&grip.normal?.lengthSq()>.5){
+        const inward=delta.dot(grip.normal);
+        if(inward<0)delta.addScaledVector(grip.normal,-inward);
+      }
+      if(grip.attachment?.points){
+        // Measure the available slide from the picked material to its
+        // attachment using the current articulated arm, not a fixed length.
+        const toSeam=vec().fromArray(grip.attachment.points,68).sub(grip.spot);
+        const span=toSeam.length();
+        if(span>1e-6){
+          toSeam.divideScalar(span);
+          const pull=delta.dot(toSeam);
+          if(pull>span)delta.addScaledVector(toSeam,span-pull);
+        }
+      }
       c.pointer.cursor.copy(delta.add(grip.spot));
       // Contact removes only the component into the skin. Follow the skin
       // tangentially for the remaining pull instead of stopping at its first
       // touch. Recompute from the pick, so stationary input cannot drift.
       barrier?.slide(grip.spot,c.pointer.cursor);
-      c.pointer.viewerReach=grip.spot.distanceTo(c.pointer.cursor);
+      c.pointer.viewerDisplacement=c.pointer.cursor.clone().sub(grip.spot);
+      c.pointer.viewerReach=c.pointer.viewerDisplacement.length();
       return true;
     },
     stepTime(elapsed,reset){

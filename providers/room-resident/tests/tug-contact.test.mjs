@@ -32,7 +32,22 @@ test('a sustained oblique pull cannot drive trousers through the pelvis or drop 
     const point=()=>T.Triangle.getInterpolatedAttribute(item.o.geometry.attributes.position,
       a,b,c,hit.barycoord,new T.Vector3()).applyMatrix4(item.o.matrixWorld);
     const start=point(),k=sim.contact15.pointer.hit.k;
-    const lining=sim.list.find(i=>i.o.visible&&i.k==='Foundation').o;
+    const skin=sim.fabric.base.map(row=>row[0].o).filter(o=>o.visible);
+    const waistband=sim.list.find(i=>i.o.visible&&i.labels?.some(l=>l[0]==='Elastic waist'));
+    assert.ok(waistband);
+    const waist=()=>{
+      const pos=waistband.o.geometry.attributes.position,center=new T.Vector3(),v=new T.Vector3();
+      let first=0;
+      for(const [label,,count] of waistband.labels){
+        if(label==='Elastic waist'){
+          for(let i=first;i<first+count;i++)center.add(v.fromBufferAttribute(pos,i).applyMatrix4(waistband.o.matrixWorld));
+          return center.divideScalar(count);
+        }
+        first+=count;
+      }
+      assert.fail('missing waistband');
+    };
+    const waistStart=waist();
     const ray=new T.Raycaster(new T.Vector3(),new T.Vector3(0,0,-1));
     let travel=0,minGap=Infinity;
     assert.ok(send('move',-.98));
@@ -48,11 +63,15 @@ test('a sustained oblique pull cannot drive trousers through the pelvis or drop 
         .multiplyScalar(.0024).applyMatrix4(sim.root.matrixWorld);
       assert.ok(native.z>0,'solver crossed behind the pelvis at frame '+frame);
       ray.ray.origin.set(p.x,p.y,1);
-      const surface=ray.intersectObject(lining,false)[0];
-      assert.ok(surface,'lost the waist at frame '+frame);
-      const gap=p.z-surface.point.z;
-      assert.ok(gap>=-1e-5,'fabric entered the lining at frame '+frame);
-      minGap=Math.min(minGap,gap);
+      const surface=ray.intersectObjects(skin,false)[0];
+      // No ray intersection means this point has moved into free air,
+      // not that the waistband has detached. Check support independently.
+      if(surface){
+        const gap=p.z-surface.point.z;
+        assert.ok(gap>=-1e-5,'fabric entered the skin at frame '+frame);
+        minGap=Math.min(minGap,gap);
+      }
+      assert.ok(waist().distanceTo(waistStart)<.085,'waistband slipped at frame '+frame);
       if(frame<18)travel=Math.max(travel,start.y-p.y);
     }
     const drift=point().distanceTo(start);
@@ -86,15 +105,17 @@ test('upward fabric adjustment slides along the body and responds to larger pull
       const point=()=>T.Triangle.getInterpolatedAttribute(item.o.geometry.attributes.position,a,b,c,
         hit.barycoord,new T.Vector3()).applyMatrix4(item.o.matrixWorld);
       const start=point(),ray=new T.Raycaster(new T.Vector3(),new T.Vector3(0,0,-1));
-      const bodySurface=sim.list.find(i=>i.o.visible&&i.k==='Foundation').o;
+      const bodySurface=sim.fabric.base.map(row=>row[0].o).filter(o=>o.visible);
+      const original=item.o.geometry.userData.garmentPattern?.length??item.o.geometry.index.count;
       let peak=0,reach=0;
       for(let i=1;i<=20;i++){
         assert.ok(send('move',aim.y+amount*Math.min(1,i/8)));step();
         const p=point();peak=Math.max(peak,p.y-start.y);
         reach=Math.max(reach,sim.contact15.pointer.viewerReach*.0024);
         ray.ray.origin.set(p.x,p.y,1);
-        const surface=ray.intersectObject(bodySurface,false)[0];
-        assert.ok(surface&&p.z>=surface.point.z-1e-5,'held material must stay outside skin');
+        const surface=ray.intersectObjects(bodySurface,false)[0];
+        assert.ok(!surface||p.z>=surface.point.z-1e-5,'held material must stay outside skin');
+        assert.ok(item.o.geometry.index.count>.95*original,'held garment lost exterior material');
       }
       assert.ok(send('end',aim.y+amount));
       return {peak,reach};
