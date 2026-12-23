@@ -758,6 +758,89 @@ def general_device_context(obs):
     return obs
 
 
+def acquire_app(config,obs,service,screen=None):
+    # Destination acquisition is an intermediate capability, never the goal.
+    # Keep task content, conversation history and unverified model conclusions
+    # outside this decision, so a recent-app preview cannot masquerade as chat.
+    g=obs['purpose'];t=obs.get('phoneTask') or {};ui=obs.get('android') or {}
+    target=g.get('targetPackage') or t.get('package','')
+    if (not target or not ui.get('package') or ui.get('package')==target
+            or target not in ui.get('apps',[]) or ui.get('sensitive')
+            or g.get('incoming') or (obs.get('composerState') or {}).get('status')=='unbound'):
+        return None
+    verbs=[v for v in obs['available'].get('phone',[]) if v in ('open','tap','hold','swipe','back','home','recent')]
+    if not verbs:return None
+    controls=[dict(index=i,**{k:n[k] for k in ('label','x','y','clickable','editable') if k in n})
+              for i,n in enumerate(ui.get('nodes',[])[:48])]
+    personal=bool(g.get('scheduler',{}).get('personalWindow') and not obs.get('unread')
+                  and not any(t.get(k) for k in ('proof','pendingSubmission','uncertain')))
+    options=['phone/'+v for v in verbs]+(['personal_time'] if personal else [])
+    spec=purpose.schema(operation=dict(type='string',enum=options),
+                        controlIndex=dict(type='integer',enum=[-1]+list(range(len(controls)))),
+                        operationInput=android.PLAN_INPUT_SCHEMA)
+    state=dict(device=dict(package=ui['package'],requestedPackage=target,foregroundMatches=False,
+                           apps=ui.get('apps',[]),controls=controls,verbs=verbs),
+               operationOptions=options,operationArguments=android.operation_arguments(verbs),
+               priorNavigation=t.get('recent',[])[-4:])
+    images=[]
+    if screen and config.get('vision'):
+        images=[dict(type='image_url',image_url=dict(url=screen_uri(screen)))]
+    slot,headers=model_access(config)
+    with slot as instance:
+        def ask(name,guide,schema,tokens):
+            body=dict(model=instance,temperature=0,max_tokens=tokens,stream=False,reasoning_effort='none',
+                      response_format=dict(type='json_schema',json_schema=dict(name=name,schema=schema)))
+            return _infer(body,headers,guide,state,name,service,images)
+        choice=ask('app_acquisition', '''The requested installed Android app is NOT foreground. This is only a
+navigation decision, not a task or conversation. A preview of another app is not the real destination.
+Choose one real available way to reach the requested package. Direct open takes operationInput
+{"package": exact requestedPackage}. For back/home/recent use controlIndex -1 and {}. For a visible
+navigation control use its index; for unlabeled gestures use exact coordinates. Do not select an
+editor or send/submit. Personal time is optional if listed; it never completes the assignment.
+Return only operation, controlIndex and operationInput.''',spec,160)
+        if choice.get('operation')=='personal_time' and personal:
+            own=independent_plan(config,obs,service,admitted=(instance,headers))
+            if own:
+                own[0]['personalChoice']=True
+                return own
+        op=choice.get('operation','');ci=choice.get('controlIndex');raw=choice.get('operationInput')
+        p=dict(change='continue',goal=(g.get('assignment') or g)['goal'],tests=g.get('completionCriteria') or g.get('tests') or ['Verify assigned outcome'],
+               steps=['Navigate to requested app with '+op],checks=[],result='proceed',gap='',next='phone')
+        if op not in options or not op.startswith('phone/') or type(ci) is not int or not -1<=ci<len(controls):
+            return p,False,'Wrong foreground: select one available navigation operation.'
+        verb=op.split('/',1)[1]
+        if verb not in ('tap','hold'):ci=-1
+        if ci>=0:
+            node=controls[ci]
+            if node.get('editable') or android.CONFIRM.search(node.get('label','')):
+                return p,False,'Wrong foreground: do not operate a composer or submission.'
+        try:
+            if verb=='open' and (not isinstance(raw,dict) or raw.get('package')!=target):
+                raise ValueError('Open only the exact requested installed app.')
+            checked=android.checked_plan_input(verb,raw,ui,ci)
+        except ValueError as exc:return p,False,str(exc)
+        p.update(operation=op,controlIndex=ci,operationInput=raw)
+        state['proposal']=dict(operation=op,controlIndex=ci,operationInput=raw)
+        check=purpose.schema(approve=purpose.BOOL,condition=purpose.STRING,
+                             operation=dict(type='string',enum=options),
+                             controlIndex=dict(type='integer',enum=[-1]+list(range(len(controls)))))
+        review=ask('preflight','''Review this navigation operation only. The actual foreground differs from the
+requested installed package. Do not infer conversation content or claim arrival. Approve only a
+valid navigation action toward that exact destination. Return approve, condition, operation and
+controlIndex; operation must match the reviewed proposal.''',check,120)
+        ri=review.get('controlIndex')
+        if verb not in ('tap','hold') and type(ri) is int and -1<=ri<len(controls):ri=-1
+        if review.get('approve') is not True or review.get('operation')!=op or ri!=ci:
+            return p,False,'Navigation review did not approve the same operation.'
+        p['checkedOperation']=op
+        if checked is not None:
+            p['checkedInput']=checked
+            if verb in android.TOUCH:p['checkedInputView']=ui.get('view')
+        if ci>=0:p['checkedControl']={k:controls[ci][k] for k in ('label','x','y','editable') if k in controls[ci]}
+        issue=purpose.validate(g,p,list(obs['available']),None)
+        return p,not bool(issue),issue or review['condition']
+
+
 def deliberate(config,obs,service,frame,screen=None):
     obs=general_device_context(obs)
     output_ready=frame and obs['purpose'].get('media',{}).get('status') in ('ready','original')
@@ -768,6 +851,9 @@ def deliberate(config,obs,service,frame,screen=None):
     # This contract is for the general Android capability across all apps;
     # the existing checked helper routines retain their separate contracts.
     bind_operation=owner_phone and task.get('mode')=='general' and not task.get('viewer')
+    if bind_operation and not output_ready:
+        acquisition=acquire_app(config,obs,service,screen)
+        if acquisition is not None:return acquisition
     if not output_ready and stalled(obs) and not owner_phone and not obs.get('feedChoice') and not obs.get('recoveryOption'):
         alternative=independent_plan(config,obs,service)
         if alternative:return alternative

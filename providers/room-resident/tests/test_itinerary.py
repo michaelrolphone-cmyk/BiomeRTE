@@ -149,6 +149,40 @@ class Itinerary(unittest.TestCase):
         self.assertTrue(all(call.args[0]['model']=='admitted-local' for call in infer.call_args_list))
         self.assertEqual(g,original)
 
+    def test_acquisition_is_app_neutral_and_does_not_expose_task_or_accept_preview(self):
+        for target in ('example.chat','example.reader'):
+            db,s,specs=self.build()
+            purpose.restore_owner_itinerary(s,db,specs,3,10)
+            g=s['purpose'];g['targetPackage']=target;t=s['phoneTask'];t['package']=target
+            ui=dict(package='example.launcher',nodes=[dict(label='Unrelated message preview',x=400,y=500,editable=True,focused=False)],
+                    apps=[target,'example.launcher','example.other'],catalog=[],device='play',sensitive=False,physical=False,
+                    internet=True,blocked='',canReplace=False,canCompose=False)
+            obs=dict(purpose=dict(g,instructions=[g['goal']]),available=dict(phone=['open','back','recent','tap','type']),phoneTask=t,android=ui,phoneHeld=True,ownerReadThrough=3,
+                     externalConversation={'surface':'thread','thread':'Wrong preview'})
+            cfg=dict(model='local',slot=False,vision=False,personality='')
+            proposal=dict(operation='phone/open',controlIndex=-1,operationInput={'package':target})
+            review=dict(approve=True,condition='Navigate to installed app',operation='phone/open',controlIndex=-1)
+            with patch.object(brain,'_complete',side_effect=[proposal,review]) as model:
+                plan,ok,reason=brain.deliberate(cfg,obs,None,None)
+                body=json.loads(model.call_args_list[0].args[0]['messages'][1]['content'])
+                self.assertFalse(body['device']['foregroundMatches'])
+                self.assertNotIn('purpose',body)
+                self.assertNotIn('externalConversation',body)
+                self.assertNotIn('phone/type',body['operationOptions'])
+            self.assertTrue(ok,reason)
+            self.assertEqual(plan['goal'],g['assignment']['goal'])
+            self.assertEqual(plan['tests'],g['completionCriteria'])
+            self.assertEqual(plan['checkedInput'],{'package':target})
+            self.assertEqual(plan['checks'],[])
+            self.assertEqual(g['verified'],{})
+            wrong=dict(proposal,operationInput={'package':'example.other'})
+            with patch.object(brain,'_complete',return_value=wrong) as model:
+                _,ok,reason=brain.deliberate(cfg,obs,None,None)
+            self.assertFalse(ok);self.assertIn('exact requested',reason);self.assertEqual(model.call_count,1)
+            with patch.object(brain,'_complete') as model:
+                self.assertIsNone(brain.acquire_app(cfg,dict(obs,android=dict(ui,package=target)),None))
+                model.assert_not_called()
+
     def test_refuse_recovery_after_new_owner_instruction_or_uncertain_send(self):
         db,s,specs=self.build()
         s['phoneTask']['pendingSubmission']={'operation':'pending'}
