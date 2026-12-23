@@ -55,7 +55,7 @@
     "mac-away-support/biomerte/room_transport.py": "6a3b33f59642bafd91f8e7c54ed470546f3eec1cf72503dfe451c96276ea87ad",
     "mac-away-support/biomerte/rover_transport.py": "29c72439699157149c368a8b71feb876ec345b4aaebfca51c2c9bf95dd09569a",
     "mac-away-support/lan.py": "a4230c40494aec7b0bf0a1ffaa8ab66fa9bf3a01649daf680173cbb11257d49e",
-    "model_log.py": "4fcdce37c29b07b363d96ee398f86e413c2aa41c46f49c51c531d0f6bbce815f",
+    "model_log.py": "22c9735d7f3123d6a5b3e3a0b94a0a0c1cadb98b2debe5c0d06baff7e8d84bb6",
     "motor.py": "7677578e4b516e8b2d55bd21e5af65aaa9887b68cfb667f27240e8ccec8e55df",
     "motor_net.py": "e88eb79db164720ad36a5259fea5c61a9e553adb3e6890d543a39f2cdf0e28a3",
     "movement.json": "18eb6af57999de94592358cadb9b5e0a7220b4d49b2f18a7d6cdb4970f6b0b2c",
