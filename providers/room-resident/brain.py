@@ -205,6 +205,12 @@ def selective_reasoning_body(body,kind):
     # The owner enabled reasoning for deliberation, not every vision frame
     # or measured input. Bounded output includes both think and final tokens.
     name=body.get('response_format',{}).get('json_schema',{}).get('name')
+    if kind=='resident_decision' and name=='decision':
+        # Native thinking belongs to the one resident decision, not a
+        # separate task planner, reviewer or validation phase.
+        guide,user=body['messages']
+        return dict(body,reasoning_effort='minimal',max_tokens=max(1800,int(body['max_tokens'])),
+                    messages=[dict(guide,content=guide['content']+'\nReflect as useful, then choose your own next action.'),user])
     if (kind not in ('plan','owner_report','direct_action') or
             name not in ('plan','owner_report','ordered_owner_intake','direct_action')):
         return body
@@ -310,7 +316,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
         except HTTPError as exc:
             # An oversized step is deterministic. After the bounded compact
             # retry, reject the proposal so planning can choose a smaller step.
-            if getattr(exc,'context_overflow',False) and kind in ('decision','for_you'):
+            if getattr(exc,'context_overflow',False) and kind in ('decision','resident_decision','for_you'):
                 raise ValueError('This step exceeded model capacity. Split it into a smaller observation or action.') from exc
             raise
         except (TruncatedResponse,json.JSONDecodeError):
@@ -2391,7 +2397,7 @@ Your lips can move independently of your jaw. In faceChannels use stretchL/R to 
             max_tokens=900 if 'joints' in schema['properties'] else 360,temperature=.69,stream=False,reasoning_effort='none')
         if config.get('structured',True):
             body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':schema}}
-        decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'decision',service,content)
+        decision=_infer(body,headers,guide+'\n'+str(config['personality'])[:2000],observation,'resident_decision' if autonomous else 'decision',service,content)
         action=decision.get('action')
         if autonomous and action=='room_message':
             if str(decision.get('target','')).strip().casefold() not in ('','room chat'):

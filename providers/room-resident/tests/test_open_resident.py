@@ -43,6 +43,7 @@ class OpenResident(unittest.TestCase):
             d=brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
         self.assertEqual(infer.call_count,1)
         body=infer.call_args.args[0]
+        self.assertEqual(body['reasoning_effort'],'minimal')
         actions=body['response_format']['json_schema']['schema']['properties']['action']['enum']
         self.assertIn('phone',actions);self.assertIn('pose',actions);self.assertIn('walk',actions)
         self.assertNotIn('Do not start another goal',body['messages'][0]['content'])
