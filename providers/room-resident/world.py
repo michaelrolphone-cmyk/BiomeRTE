@@ -822,7 +822,10 @@ class World:
     def begin(self,d,now,*,resident=False):
         with self.lock,self.db:
             s=self.s
-            if s['activity'] or s['paused']: raise ValueError('busy')
+            if s['activity'] or s['paused']:
+                if resident and s.get('activity'):
+                    raise ValueError('The body is currently '+str(s['activity'].get('action','moving'))+'; the additional attempt did not start.')
+                raise ValueError('busy')
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now))

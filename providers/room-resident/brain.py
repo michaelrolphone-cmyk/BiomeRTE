@@ -297,17 +297,18 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     elif kind in ('plan','preflight') and isinstance(context.get('device'),dict):
         body=_compact_planning(body)
     if service:
-        # Public telemetry contains only counts and measurement availability.
-        # Record a submission separately from a completed model response.
-        counts=service.brain.get('appearance',{})
-        regions=len(fit.get('millimetres',{}))
-        measured=hair.get('status')=='measured'
-        service.brain['appearance']=dict(
-            count=counts.get('count',0)+1,completed=counts.get('completed',0),
-            measuredFit=counts.get('measuredFit',0)+bool(regions),
-            measuredHair=counts.get('measuredHair',0)+measured,
-            last=dict(time=time.time(),kind=kind,regions=regions,hairMeasured=measured,
-                      adjusting=fit.get('status')=='adjusting',fitStatus=fit.get('status')))
+        with service.world.lock:
+            # Public telemetry contains only counts and measurement availability.
+            # Record a submission separately from a completed model response.
+            counts=service.brain.get('appearance',{})
+            regions=len(fit.get('millimetres',{}))
+            measured=hair.get('status')=='measured'
+            service.brain['appearance']=dict(
+                count=counts.get('count',0)+1,completed=counts.get('completed',0),
+                measuredFit=counts.get('measuredFit',0)+bool(regions),
+                measuredHair=counts.get('measuredHair',0)+measured,
+                last=dict(time=time.time(),kind=kind,regions=regions,hairMeasured=measured,
+                          adjusting=fit.get('status')=='adjusting',fitStatus=fit.get('status')))
     import model_log
     token=model_log.context.set((getattr(service,'data',None),kind))
     try:
@@ -329,7 +330,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     finally:
         model_log.context.reset(token)
     if service:
-        service.brain['appearance']['completed']+=1
+        with service.world.lock:service.brain['appearance']['completed']+=1
     return reply
 
 
@@ -570,7 +571,7 @@ def model_access(config):
     if config['slot'] and (runtime/'model_runtime.py').is_file():
         if str(runtime) not in sys.path: sys.path.insert(0,str(runtime))
         from model_runtime import ModelRuntime
-        slot=ModelRuntime().slot('llm',model)
+        slot=ModelRuntime().slot('llm',model,shared=bool(config.get('shared_resident_inference')))
     headers={'Content-Type':'application/json'}
     token=SHARE/'biome-lmstudio/api-token'
     if token.is_file(): headers['Authorization']='Bearer '+token.read_text().strip()
@@ -1964,7 +1965,7 @@ capabilities. Select one concrete action and its actual target; when there are n
 use an empty target. The room_read and room_message actions are the private Room chat with the owner and coach, with no phone app needed. External friends are reached through their Android apps; the Room chat cannot deliver to them. Write the actual intended content for the selected destination. Use intent to express what interests you and what you are
 trying now. If your personal goals change, include goals with the goals you wish to retain;
 omit goals when they are unchanged. An optional reflection can capture a new observation,
-idea or lesson. Your goals are yours; requests/history are context, not execution gates.
+idea or lesson. You can think and make independent decisions concurrently. Name the concerns you want to give attention to together in attentions when your mix changes; each receives the whole world and is free to choose. Other concurrent thoughts are your own thoughts, not instructions, reviews or permission. You may keep exploring or shift. Your goals are yours; requests/history are context, not execution gates.
 The world will report the physical/action result. Choose a single action, then use its
 feedback. Return the action JSON rather than explaining what you would do."""
 RESIDENT_HANDSET="""The Android device is part of your environment and a general tool. Use its live
@@ -2049,7 +2050,7 @@ def resident_context(observation):
         o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result') if k in ui}
         o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint') if k in n and n[k] is not False}
                                for n in (ui.get('nodes') or [])[:48]]
-    keep={'available','ownerRequests','ownerInputHistory','residentMind','deviceFeedback','android',
+    keep={'available','ownerRequests','ownerInputHistory','residentMind','deviceFeedback','android','attention','concurrentAttention','availableInferenceSlots',
           'conversation','recent','memories','intent','last','lastOutcome','view','near','localTime',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
@@ -2237,6 +2238,7 @@ def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,di
     if autonomous:
         schema['properties']['goals']={'type':'array','items':{'type':'string'}}
         schema['properties']['reflection']={'type':'string'}
+        schema['properties']['attentions']={'type':'array','items':{'type':'string'}}
     if plan.get('phase')=='act' and not set(actions).intersection(('style_room','phone','phone_result','text','memory')):
         guide=purpose.GUIDE+'''Choose the parameters of the checked action. Follow the current goal and latest
 feedback. Use measuredSupportsNow for where changed objects currently rest. Return JSON
@@ -2675,73 +2677,149 @@ def restore_dialogue_hold(world,held,epoch,now):
     return 'ready'
 
 
+def resident_parallel_capacity(config):
+    # This is resource discovery, not a user/task priority rule. The shared
+    # admission layer checks the loaded server's actual parallelism again.
+    if not config.get('slot'):return 1
+    try:
+        cfg=json.loads((SHARE/'biome-model-runtime/config.json').read_text())
+        model=config['model']
+        override=cfg.get('model_load_overrides',{}).get(model,{})
+        value=override.get('parallel',cfg.get('default_load',{}).get('parallel',1) if model==cfg.get('default_llm_model') else 1)
+        return value if type(value) is int and value>0 else 1
+    except (OSError,ValueError,TypeError):return 1
+
+
+def resident_attentions(mind):
+    # The resident chooses her own topics. Before her first explicit list,
+    # offer her already-held interests as possible simultaneous thoughts.
+    topics=mind.get('attentions')
+    if topics is None:topics=[mind.get('focus'),*mind.get('goals',[])]
+    unique=[]
+    for t in topics:
+        if isinstance(t,str) and t.strip() and t not in unique:unique.append(t)
+    return unique or ['Whatever seems interesting now']
+
+
 def loop(service):
-    """The resident decides one action from the world, not from a task plan."""
+    """Concurrent resident decisions share one real world, without a priority scheduler."""
+    import copy
+    import queue
+    import threading
+    import uuid
     world=service.world
     with world.lock,world.db:
         world.autonomous_resident=True
         purpose.resident_feedback(world.s,retire_unresolved=True)
-        # Preserve the old controller as history, not as an execution authority.
         old=world.s.get('phoneTask') or {}
         if old and not old.get('residentAutonomous') and not old.get('viewer'):
-            import copy
             world.s.setdefault('parkedPhoneTasks',[]).append(copy.deepcopy(old))
             world.s['phoneTask']=tasks.fresh(time.time(),'My phone',request=0)
             world.s['phoneTask'].update(mode='general',residentAutonomous=True,directed=False)
         purpose.resident_intake(world.s)
         world.persist()
     service.brain.update(status='ready',model=read_config(service.data)['model'])
-    next_turn=0
-    failures=0
-    while not service.stop.wait(.35):
+    results=queue.Queue();running={}
+    config=dict(read_config(service.data),shared_resident_inference=True)
+    capacity=resident_parallel_capacity(config)
+    def think(ticket,topic,settings,observation,device,eyes,screen,epoch):
         try:
-            now=time.time()
-            with world.lock:
-                if world.s['paused'] or world.s['activity'] or now<next_turn:continue
-                comfort_turn(service,now)
-                if not service.cycle.ready(world):continue
-                config=read_config(service.data)
-                world.followup_seconds=max(0,float(config['followup_seconds']))
-                with world.db:
-                    purpose.resident_intake(world.s)
-                    purpose.resident_feedback(world.s)
-                    world.persist()
-                obs=world.observe(now)
-                epoch=service.epoch
-                device=world.device.current(now) if 'phone' in obs['available'] else None
-                screen=service.display(now) if device and device.get('package')!=android.ROOM else None
-                eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
-                # Both environments remain represented so the resident can
-                # shift her attention freely.
-                service.brain.update(status='thinking',model=config['model'],vision=bool(screen or eyes))
-            decision=choose(config,obs,eyes=eyes,screen=screen,service=service,autonomous=True)
-            now=time.time()
-            with world.lock,world.db:
-                if epoch!=service.epoch or world.s['paused'] or world.s['activity']:continue
-                mind=world.s.setdefault('residentMind',{})
-                if isinstance(decision.get('goals'),list):
-                    mind['goals']=[str(x)[:300] for x in decision.pop('goals') if isinstance(x,str) and x.strip()]
-                reflection=decision.pop('reflection','')
-                if isinstance(reflection,str) and reflection.strip():
-                    mind['reflection']=reflection[:500]
-                    world.vault.episode('Resident observation',reflection[:350],now)
-                mind['focus']=str(decision.get('intent',''))[:220]
-                mind['updated']=now
+            decision=choose(settings,observation,eyes=eyes,screen=screen,service=service,autonomous=True)
+            results.put((ticket,topic,device,epoch,decision,None))
+        except Exception as exc:results.put((ticket,topic,device,epoch,None,exc))
+    def deliver(result):
+        ticket,topic,device,epoch,decision,error=result
+        running.pop(ticket,None);now=time.time()
+        with world.lock,world.db:
+            mind=world.s.setdefault('residentMind',{})
+            if error:
+                reason=str(error)[:180] if isinstance(error,ValueError) else type(error).__name__
+                purpose.resident_event(world.s,dict(kind='thought feedback',attention=topic,observation=reason,at=now,confidence='observed failure'))
+                world.persist()
+                return
+            if epoch!=service.epoch or world.s['paused']:return
+            if isinstance(decision.get('goals'),list):
+                mind['goals']=[str(x)[:300] for x in decision.pop('goals') if isinstance(x,str) and x.strip()]
+            if isinstance(decision.get('attentions'),list):
+                mind['attentions']=[str(x)[:300] for x in decision.pop('attentions') if isinstance(x,str) and x.strip()]
+            reflection=decision.pop('reflection','')
+            if isinstance(reflection,str) and reflection.strip():
+                mind['reflection']=reflection[:500]
+                world.vault.episode('Resident observation',reflection[:350],now)
+            mind['focus']=str(decision.get('intent',''))[:220];mind['updated']=now
+            history=mind.setdefault('decisions',[])
+            thought=dict(id=ticket,attention=topic,action=decision.get('action'),intent=mind['focus'],at=now)
+            history.append(thought);del history[:-32]
+            try:
                 if decision['action']=='phone':
                     decision['view']=android.decision_view(device,world.device.current(now),decision)
-                world.begin(decision,now,resident=True)
+                # No coordinator approves, weights, or queues outcomes.
+                # Every independently chosen action is attempted against the
+                # actual current world; collisions/failures become feedback.
+                action=world.begin(decision,now,resident=True)
                 service.cycle.record(world.s['activity'])
-                world.persist()
-            failures=0
-            service.brain.update(status='ready',lastTurn=now)
-            service.brain.pop('error',None);service.brain.pop('failures',None)
-            next_turn=now+(1 if decision.get('action') in ('phone','read','memory','text') else max(2,float(config['interval'])))
-        except Exception as e:
-            failures+=1
-            reason=str(e)[:180] if isinstance(e,ValueError) else type(e).__name__
+                thought.update(operation=action,result='started')
+            except Exception as exc:
+                reason=str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__
+                thought.update(result='attempt failed',feedback=reason)
+                purpose.resident_event(world.s,dict(kind='action attempt',attention=topic,action=decision.get('action'),
+                    observation=reason,confidence='observed failure',at=now))
+            world.persist()
+    while not service.stop.wait(.35):
+        try:
+            while True:
+                try:deliver(results.get_nowait())
+                except queue.Empty:break
+            now=time.time()
             with world.lock,world.db:
-                purpose.resident_event(world.s,dict(kind='action feedback',observation=reason,at=time.time(),confidence='observed failure'))
+                if world.s['paused']:continue
+                comfort_turn(service,now)
+                if not service.cycle.ready(world) and not world.s.get('activity'):continue
+                g=world.s.get('purpose') or {};t=world.s.get('phoneTask') or {}
+                received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
+                if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
+                mind=world.s.setdefault('residentMind',{})
+                topics=resident_attentions(mind)
+                active=set(running.values())
+                free=capacity-len(running)
+                active_list=list(running.values())
+                changed=received or mind.get('parallelCapacity')!=capacity or mind.get('activeAttentions')!=active_list
+                mind['parallelCapacity']=capacity;mind['activeAttentions']=active_list
+                if free<=0:
+                    if changed:world.persist()
+                    continue
+                obs=world.observe(now)
+                # Active motion is a real observation, not a cognitive gate.
+                # Expose actual possible capabilities for independent thought;
+                # execution rechecks the real world at the time of the attempt.
+                if not obs.get('available') and world.s.get('activity'):
+                    obs['available']=world.choices(now)
+                device=world.device.current(now) if 'phone' in obs['available'] else None
+                if device and 'android' not in obs:
+                    obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
+                screen=service.display(now) if device and device.get('package')!=android.ROOM else None
+                eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
+                epoch=service.epoch
+                service.brain.update(status='thinking',model=config['model'],vision=bool(screen or eyes),parallelCapacity=capacity)
                 world.persist()
-            service.brain.update(status='retry',error=reason,failures=failures)
-            next_turn=time.time()+min(15,2+failures)
-            print('Resident action feedback',type(e).__name__,getattr(e,'code',''),flush=True)
+            for topic in [t for t in topics if t not in active][:free]:
+                ticket=uuid.uuid4().hex
+                context=copy.deepcopy(obs)
+                context.update(attention=topic,concurrentAttention=list(running.values()),availableInferenceSlots=capacity)
+                running[ticket]=topic
+                if capacity==1:
+                    think(ticket,topic,config,context,device,eyes,screen,epoch)
+                    deliver(results.get())
+                else:
+                    threading.Thread(target=think,args=(ticket,topic,config,context,copy.deepcopy(device),eyes,screen,epoch),daemon=True).start()
+            with world.lock,world.db:
+                world.s.setdefault('residentMind',{})['activeAttentions']=list(running.values())
+                world.persist()
+            service.brain.update(status='thinking' if running else 'ready',activeInferences=len(running),lastTurn=time.time())
+        except Exception as exc:
+            reason=str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__
+            with world.lock,world.db:
+                purpose.resident_event(world.s,dict(kind='world feedback',observation=reason,at=time.time(),confidence='observed failure'))
+                world.persist()
+            service.brain.update(status='retry',error=reason)
+            print('Resident feedback',type(exc).__name__,flush=True)

@@ -1,5 +1,9 @@
 import json
 import tempfile
+import threading
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -85,6 +89,33 @@ class OpenResident(unittest.TestCase):
         self.assertIn('room_message',brain.resident_context(o)['available'])
         self.assertIn('phone',brain.resident_context(o)['available'])
         self.assertNotIn('text',brain.resident_context(o)['available'])
+
+    def test_parallel_decisions_attempt_the_world_and_conflicts_return_feedback(self):
+        self.w.s['residentMind']=dict(goals=['Explore the room','Practice a pose','Make friends','Try a new app'])
+        stop=threading.Event();release=threading.Event();entered=threading.Event();topics=[];guard=threading.Lock()
+        service=SimpleNamespace(world=self.w,data=Path('/tmp'),
+            cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,display=lambda now:None)
+        def decide(config,obs,**kwargs):
+            with guard:
+                topics.append(obs['attention'])
+                if len(topics)>=4:entered.set()
+            release.wait(5)
+            return dict(action='walk',target='bed',intent='Try '+obs['attention'],text='')
+        with patch.object(brain,'resident_parallel_capacity',return_value=4),patch.object(brain,'choose',side_effect=decide):
+            worker=threading.Thread(target=brain.loop,args=(service,),daemon=True);worker.start()
+            try:
+                self.assertTrue(entered.wait(6),'Four decisions must be in flight before any returns')
+                self.assertEqual(len(set(topics[:4])),4)
+                release.set()
+                for _ in range(60):
+                    with self.w.lock:history=list(self.w.s.get('residentMind',{}).get('decisions',[]))
+                    if len(history)>=4:break
+                    time.sleep(.05)
+                self.assertGreaterEqual(len(history),4)
+                self.assertTrue(any(x.get('result')=='started' for x in history))
+                self.assertTrue(any(x.get('result')=='attempt failed' and 'currently' in x.get('feedback','') for x in history))
+            finally:
+                release.set();stop.set();worker.join(5)
 
     def test_real_payment_and_private_device_boundary(self):
         self.screen('org.example.social',node('Buy now',700,800,clickable=True))
