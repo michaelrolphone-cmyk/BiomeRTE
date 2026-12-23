@@ -571,7 +571,7 @@ def model_access(config):
     return slot,headers
 
 
-def sense_conversation(config,ui,screen,service=None):
+def sense_conversation(config,ui,screen,service=None,pending=None):
     # Independent perception gets no owner IDs, prior task, memory, or
     # proposed reply. Cache only the exact same frame and matching controls.
     import hashlib
@@ -587,7 +587,30 @@ def sense_conversation(config,ui,screen,service=None):
     if service and getattr(service,'conversation_retry_key',None)!=retry_key:
         service.conversation_retry_key=retry_key
         service.conversation_retry_used=False
-    digest=hashlib.sha256(screen+json.dumps([ui.get('package'),controls],sort_keys=True).encode()).digest()
+    # Direct-send readback can identify one native candidate without telling
+    # the independent visual interpreter its expected author or outcome.
+    candidate=None
+    if (pending and pending.get('cleared') and pending.get('newLabel')
+            and not pending.get('before') and tasks.same_submission_thread(pending,ui)):
+        matches=[n for n in controls if not n.get('editable') and
+                 tasks.label_hash(n.get('label',''))==pending.get('key')]
+        if len(matches)==1 and tasks.occurrences(ui,pending['key'],False)==1:
+            candidate=matches[0]
+    guide=android.CONVERSATION_GUIDE
+    if candidate:
+        guide=('Observe the actual screenshot. A native label at the given coordinates is a candidate, '
+               'NOT proof of a chat turn or who sent it. Inspect that specific visible item first. '
+               'Is the full text in a genuine message bubble in the timeline, or in a draft, banner, '
+               'keyboard, accessory or other region? Report its exact visible text and location. '
+               'Determine the author from visible sender association, avatar grouping or delivery cue, '
+               'not left/right alone. Compare the candidate with surrounding turns and the composer. '
+               'Use self only for a visibly outgoing bubble; otherwise other or unknown. '
+               'Return the thread title and direction from actual chronological cues. Include any newer '
+               'visible timeline turn, even if its author is unknown. Do not assume this candidate is a message.\n'
+               + android.CONVERSATION_GUIDE)
+    data=dict(controls=controls)
+    if candidate:data['inspectVisibleCandidate']=candidate
+    digest=hashlib.sha256(screen+json.dumps([ui.get('package'),data],sort_keys=True).encode()).digest()
     cached=getattr(service,'conversation_view_cache',None) if service else None
     if cached and cached[0]==digest:return cached[1]
     # Bound the vision input while preserving the aspect ratio and all regions.
@@ -605,8 +628,8 @@ def sense_conversation(config,ui,screen,service=None):
     with slot as instance:
         body=dict(model=instance,temperature=0,max_tokens=850,stream=False,reasoning_effort='none',
                   response_format=dict(type='json_schema',json_schema=dict(name='conversation_view',schema=android.CONVERSATION_SCHEMA)),
-                  messages=[dict(role='system',content=android.CONVERSATION_GUIDE),
-                            dict(role='user',content=[dict(type='text',text=json.dumps(dict(controls=controls),ensure_ascii=False,separators=(',',':'))),
+                  messages=[dict(role='system',content=guide),
+                            dict(role='user',content=[dict(type='text',text=json.dumps(data,ensure_ascii=False,separators=(',',':'))),
                                                      dict(type='image_url',image_url=dict(url=screen_uri(screen)))])])
         token=model_log.context.set((getattr(service,'data',None),'conversation_view'))
         try:
@@ -617,7 +640,7 @@ def sense_conversation(config,ui,screen,service=None):
                 # Inspect the timeline once independently, without the prior
                 # output; genuine empty threads remain possible.
                 focused=dict(body,messages=[
-                    dict(role='system',content=android.CONVERSATION_GUIDE+
+                    dict(role='system',content=guide+
                          '\nFocus on the scrollable message timeline, not the title or banner. '
                          'Inspect each visible message bubble, sticker, image or attachment. '
                          'Include the newest visible actual turn even if its author is unknown. '
@@ -2651,7 +2674,7 @@ def loop(service):
                 ('message' in g.get('requiredEffects',{}) and not scope_now.get('thread')))
             if (not replying and screen and config.get('vision') and need_perception and
                     android.conversation_candidate(obs.get('android'),g,obs.get('phoneTask') or {})):
-                obs['externalConversation']=sense_conversation(config,obs['android'],screen,service)
+                obs['externalConversation']=sense_conversation(config,obs['android'],screen,service,pending=(direct_task or task).get('pendingSubmission'))
                 recipient_scope=g.get('recipientScope')
                 if (planning or direct) and recipient_scope and recipient_scope.get('mode')=='distinct' and not recipient_scope.get('thread'):
                     bound=verify_recipient(config,recipient_scope,device,obs['externalConversation'],service)

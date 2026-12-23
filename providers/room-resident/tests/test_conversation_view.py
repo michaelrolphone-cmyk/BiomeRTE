@@ -1,7 +1,7 @@
 import base64,json,unittest
 from types import SimpleNamespace
 from unittest.mock import patch
-import brain,phone_control as android,purpose
+import brain,phone_control as android,purpose,phone_tasks as tasks
 
 def node(label,x,y,editable=False,focused=False):
     return dict(label=label,x=x,y=y,editable=editable,focused=focused)
@@ -184,6 +184,27 @@ class ConversationViewTest(unittest.TestCase):
         self.assertEqual(set(json.loads(content[0]['text'])),{'controls'})
         self.assertEqual(content[1]['type'],'image_url')
         self.assertEqual(payload['response_format']['json_schema']['name'],'conversation_view')
+
+    def test_pending_exact_visible_candidate_prioritized_without_expected_author(self):
+        cfg=dict(model='local',slot=False,vision=True)
+        for reverse in (False,True):
+            yy=lambda y:1000-y if reverse else y
+            u=ui('org.example.chat',[node('Rina',400,80),node('Message',333,yy(486),True,True),
+                 node('Timestamp',500,yy(277)),node('A genuine message',624,yy(377))])
+            pending=dict(package=u['package'],key=tasks.label_hash('A genuine message'),
+                         composerAnchors=tasks.composer_anchors(u),cleared=True,newLabel=True,before=0)
+            row=item('text','self','A genuine message',624,yy(377),'grouping','Distinct outgoing group contrasted with incoming avatar',[3],speaker='self')
+            with patch.object(brain,'_complete',return_value=result([row],order='bottom_to_top' if reverse else 'top_to_bottom',thread='Rina')) as calls:
+                observed=brain.sense_conversation(cfg,u,b'frame',pending=pending)
+                body=calls.call_args.args[0]
+                data=json.loads(body['messages'][1]['content'][0]['text'])
+                self.assertEqual(data['inspectVisibleCandidate']['label'],'A genuine message')
+                self.assertNotIn('author',data['inspectVisibleCandidate'])
+                self.assertEqual(observed['latestTurn']['author'],'self')
+                self.assertIn('NOT proof',body['messages'][0]['content'])
+            with patch.object(brain,'_complete',return_value=result([row])) as calls:
+                brain.sense_conversation(cfg,u,b'frame',pending=dict(pending,cleared=False))
+                self.assertNotIn('inspectVisibleCandidate',json.loads(calls.call_args.args[0]['messages'][1]['content'][0]['text']))
 
     def test_header_only_thread_retries_timeline_without_previous_output(self):
         cfg=dict(model='local',slot=False,vision=True)
