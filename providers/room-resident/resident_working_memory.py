@@ -45,15 +45,6 @@ def request_view(mind,observation):
         if r.get('kind')=='request' and r.get('from')=='owner':
             requests[r['messageId']]=dict(goal=r['meaning'],ids=[r['messageId']],
                 source='resident interpretation',time=r.get('time'))
-    # A model may identify a clarification of an owner's request without
-    # pretending the clarification itself was a new owner message.
-    for r in sorted(classifications.values(),key=lambda x:x['messageId']):
-        if r.get('kind')!='correction' or not r.get('requestMeaning'):continue
-        for mid in r.get('revisesMessageIds',[]):
-            prior=classifications.get(str(mid),{})
-            if prior.get('from')!='owner':continue
-            requests[mid]=dict(goal=r['requestMeaning'],ids=[mid,r['messageId']],
-                source='resident interpreted correction',time=r.get('time'))
     reports=wm.get('requestReports',{})
     for r in reports.values():
         mid=r['messageId']
@@ -63,6 +54,18 @@ def request_view(mind,observation):
             # A non-request report is information, not an instruction to
             # cancel any other request or intention.
             requests.pop(mid,None)
+    # A model may identify a clarification of an owner's request without
+    # pretending the clarification itself was a new owner message. A direct
+    # report already has verified owner provenance; it need not also have a
+    # redundant categorical interpretation. Apply later source clarifications
+    # after the original reports, not in completion order.
+    for r in sorted(classifications.values(),key=lambda x:x['messageId']):
+        if r.get('kind')!='correction' or not r.get('requestMeaning'):continue
+        for mid in r.get('revisesMessageIds',[]):
+            prior=classifications.get(str(mid),{})
+            if mid>=r['messageId'] or not (prior.get('from')=='owner' or str(mid) in reports):continue
+            requests[mid]=dict(goal=r['requestMeaning'],ids=[mid,r['messageId']],
+                source='resident interpreted correction',time=r.get('time'))
     ordered=[requests[i] for i in sorted(requests,reverse=True)]
     return dict(current=ordered[0] if ordered else None,other=ordered[1:8],
                 uninterpretedIds=[i for i in source_events(observation) if str(i) not in classifications],

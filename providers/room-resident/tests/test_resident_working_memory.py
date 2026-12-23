@@ -209,6 +209,25 @@ class WorkingMemory(unittest.TestCase):
         self.assertEqual(wm.request_view(mind,second)['current']['goal'],'Stand up by the bed.')
         self.assertTrue(wm.get(mind)['requestHistory'])
 
+    def test_direct_report_and_later_clarification_merge_without_category_requirement(self):
+        for categorical in (False,True):
+            with self.subTest(categorical=categorical):
+                mind={}
+                first={'inputEvents':[{'id':1,'from':'owner','text':'Inspect book.','time':1}]}
+                decision={'currentRequest':{'messageId':1,'request':'Inspect book.'}}
+                if categorical:decision['inputInterpretations']=[{'messageId':1,'kind':'request','meaning':'Inspect book.'}]
+                wm.apply(mind,decision,first,1,'original',2)
+                correction={'inputEvents':[{'id':1,'from':'owner','text':'Inspect book.','time':1},
+                    {'id':2,'from':'coach','text':'Correction: inspect lamp.','time':3}],
+                    'residentMind':copy.deepcopy(mind)}
+                wm.apply(mind,{'inputInterpretations':[{'messageId':2,'kind':'correction','meaning':'Inspect lamp.',
+                    'revisesMessageIds':[1],'requestMeaning':'Inspect lamp.'}]},correction,2,'clarified',4)
+                self.assertEqual(wm.request_view(mind,correction)['current']['goal'],'Inspect lamp.')
+                self.assertEqual(wm.request_view(mind,correction)['current']['ids'],[1,2])
+                self.assertEqual(wm.get(mind)['requestReports']['1']['request'],'Inspect book.')
+                wm.apply(mind,{'currentRequest':{'messageId':1,'request':'Inspect book.'}},correction,3,'old-report',5)
+                self.assertEqual(wm.request_view(mind,correction)['current']['goal'],'Inspect lamp.')
+
     def test_native_schema_contains_optional_interpretation_and_intention(self):
         o=self.w.observe(11)
         with patch.object(brain,'_complete',return_value={'operation':{'action':'wait'}}) as call:
