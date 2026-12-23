@@ -33,7 +33,7 @@
     "appearance_rig.mjs": "ad647f4fc7b1929f7af3a47dc4ed984afc8f159781dc3c32b71168fb6baeedd7",
     "away.py": "61e778850408f035be8c2ed4e7b33924bfe8de19b75ae58c4e0c9b9f16c09be2",
     "biome_cycle.py": "cc347073803cdd0c32fa44353ab945820013b0d21768d981660007e4b86caaf7",
-    "brain.py": "e5b2e628c0b4169f885cfe855a0e691894c0593393efd280ec9967f0861141fe",
+    "brain.py": "6bcf900ea5beee05ca11040bb5b64c59dde8ed38c26c73c64d3cfd3688940381",
     "browser_page.py": "4450466f8e11f3086bf0941e88951f7045443ad4e9ff45849bdb619c61ce8f7d",
     "camera_roll.py": "7b841a00afcdee8612798138eb8fe9e233ec6312e39f68aca55a2fc07d74d6a9",
     "chin.js": "546ee1ea5ed24591afe72c85051fafb5173d3455a8585b3fc33eb3f08042d1ea",
@@ -74,12 +74,13 @@
     "play_setup.py": "b4c5c55e3fd193cffb771f107b85a524df0c641fe8fa4fc7fab9ae21730780bb",
     "portrait_face.js": "b94db4206e7fa52228eb26b00fdb16b4dd1a35f15fc148a4d0b53e52ba9944c1",
     "prepare_portrait.py": "63ab592820794fcc8121b50499ec7696581e6a9f7b52aa1c97ac8125945878e9",
-    "purpose.py": "117a686ec749a4d137a1fd96631826f53275e6ce7c282f74a1a940ad34ce421d",
+    "purpose.py": "5f085ed9f075812e2409eb74ebe17d4ac483d665f13dbb3682c3d1d8518f76a1",
     "repertoire.py": "179a72ad971bb1eb65e24eff8e4a2bea0bca92f56200a6c895c764c9b4e3f490",
     "resident.bpmn": "fdb801f242baf0275586fe4a979cded1a729d6eb4f4137c8fc979af42a6c6817",
     "resident_feed.py": "499e32e7eee023dbc389ca9874280f1188e2ee501ff944b25a6e38b2f4778240",
-    "resident_interface.py": "4b5534f9487c2b5d2ee62d62263c0b902b5aefac7123d9c12a39ef2f3e2faa23",
+    "resident_interface.py": "e124916ac103958c5ef786e0219408c9d82b34bb1cdedaf9aae4b1ca8b038ca6",
     "resident_reset.py": "02588464c48a74fdf5e022c0507fce3a93b6cfc8e87252b4a01a1eed77df8590",
+    "resident_working_memory.py": "b3370dcb56812a6a091f65fa687277a7dca08b4da0af983fc8d80e88e1dcfb5d",
     "ring_light.py": "27276a02215ecbec2606d771e41136e095699e86bd43a38a902862682dcbbdb7",
     "room_paths.py": "6cdc6cee7fb3618ecdd1f778a13b051e10e7d6effd3fe0da1669d6a17cf510a9",
     "room_style.py": "9e04b42bd43c4366c8678d36c18abba86a254ce472c866a7f207ebe6df240978",
@@ -109,6 +110,6 @@
     "web/optics.js": "9a9e5c142c0adf5f1c8d457c2f73469651c23ebbae29b72c520117b3caeea4b3",
     "web/portrait_hair.js": "25237bf06c718817e33d14eeaea287ff74dd56c9418cd979d5db2775c5f40103",
     "web/room.css": "577c842a9e2deda0a69be48b44cc3f8912950c4cf170089ea8759cc8e10831df",
-    "world.py": "e0679963942b4084cd26acbec342812f02f3723f0a4ef498e6d02a49638d5b20"
+    "world.py": "9ec5cfa44f103e04239b603b9469a10c4ada601ffa0553ec6d6e084b1bd5ef34"
   }
 }

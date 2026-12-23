@@ -174,6 +174,8 @@ def schema(available,observation):
         'reflection':STR,'remember':STR,
         'attentions':{'type':'array','items':STR},
         'thoughtSuggestions':{'type':'array','items':obj({'topic':STR,'depth':enum(['quick','reflect','critical','deep']),'budgetTokens':{'type':'integer','minimum':0}},['topic','depth'])}}
+    import resident_working_memory
+    common.update(resident_working_memory.schema_fields())
     result=obj(common,['operation'])
     if defs:result['$defs']=defs
     return result

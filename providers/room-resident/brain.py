@@ -1968,8 +1968,9 @@ def resident_context(observation):
     o=dict(observation)
     g=o.pop('purpose',{}) or {}
     t=o.pop('phoneTask',{}) or {}
-    o['ownerRequests']=dict(current=g.get('assignment') or g.get('goal'),
-        other=g.get('later',[]),recent=g.get('incoming',[]),context=g.get('instructions',[]))
+    import resident_working_memory
+    o['ownerRequests']=resident_working_memory.request_view(o.get('residentMind',{}),o)
+    o['workingMemory']=resident_working_memory.view(o.get('residentMind',{}),o.get('thoughtLane',1))
     o['deviceFeedback']={k:t[k] for k in ('status','step','reason','recent','lastObservedChange') if k in t}
     o['available']=dict(o.get('available',{}))
     o['available'].pop('phone_result',None)
@@ -1992,15 +1993,12 @@ def resident_context(observation):
         # Original supports need not be listed twice; preserve changes and
         # every concrete selectable object in available.move_object.
         o['placement']={k:v.get('on') for k,v in o['placement'].items() if v.get('on')!=v.get('original')}
-    if o.get('ownerRequests'):
-        owned=o.get('residentMind',{}).get('goals',[])
-        o['ownerRequests']['other']=[x for x in o['ownerRequests'].get('other',[]) if x not in owned]
     if o.get('android'):
         ui=o['android']
         o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result') if k in ui}
         o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint') if k in n and n[k] is not False}
                                for n in (ui.get('nodes') or [])[:48]]
-    keep={'available','ownerRequests','ownerInputHistory','residentMind','deviceFeedback','android','attention','concurrentAttention','availableInferenceSlots',
+    keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','android','attention','concurrentAttention','availableInferenceSlots',
           'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
@@ -2773,10 +2771,10 @@ def loop(service):
     def think(ticket,topic,settings,observation,device,eyes,screen,epoch):
         try:
             decision=choose(settings,observation,eyes=eyes,screen=screen,service=service,autonomous=True)
-            results.put((ticket,topic,device,epoch,decision,None,observation.get('incomingMessages',[])))
-        except Exception as exc:results.put((ticket,topic,device,epoch,None,exc,[]))
+            results.put((ticket,topic,device,epoch,decision,None,observation))
+        except Exception as exc:results.put((ticket,topic,device,epoch,None,exc,{}))
     def deliver(result):
-        ticket,topic,device,epoch,decision,error,messages=result
+        ticket,topic,device,epoch,decision,error,observation=result
         running.pop(ticket,None);now=time.time();lane=lanes.pop(ticket);slot=slots[lane]
         slot.update(status='idle',finished=now)
         with world.lock,world.db:
@@ -2789,7 +2787,9 @@ def loop(service):
                 return
             if epoch!=service.epoch or world.s['paused']:
                 slot.update(last=dict(status='interrupted',attention=topic,finished=now));publish_threads();return
-            world.acknowledge_room_observation(messages)
+            world.acknowledge_room_observation(observation.get('incomingMessages',[]))
+            import resident_working_memory
+            intention=resident_working_memory.apply(mind,decision,observation,lane+1,ticket,now)
             if isinstance(decision.get('goals'),list):
                 mind['goals']=[str(x)[:300] for x in decision.pop('goals') if isinstance(x,str) and x.strip()]
             if isinstance(decision.get('attentions'),list):
@@ -2803,6 +2803,7 @@ def loop(service):
             mind['focus']=str(decision.get('intent',''))[:220];mind['updated']=now
             history=mind.setdefault('decisions',[])
             thought=dict(id=ticket,attention=topic,depth=slot['depth'],action=decision.get('action'),intent=mind['focus'],at=now)
+            if intention:thought['intentionId']=intention
             history.append(thought);del history[:-32]
             try:
                 if decision['action']=='phone':
@@ -2812,12 +2813,15 @@ def loop(service):
                 # actual current world; collisions/failures become feedback.
                 action=world.begin(decision,now,resident=True)
                 service.cycle.record(world.s['activity'])
+                resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                 thought.update(operation=action,result='started')
             except Exception as exc:
                 reason=str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__
                 thought.update(result='attempt failed',feedback=reason)
-                purpose.resident_event(world.s,dict(kind='action attempt',attention=topic,action=decision.get('action'),
-                    observation=reason,confidence='observed failure',at=now))
+                event=dict(kind='action attempt',attention=topic,thoughtId=ticket,action=decision.get('action'),
+                    observation=reason,confidence='observed failure',at=now)
+                if intention:event['intentionId']=intention
+                purpose.resident_event(world.s,event)
             slot.update(last=dict(thought,finished=now));publish_threads()
             world.persist()
     while not service.stop.wait(.35):

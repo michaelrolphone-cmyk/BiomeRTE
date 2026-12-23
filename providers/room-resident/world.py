@@ -674,8 +674,8 @@ class World:
         return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender IN ('owner','coach')").fetchone()[0]
 
     def pending_room_messages(self):
-        rows=self.db.execute("SELECT id,sender,body FROM messages WHERE id>? AND sender IN ('owner','coach') ORDER BY id",(self.s['readThrough'],)).fetchall()
-        return [{'id':r[0],'from':r[1],'text':r[2]} for r in rows]
+        rows=self.db.execute("SELECT id,sender,body,stamp FROM messages WHERE id>? AND sender IN ('owner','coach') ORDER BY id",(self.s['readThrough'],)).fetchall()
+        return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3]} for r in rows]
 
     def acknowledge_room_observation(self,messages):
         # A successful model decision has received exactly this immutable snapshot.
@@ -1476,6 +1476,8 @@ class World:
             p['ownerReadThrough']=self.owner_read()
             if getattr(self,'autonomous_resident',False):
                 p['incomingMessages']=self.pending_room_messages()
+                import resident_working_memory
+                p['inputEvents']=resident_working_memory.events(self.db,self.s.get('residentMind',{}),p['incomingMessages'])
                 ids=(self.s.get('residentMind') or {}).get('ownerInputs',[])[-8:]
                 p['ownerInputHistory']=[dict(id=i,text=r[0]) for i in ids for r in self.db.execute("SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
             goal=purpose.context(self)
