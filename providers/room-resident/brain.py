@@ -2042,6 +2042,7 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
     import resident_interface,thought_budget
     observation=resident_context(observation)
     actions=observation['available']
+    observation['capabilityEffects']=resident_interface.capability_effects(actions)
     depth=observation.get('thinkingDepth','reflect')
     if depth not in RESIDENT_DEPTHS:depth='reflect'
     data=getattr(service,'data',None)

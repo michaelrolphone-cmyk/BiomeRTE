@@ -14,6 +14,83 @@ def enum(values):return {'type':'string','enum':list(values)}
 def obj(props,required=()):
     return {'type':'object','properties':props,'required':list(required),'additionalProperties':False}
 
+# Capability metadata reflects the executor's actual physical or device effect.
+# It is descriptive data, not a plan, a restriction, or a claim that an action succeeded.
+ROOM_EFFECTS={
+    'wait':('Allow time to pass without a new movement.','Clock/activity changes.'),
+    'sleep':('Rest while lying down.','Energy and clock change.'),
+    'look':('Turn toward the named room location.','View and heading change.'),
+    'walk':('Walk to the named location.','Position and heading change.'),
+    'sit':('Approach the bed if needed and sit, or sit up from lying. No target.','Posture is sitting.'),
+    'stand':('Stand up from sitting. No target.','Posture is standing.'),
+    'lie':('Lie down on the bed. No target.','Posture is lying.'),
+    'pick_up':('Approach and retain the phone in a hand. No target.','phoneHeld becomes true.'),
+    'put_down':('Place and release the held phone. No target.','phoneHeld becomes false; phone placement changes.'),
+    'move_object':('Carry the named object to the destination and release it.','Object placement/support changes.'),
+    'switch_lamp':('Toggle the vanity lamp. No target.','Lamp on/off state changes.'),
+    'open_closet':('Open the closet.','Closet open state.'),
+    'close_closet':('Close the closet.','Closet open state.'),
+    'change':('Change to the named wardrobe item or outfit.','Outfit changes after the dressing motion.'),
+    'adjust':('Physically adjust the named garment region.','Measured placement and action result.'),
+    'prefer_fit':('Store a desired fit for the named region.','Fit preference changes; physical placement may differ.'),
+    'groom':('Perform the named hair adjustment.','Hair motion/placement changes.'),
+    'hair':('Change to the named hairstyle.','Hair style changes.'),
+    'express':('Change facial expression or specified face channels only.','Expression/face channels change; no other action occurs.'),
+    'apply':('Apply the selected makeup or custom layer.','Makeup layer/appearance changes.'),
+    'remove':('Remove makeup.','Makeup appearance changes.'),
+    'pose':('Perform the named pose or custom joint arrangement.','Body pose changes.'),
+    'dance':('Perform the selected learned or built-in dance.','Motion plays and completion is reported.'),
+    'practice':('Perform and practice the selected pose.','Pose and practice result.'),
+    'routine':('Perform the selected sequence of movements.','Motion sequence and completion result.'),
+    'explore':('Explore a new pose or movement sequence and retain successful named explorations.','Repertoire entry and motion result.'),
+    'photo':('Request a photograph with the selected camera.','New capture when rendering completes.'),
+    'video':('Request a video recording with the selected camera and duration.','New recording when rendering completes.'),
+    'room_read':('Read private Room correspondence.','Read position and incoming messages.'),
+    'room_message':('Submit text to the private Room conversation.','Room message receipt; not an Android app action.'),
+}
+ROOM_VARIANT_EFFECTS={
+    'style_room':{'custom':('Apply room appearance settings.','Room revision/settings change.'),
+                  'original':('Restore original room appearance.','Room settings change.'),
+                  'previous':('Restore previous room appearance.','Room settings change.')},
+    'ring_light':{'set':('Adjust height, angle, light state, color or brightness.','Ring light settings change.'),
+                  'move':('Move the ring light to a support or position.','Ring light placement changes.'),
+                  'mount':('Place the phone in the ring light cradle.','Phone mount state changes.'),
+                  'unmount':('Remove the phone from its cradle.','Phone mount state changes.')},
+    'memory':{'save':('Create a private memory note.','New note is stored.'),
+              'revise':('Edit an existing memory note.','Note contents/revision change.'),
+              'archive':('Archive a private memory note.','Note removed from active retrieval.'),
+              'recall':('Search stored notes for the query.','Matching notes are returned.')},
+}
+DEVICE_EFFECTS={
+    'tap':('Activate the visible control at normalized x,y. Its label and current app determine the effect.','Changed screen/control state or app receipt.'),
+    'hold':('Hold touch at normalized x,y.','Control may show a menu, selection or alternate action.'),
+    'swipe':('Drag from x,y to x2,y2 in the active interface.','Scroll position, page or dragged control changes.'),
+    'type':('Insert exact text into the focused editor. Text entry is not submission.','Editor contains the inserted text.'),
+    'replace':('Replace text in the focused editor.','Editor displays the new text.'),
+    'delete':('Send the keyboard delete/backspace key.','Focused text or selection changes.'),
+    'enter':('Send the keyboard enter key; its effect depends on the focused control.','Actual editor or app state change.'),
+    'back':('Navigate back in the current Android interface.','Previous screen or app appears.'),
+    'home':('Return to the Android launcher.','Launcher appears.'),
+    'recent':('Open Android recent-apps view.','Recent applications appear.'),
+    'open':('Launch the installed package.','Foreground package changes.'),
+    'browse':('Open the supplied public HTTPS page.','Browser displays the requested page or navigation result.'),
+    'store':('Open a store listing or search.','Store result/listing appears.'),
+    'install':('Request installation of the selected package.','Installed package list changes if successful.'),
+    'compose':('Open a supported editor with the selected synced media.','Editor displays the media; nothing is published.'),
+}
+def capability_effects(available):
+    # Match the actual offered operations dynamically; no extra actions, no
+    # removed targets, and no app-specific control heuristics.
+    effects={}
+    for action,targets in available.items():
+        if action=='phone':
+            effects[action]={v:list(DEVICE_EFFECTS[v]) for v in targets if v in DEVICE_EFFECTS}
+        elif action in ROOM_VARIANT_EFFECTS:
+            effects[action]={v:list(ROOM_VARIANT_EFFECTS[action][v]) for v in targets if v in ROOM_VARIANT_EFFECTS[action]}
+        elif action in ROOM_EFFECTS:
+            effects[action]=list(ROOM_EFFECTS[action])
+    return effects
+
 def schema(available,observation):
     # Operations share a single response envelope; only the selected
     # operation exposes its arguments. Existing world/bridge checks remain
