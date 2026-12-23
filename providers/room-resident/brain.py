@@ -2051,7 +2051,7 @@ def resident_context(observation):
         o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint') if k in n and n[k] is not False}
                                for n in (ui.get('nodes') or [])[:48]]
     keep={'available','ownerRequests','ownerInputHistory','residentMind','deviceFeedback','android','attention','concurrentAttention','availableInferenceSlots',
-          'conversation','recent','memories','intent','last','lastOutcome','view','near','localTime',
+          'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady',
@@ -2719,25 +2719,33 @@ def loop(service):
         purpose.resident_intake(world.s)
         world.persist()
     service.brain.update(status='ready',model=read_config(service.data)['model'])
-    results=queue.Queue();running={}
+    results=queue.Queue();running={};lanes={}
     config=dict(read_config(service.data),shared_resident_inference=True)
     capacity=resident_parallel_capacity(config)
+    slots=[dict(slot=i+1,status='idle') for i in range(capacity)]
+    def publish_threads():
+        service.brain['threads']=copy.deepcopy(slots)
+    publish_threads()
     def think(ticket,topic,settings,observation,device,eyes,screen,epoch):
         try:
             decision=choose(settings,observation,eyes=eyes,screen=screen,service=service,autonomous=True)
-            results.put((ticket,topic,device,epoch,decision,None))
-        except Exception as exc:results.put((ticket,topic,device,epoch,None,exc))
+            results.put((ticket,topic,device,epoch,decision,None,observation.get('incomingMessages',[])))
+        except Exception as exc:results.put((ticket,topic,device,epoch,None,exc,[]))
     def deliver(result):
-        ticket,topic,device,epoch,decision,error=result
-        running.pop(ticket,None);now=time.time()
+        ticket,topic,device,epoch,decision,error,messages=result
+        running.pop(ticket,None);now=time.time();lane=lanes.pop(ticket);slot=slots[lane]
+        slot.update(status='idle',finished=now)
         with world.lock,world.db:
             mind=world.s.setdefault('residentMind',{})
             if error:
                 reason=str(error)[:180] if isinstance(error,ValueError) else type(error).__name__
+                slot.update(last=dict(status='thought failed',attention=topic,feedback=reason,finished=now));publish_threads()
                 purpose.resident_event(world.s,dict(kind='thought feedback',attention=topic,observation=reason,at=now,confidence='observed failure'))
                 world.persist()
                 return
-            if epoch!=service.epoch or world.s['paused']:return
+            if epoch!=service.epoch or world.s['paused']:
+                slot.update(last=dict(status='interrupted',attention=topic,finished=now));publish_threads();return
+            world.acknowledge_room_observation(messages)
             if isinstance(decision.get('goals'),list):
                 mind['goals']=[str(x)[:300] for x in decision.pop('goals') if isinstance(x,str) and x.strip()]
             if isinstance(decision.get('attentions'),list):
@@ -2764,6 +2772,7 @@ def loop(service):
                 thought.update(result='attempt failed',feedback=reason)
                 purpose.resident_event(world.s,dict(kind='action attempt',attention=topic,action=decision.get('action'),
                     observation=reason,confidence='observed failure',at=now))
+            slot.update(last=dict(thought,finished=now));publish_threads()
             world.persist()
     while not service.stop.wait(.35):
         try:
@@ -2807,6 +2816,8 @@ def loop(service):
                 context=copy.deepcopy(obs)
                 context.update(attention=topic,concurrentAttention=list(running.values()),availableInferenceSlots=capacity)
                 running[ticket]=topic
+                lane=next(i for i in range(capacity) if i not in lanes.values());lanes[ticket]=lane
+                slots[lane].update(status='thinking',attention=topic,started=time.time(),ticket=ticket);publish_threads()
                 if capacity==1:
                     think(ticket,topic,config,context,device,eyes,screen,epoch)
                     deliver(results.get())

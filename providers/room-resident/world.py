@@ -673,6 +673,19 @@ class World:
     def latest(self):
         return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender IN ('owner','coach')").fetchone()[0]
 
+    def pending_room_messages(self):
+        rows=self.db.execute("SELECT id,sender,body FROM messages WHERE id>? AND sender IN ('owner','coach') ORDER BY id",(self.s['readThrough'],)).fetchall()
+        return [{'id':r[0],'from':r[1],'text':r[2]} for r in rows]
+
+    def acknowledge_room_observation(self,messages):
+        # A successful model decision has received exactly this immutable snapshot.
+        # Never advance across a message that arrived after the snapshot.
+        if not messages:return
+        mind=self.s.setdefault('residentMind',{});seen=mind.setdefault('ownerInputs',[])
+        for m in messages:
+            if m['from']=='owner' and m['id'] not in seen:seen.append(m['id'])
+        self.s['readThrough']=max(self.s['readThrough'],max(m['id'] for m in messages))
+
     def owner_read(self):
         """The last owner instruction is independent of the shared read receipt."""
         return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender='owner' AND id<=?",
@@ -707,7 +720,9 @@ class World:
                 a.pop('text')
             if self.latest()>self.s['readThrough'] and not autonomous: a.pop('text',None)
             elif self.latest()<=self.s['readThrough']: a.pop('read',None)
-        if autonomous:a.pop('phone_result',None)
+        if autonomous:
+            a.pop('phone_result',None)
+            a.pop('read',None) # Incoming Room text is directly perceived, not a physical action.
         return a
 
     def phone_instruction(self,t):
@@ -1460,6 +1475,7 @@ class World:
             p['conversation']=self.thread(True)[-16:]
             p['ownerReadThrough']=self.owner_read()
             if getattr(self,'autonomous_resident',False):
+                p['incomingMessages']=self.pending_room_messages()
                 ids=(self.s.get('residentMind') or {}).get('ownerInputs',[])[-8:]
                 p['ownerInputHistory']=[dict(id=i,text=r[0]) for i in ids for r in self.db.execute("SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
             goal=purpose.context(self)
@@ -1516,6 +1532,6 @@ class World:
                 senders={r[0] for r in self.db.execute("""SELECT DISTINCT sender FROM messages
                          WHERE id>? AND sender IN ('owner','coach')""",(p['readThrough'],))}
                 who='owner and Routine Coach' if len(senders)>1 else ('Routine Coach' if 'coach' in senders else 'owner')
-                p['notification']='Unread message from '+who+'. Read directly in the Room; Android does not need to change apps.'
+                p['notification']=('New Room messages are included in incomingMessages.' if getattr(self,'autonomous_resident',False) else 'Unread message from '+who+'. Read directly in the Room; Android does not need to change apps.')
             p['phoneService']='available' if p['online'] else 'Android unavailable; direct Room conversation remains available'
             return p

@@ -92,6 +92,8 @@ class OpenResident(unittest.TestCase):
 
     def test_parallel_decisions_attempt_the_world_and_conflicts_return_feedback(self):
         self.w.s['residentMind']=dict(goals=['Explore the room','Practice a pose','Make friends','Try a new app'])
+        with self.w.db:
+            self.w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','Please read this',?)",(self.now,))
         stop=threading.Event();release=threading.Event();entered=threading.Event();topics=[];guard=threading.Lock()
         service=SimpleNamespace(world=self.w,data=Path('/tmp'),
             cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,display=lambda now:None)
@@ -106,16 +108,49 @@ class OpenResident(unittest.TestCase):
             try:
                 self.assertTrue(entered.wait(6),'Four decisions must be in flight before any returns')
                 self.assertEqual(len(set(topics[:4])),4)
+                self.assertEqual(len(service.brain['threads']),4)
+                self.assertEqual({t['attention'] for t in service.brain['threads']},set(topics[:4]))
+                self.assertTrue(all(t['status']=='thinking' for t in service.brain['threads']))
+                self.assertEqual(self.w.s['readThrough'],0)
                 release.set()
                 for _ in range(60):
                     with self.w.lock:history=list(self.w.s.get('residentMind',{}).get('decisions',[]))
                     if len(history)>=4:break
                     time.sleep(.05)
                 self.assertGreaterEqual(len(history),4)
+                self.assertEqual(self.w.s['readThrough'],1)
+                self.assertEqual(self.w.s['residentMind']['ownerInputs'],[1])
                 self.assertTrue(any(x.get('result')=='started' for x in history))
                 self.assertTrue(any(x.get('result')=='attempt failed' and 'currently' in x.get('feedback','') for x in history))
             finally:
                 release.set();stop.set();worker.join(5)
+
+    def test_incoming_room_messages_are_perceived_without_read_action(self):
+        with self.w.db:
+            self.w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','A new thought',?)",(self.now,))
+            self.w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('coach','Something else',?)",(self.now,))
+        o=self.w.observe(self.now)
+        self.assertEqual([m['text'] for m in o['incomingMessages']],['A new thought','Something else'])
+        self.assertNotIn('read',o['available'])
+        with patch.object(brain,'_complete',return_value=dict(action='walk',target='bed',intent='Rest',text='')) as infer:
+            brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
+        body=infer.call_args.args[0]
+        content=body['messages'][1]['content']
+        if isinstance(content,list):content=content[0]['text']
+        received=json.loads(content)['incomingMessages']
+        self.assertEqual(received,o['incomingMessages'])
+        self.assertEqual(self.w.s['readThrough'],0)
+        with self.w.db:
+            self.w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','Arrived later',?)",(self.now,))
+            self.w.acknowledge_room_observation(received)
+            self.assertEqual(self.w.s['readThrough'],2)
+            self.assertEqual(self.w.s['residentMind']['ownerInputs'],[1])
+            newer=self.w.pending_room_messages()
+            self.assertEqual([m['text'] for m in newer],['Arrived later'])
+            self.w.acknowledge_room_observation(newer)
+            self.w.acknowledge_room_observation(received)
+            self.assertEqual(self.w.s['readThrough'],3)
+            self.assertEqual(self.w.s['residentMind']['ownerInputs'],[1,3])
 
     def test_real_payment_and_private_device_boundary(self):
         self.screen('org.example.social',node('Buy now',700,800,clickable=True))
