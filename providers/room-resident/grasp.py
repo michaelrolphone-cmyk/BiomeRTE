@@ -17,7 +17,7 @@ PI = math.pi
 PAD_CLEARANCES = (.014, .016, .019, .021)
 # Match the neutral sole-to-crown calibration in web/body.js. Only body
 # landmarks scale. Tool dimensions and support elevations stay in metres.
-PORTRAIT_SCALE = 1.524 / 1.54102
+PORTRAIT_SCALE = 1.3716 / 1.54102
 
 
 def pose(s, key):

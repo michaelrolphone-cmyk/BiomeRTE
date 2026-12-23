@@ -14,7 +14,7 @@ function measure(body,head,feet,tolerance){
     body.update({action:'wait',x:.15,z:-.58,platform,yaw,outfit:'Pink',hair,silk:true,objects:{phone},ringLight},clock);
     const sole=Math.min(...feet.map(m=>bounds(m).min.y)),crown=bounds(head).max.y;
     assert.ok(Math.abs(sole-platform)<tolerance,'Sole above support '+(sole-platform));
-    assert.ok(Math.abs(crown-sole-60*.0254)<tolerance,'Standing height '+(crown-sole));
+    assert.ok(Math.abs(crown-sole-54*.0254)<tolerance,'Standing height '+(crown-sole));
     if(ringLight.mounted){
       const center=new Vector3(-.49,.78+.2+24*.0254,-2.1);
       const normal=new Vector3(Math.sqrt(.75),-.5,0);
@@ -26,7 +26,7 @@ function measure(body,head,feet,tolerance){
   }
 }
 
-test('motion preview is five feet tall and preserves room and handset units',()=>{
+test('motion preview is four feet six inches tall and preserves room and handset units',()=>{
   const body=buildBody(new Scene(),{preview:true});
   const get=name=>body.root.getObjectByName(name);
   const skin=get('LeftHand').children.find(o=>o.isMesh).material;
@@ -34,7 +34,7 @@ test('motion preview is five feet tall and preserves room and handset units',()=
   measure(body,face,[get('LeftFoot'),get('RightFoot')],.001);
 });
 
-test('deformed Portrait stands five feet tall with either hairstyle on floor or platform',
+test('deformed Portrait stands four feet six inches tall with either hairstyle on floor or platform',
   {skip:!process.env.PORTRAIT_PACK},async()=>{
     const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
     const body=buildBody(new Scene());
@@ -43,11 +43,12 @@ test('deformed Portrait stands five feet tall with either hairstyle on floor or 
     measure(body,get('Expression'),[get('FootL'),get('FootR')],.0005);
     // Even at the farther approach the support wrist must reach its grip
     // until the case enters the clamp and the fingers start to release.
-    for(const gap of [.44,.65]){
-      const ringLight={x:0,z:gap,baseY:.78,height:.10/.0254,pan:180,tilt:0,mounted:false};
+    for(const gap of [.44,.65].map(x=>x*54/60)){
+      const ringLight={x:0,z:gap,baseY:.78,height:Math.max(0,1.08*54/60-.78-.2)/.0254,pan:180,tilt:0,mounted:false};
       body.update({action:'ring_light',target:'mount',ringLight,phoneHeld:true,
         ringPhoneMix:.82,silk:true,outfit:'Pink'},4);
       const support=point(body.phone,-.0645,-.082,-.026);
-      assert.ok(point(gltf.scene.getObjectByName('HandL')).distanceTo(support)<.006);
+      const error=point(gltf.scene.getObjectByName('HandL')).distanceTo(support);
+      assert.ok(error<.006,'Handset support error at '+gap+' m: '+error);
     }
   });

@@ -124,10 +124,12 @@ def initial(s):
 
 def stance(s,light):
     """Approach the front of the clamp, lowering the head before handoff."""
+    reach_scale = grasp.PORTRAIT_SCALE / (1.524 / 1.54102) if s.get('portrait') else 1.
     for step in range(13):
         for side in (1,-1):
             a=math.radians(light['pan']+side*step*15)
-            for gap in ((.44,.51) if light['support']=='floor' else (.44,.51,.58,.65)):
+            for nominal_gap in ((.44,.51) if light['support']=='floor' else (.44,.51,.58,.65)):
+                gap=nominal_gap*reach_scale
                 x=light['x']+gap*math.sin(a)
                 z=light['z']+gap*math.cos(a)
                 if room_paths.free(s,x,z):
@@ -213,7 +215,8 @@ def sample(p,a):
     elif a['target'] in ('mount','unmount'):
         # Bring even a fully extended cradle down to chest height and
         # face it towards the approaching hand before exchanging the phone.
-        ready=dict(light,height=(1.08-light['baseY']-.2)/.0254,
+        chest=1.08*(grasp.PORTRAIT_SCALE/(1.524/1.54102) if p.get('portrait') else 1.)
+        ready=dict(light,height=max(0.,(chest-light['baseY']-.2)/.0254),
                    pan=math.degrees(p['yaw'])%360-180,tilt=0.)
         light=_blend(light,ready,ease(min(t,remaining)/1.1))
         mix=ease((t-1.1)/1.8)

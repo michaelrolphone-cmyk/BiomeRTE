@@ -24,7 +24,7 @@ const up=V(0,1,0), fwd=V(0,0,1);
 // hair, with 1 mm of sole clearance. The procedural preview has a different
 // skeleton and a 226 mm crown above its head pivot. Scale both in room space
 // so the cloth, tissue and joints still solve in their authored coordinates.
-const stature=60*.0254, portraitScale=stature/1.54102;
+const stature=54*.0254, portraitScale=stature/1.54102;
 const previewScale=stature/(.89+.574+.226-.001);
 function group(parent,name) {
   const g=new T.Group(); g.name=name; parent.add(g); return g;
@@ -320,7 +320,7 @@ export function buildBody(scene,{preview=false}={}) {
     if(transfer>0&&transfer<1){
       const pose=ringPose(state.ringLight);
       const wrist=offset(local(...pose.position.toArray()),inv.clone().multiply(pose.quaternion),
-        -.0645,-.082,-.026);
+        -.0645*units,-.082*units,-.026*units);
       reaches=[...tools,{side:1,wrist,weight:smooth(0,.5,transfer)*(1-smooth(.82,1,transfer))}];
     }
     const stance=postureFor(reaches,dims);
@@ -462,7 +462,7 @@ export function buildBody(scene,{preview=false}={}) {
     }
     setPose(phone,carry,orientation);
     const support=rig?.wardrobe?
-      offset(carry,phone.quaternion,lerp(-.046,-.0645,held),-.082,lerp(.021,-.026,held)):
+      offset(carry,phone.quaternion,lerp(-.046,-.0645,held)*units,-.082*units,lerp(.021,-.026,held)*units):
       offset(carry,phone.quaternion,-.046,lerp(-.084,dims?-.071:-.084,held),lerp(.021,dims?-.025:-.012,held));
     grip.visible=gripMix>.94&&held>.09&&!rig;
 
