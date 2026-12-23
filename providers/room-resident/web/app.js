@@ -579,7 +579,7 @@ function refreshPhone(){
     const label=action==='browse'?'https://…':action==='search'?'App name':action==='store'?'App package':'Text for Android';
     field.placeholder=label;field.setAttribute('aria-label',label);
     field.type=action==='browse'?'url':'text';
-    field.maxLength=action==='browse'?1000:action==='search'?120:action==='store'?180:256;
+    if(action==='browse'||action==='store')field.maxLength=action==='browse'?1000:180;else field.removeAttribute('maxlength');
   }
   $('#run-phone').textContent={open:'Open',install:'Install',browse:'Go',type:'Type',store:'View',search:'Find'}[action];
   $('#run-phone').disabled=!!locked||!!(choices&&!packages.value);
@@ -602,7 +602,7 @@ function tikTokControls(send){
   postComment.onclick=()=>{
     refreshTikTok();
     if(postComment.disabled||!visible()||!draftItem||draftItem!==s.handset?.videoItem)return;
-    run({kind:'comment',text:comment.value.trim()});
+    run({kind:'comment',text:comment.value});
   };
   function reason(){
     if(s.paused)return 'You have control.';
@@ -625,13 +625,13 @@ function tikTokControls(send){
     for(const b of current.children)b.disabled=busy||!visible();
     $('#tt-comment-row').hidden=current.hidden;
     const stale=!!draftItem&&draftItem!==h.videoItem;
-    const text=comment.value.trim();
+    const text=comment.value;
     comment.disabled=busy||current.hidden;
-    postComment.disabled=busy||current.hidden||!visible()||!draftItem||stale||!text||!printable(text)||text.includes('  ');
+    postComment.disabled=busy||current.hidden||!visible()||!draftItem||stale||!text;
     if(!why&&comment.value){
       if(stale)$('#tt-status').textContent='Video changed. Clear the draft to comment on another video.';
       else if(!draftItem)$('#tt-status').textContent='Wait for a visible video, then edit your comment.';
-      else if(!printable(text)||text.includes('  '))$('#tt-status').textContent='Use plain ASCII text with single spaces and no %s.';
+
     }
     $('#tt-search').disabled=busy||!query.value.trim();
     follow.hidden=!handle();
@@ -650,7 +650,7 @@ function tikTokControls(send){
     const request={action:'tiktok',view:s.handset.view,routine};
     if(routine.kind==='comment')request.item=draftItem;
     if(!await send('phone-goal',request))return;
-    if(routine.kind==='comment'&&comment.value.trim()===routine.text){comment.value='';draftItem=null}
+    if(routine.kind==='comment'&&comment.value===routine.text){comment.value='';draftItem=null}
     // Keep the controls locked between the POST response and the state poll.
     waiting={id:before};
     if(routine.media){caption.value='';create.open=false}
@@ -672,10 +672,10 @@ function tikTokControls(send){
   query.onkeydown=e=>{
     if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('#tt-search').click()}
   };
-  const printable=text=>/^[ -~]{0,100}$/.test(text)&&!text.includes('%s');
+
   $('#tt-search').onclick=()=>{
-    const text=query.value.trim();
-    if(!printable(text))return notifyPhone('Use printable ASCII without %s.');
+    const text=query.value;
+
     if(text)run({kind:'search',query:text});
   };
   follow.onclick=()=>{if(handle())run({kind:'follow',handle:query.value.trim().toLowerCase()})};
@@ -731,10 +731,7 @@ function tikTokControls(send){
   };
   for(const kind of ['draft','post'])$('#tt-'+kind).onclick=()=>{
     if(create.hidden||!create.open||!previewUrl||!media.value)return;
-    const text=caption.value.trim();
-    if(!printable(text)||text.includes('  ')){
-      status.textContent='Use printable ASCII with single spaces and no %s.';return;
-    }
+    const text=caption.value;
     run({kind,media:media.value,caption:text});
   };
 }
@@ -775,11 +772,10 @@ function phoneControls(){
   tools.onsubmit=async e=>{
     e.preventDefault();
     const target=$('#phone-mode').value;
-    if(target==='type'&&(!/^[ -~]{1,256}$/.test(field.value)||field.value.includes('%s')))
-      return notifyPhone('Use printable ASCII text without %s.');
+
     if(target==='browse'&&!field.value.startsWith('https://'))
       return notifyPhone('Use a public HTTPS address.');
-    const input=target==='type'?{text:field.value}:target==='search'?{text:field.value.trim()}:target==='browse'?{url:field.value.trim()}:
+    const input=target==='type'?{text:field.value}:target==='search'?{text:field.value}:target==='browse'?{url:field.value.trim()}:
       {package:target==='store'?field.value.trim():$('#packages').value};
     if(await control(target==='search'?'store':target,input))field.value='';
   };

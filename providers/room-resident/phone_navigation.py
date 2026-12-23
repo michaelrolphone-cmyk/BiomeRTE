@@ -42,7 +42,7 @@ NAV = rf'(?:{OPEN}|show(?: me)?|check|visit|view|tap)'
 
 def route(text, apps=(), current=''):
     """Only match explicit commands. A partial app match cannot complete a task."""
-    if not isinstance(text, str) or len(text) > 500:
+    if not isinstance(text, str):
         return None
     phrase = ' '.join(text.split()).strip(' .!?')
     phrase = re.sub(r'^(?:please |(?:can|would|could) you (?:please )?|on (?:your |the )?'

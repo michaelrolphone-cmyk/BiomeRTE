@@ -471,7 +471,7 @@ def observation(data):
         if not isinstance(data.get('nodes', []), list): raise ValueError('Expected UI controls')
         for n in data.get('nodes', [])[:48]:
             if not isinstance(n, dict) or not isinstance(n.get('label'), str): continue
-            node=dict(label=n['label'][:100], x=coordinate(n.get('x')), y=coordinate(n.get('y')),
+            node=dict(label=n['label'], x=coordinate(n.get('x')), y=coordinate(n.get('y')),
                       editable=bool(n.get('editable')), focused=bool(n.get('focused')))
             for flag in ('selected','checked','clickable'):
                 if type(n.get(flag)) is bool: node[flag]=n[flag]
@@ -481,7 +481,7 @@ def observation(data):
                     and bounds[0]<bounds[2] and bounds[1]<bounds[3]
                     and bounds[0]<=node['x']<=bounds[2] and bounds[1]<=node['y']<=bounds[3]):
                 node['bounds']=list(bounds)
-            if node['editable'] and isinstance(n.get('hint'),str): node['hint']=n['hint'][:100]
+            if node['editable'] and isinstance(n.get('hint'),str): node['hint']=n['hint']
             if node['editable']:
                 if type(n.get('textUnits')) is int and n['textUnits']>=0: node['textUnits']=n['textUnits']
                 if type(n.get('showingHint')) is bool: node['showingHint']=n['showingHint']
@@ -541,11 +541,9 @@ def clean_input(target, data, ui):
             raise ValueError('Use a public HTTPS hostname')
         return dict(url=url)
     if target == 'store' and 'text' in data:
-        query=data['text']
-        if (set(data)!={'text'} or not isinstance(query,str) or not query.isprintable()
-                or not 1 <= len(query.strip()) <= 120):
+        if set(data)!={'text'}:
             raise ValueError('Supply either input.text for a Play search or input.package for an exact listing')
-        return dict(text=query.strip())
+        return dict(text=clean_text(data['text']))
     package = data.get('package')
     if not isinstance(package,str) or len(package)>180 or not PACKAGE.fullmatch(package):
         raise ValueError('Supply one Android package name')
@@ -582,7 +580,7 @@ PLAN_INPUTS={
 
 def operation_arguments(verbs):
     return {verb:(PLAN_INPUTS[verb][1] if verb in PLAN_INPUTS else
-                  'Use the focused editor; generate exact printable text during the action.' if verb in ('type','replace') else
+                  'Use the focused editor; generate literal text during the action.' if verb in ('type','replace') else
                   'No additional input fields.')
             for verb in verbs}
 
@@ -748,7 +746,7 @@ def direct_action_input_schema(menu):
     for entry in menu.values():
         verb=entry['verb'];index=entry['index']
         if verb in ('type','replace'):
-            variants.append(dict(type='object',properties={'text':{'type':'string','minLength':1,'maxLength':100}},required=['text'],additionalProperties=False))
+            variants.append(dict(type='object',properties={'text':{'type':'string','minLength':1}},required=['text'],additionalProperties=False))
         elif requires_plan_input(verb,index):
             variants.append(plan_input_schema(verb,index))
             if verb=='store':variants.append(plan_input_schema(verb,proposal={'text':''}))
@@ -769,8 +767,8 @@ def direct_action_input(ui,entry,payload):
         data=named_control_input(ui,verb,index,payload)
         return data,{k:n[k] for k in ('label','x','y','editable','clickable','bounds') if k in n}|{'package':ui['package']}
     if verb in ('type','replace'):
-        if set(payload)!={'text'} or not isinstance(payload['text'],str) or len(payload['text'])>100:
-            raise ValueError('Use one exact printable text of at most 100 characters for verified readback')
+        if set(payload)!={'text'}:
+            raise ValueError('Supply the literal editor text')
         return clean_input(verb,payload,ui),None
     return checked_plan_input(verb,payload,ui,index) or {},None
 

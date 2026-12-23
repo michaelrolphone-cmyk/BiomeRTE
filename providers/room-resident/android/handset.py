@@ -107,7 +107,7 @@ def hierarchy(xml, width, height):
         if r <= l or b <= t:
             continue
         x, y = round(500 * (l+r) / width), round(500 * (t+b) / height)
-        label = " ".join(label.split())[:100]
+        label = raw if edit and raw else label
         row = dict(label=label, x=x, y=y, editable=edit, focused=focused)
         # Keep the actual clipped rectangle for safe app-neutral editor
         # hit-testing. Coordinates share the existing normalized display space.
@@ -124,7 +124,7 @@ def hierarchy(xml, width, height):
             # Preserve even an identical hint. Equality of the visual label
             # and hint cannot distinguish a placeholder from real typed text.
             for value in (hint, description if description != label else ""):
-                value = " ".join(value.split())[:100]
+                value = value or ""
                 if value:
                     row["hint"] = value
                     break
@@ -337,7 +337,7 @@ def perform(adb, cmd, state):
             return None
         # The legacy ADB key-event transport cannot deliver arbitrary literal
         # Unicode or %s. Do not silently alter text or partially select a field.
-        if not re.fullmatch(r"[ -~]{1,256}", text) or "%s" in text:
+        if not re.fullmatch(r"[ -~]+", text) or "%s" in text:
             raise Declined("Literal Unicode editor transport is unavailable on this device")
         if target == "replace":
             select_field(adb, state, fields[0])
@@ -367,10 +367,11 @@ def perform(adb, cmd, state):
             if PLAY not in state["apps"]:
                 raise Declined("Google Play is not installed")
             if set(args) == {"text"}:
-                query = args["text"]
-                if not isinstance(query, str) or not query.isprintable() or not 1 <= len(query.strip()) <= 120:
-                    raise Declined("Invalid Play search")
-                url = "https://play.google.com/store/search?" + urlencode({"q":query.strip(), "c":"apps"})
+                try:
+                    query = clean_text(args["text"])
+                except ValueError as error:
+                    raise Declined(str(error)) from error
+                url = "https://play.google.com/store/search?" + urlencode({"q":query, "c":"apps"})
             elif set(args) == {"package"} and isinstance(name, str) and PACKAGE.fullmatch(name):
                 url = "market://details?id=" + name
             else:

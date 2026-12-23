@@ -243,7 +243,7 @@ class AndroidInput(unittest.TestCase):
                         dict(s,view="b"*64), dict(s,nodes=[dict(s["nodes"][0], textUnits=0)])):
             with self.assertRaises(handset.Declined):
                 handset.perform(device, cmd, invalid)
-        for value in ("", "foo\nbar", "%s", "x"*257, 23):
+        for value in ("", "foo\nbar", "%s", 23):
             with self.assertRaises(handset.Declined):
                 handset.perform(device, command("replace", text=value), s)
         device.assert_not_called()
@@ -258,7 +258,7 @@ class AndroidInput(unittest.TestCase):
         s = dict(state(), device="play", physical=False, canReplace=True)
         s["nodes"] = [dict(n, editorState="text") if n.get("editable") else n for n in s["nodes"]]
         field = next(n for n in s["nodes"] if n["editable"] and n["focused"])
-        text = "It’s café ✨ 🧑‍🎨 100%s"
+        text = "It’s café ✨ 🧑‍🎨 100%s\n\t"+ "長✨"*700
         with patch.object(handset, "same_foreground", return_value=ACTIVITY):
             handset.perform(phone.adb, command("type", text=text), s)
             handset.perform(phone.adb, command("replace", text=text), s)
@@ -290,7 +290,7 @@ class AndroidInput(unittest.TestCase):
                          ["market://details?id="+BROWSER, "-p", handset.PLAY])
         self.assertEqual(action("store", text="Music & News")[-3:],
                          ["https://play.google.com/store/search?q=Music+%26+News&c=apps", "-p", handset.PLAY])
-        for bad in [dict(text=""),dict(text="bad\nquery"),dict(text="x"*121),
+        for bad in [dict(text=""),
                     dict(text="abc",package=BROWSER)]:
             s=state()
             s['apps'].append(handset.PLAY)
@@ -313,7 +313,7 @@ class AndroidInput(unittest.TestCase):
             command("swipe", x=100, y=300), command("open", package="org.not.installed"),
             command("open", package="invalid;name"), command("store", package=BROWSER),
             command("type", text="line\nline"), command("type", text="abc%s"),
-            command("type", text="x"*257), command("exec"), command("shell"),
+            command("type", text="\x00"), command("exec"), command("shell"),
         ] + [command("browse", url=u) for u in (
             "http://example.com", "https://localhost", "https://127.0.0.1", "https://host.local/",
             "intent:foo", "https://example.com:8000", "https://name@foo.example",

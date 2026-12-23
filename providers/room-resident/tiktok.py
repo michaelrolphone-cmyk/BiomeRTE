@@ -45,20 +45,18 @@ def shortcut(raw):
         r['handle']=name.lower()
     elif k=='comment':
         if not raw.get('text') or not post.valid_caption(raw['text']):
-            raise ValueError('Use 1–100 printable ASCII characters with single spaces and no %s')
+            raise ValueError('Supply the comment text')
         r['text']=raw['text']
     elif k=='search':
         query=raw.get('query')
-        if (not isinstance(query,str) or not re.fullmatch(r'[ -~]{1,100}',query)
-                or not query.strip() or '%s' in query):
-            raise ValueError('Use a short plain text query')
-        r['query']=' '.join(query.split())
+        from android.text_input import clean_text
+        r['query']=clean_text(query)
     elif k in MEDIA:
         r.update(media=raw.get('media'),caption=raw.get('caption',''))
         if not isinstance(r['media'],str) or not re.fullmatch(r'[a-f0-9]{32}\.(jpg|mp4)',r['media']):
             raise ValueError('Select a synced Room item')
         if not post.valid_caption(r['caption']):
-            raise ValueError('Use up to 100 printable ASCII characters with single spaces and no %s')
+            raise ValueError('Supply the caption text')
     if set(raw)-set(r):
         raise ValueError('Unexpected TikTok option')
     return r
@@ -76,7 +74,7 @@ def prepare(r,ui,db):
         raise ValueError('Open the intended TikTok video or creator and ask again.')
     if r['kind'] in MEDIA:
         if not post.valid_caption(r.get('caption','')):
-            raise ValueError('Use up to 100 printable ASCII characters with single spaces and no %s.')
+            raise ValueError('Supply the caption text.')
         if db is None:
             raise ValueError('The Room camera roll is unavailable.')
         if not r.get('media'):

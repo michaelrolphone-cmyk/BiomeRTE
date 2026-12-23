@@ -207,7 +207,8 @@ class GeneralAndroid(unittest.TestCase):
             a=android.model_action(dict(action='phone',target='type',text=value))
             self.assertEqual(android.clean_input('type',a['input'],screen('com.example.chat',[])),{'text':value})
         self.assertEqual(android.clean_input('type',{'text':'A\x00B\x7f✨'},screen('com.example.chat',[])),{'text':'AB✨'})
-        for value in ('a'*257,'\x00'):
+        self.assertEqual(android.clean_input('type',{'text':'長✨'*700},screen('com.example.chat',[])),{'text':'長✨'*700})
+        for value in ('\x00',):
             with self.assertRaises(ValueError):
                 android.clean_input('type',{'text':value},screen('com.example.chat',[]))
 
@@ -997,7 +998,7 @@ class GeneralAndroid(unittest.TestCase):
             self.assertIn('tap at visual coordinates',menu);self.assertIn('swipe',menu)
             with self.assertRaises(ValueError):android.direct_action_input(u,focus,{'x':930,'y':900})
             with self.assertRaises(ValueError):android.direct_action_input(u,menu['tap #1: Send'],{'text':'unreviewed'})
-            with self.assertRaises(ValueError):android.direct_action_input(u,menu['type text in focused editor'],{'text':'x'*101})
+            self.assertEqual(android.direct_action_input(u,menu['type text in focused editor'],{'text':'✨'*701})[0],{'text':'✨'*701})
 
     def test_distinct_public_composer_is_not_private_conversation(self):
         for pkg in ('com.example.video','org.example.community'):

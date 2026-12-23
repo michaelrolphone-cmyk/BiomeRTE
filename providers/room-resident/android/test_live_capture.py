@@ -31,7 +31,7 @@ class CaptureTests(unittest.TestCase):
         from xml.sax.saxutils import escape
         component="com.example.chat/.Thread"
         def sample(value, y=32, private=False):
-            raw=escape(value).replace('"','&quot;')
+            raw=escape(value).replace('"','&quot;').replace('\t','&#9;').replace('\n','&#10;').replace('\r','&#13;')
             xml=('<hierarchy><node package="com.example.chat" class="android.widget.EditText" '
                  f'editable="true" focused="true" showing-hint="false" text="{raw}" '
                  f'bounds="[0,{y}][720,{y+96}]" password="{str(private).lower()}"/></hierarchy>').encode()
@@ -46,12 +46,27 @@ class CaptureTests(unittest.TestCase):
             parts=data.decode().rstrip("\n").split(" ")
             self.assertEqual(base64.b64decode(parts[6]).decode(),"Old")
             expected=base64.b64decode(parts[7]).decode()
-            self.assertEqual(expected,"A deliberate café question? ✨ 🧑‍🎨 100%s")
+            self.assertEqual(expected,("A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700))
             stream.receipts[parts[1]]="ok"
         stream.proc.stdin.write.side_effect=write
-        stream.take=Mock(side_effect=[first,sample("A deliberate q"),sample("A deliberate café question? ✨ 🧑‍🎨 100%s",64)])
-        stream.edit_text(component,field,"A deliberate café question? ✨ 🧑‍🎨 100%s",True)
+        stream.take=Mock(side_effect=[first,sample("A deliberate q"),sample(("A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700),64)])
+        stream.edit_text(component,field,("A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700),True)
         self.assertEqual(stream.take.call_count,3)
+        stream.proc.stdin.write.assert_called_once()
+        initial = "A deliberate café question? ✨ 🧑‍🎨 100%s\n\t" + "長✨"*700
+        extra = "\r\nNext line 🌈"
+        current = sample(initial)
+        focused,_=live.Capture.editor(current,component)
+        stream.proc.stdin.write.reset_mock()
+        def append_receipt(data):
+            import base64
+            parts=data.decode().rstrip("\n").split(" ")
+            self.assertEqual(base64.b64decode(parts[6]).decode(),initial)
+            self.assertEqual(base64.b64decode(parts[7]).decode(),initial+extra)
+            stream.receipts[parts[1]]="ok"
+        stream.proc.stdin.write.side_effect=append_receipt
+        stream.take=Mock(side_effect=[current,sample(initial+extra)])
+        stream.edit_text(component,focused,extra,False)
         stream.proc.stdin.write.assert_called_once()
         with self.assertRaises(bridge.handset.Declined):
             live.Capture.editor(sample("private",private=True),component)

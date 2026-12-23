@@ -169,7 +169,17 @@ class DirectRoomChat(unittest.TestCase):
         self.assertIn(new,w.s['purpose']['dialogueReceipts'])
         self.assertNotIn('dialogueReceipts',purpose.context(w))
 
-    def test_direct_room_action_uses_one_decision_and_actual_world_receipt(self):
+    def test_literal_room_messages_have_no_application_character_cap(self):
+        # Isolated World, private test only. No external app, credentials or network.
+        text = "Neutral literal text ✨\n" + "長"*2300
+        w = self.w
+        w.inbox(text,'owner-room-long-neutral',self.now)
+        self.finish(dict(action='read'))
+        self.finish(dict(action='text',text=text))
+        row=w.db.execute("SELECT body FROM messages WHERE sender='resident' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(row[0],text)
+
+
         w=self.w
         owner=w.inbox('Walk to the vanity.','owner-room-direct',self.now)
         self.finish(dict(action='read'))

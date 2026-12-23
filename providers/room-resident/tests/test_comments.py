@@ -89,8 +89,10 @@ class Comments(unittest.TestCase):
 
     def test_parse(self):
         self.assertEqual(tiktok.parse('Comment: Great!',APP),dict(kind='comment',text='Great!'))
-        for text in ['','Too  many','bad%s','x'*101]:
+        for text in ['']:
             self.assertRaises(ValueError,tiktok.shortcut,dict(kind='comment',text=text))
+        for text in ['Two  spaces','100%s','✨'*700]:
+            self.assertEqual(tiktok.shortcut(dict(kind='comment',text=text))['text'],text)
         for msg in ['Do not comment: Great!', 'What did she comment: Really?']:
             self.assertIsNone(tiktok.parse(msg,APP))
 

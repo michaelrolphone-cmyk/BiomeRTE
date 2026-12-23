@@ -139,7 +139,7 @@
 <section id="thread">
 <div id="conversation" role="log" aria-label="Room messages" aria-live="polite"></div>
 <div id="receipt"></div>
-<form id="compose"><textarea rows="1" placeholder="Message the room…" aria-label="Message the room" maxlength="2000" required></textarea><button aria-label="Send message">↑</button></form>
+<form id="compose"><textarea rows="1" placeholder="Message the room…" aria-label="Message the room" required></textarea><button aria-label="Send message">↑</button></form>
 </section>
 <section id="display" hidden aria-label="Android handset">
 <div class="phone-status"><span id="foreground">Android</span><span id="device-kind"></span></div>
@@ -168,7 +168,7 @@
       <button type="button" data-key="delete">Delete</button><button type="button" data-key="enter">Enter</button>
     </div>
     <div class="phone-row">
-      <input id="phone-value" aria-label="Text for Android" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" required>
+      <input id="phone-value" aria-label="Text for Android" autocomplete="off" autocapitalize="none" spellcheck="false" required>
       <select id="packages" hidden aria-label="App package"></select>
       <button id="run-phone">Type</button>
     </div>
@@ -189,11 +189,11 @@
       <button type="button" data-tt-current="follow" aria-label="Follow this creator">Follow</button>
     </div>
     <div class="phone-row" id="tt-comment-row" hidden>
-      <input id="tt-comment" maxlength="100" autocomplete="off" aria-label="Comment on the current video" placeholder="Comment on this video">
+      <input id="tt-comment" autocomplete="off" aria-label="Comment on the current video" placeholder="Comment on this video">
       <button type="button" id="tt-send-comment" disabled>Post comment</button>
     </div>
     <div class="phone-row">
-      <input id="tt-query" type="search" maxlength="100" autocomplete="off" autocapitalize="none" enterkeyhint="search" aria-label="Search TikTok or enter a handle" placeholder="Topic or @creator">
+      <input id="tt-query" type="search" autocomplete="off" autocapitalize="none" enterkeyhint="search" aria-label="Search TikTok or enter a handle" placeholder="Topic or @creator">
       <button type="button" id="tt-search">Search</button>
     </div>
     <button type="button" id="tt-follow" hidden></button>
@@ -206,7 +206,7 @@
       <p id="tt-media-status" role="status"></p>
       <div class="phone-row" id="tt-selected" hidden>
         <img alt="Selected TikTok media" id="tt-preview">
-        <input type="text" id="tt-caption" maxlength="100" placeholder="Caption (optional)" aria-label="Caption for TikTok" autocomplete="off">
+        <input type="text" id="tt-caption" placeholder="Caption (optional)" aria-label="Caption for TikTok" autocomplete="off">
       </div>
       <div class="phone-row">
         <button type="button" id="tt-draft" disabled>Save draft</button>

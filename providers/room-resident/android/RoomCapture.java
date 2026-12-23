@@ -28,7 +28,8 @@ public final class RoomCapture {
     static void attr(StringBuilder b,String name,String value) {
         if(value.isEmpty())return;
         b.append(' ').append(name).append("=\"").append(value.replace("&","&amp;").replace("<","&lt;")
-                .replace(">","&gt;").replace("\"","&quot;")).append('"');
+                .replace(">","&gt;").replace("\"","&quot;")
+                .replace("\t","&#9;").replace("\n","&#10;").replace("\r","&#13;")).append('"');
     }
     static final String[] KEYS={"package","class","text","resource-id","content-desc","hint","password",
         "editable","focused","clickable","selected","checkable","checked","enabled","visible-to-user"};
@@ -105,7 +106,7 @@ public final class RoomCapture {
     static boolean setText(String[] cmd,Object ui,Object atm,Object wm,Object rect) throws Exception {
         if(cmd.length!=8||!cmd[0].equals("edit")||System.currentTimeMillis()>Long.parseLong(cmd[2]))return false;
         String component=decoded(cmd[3]),before=decoded(cmd[6]),after=decoded(cmd[7]);
-        if(after.length()>512||after.isEmpty()||!component.equals(foreground(atm))
+        if(after.isEmpty()||!component.equals(foreground(atm))
                 ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
         Object root=call(ui,"getRootInActiveWindow");
         if(root==null||!component.startsWith(value(root,"getPackageName")+"/"))return false;

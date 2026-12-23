@@ -102,9 +102,10 @@ class Composer(unittest.TestCase):
                    details(),screen(node('Add sound'),node('Next',810,830))):
             self.assertIn('blocked',posting.step(self.r,ui))
         for patch in (dict(package='com.fake'),dict(media='../../'+FILE),dict(media=''),dict(media=22),
-                      dict(kind='browse'),dict(caption='100%s'),dict(caption='two  spaces'),
-                      dict(caption='🐈'),dict(caption='x'*101)):
+                      dict(kind='browse'),dict(caption=23)):
             self.assertIn('blocked',posting.step(dict(self.r,**patch),screen()))
+        for text in ('100%s','two  spaces','🐈'*700):
+            self.assertEqual(posting.step(dict(self.r,caption=text),screen())['target'],'compose')
 
     def test_ambiguous_or_unrelated_editors_and_prompts_never_send_input(self):
         self.r.update(composed=True,caption='')

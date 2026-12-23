@@ -11,7 +11,7 @@ _SOURCE = rf'(?:{_LATEST}(?: (?:selfie|photo|picture|video|clip|capture|media))?
 
 def parse(text, current=''):
     """Require a specific item or a latest-item selector. An upload alone stays navigation."""
-    if not isinstance(text, str) or len(text)>500:
+    if not isinstance(text, str):
         return None
     # Never rewrite the caption, or count an app name inside it as a destination.
     parts = re.split(r',? (?:with (?:the |a )?caption(?: of)?|captioned|caption)\b *:? *',
@@ -61,10 +61,7 @@ def parse(text, current=''):
 
 
 def valid_caption(value):
-    # The bridge uses Android 'input text'. Longer strings and collapsed spaces
-    # cannot be checked exactly against the normalized 100-character readback.
-    return (isinstance(value,str) and re.fullmatch(r'[ -~]{0,100}',value) is not None
-            and ' '.join(value.split())==value and '%s' not in value)
+    return isinstance(value,str)
 
 
 _EDITOR = {'add sound','add sounds','edit','effects','stickers','filters','adjust clips','edit cover'}
@@ -166,7 +163,7 @@ def step(r, ui):
             not isinstance(r.get('media'),str) or not re.fullmatch(_FILE,r['media'])):
         return dict(blocked='Choose one verified Room photo or video for TikTok.')
     if not valid_caption(caption):
-        return dict(blocked='Use up to 100 printable ASCII characters with single spaces and no %s.')
+        return dict(blocked='Provide the literal caption.')
     if not ui or ui.get('sensitive') or ui.get('blocked') or ui.get('physical') or ui.get('device')!='play':
         return dict(blocked='A visible, enrolled Play phone is required for the TikTok editor.')
     nodes = ui.get('nodes',())

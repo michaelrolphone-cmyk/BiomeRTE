@@ -389,8 +389,8 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
             style.pop('lookTarget',None)
             style['failure']=planned['grasp'].get('reason') or 'grip lost'
     msg=decision.get('text','') if k=='text' else ''
-    if k=='text' and (not isinstance(msg,str) or not msg.strip() or len(msg)>1200):
-        raise ValueError('text must contain 1–1200 characters')
+    if k=='text' and (not isinstance(msg,str) or not msg.strip()):
+        raise ValueError('text must not be empty')
     if k in ROOM_CHAT:dur=.2 if k=='read' else .3
     result = dict(id=uuid.uuid4().hex,action=k,target=arg,text=msg,
                 attach=k=='text' and decision.get('attach') is True and bool(s['photoId']),
@@ -1201,7 +1201,7 @@ class World:
 
     def inbox(self,text,nonce,now,*,sender='owner'):
         if sender not in ('owner','coach'):raise ValueError('invalid sender')
-        if not isinstance(text,str) or not 0<len(text.strip())<=2000 or len(text)>2000: raise ValueError('invalid message')
+        if not isinstance(text,str) or not text.strip(): raise ValueError('invalid message')
         if not isinstance(nonce,str) or not 8<=len(nonce)<=120: raise ValueError('invalid message ID')
         with self.lock,self.db:
             key=sender+'/'+nonce

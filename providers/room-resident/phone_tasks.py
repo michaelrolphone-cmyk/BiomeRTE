@@ -94,10 +94,7 @@ def profile_action(t,ui,a):
     verb=a['target']
     if verb in ('type','replace'):
         if not focus or not focus['focused']:raise ValueError('Open the requested profile field first')
-        value=a['input']['text'].strip()
-        if field=='username' and not re.fullmatch(r'[A-Za-z0-9_.]{1,23}[A-Za-z0-9_]',value):
-            raise ValueError('Choose a short username using letters, numbers, periods or underscores')
-        if len(value)>{'name':30,'bio':80,'username':24}[field]:raise ValueError('Shorten the profile field')
+        value=a['input']['text']
         if not value:raise ValueError('A profile value is required')
         a['profileStep']=dict(draft=digest(value),submitted=False,confirmed=False)
     if verb=='tap':
@@ -693,7 +690,7 @@ def prepare_observation(t,a,ui,conversation=None):
             text=current['label']+text
         t.pop('composerBinding',None);t.pop('draftObservation',None)
         t.pop('typedInAssignment',None)
-        if text and len(text)<=100:
+        if text:
             key=label_hash(text)
             a['deviceObservation']=dict(kind='draft',package=ui['package'],key=key,
                 request=t.get('request'),composerAnchors=composer_anchors(ui))

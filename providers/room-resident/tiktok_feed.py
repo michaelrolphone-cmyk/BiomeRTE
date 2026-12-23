@@ -29,7 +29,7 @@ _UNSAFE = re.compile(r'^(?:discard|save (?:as |to )?draft|drafts?|continue editi
 
 def parse(text, current=''):
     """Only a complete, directed sentence can request a state change."""
-    if not isinstance(text, str) or len(text) > 500:
+    if not isinstance(text, str):
         return None
     cmd = ' '.join(text.lower().split()).strip(' .!?')
     cmd = re.sub(r'(?<![@\w.])tik[ -]?tok\b', 'tiktok', cmd)
