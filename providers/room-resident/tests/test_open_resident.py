@@ -222,6 +222,8 @@ class OpenResident(unittest.TestCase):
     def test_initial_tiers_and_resident_selected_reasoning_budget(self):
         plan=brain.resident_attention_plan(dict(goals=['A','B','C']),{}, {},4)
         self.assertEqual([x[2] for x in plan],['quick','reflect','critical','deep'])
+        seeded=brain.resident_attention_plan(dict(goals=['A','B','C'],thoughtSuggestions=[dict(topic='A',depth='quick'),dict(topic='B',depth='reflect')]),{}, {},4,seed_depths=True)
+        self.assertEqual([x[2] for x in seeded],['quick','reflect','critical','deep'])
         o=self.w.observe(self.now);o.update(thinkingDepth='critical',thoughtLane=3,requestedReasoningTokens=921)
         with patch.object(brain,'_complete',return_value=dict(action='wait',target='',intent='Think',text='')) as infer:
             brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)

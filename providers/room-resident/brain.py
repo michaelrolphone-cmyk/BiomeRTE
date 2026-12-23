@@ -2737,7 +2737,7 @@ def resident_suggestions(items):
             suggestions.append(entry)
     return suggestions
 
-def resident_attention_plan(mind,lanes,running,capacity):
+def resident_attention_plan(mind,lanes,running,capacity,*,seed_depths=False):
     # Reserve one rapid lane for a new situational judgment. The other threads
     # use her own suggested topics/depth, independently; no cancellation,
     # approval, or waiting for an answer from the rapid lane.
@@ -2749,7 +2749,9 @@ def resident_attention_plan(mind,lanes,running,capacity):
     depths={x['topic']:x['depth'] for x in suggestions}
     topics=list(dict.fromkeys([*depths,*resident_attentions(mind)]))
     topics=[t for t in topics if t not in running.values() and t!=QUICK_ATTENTION]
-    for i,t in zip(idle,topics):result.append((i,t,depths.get(t,('quick','reflect','critical','deep')[min(i,3)])))
+    for i,t in zip(idle,topics):
+        initial=('quick','reflect','critical','deep')[min(i,3)]
+        result.append((i,t,initial if seed_depths else depths.get(t,initial)))
     return result
 
 def resident_attentions(mind):
@@ -2790,6 +2792,7 @@ def loop(service):
     def publish_threads():
         service.brain['threads']=copy.deepcopy(slots)
     publish_threads()
+    seed_depths=True
     def think(ticket,topic,settings,observation,device,eyes,screen,epoch):
         try:
             decision=choose(settings,observation,eyes=eyes,screen=screen,service=service,autonomous=True)
@@ -2854,7 +2857,7 @@ def loop(service):
                 received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
                 if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
                 mind=world.s.setdefault('residentMind',{})
-                launch=resident_attention_plan(mind,lanes,running,capacity)
+                launch=resident_attention_plan(mind,lanes,running,capacity,seed_depths=seed_depths)
                 free=capacity-len(running)
                 active_list=list(running.values())
                 changed=received or mind.get('parallelCapacity')!=capacity or mind.get('activeAttentions')!=active_list
@@ -2880,7 +2883,7 @@ def loop(service):
                 ticket=uuid.uuid4().hex
                 context=copy.deepcopy(obs)
                 suggested=next((x for x in resident_suggestions(mind.get('thoughtSuggestions')) or [] if x['topic']==topic),{})
-                wanted=suggested.get('budgetTokens',STARTING[depth]);wanted=0 if depth=='quick' else wanted
+                wanted=STARTING[depth] if seed_depths else suggested.get('budgetTokens',STARTING[depth]);wanted=0 if depth=='quick' else wanted
                 context.update(attention=topic,concurrentAttention=list(running.values()),availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted,resourceBudget=service.thought_budget.snapshot())
                 running[ticket]=topic
                 lanes[ticket]=lane
@@ -2890,6 +2893,7 @@ def loop(service):
                     deliver(results.get())
                 else:
                     threading.Thread(target=think,args=(ticket,topic,config,context,copy.deepcopy(device),eyes,screen,epoch),daemon=True).start()
+            if launch:seed_depths=False
             with world.lock,world.db:
                 world.s.setdefault('residentMind',{})['activeAttentions']=list(running.values())
                 world.persist()
