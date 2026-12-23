@@ -183,6 +183,36 @@ class Itinerary(unittest.TestCase):
                 self.assertIsNone(brain.acquire_app(cfg,dict(obs,android=dict(ui,package=target)),None))
                 model.assert_not_called()
 
+    def test_failed_navigation_exposes_exact_unused_direct_capability(self):
+        for target in ('example.chat','example.reader'):
+            db,s,specs=self.build();purpose.restore_owner_itinerary(s,db,specs,3,10)
+            g=s['purpose'];g['targetPackage']=target;t=s['phoneTask'];t['package']=target
+            t['history']=['recent · no visible change · example.launcher']
+            ui=dict(package='example.launcher',nodes=[dict(label='Unrelated preview',x=400,y=500,editable=False)],
+                    apps=[target,'example.launcher'],catalog=[],device='play',sensitive=False,physical=False,
+                    internet=True,blocked='',canReplace=False,canCompose=False)
+            obs=dict(purpose=dict(g,instructions=[g['goal']]),available=dict(phone=['open','back','recent','tap','type']),
+                     phoneTask=t,android=ui,phoneHeld=True,ownerReadThrough=3)
+            cfg=dict(model='local',slot=False,vision=False,personality='')
+            choice=dict(operation='phone/open',controlIndex=-1,operationInput={'package':target})
+            with patch.object(brain,'_complete',side_effect=[choice,dict(approve=True,condition='Open exact installed app',operation='phone/open',controlIndex=-1)]) as model:
+                plan,ok,reason=brain.deliberate(cfg,obs,None,None)
+                body=model.call_args_list[0].args[0]
+                state=json.loads(body['messages'][1]['content'])
+                self.assertEqual(state['operationOptions'],['phone/open'])
+                self.assertEqual(state['directCapability'],choice)
+                self.assertEqual(state['device']['controls'],[])
+                self.assertEqual(body['response_format']['json_schema']['schema']['properties']['operationInput']['properties']['package']['enum'],[target])
+            self.assertTrue(ok,reason);self.assertEqual(plan['checkedInput'],{'package':target})
+            self.assertEqual(g['verified'],{})
+            # A failed direct route reopens the other general nav controls.
+            t['history'].append('open · no visible change · example.launcher')
+            with patch.object(brain,'_complete',side_effect=[dict(operation='phone/recent',controlIndex=-1,operationInput={}),dict(approve=True,condition='Inspect recent',operation='phone/recent',controlIndex=-1)]) as model:
+                _,ok,reason=brain.deliberate(cfg,obs,None,None)
+                state=json.loads(model.call_args_list[0].args[0]['messages'][1]['content'])
+                self.assertIn('phone/recent',state['operationOptions'])
+            self.assertTrue(ok,reason)
+
     def test_refuse_recovery_after_new_owner_instruction_or_uncertain_send(self):
         db,s,specs=self.build()
         s['phoneTask']['pendingSubmission']={'operation':'pending'}

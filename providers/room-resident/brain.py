@@ -770,20 +770,35 @@ def acquire_app(config,obs,service,screen=None):
         return None
     verbs=[v for v in obs['available'].get('phone',[]) if v in ('open','tap','hold','swipe','back','home','recent')]
     if not verbs:return None
+    # A named, installed destination has a first-class OS opening capability.
+    # Prefer it over visually navigating unrelated app previews. After a real
+    # no-progress route, narrow just this acquisition retry to the unused
+    # direct route when possible; never narrow subsequent in-app abilities.
+    history=t.get('history',[])[-6:]
+    tried_direct=any(str(row).startswith('open ·') for row in history)
+    no_progress=bool(t.get('cycle') or g.get('failedStep') or any('no visible change' in str(row) for row in history))
+    direct_retry='open' in verbs and no_progress and not tried_direct
+    if direct_retry:verbs=['open']
+    elif 'open' in verbs:verbs=['open',*[v for v in verbs if v!='open']]
     controls=[dict(index=i,**{k:n[k] for k in ('label','x','y','clickable','editable') if k in n})
               for i,n in enumerate(ui.get('nodes',[])[:48])]
     personal=bool(g.get('scheduler',{}).get('personalWindow') and not obs.get('unread')
                   and not any(t.get(k) for k in ('proof','pendingSubmission','uncertain')))
     options=['phone/'+v for v in verbs]+(['personal_time'] if personal else [])
+    input_spec=purpose.schema(package=dict(type='string',enum=[target])) if verbs==['open'] and not personal else android.PLAN_INPUT_SCHEMA
     spec=purpose.schema(operation=dict(type='string',enum=options),
                         controlIndex=dict(type='integer',enum=[-1]+list(range(len(controls)))),
-                        operationInput=android.PLAN_INPUT_SCHEMA)
+                        operationInput=input_spec)
     state=dict(device=dict(package=ui['package'],requestedPackage=target,foregroundMatches=False,
-                           apps=ui.get('apps',[]),controls=controls,verbs=verbs),
+                           apps=ui.get('apps',[]),controls=controls if not direct_retry else [],verbs=verbs),
                operationOptions=options,operationArguments=android.operation_arguments(verbs),
-               priorNavigation=t.get('recent',[])[-4:])
+               priorNavigation=history,failedNavigation=g.get('failedStep',''))
+    if 'open' in verbs:
+        state['directCapability']=dict(operation='phone/open',controlIndex=-1,operationInput={'package':target})
+        state['routeAdvice']='The OS can directly open this installed destination. Prefer this usable route instead of guessing from another app preview.'
+    if direct_retry:state['routeAdvice']='Previous navigation did not reach the required app. Select the unused direct capability for this retry.'
     images=[]
-    if screen and config.get('vision'):
+    if screen and config.get('vision') and not direct_retry:
         images=[dict(type='image_url',image_url=dict(url=screen_uri(screen)))]
     slot,headers=model_access(config)
     with slot as instance:
@@ -793,7 +808,8 @@ def acquire_app(config,obs,service,screen=None):
             return _infer(body,headers,guide,state,name,service,images)
         choice=ask('app_acquisition', '''The requested installed Android app is NOT foreground. This is only a
 navigation decision, not a task or conversation. A preview of another app is not the real destination.
-Choose one real available way to reach the requested package. Direct open takes operationInput
+Choose one real available way to reach the requested package. Prefer directCapability when available;
+a different route needs actual evidence that it reaches the same requested package. Direct open takes operationInput
 {"package": exact requestedPackage}. For back/home/recent use controlIndex -1 and {}. For a visible
 navigation control use its index; for unlabeled gestures use exact coordinates. Do not select an
 editor or send/submit. Personal time is optional if listed; it never completes the assignment.
