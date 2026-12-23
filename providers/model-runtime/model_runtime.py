@@ -1,4 +1,4 @@
-"""Host-wide FIFO model admission. Metadata only; never stores inference inputs.
+"""Host-wide model admission: a FIFO queue, shared same-instance LLM slots and exclusive switching. Metadata only; never stores inference inputs.
 
 All Biome inference adapters share this module and its OS lock. A crashed owner
 releases the lock automatically. Dead queued processes are removed by identity,
@@ -159,6 +159,15 @@ class LocalModels:
             raise ModelLoadError('Requested model load was not confirmed')
         return keep
 
+    def inference_capacity(self, instance):
+        # Use the actual server-reported loaded instance parallelism.
+        for m in self.models():
+            for i in m.get('loaded_instances',[]):
+                if i['id']==instance:
+                    cap=i.get('config',{}).get('parallel')
+                    return cap if type(cap) is int and cap>0 else 1
+        return 1
+
     def prepare(self, kind, model, progress=None):
         self.wait_image_idle(progress)
         if kind=='image':
@@ -195,6 +204,12 @@ class ModelRuntime:
         self.alive = alive
         with self.db() as db:
             db.execute('CREATE TABLE IF NOT EXISTS queue(ticket INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,pid INTEGER,birth TEXT,kind TEXT,model TEXT,phase TEXT)')
+            # Additive migration remains compatible with existing exclusive
+            # adapters and maintenance processes using the same lock.
+            db.execute('BEGIN IMMEDIATE')
+            cols={r[1] for r in db.execute('PRAGMA table_info(queue)')}
+            for name,spec in [('shared','INTEGER NOT NULL DEFAULT 0'),('instance','TEXT'),('capacity','INTEGER NOT NULL DEFAULT 1')]:
+                if name not in cols:db.execute('ALTER TABLE queue ADD COLUMN '+name+' '+spec)
 
     def db(self):
         return sqlite3.connect(str(self.root/'admission.sqlite'))
@@ -205,48 +220,75 @@ class ModelRuntime:
 
     def state(self):
         with self.db() as db:
-            return [dict(zip(('ticket','id','pid','kind','model','phase'),row)) for row in
-                    db.execute('SELECT ticket,id,pid,kind,model,phase FROM queue ORDER BY ticket')]
+            return [dict(zip(('ticket','id','pid','kind','model','phase','shared','instance','capacity'),row)) for row in
+                    db.execute('SELECT ticket,id,pid,kind,model,phase,shared,instance,capacity FROM queue ORDER BY ticket')]
 
     @contextlib.contextmanager
-    def slot(self, kind, model=None, progress=None):
+    def slot(self, kind, model=None, progress=None, *, shared=False):
+        """Share only the identical loaded LLM. Model changes and images drain active readers.
+
+        Old callers keep exclusive admission unless they opt in. Queue
+        order prevents a later same-model request starving a model switch.
+        Each active inference holds its own shared OS lock until it exits.
+        """
         if kind not in ('llm','image'): raise ValueError('Unknown workload kind')
         if kind=='llm' and not model: raise ValueError('Explicit model required')
+        shared=bool(shared and kind=='llm')
         ident=uuid.uuid4().hex;pid=os.getpid();birth=self.alive(pid)
         if birth is None: raise RuntimeError('Cannot identify model worker')
         with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
             self.clean(db)
-            db.execute('INSERT INTO queue(id,pid,birth,kind,model,phase) VALUES(?,?,?,?,?,?)',
-                       (ident,pid,birth,kind,model,'queued'))
-        lock=open(self.root/'active.lock','a+b');locked=False
+            db.execute('INSERT INTO queue(id,pid,birth,kind,model,phase,shared) VALUES(?,?,?,?,?,?,?)',
+                       (ident,pid,birth,kind,model,'queued',int(shared)))
+        lock=open(self.root/'active.lock','a+b');locked=False;selected=None;joined=False
         try:
             while not locked:
-                try:
-                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                    with self.db() as db:
-                        self.clean(db)
-                        head=db.execute('SELECT id,kind FROM queue ORDER BY ticket LIMIT 1').fetchone()
-                    if head and head[0]==ident:
-                        locked=True
+                if shared:
+                    try:fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
+                    except BlockingIOError:pass
                     else:
-                        fcntl.flock(lock,fcntl.LOCK_UN)
-                except BlockingIOError:
-                    pass
+                        with self.db() as db:
+                            db.execute('BEGIN IMMEDIATE');self.clean(db)
+                            head=db.execute("SELECT id FROM queue WHERE phase='queued' ORDER BY ticket LIMIT 1").fetchone()
+                            active=db.execute("SELECT kind,model,shared,instance,capacity FROM queue WHERE phase IN ('running','preparing') ORDER BY ticket").fetchall()
+                            if (head and head[0]==ident and active and all(r[0]=='llm' and r[1]==model and r[2] and r[3] and r[3]==active[0][3] for r in active)
+                                    and len(active)<active[0][4]):
+                                selected=active[0][3]
+                                db.execute("UPDATE queue SET phase='running',instance=?,capacity=? WHERE id=?",(selected,active[0][4],ident))
+                                locked=joined=True
+                        if not locked:fcntl.flock(lock,fcntl.LOCK_UN)
                 if not locked:
-                    if progress: progress({'stage':'queued','waiting_for':'model_memory'})
+                    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    except BlockingIOError:pass
+                    else:
+                        with self.db() as db:
+                            db.execute('BEGIN IMMEDIATE');self.clean(db)
+                            head=db.execute('SELECT id FROM queue ORDER BY ticket LIMIT 1').fetchone()
+                            if head and head[0]==ident:
+                                db.execute("UPDATE queue SET phase='preparing' WHERE id=?",(ident,))
+                                locked=True
+                        if not locked:fcntl.flock(lock,fcntl.LOCK_UN)
+                if not locked:
+                    if progress:progress({'stage':'queued','waiting_for':'model_memory_or_slot'})
                     time.sleep(.2)
-            with self.db() as db: db.execute("UPDATE queue SET phase='preparing' WHERE id=?",(ident,))
-            selected=self.models.prepare(kind,model,progress)
-            with self.db() as db: db.execute("UPDATE queue SET phase='running' WHERE id=?",(ident,))
+            if not joined:
+                selected=self.models.prepare(kind,model,progress)
+                capacity=self.models.inference_capacity(selected) if shared else 1
+                with self.db() as db:
+                    db.execute("UPDATE queue SET phase='running',instance=?,capacity=? WHERE id=?",(selected,capacity,ident))
+                if shared:
+                    # Cohort row is visible before downgrading; no later
+                    # exclusive request can switch models during conversion.
+                    fcntl.flock(lock,fcntl.LOCK_SH)
             try:
                 yield selected
             finally:
-                # Cleanup runs while holding the model lock. A failed cleanup
-                # propagates; the next owner must verify unloading before loading.
-                self.models.release(kind)
+                # Only image admission needs destructive cache cleanup.
+                if not shared:self.models.release(kind)
         finally:
-            with self.db() as db: db.execute('DELETE FROM queue WHERE id=?',(ident,))
-            if locked: fcntl.flock(lock,fcntl.LOCK_UN)
+            with self.db() as db:db.execute('DELETE FROM queue WHERE id=?',(ident,))
+            if locked:fcntl.flock(lock,fcntl.LOCK_UN)
             lock.close()
 
     def warm_default(self):

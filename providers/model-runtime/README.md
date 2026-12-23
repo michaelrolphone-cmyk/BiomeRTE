@@ -2,8 +2,7 @@
 
 The private chat, generic/private image and LM Studio delegation adapters share
 one metadata-only FIFO queue and one OS lock. Admission spans model preparation,
-inference and image-cache cleanup. Model execution is serial on the Mac; Android
-can submit and watch many independent requests concurrently.
+inference and image-cache cleanup. Same-instance shared LLM admission supports the loaded model’s actual parallel capacity. Opt-in shared requests hold a shared OS lock; model loading, switching and image workloads take the exclusive lock and wait for all inferences to finish. Existing exclusive clients retain their behavior. FIFO admission prevents same-model requests from starving a queued switch.
 
 - Image admission unloads every LM Studio instance before generation.
 - LLM admission waits for ComfyUI to be idle, requests acknowledged cache release,
