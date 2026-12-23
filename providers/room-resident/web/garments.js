@@ -1221,14 +1221,15 @@ export function garmentBarrier(sim){
     let work=cache.get(item);
     if(!work){
       work={original:g.index,offset:new Float32Array(ar.length),moved:new Uint16Array(pos.count),
-        depth:new Float32Array(pos.count),before:new Float32Array(ar.length)};
+        depth:new Float32Array(pos.count),before:new Float32Array(ar.length),
+        rawPrior:new Float32Array(ar.length)};
       cache.set(item,work);
     }
     // Keep the full pattern for contact binding and fixed-topology
     // recording. An index in the exterior mesh can refer to another
     // pattern triangle after opposing inner panels have been separated.
     g.userData.garmentPattern=ix;
-    const {offset,depth,moved,before}=work;
+    const {offset,depth,moved,before,rawPrior}=work;
     // A carried sheet and the newly seated pattern occupy different
     // frames. Sweep while carrying, but never drag the seated back panel
     // from the palm through the torso when switching back to the solver.
@@ -1238,7 +1239,8 @@ export function garmentBarrier(sim){
     if(carrying||seated)work.sweepUntil=0;
     else if(sim.contact15?.pointer||sim.contact15?.holds?.L||sim.contact15?.holds?.R)
       work.sweepUntil=frame+4;
-    const swept=!seated&&work.frame===frame-1&&(carrying||frame<=work.sweepUntil);
+    const continuous=!seated&&work.frame===frame-1;
+    const swept=continuous&&(carrying||frame<=work.sweepUntil);
     work.frame=frame;
     const prior=work.prior??=new Float32Array(ar.length);
     before.set(ar);
@@ -1262,6 +1264,27 @@ export function garmentBarrier(sim){
       ar[i]+=u*step;ar[i+1]+=v*step;ar[i+2]+=w*step;
       return true;
     }
+    // Some authored garment tubes contain return geometry near opposite
+    // skin surfaces. Re-projecting an almost stationary buried point from
+    // scratch flips its correction between opposing exits. Track the
+    // previous exterior contact side under small real native movements;
+    // keep every original panel and let the usual collision oracle trim
+    // only triangles that actually remain inside the skin.
+    for(let i=0;i<ar.length;i+=3){
+      const k=i/3,buried=gap(i)/scale;
+      const motion=continuous?Math.hypot(ar[i]-rawPrior[i],ar[i+1]-rawPrior[i+1],ar[i+2]-rawPrior[i+2]):0;
+      // On shallow contact, retain the last exterior side when the native
+      // material barely moved. Apply the real displacement and lift against
+      // this frame's posed surface; never freeze a deliberate pull.
+      if(continuous&&!carrying&&!sim.contact15?.pointer&&!sim.contact15?.holds?.L&&!sim.contact15?.holds?.R&&motion<.004&&buried>0.001){
+        const x=prior[i]+ar[i]-rawPrior[i],y=prior[i+1]+ar[i+1]-rawPrior[i+1],z=prior[i+2]+ar[i+2]-rawPrior[i+2];
+        const cachedDepth=sample(x*scale+ox,y*scale+oy,z*scale+oz);
+        if((cachedDepth<2.5||cachedDepth<buried*scale*.65)&&Math.hypot(x-ar[i],y-ar[i+1],z-ar[i+2])>.008){
+          ar[i]=x;ar[i+1]=y;ar[i+2]=z;touched=true;moved[k]=1;
+        }
+      }
+    }
+    rawPrior.set(before);
     // A fast pull can start and finish in air on opposite sides of a
     // limb. Stop at first entry. Rebuilds and newly equipped panels have
     // no valid history. Reproject a moving body's engulfed start below.

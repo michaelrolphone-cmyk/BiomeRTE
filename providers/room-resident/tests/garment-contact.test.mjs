@@ -220,3 +220,46 @@ test('foot-scale trouser hem and sleeve adjustment preserves physical contact',
       assert.ok(retained>.95,'strong grip lost exterior fabric');
     }
   });
+
+test('indoor still air retains stable visible contact without suppressing future environmental airflow',
+  {skip:!process.env.PORTRAIT_PACK},async t=>{
+    const {environmentWind}=await import('../web/body.js');
+    assert.equal(environmentWind({}),0);
+    assert.equal(environmentWind({environmentAirflow:{wind:.8}}),.8);
+    const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+    const body=buildBody(new T.Scene());let sim,clock=1;
+    class Observed extends kit.Mechanics{constructor(...args){super(...args);sim=this}}
+    await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});
+    const prev=new Map(),stats=new Map();
+    for(let frame=0;frame<75;frame++){
+      body.update({outfit:'Custom~Ivory~Short',silk:true,action:'wait',x:0,z:0},clock+=1/30);
+      assert.equal(sim.fabric.wind,0);
+      for(const it of sim.list.filter(v=>v.cloth&&v.o.visible)){
+        const g=it.o.geometry,ar=g.attributes.position.array;
+        const current=new Set(g.index.array.slice(0,g.index.count));
+        const before=prev.get(it.id);
+        if(frame>=25&&before){
+          let sum=0,count=0,peak=0;
+          for(const k of current)if(before.visible.has(k)){
+            const i=k*3,m=Math.hypot(ar[i]-before.ar[i],ar[i+1]-before.ar[i+1],ar[i+2]-before.ar[i+2])*1000;
+            sum+=m*m;count++;peak=Math.max(peak,m);
+          }
+          const rms=Math.sqrt(sum/Math.max(1,count));
+          const s=stats.get(it.id)??{sum:0,n:0,max:0,peak:0,retained:1};
+          s.sum+=rms;s.n++;s.max=Math.max(s.max,rms);s.peak=Math.max(s.peak,peak);
+          s.retained=Math.min(s.retained,g.index.count/g.userData.garmentPattern.length);
+          stats.set(it.id,s);
+        }
+        prev.set(it.id,{ar:ar.slice(),visible:current});
+      }
+      if(frame===30||frame===74)assert.equal(crossings(sim).errors,0);
+    }
+    assert.ok(stats.size>=3);
+    for(const [id,s] of stats){
+      t.diagnostic(JSON.stringify({id,mean:s.sum/s.n,max:s.max,peak:s.peak,retained:s.retained}));
+      assert.ok(s.sum/s.n<1,'visible cloth still fluttering');
+      assert.ok(s.max<1.5,'visible frame-to-frame cloth jump');
+      assert.ok(s.peak<60,'contact side reversal');
+      assert.ok(s.retained>.95,'lost exterior fabric');
+    }
+  });

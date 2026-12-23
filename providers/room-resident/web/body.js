@@ -957,6 +957,10 @@ function fitPelvis(list,fabric){
   }
 }
 
+export function environmentWind(state){
+  const wind=state.environmentAirflow?.wind;
+  return Number.isFinite(wind)?wind:0;
+}
 async function bindPortrait(gltf,physics,kit){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
@@ -989,6 +993,10 @@ async function bindPortrait(gltf,physics,kit){
   let currentHair,previousTime,currentLayers,previousChange,previousProgress;
   function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
     if(!Object.hasOwn(wardrobe,outfit))outfit='Pink';
+    // Ambient indoor airflow is zero. The native simulation remains
+    // available when a future physical fan/outdoor environment supplies
+    // an explicit wind value; never manufacture idle breeze.
+    if(sim.fabric)sim.fabric.wind=environmentWind(state);
     const hairState=state.hairMotion?{...state,action:'groom',...state.hairMotion}:state;
     const style=state.action==='hair'&&state.progress>=.55?state.target:state.hair;
     const hair=style==='HairLoose'?'HairLoose':'HairBraid';
