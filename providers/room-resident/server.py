@@ -284,6 +284,7 @@ class Resident(LiveView):
         if any(j['status'] in ('queued','running','waiting') for j in self.mflux_jobs._records()):self.mflux_jobs.ensure_worker()
         from photo_transform import PhotoJobs
         self.photo_jobs=PhotoJobs(data)
+        self.photo_jobs.recover_checkpoint_tests()
         if any(j['status'] in ('queued','running','waiting') for j in self.photo_jobs._records()):self.photo_jobs.ensure_worker()
         self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
@@ -611,7 +612,9 @@ class Handler(BaseHTTPRequestHandler):
             if verb!='GET':return self.reply(403)
             if not part:
                 roll.progress(w.db,self.server.resident.data,[item])
-                if item['kind']=='photo':item['transformOptions']=self.server.resident.photo_jobs.options()
+                if item['kind']=='photo':
+                    item['transformOptions']=self.server.resident.photo_jobs.options()
+                    item['checkpointOptions']=self.server.resident.photo_jobs.checkpoint_options()
                 return self.reply(200,item)
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()

@@ -84,7 +84,7 @@ def describe(row):
     return dict(id=row['id'],created=row['created'],status=row['status'],
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','checkpointTrain','checkpointSteps') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 

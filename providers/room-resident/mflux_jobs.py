@@ -113,6 +113,8 @@ class Jobs:
             checkpoint=latest_checkpoint(path)
             if checkpoint:job["checkpointSteps"]=checkpoint[0]
             job["adapterReady"]=(path/"adapter.safetensors").is_file() and job["status"]=="complete"
+            if job.get("checkpointTest"):
+                job["stage"]="Camera-roll checkpoint test; training will resume automatically"
         return {k:v for k,v in job.items() if k not in ("settingsInternal","sourcePath")}
 
     def queue_training(self,spec):
@@ -169,11 +171,40 @@ class Jobs:
     def stop_job(self,key):
         with self.lock():
             path=self.folder(key);j=self._read(path)
-            if j["status"] not in ACTIVE:return j
+            if j["status"] not in ACTIVE and not j.get("checkpointTest"):return j
+            # A deliberate owner stop supersedes automatic test resumption.
+            j.pop("checkpointTest",None)
             j["stopRequested"]=True
             if j["status"]=="queued":j.update(status="stopped",stage="Stopped before starting")
             else:j["stage"]="Stop requested; preserving saved checkpoints"
             j["updated"]=time.time();atomic_json(path/"manifest.json",j);return j
+
+    def pause_for_checkpoint_test(self,key,test,step):
+        """Request the existing worker's graceful stop only after a durable checkpoint."""
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j.get("checkpointTest")==test:return True
+            if j["status"] not in ACTIVE or j.get("stopRequested"):return False
+            checkpoint=latest_checkpoint(path)
+            if not checkpoint or checkpoint[0]<step:raise ValueError("Checkpoint is not saved")
+            j.update(checkpointTest=test,stopRequested=True,stage="Yielding at a saved checkpoint for camera-roll test",stepsCompleted=checkpoint[0],updated=time.time())
+            atomic_json(path/"manifest.json",j);return True
+
+    def resume_after_checkpoint_test(self,key,test,next_test=None):
+        """Only resume a run whose pause belongs to this exact test."""
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j.get("checkpointTest")!=test:return False
+            if j["status"] not in ("stopped","failed","complete"):return False
+            if next_test and j["status"]!="complete":
+                j.update(checkpointTest=check_id(next_test),updated=time.time())
+                atomic_json(path/"manifest.json",j);return True
+            j.pop("checkpointTest",None)
+            if j["status"]!="complete":
+                j.update(status="queued",stopRequested=False,error="",stage="Resuming from saved training checkpoint")
+            j["updated"]=time.time();atomic_json(path/"manifest.json",j)
+        if j["status"]=="queued":self.ensure_worker()
+        return True
 
     def adapter(self,key):
         job=self.read(key);p=self.folder(key)/"adapter.safetensors"
@@ -202,19 +233,22 @@ def latest_checkpoint(path):
             except (OSError,ValueError,KeyError,zipfile.BadZipFile):continue
     return max(matches,key=lambda x:x[0]) if matches else None
 
-def export_adapter(path,total):
-    result=latest_checkpoint(path)
-    if not result or result[0]<total:raise ValueError("Training exited without the final checkpoint")
+def extract_checkpoint_adapter(result,destination):
     step,checkpoint,name=result
-    tmp=path/"adapter.tmp"
+    tmp=destination.with_name(destination.name+"."+uuid.uuid4().hex+".tmp")
     with zipfile.ZipFile(checkpoint) as z,z.open(name) as src,tmp.open("wb") as dst:shutil.copyfileobj(src,dst)
     with tmp.open("rb") as fp:
         size=int.from_bytes(fp.read(8),"little")
         if not 2<=size<=tmp.stat().st_size-8:raise ValueError("Invalid LoRA safetensors header")
         tensors=json.loads(fp.read(size))
         if not any(k!="__metadata__" and "lora" in k.lower() for k in tensors):raise ValueError("Checkpoint has no LoRA tensors")
-    os.replace(tmp,path/"adapter.safetensors")
+    os.replace(tmp,destination)
     return step
+
+def export_adapter(path,total):
+    result=latest_checkpoint(path)
+    if not result or result[0]<total:raise ValueError("Training exited without the final checkpoint")
+    return extract_checkpoint_adapter(result,path/"adapter.safetensors")
 
 def run_child(jobs,job,args,path):
     with (path/"run.log").open("ab",buffering=0) as log:

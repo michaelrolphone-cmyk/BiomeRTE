@@ -17,12 +17,12 @@ class Element {
  pause(){}load(){}click(){this.onclick?.()}
 }
 const ids={};
-for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-transform-result','media-transform-status','media-lora-label','media-lora'])ids[name]=new Element(name);
+for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora'])ids[name]=new Element(name);
 globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
 globalThis.window={addEventListener:()=>{}};
 globalThis.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){this.cb([{target:el,isIntersecting:true}])}unobserve(){}disconnect(){}};
 globalThis.setTimeout=()=>1;globalThis.clearTimeout=()=>{};
-const id='a'.repeat(32),item={id,kind:'photo',lens:'front',status:'ready',created:10,frames:1,fps:24,width:2160,height:3840,preRender:true,transformJobs:[],transformOptions:[]};
+const id='a'.repeat(32),item={id,kind:'photo',lens:'front',status:'ready',created:10,frames:1,fps:24,width:2160,height:3840,preRender:true,transformJobs:[],transformOptions:[],checkpointOptions:[{id:"d".repeat(32),active:true,savedSteps:0,targetSteps:18,totalSteps:180}]};
 const requests=[];
 async function api(path,opts={}){
  requests.push({path,opts});
@@ -39,4 +39,10 @@ assert(requests.some(x=>x.path.endsWith('/raw')));
 await ids['media-transform'].onclick();assert.equal(JSON.parse(requests.find(x=>x.path.endsWith('/transform')).opts.body).variant,'raw');
 gallery.open(id);await wait(10);assert.equal(ids['media-transform'].textContent,'Photorealistic transform of rendered photo');assert(requests.some(x=>x.path.endsWith('/master')));
 await ids['media-transform'].onclick();assert.equal(JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body).variant,'rendered');
-console.log('PASS stable raw/ray-traced pairs, independent exact transform requests');
+item.transformJobs=[];
+gallery.open(id,'raw');await wait(10);
+assert.equal(ids['media-checkpoint-test'].textContent,'Test next checkpoint (18/180)');
+await ids['media-checkpoint-test'].onclick();
+const checkpoint=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
+assert.equal(checkpoint.checkpointTrain,'d'.repeat(32));assert.equal(checkpoint.lora,null);assert.equal(checkpoint.variant,'raw');
+console.log('PASS stable raw/ray-traced pairs, exact normal and checkpoint transforms');

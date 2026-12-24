@@ -4,7 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
 import away,camera_roll as roll,test_lan
-from photo_transform import PhotoJobs,publish
+from photo_transform import PhotoJobs,publish,prepare_checkpoint
+from mflux_jobs import Jobs,atomic_json
+import zipfile,subprocess
 
 def jpeg(color):
     stream=io.BytesIO();Image.new("RGB",(360,640),color).save(stream,format="JPEG");return stream.getvalue()
@@ -47,6 +49,54 @@ class PhotoTransform(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM renders").fetchone()[0],3)
             db.close()
 
+class PartialCheckpointTests(unittest.TestCase):
+    def test_checkpoint_test_waits_for_saved_boundary_and_resumes_same_job(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data=Path(folder);db=sqlite3.connect(data/"room.sqlite");db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
+            source="a"*32;raw,_=capture(db,data,source);db.commit()
+            trainer=Jobs(data);train="d"*32;path=trainer.jobs/train;path.mkdir()
+            atomic_json(path/"manifest.json",dict(id=train,kind="train",created=1,updated=1,status="running",settings=dict(checkpointEvery=18),totalSteps=180,stepsCompleted=11,trigger="test_subject",stopRequested=False))
+            jobs=PhotoJobs(data)
+            with patch.object(jobs,"ensure_worker"):
+                self.assertEqual(jobs.checkpoint_options()[0]["targetSteps"],18)
+                test=jobs.queue_photo(db,source,dict(requestId="b"*32,variant="raw",checkpointTrain=train))
+                self.assertEqual(test["checkpointTarget"],18)
+                self.assertEqual(jobs.queue_photo(db,source,dict(requestId="b"*32,variant="raw",checkpointTrain=train))["id"],test["id"])
+                self.assertFalse(trainer.read(train)["stopRequested"])
+                self.assertEqual((jobs.folder(test["id"])/"input.jpg").read_bytes(),raw)
+            checkpoints=path/"output"/"checkpoints";checkpoints.mkdir(parents=True)
+            header=json.dumps({"layer.lora_A":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}).encode()
+            adapter=len(header).to_bytes(8,"little")+header+b"\x00"*4
+            members={k:k+(".safetensors" if k in ("lora_adapter","optimizer") else ".json") for k in ("config","optimizer","iterator","loss","lora_adapter")}
+            def old_worker_or_checkpoint(_):
+                state=trainer.read(train)
+                if not (checkpoints/"0000018_checkpoint.zip").exists():
+                    self.assertFalse(state["stopRequested"])
+                    with zipfile.ZipFile(checkpoints/"0000018_checkpoint.zip","w") as z:
+                        z.writestr("checkpoint.json",json.dumps({"files":members}))
+                        for k,name in members.items():z.writestr(name,adapter if k=="lora_adapter" else b"{}")
+                elif state.get("checkpointTest")==test["id"]:
+                    self.assertEqual(state["stepsCompleted"],18);self.assertTrue(state["stopRequested"])
+                    trainer.change(train,status="stopped")
+                else:self.fail("unexpected wait state")
+            with patch("photo_transform.time.sleep",side_effect=old_worker_or_checkpoint),patch("photo_transform.subprocess.run",return_value=subprocess.CompletedProcess([],0)):
+                prepare_checkpoint(jobs,test)
+            self.assertEqual((jobs.folder(test["id"])/"checkpoint-adapter.safetensors").read_bytes(),adapter)
+            self.assertEqual(jobs.read(test["id"])["checkpointSteps"],18)
+            self.assertEqual(trainer.read(train)["status"],"stopped")
+            with patch.object(trainer,"ensure_worker") as launch:
+                self.assertTrue(trainer.resume_after_checkpoint_test(train,test["id"]))
+                launch.assert_called_once()
+            self.assertEqual(trainer.read(train)["status"],"queued")
+            self.assertFalse(trainer.read(train)["stopRequested"])
+            self.assertTrue((checkpoints/"0000018_checkpoint.zip").is_file())
+            # Explicit owner stop must never be undone by automatic resume.
+            self.assertTrue(trainer.pause_for_checkpoint_test(train,test["id"],18))
+            trainer.change(train,status="stopped");trainer.stop_job(train)
+            self.assertFalse(trainer.resume_after_checkpoint_test(train,test["id"]))
+            db.close()
+
 class PhotoTransport(unittest.TestCase):
     setUpClass=classmethod(test_lan.ProxyTests.setUpClass.__func__)
     call=test_lan.ProxyTests.call
@@ -85,3 +135,12 @@ class PhotoTransport(unittest.TestCase):
                 self.assertEqual(result[0],200,result[1]);job=json.loads(result[1]);self.assertEqual(job['sourceVariant'],variant)
                 self.assertEqual(self.call(path,role='coach',body=data)[0],401)
             detail=json.loads(self.call('/api/roll/'+uid)[1]);self.assertTrue(detail['preRender']);self.assertEqual(len(detail['transformJobs']),2)
+            trainer=Jobs(self.data);train="d"*32;folder=trainer.jobs/train;folder.mkdir()
+            atomic_json(folder/"manifest.json",dict(id=train,kind="train",created=1,updated=1,status="running",settings=dict(checkpointEvery=18),totalSteps=180,stepsCompleted=11,trigger="neutral",stopRequested=False))
+            detail=json.loads(self.call('/api/roll/'+uid)[1]);self.assertEqual(detail["checkpointOptions"][0]["targetSteps"],18)
+            checkpoint=json.dumps(dict(requestId="e"*32,variant="raw",checkpointTrain=train)).encode()
+            result=signed('POST','/api/roll/'+uid+'/transform',checkpoint)
+            self.assertEqual(result[0],200)
+            self.assertEqual(json.loads(result[1])["checkpointTarget"],18)
+            self.assertFalse(trainer.read(train)["stopRequested"])
+            self.assertEqual(self.call('/api/roll/'+uid+'/transform',role='coach',body=checkpoint)[0],401)

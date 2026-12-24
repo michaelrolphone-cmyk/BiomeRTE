@@ -13,8 +13,9 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 import camera_roll as roll
-from mflux_jobs import Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child
+from mflux_jobs import Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child,latest_checkpoint,extract_checkpoint_adapter
 
 class PhotoJobs(Jobs):
     """A separate worker queue; the existing shared model-runtime lease
@@ -22,18 +23,43 @@ class PhotoJobs(Jobs):
     def __init__(self,data):
         self.data=Path(data);self.root=self.data/"Gallery"/".mflux-transforms"
         self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
-        self.jobs=self.root/"jobs";self.jobs.mkdir(mode=0o700,exist_ok=True);self.process=None
+        self.jobs=self.root/"jobs";self.jobs.mkdir(mode=0o700,exist_ok=True);self.processes={}
 
     def ensure_worker(self):
-        if self.process is not None and self.process.poll() is None:return
-        with (self.root/"worker.log").open("ab") as log:
-            self.process=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data)],
-                stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        active=[j for j in self._records() if j["status"] in ACTIVE]
+        for mode in ("normal","checkpoint"):
+            if not any(bool(j.get("checkpointTrain"))==(mode=="checkpoint") for j in active):continue
+            process=self.processes.get(mode)
+            if process is not None and process.poll() is None:continue
+            with (self.root/(mode+"-worker.log")).open("ab") as log:
+                self.processes[mode]=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data),mode],
+                    stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
     def options(self):
         return [dict(id=j["id"],trigger=j.get("trigger",""),label="Trained LoRA "+j["id"][:8])
                 for j in Jobs(self.data)._records() if j["kind"]=="train" and j["status"]=="complete"
                 and (Jobs(self.data).folder(j["id"])/"adapter.safetensors").is_file()]
+
+    def checkpoint_options(self):
+        trainer=Jobs(self.data);options=[]
+        for j in sorted(trainer._records(),key=lambda x:x["created"],reverse=True):
+            if j["kind"]!="train" or j["status"]=="complete":continue
+            current=latest_checkpoint(trainer.folder(j["id"]))
+            step=current[0] if current else 0
+            active=j["status"] in ACTIVE and not j.get("stopRequested")
+            if active or step:
+                target=min(j["totalSteps"],step+j["settings"]["checkpointEvery"]) if active else step
+                options.append(dict(id=j["id"],active=active,savedSteps=step,targetSteps=target,totalSteps=j["totalSteps"]))
+        return options
+
+    def recover_checkpoint_tests(self):
+        trainer=Jobs(self.data)
+        for j in trainer._records():
+            test=j.get("checkpointTest")
+            if not test:continue
+            try:preview=self.read(test)
+            except (OSError,ValueError):continue
+            if preview["status"] not in ACTIVE:trainer.resume_after_checkpoint_test(j["id"],test)
 
     def enrich(self,db,items):
         jobs=self.listing("transform")
@@ -52,15 +78,18 @@ class PhotoJobs(Jobs):
         if variant not in ("raw","rendered"):raise ValueError("Choose raw shutter preview or ray-traced photo")
         lora=spec.get("lora") or None
         if lora:check_id(lora)
+        checkpoint_train=spec.get("checkpointTrain") or None
+        if checkpoint_train:check_id(checkpoint_train)
+        if lora and checkpoint_train:raise ValueError("Choose a final adapter or a checkpoint test")
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"))!=(source_id,variant,lora):
+                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"))!=(source_id,variant,lora,checkpoint_train):
                     raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"))==(source_id,variant,lora):return job
+                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"))==(source_id,variant,lora,checkpoint_train):return job
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
             if variant=="raw":
@@ -79,6 +108,13 @@ class PhotoJobs(Jobs):
             trigger=""
             if lora:
                 trainer=Jobs(self.data);trainer.adapter(lora);trigger=trainer.read(lora).get("trigger","")
+            checkpoint_target=None
+            if checkpoint_train:
+                trainer=Jobs(self.data);training=trainer.read(checkpoint_train)
+                options=self.checkpoint_options()
+                chosen=next((x for x in options if x["id"]==checkpoint_train),None)
+                if chosen is None:raise ValueError("Training checkpoint is unavailable")
+                checkpoint_target=chosen["targetSteps"];trigger=training.get("trigger","")
             # Both variants of a capture use the same test geometry, model,
             # seed, prompt and strength. Original source bytes stay immutable.
             ratio=item["width"]/item["height"]
@@ -89,12 +125,59 @@ class PhotoJobs(Jobs):
                 now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
-                    model="Z-Image Turbo 4-bit",lora=lora,trigger=trigger,created=now,updated=now,status="queued",
-                    stage="Queued for photorealistic conversion",error="",stopRequested=False)
+                    model="Z-Image Turbo 4-bit",lora=lora,trigger=trigger,checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,created=now,updated=now,status="queued",
+                    stage=f"Waiting for training checkpoint {checkpoint_target}" if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
         self.ensure_worker();return job
+
+def prepare_checkpoint(jobs,job):
+    """Use an immutable adapter and yield only at a saved training boundary."""
+    trainer=Jobs(jobs.data);key=job["id"];train=job["checkpointTrain"];path=jobs.folder(key)
+    adapter=path/"checkpoint-adapter.safetensors"
+    while True:
+        if jobs.read(key).get("stopRequested"):raise Stopped()
+        training=trainer.read(train)
+        checkpoint=latest_checkpoint(trainer.folder(train))
+        target=job["checkpointTarget"]
+        if not checkpoint or checkpoint[0]<target:
+            if training["status"] not in ACTIVE:
+                if not checkpoint:raise ValueError("Training ended before saving a checkpoint")
+                target=checkpoint[0]
+            else:
+                jobs.change(key,status="waiting",stage=f"Waiting for training checkpoint {target}")
+                time.sleep(1);continue
+        step,archive,_=checkpoint
+        # A delayed request may arrive after the checkpoint and after more
+        # completed steps. Do not roll those completed steps back.
+        if training["status"] in ACTIVE and not training.get("stopRequested") and trainer.describe(training).get("stepsCompleted",0)>step:
+            target=min(training["totalSteps"],step+training["settings"]["checkpointEvery"])
+            jobs.change(key,checkpointTarget=target,status="waiting",stage=f"Waiting for training checkpoint {target}")
+            job=jobs.read(key);time.sleep(1);continue
+        if not adapter.is_file():
+            # The ZIP central directory, adapter CRC and checkpoint configuration
+            # must validate before any training interruption.
+            with zipfile.ZipFile(archive) as z:
+                meta=json.loads(z.read("checkpoint.json"))
+                for member in ("config","optimizer","iterator","loss","lora_adapter"):
+                    if meta["files"].get(member) not in z.namelist():raise ValueError("Incomplete training checkpoint")
+            validated=subprocess.run([executable("mflux-train"),"--resume",str(archive),"--dry-run"],cwd=trainer.folder(train),capture_output=True)
+            if validated.returncode:raise ValueError("Checkpoint cannot resume training")
+            extract_checkpoint_adapter(checkpoint,adapter)
+            jobs.change(key,checkpointSteps=step)
+        else:step=jobs.read(key).get("checkpointSteps",step)
+        if training.get("checkpointTest")==key:
+            if training["status"] in ACTIVE:
+                jobs.change(key,status="waiting",stage=f"Checkpoint {step} saved; waiting for training memory to release")
+                time.sleep(.5);continue
+            return
+        if training["status"] in ACTIVE and not training.get("stopRequested"):
+            # Re-read latest checkpoint under the training manifest lock;
+            # the installed legacy worker already honors stopRequested.
+            if trainer.pause_for_checkpoint_test(train,key,step):
+                continue
+        return
 
 def render_result(jobs,job):
     key=job["id"];path=jobs.folder(key)
@@ -105,7 +188,8 @@ def render_result(jobs,job):
           "--quantize","4","--prompt",prompt,"--seed",str(job["seed"]),"--steps",str(job["steps"]),
           "--width",str(job["width"]),"--height",str(job["height"]),"--image",str(path/"input.jpg"),str(job["strength"]),
           "--mlx-cache-limit-gb","2","--no-exif","--output",str(path/"result.png")]
-    if job.get("lora"):args.extend(["--lora",str(Jobs(jobs.data).adapter(job["lora"])), "1.0"])
+    if job.get("checkpointTrain"):args.extend(["--lora",str(path/"checkpoint-adapter.safetensors"),"1.0"])
+    elif job.get("lora"):args.extend(["--lora",str(Jobs(jobs.data).adapter(job["lora"])), "1.0"])
     run_child(jobs,job,args,path)
 
 def publish(jobs,job):
@@ -120,7 +204,7 @@ def publish(jobs,job):
     pp.replace(poster);mp.replace(master)
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
-                model=job["model"],lora=job.get("lora"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+                model=job["model"],lora=job.get("lora"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces
@@ -130,19 +214,26 @@ def publish(jobs,job):
                    (key,job["created"],json.dumps(recipe,separators=(",",":")),"ready"))
     jobs.change(key,status="complete",stage="Photorealistic copy saved as a new camera-roll photo",stepsCompleted=job["totalSteps"],resultId=key)
 
-def worker(data):
+def worker(data,mode="normal"):
     jobs=PhotoJobs(data)
-    with (jobs.root/"worker.lock").open("a+") as guard:
+    # Checkpoint coordination must not sit behind an ordinary transform
+    # already waiting for the running training job's exclusive lease.
+    checkpoint=mode=="checkpoint"
+    with (jobs.root/("checkpoint-worker.lock" if checkpoint else "worker.lock")).open("a+") as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
+        if checkpoint:jobs.recover_checkpoint_tests()
         while True:
             with jobs.lock():
-                queued=sorted([j for j in jobs._records() if j["status"] in ACTIVE],key=lambda j:j["created"])
-                job=queued[0] if queued else None
+                queued=sorted([j for j in jobs._records() if j["status"] in ACTIVE and bool(j.get("checkpointTrain"))==checkpoint],key=lambda j:j["created"])
+                handoffs={j.get("checkpointTest") for j in Jobs(data)._records()} if checkpoint else set()
+                job=next((j for j in queued if j["id"] in handoffs),queued[0] if queued else None)
             if not job:return
             key=job["id"];path=jobs.folder(key)
             try:
                 if job.get("stopRequested"):raise Stopped()
                 if not (path/"result.png").is_file():
+                    if job.get("checkpointTrain"):
+                        prepare_checkpoint(jobs,job);job=jobs.read(key)
                     sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
                     from model_runtime import ModelRuntime
                     def progress(event):
@@ -160,5 +251,18 @@ def worker(data):
                 jobs.change(key,status="stopped",stage="Transform stopped; original photo kept")
             except Exception as e:
                 jobs.change(key,status="failed",stage="Transform failed; original photo kept",error=f"{type(e).__name__}: {e}")
+            finally:
+                if job.get("checkpointTrain"):
+                    trainer=Jobs(jobs.data)
+                    while True:
+                        state=trainer.read(job["checkpointTrain"])
+                        if state.get("checkpointTest")!=key:break
+                        # Run other already-requested tests for this saved boundary
+                        # before reloading the trainer, preserving an exact A/B pair.
+                        checkpoint=latest_checkpoint(trainer.folder(job["checkpointTrain"]))
+                        pending=sorted([x for x in jobs._records() if x["id"]!=key and x["status"] in ACTIVE and not x.get("stopRequested")
+                                        and x.get("checkpointTrain")==job["checkpointTrain"] and checkpoint and x["checkpointTarget"]<=checkpoint[0]],key=lambda x:x["created"])
+                        if trainer.resume_after_checkpoint_test(job["checkpointTrain"],key,pending[0]["id"] if pending else None):break
+                        time.sleep(.5)
 
-if __name__=="__main__":worker(Path(sys.argv[1]))
+if __name__=="__main__":worker(Path(sys.argv[1]),sys.argv[2] if len(sys.argv)>2 else "normal")

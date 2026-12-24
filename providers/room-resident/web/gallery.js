@@ -4,11 +4,11 @@ const $=id=>document.getElementById(id);
 const valid=id=>typeof id==='string' && /^[a-f0-9]{32}$/.test(id);
 const day=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
-const title=item=>item.variant==='photorealistic'?'MFLUX photorealistic copy':item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
+const title=item=>item.variant==='photorealistic'?(item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
 const lens=item=>item.lens==='front'?'Front':'Rear';
 const pending=item=>item.status==='queued'||item.status==='rendering';
 const transforming=job=>['queued','waiting','running'].includes(job.status);
-const transformLabel=item=>item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image';
+const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image')+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'');
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);
@@ -56,7 +56,7 @@ export function mountGallery(api){
   const dialog=$('media-dialog'), photo=$('media-photo'), video=$('media-video'), stage=$('media-stage');
   const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
-  const transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
+  const checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -321,7 +321,7 @@ export function mountGallery(api){
         view.status=item.status;
         showAsset(view,item);
       }
-      if(pending(item)||(item.transformJobs||[]).some(transforming))delay=2500;
+      if(pending(item)||(item.transformJobs||[]).some(transforming)||(item.checkpointOptions||[]).some(x=>x.active))delay=2500;
     }catch{
       if(view!==session||ticket!==view.ticket)return;
       notice.textContent='Couldn’t load capture details.';
@@ -336,30 +336,38 @@ export function mountGallery(api){
     const raw=view.variant==='raw',eligible=item.kind==='photo'&&(raw?item.preRender:item.status==='ready');
     transform.hidden=loraLabel.hidden=!eligible;
     transform.textContent=raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo';
-    if(!eligible){transformResult.hidden=true;transformStatus.textContent='';return}
+    if(!eligible){checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent='';return}
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
     if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
     const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===view.variant);
     const activeJob=jobs.find(transforming),latest=activeJob||jobs[0];
     transform.disabled=!!activeJob||!!view.requesting;
+    const checkpoint=(item.checkpointOptions||[]).find(x=>x.active)||(item.checkpointOptions||[])[0];
+    view.checkpointOption=checkpoint;checkpointTest.hidden=!checkpoint;
+    checkpointTest.disabled=!!activeJob||!!view.requesting;
+    if(checkpoint)checkpointTest.textContent=checkpoint.active?'Test next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')':'Test saved checkpoint ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')';
     transformResult.hidden=!latest?.resultId;
     transformResult.onclick=()=>{if(latest?.resultId)open(latest.resultId)};
     if(view.requesting)return;
     if(latest){
-      transformStatus.textContent=latest.stage+(latest.status==='running'?' · '+(latest.stepsCompleted||0)+'/'+latest.totalSteps+' steps':'')+(latest.error?' · '+latest.error:'');
-    }else transformStatus.textContent='Test only: fixed model, seed and strength. Original photos stay unchanged.';
+      transformStatus.textContent=latest.stage+(latest.checkpointSteps?' · checkpoint '+latest.checkpointSteps:'')+(latest.status==='running'?' · '+(latest.stepsCompleted||0)+'/'+latest.totalSteps+' steps':'')+(latest.error?' · '+latest.error:'');
+    }else transformStatus.textContent=view.checkpointOption?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original photos stay unchanged.':'Test only: fixed model, seed and strength. Original photos stay unchanged.';
   }
-  transform.onclick=async()=>{
-    const view=session;if(!view||transform.hidden||transform.disabled)return;
-    view.requesting=true;transform.disabled=true;transformStatus.textContent='Queueing photorealistic test…';
-    if(!view.transformRequest||view.transformRequest.lora!==lora.value)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:lora.value};
+  async function submitTransform(checkpointTrain=null){
+    const view=session;if(!view||transform.hidden||view.requesting||(checkpointTrain?checkpointTest.disabled:transform.disabled))return;
+    view.requesting=true;transform.disabled=checkpointTest.disabled=true;
+    transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
+    const selected=checkpointTrain?null:lora.value;
+    if(!view.transformRequest||view.transformRequest.lora!==selected||view.transformRequest.checkpointTrain!==checkpointTrain)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain};
     try{
-      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null})})).json();
+      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null,checkpointTrain})})).json();
       if(session!==view)return;
       view.transformRequest=null;view.requesting=false;transformStatus.textContent='Test accepted: '+result.stage;await inspect(view);
     }catch(e){if(session===view)transformStatus.textContent='Request not confirmed. Retry to reuse this receipt. '+e.message}
-    finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=false}}
-  };
+    finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=checkpointTest.disabled=false}}
+  }
+  transform.onclick=()=>submitTransform();
+  checkpointTest.onclick=()=>{if(session?.checkpointOption) return submitTransform(session.checkpointOption.id)};
 
   function release(){
     if(!session)return;
@@ -372,7 +380,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';
+    checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';
