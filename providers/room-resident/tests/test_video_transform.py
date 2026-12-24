@@ -38,6 +38,33 @@ class ClipTests(unittest.TestCase):
             archive=video.raw_frames(p,plan,folder,1,2,64,96,lambda:False)
             with zipfile.ZipFile(archive) as z:self.assertEqual(json.loads(z.read("manifest.json"))["frames"],2)
 
+    def test_raw_rgb_transport_does_not_require_pose_or_depth(self):
+        import base64,threading,urllib.request as u
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t);plan=dict(rawStart=0,rawEnd=1,frames=1,width=32,height=48,controlData=None)
+            f=io.BytesIO();Image.new("RGB",(32,48),"blue").save(f,format="JPEG")
+            payload=json.dumps(dict(jpeg=base64.b64encode(f.getvalue()).decode())).encode()
+            with studio.feed(p,plan,p,handler=video.RawFeed) as channel:
+                req=u.Request(f"http://127.0.0.1:{channel.server_port}/frame/0",data=payload,headers={"Authorization":"Bearer "+channel.key},method="POST")
+                self.assertEqual(u.urlopen(req,timeout=5).status,204)
+            self.assertTrue((p/"000000.png").is_file());self.assertFalse((p/"controls").exists())
+
+    def test_sample_and_full_rgb_jobs_preserve_source_and_avoid_controlnet(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t);db=sqlite3.connect(p/"room.sqlite");db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
+            source="f"*32;db.execute("INSERT INTO photos VALUES(?,?,?)",(source,b"poster","renderer"))
+            roll.enqueue(db,source,1,dict(kind="video",lens="front",frames=96,fps=24,width=1080,height=1920))
+            db.execute("UPDATE renders SET status='ready'");db.commit()
+            roll.gallery(p).mkdir(exist_ok=True);(roll.gallery(p)/(source+".mp4")).write_bytes(b"fixture video")
+            jobs=PhotoJobs(p);opts=jobs.video_options(db,roll.items(db,source));self.assertTrue(opts["rendered"]);self.assertFalse(opts["renderedControls"])
+            with patch.object(jobs,"ensure_worker"):
+                sample=jobs.queue_video(db,source,dict(requestId="d"*32,variant="rendered",sampleOneSecond=True))
+                full=jobs.queue_video(db,source,dict(requestId="e"*32,variant="rendered"))
+            self.assertEqual((sample["frames"],full["frames"]),(24,96));self.assertFalse(sample["useControls"]);self.assertFalse(full["useControls"])
+            self.assertTrue((jobs.folder(sample["id"])/"original.mp4").exists())
+            self.assertFalse((jobs.folder(full["id"])/"original.controls.zip").exists());db.close()
+
     def test_rendered_interval_snapshot_and_publish(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t);source="a"*32;key="b"*32;db=sqlite3.connect(p/"room.sqlite");db.row_factory=sqlite3.Row
@@ -56,8 +83,13 @@ class ClipTests(unittest.TestCase):
             jobs=PhotoJobs(p)
             self.assertEqual(jobs.video_options(db,item)["rendered"],True)
             with patch.object(jobs,"ensure_worker"):
-                j=jobs.queue_video(db,source,dict(requestId=key,variant="rendered"))
+                j=jobs.queue_video(db,source,dict(requestId=key,variant="rendered",useControls=True))
             self.assertEqual(j["totalSteps"],4)
+            with patch.object(jobs,"ensure_worker"):
+                rgb=jobs.queue_video(db,source,dict(requestId="c"*32,variant="rendered",sampleOneSecond=True))
+            self.assertFalse(rgb["useControls"]);self.assertTrue(rgb["sampleOneSecond"]);self.assertEqual(rgb["frames"],4)
+            self.assertFalse((jobs.folder(rgb["id"])/"original.controls.zip").exists())
+            video.prepare(jobs,rgb);self.assertFalse((jobs.folder(rgb["id"])/"source/000000.pose.png").exists())
             video.prepare(jobs,j);folder=jobs.folder(key)/"source"
             self.assertEqual(sorted(x.name for x in folder.glob("??????.png")),["000000.png","000001.png","000002.png","000003.png"])
             with zipfile.ZipFile(roll.control_path(p,item)) as z:

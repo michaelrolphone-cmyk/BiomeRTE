@@ -14,14 +14,15 @@ def options(data,item,db):
     timeline=plan.get("timeline")
     raw=bool(isinstance(plan.get("state"),dict) and isinstance(plan["state"].get("clock"),(int,float)) and (timeline is None or len(timeline)==item["frames"]))
     archive=roll.control_path(data,item)
-    rendered=item["status"]=="ready" and archive.is_file() and roll.path(data,item).is_file()
-    if rendered:
+    rendered=item['status']=='ready' and roll.path(data,item).is_file()
+    rendered_controls=rendered and archive.is_file()
+    if rendered_controls:
         try:
             with zipfile.ZipFile(archive) as z:
                 m=json.loads(z.read("manifest.json"))
-                rendered=all(m.get(k)==item[k] for k in ("width","height","frames","fps"))
-        except (OSError,ValueError,KeyError,zipfile.BadZipFile):rendered=False
-    return dict(raw=raw,rendered=rendered,frames=item["frames"],fps=item["fps"])
+                rendered_controls=all(m.get(k)==item[k] for k in ('width','height','frames','fps'))
+        except (OSError,ValueError,KeyError,zipfile.BadZipFile):rendered_controls=False
+    return dict(raw=raw,rendered=rendered,rawControls=raw,renderedControls=rendered_controls,frames=item['frames'],fps=item['fps'])
 
 class RawFeed(studio.FrameFeed):
     def full(self):return False
@@ -43,12 +44,13 @@ class RawFeed(studio.FrameFeed):
                 with Image.open(io.BytesIO(base64.b64decode(d["jpeg"],validate=True))) as im:
                     if im.size!=(w,h):raise ValueError("Raw color dimensions mismatch")
                     im.convert("RGB").save(s.folder/f"{i:06d}.png")
-                with Image.open(io.BytesIO(base64.b64decode(d["depth"],validate=True))) as im:
-                    if im.size!=(w,h):raise ValueError("Raw depth dimensions mismatch")
-                    a=np.asarray(im.convert("RGB"),dtype=np.uint16)
-                    metres=(a[:,:,0]*256+a[:,:,1]).astype(np.float32)/1000
-                doc=d["geometry"];doc["index"]=i
-                capture_control.write_frame(s.folder/"controls",i,doc,metres,w,h)
+                if s.plan.get('controlData'):
+                    with Image.open(io.BytesIO(base64.b64decode(d['depth'],validate=True))) as im:
+                        if im.size!=(w,h):raise ValueError('Raw depth dimensions mismatch')
+                        a=np.asarray(im.convert('RGB'),dtype=np.uint16)
+                        metres=(a[:,:,0]*256+a[:,:,1]).astype(np.float32)/1000
+                    doc=d['geometry'];doc['index']=i
+                    capture_control.write_frame(s.folder/'controls',i,doc,metres,w,h)
             s.index+=1
             return self.reply(204)
         except Exception as e:
@@ -56,9 +58,9 @@ class RawFeed(studio.FrameFeed):
             s.failed.set()
             return self.reply(500,str(type(e).__name__).encode())
 
-def raw_frames(data,plan,folder,start,count,width,height,stopped):
+def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True):
     folder.mkdir(exist_ok=True)
-    replay=dict(plan,width=width,height=height,controlData="union-v1",rawReplay=True,rawStart=start,rawEnd=start+count)
+    replay=dict(plan,width=width,height=height,controlData="union-v1" if guides else None,rawReplay=True,rawStart=start,rawEnd=start+count)
     chrome=studio.command("chromium",[os.getenv("CHROME"),studio.CHROME,shutil.which("google-chrome")])
     models=studio.capture_models(Path(data)/"models",plan.get("portraitDigest"))
     with studio.feed(folder,replay,models,handler=RawFeed) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:
@@ -68,7 +70,7 @@ def raw_frames(data,plan,folder,start,count,width,height,stopped):
                 if stopped():raise RuntimeError("Clip stopped")
                 if channel.failed.is_set() or browser.poll() is not None:raise ValueError("Recorded scene replay failed; see raw replay log")
                 time.sleep(.2)
-    return capture_control.bundle(folder/"controls",dict(width=width,height=height,frames=count,fps=plan["fps"],depthSource="Raster camera true depth"),folder/"controls.zip")
+    return capture_control.bundle(folder/'controls',dict(width=width,height=height,frames=count,fps=plan['fps'],depthSource='Raster camera true depth'),folder/'controls.zip') if guides else None
 
 def prepare(jobs,job):
     path=jobs.folder(job["id"]);folder=path/"source";folder.mkdir(exist_ok=True)
@@ -76,13 +78,18 @@ def prepare(jobs,job):
     if (folder/"prepared.json").exists():return
     plan=json.loads((path/"recording.json").read_text())
     if job["sourceVariant"]=="raw":
-        archive=raw_frames(jobs.data,plan,folder,start,count,job["width"],job["height"],lambda:jobs.read(job["id"]).get("stopRequested"))
+        archive=raw_frames(jobs.data,plan,folder,start,count,job["width"],job["height"],lambda:jobs.read(job['id']).get('stopRequested'),guides=job.get('useControls',True))
         index=0
     else:
         archive=path/"original.controls.zip";index=start
         cmd=[studio.command("ffmpeg"),"-nostdin","-v","error","-y","-i",str(path/"original.mp4"),"-vf",f"select=between(n\\,{start}\\,{start+count-1})","-fps_mode","vfr","-start_number","0",str(folder/"%06d.png")]
         subprocess.run(cmd,check=True,capture_output=True)
     from PIL import Image
+    if not job.get('useControls',True):
+        for i in range(count):
+            with Image.open(folder/f'{i:06d}.png') as im:im.verify()
+        (folder/'prepared.json').write_text(json.dumps(dict(frames=count,startFrame=start)))
+        return
     with zipfile.ZipFile(archive) as z:
         meta=json.loads(z.read("manifest.json"))
         if meta["frames"]<index+count:raise ValueError("Control archive does not cover requested clip")
@@ -119,7 +126,7 @@ def publish(jobs,job):
     for src,dest in ((path/"generated/movie.mp4",master),(path/"generated/poster.jpg",poster)):
         if not dest.exists():
             tmp=dest.with_suffix(dest.suffix+".tmp");shutil.copyfile(src,tmp);tmp.replace(dest)
-    recipe=dict(kind="video",lens=job["lens"],frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"],variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],sourceFrameStart=job["startFrame"],model=job["model"],lora=job.get("lora"),controlsUsed=["depth","pose"],generationPrompt=job["prompt"],checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],temporalStrength=job["temporalStrength"])
+    recipe=dict(kind="video",lens=job["lens"],frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"],variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],sourceFrameStart=job["startFrame"],model=job["model"],lora=job.get("lora"),controlsUsed=['depth','pose'] if job.get('useControls',True) else [],generationPrompt=job["prompt"],checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],temporalStrength=job["temporalStrength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
         db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,?,0)",(key,job["created"],json.dumps(recipe),"ready",job["frames"]))

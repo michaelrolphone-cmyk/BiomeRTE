@@ -149,7 +149,9 @@ class PhotoJobs(Jobs):
         if not item or item["kind"]!="video":raise ValueError("Choose a camera-roll video")
         variant=spec.get("variant");options=self.video_options(db,item)
         if variant not in ("raw","rendered") or not options.get(variant):raise ValueError("That video source lacks the recording or aligned controls")
-        start=0;count=item['frames']
+        sample=spec.get('sampleOneSecond',False)
+        if type(sample)!=bool:raise ValueError('Invalid sample selection')
+        start=0;count=min(item['fps'],item['frames']) if sample else item['frames']
         lora=spec.get("lora") or None; checkpoint_train=spec.get("checkpointTrain") or None
         if lora:check_id(lora)
         if checkpoint_train:check_id(checkpoint_train)
@@ -160,7 +162,9 @@ class PhotoJobs(Jobs):
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         depth=spec.get("depthStrength",.8);pose=spec.get("poseStrength",.8);temporal=spec.get("temporalStrength",.35)
         if any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth,pose,temporal)) or not 0<=temporal<=1:raise ValueError("Invalid depth, pose or temporal blend")
-        if spec.get("useControls",True) is not True:raise ValueError("Video comparison requires matched depth and pose")
+        use_controls=spec.get('useControls',False)
+        if type(use_controls)!=bool:raise ValueError('Invalid control preference')
+        if use_controls and not options.get(variant+'Controls'):raise ValueError('No matched control data for this source')
         trainer=Jobs(self.data);trigger="";target=None
         if lora:trainer.adapter(lora);trigger=trainer.read(lora).get("trigger","")
         if checkpoint_train:
@@ -172,7 +176,7 @@ class PhotoJobs(Jobs):
         executable("mflux-generate-z-image-turbo");model_snapshot()
         ratio=item["width"]/item["height"];width,height=(576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
         now=time.time()
-        spec_fields=dict(transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,promptText=prompt_text,includeTrigger=include_trigger,useControls=True,depthStrength=depth,poseStrength=pose,temporalStrength=temporal)
+        spec_fields=dict(transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
@@ -186,9 +190,9 @@ class PhotoJobs(Jobs):
                 plan=db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0]
                 (path/"recording.json").write_text(plan)
                 if variant=="rendered":
-                    for src,name in ((roll.path(self.data,item),"original.mp4"),(roll.control_path(self.data,item),"original.controls.zip")):
-                        os.link(src,path/name)
-                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,created=now,updated=now,status="queued",stage="Queued for guided video comparison",error="",stopRequested=False)
+                    os.link(roll.path(self.data,item),path/'original.mp4')
+                    if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
+                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,created=now,updated=now,status="queued",stage="Queued for guided video comparison",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
@@ -211,7 +215,7 @@ class PhotoJobs(Jobs):
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         source_item=roll.items(db,source_id)
         bundle=control_bundle(self.data,source_item,variant) if source_item and source_item["kind"]=="photo" else None
-        use_controls=spec.get("useControls",bool(bundle))
+        use_controls=spec.get("useControls",False)
         depth_strength=spec.get("depthStrength",.8);pose_strength=spec.get("poseStrength",.8)
         if type(use_controls)!=bool or any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth_strength,pose_strength)):raise ValueError("Invalid control settings")
         if use_controls and not bundle:raise ValueError("This capture has no aligned depth and pose maps")

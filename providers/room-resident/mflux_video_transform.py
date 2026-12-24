@@ -30,7 +30,12 @@ def main(folder,model_path,adapter=None):
     from mflux.models.z_image.variants.controlnet.z_image_turbo_controlnet import ZImageTurboControlnet
     job=json.loads((folder/"manifest.json").read_text());source=folder/"source";out=folder/"generated";out.mkdir(exist_ok=True)
     mx.set_cache_limit(int(2e9))
-    model=ZImageTurboControlnet(model_path=str(model_path),model_config=ModelConfig.z_image_turbo_controlnet_union_2_1(),quantize=4,lora_paths=[str(adapter)] if adapter else None,lora_scales=[1.] if adapter else None)
+    controls=job.get('useControls',True)
+    common=dict(model_path=str(model_path),quantize=4,lora_paths=[str(adapter)] if adapter else None,lora_scales=[1.] if adapter else None)
+    if controls:model=ZImageTurboControlnet(model_config=ModelConfig.z_image_turbo_controlnet_union_2_1(),**common)
+    else:
+        from mflux.models.z_image import ZImage
+        model=ZImage(model_config=ModelConfig.z_image_turbo(),**common)
     shape=(job["width"],job["height"])
     def rgb(path):return np.array(Image.open(path).convert("RGB").resize(shape,Image.Resampling.LANCZOS))
     for i in range(job["frames"]):
@@ -43,7 +48,9 @@ def main(folder,model_path,adapter=None):
                 current=temporal_input(rgb(source/f"{i-1:06d}.png"),current,rgb(out/f"{i-1:06d}.png"),job["temporalStrength"])
             init=folder/"initial.png";Image.fromarray(current).save(init)
             args=SimpleNamespace(image=init,depth=source/f"{i:06d}.depth.png",pose=source/f"{i:06d}.pose.png",depth_strength=job["depthStrength"],pose_strength=job["poseStrength"],width=shape[0],height=shape[1],seed=job["seed"],steps=job["steps"],strength=job["strength"],prompt=job["prompt"])
-            img=generate(model,args);tmp=out/"partial.png";img.save(path=str(tmp),export_json_metadata=False)
+            if controls:img=generate(model,args)
+            else:img=model.generate_image(seed=job['seed'],prompt=job['prompt'],num_inference_steps=job['steps'],height=shape[1],width=shape[0],image_path=init,image_strength=job['strength'])
+            tmp=out/'partial.png';img.save(path=str(tmp),export_json_metadata=False)
             tmp.replace(result)
         print(f"FRAME {i+1}/{job['frames']}",flush=True)
 if __name__=="__main__":main(Path(sys.argv[1]),Path(sys.argv[2]),Path(sys.argv[3]) if len(sys.argv)>3 else None)

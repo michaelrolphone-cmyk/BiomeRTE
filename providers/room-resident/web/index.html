@@ -411,6 +411,7 @@
       <label id="media-lora-label" hidden>Optional LoRA <select id="media-lora"><option value="">No LoRA (base model)</option></select></label>
       <div id="media-video-test" hidden>
         <label>Test video source <select id="media-video-source"><option value="raw">Unrendered recording (3D replay)</option><option value="rendered">Ray-traced video</option></select></label>
+        <div id="media-video-scope"><span>Output length</span> <button id="media-video-sample" type="button" aria-pressed="false">First 1 second</button> <button id="media-video-full" type="button" aria-pressed="true">Entire video</button></div>
         <label>Temporal guidance <input id="media-video-temporal" type="number" step="0.05" min="0" max="1" value="0.35"></label>
         <p id="media-video-summary" role="status"></p>
       </div>

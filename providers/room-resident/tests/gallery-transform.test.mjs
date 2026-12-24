@@ -17,7 +17,7 @@ class Element {
  pause(){}load(){}click(){this.onclick?.()}
 }
 const ids={};
-for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength','media-video-test','media-video-source','media-video-temporal','media-video-summary'])ids[name]=new Element(name);
+for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength','media-video-test','media-video-source','media-video-temporal','media-video-summary','media-video-sample','media-video-full'])ids[name]=new Element(name);
 ids['media-video-source'].options=[{},{}];ids['media-video-temporal'].value='0.35';ids['media-depth-strength'].value='0.8';ids['media-pose-strength'].value='0.8';globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
 globalThis.window={addEventListener:()=>{},confirm:()=>true};
 globalThis.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){this.cb([{target:el,isIntersecting:true}])}unobserve(){}disconnect(){}};
@@ -54,7 +54,7 @@ assert(ids['media-transform-status'].textContent.includes('replay 6'));
 await ids['media-checkpoint-now'].onclick();const saved=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
 assert.equal(saved.checkpointNow,true);assert.equal(saved.checkpointTrain,'d'.repeat(32));
 item.transformJobs=[];item.controlOptions={available:true,faceCount:468,weightsReady:true};gallery.open(id);await wait(10);
-assert.equal(ids['media-use-controls'].checked,true);assert(ids['media-control-status'].textContent.includes('468 facial landmarks'));
+assert.equal(ids['media-use-controls'].checked,false);assert(ids['media-control-status'].textContent.includes('RGB-only'));ids['media-use-controls'].checked=true;ids['media-use-controls'].onchange();assert(ids['media-control-status'].textContent.includes('468 facial landmarks'));
 ids['media-prompt-text'].value='Neutral custom prompt, exactly.';ids['media-prompt-trigger'].checked=false;ids['media-prompt-text'].oninput();
 assert(ids['media-prompt-preview'].textContent.includes('Neutral custom prompt, exactly.'));
 await ids['media-prompt-save'].onclick();assert.equal(item.imagePrompt.text,'Neutral custom prompt, exactly.');assert.equal(item.imagePrompt.includeTrigger,false);
@@ -64,13 +64,13 @@ assert.equal(custom.promptText,'Neutral custom prompt, exactly.');assert.equal(c
 await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
 console.log('PASS source selection, checkpoint tests, editable exact prompt and delete receipt');
 
-item.transformJobs=[];item.kind='video';item.frames=96;item.fps=24;item.preRender=false;item.videoOptions={raw:true,rendered:true};gallery.open(id);await wait(10);
+item.transformJobs=[];item.kind='video';item.frames=96;item.fps=24;item.preRender=false;item.videoOptions={raw:true,rendered:true,rawControls:true,renderedControls:true};gallery.open(id);await wait(10);
 assert.equal(ids['media-video-test'].hidden,false);assert.equal(ids['media-transform'].textContent,'Transform ray-traced video');
 ids['media-video-source'].value='raw';ids['media-video-source'].oninput();
 assert.equal(ids['media-transform'].textContent,'Transform unrendered video');
 await ids['media-transform'].onclick();
 const clip=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
-assert.equal(clip.variant,'raw');assert.equal(clip.startFrame,undefined);assert.equal(clip.frameCount,undefined);assert.equal(clip.useControls,true);assert.equal(clip.temporalStrength,.35);
-ids['media-video-source'].value='rendered';ids['media-video-source'].oninput();await ids['media-transform'].onclick();
-assert.equal(JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body).variant,'rendered');
+assert.equal(clip.variant,'raw');assert.equal(clip.startFrame,undefined);assert.equal(clip.frameCount,undefined);assert.equal(clip.useControls,false);assert.equal(clip.sampleOneSecond,false);assert.equal(clip.temporalStrength,.35);
+ids['media-video-source'].value='rendered';ids['media-video-source'].oninput();ids['media-video-sample'].onclick();await ids['media-transform'].onclick();
+const sample=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.equal(sample.variant,'rendered');assert.equal(sample.sampleOneSecond,true);assert.equal(sample.useControls,false);
 console.log('PASS whole video conversion for both sources, pose/depth and temporal guidance');

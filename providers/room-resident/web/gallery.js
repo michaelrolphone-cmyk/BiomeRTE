@@ -60,7 +60,7 @@ export function mountGallery(api){
   const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
   const inferenceControls=$('media-inference-controls'),useControls=$('media-use-controls'),controlStatus=$('media-control-status'),depthStrength=$('media-depth-strength'),poseStrength=$('media-pose-strength');
   const prioritizeButton=$('media-prioritize');
-  const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary');
+  const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary'),videoSample=$('media-video-sample'),videoFull=$('media-video-full');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -360,19 +360,22 @@ export function mountGallery(api){
         videoSource.options[0].disabled=!vopt.raw;videoSource.options[1].disabled=!vopt.rendered;
         if(!view.videoInitialized){view.videoInitialized=true;videoSource.value=vopt.rendered?'rendered':'raw';}
         if(!vopt[videoSource.value])videoSource.value=vopt.raw?'raw':'rendered';
-        videoSummary.textContent=(item.frames/item.fps).toFixed(2)+' s · '+item.fps+' fps · '+item.frames+' frames. Converts the entire video.';
+        const selectedFrames=view.sampleOneSecond?Math.min(item.fps,item.frames):item.frames;
+        if(videoSample){videoSample.setAttribute('aria-pressed',String(!!view.sampleOneSecond));videoFull.setAttribute('aria-pressed',String(!view.sampleOneSecond));}
+        videoSummary.textContent=(selectedFrames/item.fps).toFixed(2)+' s · '+item.fps+' fps · '+selectedFrames+' frames. '+(view.sampleOneSecond?'First-second sample; original video stays unchanged.':'Converts the entire video.');
       }
     }
     const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?(item.preRender||item.rawOnly):item.status==='ready');
     transform.hidden=loraLabel.hidden=!eligible;
-    transform.textContent=isVideo?(raw?'Transform unrendered video':'Transform ray-traced video'):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
+    transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(inferenceControls){
-      inferenceControls.hidden=!eligible;const option=isVideo?{available:hasVideo,weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
-      if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=option.available}
-      if(isVideo)useControls.checked=hasVideo;useControls.disabled=isVideo||!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
+      inferenceControls.hidden=!eligible;const option=isVideo?{available:!!vopt[variant+'Controls'],weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
+      if(isVideo){if(!view.videoControlInitialized){view.videoControlInitialized=true;useControls.checked=false}if(!option.available)useControls.checked=false;}else if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=false}
+      useControls.disabled=!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
       controlStatus.textContent=option.available?(option.faceCount?'Aligned depth + body pose + '+option.faceCount+' facial landmarks.':'Aligned depth + body pose; this older capture has no dense facial geometry.')+(option.weightsReady?'':' Union weights are installing; guided requests wait.'): 'No aligned pose/depth on this capture. RGB-only.';
-      if(isVideo&&hasVideo)controlStatus.textContent='Frame-matched depth and pose, including available facial landmarks. Temporal guidance follows motion between frames.';
+      if(isVideo&&hasVideo)controlStatus.textContent=useControls.checked?'Frame-matched depth and pose enabled.':'RGB-only video inference (previous model settings). No ControlNet. Temporal guidance remains adjustable.';
+      if(!isVideo&&option.available&&!useControls.checked)controlStatus.textContent='RGB-only photo inference. Captured depth and pose are available if you enable them.';
       if(item.controlsUsed?.length)controlStatus.textContent+=' This result used '+item.controlsUsed.join(' and ')+' controls.';
       view.controlOption=option;
     }
@@ -384,13 +387,13 @@ export function mountGallery(api){
     if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?'Prompt used to create this photo: '+item.generationPrompt:''}
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
     if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
-    const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===variant);
+    const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===variant&&(!isVideo||!!j.sampleOneSecond===!!view.sampleOneSecond));
     const activeJob=jobs.find(transforming),latest=activeJob||jobs[0];
     transform.disabled=!!activeJob||!!view.requesting;
     const checkpoint=(item.checkpointOptions||[]).find(x=>x.active)||(item.checkpointOptions||[])[0];
     view.checkpointOption=checkpoint;view.transformOptions=opts;updatePromptPreview();checkpointTest.hidden=!checkpoint?.active;checkpointNow.hidden=!checkpoint?.savedSteps;
     checkpointNow.disabled=checkpointTest.disabled=!!activeJob||!!view.requesting;
-    if(checkpoint){checkpointTest.textContent='Test next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')';checkpointNow.textContent='Test saved checkpoint now ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')'}
+    if(checkpoint){const scope=isVideo?(view.sampleOneSecond?' 1-second sample':' full video'):'';checkpointTest.textContent='Test'+scope+' next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')';checkpointNow.textContent='Test'+scope+' saved checkpoint now ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')'}
     transformResult.hidden=!latest?.resultId;
     transformResult.onclick=()=>{if(latest?.resultId)open(latest.resultId)};
     if(view.requesting)return;
@@ -414,7 +417,7 @@ export function mountGallery(api){
       finally{promptSave.disabled=false}
     }
   }
-  if(useControls)useControls.onchange=()=>{depthStrength.disabled=poseStrength.disabled=useControls.disabled||!useControls.checked};
+  if(useControls)useControls.onchange=()=>{depthStrength.disabled=poseStrength.disabled=useControls.disabled||!useControls.checked;if(session?.item)showTransform(session,session.item)};
   if(deleteButton)deleteButton.onclick=()=>deletePhoto(session?.item);
   if(prioritizeButton)prioritizeButton.onclick=async()=>{const view=session;if(!view)return;prioritizeButton.disabled=true;
     try{await api(mediaPath(view.id)+'/prioritize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await inspect(view)}
@@ -428,7 +431,7 @@ export function mountGallery(api){
     const custom=promptText?{promptText:promptText.value,includeTrigger:promptTrigger.checked}:{};
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
     const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;
-    if(isVideo)Object.assign(custom,{useControls:true,temporalStrength:Number(videoTemporal.value)});
+    if(isVideo)Object.assign(custom,{sampleOneSecond:!!view.sampleOneSecond,temporalStrength:Number(videoTemporal.value)});
     const signature=JSON.stringify({selected,checkpointTrain,now,variant,...custom});
     if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
     try{
@@ -439,6 +442,7 @@ export function mountGallery(api){
     finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=checkpointTest.disabled=checkpointNow.disabled=false}}
   }
   if(videoTest)for(const el of [videoSource,videoTemporal])el.oninput=()=>{if(session?.item)showTransform(session,session.item)};
+  if(videoSample){videoSample.onclick=()=>{if(session?.item){session.sampleOneSecond=true;showTransform(session,session.item)}};videoFull.onclick=()=>{if(session?.item){session.sampleOneSecond=false;showTransform(session,session.item)}};}
   transform.onclick=()=>submitTransform();
   checkpointTest.onclick=()=>{if(session?.checkpointOption) return submitTransform(session.checkpointOption.id)};
   checkpointNow.onclick=()=>{if(session?.checkpointOption?.savedSteps) return submitTransform(session.checkpointOption.id,true)};
