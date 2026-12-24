@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 import server
 from world import World
+from owner_raw_touch import OwnerRawTouch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"android"))
 import bridge
 
@@ -21,8 +22,8 @@ class HandsetLifecycle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             world=World(Path(temp)/'room.sqlite',time.time())
             self.addCleanup(world.db.close)
-            service=SimpleNamespace(world=world,keys={'phone':'test-fixture-token'},
-                screen=None,screen_view=None,screen_at=0,phone_ready=threading.Event(),owner_touch=Mock())
+            service=SimpleNamespace(world=world,play=None,keys={'phone':'test-fixture-token','owner':'test-owner-token'},
+                screen=None,screen_view=None,screen_at=0,phone_ready=threading.Event(),owner_touch=Mock(),owner_raw_touch=OwnerRawTouch())
             with server.Server(service,0) as httpd:
                 thread=threading.Thread(target=httpd.serve_forever,daemon=True)
                 thread.start()
@@ -30,7 +31,7 @@ class HandsetLifecycle(unittest.TestCase):
                     with patch.object(bridge,'HOST_PORT',httpd.server_port):
                         def submit(session,view,package='example.notes'):
                             body=dict(package=package,view=view,device='play',physical=False,
-                                      apps=[package],nodes=[],sessionId=session)
+                                      apps=[package],nodes=[],sessionId=session,rawTouch=True)
                             return bridge.call('test-fixture-token','POST','/api/handset',
                                                json.dumps(body).encode(),'application/json')[0]
                         with bridge.HandsetSession('test-fixture-token','play') as first:
@@ -44,6 +45,14 @@ class HandsetLifecycle(unittest.TestCase):
                             self.assertTrue(world.online(seen+600))
                             self.assertEqual(world.device.current(seen+600)['observationAgeSeconds'],600)
                             self.assertEqual(world.device.public(seen+600)['package'],'example.notes')
+                            world.pause(True,time.time())
+                            event=dict(phase='down',id=17,x=123.4,y=675.8,t=2000.25,pressure=.5)
+                            body=json.dumps(dict(rawTouch=True,tab='tab',gesture='gesture',view='a'*64,events=[event])).encode()
+                            self.assertEqual(bridge.call('test-owner-token','POST','/api/phone-control',body,'application/json')[0],200)
+                            raw=bridge.call('test-fixture-token','POST','/api/handset/raw-touch',json.dumps(dict(sessionId=ident)).encode(),'application/json')
+                            self.assertEqual(json.loads(raw[2])['batches'][0]['events'],[event])
+                            self.assertEqual(bridge.call('test-fixture-token','POST','/api/phone-control',body,'application/json')[0],403)
+
                             with bridge.HandsetSession('test-fixture-token','play') as competing:
                                 with self.assertRaises(OSError):competing.ensure()
                             first.ensure()

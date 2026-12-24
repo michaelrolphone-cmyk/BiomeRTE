@@ -257,6 +257,7 @@ class Handset:
         self.receipt = self.installing = self.editing = None
         self.pending = False
         self.lifecycle = None
+        self.raw_worker = None
         self.worker = ThreadPoolExecutor(max_workers=1)
 
     def adb(self, *args, timeout=10, stdin=None):
@@ -316,7 +317,7 @@ class Handset:
             raise OSError(f"Room rejected screen with HTTP {code}")
 
     def post(self, path, obj):
-        if path=='/api/handset' and self.lifecycle:obj=dict(obj,sessionId=self.lifecycle.ident)
+        if path=='/api/handset' and self.lifecycle:obj=dict(obj,sessionId=self.lifecycle.ident,rawTouch=self.raw_worker is not None)
         code, _, data = call(self.token, "POST", path,
                              json.dumps(obj, ensure_ascii=False).encode(), "application/json")
         if path == "/api/ack" and code == 409:
@@ -464,6 +465,7 @@ class Handset:
                          catalog=catalog.apps() if catalog else [])
             if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
             if self.lifecycle:state['sessionId']=self.lifecycle.ident
+            state['rawTouch']=self.raw_worker is not None
             meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
             payload=len(meta).to_bytes(4,"big")+meta+frame
             code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")

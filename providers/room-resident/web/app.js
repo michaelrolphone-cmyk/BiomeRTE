@@ -439,6 +439,94 @@ function displayPoint(img){
   return e=>({x:unit((e.clientX-left)/width),y:unit((e.clientY-top)/height),
     inside:e.clientX>=left&&e.clientX<=left+width&&e.clientY>=top&&e.clientY<=top+height});
 }
+// Forward the real pointer samples as they occur, rather than classifying a gesture on release.
+function livePointerStream(img,api,tab,begin,notice){
+  const active=new Set(),queue=[];
+  let gesture=null,view=null,position=null,sending=false;
+  const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+  function projection(){
+    const rect=img.getBoundingClientRect(),scale=Math.min(rect.width/img.naturalWidth,rect.height/img.naturalHeight);
+    const width=img.naturalWidth*scale,height=img.naturalHeight*scale;
+    if(!width||!height)return null;
+    const left=rect.left+(rect.width-width)/2,top=rect.top+(rect.height-height)/2;
+    const unit=n=>Math.max(0,Math.min(1,n))*1000;
+    return e=>({x:unit((e.clientX-left)/width),y:unit((e.clientY-top)/height),
+      inside:e.clientX>=left&&e.clientX<=left+width&&e.clientY>=top&&e.clientY<=top+height});
+  }
+  function push(phase,e,g=gesture,v=view){
+    const p=e?(projection()||position)?.(e):{x:0,y:0};
+    if(!p||!g)return;
+    const row={phase,id:e?.pointerId??0,x:p.x,y:p.y,t:e?.timeStamp??performance.now(),pressure:e?.pressure??0};
+    const tail=queue[queue.length-1];
+    if(tail&&tail.gesture===g)tail.events.push(row);
+    else queue.push({gesture:g,view:v,events:[row]});
+    flush();
+  }
+  async function flush(){
+    if(sending)return;
+    sending=true;
+    try{
+      while(queue.length){
+        const first=queue[0],events=[];
+        // Split only to fit the existing HTTP request body capacity; retain all samples in order.
+        while(first.events.length){
+          const row=first.events[0];
+          const test={rawTouch:true,tab,gesture:first.gesture,view:first.view,events:[...events,row]};
+          if(events.length&&new TextEncoder().encode(JSON.stringify(test)).length>12000)break;
+          events.push(first.events.shift());
+        }
+        if(!first.events.length)queue.shift();
+        const data={rawTouch:true,tab,gesture:first.gesture,view:first.view,events};
+        try{
+          await api('/api/phone-control',{method:'POST',cache:'no-store',keepalive:true,
+            headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+        }catch{
+          // Unknown submission is never replayed; tell Android to release any
+          // contact it may have received, then allow the next deliberate press.
+          for(let i=queue.length-1;i>=0;i--)if(queue[i].gesture===first.gesture)queue.splice(i,1);
+          if(gesture===first.gesture){active.clear();gesture=view=position=null;}
+          try{await api('/api/phone-control',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({rawTouch:true,tab,gesture:first.gesture,view:first.view,
+              events:[{phase:'cancel',id:0,x:0,y:0,t:performance.now(),pressure:0}]})})}catch{}
+          notice('Android touch delivery interrupted. Try a new press.');
+        }
+      }
+    }finally{sending=false}
+  }
+  function cancel(){
+    if(!active.size)return;
+    push('cancel',null);
+    active.clear();gesture=view=position=null;
+  }
+  function down(e){
+    if(e.button!==0)return false;
+    if(!active.size){
+      const v=begin(),p=projection();
+      if(!v||!p||!p(e).inside)return false;
+      gesture=id();view=v;position=p;
+    }else if(!(projection()||position)?.(e)?.inside)return false;
+    if(active.has(e.pointerId))return false;
+    e.preventDefault();img.setPointerCapture(e.pointerId);
+    active.add(e.pointerId);push('down',e);
+    return true;
+  }
+  function move(e){
+    if(!active.has(e.pointerId))return false;
+    e.preventDefault();
+    const samples=e.getCoalescedEvents?.()||[];
+    for(const sample of samples.length?samples:[e])push('move',sample);
+    return true;
+  }
+  function up(e){
+    if(!active.has(e.pointerId))return false;
+    e.preventDefault();push('up',e);active.delete(e.pointerId);
+    if(!active.size)gesture=view=position=null;
+    return true;
+  }
+  window.addEventListener('pagehide',cancel);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancel()});
+  return {down,move,up,cancel,lost:e=>{if(active.has(e.pointerId))cancel()},active:()=>active.size>0};
+}
 let pendingPhone=false,phoneNotice='',noticeTimer;
 function phoneProgress(){
   const task=s.phoneTask,line=$('#phone-progress'),label=$('#phone-state'),stop=$('#phone-stop');
@@ -508,16 +596,21 @@ function ownerDisplay(api,state,point,notice){
   }
   document.addEventListener('visibilitychange',sync);
   window.addEventListener('pagehide',clear);
+  const raw=livePointerStream(img,api,tab,()=>state()?.handset?.rawTouch&&active===current()?active:null,notice);
   img.oncontextmenu=e=>e.preventDefault();
+  img.onpointermove=e=>raw.move(e);
   img.onpointerdown=e=>{
+    if(state()?.handset?.rawTouch){raw.down(e);return;}
     if(busy||!e.isPrimary||e.button!==0||!active||active!==current())return;
     const project=point(img),start=project?.(e);
     if(!start?.inside)return;
     img.setPointerCapture(e.pointerId);
     touch={view:active,id:e.pointerId,project,start,t:e.timeStamp,left:e.clientX,top:e.clientY};
   };
-  img.onpointercancel=img.onlostpointercapture=()=>{touch=null};
+  img.onpointercancel=e=>{raw.lost(e);touch=null};
+  img.onlostpointercapture=e=>{raw.lost(e);touch=null};
   img.onpointerup=async e=>{
+    if(raw.up(e))return;
     if(!touch||touch.id!==e.pointerId)return;
     const {view,project,start:{x,y},t,left,top}=touch;
     touch=null;
@@ -545,7 +638,8 @@ function refreshPhone(){
   const play=h?.apps?.includes('com.android.vending');
   $('#device-kind').textContent=h?[h.physical?'Device':h.device==='play'?'Emulator':'Android',play?'Play Store':'',h.internet?'Online':'Local'].filter(Boolean).join(' · '):'Offline';
   $('#manual').hidden=!manual;
-  $('#screen').classList.toggle('interactive',!!(manual&&!locked&&!h.sensitive&&!inRoom&&screenView===h.view));
+  $('#screen').classList.toggle('interactive',!!(manual&&!h.sensitive&&screenView&&
+    (h.rawTouch||(!locked&&!inRoom&&screenView===h.view))));
   $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':(h.device==='play'?(manual?'Connecting to Android…':'Take control to use this screen.'):'Private Android screen.')):'Waiting for the Android display';
   $('#phone-result').textContent=phoneNotice||(!manual?'':locked?'Waiting for Android…':
     h.sensitive?(h.device==='play'&&h.blocked!=='unavailable'?'Use the Android keyboard to sign in.':'Use Back or Home to leave this screen.'):h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
@@ -780,16 +874,22 @@ function phoneControls(){
     if(await control(target==='search'?'store':target,input))field.value='';
   };
   let touch;
+  const rawTab=Array.from(crypto.getRandomValues(new Uint8Array(24)),n=>n.toString(16).padStart(2,'0')).join('');
+  const raw=livePointerStream(img,api,rawTab,()=>s.paused&&s.handset?.rawTouch&&!s.handset.sensitive&&!img.hidden?screenView:null,notifyPhone);
   img.oncontextmenu=e=>e.preventDefault();
+  img.onpointermove=e=>raw.move(e);
   img.onpointerdown=e=>{
+    if(s.handset?.rawTouch){raw.down(e);return;}
     if(!e.isPrimary||e.button!==0||!img.classList.contains('interactive'))return;
     const point=displayPoint(img),start=point?.(e);
     if(!start?.inside)return;
     img.setPointerCapture(e.pointerId);
     touch={id:e.pointerId,view:screenView,point,start,t:e.timeStamp,left:e.clientX,top:e.clientY};
   };
-  img.onpointercancel=img.onlostpointercapture=()=>{touch=null};
+  img.onpointercancel=e=>{raw.lost(e);touch=null};
+  img.onlostpointercapture=e=>{raw.lost(e);touch=null};
   img.onpointerup=e=>{
+    if(raw.up(e))return;
     if(!touch||touch.id!==e.pointerId)return;
     const {view,point,start:{x,y},t,left,top}=touch;
     touch=null;

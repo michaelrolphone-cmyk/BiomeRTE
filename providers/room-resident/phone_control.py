@@ -502,6 +502,7 @@ def observation(data):
     return dict(package=name, view=view, surface=surface, device=device, blocked=blocked,
                 canCompose=data.get('canCompose') is True and device=='play' and not data.get('physical') and not sensitive,
                 canReplace=data.get('canReplace') is True and device=='play' and not data.get('physical'),
+                rawTouch=data.get('rawTouch') is True and device=='play' and not data.get('physical'),
                 apps=packages(data.get('apps', [])),
                 catalog=packages(data.get('catalog', [])), nodes=nodes, sensitive=sensitive,
                 internet=data.get('internet') is True, physical=data.get('physical') is True)

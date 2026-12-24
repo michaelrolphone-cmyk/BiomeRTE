@@ -27,6 +27,7 @@ import zipfile
 import bridge
 import handset
 import live_capture
+import raw_touch
 import physical
 
 HERE = Path(__file__).resolve().parent
@@ -471,9 +472,10 @@ def serve(phone, a, proc, stop):
         relay.token, relay.camera = phone.token, None
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
-            with phone.tunnel(relay.server_port), live_capture.session(phone,a) as ensure_stream, bridge.HandsetSession(phone.token,'play') as lifecycle:
+            with phone.tunnel(relay.server_port), live_capture.session(phone,a) as ensure_stream, bridge.HandsetSession(phone.token,'play') as lifecycle, raw_touch.Worker(phone,lifecycle,raw_touch.build(a.sdk,a.root/'touch')) as touch_worker:
                 selected(phone, a)
                 phone.lifecycle=lifecycle
+                phone.raw_worker=touch_worker
                 lifecycle.ensure()
                 phone.activate()
                 print("Play handset paired. Check Android in the room.", flush=True)

@@ -24,6 +24,7 @@ import appearance
 import motor
 import observation
 from owner_touch import OwnerTouch
+from owner_raw_touch import OwnerRawTouch
 import brain
 import resident_reset
 import performance
@@ -310,6 +311,7 @@ class Resident(LiveView):
         self.screen_view=None
         self.phone_ready=threading.Event()
         self.owner_touch=OwnerTouch()
+        self.owner_raw_touch=OwnerRawTouch()
         self.screen_at=self.eye_at=0
         self.eye_revision=None
         super().__init__(self)
@@ -905,6 +907,7 @@ class Handler(BaseHTTPRequestHandler):
                 session=uuid.uuid4().hex
                 with w.lock:
                     if not w.device.attach(session):return self.reply(409,{'error':'another handset is connected'})
+                    service.owner_raw_touch.attach(session)
                 try:
                     self.close_connection=True
                     self.send_response(200)
@@ -921,11 +924,22 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     with w.lock:
                         if w.handset_disconnected(session,time.time()):
+                            service.owner_raw_touch.disconnect(session)
                             service.screen=None
                             service.screen_view=None
                             service.screen_at=0
                             service.phone_ready.set()
                 return
+            if verb=='POST' and p=='/api/handset/raw-touch':
+                return self.reply(200,service.owner_raw_touch.take(self.data().get('sessionId')))
+            if verb=='POST' and p=='/api/handset/raw-touch-result':
+                result=self.data()
+                with w.lock:
+                    if result.get('sessionId')!=w.device.session:return self.reply(409)
+                    if w.s['paused']:
+                        w.device.result=('Android raw touch accepted' if result.get('ok') is True
+                                         else 'Android raw touch not accepted')
+                return self.reply()
             if verb=='POST' and p=='/api/owner-preview':
                 frame=self.body(4500000)
                 with w.lock:
@@ -1069,6 +1083,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.post_message(w,'owner',now)
             if verb=='POST' and p=='/api/phone-control':
                 action=self.data()
+                if action.get('rawTouch') is True:
+                    with w.lock:
+                        private=(service.owner_touch.tab==action.get('tab') and service.owner_touch.eligible(w,action.get('view')))
+                        service.owner_raw_touch.submit(w,action,private)
+                    return self.reply()
                 if action.get('ownerDisplay') is True:
                     with w.lock:
                         result=service.owner_touch.request(w,action)
@@ -1086,7 +1105,9 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     service.epoch+=1
                     w.pause(paused,now)
-                    if not paused:service.owner_touch.clear()
+                    if not paused:
+                        service.owner_touch.clear()
+                        service.owner_raw_touch.cancel()
                 return self.reply()
         return self.reply(403,{'error':'not allowed'})
     def do_GET(self):
