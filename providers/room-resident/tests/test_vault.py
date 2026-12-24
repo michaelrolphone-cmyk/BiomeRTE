@@ -213,10 +213,33 @@ class NotebookTests(unittest.TestCase):
                 raise ValueError('abort')
         self.assertFalse(self.v.search('bookshop'))
         self.assertEqual(self.v.stats()['pending'],0)
-        for links in ([100], [None], [True], '1', [2**80]):
-            with self.assertRaises(ValueError):
-                self.act('save',title='Bad',body='No partial data',links=links)
-        self.assertEqual(self.v.stats()['active'],0)
+        for i,links in enumerate(([100], [None], [True], '1', [2**80])):
+            result=self.act('save',title='Reference fixture '+str(i),body='Preserve complete note',links=links)
+            self.assertIn('unresolved reference',result)
+            note=self.v._get(i+1)
+            self.assertEqual(note['note'],'Preserve complete note')
+        self.assertEqual(self.v.stats()['active'],5)
+
+    def test_mixed_reference_namespaces_never_reject_body(self):
+        import resident_experience
+        with self.db:
+            resident_experience.initialize(self.db,{})
+            for step in range(12):resident_experience.put(self.db,dict(action='fixture',step=step))
+        for n in range(10):self.act('save',title='Note '+str(n),body='Data '+str(n))
+        body='Original memory, all characters retained.'
+        result=self.act('save',title='Mixed links',body=body,links=[1,11,12,999999],experienceRefs=[2])
+        note=self.v._get(11)
+        self.assertEqual(note['note'],body)
+        self.assertEqual([r['id'] for r in note['links']],[1])
+        self.assertEqual(note['experienceRefs'],[2,11,12])
+        self.assertEqual(note['unresolvedRefs'][0]['value'],999999)
+        self.assertIn('resolved 2 reference',result)
+        self.act('revise',id=note['id'],body=body+' Updated.',links=list(range(1,11)))
+        revised=self.v._get(note['id'],-1)
+        self.assertEqual(len(revised['links']),10)
+        self.assertEqual(revised['experienceRefs'],[2,11,12])
+        self.act('revise',id=note['id'],body=body,links=[9999999])
+        self.assertEqual(len(self.v._get(note['id'],-1)['links']),10)
 
     def test_legacy_migration_is_once_and_never_resurrects_archived_notes(self):
         p=self.path.with_name('previous.db')

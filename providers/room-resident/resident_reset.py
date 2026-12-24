@@ -12,7 +12,7 @@ import traceback
 # Reset saved knowledge, not trained skills or the physical world.
 CATEGORIES = ('notes', 'conversation', 'thoughts', 'logs', 'context')
 NOTE_TABLES = ('app_guides', 'memories', 'vault_links', 'vault_files',
-               'vault_retired', 'vault_fts', 'vault_notes')
+               'vault_retired', 'vault_fts', 'vault_unresolved_refs', 'vault_notes')
 TABLES = NOTE_TABLES + ('messages', 'journal', 'receipts')
 THOUGHT_KEYS = ('lastStarted', 'lastOutcome', 'lastRoomOutcome', 'phoneTask', 'photoSource',
                 'pendingReview', 'residentMind', 'residentSubmissionHistory', 'residentPendingAndroid',
