@@ -141,7 +141,21 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .tabs{container-type:inline-size;overflow-x:auto;flex:none}
 .tabs button{flex:none;font-size:clamp(12px,3.85cqi,14px);padding:10px clamp(4px,1.6cqi,8px)}
 #roll{flex:1;min-height:0;overscroll-behavior:contain;overflow:auto;container-type:inline-size;padding:0 15px max(12px,env(safe-area-inset-bottom))}
-#roll-head,#media-top,#media-caption{display:flex;align-items:center;gap:10px;justify-content:space-between}
+#roll-head,#media-top{display:flex;align-items:center;gap:10px;justify-content:space-between}
+#media-caption{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere}
+#media-caption>div{flex:1 0 100%;min-width:0}
+#media-caption>button,#media-caption>a{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#media-lora-label{display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;min-width:0}
+#media-lora{min-width:0;max-width:100%}
+#media-bottom{min-width:0;max-height:60%;overflow-y:auto;overscroll-behavior:contain}
+#media-top>div{min-width:0;overflow-wrap:anywhere}
+@media(max-width:780px){
+  #media-caption{gap:8px;align-items:stretch}
+  #media-caption>div,#media-lora-label,#media-transform,#media-transform-result{flex:1 0 100%}
+  #media-lora-label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+  #media-lora{width:100%}
+  #media-caption>button,#media-caption>a{text-align:center}
+}
 #roll-head{padding:13px 0 10px;border-bottom:1px solid var(--line)}
 #roll-title,#media-title{font:normal 24px/1.2 Georgia,serif;color:#ffe0ba;letter-spacing:-.45px;margin:0}
 #roll-refresh,#media-close{flex:none;padding:0;width:40px;height:40px;font-size:21px}
