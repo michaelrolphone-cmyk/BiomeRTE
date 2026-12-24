@@ -607,6 +607,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.data()!={}:raise ValueError('Invalid capture deletion')
                 with w.db:deleted=roll.delete_capture(w.db,uid)
                 if not deleted:return self.reply(404,dict(error='Capture not found'))
+                import auto_media_pipeline
+                auto_media_pipeline.stop_source(w.db,self.server.resident.data,uid)
                 roll.cleanup_cancelled(w,self.server.resident.data,uid)
                 self.server.resident.photo_jobs.remove_result(uid)
                 return self.reply(200,dict(id=uid,status='deleted'))
@@ -630,7 +632,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,row[0],'image/jpeg') if row and row[0] else self.reply(404)
             if verb=='POST' and part=='retry':
                 if self.data()!={}:raise ValueError('Invalid retry')
-                with w.db:roll.retry(w.db,uid)
+                import auto_media_pipeline
+                with w.db:
+                    if not auto_media_pipeline.retry(w.db,self.server.resident.data,uid):roll.retry(w.db,uid)
                 return self.reply()
             if verb!='GET':return self.reply(403)
             if not part:
@@ -1132,7 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
                     from mflux_jobs import Jobs,ACTIVE
                     trainer=Jobs(service.data)
                     training=[trainer.describe(j) for j in trainer._records() if j["kind"]=="train" and (j["status"] in ACTIVE or j.get("checkpointTest"))]
-                    return self.reply(200,dict(items=items,transforms=[j for j in jobs if j["status"] in ACTIVE],training=training,blenderPaused=studio.owner_render_paused(service.data)))
+                    return self.reply(200,dict(items=items,transforms=[j for j in jobs if j["status"] in ACTIVE],training=training,blenderPaused=studio.owner_render_paused(service.data),capturePipeline=__import__('auto_media_pipeline').settings(w.db)))
                 return self.reply(200,items)
             match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|retry|cancel|delete|prompt|prioritize))?',p)
             if match:return self.media(w,*match.groups(),verb)

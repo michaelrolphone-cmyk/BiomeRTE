@@ -65,6 +65,8 @@ def recording_recipe(record,interrupted=False):
 
 
 def init(db):
+    import auto_media_pipeline
+    auto_media_pipeline.init(db)
     # One pending Android command per world. Persist its exact JPEG with
     # issue so retries after a service restart see the same scene.
     db.execute("CREATE TABLE IF NOT EXISTS shutter(id TEXT PRIMARY KEY, image BLOB NOT NULL)")
@@ -77,6 +79,8 @@ def init(db):
 
 
 def enqueue(db, uid, when, recipe):
+    import auto_media_pipeline
+    recipe=auto_media_pipeline.prepare(db,uid,recipe)
     db.execute("INSERT INTO renders(id,created,recipe,status) VALUES(?,?,?,'queued')",
                (uid,when,json.dumps(recipe,allow_nan=False,separators=(',',':'))))
 
@@ -87,7 +91,7 @@ def describe(row):
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','checkpointTrain','checkpointSteps','generationPrompt','rawOnly','depthSource','controlsUsed','faceCount') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','checkpointTrain','checkpointSteps','generationPrompt','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineError','pipelineFinal') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
@@ -98,16 +102,19 @@ def synced_filename(db,selection):
     match=re.fullmatch(r'([a-f0-9]{32})(?:\.(jpg|mp4))?',selection)
     if not match:
         raise ValueError('Choose an exact synced capture ID or filename')
-    rows=db.execute("SELECT id,recipe FROM renders WHERE id=? AND status='ready' AND phone=1",(match[1],)).fetchall()
-    if len(rows)!=1:
+    row=db.execute("SELECT id,recipe,status,phone FROM renders WHERE id=?",(match[1],)).fetchone()
+    if row and json.loads(row['recipe']).get('autoPipelineJob'):
+        final=json.loads(row['recipe'])['autoPipelineJob']
+        row=db.execute("SELECT id,recipe,status,phone FROM renders WHERE id=?",(final,)).fetchone()
+    if not row or row['status']!='ready' or not row['phone']:
         raise ValueError('That exact capture is not synced to the phone')
-    kind=json.loads(rows[0]['recipe'])['kind']
+    kind=json.loads(row['recipe'])['kind']
     if kind not in CAPTURES:
         raise ValueError('Capture is not a photo or video')
     ext='mp4' if kind=='video' else 'jpg'
     if match[2] and match[2]!=ext:
         raise ValueError('That capture has a different actual file type')
-    return rows[0]['id']+'.'+ext
+    return row['id']+'.'+ext
 
 
 def items(db,uid=None):
@@ -183,13 +190,16 @@ def progress(db,data,items):
 
 def resident_pending(db):
     """All unfinished captures, including rendered items awaiting phone delivery."""
-    rows=db.execute("""SELECT * FROM renders WHERE status!='cancelled' AND (status!='ready' OR phone=0)
-                       ORDER BY created,rowid""")
+    rows=db.execute("""SELECT r.* FROM renders r WHERE r.status!='cancelled' AND (r.status!='ready' OR r.phone=0)
+                          AND NOT EXISTS (SELECT 1 FROM renders f WHERE f.id=json_extract(r.recipe,'$.autoPipelineJob') AND f.status='ready')
+                       ORDER BY r.created,r.rowid""")
     items=_queue_positions(db,[describe(row) for row in rows])
     result=[]
     for item in items:
         fact={k:item[k] for k in ('id','kind','lens','status','frames','fps','width','height','queuePosition') if k in item}
         fact.update(capturedAt=item['created'],framesCompleted=item['completed'],syncedToPhone=item['phone'])
+        if item.get('autoPipelineJob') and item['status']=='ready':
+            fact.update(status='final inference failed' if item.get('autoPipelineError') else 'final inference pending',finalCaptureId=item['autoPipelineJob'])
         if item['kind']=='video':fact['durationSeconds']=item['frames']/item['fps']
         result.append(fact)
     return result
@@ -299,6 +309,10 @@ def thread(db,rows):
                           WHERE messages.id=? AND renders.status!='cancelled'""",(msg['id'],)).fetchone()
         if row:
             item=describe(row)
+            if item.get('autoPipelineJob'):
+                final=items(db,item['autoPipelineJob'])
+                if final and final['status']=='ready':item=final
+                elif item['status']=='ready':item=dict(item,status='converting')
             msg.update(mediaId=item['id'],kind=item['kind'],quality=item['status'])
     return rows
 

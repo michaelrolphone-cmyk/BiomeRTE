@@ -149,6 +149,11 @@ class PhotoJobs(Jobs):
             raw=db.execute("SELECT image IS NOT NULL AND length(image)>0 FROM photos WHERE id=?",(item["id"],)).fetchone()
             item["preRender"]=bool(item["kind"]=="photo" and item.get("variant")!="photorealistic" and not item.get('rawOnly') and raw and raw[0])
             item["transformJobs"]=source_jobs.get(item["id"],[])
+            if item.get("autoPipelineJob") and item["status"]=="ready":
+                auto=next((j for j in item["transformJobs"] if j["id"]==item["autoPipelineJob"]),None)
+                item["pipelineStage"]=auto["status"] if auto else "failed" if item.get("autoPipelineError") else "queued"
+                if auto and auto.get("error"):item["autoPipelineError"]=auto["error"]
+                if auto and auto.get("resultId"):item["finalCaptureId"]=auto["resultId"]
             if item.get("variant")=="photorealistic" and item.get("sourceVariant")=="rendered" and item.get("sourceCaptureId"):
                 source=roll.items(db,item.get("sourceCaptureId"))
                 if source and source.get("renderSamples"):item["renderSamples"]=source["renderSamples"]
@@ -227,15 +232,15 @@ class PhotoJobs(Jobs):
         ratio=item["width"]/item["height"];width,height=(576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
         now=time.time()
         selection=self.external_loras.selection(spec.get("importedLoras"))
-        spec_fields=dict(importedLoras=selection,transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        spec_fields=dict(importedLoras=selection,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if any(job.get(k,[] if k=="importedLoras" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
+                if any(job.get(k,[] if k=="importedLoras" else False if k=="autoPipeline" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else None)==v for k,v in spec_fields.items()):return job
+                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else False if k=="autoPipeline" else None)==v for k,v in spec_fields.items()):return job
             path.mkdir(mode=0o700)
             try:
                 plan=db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0]
@@ -278,11 +283,11 @@ class PhotoJobs(Jobs):
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,use_controls,depth_strength,pose_strength,selection):
+                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),bool(job.get("autoPipeline")))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,use_controls,depth_strength,pose_strength,selection,bool(spec.get("autoPipeline",False))):
                     raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]))==(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,use_controls,depth_strength,pose_strength,selection):return job
+                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),bool(job.get("autoPipeline")))==(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,use_controls,depth_strength,pose_strength,selection,bool(spec.get("autoPipeline",False))):return job
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
             if variant=="raw":
@@ -325,7 +330,7 @@ class PhotoJobs(Jobs):
                 now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
-                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,created=now,updated=now,status="queued",
+                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,created=now,updated=now,status="queued",
                     stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Checkpoint {checkpoint_target} selected; waiting for safe training handoff" if requested is not None else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
@@ -435,7 +440,7 @@ def publish(jobs,job):
     pp.replace(poster);mp.replace(master)
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
-                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces
@@ -489,8 +494,14 @@ def worker(data,mode="normal"):
                 publish(jobs,job)
             except Stopped:
                 jobs.change(key,status="stopped",stage="Transform stopped; original capture kept")
+                if job.get('autoPipeline'):
+                    import auto_media_pipeline
+                    auto_media_pipeline.record_failure(jobs.data,job,'Final inference stopped')
             except Exception as e:
                 jobs.change(key,status="failed",stage="Transform failed; original capture kept",error=f"{type(e).__name__}: {e}")
+                if job.get('autoPipeline'):
+                    import auto_media_pipeline
+                    auto_media_pipeline.record_failure(jobs.data,job,f'{type(e).__name__}: {e}')
             finally:
                 if job.get("checkpointTrain"):
                     trainer=Jobs(jobs.data)

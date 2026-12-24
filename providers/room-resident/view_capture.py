@@ -113,7 +113,8 @@ def accept(world,data,spec):
         if not queued:(folder/"master.jpg").replace(root/(key+".jpg"))
         (folder/"poster.jpg").replace(root/(key+".poster.jpg"))
         world.db.execute("INSERT INTO photos(id,image,source) VALUES(?,?,?)",(key,jpeg,"owner-view"))
-        world.db.execute("INSERT INTO renders(id,created,recipe,status,completed) VALUES(?,?,?,?,?)",(key,row["created"],json.dumps(plan,allow_nan=False),'queued' if queued else 'ready',0 if queued else 1))
+        if queued:roll.enqueue(world.db,key,row["created"],plan)
+        else:world.db.execute("INSERT INTO renders(id,created,recipe,status,completed) VALUES(?,?,?,?,?)",(key,row["created"],json.dumps(plan,allow_nan=False),'ready',1))
         world.db.execute("UPDATE owner_view_captures SET status='ready',error=? WHERE id=?",(str(spec.get('renderError') or ''),key))
     import shutil
     shutil.rmtree(folder,ignore_errors=True)

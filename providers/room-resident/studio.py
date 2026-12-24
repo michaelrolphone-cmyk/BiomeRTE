@@ -443,6 +443,9 @@ def worker(world,data,stop,busy=None):
             if defer():
                 stop.wait(1)
                 continue
+            import auto_media_pipeline
+            if auto_media_pipeline.queue_ready(world,data):
+                continue
             with world.lock,world.db:
                 row=claim(world)
                 if row:world.active_render_id=row["id"]
@@ -460,6 +463,7 @@ def sync_album(world,data,stop):
         with world.lock,world.db:
             if world.s.get('paused') or (world.device.current(time.time()) or {}).get('device')!='play':continue
             row=world.db.execute("""SELECT * FROM renders WHERE status='ready' AND phone=0 AND next_copy<=?
+                                     AND json_extract(recipe,'$.autoPipelineJob') IS NULL
                                      ORDER BY created LIMIT 1""",(time.time(),)).fetchone()
             if not row:continue
             world.db.execute('UPDATE renders SET next_copy=? WHERE id=?',(time.time()+300,row['id']))

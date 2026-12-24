@@ -1828,6 +1828,10 @@ class World:
             if getattr(self,'autonomous_resident',False) and latest and self.db.execute('SELECT 1 FROM photos WHERE id=?',(latest,)).fetchone():
                 p['roomAttachment']={'id':latest,'meaning':'This exact existing Room capture may be attached to a private message.'}
             media=roll.items(self.db,latest) if latest else None
+            if media and media.get('autoPipelineJob'):
+                final=roll.items(self.db,media['autoPipelineJob'])
+                if final and final['status']=='ready':media=final
+                elif media['status']=='ready':media=dict(media,status='final inference failed' if media.get('autoPipelineError') else 'final inference pending')
             if media:
                 p['latestMedia']={k:media[k] for k in ('id','created','kind','lens','status','phone','completed','frames','fps')}
             can_compose=bool(ui and ui.get('canCompose'))
@@ -1837,7 +1841,7 @@ class World:
                 ready=self.db.execute("SELECT id,created,recipe FROM renders WHERE status='ready' AND phone=1 ORDER BY created DESC").fetchall()
                 p['mediaCatalog']={'supportedEditorPackages':[name for name in ui.get('apps',[]) if name in tiktok.nav.TIKTOK] if can_compose else [],
                     'syncedFiles':[dict(file=row['id']+('.mp4' if json.loads(row['recipe'])['kind']=='video' else '.jpg'),
-                                        capturedAt=row['created'],lens=json.loads(row['recipe']).get('lens')) for row in ready],
+                                        capturedAt=row['created'],lens=json.loads(row['recipe']).get('lens'),**({'sourceCaptureId':json.loads(row['recipe'])['sourceCaptureId']} if json.loads(row['recipe']).get('pipelineFinal') else {})) for row in ready],
                     'pendingCaptures':roll.resident_pending(self.db),
                     'meaning':'A capture has been recorded at capturedAt; pendingCaptures shows actual render/delivery progress, not a new request. queuePosition is the renderer queue order. Synced files are available to the supported editor when Android is connected; neither rendering nor syncing means published.'}
 
