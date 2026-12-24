@@ -163,7 +163,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     v.source=s;v.title.textContent=s.name;v.state.textContent='Frame extraction: '+uploadProgress(s);
     if(!v.contextPending&&!v.contextDirty&&v.contextEpoch<=requestEpoch&&document.activeElement!==v.context){v.contextSaved=s.captionContext||'';v.context.value=v.contextSaved;v.contextState.textContent=v.contextSaved?'Saved on Mac ('+v.contextSaved.length+' characters)':'No video context saved'}
     const job=s.captionJob,describing=job&&['queued','running'].includes(job.status),paused=job&&job.status==='paused';
-    v.jobStatus=job?.status;v.jobPriority=!!job?.priority;
+    v.jobStatus=job?.status;v.jobPriority=!!job?.priority&&!!(describing||paused);
     const selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>f.caption.trim()).length,blank=selected.length-filled;
     const pending=new Set((job?.pending||[]).map(f=>f.index)),processing=selected.filter(f=>!f.caption.trim()&&f.index===job?.current).length,queued=selected.filter(f=>!f.caption.trim()&&pending.has(f.index)&&f.index!==job?.current).length,unqueued=Math.max(0,blank-queued-processing);
     const errors=(job?.errors||[]).filter(x=>selected.some(f=>f.index===x.index&&!f.caption.trim())&&!pending.has(x.index));
@@ -180,7 +180,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     if(paused)run=job.current!==undefined?'Pause requested; finishing '+frame:'Paused — no new captions will start';
     else if(describing)run=draining?'Priority on: finishing '+residentActive+' resident inference'+(residentActive===1?'':'s')+' before captioning':captionActive?'Caption inference active for '+frame:waiting['training-caption']?'Waiting for available model capacity for '+frame:'Preparing '+frame+' for model admission';
     v.progress.hidden=s.status!=='ready';
-    v.progress.textContent=filled+' of '+selected.length+' selected captions saved · '+processing+' current · '+queued+' queued · '+unqueued+' blank, not queued. '+run+'. '+(v.jobPriority?'Caption priority ON. ':'Normal inference sharing. ')+(errors.length?errors.length+' missing caption(s) need retry.':'');
+    v.progress.textContent=filled+' of '+selected.length+' selected captions saved · '+processing+' current · '+queued+' queued · '+unqueued+' blank, not queued. '+run+'. '+(v.jobPriority?(paused&&job.current===undefined?'Caption priority selected; inactive while paused. ':'Caption priority ON. '):'Normal inference sharing. ')+(errors.length?errors.length+' missing caption(s) need retry.':'');
     const present=new Set();
     for(const f of s.frames||[]){
       present.add(f.index);
