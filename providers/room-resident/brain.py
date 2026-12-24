@@ -305,8 +305,11 @@ def _infer(body,headers,guide,context,kind,service,attachments=(),*,prepared=Fal
             # background sensors. Leave headroom for the closing JSON delimiter.
             body['max_tokens']=max(256,body['max_tokens'])
             awareness+=' Return one JSON object. Make condition a single observable requirement in at most 16 words. No rationale.'
-        body['messages']=[dict(role='system',content=guide+awareness),
-                          dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
+        if kind=='resident_decision':
+            body,context=resident_wire(body,guide,context,attachments)
+        else:
+            body['messages']=[dict(role='system',content=guide+awareness),
+                              dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
         if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
             body=_compact_decision(body)
         elif kind in ('plan','preflight') and isinstance(context.get('device'),dict):
@@ -2137,8 +2140,10 @@ def resident_wire(body,guide,context,content):
         context['outfitDescription']=performance.wardrobe_description(context['outfit'])
     context.setdefault('clothingFit',dict(status='unavailable'))
     context.setdefault('hairFit',dict(status='unavailable'))
-    text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
-    body['messages']=[dict(role='system',content=guide),
+    from resident_context_data import wire_correspondence
+    turns,projection=wire_correspondence(context)
+    text=json.dumps(projection,ensure_ascii=False,separators=(',',':'))
+    body['messages']=[dict(role='system',content=guide),*turns,
                       dict(role='user',content=[dict(type='text',text=text),*content] if content else text)]
     return body,context
 

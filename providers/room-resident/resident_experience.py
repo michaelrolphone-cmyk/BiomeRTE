@@ -37,7 +37,7 @@ def initialize(db,state,path=None):
                     return json.loads(v)
                 for ident,started,elapsed,error,req,rsp in db.execute("SELECT id,started,elapsed,error,request,response FROM model_calls WHERE started>=? AND elapsed IS NOT NULL ORDER BY id",(marker.stat().st_mtime,)):
                     try:
-                        user=decode(req)['messages'][1]['content'];obs=decode(user if isinstance(user,str) else user[0]['text'])
+                        user=decode(req)['messages'][-1]['content'];obs=decode(user if isinstance(user,str) else user[0]['text'])
                         raw=decode(rsp)['choices'][0]['message']['content'];answer=decode(raw)
                         decision=answer.get('operation',answer)
                         receipt=(obs.get('androidOperation') or {}).get('lastReceipt')

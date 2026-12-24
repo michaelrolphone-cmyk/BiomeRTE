@@ -55,6 +55,35 @@ def correspondence(o):
         if not rows and k in ('inputEvents','ownerInputHistory','roomTurnMessages'):o.pop(k,None)
     o['roomCorrespondence']=ROOM_CHANNEL.copy()
 
+def wire_correspondence(context):
+    """Native chat roles carry real private Room turns once, while world facts stay data."""
+    projection=dict(context)
+    history={}
+    labels={'resident':('assistant','Sophia (self)'),
+            'owner':('user','Room owner'),
+            'coach':('user','Routine Coach')}
+    for key in ('incomingMessages','conversation','inputEvents','ownerInputHistory','roomTurnMessages'):
+        source=context.get(key)
+        if not isinstance(source,list):continue
+        metadata=[]
+        for row in source:
+            if not isinstance(row,dict):
+                metadata.append(row);continue
+            ident=row.get('id');sender=row.get('from');body=row.get('text')
+            if (row.get('channel')=='room' and type(ident) is int and sender in labels and isinstance(body,str)):
+                if ident not in history:
+                    role,label=labels[sender]
+                    history[ident]={'role':role,'content':f'Room message #{ident} — {label}:\n{body}'}
+                metadata.append({k:v for k,v in row.items() if k!='text'})
+            else:
+                # Unattributed or non-Room observations never become a human turn.
+                metadata.append(row.copy())
+        projection[key]=metadata
+    if history:
+        projection['observationSource']='Current world observation and message metadata; not a message spoken by a participant.'
+    return [history[i] for i in sorted(history)],projection
+
+
 def request_projection(view,depth):
     """Keep current request and raw source IDs, distinguish older model interpretations."""
     r=dict(view)

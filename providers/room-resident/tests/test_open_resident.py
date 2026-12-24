@@ -142,11 +142,14 @@ class OpenResident(unittest.TestCase):
         with patch.object(brain,'_complete',return_value=dict(action='walk',target='bed',intent='Rest',text='')) as infer:
             brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
         body=infer.call_args.args[0]
-        content=body['messages'][1]['content']
+        content=body['messages'][-1]['content']
         if isinstance(content,list):content=content[0]['text']
-        received=json.loads(content)['incomingMessages']
-        self.assertEqual([{k:m[k] for k in ('id','from','text','time')} for m in received],o['incomingMessages'])
-        self.assertTrue(all(m['channel']=='room' for m in received))
+        metadata=json.loads(content)['incomingMessages']
+        self.assertEqual([m['id'] for m in metadata],[m['id'] for m in o['incomingMessages']])
+        self.assertTrue(all(m['channel']=='room' and 'text' not in m for m in metadata))
+        received=o['incomingMessages']
+        self.assertEqual([m['role'] for m in body['messages'][1:-1]],['user','user'])
+        self.assertEqual([m['content'].split('\n',1)[1] for m in body['messages'][1:-1]],[m['text'] for m in received])
         self.assertEqual(self.w.s['readThrough'],0)
         with self.w.db:
             self.w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','Arrived later',?)",(self.now,))
