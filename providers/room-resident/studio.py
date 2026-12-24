@@ -371,9 +371,25 @@ class RenderStop:
         return self.stop.is_set()
 
 
+def owner_render_paused(data):
+    """Explicit owner pause, optionally scoped to an existing local training job."""
+    marker=roll.gallery(data)/".owner-render-pause.json"
+    if not marker.is_file():return False
+    try:
+        pause=json.loads(marker.read_text());key=pause.get("untilTrainingJob")
+        if not key:return True
+        from mflux_jobs import Jobs
+        state=Jobs(data).read(key)
+        # A checkpoint preview is a temporary training handoff, not completion.
+        return state["status"] in ("queued","waiting","running") or bool(state.get("checkpointTest"))
+    except (OSError,ValueError,KeyError):return True
+
+
 def worker(world,data,stop,busy=None):
     folder=roll.gallery(data)
     folder.mkdir(mode=0o700,exist_ok=True)
+    def defer(*,running=False):
+        return owner_render_paused(data) or bool(busy and busy(running=running))
     with (folder/'.worker').open('a') as lock:
         while not stop.is_set():
             try:
@@ -383,9 +399,9 @@ def worker(world,data,stop,busy=None):
         if stop.is_set():return
         with world.lock,world.db:
             world.db.execute("UPDATE renders SET status='queued',attempt=attempt+1 WHERE status='rendering'")
-        render_stop=RenderStop(stop,busy) if busy else stop
+        render_stop=RenderStop(stop,defer)
         while not stop.is_set():
-            if busy and busy():
+            if defer():
                 stop.wait(1)
                 continue
             with world.lock,world.db:row=claim(world)
