@@ -247,6 +247,19 @@
   <label>Optional trigger word <input id="training-trigger" placeholder="Unique training trigger"></label>
   <button id="training-prepare" type="button">Prepare selected dataset</button>
   <p id="training-dataset" role="status"></p>
+  <section class="training-run-panel">
+    <h3>Train a LoRA adapter</h3>
+    <p>Training uses cached Z-Image Turbo 4-bit on the Mac. A required training adapter may download on first use. The resident's running inferences finish first; the model then yields memory for training and resumes afterward.</p>
+    <label>Prepared dataset <select id="training-dataset-select"></select></label>
+    <label>Training epochs <input id="training-epochs" type="number" min="1" value="10"></label>
+    <label>LoRA rank <input id="training-rank" type="number" min="1" value="16"></label>
+    <label>Maximum image dimension (pixels) <input id="training-resolution" type="number" min="16" value="768"></label>
+    <label>Learning rate <input id="training-learning-rate" type="number" min="0.00000001" step="any" value="0.0001"></label>
+    <p id="training-estimate"></p>
+    <button id="training-run-start" type="button">Train LoRA from selected prepared dataset</button>
+    <p id="training-run-feedback" role="status"></p>
+    <div id="training-runs"></div>
+  </section>
 </section>
 <section id="memory" aria-label="Her private memory" hidden>
   <div class="note-header">

@@ -4,6 +4,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 class Element {
   constructor(tag){this.tagName=tag.toUpperCase();this.children=[];this.parent=null;this.style={};this.textContent='';this.className='';this.classList={toggle:(key,value)=>{this[key]=value}}}
   append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n)}}
+  replaceChildren(...nodes){for(const n of this.children)n.parent=null;this.children=[];this.append(...nodes)}
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);this.parent=null}
   get isConnected(){return this.parent!==null||this===root}
   setAttribute(){}
@@ -11,17 +12,18 @@ class Element {
   walk(){return this.children.flatMap(n=>[n,...n.walk()])}
 }
 const root=new Element('root'),ids={};
-for(const name of ['training-sources','training-status','training-upload','training-files','training-count','training-trigger','training-refresh','training-prepare','training-dataset']){ids['#'+name]=new Element('div');root.append(ids['#'+name])}
-ids['#training-upload'].append(new Element('button'));
+for(const name of ['training-sources','training-status','training-upload','training-files','training-count','training-trigger','training-refresh','training-prepare','training-dataset','training-dataset-select','training-run-start','training-run-feedback','training-runs','training-estimate','training-epochs','training-rank','training-resolution','training-learning-rate']){ids['#'+name]=new Element('div');root.append(ids['#'+name])}
+ids['#training-upload'].append(new Element('button'));ids['#training-epochs'].value='10';ids['#training-rank'].value='16';ids['#training-resolution'].value='768';ids['#training-learning-rate'].value='0.0001';
 globalThis.document={querySelector:q=>ids[q],createElement:t=>new Element(t),activeElement:null};
 globalThis.Image=class {async decode(){}};
 globalThis.setInterval=()=>1;globalThis.clearInterval=()=>{};
-const state={sources:[{id:'source',status:'ready',name:'video',frames:[0,1,2].map(index=>({index,seconds:index+1,sharpness:10,selected:true,caption:'',rotation:0}))}],datasets:[],chunkBytes:32768};
+const state={sources:[{id:'source',status:'ready',name:'video',frames:[0,1,2].map(index=>({index,seconds:index+1,sharpness:10,selected:true,caption:'',rotation:0}))}],datasets:[{id:'prepared',count:3,trigger:'fixture',preparedAt:1}],runs:[],chunkBytes:32768};
 const requests=[],fetches=[],pending=[];
 function response(body){return {json:async()=>structuredClone(body),blob:async()=>new Blob(['preview'])}}
 async function api(path,opts){
  if(path==='/api/training')return response(state);
  if(path.includes('/preview/')){fetches.push(path);return response({})}
+ if(path==='/api/training/train'){const data=JSON.parse(opts.body);assert.equal(data.dataset,'prepared');assert.equal(data.epochs,10);assert.equal(data.rank,16);assert.equal(data.resolution,768);const job={id:data.requestId,images:3,totalSteps:30,settings:data,status:'queued',stage:'Queued',stepsCompleted:0};state.runs.push(job);return response(job)}
  if(path.includes('/caption-control/')){const src=state.sources[0],paused=JSON.parse(opts.body).paused;src.captionJob={status:paused?'paused':'running',completed:9,skipped:1,errors:[],total:20,pending:src.frames.filter(f=>f.selected&&!f.caption).map(f=>({index:f.index,rotation:f.rotation}))};return response(src.captionJob)}
  if(path.includes('/caption-priority/')){state.sources[0].captionJob.priority=JSON.parse(opts.body).enabled;return response(state.sources[0].captionJob)}
  if(path.includes('/context/')){const context=JSON.parse(opts.body).context;state.sources[0].captionContext=context;return response({context})}
@@ -53,4 +55,5 @@ assert.equal(fetches.filter(p=>p.endsWith('/2')).length,1);
 const contextField=list.walk().find(x=>x.className==='training-context');contextField.value='A neutral test scene';contextField.oninput();assert.equal(state.sources[0].captionContext,undefined);const saveButton=list.walk().find(x=>x.textContent==='Save video context');await saveButton.onclick();assert.equal(state.sources[0].captionContext,'A neutral test scene');assert(list.walk().some(x=>x.textContent.includes('Saved on Mac (20 characters)')));
 const clear=cards[2].walk().find(x=>x.textContent==='Clear this caption');clear.onclick();assert.equal(cards[2].querySelector('textarea').value,'');await wait(5);pending.shift()();await wait(5);assert.equal(state.sources[0].frames[2].caption,'');
 state.sources[0].captionJob={status:'running',completed:9,skipped:0,errors:[],total:20,current:1,pending:[{index:1}]};ids['#training-refresh'].onclick();await wait(5);assert(list.walk().some(x=>x.textContent.includes('0 of 3 selected captions saved')&&x.textContent.includes('2 blank, not queued')));const update=list.walk().find(x=>x.textContent.startsWith('Update caption queue from'));await update.onclick();assert.equal(state.sources[0].captionJob.pending.length,3);assert(list.walk().some(x=>x.textContent.includes('Caption queue updated')));const pause=list.walk().find(x=>x.textContent==='Pause after current caption');await pause.onclick();assert.equal(state.sources[0].captionJob.status,'paused');assert(list.walk().some(x=>x.textContent.includes('Paused. No new captions')));const resumed=list.walk().find(x=>x.textContent.startsWith('Resume captioning'));await resumed.onclick();assert.equal(state.sources[0].captionJob.status,'running');const priority=list.walk().find(x=>x.textContent==='Prioritize caption inference');await priority.onclick();assert.equal(state.sources[0].captionJob.priority,true);assert(list.walk().some(x=>x.textContent==='Restore normal resident inference'));budget={active:{1:{}}};ids['#training-refresh'].onclick();await wait(5);assert(list.walk().some(x=>x.textContent.includes('finishing 1 resident inference')));budget={active:{'training-caption':{}}};ids['#training-refresh'].onclick();await wait(5);assert(list.walk().some(x=>x.textContent.includes('Caption inference active')));const retry=list.walk().find(x=>x.textContent.startsWith('Replace sampled frames'));globalThis.confirm=()=>false;await retry.onclick();assert(list.walk().some(x=>x.textContent.includes('Frame extraction cancelled')));assert.equal(list.walk().filter(x=>x.className==='training-frame')[0],cards[0]);state.sources[0].captionJob={status:'complete',priority:true,completed:3,pending:[],errors:[],total:3,skipped:0};state.sources[0].frames.forEach(x=>x.caption='complete');budget={active:{1:{}}};ids['#training-refresh'].onclick();await wait(5);assert(list.walk().some(x=>x.textContent.includes('3 of 3 selected captions saved')&&x.textContent.includes('Normal inference sharing')));
+await ids['#training-run-start'].onclick();assert.equal(state.runs[0].totalSteps,30);assert(ids['#training-run-feedback'].textContent.includes('Training request saved'));assert(ids['#training-runs'].walk().some(x=>x.textContent==='Stop this training run'));
 console.log('PASS rapid independent rotations, immediate CSS, coalesced saves, in-place caption progress, untouched previews');

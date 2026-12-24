@@ -76,7 +76,7 @@ class TrainingLibrary:
     def listing(self):
         with self.lock:
             return dict(sources=[r for _,r in self._records()],chunkBytes=CHUNK,
-                        datasets=[json.loads(p.read_text()) for p in sorted(self.datasets.glob('*/manifest.json'))])
+                        datasets=[dict(json.loads(p.read_text()),preparedAt=p.stat().st_mtime) for p in sorted(self.datasets.glob('*/manifest.json'),key=lambda v:v.stat().st_mtime)])
 
     def start(self,spec):
         name=spec.get('name'); fingerprint=spec.get('fingerprint')

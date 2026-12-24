@@ -137,5 +137,17 @@ class TrainingTransport(unittest.TestCase):
             self.assertEqual(len(list(p.glob('*.jpg'))),dataset['count'])
             self.assertEqual(len(list(p.glob('*.txt'))),dataset['count'])
             self.assertTrue(any(f.read_text()=='fixture, blue test pattern' for f in p.glob('*.txt')))
+            # The prepared synthetic dataset has reviewed captions; use an exact
+            # new job receipt and a stubbed worker so no real training runs.
+            # Fill the remaining selected blank fixtures in other source, if any.
+            self.assertTrue(all(item['caption'].strip() for item in dataset['frames']))
+            with patch('mflux_jobs.Jobs.ensure_worker'):
+                rid=uuid.uuid4().hex
+                job=post(route,'/api/training/train',dict(requestId=rid,dataset=dataset['id'],epochs=2,rank=4,resolution=256,learningRate=.0001))
+                self.assertEqual(job['totalSteps'],dataset['count']*2)
+                self.assertEqual(job['status'],'queued')
+                self.assertEqual(lan_call('POST','/api/training/train',b'{}',role='coach')[0],401)
+                self.assertEqual(post(route,f'/api/training/run/{rid}/stop',{})['status'],'stopped')
+
 
 if __name__=='__main__':unittest.main()

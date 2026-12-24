@@ -1,0 +1,275 @@
+"""Durable owner-triggered local image jobs. No model action on UI page load."""
+from __future__ import annotations
+import contextlib
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+import zipfile
+
+ID=re.compile(r"[a-f0-9]{32}")
+MODEL="z-image-turbo"
+MODEL_REPO="models--filipstrand--Z-Image-Turbo-mflux-4bit"
+SNAPSHOT="b3a8f31115a11f2f9e2fa0bfbc8d78dcc3e6568b"
+ACTIVE=("queued","waiting","running")
+
+class Stopped(Exception):
+    pass
+
+def check_id(value):
+    if not isinstance(value,str) or not ID.fullmatch(value):raise ValueError("Invalid job or dataset identity")
+    return value
+
+def atomic_json(path,obj):
+    tmp=path.with_name(path.name+"."+uuid.uuid4().hex+".tmp")
+    tmp.write_text(json.dumps(obj,ensure_ascii=False,allow_nan=False))
+    os.replace(tmp,path)
+
+def model_snapshot():
+    path=Path.home()/".cache/huggingface/hub"/MODEL_REPO/"snapshots"/SNAPSHOT
+    if not path.is_dir():raise ValueError("The tested local Z-Image Turbo 4-bit model is not installed")
+    return path
+
+def executable(name):
+    path=Path.home()/".local/bin"/name
+    if not path.is_file():raise ValueError(name+" is not installed")
+    return str(path)
+
+def config_for(dataset_dir,output,settings,model_path):
+    rank=settings["rank"]
+    targets=[{"module_path":f"layers.{{block}}.{name}","blocks":{"start":0,"end":30},"rank":rank}
+             for name in ("attention.to_q","attention.to_k","attention.to_v","attention.to_out.0",
+                          "feed_forward.w1","feed_forward.w2","feed_forward.w3")]
+    targets.extend({"module_path":name,"rank":rank} for name in ("cap_embedder.1","all_final_layer.2-1.linear"))
+    return dict(model=MODEL,model_path=str(model_path),data=str(dataset_dir),seed=4,steps=9,guidance=0.0,
+                quantize=4,max_resolution=settings["resolution"],low_ram=True,gradient_checkpointing=True,cache_limit_gb=2,
+                training_loop=dict(num_epochs=settings["epochs"],batch_size=1,timestep_low=4,timestep_high=9,timestep_type="sigmoid"),
+                optimizer=dict(name="AdamW",learning_rate=settings["learningRate"]),
+                checkpoint=dict(save_frequency=settings["checkpointEvery"],output_path=str(output)),
+                lora_layers=dict(targets=targets))
+
+class Jobs:
+    def __init__(self,data):
+        self.data=Path(data);self.root=self.data/"mflux-jobs";self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        self.jobs=self.root/"jobs";self.jobs.mkdir(mode=0o700,exist_ok=True)
+        self.process=None
+
+    @contextlib.contextmanager
+    def lock(self):
+        with (self.root/"state.lock").open("a+") as handle:
+            fcntl.flock(handle,fcntl.LOCK_EX)
+            yield
+
+    def folder(self,key):
+        p=self.jobs/check_id(key)
+        if not p.is_dir() or p.is_symlink():raise ValueError("Job not found")
+        return p
+
+    def _read(self,path):
+        return json.loads((path/"manifest.json").read_text())
+
+    def _records(self):
+        return [self._read(p) for p in self.jobs.iterdir()
+                if p.is_dir() and not p.is_symlink() and ID.fullmatch(p.name) and (p/"manifest.json").is_file()]
+
+    def read(self,key):
+        return self._read(self.folder(key))
+
+    def change(self,key,**patch):
+        with self.lock():
+            p=self.folder(key);job=self._read(p)
+            if any(job.get(k)!=v for k,v in patch.items()):
+                job.update(patch,updated=time.time());atomic_json(p/"manifest.json",job)
+            return job
+
+    def listing(self,kind=None):
+        jobs=sorted(self._records(),key=lambda j:j["created"],reverse=True)
+        result=[self.describe(j) for j in jobs if kind is None or j["kind"]==kind]
+        if any(j["status"] in ACTIVE for j in jobs):self.ensure_worker()
+        return result
+
+    def describe(self,job):
+        job=dict(job)
+        path=self.folder(job["id"])
+        if job["status"]=="running":
+            try:
+                with (path/"run.log").open("rb") as f:
+                    f.seek(max(0,os.fstat(f.fileno()).st_size-32000));log=f.read()
+                counts=re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log)
+                total=job.get("totalSteps")
+                for done,n in reversed(counts):
+                    if total and int(n)==total:
+                        job["stepsCompleted"]=int(done);break
+            except OSError:pass
+        if job["kind"]=="train":
+            checkpoint=latest_checkpoint(path)
+            if checkpoint:job["checkpointSteps"]=checkpoint[0]
+            job["adapterReady"]=(path/"adapter.safetensors").is_file() and job["status"]=="complete"
+        return {k:v for k,v in job.items() if k not in ("settingsInternal","sourcePath")}
+
+    def queue_training(self,spec):
+        key=check_id(spec.get("requestId"));dataset_id=check_id(spec.get("dataset"))
+        source=self.data/"mflux-training"/"datasets"/dataset_id
+        if not source.is_dir() or source.is_symlink():raise ValueError("Prepared dataset not found")
+        manifest=json.loads((source/"manifest.json").read_text())
+        if manifest.get("id")!=dataset_id or not manifest.get("frames") or manifest.get("count")!=len(manifest["frames"]):
+            raise ValueError("Invalid prepared dataset manifest")
+        settings={}
+        for k,default in (("epochs",10),("rank",16),("resolution",768)):
+            value=spec.get(k,default)
+            if type(value)!=int or value<1:raise ValueError(k+" must be a positive integer")
+            settings[k]=value
+        rate=spec.get("learningRate",0.0001)
+        if type(rate) not in (int,float) or not math.isfinite(rate) or rate<=0:raise ValueError("Learning rate must be positive")
+        settings["learningRate"]=rate;settings["checkpointEvery"]=manifest["count"]
+        paths=[]
+        for frame in manifest["frames"]:
+            name=frame.get("image")
+            if not isinstance(name,str) or not re.fullmatch(r"[a-f0-9]{32}_\d+\.jpg",name):raise ValueError("Invalid prepared image name")
+            image=source/name;caption=image.with_suffix(".txt")
+            if image.is_symlink() or caption.is_symlink() or not image.is_file() or not caption.is_file():raise ValueError("Prepared image or caption missing")
+            text=caption.read_text()
+            if text!=frame.get("caption") or not text.strip():raise ValueError("Prepared caption missing or changed")
+            paths.append((image,caption))
+        if len({im.name for im,_ in paths})!=manifest["count"]:raise ValueError("Duplicate prepared image")
+        snapshot=model_snapshot()
+        executable("mflux-train")
+        with self.lock():
+            path=self.jobs/key
+            if path.exists():
+                job=self._read(self.folder(key))
+                if job["kind"]!="train" or job["dataset"]!=dataset_id or job["settings"]!=settings:raise ValueError("Job receipt conflict")
+                return job
+            for job in self._records():
+                if job["kind"]=="train" and job["status"] in ACTIVE and job["dataset"]==dataset_id and job["settings"]==settings:
+                    return job
+            path.mkdir(mode=0o700);inputs=path/"dataset";inputs.mkdir(mode=0o700)
+            try:
+                for image,caption in paths:
+                    os.link(image,inputs/image.name);shutil.copyfile(caption,inputs/caption.name)
+                atomic_json(path/"dataset-manifest.json",manifest)
+                atomic_json(path/"train.json",config_for(inputs,path/"output",settings,snapshot))
+                now=time.time();job=dict(id=key,kind="train",dataset=dataset_id,created=now,updated=now,status="queued",
+                    stage="Queued for local training",settings=settings,model=MODEL,quantization=4,trigger=manifest.get("trigger",""),
+                    images=manifest["count"],totalSteps=settings["epochs"]*manifest["count"],stepsCompleted=0,
+                    error="",stopRequested=False)
+                atomic_json(path/"manifest.json",job)
+            except BaseException:
+                shutil.rmtree(path);raise
+        self.ensure_worker();return job
+
+    def stop_job(self,key):
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j["status"] not in ACTIVE:return j
+            j["stopRequested"]=True
+            if j["status"]=="queued":j.update(status="stopped",stage="Stopped before starting")
+            else:j["stage"]="Stop requested; preserving saved checkpoints"
+            j["updated"]=time.time();atomic_json(path/"manifest.json",j);return j
+
+    def adapter(self,key):
+        job=self.read(key);p=self.folder(key)/"adapter.safetensors"
+        if job["kind"]!="train" or job["status"]!="complete" or not p.is_file() or p.is_symlink():raise ValueError("Final adapter not ready")
+        return p
+
+    def ensure_worker(self):
+        if self.process is not None and self.process.poll() is None:return
+        # Detached worker owns image admission; resident/service restart
+        # does not interrupt a live training subprocess.
+        with (self.root/"worker.log").open("ab") as log:
+            self.process=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data)],
+                stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+
+def latest_checkpoint(path):
+    matches=[]
+    for f in path.glob("output*/checkpoints/*_checkpoint.zip"):
+        if f.is_file() and not f.is_symlink():
+            try:
+                step=int(f.name.split("_")[0])
+                with zipfile.ZipFile(f) as z:
+                    meta=json.loads(z.read("checkpoint.json"))
+                    name=meta["files"]["lora_adapter"]
+                    if "/" in name or not name.endswith(".safetensors") or name not in z.namelist():continue
+                matches.append((step,f,name))
+            except (OSError,ValueError,KeyError,zipfile.BadZipFile):continue
+    return max(matches,key=lambda x:x[0]) if matches else None
+
+def export_adapter(path,total):
+    result=latest_checkpoint(path)
+    if not result or result[0]<total:raise ValueError("Training exited without the final checkpoint")
+    step,checkpoint,name=result
+    tmp=path/"adapter.tmp"
+    with zipfile.ZipFile(checkpoint) as z,z.open(name) as src,tmp.open("wb") as dst:shutil.copyfileobj(src,dst)
+    with tmp.open("rb") as fp:
+        size=int.from_bytes(fp.read(8),"little")
+        if not 2<=size<=tmp.stat().st_size-8:raise ValueError("Invalid LoRA safetensors header")
+        tensors=json.loads(fp.read(size))
+        if not any(k!="__metadata__" and "lora" in k.lower() for k in tensors):raise ValueError("Checkpoint has no LoRA tensors")
+    os.replace(tmp,path/"adapter.safetensors")
+    return step
+
+def run_child(jobs,job,args,path):
+    with (path/"run.log").open("ab",buffering=0) as log:
+        child=subprocess.Popen(args,cwd=path,stdout=log,stderr=subprocess.STDOUT)
+        stop=False
+        while child.poll() is None:
+            if jobs.read(job["id"]).get("stopRequested") and not stop:
+                child.send_signal(signal.SIGINT);stop=True
+            time.sleep(.5)
+        if stop or jobs.read(job["id"]).get("stopRequested"):raise Stopped()
+        if child.returncode:raise ValueError("MFLUX exited with code "+str(child.returncode)+"; saved checkpoints retained")
+
+def execute_training(jobs,job):
+    key=job["id"];path=jobs.folder(key);cmd=executable("mflux-train")
+    checkpoint=latest_checkpoint(path)
+    if checkpoint and checkpoint[0]>=job["totalSteps"]:
+        steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="LoRA adapter saved",stepsCompleted=steps);return
+    args=[cmd,"--resume",str(checkpoint[1])] if checkpoint else [cmd,"--config",str(path/"train.json")]
+    jobs.change(key,stage="Validating training configuration",status="waiting")
+    check=subprocess.run([*args,"--dry-run"],cwd=path,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+    if check.returncode:raise ValueError("MFLUX training configuration validation failed")
+    runtime_dir=Path.home()/".local/share/biome-model-runtime"
+    sys.path.insert(0,str(runtime_dir))
+    from model_runtime import ModelRuntime
+    def progress(event):
+        if jobs.read(key).get("stopRequested"):raise Stopped()
+        jobs.change(key,status="waiting",stage="Waiting for existing inference and exclusive model memory")
+    progress({})
+    with ModelRuntime().slot("image",progress=progress):
+        if jobs.read(key).get("stopRequested"):raise Stopped()
+        jobs.change(key,status="running",stage="Loading model, encoding samples, then training")
+        run_child(jobs,job,args,path)
+        steps=export_adapter(path,job["totalSteps"])
+    jobs.change(key,status="complete",stage="Final LoRA adapter saved; resident inference can resume",stepsCompleted=steps)
+
+def worker(data):
+    jobs=Jobs(data)
+    # One local image-job worker across service restarts. A queued second
+    # worker may wait for this one; neither can execute a duplicate job.
+    with (jobs.root/"worker.lock").open("a+") as guard:
+        fcntl.flock(guard,fcntl.LOCK_EX)
+        while True:
+            with jobs.lock():
+                unfinished=sorted([j for j in jobs._records() if j["status"] in ACTIVE],key=lambda j:j["created"])
+                job=unfinished[0] if unfinished else None
+            if job is None:return
+            key=job["id"]
+            try:
+                if job.get("stopRequested"):raise Stopped()
+                if job["kind"]=="train":execute_training(jobs,job)
+                else:raise ValueError("Unsupported local image job")
+            except Stopped:
+                jobs.change(key,status="stopped",stage="Stopped; existing checkpoints retained")
+            except Exception as error:
+                jobs.change(key,status="failed",stage="Training failed",error=f"{type(error).__name__}: {error}")
+
+if __name__=="__main__":
+    worker(Path(sys.argv[1]))

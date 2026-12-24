@@ -279,6 +279,9 @@ class Resident(LiveView):
         from training_media import TrainingLibrary
         import training_caption
         self.training=TrainingLibrary(data)
+        from mflux_jobs import Jobs
+        self.mflux_jobs=Jobs(data)
+        if any(j['status'] in ('queued','running','waiting') for j in self.mflux_jobs._records()):self.mflux_jobs.ensure_worker()
         self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
@@ -1032,7 +1035,21 @@ class Handler(BaseHTTPRequestHandler):
                 row=w.db.execute('SELECT image FROM photos JOIN messages ON messages.photo=photos.id WHERE messages.id=?',(int(p.split('/')[-1]),)).fetchone()
             return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
         if role=='owner':
-            if get and p=='/api/training': return self.reply(200,service.training.listing())
+            if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train')))
+            if verb=='POST' and p=='/api/training/train':
+                return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.queue_training(self.data())))
+            match=re.fullmatch(r'/api/training/run/([a-f0-9]{32})/(stop|adapter)',p)
+            if match:
+                key,action=match.groups()
+                if verb=='POST' and action=='stop':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.stop_job(key)))
+                if get and action=='adapter':
+                    path=service.mflux_jobs.adapter(key)
+                    self.connection.settimeout(120)
+                    with path.open('rb') as src:
+                        self.send_response(200);self.send_header('Content-Type','application/octet-stream')
+                        self.send_header('Content-Length',str(os.fstat(src.fileno()).st_size))
+                        self.send_header('Cache-Control','private, no-store');self.end_headers();shutil.copyfileobj(src,self.wfile)
+                    return
             if verb=='POST' and p=='/api/training/start': return self.reply(200,service.training.start(self.data()))
             if verb=='POST' and p=='/api/training/prepare': return self.reply(200,service.training.prepare(self.data()))
             match=re.fullmatch(r'/api/training/(preview|chunk|frame)/([a-f0-9]{32})/([0-9]+)',p)

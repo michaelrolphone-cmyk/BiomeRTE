@@ -4,6 +4,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const form=$('#training-upload'), files=$('#training-files'), count=$('#training-count'), trigger=$('#training-trigger');
   let active=false,busy=false,poll,chunkBytes=32768,epoch=0,refreshing=null;
   const sources=new Map(),edits=new Set(),errors=new Map();
+  const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false;
   const post=async(path,obj)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path)).json();
   const note=text=>{status.textContent=text};
@@ -201,9 +202,45 @@ export function mountTraining(api,resourceBudget=()=>null){
       for(const s of data.sources){present.add(s.id);if(!sources.has(s.id))sources.set(s.id,makeSource(s));syncSource(sources.get(s.id),s,requestEpoch)}
       for(const [key,s] of sources)if(!present.has(key)){for(const f of s.frames.values())removeFrame(f);s.section.remove();sources.delete(key)}
       const latest=data.datasets[data.datasets.length-1];if(latest)$('#training-dataset').textContent=latest.count+' selected images and captions ready at '+latest.path;
+      if(datasetSelect)renderRuns(data);
       return data;
     })();
     refreshing=task;task.finally(()=>{if(refreshing===task)refreshing=null}).catch(()=>{});return task;
+  }
+  function trainingEstimate(){
+    if(!datasetSelect)return;
+    const selected=datasets.find(d=>d.id===datasetSelect.value),epochs=Number($('#training-epochs').value);
+    $('#training-estimate').textContent=selected?selected.count+' images × '+epochs+' epochs = '+(selected.count*epochs)+' training updates. Saves a checkpoint each epoch.':'Prepare a dataset before training.';
+    runStart.disabled=!selected||startingRun;
+  }
+  function renderRuns(data){
+    datasets=data.datasets||[];
+    const sig=JSON.stringify(datasets.map(d=>[d.id,d.count,d.trigger,d.preparedAt]));
+    if(sig!==datasetSignature){const previous=datasetSelect.value;datasetSignature=sig;datasetSelect.replaceChildren();for(const d of datasets){const opt=node('option',d.count+' images · '+(d.trigger||'no trigger')+' · '+new Date((d.preparedAt||0)*1000).toLocaleString());opt.value=d.id;datasetSelect.append(opt)}datasetSelect.value=datasets.some(d=>d.id===previous)?previous:(datasets.at(-1)?.id||'')}
+    trainingEstimate();
+    const runs=data.runs||[],next=JSON.stringify(runs);
+    if(next===runSignature)return;runSignature=next;runsNode.replaceChildren();
+    for(const job of runs){
+      const box=node('article');box.className='training-source';const phase={queued:'Queued',waiting:'Waiting for exclusive model memory',running:'Training',complete:'Adapter saved',failed:'Failed',stopped:'Stopped'}[job.status]||job.status;
+      box.append(node('h4',phase+' · '+job.images+' images · '+job.settings.epochs+' epochs'),node('p',job.stage),node('p',(job.stepsCompleted||0)+' / '+job.totalSteps+' updates'+(job.checkpointSteps?' · checkpoint '+job.checkpointSteps:'')+(job.error?' · '+job.error:'')));
+      if(['queued','waiting','running'].includes(job.status)){const stop=node('button','Stop this training run');stop.type='button';stop.onclick=async()=>{try{await post('/api/training/run/'+job.id+'/stop',{});runFeedback.textContent='Stop requested. Existing checkpoints retained.';await refresh()}catch(e){runFeedback.textContent='Stop not confirmed: '+e.message}};box.append(stop)}
+      if(job.adapterReady){const save=node('button','Download trained LoRA adapter');save.type='button';save.onclick=async()=>{try{save.disabled=true;const resp=await api('/api/training/run/'+job.id+'/adapter'),blob=await resp.blob(),url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download='Room-LoRA-'+job.id+'.safetensors';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){runFeedback.textContent='Download failed: '+e.message}finally{save.disabled=false}};box.append(save)}
+      runsNode.append(box)
+    }
+  }
+  if(datasetSelect){
+    datasetSelect.onchange=trainingEstimate;$('#training-epochs').oninput=trainingEstimate;
+    runStart.onclick=async()=>{if(startingRun)return;startingRun=true;trainingEstimate();
+      try{
+        await flush();const params={dataset:datasetSelect.value,epochs:Number($('#training-epochs').value),rank:Number($('#training-rank').value),resolution:Number($('#training-resolution').value),learningRate:Number($('#training-learning-rate').value)};
+        const signature=JSON.stringify(params);if(trainRequest?.signature!==signature)trainRequest={signature,id:crypto.randomUUID().replaceAll('-','')};
+        runFeedback.textContent='Requesting training; waiting for the Mac receipt…';
+        const job=await post('/api/training/train',{...params,requestId:trainRequest.id});trainRequest=null;
+        runFeedback.textContent='Training request saved: '+job.images+' images, '+job.totalSteps+' updates. '+job.stage+'.';
+        await refresh()
+      }catch(e){runFeedback.textContent='Training start not confirmed: '+e.message+'. Retrying the same settings reuses its receipt.'}
+      finally{startingRun=false;trainingEstimate()}
+    };
   }
   form.onsubmit=async e=>{
     e.preventDefault();if(busy)return;busy=true;form.querySelector('button').disabled=true;
@@ -233,7 +270,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     await flush();
     const result=await post('/api/training/prepare',{trigger:trigger.value});
     $('#training-dataset').textContent=result.count+' images and matching captions saved locally: '+result.path;
-    note('Dataset ready. No training has been started.');
+    note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
   return {setActive(value){active=value;clearInterval(poll);if(active){refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
 }

@@ -209,7 +209,7 @@ def paired(data, value):
 def owner_route(verb, path):
     """An explicit allowlist. A new loopback route always starts private."""
     if verb == 'GET':
-        if path=='/api/training' or re.fullmatch(r'/api/training/preview/[a-f0-9]{32}/[0-9]+',path): return 'owner'
+        if path=='/api/training' or re.fullmatch(r'/api/training/(?:preview/[a-f0-9]{32}/[0-9]+|run/[a-f0-9]{32}/adapter)',path): return 'owner'
         if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master))?)?',path):
             return 'owner'
         if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
@@ -218,7 +218,7 @@ def owner_route(verb, path):
             return 'owner'
         if path in GET or re.fullmatch(r'/api/image/[1-9][0-9]{0,18}|/model/(rose|sage|indigo)\.glb', path):
             return 'owner'
-    if verb=='POST' and (path in ('/api/training/start','/api/training/prepare') or re.fullmatch(r'/api/training/(?:chunk|frame)/[a-f0-9]{32}/[0-9]+|/api/training/(?:retry|describe|context|caption-control|caption-priority)/[a-f0-9]{32}',path)): return 'owner'
+    if verb=='POST' and (path in ('/api/training/start','/api/training/prepare','/api/training/train') or re.fullmatch(r'/api/training/(?:chunk|frame)/[a-f0-9]{32}/[0-9]+|/api/training/(?:retry|describe|context|caption-control|caption-priority)/[a-f0-9]{32}|/api/training/run/[a-f0-9]{32}/stop',path)): return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'
     if verb == 'POST' and (path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel)',path)):
         return 'owner'
