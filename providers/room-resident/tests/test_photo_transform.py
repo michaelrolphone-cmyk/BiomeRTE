@@ -189,3 +189,14 @@ class PhotoTransport(unittest.TestCase):
             result=signed('POST','/api/roll/'+uid+'/delete',b'{}')
             self.assertEqual(result[0],200);self.assertEqual(json.loads(result[1])["status"],"deleted")
             self.assertEqual(signed('GET','/api/roll/'+uid)[0],404)
+
+class HistoricalSelectionTests(unittest.TestCase):
+    def test_explicit_historical_checkpoint_from_saved_archives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);jobs=PhotoJobs(p);trainer=Jobs(p);train="f"*32
+            folder=trainer.jobs/train;folder.mkdir()
+            atomic_json(folder/"manifest.json",dict(id=train,kind="train",status="complete",trigger="fixture"))
+            with patch("photo_transform.checkpoints",return_value=[(18,None,None),(54,None,None),(90,None,None)]):
+                self.assertEqual(jobs.checkpoint_selection(trainer,train,True,54),(54,"fixture"))
+                with self.assertRaises(ValueError):jobs.checkpoint_selection(trainer,train,True,53)
+                with self.assertRaises(ValueError):jobs.checkpoint_selection(trainer,train,False,54)

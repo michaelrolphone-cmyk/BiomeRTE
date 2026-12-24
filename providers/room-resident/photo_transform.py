@@ -112,6 +112,20 @@ class PhotoJobs(Jobs):
                 options.append(dict(id=j["id"],active=active,savedSteps=step,targetSteps=target,totalSteps=j["totalSteps"],completedSteps=max(step,trainer.describe(j).get("stepsCompleted",0)),trigger=j.get("trigger","")))
         return options
 
+    def checkpoint_selection(self,trainer,train,now,requested):
+        if requested is not None:
+            if type(requested)!=int or not now or not train:raise ValueError("Choose an exact saved checkpoint")
+            training=trainer.read(train)
+            if training["kind"]!="train" or not any(x[0]==requested for x in checkpoints(trainer.folder(train))):
+                raise ValueError("Selected saved checkpoint unavailable")
+            return requested,training.get("trigger","")
+        if not train:return None,""
+        chosen=next((x for x in self.checkpoint_options() if x["id"]==train),None)
+        if not chosen:raise ValueError("Training checkpoint unavailable")
+        target=chosen["savedSteps"] if now else chosen["targetSteps"]
+        if not target:raise ValueError("No saved checkpoint available")
+        return target,chosen["trigger"]
+
     def recover_checkpoint_tests(self):
         trainer=Jobs(self.data)
         for j in trainer._records():
@@ -157,6 +171,8 @@ class PhotoJobs(Jobs):
         if checkpoint_train:check_id(checkpoint_train)
         checkpoint_now=spec.get("checkpointNow",False)
         if type(checkpoint_now)!=bool or (checkpoint_now and not checkpoint_train) or (lora and checkpoint_train):raise ValueError("Choose one model adapter")
+        requested=spec.get("checkpointStep")
+        if requested is not None and not (checkpoint_now and checkpoint_train):raise ValueError("Choose an exact saved checkpoint")
         settings=self.prompt_settings()
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
@@ -168,15 +184,11 @@ class PhotoJobs(Jobs):
         trainer=Jobs(self.data);trigger="";target=None
         if lora:trainer.adapter(lora);trigger=trainer.read(lora).get("trigger","")
         if checkpoint_train:
-            chosen=next((x for x in self.checkpoint_options() if x["id"]==checkpoint_train),None)
-            if not chosen:raise ValueError("Training checkpoint is unavailable")
-            target=chosen["savedSteps"] if checkpoint_now else chosen["targetSteps"]
-            if not target:raise ValueError("No saved checkpoint available")
-            trigger=chosen["trigger"]
+            target,trigger=self.checkpoint_selection(trainer,checkpoint_train,checkpoint_now,requested)
         executable("mflux-generate-z-image-turbo");model_snapshot()
         ratio=item["width"]/item["height"];width,height=(576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
         now=time.time()
-        spec_fields=dict(transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        spec_fields=dict(transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
@@ -210,6 +222,8 @@ class PhotoJobs(Jobs):
         checkpoint_now=spec.get("checkpointNow",False)
         if type(checkpoint_now)!=bool or (checkpoint_now and not checkpoint_train):raise ValueError("Choose a saved training checkpoint")
         if lora and checkpoint_train:raise ValueError("Choose a final adapter or a checkpoint test")
+        requested=spec.get("checkpointStep")
+        if requested is not None and not (checkpoint_now and checkpoint_train):raise ValueError("Choose an exact saved checkpoint")
         settings=self.prompt_settings()
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
@@ -223,11 +237,11 @@ class PhotoJobs(Jobs):
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger,use_controls,depth_strength,pose_strength):
+                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,use_controls,depth_strength,pose_strength):
                     raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8))==(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger,use_controls,depth_strength,pose_strength):return job
+                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8))==(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,use_controls,depth_strength,pose_strength):return job
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
             if variant=="raw":
@@ -248,13 +262,8 @@ class PhotoJobs(Jobs):
                 trainer=Jobs(self.data);trainer.adapter(lora);trigger=trainer.read(lora).get("trigger","")
             checkpoint_target=None
             if checkpoint_train:
-                trainer=Jobs(self.data);training=trainer.read(checkpoint_train)
-                options=self.checkpoint_options()
-                chosen=next((x for x in options if x["id"]==checkpoint_train),None)
-                if chosen is None:raise ValueError("Training checkpoint is unavailable")
-                checkpoint_target=chosen["savedSteps"] if checkpoint_now else chosen["targetSteps"]
-                if not checkpoint_target:raise ValueError("No saved checkpoint is available yet")
-                trigger=training.get("trigger","")
+                trainer=Jobs(self.data)
+                checkpoint_target,trigger=self.checkpoint_selection(trainer,checkpoint_train,checkpoint_now,requested)
             # Both variants of a capture use the same test geometry, model,
             # seed, prompt and strength. Original source bytes stay immutable.
             ratio=item["width"]/item["height"]
@@ -274,7 +283,7 @@ class PhotoJobs(Jobs):
                 now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
-                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,created=now,updated=now,status="queued",
+                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,created=now,updated=now,status="queued",
                     stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
