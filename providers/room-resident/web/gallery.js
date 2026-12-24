@@ -370,14 +370,12 @@ export function mountGallery(api){
     transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(inferenceControls){
-      inferenceControls.hidden=!eligible;const option=isVideo?{available:!!vopt[variant+'Controls'],enabled:item.controlOptions?.enabled,weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
+      inferenceControls.hidden=!eligible;const option=isVideo?{available:!!vopt[variant+'Controls'],weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
       if(isVideo){if(!view.videoControlInitialized){view.videoControlInitialized=true;useControls.checked=false}if(!option.available)useControls.checked=false;}else if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=false}
-      if(option.enabled===false)useControls.checked=false;
-      useControls.disabled=!option.available||option.enabled===false;depthStrength.disabled=poseStrength.disabled=useControls.disabled||!useControls.checked;
+      useControls.disabled=!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
       controlStatus.textContent=option.available?(option.faceCount?'Aligned depth + body pose + '+option.faceCount+' facial landmarks.':'Aligned depth + body pose; this older capture has no dense facial geometry.')+(option.weightsReady?'':' Union weights are installing; guided requests wait.'): 'No aligned pose/depth on this capture. RGB-only.';
       if(isVideo&&hasVideo)controlStatus.textContent=useControls.checked?'Frame-matched depth and pose enabled.':'RGB-only video inference (previous model settings). No ControlNet. Temporal guidance remains adjustable.';
       if(!isVideo&&option.available&&!useControls.checked)controlStatus.textContent='RGB-only photo inference. Captured depth and pose are available if you enable them.';
-      if(option.enabled===false)controlStatus.textContent='ControlNet temporarily off. RGB-only inference; captured depth and pose are preserved.';
       if(item.controlsUsed?.length)controlStatus.textContent+=' This result used '+item.controlsUsed.join(' and ')+' controls.';
       view.controlOption=option;
     }

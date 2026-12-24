@@ -52,14 +52,6 @@ class OwnerViewCapture(unittest.TestCase):
                 self.assertEqual((jobs.folder(guided["id"])/"depth.png").read_bytes(),z.read("depth/000000.png"))
                 self.assertEqual((jobs.folder(guided["id"])/"pose.png").read_bytes(),z.read("pose/000000.png"))
             self.assertFalse((jobs.folder(plain["id"])/"depth.png").exists())
-            jobs.set_control_mode(False)
-            with patch.object(jobs,"ensure_worker"):
-                stale=jobs.queue_photo(w.db,key,dict(requestId="d"*32,variant="raw",useControls=True))
-            self.assertFalse(stale["useControls"])
-            self.assertFalse(jobs.control_options(item)["enabled"])
-            self.assertFalse((jobs.folder(stale["id"])/"depth.png").exists())
-            jobs.set_control_mode(True)
-            self.assertTrue(jobs.control_options(item)["enabled"])
             w.db.close()
     def test_owner_packet_queues_raytrace_preserving_raw_controls(self):
         with tempfile.TemporaryDirectory() as t:

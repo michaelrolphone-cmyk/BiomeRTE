@@ -63,16 +63,6 @@ class PhotoJobs(Jobs):
                 self.processes[mode]=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data),mode],
                     stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
-    def control_mode(self):
-        path=self.root/"control-mode.json"
-        if not path.is_file():return True
-        return json.loads(path.read_text()).get("enabled") is True
-
-    def set_control_mode(self,enabled):
-        if type(enabled)!=bool:raise ValueError("Provide ControlNet mode")
-        with self.lock():atomic_json(self.root/"control-mode.json",dict(enabled=enabled))
-        return enabled
-
     def prompt_settings(self):
         path=self.root/"default-prompt.json"
         if not path.is_file():return dict(text=DEFAULT_PROMPT,includeTrigger=True)
@@ -107,8 +97,8 @@ class PhotoJobs(Jobs):
     def control_options(self,item):
         bundle=control_bundle(self.data,item,'raw' if item.get('rawOnly') else 'rendered') if item["kind"]=="photo" else None
         raw=control_bundle(self.data,item,'raw') if item["kind"]=="photo" else None
-        ready=control_weights_ready(self.data);enabled=self.control_mode()
-        return dict(available=bool(bundle),enabled=enabled,faceCount=bundle['faceCount'] if bundle else 0,weightsReady=ready,byVariant={v:dict(available=bool(b),enabled=enabled,faceCount=b['faceCount'] if b else 0,weightsReady=ready) for v,b in (('raw',raw),('rendered',bundle))})
+        ready=control_weights_ready(self.data)
+        return dict(available=bool(bundle),faceCount=bundle['faceCount'] if bundle else 0,weightsReady=ready,byVariant={v:dict(available=bool(b),faceCount=b['faceCount'] if b else 0,weightsReady=ready) for v,b in (('raw',raw),('rendered',bundle))})
 
     def checkpoint_options(self):
         trainer=Jobs(self.data);options=[]
@@ -172,9 +162,8 @@ class PhotoJobs(Jobs):
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         depth=spec.get("depthStrength",.8);pose=spec.get("poseStrength",.8);temporal=spec.get("temporalStrength",.35)
         if any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth,pose,temporal)) or not 0<=temporal<=1:raise ValueError("Invalid depth, pose or temporal blend")
-        requested_controls=spec.get('useControls',False)
-        if type(requested_controls)!=bool:raise ValueError('Invalid control preference')
-        use_controls=requested_controls and self.control_mode()
+        use_controls=spec.get('useControls',False)
+        if type(use_controls)!=bool:raise ValueError('Invalid control preference')
         if use_controls and not options.get(variant+'Controls'):raise ValueError('No matched control data for this source')
         trainer=Jobs(self.data);trigger="";target=None
         if lora:trainer.adapter(lora);trigger=trainer.read(lora).get("trigger","")
@@ -226,9 +215,7 @@ class PhotoJobs(Jobs):
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         source_item=roll.items(db,source_id)
         bundle=control_bundle(self.data,source_item,variant) if source_item and source_item["kind"]=="photo" else None
-        requested_controls=spec.get('useControls',False)
-        if type(requested_controls)!=bool:raise ValueError('Invalid control preference')
-        use_controls=requested_controls and self.control_mode()
+        use_controls=spec.get("useControls",False)
         depth_strength=spec.get("depthStrength",.8);pose_strength=spec.get("poseStrength",.8)
         if type(use_controls)!=bool or any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth_strength,pose_strength)):raise ValueError("Invalid control settings")
         if use_controls and not bundle:raise ValueError("This capture has no aligned depth and pose maps")
