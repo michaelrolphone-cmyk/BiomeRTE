@@ -1039,6 +1039,32 @@ def rebind(action, ui):
     return True
 
 
+def recovery_binding(ui, action):
+    """A reconnect must not turn a retained coordinate into a different action."""
+    from resident_action_evidence import screen_facts
+    if not ui or ui.get('sensitive') or ui.get('blocked'):return None
+    facts=screen_facts(ui)
+    return dict(package=ui['package'],surface=ui.get('surface'),device=ui.get('device'),view=ui['view'],
+                layout=facts['layout'] if facts else None,labels=facts['labels'] if facts else None)
+
+def recovery_rebind(action, ui):
+    original=action.get('recoveryBinding')
+    if not original or not ui or not resident_effect_safe(ui,action['target'],action['input']):
+        return False
+    current=recovery_binding(ui,action)
+    if not current:return False
+    if any(original[k]!=current[k] for k in ('package','surface','device')):return False
+    # Native package/system inputs are independent of changing screen labels.
+    if action['target'] not in ('open','home','recent','store','browse'):
+        same_controls=original.get('layout') and all(original[k]==current[k] for k in ('layout','labels'))
+        if original['view']!=current['view'] and not same_controls:
+            # Exact editor/control binding tolerates unrelated screen updates.
+            binding=action.get('binding')
+            if not binding or binding!=_binding(ui,action['target'],action['input']):return False
+    action['view']=ui['view']
+    return True
+
+
 def decision_view(before, after, decision, *, resident=False):
     """Link a slow inference to its observed control, never a replacement screen."""
     if resident and decision.get('target')=='tap' and after:
@@ -1080,6 +1106,7 @@ class Handset:
         self.session = None
         self.session_managed = False
         self.session_observed = False
+        self.lineage = {}
         from resident_action_evidence import Evidence
         self.action_evidence=Evidence()
 
@@ -1133,6 +1160,7 @@ class Handset:
 
     def update(self, data, now):
         self.ui = observation(data)
+        self.lineage={key:data.get(key) for key in ("bridgeInstance","lastOperation","activeOperation")}
         self.seen = now
         if self.session is not None:self.session_observed = True
         self.await_next = False

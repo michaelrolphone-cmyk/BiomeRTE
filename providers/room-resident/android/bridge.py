@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import handset
@@ -257,6 +258,8 @@ class Handset:
         self.receipt = self.installing = self.editing = None
         self.pending = False
         self.last_observed_receipt = None
+        self.bridge_instance = uuid.uuid4().hex
+        self.last_operation = None
         self.lifecycle = None
         self.raw_worker = None
         self.worker = ThreadPoolExecutor(max_workers=1)
@@ -317,9 +320,13 @@ class Handset:
         if code // 100 != 2:
             raise OSError(f"Room rejected screen with HTTP {code}")
 
+    def operation_lineage(self):
+        return dict(bridgeInstance=self.bridge_instance, lastOperation=self.last_operation,
+                    activeOperation=(self.editing or self.installing or (None,))[0])
+
     def post(self, path, obj):
         if path=='/api/handset':
-            obj=dict(obj,afterReceipt=getattr(self,'last_observed_receipt',None))
+            obj=dict(obj,afterReceipt=getattr(self,'last_observed_receipt',None),**self.operation_lineage())
             if self.lifecycle:obj.update(sessionId=self.lifecycle.ident,rawTouch=self.raw_worker is not None)
         code, _, data = call(self.token, "POST", path,
                              json.dumps(obj, ensure_ascii=False).encode(), "application/json")
@@ -333,7 +340,12 @@ class Handset:
         # If the reply is lost, retry the receipt, never the touch.
         self.pending = True
         self.post("/api/ack", self.receipt)
-        self.last_observed_receipt=self.receipt["id"]
+        if self.receipt.get("retryableBeforeInput"):
+            # Server retained this ID; no actual input occurred.
+            self.receipt=None
+            self.last_operation=None
+        else:
+            self.last_observed_receipt=self.receipt["id"]
         self.after_input=time.monotonic()
         self.pending = False
 
@@ -356,6 +368,7 @@ class Handset:
                 self.activate()
             return
         uid = cmd["id"]
+        self.last_operation = uid
         if self.receipt and uid == self.receipt["id"]:
             self.acknowledge()
             return
@@ -396,7 +409,11 @@ class Handset:
             self.receipt = dict(id=uid, ok=False, uncertain=True, error=str(exc))
         except handset.Declined as exc:
             self.receipt = dict(id=uid, ok=False, inputStarted=input_started, error=str(exc))
-        except (TypeError, KeyError, ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            self.receipt=dict(id=uid,ok=False,inputStarted=input_started,
+                              retryableBeforeInput=not input_started,uncertain=input_started,transportInterrupted=True,
+                              error="Android input transport interrupted")
+        except (TypeError, KeyError, ValueError):
             self.receipt = dict(id=uid, ok=False, inputStarted=input_started, error="Android input failed. Check the screen.")
         self.acknowledge()
 
@@ -430,7 +447,7 @@ class Handset:
             except handset.Declined as exc:
                 self.receipt=dict(id=uid,ok=False,error=str(exc))
             except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):
-                self.receipt=dict(id=uid,ok=False,uncertain=True,error="Editor transport interrupted; outcome unknown")
+                self.receipt=dict(id=uid,ok=False,uncertain=True,transportInterrupted=True,error="Editor transport interrupted; outcome unknown")
             self.editing=None
             self.acknowledge()
         if self.installing and self.installing[1].done():
@@ -475,6 +492,7 @@ class Handset:
             if self.lifecycle:state['sessionId']=self.lifecycle.ident
             state['rawTouch']=self.raw_worker is not None
             state['afterReceipt']=getattr(self,'last_observed_receipt',None)
+            state.update(self.operation_lineage())
             meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
             payload=len(meta).to_bytes(4,"big")+meta+frame
             code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")

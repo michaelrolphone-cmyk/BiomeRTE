@@ -646,6 +646,10 @@ class World:
         self.review_after_activity=bool(a and not self.s.get("purpose"))
         purpose.restore(self)
         self.device=android.Handset()
+        if a and a.get('autonomousResident') and a['action']=='phone':
+            a['recoveryPending']=True
+            self.s['residentPendingAndroid']=a
+            self.s['activity']=a=None
         self.inbox_context=None
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
@@ -718,7 +722,7 @@ class World:
                         and t.get('request') in goal.get('ids',[]) and tasks.may_generalize(t))
         autonomous=getattr(self,'autonomous_resident',False)
         if (ui and self.device.live_observation() and (autonomous or self.s['phoneHeld']) and not self.device.await_next and not self.device.manual
-                and (autonomous or (not held or reconsider) and not t.get('proof'))):
+                and (autonomous or (not held or reconsider) and not t.get('proof')) and not self.s.get('residentPendingAndroid')):
             a['phone']=android.targets(ui)
         if 'text' in a:
             # Conversation is turn-based. Let the other person reply before
@@ -904,20 +908,25 @@ class World:
         self.journal(now,'Recorded '+str(recipe['frames'])+' frames; video queued')
         self.persist()
 
-    def begin(self,d,now,*,resident=False):
+    def begin(self,d,now,*,resident=False,observed_android=None):
         with self.lock,self.db:
             s=self.s
             if resident and d.get('action')=='video' and not s['paused']:
                 return self.start_recording(d,now)
             self.record_tick(now)
-            if s['activity'] or s['paused']:
+            pending_phone=resident and d.get('action')=='phone'
+            offline=pending_phone and (not self.device.live_observation() or (self.device.ui or {}).get('blocked')=='unavailable')
+            if pending_phone and s.get('residentPendingAndroid'):
+                raise ValueError('An Android input is pending recovery; its outcome has not been reported.')
+            if (s['activity'] and not (offline and s['activity']['action']!='phone')) or s['paused']:
                 if resident and s.get('activity'):
                     raise ValueError('The body is currently '+str(s['activity'].get('action','moving'))+'; the additional attempt did not start.')
                 raise ValueError('busy')
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
             if resident:d=self.resolve_media_decision(d)
-            a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now) if self.device.live_observation() else None,phone_independent=resident)
+            ui=observed_android if offline else self.device.current(now) if self.device.live_observation() else None
+            a=motion(s,d,now,self.online(now) or bool(offline and ui),self.fresh(now),ui,phone_independent=resident)
             if not resident:purpose.guard(s,d,a)
             if resident:
                 import resident_working_memory
@@ -936,7 +945,7 @@ class World:
             if not resident and a['action']=='phone' and g.get('phase')=='act' and g.get('checkedControl'):
                 if not android.matches_reviewed_control(self.device.current(now) or {},a['target'],a['input'],g['checkedControl']):
                     raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
-            if a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
+            if not (offline and ui) and a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
             if a['action']=='prefer_fit':
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
             if a['action']=='text':
@@ -949,7 +958,7 @@ class World:
             if a['action']=='phone_result':
                 tasks.valid_result(s['phoneTask'],d,self.device.current(now))
             if a['action']=='phone' and resident:
-                ui=self.device.current(now)
+                a['recoveryBinding']=android.recovery_binding(ui,a)
                 if not android.resident_effect_safe(ui,a['target'],a['input']):
                     raise ValueError('This device control involves a protected account, private screen or financial effect.')
                 # Physical bridge feasibility, not task authorization.
@@ -1027,11 +1036,14 @@ class World:
                 a['limitedPose']=True
             if a['action']=='move_object' and isinstance(d.get('destination'),str):
                 a['destinationLabel']=d['destination']
-            tasks.begin(s,d,a,self.device.current(now),now)
+            tasks.begin(s,d,a,ui if offline else self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
             effects.start(self,a,now)
-            s['activity']=a
+            if offline:
+                a['recoveryPending']=True
+                s['residentPendingAndroid']=a
+            else:s['activity']=a
             self.fit.tick(s,now)  # A new grasp or support pose takes priority.
             s["lastStarted"]={"id":a["id"],"action":a["action"]}
             intent=d.get('intent')
@@ -1053,10 +1065,10 @@ class World:
             self.fit.begin(s,now,plan)
             return True
 
-    def finish(self,now,error=None):
+    def finish(self,now,error=None,*,pending_android=False):
         self.record_tick(now)
         s=self.s
-        a=s['activity']
+        a=s['residentPendingAndroid'] if pending_android else s['activity']
         if a['action']=='phone' and error and not a.get('issued'):a['notExecuted']=True
         if a.get('motor',{}).get('dress') and not a['motor'].get('done'):
             error=error or 'Movement incomplete'
@@ -1075,26 +1087,25 @@ class World:
             # A deliberate sleeve roll or cuff pull should stay in place.
             self.fit.expect_adjustment(s,a,now)
         if error:
-            s['last']=s['activity']['action']+(' not executed — ' if a.get('autonomousResident') and a.get('notExecuted') else ' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
+            s['last']=a['action']+(' not executed — ' if a.get('autonomousResident') and a.get('notExecuted') else ' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
         else:
-            s['last']=reduce_motion(s,now)
-            if s['activity'].get('failure'):
+            s['last']=('Android '+a['target']+' '+a['input'].get('package','')).strip() if pending_android else reduce_motion(s,now)
+            if a.get('failure'):
                 # A failed trial still has a measured endpoint and feedback.
-                error=s['activity']['failure']
-                s['last']=s['activity']['action']+(' not executed — ' if a.get('autonomousResident') and a.get('notExecuted') else ' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
-            if s['activity'].get('limitedPose'):
+                error=a['failure']
+                s['last']=a['action']+(' not executed — ' if a.get('autonomousResident') and a.get('notExecuted') else ' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
+            if a.get('limitedPose'):
                 s['last']+=' (joint limits applied)'
             if a['action'] in ('groom','hair') or 'groom' in a:
                 # The last observation predates release. Wait for the solved
                 # drape with the new revision before reporting placement.
                 self.hair_sample=None
-            if ('groom' in a or s['activity']['action'] in ('style_room', 'switch_lamp','ring_light')
-                    or (s.get('silk') and s['activity']['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
-                s['roomRevision'] = s['activity']['id']
+            if ('groom' in a or a['action'] in ('style_room', 'switch_lamp','ring_light')
+                    or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
+                s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
         # The readable journal may use a display label such as "Android
         # browse". Bind workflow completion to the same durable ID instead.
-        a=s['activity']
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
         if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
@@ -1170,8 +1181,9 @@ class World:
         if a['action'] in roll.CAPTURES:
             self.db.execute('DELETE FROM shutter WHERE id=?',(a['id'],))
             self.frame_recipe=self.frame_jpeg=None
-        s['activity']=None
-        if self.review_after_activity:
+        if pending_android:s.pop('residentPendingAndroid',None)
+        else:s['activity']=None
+        if not pending_android and self.review_after_activity:
             self.review_after_activity=False
             purpose.restore(self)
         self.persist()
@@ -1296,6 +1308,12 @@ class World:
                     timeout=300 if a['target']=='install' else 45
                     if a.get('approval') and not a['issued']:
                         self.finish(now,'Replan the old Android decision')
+                    elif a.get('autonomousResident'):
+                        if not self.device.live_observation():
+                            a['recoveryPending']=True
+                            s['residentPendingAndroid']=a
+                            s['activity']=None
+                            self.persist()
                     elif a['target'] not in ('type','replace') and now > a['start']+a['duration']+timeout:
                         if a.get('autonomousResident') and a.get('issued'):a['outcomeUncertain']=True
                         self.finish(now,'Android confirmation timed out. Check the screen.')
@@ -1321,6 +1339,10 @@ class World:
                     raise ValueError('Wait for Android to finish')
                 self.device.complete('Manual control ended')
             if paused:
+                pending=self.s.get('residentPendingAndroid')
+                if pending and not pending.get('issued'):
+                    self.finish(now,'Owner took manual control before Android input',pending_android=True)
+                elif pending:pending['manualIntervened']=True
                 if self.s.get('residentRecording'):self.finish_recording(now,interrupted=True)
                 if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
                 self.fit.cancel(now)
@@ -1428,16 +1450,61 @@ class World:
     def handset_disconnected(self, session, now):
         with self.lock,self.db:
             if not self.device.detach(session):return False
-            event=self.device.action_evidence.detach(now)
-            if event:purpose.resident_event(self.s,event)
             self.phone_seen=None
             a=self.s['activity']
-            if a and a['action']=='phone':
+            if a and a['action']=='phone' and a.get('autonomousResident'):
+                # Preserve the command and receipt lineage, freeing the body.
+                a['recoveryPending']=True
+                self.s['residentPendingAndroid']=a
+                self.s['activity']=None
+            elif a and a['action']=='phone':
                 if a.get('issued'):a['outcomeUncertain']=True
                 else:a['notExecuted']=True
                 self.finish(now,'Android disconnected; outcome unknown' if a.get('issued') else 'Android disconnected before input')
+            elif not self.s.get('residentPendingAndroid') and not getattr(self,'autonomous_resident',False):
+                event=self.device.action_evidence.detach(now)
+                if event:purpose.resident_event(self.s,event)
             self.persist()
             return True
+
+    def recovered_android(self,now):
+        """Resume an undispatched operation only when its original target remains valid."""
+        s=self.s;dev=self.device;a=s.get('residentPendingAndroid')
+        if not a or not dev.live_observation():return None
+        ui=dev.ui
+        if ui.get('blocked')=='unavailable':return None
+        if a.get('transportReceipt'):
+            reason='Android recovered after input transport interruption; the intended effect is not confirmed'
+            a['outcomeUncertain']=True
+            dev.action_evidence.unresolved_recovery(a,ui,now,reason)
+            self.finish(now,reason,pending_android=True)
+            return None
+        if a.get('issued'):
+            lineage=dev.lineage
+            same=bool(a.get('bridgeInstance') and a['bridgeInstance']==lineage.get('bridgeInstance'))
+            if same and lineage.get('activeOperation')==a['id']:return None
+            if same and lineage.get('lastOperation')!=a['id'] and not a.get('manualIntervened'):
+                # Same process never received this command (including a lost HTTP response).
+                a['issued']=False
+            else:
+                a['outcomeUncertain']=True
+                reason='Android recovered; retained input has no confirmed receipt; inspect the observed effect'
+                dev.action_evidence.unresolved_recovery(a,ui,now,reason)
+                self.finish(now,reason,pending_android=True)
+                return None
+        if s['paused'] or dev.manual:return None
+        if a.get('manualIntervened'):
+            self.finish(now,'Owner took manual control before replay; input not executed',pending_android=True)
+            return None
+        if not android.recovery_rebind(a,ui):
+            self.finish(now,'Android recovered on a different or protected target; input not executed',pending_android=True)
+            return None
+        a.update(issued=True,bridgeInstance=dev.lineage.get('bridgeInstance'),recoveryPending=False)
+        event=dev.action_evidence.start(a,ui,now)
+        if event:purpose.resident_event(s,event)
+        resident_feed.dispatched(s,s.get('phoneTask'),a)
+        self.persist()
+        return dev.dispatch(a)
 
     def handset(self, data, now):
         # The app and the device have independent heartbeats. Only the
@@ -1458,6 +1525,14 @@ class World:
                 self.vault.experience('phone',event['observation'],event['confidence'],now)
                 self.persist()
             if not getattr(self,'autonomous_resident',False):resident_feed.restore_assignment(self,now)
+            if (self.s.get('activity') or {}).get('autonomousResident') and self.s['activity']['action']=='phone' and dev.ui.get('blocked')=='unavailable':
+                self.s['activity']['recoveryPending']=True
+                self.s['residentPendingAndroid']=self.s['activity']
+                self.s['activity']=None
+                self.persist()
+            if self.s.get('residentPendingAndroid') and not self.s['paused']:
+                command=self.recovered_android(now)
+                return dict(command=command)
             a=self.s['activity']
             t=self.s.get('phoneTask')
             stale=(t and t['status']=='blocked' and
@@ -1523,6 +1598,7 @@ class World:
                     a['issued']=True
                     if not manual:
                         if a.get('autonomousResident'):
+                            a.update(bridgeInstance=dev.lineage.get('bridgeInstance'),recoveryBinding=android.recovery_binding(dev.ui,a))
                             event=dev.action_evidence.start(a,dev.ui,now)
                             if event:purpose.resident_event(self.s,event)
                         resident_feed.dispatched(self.s,t,a)
@@ -1559,7 +1635,9 @@ class World:
             if manual and manual['id']==uid and manual['issued'] and image is None:
                 self.device.complete(('Android accepted '+manual['target']) if data['ok'] else str(data.get('error','Declined'))[:160])
                 return
-            a=self.s['activity']
+            pending=self.s.get('residentPendingAndroid')
+            pending_android=bool(pending and pending['id']==uid)
+            a=pending if pending_android else self.s['activity']
             if not a or a['id']!=uid or not a['issued']: raise ValueError('expired command')
             k=a['action']
             if (image is not None)!=(k in roll.CAPTURES and data['ok']): raise ValueError('wrong receipt type')
@@ -1581,13 +1659,30 @@ class World:
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))
             if k=='phone':
+                if a.get('autonomousResident') and data.get('retryableBeforeInput') is True and not data['ok'] and data.get('inputStarted') is False:
+                    # A proven pre-input transport failure is not a terminal receipt.
+                    a['issued']=False
+                    a['recoveryPending']=True
+                    self.s['residentPendingAndroid']=a
+                    if not pending_android:self.s['activity']=None
+                    self.persist()
+                    return
+                if a.get('autonomousResident') and data.get('transportInterrupted') is True and data.get('uncertain') is True:
+                    # Receive the transport receipt durably but wait for recovered observation.
+                    a['transportReceipt']=True
+                    a['recoveryPending']=True
+                    self.s['residentPendingAndroid']=a
+                    if not pending_android:self.s['activity']=None
+                    self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
+                    self.persist()
+                    return
                 if a.get('autonomousResident'):
                     self.device.action_evidence.receipt(a,data,now)
                     if data.get('inputStarted') is False:a['notExecuted']=True
                 else:self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
             if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True
-            self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160])
+            self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160],pending_android=pending_android)
 
     def snapshot(self,now):
         with self.lock:
@@ -1663,7 +1758,7 @@ class World:
                 p['android']={k:v for k,v in ui.items() if k not in ('view','surface')}
                 p['android']['online']=self.device.live_observation()
             if getattr(self,'autonomous_resident',False):
-                feedback=self.device.action_evidence.context(self.s.get('activity'))
+                feedback=self.device.action_evidence.context(self.s.get('residentPendingAndroid') or self.s.get('activity'))
                 if feedback:p['androidOperation']=feedback
             visible=[]
             layout=places(p)

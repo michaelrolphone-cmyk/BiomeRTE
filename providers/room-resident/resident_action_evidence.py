@@ -83,6 +83,15 @@ class Evidence:
                  observation='Observed differences: '+', '.join(changed)+'. Intended outcome not established by this alone.')
         return self.event(r,now,'observed change')
 
+    def unresolved_recovery(self,action,ui,now,reason):
+        # A lost bridge receipt must not masquerade as a failed gesture or
+        # a positive delivery receipt. Keep the recovered screen observation.
+        before=self.dispatched if self.dispatched and self.dispatched['operation']==action['id'] else {}
+        self.current=dict(operation=action['id'],target=action['target'],
+                          status='input outcome unknown',before=before.get('before'),
+                          after=visible_summary(screen_facts(ui)),observedAt=now,observation=reason)
+        self.dispatched=None
+
     def detach(self,now):
         if self.dispatched:
             self.current=dict(self.dispatched,status='input outcome unknown',observation='Connection closed before receipt')
@@ -98,7 +107,8 @@ class Evidence:
         active=None
         if activity and activity.get('action')=='phone':
             active=dict(operation=activity['id'],target=activity['target'],
-                        status='dispatched; receipt pending' if activity.get('issued') else 'selected; not yet dispatched')
+                        status=('waiting for Android recovery; original operation retained' if activity.get('recoveryPending') else
+                                'dispatched; receipt pending' if activity.get('issued') else 'selected; not yet dispatched'))
         if not (active or self.current):return None
         return dict(activeInput=active,lastReceipt={k:v for k,v in self.current.items() if k!='screenChanges'} if self.current else None,
                     meaning='Input receipt and visible outcome are separate. Pending or unchanged evidence is not an instruction, success, or failure. Any later observed difference may be independent of the input.')

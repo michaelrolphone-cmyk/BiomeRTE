@@ -2992,7 +2992,8 @@ def loop(service):
                         observation=result,confidence='observed',at=now,intentionId=intention))
                 elif decision['action']=='phone':
                     decision=world.resolve_media_decision(decision)
-                    decision['view']=android.decision_view(device,world.device.current(now),decision,resident=True)
+                    current=world.device.current(now) if world.device.live_observation() and (world.device.ui or {}).get('blocked')!='unavailable' else device
+                    decision['view']=android.decision_view(device,current,decision,resident=True)
                 if not memory_only and not review_only and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual
                     # originating observation and all concurrent body state.
@@ -3001,7 +3002,7 @@ def loop(service):
                     receipt=world.resident_correspondence(decision,observation,now,operation=action,intention=intention,thought=ticket)
                     thought.update(operation=action,result='delivered' if receipt['ok'] else 'not executed',feedback=receipt)
                 elif not memory_only and not review_only:
-                    action=world.begin(decision,now,resident=True)
+                    action=world.begin(decision,now,resident=True,observed_android=device)
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     thought.update(operation=action,result='started')
             except Exception as exc:
