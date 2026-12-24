@@ -73,6 +73,56 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(bridge.handset.Declined):
             live.Capture.editor(first,"com.example.other/.Other")
 
+    def test_completed_no_effect_releases_bridge_and_wrong_field_is_uncertain(self):
+        from concurrent.futures import Future
+        component="com.example.chat/.Thread"
+        def sample(text, ident="first"):
+            xml=(f'<hierarchy><node package="com.example.chat" class="android.widget.EditText" '
+                 f'resource-id="{ident}" editable="true" focused="true" showing-hint="false" '
+                 f'text="{text}" bounds="[0,32][720,128]" password="false"/></hierarchy>').encode()
+            return (component,720,1280,xml,b"frame")
+        original=sample("Old")
+        field,_=live.Capture.editor(original,component)
+        def scenario(frames, receipt):
+            stream=live.Capture.__new__(live.Capture)
+            stream.lock=live.threading.Condition()
+            stream.receipts={};stream.dead=False;stream.proc=Mock()
+            def issued(data):
+                key=data.decode().split(" ")[1]
+                if receipt:stream.receipts[key]=receipt
+            stream.proc.stdin.write.side_effect=issued
+            stream.editor_frame=Mock(side_effect=[(1,original)]+frames)
+            return stream
+        write=scenario([(100,original),(600,original)],("ok",500))
+        job=Future()
+        try:write.edit_text(component,field,"New",True)
+        except bridge.handset.Declined as error:job.set_exception(error)
+        self.assertTrue(job.done())
+        self.assertIn("observed original text unchanged",str(job.exception()))
+        self.assertEqual(write.editor_frame.call_count,3)
+        write.proc.stdin.write.assert_called_once()
+        phone=bridge.Handset("test","play","emulator-5580")
+        self.addCleanup(phone.worker.shutdown)
+        phone.editing=("edit",job)
+        phone.refresh_at=float("inf")
+        phone.acknowledge=Mock()
+        phone.poll_snapshot=Mock()
+        phone.poll()
+        self.assertIsNone(phone.editing)
+        self.assertFalse(phone.receipt["ok"])
+        self.assertNotIn("uncertain",phone.receipt)
+        with patch.object(bridge.handset,"validate"), patch.object(bridge.handset,"focus",return_value=component), patch.object(bridge.handset,"perform",return_value=None) as action:
+            phone.dispatch(dict(id="next",target="tap"),dict(package="com.example.chat"),component)
+            action.assert_called_once()
+            self.assertTrue(phone.receipt["ok"])
+        wrong=scenario([(600,sample("New","second"))],("ok",500))
+        with self.assertRaises(bridge.handset.Uncertain):wrong.edit_text(component,field,"New",True)
+        lost=scenario([(100,original),EOFError()],None)
+        with self.assertRaises(bridge.handset.Uncertain):lost.edit_text(component,field,"New",True)
+        late=scenario([(100,original),(600,sample("New"))],("ok",500))
+        late.edit_text(component,field,"New",True)
+        late.proc.stdin.write.assert_called_once()
+
     @patch("bridge.call",return_value=(200,None,b"{}"))
     def test_private_drops_pixels_and_uses_no_adb(self,call):
         phone=bridge.Handset("test","play","emulator-5580")

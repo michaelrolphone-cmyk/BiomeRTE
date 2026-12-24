@@ -334,7 +334,7 @@ class PersonalFeed(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'smaller'):
                 brain._infer({}, {}, 'Choose', {}, 'decision', None)
 
-    def test_incompatible_draft_gets_one_optional_revision(self):
+    def test_unicode_draft_preserved_without_revision(self):
         self.screen(*clip())
         choice=feed.pending(self.w,self.now)
         obs=self.w.observe(self.now)
@@ -343,14 +343,14 @@ class PersonalFeed(unittest.TestCase):
         cfg=dict(model='local',slot=False,vision=False)
         with patch.object(brain,'_complete',side_effect=[draft,dict(text='Nice turn!',follow=True)]) as infer:
             result=brain.choose(cfg,obs)['choice']
-        self.assertEqual(infer.call_count,2)
+        self.assertEqual(infer.call_count,1)
         self.assertFalse(result['follow'])
-        self.assertEqual(result['comment'],'Nice turn!')
+        self.assertEqual(result['comment'],'Nice turn! ✨')
         self.screen(*clip('new'))
         self.assertFalse(feed.apply_choice(self.w,self.now,choice,result))
         self.assertFalse(self.w.s.get('recentComments'))
 
-    def test_unusable_revision_cannot_force_comment_or_cancel_other_choice(self):
+    def test_unicode_comment_does_not_cancel_other_choice(self):
         self.screen(*clip())
         choice=feed.pending(self.w,self.now)
         obs=self.w.observe(self.now)
@@ -358,10 +358,12 @@ class PersonalFeed(unittest.TestCase):
         draft=dict(like=True,follow=False,comment='Nice turn! ✨')
         with patch.object(brain,'_complete',side_effect=[draft,dict(text='✨')]) as infer:
             result=brain.choose(dict(model='local',slot=False,vision=False),obs)['choice']
-        self.assertEqual(infer.call_count,2)
+        self.assertEqual(infer.call_count,1)
+        self.assertEqual(result['comment'],'Nice turn! ✨')
+        self.assertTrue(result['like'])
         feed.apply_choice(self.w,self.now,choice,result)
         self.assertEqual(self.w.s['phoneTask']['routine']['kind'],'like')
-        self.assertEqual(self.w.s['phoneTask']['remaining'],[])
+        self.assertTrue(self.w.s['phoneTask']['remaining'])
         self.assertFalse(self.w.s.get('recentComments'))
 
     def test_partial_review_reopens_only_unsent_choices_once(self):

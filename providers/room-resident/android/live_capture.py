@@ -87,7 +87,7 @@ class Capture:
                 with self.lock:
                     if data[0]=="@edit":
                         _,ident,status=data[3].decode().split()
-                        self.receipts[ident]=status
+                        self.receipts[ident]=(status,time.monotonic())
                         self.lock.notify_all()
                         continue
                     now=time.monotonic()
@@ -137,7 +137,7 @@ class Capture:
         return data[3]
 
     @staticmethod
-    def editor(data,component):
+    def editor_details(data,component):
         if data[0]!=component or not data[4]:
             raise handset.Declined("Editor changed")
         rows,private=handset.hierarchy(data[3],data[1],data[2])
@@ -149,11 +149,27 @@ class Capture:
              and n.get("enabled")!="false" and n.get("visible-to-user")!="false"]
         if len(raw)!=1 or raw[0].get("showing-hint") not in ("true","false"):
             raise handset.Declined("Editor raw value unavailable")
-        return fields[0], "" if raw[0]["showing-hint"]=="true" else raw[0].get("text","")
+        value="" if raw[0]["showing-hint"]=="true" else raw[0].get("text","")
+        identity=tuple(raw[0].get(key,"") for key in ("package","class","resource-id"))
+        return fields[0],value,identity
+
+    @staticmethod
+    def editor(data,component):
+        field,value,_=Capture.editor_details(data,component)
+        return field,value
+
+    @staticmethod
+    def same_editor(original,identity,new,new_identity):
+        if identity!=new_identity:return False
+        # The field can grow or move as text wraps. Overlapping physical
+        # regions plus the native resource/class identify the same editor.
+        a,b,c,d=original["bounds"]
+        e,f,g,h=new["bounds"]
+        return max(a,e)<min(c,g) and max(b,f)<min(d,h)
 
     def edit_text(self,component,field,text,replace):
         stamp,data=self.editor_frame(time.monotonic())
-        actual,before=self.editor(data,component)
+        actual,before,identity=self.editor_details(data,component)
         if actual!=field:
             raise handset.Declined("Editor changed before text entry")
         expected=text if replace else before+text
@@ -172,17 +188,25 @@ class Capture:
         try:
             while True:
                 stamp,fresh=self.editor_frame(stamp)
-                try:new,value=self.editor(fresh,component)
+                if not fresh[4]:continue # No observation; capture liveness handles an actual transport failure.
+                try:new,value,new_identity=self.editor_details(fresh,component)
                 except handset.Declined as error:
                     raise handset.Uncertain("Editor changed before write outcome was observed") from error
+                if not self.same_editor(actual,identity,new,new_identity):
+                    raise handset.Uncertain("Different editor observed; original write outcome unknown")
                 with self.lock:
-                    status=self.receipts.get(ident)
+                    receipt=self.receipts.get(ident)
+                # Native capture emits a receipt before its next observation.
+                # A frame received before that receipt cannot prove no effect.
+                completed=receipt if receipt and stamp>receipt[1] else None
                 if value==expected:return
-                if status=="rejected" and value==before:
-                    raise handset.Declined("Android rejected the write; observed original text unchanged")
+                if completed:
+                    if value==before:
+                        if completed[0]=="rejected":
+                            raise handset.Declined("Android rejected the write; observed original text unchanged")
+                        raise handset.Declined("Android completed the write; observed original text unchanged")
+                    raise handset.Declined("Android editor changed but did not contain the exact requested text")
                 if value!=before:
-                    if status=="ok":
-                        raise handset.Declined("Android editor changed but did not contain the exact requested text")
                     raise handset.Uncertain("Editor changed before the write result was established")
         except EOFError as error:
             raise handset.Uncertain("Editor capture disconnected; write outcome unknown") from error
