@@ -59,6 +59,18 @@ frame.onload = async () => {
     find('#personality-cancel').click();
     frame.style.height='550px';
     await until(()=>w.innerHeight===550,'restore height after personality edit');
+    find('#note-tiktok').click();
+    await until(()=>find('#app-instructions-dialog').open,'app instructions open');
+    const appField=find('#app-instructions-text'),appText='Prefer landscape tutorials.\nA second line.';
+    appField.value=appText;
+    frame.style.height='280px';await until(()=>w.innerHeight===280,'app instruction keyboard viewport');
+    const ar=find('#app-instructions-save').getBoundingClientRect();
+    check(ar.top>=0&&ar.bottom<=w.innerHeight,'app instructions save clipped');
+    find('#app-instructions-save').click();await until(()=>!find('#app-instructions-dialog').open,'app instructions saved');
+    find('#note-tiktok').click();await until(()=>find('#app-instructions-dialog').open,'app instructions reopen');
+    check(appField.value===appText,'owner app instructions exact readback');
+    find('#app-instructions-cancel').click();
+    frame.style.height='550px';await until(()=>w.innerHeight===550,'restore height after app edit');
     find('#system-prompt-edit').click();
     await until(()=>find('#system-prompt-dialog').open,'system prompt opens');
     const systemField=find('#system-prompt-text'), layer=find('#system-prompt-layer');

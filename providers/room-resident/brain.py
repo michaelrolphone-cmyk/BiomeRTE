@@ -2104,6 +2104,14 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     depth=observation.get('thinkingDepth','reflect')
     if depth not in RESIDENT_DEPTHS:depth='reflect'
     data=getattr(service,'data',None)
+    package=(observation.get('android') or {}).get('package')
+    if package and not observation.get('learningPass'):
+        try:
+            owner_app=resident_interface.read_owner_app_instructions(data).get(package)
+        except (ValueError,OSError):
+            owner_app=None
+        if owner_app:
+            observation['ownerAppInstructions']={'package':package,'instructions':owner_app,'source':'owner configuration, separate from resident memories'}
     template=resident_interface.read_system_prompt(data,default_resident_prompt(config))
     custom=resident_interface.read_personality_instructions(data) if data is not None else ''
     guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)

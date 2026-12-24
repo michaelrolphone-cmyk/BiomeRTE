@@ -1026,6 +1026,12 @@ class Handler(BaseHTTPRequestHandler):
                 if get:return self.reply(200,{'instructions':resident_interface.read_personality_instructions(service.data)})
                 if verb=='POST':
                     edit=self.data(131072)
+                    if edit=={'operation':'read-owner-app-instructions'}:
+                        return self.reply(200,{'apps':resident_interface.read_owner_app_instructions(service.data)})
+                    if set(edit)=={'operation','package','instructions'} and edit['operation']=='save-owner-app-instructions':
+                        with w.lock:
+                            saved=resident_interface.save_owner_app_instructions(service.data,edit['package'],edit['instructions'])
+                        return self.reply(200,{'apps':saved})
                     if edit=={'operation':'read-system-prompt'}:
                         default=brain.default_resident_prompt(brain.read_config(service.data))
                         return self.reply(200,{'template':resident_interface.read_system_prompt(service.data,default)})

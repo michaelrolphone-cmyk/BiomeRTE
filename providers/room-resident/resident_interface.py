@@ -1,7 +1,7 @@
 """Resident action interface: a single native decision with action-specific arguments."""
 from copy import deepcopy
 from pathlib import Path
-import os,tempfile,re
+import os,tempfile,re,json
 import phone_control as android
 import performance
 from room_style import appearance_schema,ROOM_SCHEMA
@@ -245,6 +245,33 @@ def save_personality_instructions(data,instructions):
     finally:
         if name:Path(name).unlink(missing_ok=True)
     return read_personality_instructions(root)
+
+
+def read_owner_app_instructions(data):
+    if data is None:return {}
+    path=Path(data)/'owner-app-instructions.json'
+    if not path.is_file():return {}
+    result=json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(result,dict) or not all(isinstance(k,str) and isinstance(v,str) for k,v in result.items()):
+        raise ValueError('Invalid owner app configuration')
+    return result
+
+
+def save_owner_app_instructions(data,package,instructions):
+    if not isinstance(package,str) or not package.strip() or package!=package.strip() or not isinstance(instructions,str):
+        raise ValueError('Supply an app package and instruction text')
+    root=Path(data);settings=read_owner_app_instructions(root)
+    if instructions:settings[package]=instructions
+    else:settings.pop(package,None)
+    name=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root,prefix='.owner-app-',delete=False) as f:
+            name=f.name;os.fchmod(f.fileno(),0o600)
+            f.write(json.dumps(settings,ensure_ascii=False).encode('utf-8'));f.flush();os.fsync(f.fileno())
+        os.replace(name,root/'owner-app-instructions.json');name=None
+    finally:
+        if name:Path(name).unlink(missing_ok=True)
+    return read_owner_app_instructions(root)
 
 
 def read_system_prompt(data,default):

@@ -241,7 +241,7 @@
       <button id="note-refresh" aria-label="Refresh notes">↻</button>
     </div>
     <button id="note-new" type="button">Add memory</button>
-    <button id="note-tiktok" type="button">TikTok criteria</button>
+    <button id="note-tiktok" type="button">App instructions</button>
     <button id="personality-edit" type="button">Personality instructions</button>
     <button id="system-prompt-edit" type="button">System prompt</button>
     <button id="reset-resident" type="button">Reset memory…</button>
@@ -284,12 +284,12 @@
     <h2 id="reset-title">Choose what to reset</h2>
     <div class="note-fields reset-options">
       <p>Only checked categories are deleted. Learned movements, motor models, visual training, grasp skills, appearance, captures, and accounts are not reset.</p>
-      <label><input type="checkbox" name="reset-category" value="notes"> Memory notes and remembered instructions (Obsidian)</label>
+      <label><input type="checkbox" name="reset-category" value="notes"> Resident memory notes (Obsidian)</label>
       <label><input type="checkbox" name="reset-category" value="conversation"> Room text conversation and read history</label>
       <label><input type="checkbox" name="reset-category" value="thoughts"> Current thoughts, goals, assignments and pending actions</label>
       <label><input type="checkbox" name="reset-category" value="logs"> Activity journal and raw LLM logs</label>
       <label><input type="checkbox" name="reset-category" value="context"> LLM context (unload and reload the model)</label>
-      <p>Other retained records may still contain related information. The Room reconnects after resetting. Your baseline and custom personality instructions stay.</p>
+      <p>Other retained records may still contain related information. The Room reconnects after resetting. Your system prompt, personality and owner app instructions stay.</p>
     </div>
     <div class="note-actions"><button id="reset-cancel" type="button">Cancel</button><button id="reset-confirm" type="submit" disabled>Delete selected</button></div>
   </form>
@@ -307,6 +307,21 @@
       <button id="personality-save" type="submit">Save</button>
       <button id="personality-cancel" type="button">Cancel</button>
     </div>
+  </form>
+</dialog>
+<dialog id="app-instructions-dialog" aria-labelledby="app-instructions-title">
+  <form id="app-instructions-form">
+    <h2 id="app-instructions-title">Owner app instructions</h2>
+    <div class="note-fields">
+      <p>Persistent owner configuration for an app, separate from her learned memories. Reset memory does not erase this text.</p>
+      <label for="app-instructions-package">Android application package</label>
+      <input id="app-instructions-package" type="text" autocomplete="off" spellcheck="false" required>
+      <button id="app-instructions-load" type="button">Load this app</button>
+      <label for="app-instructions-text">Instructions</label>
+      <textarea id="app-instructions-text" rows="8" autocomplete="off" spellcheck="true"></textarea>
+    </div>
+    <p id="app-instructions-status" role="status" aria-live="polite"></p>
+    <div class="note-actions"><button id="app-instructions-save" type="submit">Save</button><button id="app-instructions-cancel" type="button">Cancel</button></div>
   </form>
 </dialog>
 <dialog id="system-prompt-dialog" aria-labelledby="system-prompt-title">

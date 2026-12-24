@@ -74,6 +74,39 @@ class ResetTest(unittest.TestCase):
         reset.clear_history(self.data)
         self.assertEqual(self.post(operation='model-log')['calls'],[])
 
+    def test_owner_app_configuration_survives_reset_and_remains_separate(self):
+        from types import SimpleNamespace
+        import brain
+        import resident_interface
+        package='org.example.paint'
+        body='Prefer landscape painting tutorials.\nKeep comments relevant. 🎨'
+        route='http://127.0.0.1:%s/api/personality-instructions' % self.http.server_port
+        def call(role,**payload):
+            h={'Authorization':'Bearer '+self.app.keys[role],'Content-Type':'application/json'}
+            with urlopen(Request(route,json.dumps(payload).encode(),h),timeout=5) as r:
+                return json.load(r)
+        self.assertEqual(call('owner',operation='read-owner-app-instructions'),{'apps':{}})
+        for role in ('coach','renderer','phone'):
+            with self.assertRaises(HTTPError):
+                call(role,operation='save-owner-app-instructions',package=package,instructions=body)
+        self.assertEqual(call('owner',operation='save-owner-app-instructions',package=package,instructions=body)['apps'][package],body)
+        self.assertEqual(call('owner',operation='save-owner-app-instructions',package='org.example.notes',instructions='Draft an outline')['apps'][package],body)
+        self.assertEqual(self.app.world.vault.search('landscape'),[])
+        with self.app.world.lock,self.app.world.db:
+            self.app.world.vault._remember('ordinary memory',1)
+        reset.clear_history(self.data,list(reset.CATEGORIES))
+        self.assertEqual(resident_interface.read_owner_app_instructions(self.data)[package],body)
+        self.assertEqual(self.app.world.vault.search(),[])
+        cfg=dict(model='local',vision=False,personality='')
+        obs=dict(available={'phone':['tap']},android={'package':package,'nodes':[]},thinkingDepth='quick')
+        _,_,ctx,_=brain.resident_payload(cfg,obs,None,None,None,'local',SimpleNamespace(data=self.data))
+        self.assertEqual(ctx['ownerAppInstructions']['instructions'],body)
+        obs['android']['package']='org.example.other'
+        _,_,ctx,_=brain.resident_payload(cfg,obs,None,None,None,'local',SimpleNamespace(data=self.data))
+        self.assertNotIn('ownerAppInstructions',ctx)
+        self.assertNotIn(package,call('owner',operation='save-owner-app-instructions',package=package,instructions='')['apps'])
+        self.assertEqual(resident_interface.read_owner_app_instructions(self.data),{'org.example.notes':'Draft an outline'})
+
     def test_owner_restart(self):
         w = self.app.world
         with w.db:

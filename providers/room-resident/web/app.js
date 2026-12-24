@@ -208,19 +208,7 @@ function memoryControls(){
   };
   $('#note-refresh').onclick=()=>loadNotes();
   $('#note-new').onclick=()=>editMemory(null);
-  $('#note-tiktok').onclick=async()=>{
-    try{
-      const notes=await (await api('/api/memory?q=TikTok%20criteria')).json();
-      const item=notes.find(n=>n.title.toLowerCase()==='tiktok criteria');
-      editMemory(item||null);
-      if(!item){
-        $('#note-title').value='TikTok criteria';
-        $('#note-kind').value='preference';
-      }
-      $('#note-edit-status').textContent='Describe your audience, who to follow, videos to like and comment style.';
-      $('#note-body').focus();
-    }catch{$('#note-status').textContent='Could not open TikTok criteria. Try again.'}
-  };
+  ownerAppControls();
   personalityControls();systemPromptControls();
   $('#note-cancel').onclick=()=>closeMemoryEditor();
   $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
@@ -233,6 +221,45 @@ function memoryControls(){
   };
   $('#note-archive').onclick=()=>{
     if(editingMemory&&confirm('Archive this memory? She will no longer recall it.'))void saveMemory(true);
+  };
+}
+function ownerAppControls(){
+  const dlg=$('#app-instructions-dialog'),pkg=$('#app-instructions-package'),field=$('#app-instructions-text'),
+        status=$('#app-instructions-status'),save=$('#app-instructions-save'),cancel=$('#app-instructions-cancel'),load=$('#app-instructions-load');
+  let busy=false,current='',saved='';
+  const call=async body=>(await api('/api/personality-instructions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+  async function read(packageName){
+    const response=await call({operation:'read-owner-app-instructions'});
+    if(!response.apps||typeof response.apps!=='object')throw Error('Invalid settings');
+    current=packageName;pkg.value=packageName;field.value=saved=response.apps[packageName]||'';
+    status.textContent='';save.disabled=false;
+  }
+  $('#note-tiktok').onclick=async()=>{
+    if(busy)return;busy=true;
+    try{await read(current||'com.zhiliaoapp.musically');dlg.showModal();sizeEditor()}
+    catch{$('#note-status').textContent='Could not open app instructions. Try again.'}
+    finally{busy=false}
+  };
+  pkg.oninput=()=>{save.disabled=pkg.value.trim()!==current;status.textContent=save.disabled?'Load the selected app before saving.':''};
+  load.onclick=async()=>{
+    if(busy||!pkg.value.trim())return;
+    if(field.value!==saved&&!confirm('Discard this unsaved draft?'))return;
+    busy=true;
+    try{await read(pkg.value.trim())}
+    catch{status.textContent='Could not load this app. Your draft is still here.'}
+    finally{busy=false}
+  };
+  const close=()=>{if(!busy)dlg.close()};cancel.onclick=close;dlg.oncancel=e=>{e.preventDefault();close()};
+  $('#app-instructions-form').onsubmit=async e=>{
+    e.preventDefault();if(busy||pkg.value.trim()!==current)return;
+    busy=true;save.disabled=load.disabled=cancel.disabled=pkg.disabled=field.disabled=true;status.textContent='Saving…';
+    const draft=field.value;
+    try{
+      const response=await call({operation:'save-owner-app-instructions',package:current,instructions:draft});
+      if(!response.apps||typeof response.apps!=='object'||(response.apps[current]||'')!==draft)throw Error('Save not confirmed');
+      saved=draft;dlg.close();$('#note-status').textContent='Owner app instructions saved separately from memory.';
+    }catch{status.textContent='Save not confirmed. Your draft is still here.'}
+    finally{busy=save.disabled=load.disabled=cancel.disabled=pkg.disabled=field.disabled=false}
   };
 }
 let personalitySaving=false,personalityLoading=false;
@@ -333,7 +360,7 @@ function systemPromptControls(){
 
 let editingMemory=null,memorySaving=false;
 function sizeEditor(){
-  const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#system-prompt-dialog[open]');
+  const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-instructions-dialog[open],#system-prompt-dialog[open]');
   if(!dialog)return;
   const v=window.visualViewport,h=v?.height||window.innerHeight;
   dialog.style.setProperty('--note-space',h+'px');
