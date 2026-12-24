@@ -88,7 +88,42 @@ class TrainingTransport(unittest.TestCase):
             self.assertEqual((self.data/'mflux-training/sources'/source/'video').read_bytes(),raw)
             post(route,f"/api/training/frame/{source}/{frames[0]['index']}",dict(selected=False))
             post(route,f"/api/training/frame/{source}/{frames[1]['index']}",dict(caption='blue test pattern'))
+            # Rotate the remaining blank selected frame only. The preview,
+            # caption inference and prepared full-size image must agree.
+            import io
+            from PIL import Image
+            third=frames[2]['index']
+            path=f"/api/training/frame/{source}/{third}"
+            self.assertEqual(post(route,path,dict(rotation=90))['rotation'],90)
+            status,preview=route('GET',f"/api/training/preview/{source}/{third}")
+            self.assertEqual(status,200)
+            self.assertEqual(Image.open(io.BytesIO(preview)).size,(240,320))
+            calls=[]
+            def captioner(service,image):
+                calls.append(Image.open(io.BytesIO(image)).size)
+                return 'upright colorful test bars'
+            with patch('training_caption.describe',side_effect=captioner):
+                job=post(route,f'/api/training/describe/{source}',{})
+                self.assertEqual(job['total'],1)
+                deadline=time.monotonic()+15
+                while time.monotonic()<deadline:
+                    current=next(j for j in json.loads(route('GET','/api/training')[1])['sources'] if j['id']==source)
+                    if current['captionJob']['status']=='complete':break
+                    time.sleep(.05)
+                self.assertEqual(current['captionJob']['completed'],1,current)
+                self.assertEqual(calls,[(240,320)])
+                self.assertEqual(current['frames'][0]['caption'],'')
+                self.assertEqual(current['frames'][1]['caption'],'blue test pattern')
+                self.assertEqual(current['frames'][2]['caption'],'upright colorful test bars')
+                self.assertEqual(post(route,f'/api/training/describe/{source}',{})['total'],0)
+            self.assertEqual(lan_call('POST',f'/api/training/describe/{source}',b'{}',role='coach')[0],401)
             dataset=post(route,'/api/training/prepare',dict(trigger='fixture'))
+            record=next(x for x in dataset['frames'] if x['source']==source and x['index']==third)
+            self.assertEqual(record['rotation'],90)
+            with Image.open(Path(dataset['path'])/record['image']) as rotated:
+                self.assertEqual(rotated.size,(240,320))
+            with Image.open(self.data/'mflux-training/sources'/source/'frames'/f'{third}.jpg') as original:
+                self.assertEqual(original.size,(320,240))
             self.assertEqual(dataset['count'],(i+1)*2)
             p=Path(dataset['path'])
             self.assertEqual(len(list(p.glob('*.jpg'))),dataset['count'])

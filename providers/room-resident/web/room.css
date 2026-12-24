@@ -349,3 +349,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .training-frame img{width:100%;aspect-ratio:3/4;object-fit:contain;background:#181618;border-radius:6px}
 .training-frame textarea{width:100%;box-sizing:border-box}
 #training-dataset{overflow-wrap:anywhere}
+
+.training-rotation{display:flex;gap:.35rem;flex-wrap:wrap;justify-content:space-between}.training-rotation button{font-size:.78rem;padding:.35rem .45rem;flex:1;white-space:normal}

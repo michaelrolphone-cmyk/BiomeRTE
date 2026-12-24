@@ -27,23 +27,36 @@ export function mountTraining(api){
     for(const s of data.sources){
       const section=node('article');section.className='training-source';
       section.append(node('h3',s.name),node('p',s.status==='uploading'?'Uploaded '+Math.round(s.received/s.size*100)+'% — reselect the same file to resume':s.status==='sampling'?'Sampling '+s.progress+'/'+(s.total||s.samples):s.status==='error'?'Sampling failed: '+s.error:s.status==='ready'?s.frames.length+' sampled frames':s.status));
+      const job=s.captionJob, describing=job&&['queued','running'].includes(job.status);
+      if(s.status==='ready'){
+        const describe=node('button','Describe selected frames');describe.type='button';describe.disabled=!!describing;
+        describe.onclick=async()=>{try{await Promise.all([...edits]);if(saveError)throw saveError;describe.disabled=true;await post('/api/training/describe/'+s.id,{});version='';await refresh()}catch(e){describe.disabled=false;note(e.message)}};
+        section.append(describe);
+        if(job){const done=job.completed+job.skipped+job.errors.length;section.append(node('p',(describing?'Describing ':'Descriptions: ')+done+'/'+job.total+' ('+job.completed+' saved, '+job.skipped+' skipped, '+job.errors.length+' errors). Existing captions are kept.'));if(job.errors.length)section.append(node('p',job.errors.map(x=>'Frame '+x.index+': '+x.error).join('; ')));}
+      }
       if(s.status==='error'||s.status==='ready'){
-        const retry=node('button','Resample');retry.type='button';
+        const retry=node('button','Resample');retry.type='button';retry.disabled=!!describing;
         retry.onclick=async()=>{try{await post('/api/training/retry/'+s.id,{samples:Number(count.value)});await refresh()}catch(e){note(e.message)}};section.append(retry);
       }
       const grid=node('div');grid.className='training-grid';section.append(grid);
       for(const f of s.frames||[]){
         const card=node('div');card.className='training-frame';
         const img=node('img'); img.alt='Frame at '+f.seconds+' seconds';img.loading='lazy';card.append(img);
-        api('/api/training/preview/'+s.id+'/'+f.index).then(r=>r.blob()).then(b=>{
+        async function preview(){return api('/api/training/preview/'+s.id+'/'+f.index).then(r=>r.blob()).then(b=>{
           if(!img.isConnected)return;
           const u=URL.createObjectURL(b);previews.push(u);img.src=u;
-        }).catch(()=>{img.alt='Preview unavailable — refresh'});
+        }).catch(()=>{img.alt='Preview unavailable — refresh'})}
+        preview();
         const label=node('label');const box=node('input');box.type='checkbox';box.checked=f.selected;
         label.append(box,document.createTextNode(' '+f.seconds+'s'));card.append(label);
         const caption=node('textarea');caption.rows=2;caption.value=f.caption||'';caption.placeholder='Describe the image';caption.setAttribute('aria-label','Caption for frame '+f.seconds+' seconds');card.append(caption);
         const edit=obj=>{const promise=post('/api/training/frame/'+s.id+'/'+f.index,obj).then(()=>{version='';saveError=null}).catch(e=>{saveError=e;note('Could not save: '+e.message)}).finally(()=>edits.delete(promise));edits.add(promise);return promise};
-        box.onchange=()=>edit({selected:box.checked});caption.onchange=()=>edit({caption:caption.value});grid.append(card);
+        box.onchange=()=>edit({selected:box.checked});caption.onchange=()=>edit({caption:caption.value});
+        const controls=node('div');controls.className='training-rotation';let rotation=f.rotation||0;
+        for(const [delta,label] of [[-90,'↶ Rotate left'],[90,'↷ Rotate right']]){
+          const button=node('button',label);button.type='button';button.onclick=async()=>{for(const b of controls.querySelectorAll('button'))b.disabled=true;rotation=(rotation+delta+360)%360;await edit({rotation});version='';await refresh().catch(e=>note(e.message));for(const b of controls.querySelectorAll('button'))b.disabled=false};controls.append(button);
+        }
+        card.append(controls);grid.append(card);
       }
       list.append(section);
     }

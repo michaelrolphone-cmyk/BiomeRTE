@@ -277,7 +277,8 @@ class Resident(LiveView):
         self.data=data
         data.mkdir(exist_ok=True,parents=True,mode=0o700)
         from training_media import TrainingLibrary
-        self.training=TrainingLibrary(data)
+        import training_caption
+        self.training=TrainingLibrary(data,captioner=lambda image: training_caption.describe(self,image))
         self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
@@ -1035,6 +1036,8 @@ class Handler(BaseHTTPRequestHandler):
                 if get and action=='preview': return self.reply(200,service.training.preview(key,num),'image/jpeg')
                 if verb=='POST' and action=='chunk': return self.reply(200,service.training.chunk(key,num,self.data(65536).get('bytes')))
                 if verb=='POST' and action=='frame': return self.reply(200,service.training.edit(key,num,self.data()))
+            match=re.fullmatch(r'/api/training/describe/([a-f0-9]{32})',p)
+            if verb=='POST' and match:return self.reply(200,service.training.describe(match[1]))
             match=re.fullmatch(r'/api/training/retry/([a-f0-9]{32})',p)
             if verb=='POST' and match:return self.reply(200,service.training.retry(match[1],self.data()))
             if get and p=='/api/roll':

@@ -1,6 +1,7 @@
 """Private, resumable owner uploads and local MFLUX dataset preparation."""
 import base64
 import hashlib
+import io
 import json
 import math
 import os
@@ -28,7 +29,7 @@ def write_json(path,data):
     os.replace(tmp,path)
 
 class TrainingLibrary:
-    def __init__(self,data):
+    def __init__(self,data,captioner=None):
         self.root=data/'mflux-training'
         self.root.mkdir(mode=0o700,exist_ok=True)
         self.sources=self.root/'sources'
@@ -37,7 +38,10 @@ class TrainingLibrary:
         self.datasets.mkdir(mode=0o700,exist_ok=True)
         self.lock=threading.RLock()
         self.worker=None
+        self.captioner=captioner
+        self.caption_worker=None
         self._start_worker()
+        self._start_caption_worker()
 
     def _folder(self,key):
         if not isinstance(key,str) or not ID.fullmatch(key): raise ValueError('Invalid source')
@@ -117,6 +121,9 @@ class TrainingLibrary:
         with self.lock:
             p=self._folder(key); rec=self._read(p)
             if rec['status'] not in ('error','ready'): raise ValueError('Wait for upload or sampling to complete')
+            if (rec.get('captionJob') or {}).get('status') in ('queued','running'):
+                raise ValueError('Captioning is using these sampled frames')
+            rec.pop('captionJob',None)
             rec.update(samples=count,status='queued',error=None)
             self._write(p,rec); self._start_worker()
             return rec
@@ -177,7 +184,7 @@ class TrainingLibrary:
                     preview=stage/f'{i}-preview.jpg'
                     with Image.open(target) as im:
                         im.thumbnail((360,360)); im.save(preview,quality=82)
-                    frames.append(dict(index=i,seconds=round(t,3),sharpness=round(score,2),selected=True,caption=''))
+                    frames.append(dict(index=i,seconds=round(t,3),sharpness=round(score,2),selected=True,caption='',rotation=0))
             with self.lock:
                 self._write(p,dict(r,progress=i+1,status='sampling',total=count))
         if not frames: raise ValueError('No decodable video frames')
@@ -193,8 +200,9 @@ class TrainingLibrary:
     def preview(self,key,index):
         with self.lock:
             path=self._folder(key); record=self._read(path)
-            if not any(f['index']==index for f in record['frames']):raise ValueError('Frame not found')
-            return (path/'frames'/f'{index}-preview.jpg').read_bytes()
+            frame=next((f for f in record['frames'] if f['index']==index),None)
+            if frame is None:raise ValueError('Frame not found')
+            return self._oriented(path/'frames'/f'{index}-preview.jpg',frame.get('rotation',0))
 
     def edit(self,key,index,spec):
         with self.lock:
@@ -205,11 +213,83 @@ class TrainingLibrary:
             if 'selected' in spec:
                 if type(spec['selected'])!=bool: raise ValueError('Invalid selection')
                 frame['selected']=spec['selected']
+            if 'rotation' in spec:
+                angle=spec['rotation']
+                if type(angle)!=int or angle%90: raise ValueError('Rotation must use 90-degree increments')
+                frame['rotation']=angle%360
             if 'caption' in spec:
                 if not isinstance(spec['caption'],str): raise ValueError('Invalid caption')
                 frame['caption']=spec['caption']
             self._write(p,r)
             return frame
+
+    @staticmethod
+    def _oriented(path,rotation):
+        if not rotation:return path.read_bytes()
+        from PIL import Image
+        with Image.open(path) as im:
+            output=io.BytesIO()
+            im.rotate(-rotation,expand=True).convert('RGB').save(output,format='JPEG',quality=95)
+            return output.getvalue()
+
+    def describe(self,key):
+        if self.captioner is None:raise ValueError('Local vision captioning is unavailable')
+        with self.lock:
+            path=self._folder(key);r=self._read(path)
+            if r['status']!='ready':raise ValueError('Sampling not complete')
+            job=r.get('captionJob') or {}
+            if job.get('status') in ('queued','running'):
+                return job
+            # A deliberate owner click snapshots the selected empty captions.
+            # Later deselection, manual editing or rotation invalidates only
+            # that frame's stale result, never unrelated frames.
+            items=[dict(index=f['index'],rotation=f.get('rotation',0))
+                   for f in r['frames'] if f['selected'] and not f['caption'].strip()]
+            job=dict(id=uuid.uuid4().hex,status='queued' if items else 'complete',
+                     pending=items,total=len(items),completed=0,skipped=0,errors=[])
+            r['captionJob']=job;self._write(path,r);self._start_caption_worker()
+            return job
+
+    def _start_caption_worker(self):
+        if self.captioner is None or (self.caption_worker and self.caption_worker.is_alive()):return
+        self.caption_worker=threading.Thread(target=self._caption_work,daemon=True,name='mflux-captions')
+        self.caption_worker.start()
+
+    def _caption_work(self):
+        def valid(frame,item):
+            return frame is not None and frame['selected'] and not frame['caption'].strip() and frame.get('rotation',0)==item['rotation']
+        while True:
+            with self.lock:
+                entry=next(((p,r) for p,r in self._records()
+                            if r['status']=='ready' and (r.get('captionJob') or {}).get('status') in ('queued','running')),None)
+                if entry is None:
+                    self.caption_worker=None;return
+                path,r=entry;job=r['captionJob']
+                if not job['pending']:
+                    job['status']='complete';self._write(path,r);continue
+                item=job['pending'][0];index=item['index'];job['status']='running'
+                job['current']=index;self._write(path,r)
+                frame=next((f for f in r['frames'] if f['index']==index),None)
+                eligible=valid(frame,item);label=None;error=None
+                if eligible:
+                    try: image=self._oriented(path/'frames'/f'{index}.jpg',item['rotation'])
+                    except Exception as exc: error=type(exc).__name__
+            if eligible and not error:
+                try:
+                    label=self.captioner(image).strip()
+                    if not label:raise ValueError('Empty caption')
+                except Exception as exc: error=type(exc).__name__+': '+str(exc)
+            with self.lock:
+                r=self._read(path);latest=r.get('captionJob') or {}
+                if latest.get('id')!=job['id']:continue
+                frame=next((f for f in r['frames'] if f['index']==index),None)
+                if not eligible or not valid(frame,item):latest['skipped']+=1
+                elif error:latest['errors'].append(dict(index=index,error=error))
+                else:
+                    frame['caption']=label;latest['completed']+=1
+                latest['pending'].pop(0);latest.pop('current',None)
+                if not latest['pending']:latest['status']='complete'
+                self._write(path,r)
 
     def prepare(self,spec):
         trigger=spec.get('trigger','')
@@ -218,13 +298,16 @@ class TrainingLibrary:
             selected=[(p,r,f) for p,r in self._records() if r['status']=='ready'
                       for f in r['frames'] if f['selected']]
             if not selected:raise ValueError('Select at least one frame')
-            manifest=[dict(source=r['id'],index=f['index'],seconds=f['seconds'],caption=', '.join(v for v in (trigger.strip(),f['caption'].strip()) if v)) for p,r,f in selected]
+            manifest=[dict(source=r['id'],index=f['index'],seconds=f['seconds'],rotation=f.get('rotation',0),caption=', '.join(v for v in (trigger.strip(),f['caption'].strip()) if v)) for p,r,f in selected]
             key=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()[:32]
             dataset=self.datasets/key; dataset.mkdir(mode=0o700,exist_ok=True)
             for item,(p,r,f) in zip(manifest,selected):
                 name=r['id']+'_'+str(f['index'])
                 dst=dataset/(name+'.jpg')
-                if not dst.exists():os.link(p/'frames'/f"{f['index']}.jpg",dst)
+                if not dst.exists():
+                    source=p/'frames'/f"{f['index']}.jpg"
+                    if item['rotation']:dst.write_bytes(self._oriented(source,item['rotation']))
+                    else:os.link(source,dst)
                 (dataset/(name+'.txt')).write_text(item['caption'])
                 item['image']=name+'.jpg'
             record=dict(id=key,path=str(dataset),count=len(manifest),trigger=trigger,frames=manifest)
