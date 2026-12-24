@@ -303,6 +303,7 @@ class Resident(LiveView):
         lip_rig=bool(self.silk and marker.is_file() and
                      hmac.compare_digest(self.portrait,marker.read_text().strip()))
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
+        self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
         self.stop=threading.Event()
@@ -582,7 +583,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,item)
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
-                return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
+                return self.reply(200,row[0],'image/jpeg') if row and row[0] else self.reply(404)
         if part not in ('preview','master','controls') or item['status']!='ready':return self.reply(404)
         if part=='controls' and not item.get('controlData'):return self.reply(404)
         path=roll.control_path(self.server.resident.data,item) if part=='controls' else roll.path(self.server.resident.data,item,part=='preview')
@@ -886,6 +887,9 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply()
                     service.frame=b
                     w.frame_seen=now
+                    recording=w.s.get('residentRecording')
+                    if recording and self.headers.get('X-Recording')==recording['id']:
+                        w.recording_preview=b
                     w.frame_action=w.frame_recipe=w.frame_jpeg=None
                     if (a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
                             and now>=a['start']+a['duration']):

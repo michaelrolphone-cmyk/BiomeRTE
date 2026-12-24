@@ -47,7 +47,7 @@ ROOM_EFFECTS={
     'routine':('Perform the selected sequence of movements.','Motion sequence and completion result.'),
     'explore':('Explore a new pose or movement sequence and retain successful named explorations.','Repertoire entry and motion result.'),
     'photo':('Request a photograph with the selected camera. Native Room camera switches Android to the Room app.','New capture when rendering completes; prior app may no longer be in the foreground.'),
-    'video':('Request a video recording with the selected camera and duration. Native Room camera switches Android to the Room app.','New recording when rendering completes; prior app may no longer be in the foreground.'),
+    'video':('Start a timed recording of the actual room scene with the selected camera. Continue moving or perform another action while recording. Android apps are not switched.','Recording progress, followed by a queued render of the actual sampled movements.'),
     'room_read':('Read private Room correspondence.','Read position and incoming messages.'),
     'room_message':('Send a conversational reply or new message directly to the private Room participants. No Android action needed.','Actual Room message receipt; not an external app action.'),
 }

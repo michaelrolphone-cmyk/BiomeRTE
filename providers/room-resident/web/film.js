@@ -375,7 +375,8 @@ export async function createStudio(job,load){
   const room=buildBedroom(scene,{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects});
   const body=buildBody(scene);
   await loadCast(body,room,job,load);
-  const state={...job.state,action:'photo',progress:1,lens:job.lens,
+  if(job.timeline && job.timeline.length!==job.frames)throw Error('Incomplete recorded timeline');
+  const state={...job.state,...(!job.timeline?{action:'photo',progress:1}:{}),lens:job.lens,
     captureKind:job.frames>1||job.state.captureKind==='video'?'video':'photo'};
   let cast,next=0,busy=false;
   return {
@@ -383,7 +384,12 @@ export async function createStudio(job,load){
       if(busy||index!==next||index>=job.frames)throw Error('Expected sequential studio frames');
       busy=true;
       try {
-        state.clock=job.state.clock+index/job.fps;
+        if(job.timeline){
+          const change=job.timeline[index];
+          for(const key of change.remove)delete state[key];
+          Object.assign(state,change.set);
+          state.lens=job.lens;state.captureKind='video';
+        }else state.clock=job.state.clock+index/job.fps;
         body.update(state,state.clock);
         room.update(state);
         scene.updateMatrixWorld(true);

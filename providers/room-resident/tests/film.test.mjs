@@ -293,3 +293,17 @@ test('compact video deltas reconstruct each hidden and reopened garment corner e
   assert.equal(item.compact,undefined);
   assert.equal(item.position[1],first.item.position[1]);
 });
+
+test('recorded timeline changes physical pose, camera and lighting instead of replaying a stationary photo',async t=>{
+  canvases(t);
+  const job={...shot(),width:320,height:568,controlData:'union-v1'};
+  job.state={...job.state,action:'wait',target:'',progress:0};
+  job.timeline=[{set:{},remove:[]},{set:{clock:23.4+1/24,x:.74,z:.72,action:'walk',progress:.5,room:{...job.state.room,ceiling:10}},remove:[]}];
+  const studio=await createStudio(job,()=>assert.fail('Do not load external data'));
+  const first=await unpack(await studio.frame(0));
+  const second=await unpack(await studio.frame(1));
+  assert.notDeepEqual(first.camera.matrix,second.camera.matrix);
+  assert.notDeepEqual(first.pose.Pelvis.world,second.pose.Pelvis.world);
+  assert.equal(first.lights.find(l=>l.name==='ceiling').intensity,2.7);
+  assert.equal(second.lights.find(l=>l.name==='ceiling').intensity,2.7*10/35);
+});

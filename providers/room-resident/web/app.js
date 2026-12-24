@@ -1928,7 +1928,7 @@ async function mount(){
     const revision=s.roomRevision;
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;
-    const headers={'X-Room-Revision':revision,'X-Action':action,'X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')};
+    const headers={'X-Room-Revision':revision,'X-Action':action,'X-Recording':s.recording?.id||'','X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')};
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
   }

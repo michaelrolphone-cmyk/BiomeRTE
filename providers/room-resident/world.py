@@ -420,7 +420,7 @@ def sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory','residentRecording')}
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()
@@ -656,6 +656,10 @@ class World:
             frozen=self.db.execute("SELECT image FROM shutter WHERE id=?",(a['id'],)).fetchone()
             if frozen:
                 self.frame_action,self.frame_jpeg,self.frame_seen=a['id'],frozen[0],now
+        self.capture_metadata=lambda:dict(portraitDigest=None,models=[])
+        self.recording_preview=None
+        # Preserve the portion actually sampled before a process interruption.
+        if self.s.get('residentRecording'):self.finish_recording(now,interrupted=True)
         self.last_save=now
         self.persist()
         self.db.commit()
@@ -848,9 +852,64 @@ class World:
                 return dict(d,input=dict(data,media=roll.synced_filename(self.db,data.get('media'))))
         return d
 
+    def recording_choices(self,now):
+        if self.s.get('paused') or self.s.get('residentRecording'):return []
+        frame=sample(self.s,now)
+        return ['front','rear'] if frame.get('phoneHeld') or ring_light.mounted(frame) else []
+
+    def start_recording(self,d,now):
+        if not self.recording_choices(now):raise ValueError('Camera is already recording or not in hand or mounted')
+        seconds=d.get('seconds',4)
+        if type(seconds)!=int:raise ValueError('Use a whole number of seconds')
+        seconds=max(1,min(30,seconds))
+        lens=d.get('target') or 'front'
+        if lens not in ('front','rear'):raise ValueError('Choose the actual front or rear lens')
+        uid=uuid.uuid4().hex
+        record=dict(id=uid,start=now,seconds=seconds,lens=lens,timeline=[],**self.capture_metadata())
+        self.s['residentRecording']=record
+        self.recording_preview=None
+        roll.record_frame(record,sample(self.s,now))
+        purpose.resident_event(self.s,dict(kind='camera recording started',operation=uid,action='video',target=lens,
+            at=now,confidence='observed',observation='Camera recording started; concurrent body actions remain available.',parameters=dict(seconds=seconds)))
+        self.persist()
+        return uid
+
+    def record_tick(self,now):
+        record=self.s.get('residentRecording')
+        if not record:return
+        for i in range(len(record['timeline']),record['seconds']*roll.FPS):
+            at=record['start']+i/roll.FPS
+            if at>now:break
+            roll.record_frame(record,sample(self.s,at))
+        if now>=record['start']+record['seconds']:
+            self.finish_recording(now)
+
+    def finish_recording(self,now,interrupted=False):
+        record=self.s.pop('residentRecording',None)
+        if not record:return
+        recipe=roll.recording_recipe(record,interrupted)
+        if not recipe:return
+        uid=record['id']
+        # A preview is stored only if the live lens actually delivered one.
+        # The offline worker later publishes a real first-frame poster.
+        preview=self.recording_preview
+        self.recording_preview=None
+        self.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,preview,'renderer'))
+        roll.enqueue(self.db,uid,record['start'],recipe)
+        if preview:self.s.update(photoId=uid,photoSource='renderer')
+        self.s['lastRecording']=dict(id=uid,frames=recipe['frames'],fps=roll.FPS,status='queued',interrupted=interrupted)
+        purpose.resident_event(self.s,dict(kind='camera recording result',operation=uid,action='video',target=record['lens'],
+            at=now,confidence='observed',observation='Actual sampled recording queued for rendering.',
+            parameters=dict(frames=recipe['frames'],fps=roll.FPS,interrupted=interrupted)))
+        self.journal(now,'Recorded '+str(recipe['frames'])+' frames; video queued')
+        self.persist()
+
     def begin(self,d,now,*,resident=False):
         with self.lock,self.db:
             s=self.s
+            if resident and d.get('action')=='video' and not s['paused']:
+                return self.start_recording(d,now)
+            self.record_tick(now)
             if s['activity'] or s['paused']:
                 if resident and s.get('activity'):
                     raise ValueError('The body is currently '+str(s['activity'].get('action','moving'))+'; the additional attempt did not start.')
@@ -995,6 +1054,7 @@ class World:
             return True
 
     def finish(self,now,error=None):
+        self.record_tick(now)
         s=self.s
         a=s['activity']
         if a['action']=='phone' and error and not a.get('issued'):a['notExecuted']=True
@@ -1201,6 +1261,7 @@ class World:
     def tick(self,now):
         with self.lock,self.db:
             s=self.s
+            self.record_tick(now)
             dt=max(0,now-s['time'])
             s['time']=now
             a=s['activity']
@@ -1260,6 +1321,7 @@ class World:
                     raise ValueError('Wait for Android to finish')
                 self.device.complete('Manual control ended')
             if paused:
+                if self.s.get('residentRecording'):self.finish_recording(now,interrupted=True)
                 if a and a['action'] in PHONE: self.finish(now,'paused before acknowledgement')
                 self.fit.cancel(now)
                 self.fit.release(now)
@@ -1543,8 +1605,17 @@ class World:
                 p['adjustments']=performance.adjustments(p['outfit'])
                 if self.fit.motion:
                     p['fitMotion']=self.fit.sample(now)
+            recording=s.get('residentRecording')
+            if recording:
+                p['recording']=dict(id=recording['id'],lens=recording['lens'],seconds=recording['seconds'],framesRecorded=len(recording['timeline']),fps=roll.FPS)
+                p['lens']=recording['lens']
+                p['captureKind']='video'
             p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=self.choices(now) if not s['activity'] else {})
+            if getattr(self,'autonomous_resident',False):
+                p['available'].pop('video',None)
+                lenses=self.recording_choices(now)
+                if lenses:p['available']['video']=lenses
             if p.get('handset') and p['handset']['package'] in tiktok.nav.TIKTOK:
                 p['handset']['videoItem']=tiktok.feed.bind(dict(kind='comment'),self.device.current(now)).get('item')
                 p['handset']['controlEvidence']=tiktok.feed.evidence(self.device.current(now))

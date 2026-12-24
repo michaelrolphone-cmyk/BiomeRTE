@@ -313,6 +313,13 @@ def publish(world,data,row,master,poster,controls=None):
         controls.replace(roll.control_path(data,item))
     poster.replace(roll.path(data,item,True))
     master.replace(roll.path(data,item))
+    if json.loads(row['recipe']).get('timeline'):
+        image=roll.path(data,item,True).read_bytes()
+        world.db.execute('UPDATE photos SET image=? WHERE id=?',(image,uid))
+        last=world.db.execute('SELECT id FROM renders ORDER BY created DESC,rowid DESC LIMIT 1').fetchone()
+        if last and last[0]==uid:
+            world.s.update(photoId=uid,photoSource='renderer')
+            world.persist()
     world.db.execute("UPDATE renders SET status='ready',completed=?,error='' WHERE id=?",
                      (item['frames'],uid))
     return True

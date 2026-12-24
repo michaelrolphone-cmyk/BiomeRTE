@@ -32,6 +32,37 @@ def exposure(frame, action, digest, models):
                 models=models)
 
 
+# A recording uses the observed simulation timeline, independent of the body slot.
+# Deltas avoid copying an entire motion track or object layout for each frame.
+MOTION_FIELDS=('action','target','actionId','progress','moving','walkSegment','joints',
+               'performed','sequence','motor','hairMotion','fitDelta','fitHand','fitMotion',
+               'roomTarget','lampTarget','expressionTarget','expressionStrengthTarget',
+               'faceChannelsTarget','makeupTarget','makeupLayersTarget','makeupStrokesTarget','touch')
+
+def recording_frame(frame):
+    return {k:deepcopy(frame[k]) for k in (*FIELDS,*MOTION_FIELDS) if k in frame}
+
+def record_frame(record,frame):
+    current=recording_frame(frame)
+    if not record['timeline']:
+        record['state']=current
+        record['lastFrame']=current
+        record['timeline'].append(dict(set={},remove=[]))
+        return
+    last=record['lastFrame']
+    record['timeline'].append(dict(set={k:v for k,v in current.items() if k not in last or last[k]!=v},
+                                   remove=sorted(last.keys()-current.keys())))
+    record['lastFrame']=current
+
+def recording_recipe(record,interrupted=False):
+    if not record['timeline']:return None
+    return dict(lens=record['lens'],kind='video',fps=FPS,frames=len(record['timeline']),
+                width=1080,height=1920,renderProfile='v2',controlData='union-v1',samples=12,
+                state=record['state'],timeline=record['timeline'],
+                portraitDigest=record.get('portraitDigest'),models=record.get('models',[]),
+                recordedStart=record['start'],interrupted=interrupted)
+
+
 def init(db):
     # One pending Android command per world. Persist its exact JPEG with
     # issue so retries after a service restart see the same scene.
