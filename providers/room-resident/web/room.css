@@ -151,7 +151,7 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #media-top>div{min-width:0;overflow-wrap:anywhere}
 @media(max-width:780px){
   #media-caption{gap:8px;align-items:stretch}
-  #media-caption>div,#media-lora-label,#media-transform,#media-checkpoint-test,#media-transform-result{flex:1 0 100%}
+  #media-caption>div,#media-lora-label,#media-transform,#media-checkpoint-now,#media-checkpoint-test,#media-transform-result{flex:1 0 100%}
   #media-lora-label{display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
   #media-lora{width:100%}
   #media-caption>button,#media-caption>a{text-align:center}

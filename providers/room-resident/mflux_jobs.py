@@ -219,7 +219,7 @@ class Jobs:
             self.process=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data)],
                 stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
-def latest_checkpoint(path):
+def checkpoints(path):
     matches=[]
     for f in path.glob("output*/checkpoints/*_checkpoint.zip"):
         if f.is_file() and not f.is_symlink():
@@ -231,7 +231,11 @@ def latest_checkpoint(path):
                     if "/" in name or not name.endswith(".safetensors") or name not in z.namelist():continue
                 matches.append((step,f,name))
             except (OSError,ValueError,KeyError,zipfile.BadZipFile):continue
-    return max(matches,key=lambda x:x[0]) if matches else None
+    return sorted(matches,key=lambda x:x[0])
+
+def latest_checkpoint(path):
+    matches=checkpoints(path)
+    return matches[-1] if matches else None
 
 def extract_checkpoint_adapter(result,destination):
     step,checkpoint,name=result

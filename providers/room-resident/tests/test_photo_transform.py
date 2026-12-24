@@ -91,6 +91,18 @@ class PartialCheckpointTests(unittest.TestCase):
             self.assertEqual(trainer.read(train)["status"],"queued")
             self.assertFalse(trainer.read(train)["stopRequested"])
             self.assertTrue((checkpoints/"0000018_checkpoint.zip").is_file())
+            trainer.change(train,status="running",stepsCompleted=24)
+            with patch.object(jobs,"ensure_worker"):
+                now=jobs.queue_photo(db,source,dict(requestId="c"*32,variant="rendered",checkpointTrain=train,checkpointNow=True))
+            self.assertEqual(now["checkpointTarget"],18)
+            self.assertTrue(now["checkpointNow"])
+            def stop_now(_):
+                self.assertTrue(trainer.read(train)["stopRequested"])
+                trainer.change(train,status="stopped")
+            with patch("photo_transform.time.sleep",side_effect=stop_now),patch("photo_transform.subprocess.run",return_value=subprocess.CompletedProcess([],0)):
+                prepare_checkpoint(jobs,now)
+            self.assertEqual(jobs.read(now["id"])["checkpointSteps"],18)
+            with patch.object(trainer,"ensure_worker"):self.assertTrue(trainer.resume_after_checkpoint_test(train,now["id"]))
             # Explicit owner stop must never be undone by automatic resume.
             self.assertTrue(trainer.pause_for_checkpoint_test(train,test["id"],18))
             trainer.change(train,status="stopped");trainer.stop_job(train)

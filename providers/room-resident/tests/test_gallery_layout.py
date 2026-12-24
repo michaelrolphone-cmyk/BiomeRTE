@@ -22,7 +22,7 @@ class GalleryLayoutTest(unittest.TestCase):
             self.skipTest("Chromium is not installed")
         dialog = re.search(r'<dialog id="media-dialog".*?</dialog>', (WEB / "index.html").read_text(), re.S).group()
         dialog = dialog.replace('<dialog ', '<dialog open ', 1)
-        for control in ("media-save", "media-controls", "media-lora-label", "media-transform", "media-checkpoint-test", "media-transform-result", "media-retry"):
+        for control in ("media-save", "media-controls", "media-lora-label", "media-transform", "media-checkpoint-now", "media-checkpoint-test", "media-transform-result", "media-retry"):
             dialog = re.sub(r'(id="' + control + r'") hidden', r'\1', dialog)
         fixture = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>' + (WEB / "room.css").read_text() + '</style>' + dialog + """<script>
 document.getElementById('media-title').textContent='Raw shutter preview';

@@ -56,7 +56,7 @@ export function mountGallery(api){
   const dialog=$('media-dialog'), photo=$('media-photo'), video=$('media-video'), stage=$('media-stage');
   const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
-  const checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
+  const checkpointNow=$('media-checkpoint-now'),checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -336,38 +336,40 @@ export function mountGallery(api){
     const raw=view.variant==='raw',eligible=item.kind==='photo'&&(raw?item.preRender:item.status==='ready');
     transform.hidden=loraLabel.hidden=!eligible;
     transform.textContent=raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo';
-    if(!eligible){checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent='';return}
+    if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent='';return}
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
     if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
     const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===view.variant);
     const activeJob=jobs.find(transforming),latest=activeJob||jobs[0];
     transform.disabled=!!activeJob||!!view.requesting;
     const checkpoint=(item.checkpointOptions||[]).find(x=>x.active)||(item.checkpointOptions||[])[0];
-    view.checkpointOption=checkpoint;checkpointTest.hidden=!checkpoint;
-    checkpointTest.disabled=!!activeJob||!!view.requesting;
-    if(checkpoint)checkpointTest.textContent=checkpoint.active?'Test next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')':'Test saved checkpoint ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')';
+    view.checkpointOption=checkpoint;checkpointTest.hidden=!checkpoint?.active;checkpointNow.hidden=!checkpoint?.savedSteps;
+    checkpointNow.disabled=checkpointTest.disabled=!!activeJob||!!view.requesting;
+    if(checkpoint){checkpointTest.textContent='Test next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')';checkpointNow.textContent='Test saved checkpoint now ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')'}
     transformResult.hidden=!latest?.resultId;
     transformResult.onclick=()=>{if(latest?.resultId)open(latest.resultId)};
     if(view.requesting)return;
     if(latest){
       transformStatus.textContent=latest.stage+(latest.checkpointSteps?' · checkpoint '+latest.checkpointSteps:'')+(latest.status==='running'?' · '+(latest.stepsCompleted||0)+'/'+latest.totalSteps+' steps':'')+(latest.error?' · '+latest.error:'');
-    }else transformStatus.textContent=view.checkpointOption?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original photos stay unchanged.':'Test only: fixed model, seed and strength. Original photos stay unchanged.';
+    }else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
+    else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original photos stay unchanged.':'Test only: fixed model, seed and strength. Original photos stay unchanged.';
   }
-  async function submitTransform(checkpointTrain=null){
-    const view=session;if(!view||transform.hidden||view.requesting||(checkpointTrain?checkpointTest.disabled:transform.disabled))return;
-    view.requesting=true;transform.disabled=checkpointTest.disabled=true;
+  async function submitTransform(checkpointTrain=null,now=false){
+    const view=session;if(!view||transform.hidden||view.requesting||(checkpointTrain?(now?checkpointNow.disabled:checkpointTest.disabled):transform.disabled))return;
+    view.requesting=true;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=true;
     transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
     const selected=checkpointTrain?null:lora.value;
-    if(!view.transformRequest||view.transformRequest.lora!==selected||view.transformRequest.checkpointTrain!==checkpointTrain)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain};
+    if(!view.transformRequest||view.transformRequest.lora!==selected||view.transformRequest.checkpointTrain!==checkpointTrain||view.transformRequest.checkpointNow!==now)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now};
     try{
-      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null,checkpointTrain})})).json();
+      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null,checkpointTrain,checkpointNow:now})})).json();
       if(session!==view)return;
       view.transformRequest=null;view.requesting=false;transformStatus.textContent='Test accepted: '+result.stage;await inspect(view);
     }catch(e){if(session===view)transformStatus.textContent='Request not confirmed. Retry to reuse this receipt. '+e.message}
-    finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=checkpointTest.disabled=false}}
+    finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=checkpointTest.disabled=checkpointNow.disabled=false}}
   }
   transform.onclick=()=>submitTransform();
   checkpointTest.onclick=()=>{if(session?.checkpointOption) return submitTransform(session.checkpointOption.id)};
+  checkpointNow.onclick=()=>{if(session?.checkpointOption?.savedSteps) return submitTransform(session.checkpointOption.id,true)};
 
   function release(){
     if(!session)return;
@@ -380,7 +382,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';

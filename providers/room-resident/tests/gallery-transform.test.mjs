@@ -17,7 +17,7 @@ class Element {
  pause(){}load(){}click(){this.onclick?.()}
 }
 const ids={};
-for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora'])ids[name]=new Element(name);
+for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora'])ids[name]=new Element(name);
 globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
 globalThis.window={addEventListener:()=>{}};
 globalThis.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){this.cb([{target:el,isIntersecting:true}])}unobserve(){}disconnect(){}};
@@ -45,4 +45,10 @@ assert.equal(ids['media-checkpoint-test'].textContent,'Test next checkpoint (18/
 await ids['media-checkpoint-test'].onclick();
 const checkpoint=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
 assert.equal(checkpoint.checkpointTrain,'d'.repeat(32));assert.equal(checkpoint.lora,null);assert.equal(checkpoint.variant,'raw');
-console.log('PASS stable raw/ray-traced pairs, exact normal and checkpoint transforms');
+item.transformJobs=[];item.checkpointOptions=[{id:'d'.repeat(32),active:true,savedSteps:18,targetSteps:36,totalSteps:180,completedSteps:24}];
+gallery.open(id,'raw');await wait(10);
+assert.equal(ids['media-checkpoint-now'].textContent,'Test saved checkpoint now (18/180)');
+assert(ids['media-transform-status'].textContent.includes('replay 6'));
+await ids['media-checkpoint-now'].onclick();const saved=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
+assert.equal(saved.checkpointNow,true);assert.equal(saved.checkpointTrain,'d'.repeat(32));
+console.log('PASS normal, next-checkpoint and saved-checkpoint tests');
