@@ -54,6 +54,25 @@ def describe(row):
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
+def synced_filename(db,selection):
+    """Resolve a stable exact capture identity to its actual delivered filename."""
+    if not isinstance(selection,str):
+        raise ValueError('Choose an exact synced capture ID or filename')
+    match=re.fullmatch(r'([a-f0-9]{32})(?:\.(jpg|mp4))?',selection)
+    if not match:
+        raise ValueError('Choose an exact synced capture ID or filename')
+    rows=db.execute("SELECT id,recipe FROM renders WHERE id=? AND status='ready' AND phone=1",(match[1],)).fetchall()
+    if len(rows)!=1:
+        raise ValueError('That exact capture is not synced to the phone')
+    kind=json.loads(rows[0]['recipe'])['kind']
+    if kind not in CAPTURES:
+        raise ValueError('Capture is not a photo or video')
+    ext='mp4' if kind=='video' else 'jpg'
+    if match[2] and match[2]!=ext:
+        raise ValueError('That capture has a different actual file type')
+    return rows[0]['id']+'.'+ext
+
+
 def items(db,uid=None):
     if uid is not None:
         row=db.execute('SELECT * FROM renders WHERE id=?',(uid,)).fetchone()

@@ -839,6 +839,15 @@ class World:
             if legacy_cycle: legacy_cycle.record(self.s['activity'])
             return dict(ok=True,actionId=uid)
 
+    def resolve_media_decision(self,d):
+        # Resolve only the same exact synced resource; never choose a
+        # different image or guess an extension for an unrecognized ID.
+        if d.get('action')=='phone' and d.get('target')=='compose':
+            data=d.get('input')
+            if isinstance(data,dict):
+                return dict(d,input=dict(data,media=roll.synced_filename(self.db,data.get('media'))))
+        return d
+
     def begin(self,d,now,*,resident=False):
         with self.lock,self.db:
             s=self.s
@@ -848,6 +857,7 @@ class World:
                 raise ValueError('busy')
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
+            if resident:d=self.resolve_media_decision(d)
             a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now) if self.device.live_observation() else None,phone_independent=resident)
             if not resident:purpose.guard(s,d,a)
             if resident:

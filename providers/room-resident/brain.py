@@ -2988,6 +2988,7 @@ def loop(service):
                     purpose.resident_event(world.s,dict(kind='memory result',thoughtId=ticket,action='memory',
                         observation=result,confidence='observed',at=now,intentionId=intention))
                 elif decision['action']=='phone':
+                    decision=world.resolve_media_decision(decision)
                     decision['view']=android.decision_view(device,world.device.current(now),decision)
                 if not memory_only and not review_only and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual

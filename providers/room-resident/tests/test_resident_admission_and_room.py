@@ -48,6 +48,37 @@ class RoomTransport(unittest.TestCase):
         result=self.send("A no longer available",obs,"r3",True)
         self.assertTrue(result["ok"]);self.assertEqual(result["attachment"],"unavailable")
         self.assertIsNone(self.w.db.execute("SELECT photo FROM messages WHERE nonce='r3'").fetchone()[0])
+    def test_exact_synced_capture_identity_resolves_to_actual_file(self):
+        import camera_roll
+        w=self.w
+        photo='a'*32;video='b'*32;queued='c'*32;unsynced='d'*32
+        for uid,kind,status,phone in ((photo,'photo','ready',1),(video,'video','ready',1),
+                                     (queued,'photo','queued',0),(unsynced,'video','ready',0)):
+            self.capture(uid)
+            w.db.execute('INSERT INTO renders(id,created,recipe,status,phone) VALUES(?,?,?,?,?)',
+                         (uid,self.now,json.dumps(dict(kind=kind,lens='front',frames=1 if kind=='photo' else 24,fps=24,width=1080,height=1920)),status,phone))
+        for uid,ext in ((photo,'.jpg'),(video,'.mp4')):
+            self.assertEqual(camera_roll.synced_filename(w.db,uid),uid+ext)
+            self.assertEqual(camera_roll.synced_filename(w.db,uid+ext),uid+ext)
+        for bad in (photo+'.mp4',video+'.jpg',queued,unsynced,'e'*32,photo[:-1],'/tmp/'+photo+'.jpg','latest'):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                camera_roll.synced_filename(w.db,bad)
+        ui=dict(view='a'*64,device='play',apps=['com.zhiliaoapp.musically',android.ROOM],package=android.ROOM,
+                internet=True,canCompose=True,nodes=[dict(label='Camera',clickable=True,x=300,y=500,bounds=[200,400,400,600])])
+        w.handset(ui,self.now)
+        obs=w.observe(self.now)
+        self.assertIn(photo+'.jpg',[x['file'] for x in obs['mediaCatalog']['syncedFiles']])
+        self.assertIn('capture ID',json.dumps(resident_interface.schema({'phone':['open_media_editor']},obs)))
+        decision=dict(action='phone',target='compose',view=ui['view'],input=dict(package='com.zhiliaoapp.musically',media=photo))
+        resolved=w.resolve_media_decision(decision);self.assertEqual(decision['input']['media'],photo)
+        self.assertEqual(resolved['input']['media'],photo+'.jpg')
+        self.assertEqual(android.decision_view(w.device.current(self.now),w.device.current(self.now),resolved),ui['view'])
+        op=w.begin(decision,self.now,resident=True)
+        cmd=w.handset(ui,self.now+2)['command']
+        self.assertEqual(cmd['id'],op);self.assertEqual(cmd['input']['media'],photo+'.jpg')
+        self.assertEqual(cmd['target'],'compose')
+        self.assertIsNone(w.handset(ui,self.now+3)['command'])
+
     def test_room_send_and_rejection_preserve_inflight_phone(self):
         w=self.w
         ui=dict(view="a"*64,device="play",apps=["org.example.chat",android.ROOM],package="org.example.chat",
