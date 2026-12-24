@@ -174,6 +174,20 @@ class PhotoTransport(unittest.TestCase):
             trainer=Jobs(self.data);train="d"*32;folder=trainer.jobs/train;folder.mkdir()
             atomic_json(folder/"manifest.json",dict(id=train,kind="train",created=1,updated=1,status="running",settings=dict(checkpointEvery=18),totalSteps=180,stepsCompleted=11,trigger="neutral",stopRequested=False))
             detail=json.loads(self.call('/api/roll/'+uid)[1]);self.assertEqual(detail["checkpointOptions"][0]["targetSteps"],18)
+            # The actual browser's query must traverse both authenticated gateways.
+            work='/api/roll?work=1'
+            for response in (self.call(work), signed('GET',work)):
+                self.assertEqual(response[0],200,response[1])
+                payload=json.loads(response[1])
+                self.assertIn(uid,[v['id'] for v in payload['items']])
+                self.assertEqual(len(payload['transforms']),2)
+                self.assertEqual(payload['training'][0]['id'],train)
+                self.assertIn('blenderPaused',payload)
+            for role in (None,'phone','coach'):
+                self.assertEqual(self.call(work,role=role)[0],401)
+            self.assertEqual(self.call('/api/roll?work=1&unknown=1')[0],404)
+            self.assertIsNone(relay.owner_route('GET','/api/roll?work=1&unknown=1'))
+
             checkpoint=json.dumps(dict(requestId="e"*32,variant="raw",checkpointTrain=train)).encode()
             result=signed('POST','/api/roll/'+uid+'/transform',checkpoint)
             self.assertEqual(result[0],200)

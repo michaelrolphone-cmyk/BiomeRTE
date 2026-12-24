@@ -215,6 +215,7 @@ def owner_route(verb, path):
     if verb == 'GET':
         if re.fullmatch(r'/api/view-capture/[a-f0-9]{32}',path):return 'owner'
         if path=='/api/training' or re.fullmatch(r'/api/training/(?:preview/[a-f0-9]{32}/[0-9]+|run/[a-f0-9]{32}/adapter)',path): return 'owner'
+        if path == '/api/roll?work=1': return 'owner'
         if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master|controls|raw))?)?',path):
             return 'owner'
         if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
