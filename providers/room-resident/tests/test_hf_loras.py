@@ -25,7 +25,9 @@ class ImportedLoras(unittest.TestCase):
                 atomic_json(f/"manifest.json",dict(id=key,repo="owner/test",revision="abc",filename=str(i)+".safetensors",sha256=str(i),status="ready"))
             chosen=[dict(id=keys[0],scale=.4),dict(id=keys[1],scale=1.2)]
             with patch.object(jobs,"ensure_worker"):
-                spec=dict(requestId="b"*32,variant="rendered",importedLoras=chosen)
+                jobs.external_loras.save_settings(dict(importedLoras=chosen))
+                self.assertEqual(PhotoJobs(data).external_loras.settings()["importedLoras"],chosen)
+                spec=dict(requestId="b"*32,variant="rendered")
                 job=jobs.queue_photo(db,source,spec);path=jobs.folder(job["id"])
                 self.assertEqual([v["scale"] for v in job["importedLoras"]],[.4,1.2])
                 self.assertEqual(jobs.queue_photo(db,source,spec)["id"],job["id"])
@@ -40,7 +42,15 @@ class ImportedLoras(unittest.TestCase):
                 roll.enqueue(db,vid,1,dict(kind="video",lens="front",frames=2,fps=24,width=1080,height=1920))
                 db.execute("UPDATE renders SET status='ready' WHERE id=?",(vid,));db.commit()
                 (roll.gallery(data)/(vid+".mp4")).write_bytes(b"fixture")
-                video=jobs.queue_video(db,vid,dict(requestId="c"*32,variant="rendered",importedLoras=chosen))
+                video=PhotoJobs(data)
+                with patch.object(video,"ensure_worker"):
+                    video=video.queue_video(db,vid,dict(requestId="c"*32,variant="rendered",autoPipeline=True))
                 self.assertEqual([v["scale"] for v in video["importedLoras"]],[.4,1.2])
                 self.assertEqual(len(hf_loras.layers(jobs.folder(video["id"]),video)),2)
+                jobs.external_loras.save_settings(dict(importedLoras=[]))
+                self.assertEqual(jobs.queue_photo(db,source,spec)["importedLoras"],job["importedLoras"])
+                newer=jobs.queue_photo(db,source,dict(requestId="3"*32,variant="rendered"))
+                self.assertEqual(newer["importedLoras"],[])
+                override=jobs.queue_photo(db,source,dict(requestId="4"*32,variant="rendered",importedLoras=chosen))
+                self.assertEqual(override["importedLoras"],job["importedLoras"])
             db.close()

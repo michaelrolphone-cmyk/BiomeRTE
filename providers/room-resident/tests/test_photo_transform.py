@@ -165,6 +165,14 @@ class PhotoTransport(unittest.TestCase):
         self.assertEqual(signed('GET','/api/roll/'+uid+'/raw'),(200,raw))
         self.assertEqual(self.call('/api/lora')[0],200)
         self.assertEqual(signed('GET','/api/lora')[0],200)
+        self.assertEqual(self.call('/api/lora/settings')[0],200)
+        self.assertEqual(signed('GET','/api/lora/settings')[0],200)
+        shared=json.dumps(dict(importedLoras=[])).encode()
+        self.assertEqual(self.call('/api/lora/settings',body=shared)[0],200)
+        self.assertEqual(signed('POST','/api/lora/settings',shared)[0],200)
+        for role in ('phone','coach'):
+            self.assertEqual(self.call('/api/lora/settings',role=role)[0],401)
+
         for role in ('phone','coach'):
             self.assertEqual(self.call('/api/lora',role=role)[0],401)
         browse=json.dumps(dict(url="https://huggingface.co/owner/repo")).encode()

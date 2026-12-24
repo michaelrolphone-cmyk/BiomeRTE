@@ -66,6 +66,14 @@ class PhotoJobs(Jobs):
                 self.processes[mode]=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data),mode],
                     stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
+    def imported_selection(self,key,spec):
+        # Explicit API overrides still work; omitted selection uses shared owner defaults.
+        # An identical retry always refers to the immutable selection originally queued.
+        if "importedLoras" in spec:return self.external_loras.selection(spec["importedLoras"])
+        old=self.jobs/key/"manifest.json"
+        if old.is_file():return self.read(key).get("importedLoras",[])
+        return self.external_loras.selection(self.external_loras.settings()["importedLoras"])
+
     def prompt_settings(self):
         path=self.root/"default-prompt.json"
         if not path.is_file():return dict(text=DEFAULT_PROMPT,includeTrigger=True)
@@ -231,7 +239,7 @@ class PhotoJobs(Jobs):
         executable("mflux-generate-z-image-turbo");model_snapshot()
         ratio=item["width"]/item["height"];width,height=(576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
         now=time.time()
-        selection=self.external_loras.selection(spec.get("importedLoras"))
+        selection=self.imported_selection(key,spec)
         spec_fields=dict(importedLoras=selection,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
@@ -272,7 +280,7 @@ class PhotoJobs(Jobs):
         settings=self.prompt_settings()
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
-        selection=self.external_loras.selection(spec.get("importedLoras"))
+        selection=self.imported_selection(key,spec)
         source_item=roll.items(db,source_id)
         bundle=control_bundle(self.data,source_item,variant) if source_item and source_item["kind"]=="photo" else None
         use_controls=spec.get("useControls",False)

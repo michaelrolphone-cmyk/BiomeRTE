@@ -641,7 +641,7 @@ class Handler(BaseHTTPRequestHandler):
                 roll.progress(w.db,self.server.resident.data,[item])
                 if item['kind'] in ('photo','video'):
                     item['transformOptions']=self.server.resident.photo_jobs.options()
-                    item['importedLoraOptions']=self.server.resident.photo_jobs.external_loras.listing()
+                    item['sharedImportedLoras']=self.server.resident.photo_jobs.external_loras.settings()['importedLoras']
                     item['checkpointOptions']=self.server.resident.photo_jobs.checkpoint_options()
                     item['imagePrompt']=self.server.resident.photo_jobs.prompt_settings()
                     item['controlOptions']=self.server.resident.photo_jobs.control_options(item)
@@ -1093,6 +1093,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
         if role=='owner':
             if get and p=='/api/lora': return self.reply(200,service.photo_jobs.external_loras.listing())
+            if get and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.settings())
+            if verb=='POST' and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.save_settings(self.data()))
             if verb=='POST' and p=='/api/lora/browse': return self.reply(200,service.photo_jobs.external_loras.discover(self.data().get('url')))
             if verb=='POST' and p=='/api/lora/import': return self.reply(200,service.photo_jobs.external_loras.queue(self.data().get('url')))
             if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train')))

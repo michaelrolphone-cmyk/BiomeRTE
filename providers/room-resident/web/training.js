@@ -7,6 +7,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
   const post=async(path,obj)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path)).json();
+  const imported=mountImportedLoras(api);
   const note=text=>{status.textContent=text};
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const encode=buf=>{let s='';for(const b of new Uint8Array(buf))s+=String.fromCharCode(b);return btoa(s)};
@@ -298,5 +299,55 @@ export function mountTraining(api,resourceBudget=()=>null){
     $('#training-dataset').textContent=result.count+' images and matching captions saved locally: '+result.path;
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
-  return {setActive(value){active=value;clearInterval(poll);if(active){refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+  return {setActive(value){imported.setActive(value);active=value;clearInterval(poll);if(active){refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+}
+
+// Shared imported LoRA selection, persisted by the owner on the Mac.
+export function mountImportedLoras(api){
+  const $=id=>document.getElementById(id);
+  const panel=$('training-hf-panel');if(!panel)return {setActive(){},refresh(){}};
+  const url=$('training-hf-url'),browse=$('training-hf-browse'),filter=$('training-hf-filter'),files=$('training-hf-files'),download=$('training-hf-import'),status=$('training-hf-status'),rows=$('training-hf-rows'),save=$('training-hf-save'),receipt=$('training-hf-receipt');
+  let choices=[],catalog=[],selection=new Map(),loaded=false,dirty=false,saving=false,active=false,poll,loading=null,signature='';
+  const get=async(path)=>(await api(path)).json();
+  const post=async(path,body)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+  function listFiles(){
+    const previous=files.value,term=filter.value.toLowerCase();files.replaceChildren();
+    const found=choices.filter(x=>x.filename.toLowerCase().includes(term));
+    for(const f of found){const opt=document.createElement('option');opt.value=f.url;opt.textContent=f.filename+(f.bytes!=null?' · '+(f.bytes/1e6).toFixed(1)+' MB':'');files.append(opt)}
+    if(found.some(f=>f.url===previous))files.value=previous;
+    files.disabled=download.disabled=!found.length;filter.disabled=!choices.length;
+  }
+  function updateSave(){save.disabled=!loaded||!dirty||saving;receipt.textContent=saving?'Saving shared settings…':dirty?'Unsaved changes — tap Save shared LoRA settings.':loaded?'Saved · '+[...selection.values()].filter(v=>v.enabled).length+' active imported LoRAs.':'Loading shared settings…'}
+  function draw(force=false){
+    const next=JSON.stringify(catalog);if(!force&&next===signature)return;signature=next;rows.replaceChildren();
+    if(!catalog.length){const p=document.createElement('p');p.textContent='No downloaded adapters yet.';rows.append(p)}
+    for(const item of catalog){
+      const row=document.createElement('div');row.className='media-hf-row';
+      const selected=selection.get(item.id)||{enabled:false,scale:1};selection.set(item.id,selected);
+      const label=document.createElement('label'),checked=document.createElement('input');checked.type='checkbox';checked.checked=selected.enabled;checked.disabled=!loaded||item.status!=='ready'||saving;label.append(checked,document.createTextNode(' '+item.filename));row.append(label);
+      const progress=document.createElement('p');progress.textContent=item.status==='ready'?'Downloaded · '+item.repo+(item.bytes!=null?' · '+(item.bytes/1e6).toFixed(1)+' MB':''):item.stage+(item.error?' · '+item.error:'');row.append(progress);
+      const sl=document.createElement('label');sl.textContent='Strength ';const scale=document.createElement('input');scale.type='number';scale.step='any';scale.value=String(selected.scale);scale.disabled=checked.disabled;
+      checked.onchange=()=>{selected.enabled=checked.checked;dirty=true;updateSave()};
+      scale.oninput=()=>{selected.scale=scale.valueAsNumber;dirty=true;updateSave()};sl.append(scale);row.append(sl);rows.append(row);
+    }
+    updateSave();
+  }
+  async function refresh(){
+    if(loading)return loading;
+    loading=(async()=>{try{
+      const [items,settings]=await Promise.all([get('/api/lora'),get('/api/lora/settings')]);
+      catalog=items;if(!dirty&&!saving){const old=JSON.stringify([...selection].filter(([,v])=>v.enabled));const chosen=(settings.importedLoras||[]).map(v=>[v.id,{enabled:true,scale:v.scale}]);const changed=old!==JSON.stringify(chosen)||!loaded;if(changed)selection=new Map(chosen);loaded=true;draw(changed)}else draw();
+    }catch(e){status.textContent='Could not load LoRA library: '+e.message}})();
+    try{await loading}finally{loading=null}
+  }
+  filter.oninput=listFiles;
+  browse.onclick=async()=>{browse.disabled=true;status.textContent='Finding available adapters…';try{const r=await post('/api/lora/browse',{url:url.value});choices=r.files||[];filter.value='';listFiles();status.textContent='Found '+choices.length+' files in '+r.repo+'. Select one to download.'}catch(e){status.textContent='Lookup failed: '+e.message}finally{browse.disabled=false}};
+  download.onclick=async()=>{if(!files.value)return;download.disabled=true;status.textContent='Queueing selected adapter…';try{const r=await post('/api/lora/import',{url:files.value});status.textContent=r.stage+': '+r.filename;await refresh()}catch(e){status.textContent='Download not confirmed: '+e.message}finally{download.disabled=!files.value}};
+  save.onclick=async()=>{if(!loaded||!dirty||saving)return;const importedLoras=[...selection].filter(([,v])=>v.enabled).map(([id,v])=>({id,scale:v.scale}));
+    if(importedLoras.some(x=>!Number.isFinite(x.scale))){receipt.textContent='Enter a numeric strength for each selected adapter.';return}
+    saving=true;draw(true);
+    try{const r=await post('/api/lora/settings',{importedLoras});selection=new Map(r.importedLoras.map(v=>[v.id,{enabled:true,scale:v.scale}]));dirty=false}
+    catch(e){saving=false;draw(true);receipt.textContent='Settings not saved: '+e.message;return}
+    saving=false;draw(true);receipt.textContent='Saved for all future photo and video transformations.'};
+  return {refresh,setActive(value){active=value;clearInterval(poll);if(active){refresh();poll=setInterval(refresh,4000)}}};
 }

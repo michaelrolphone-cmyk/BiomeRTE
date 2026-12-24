@@ -106,6 +106,17 @@ class Library:
             if j["status"]!="ready" or not (self.folder(j["id"])/"adapter.safetensors").is_file():raise ValueError("Selected adapter download is not complete")
             out.append(dict(id=j["id"],scale=scale,repo=j["repo"],revision=j["revision"],filename=j["filename"],sha256=j["sha256"]))
         return out
+    def settings(self):
+        path=self.root/"transform-settings.json"
+        if not path.is_file():return dict(importedLoras=[])
+        return json.loads(path.read_text())
+    def save_settings(self,spec):
+        if not isinstance(spec.get("importedLoras"),list):raise ValueError("Choose imported adapters and strengths")
+        chosen=self.selection(spec["importedLoras"])
+        result=dict(importedLoras=[dict(id=v["id"],scale=v["scale"]) for v in chosen])
+        with (self.root/"settings.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX);atomic_json(self.root/"transform-settings.json",result)
+        return result
     def snapshot(self,selection,path):
         if not selection:return
         folder=path/"imported-loras";folder.mkdir(exist_ok=True)

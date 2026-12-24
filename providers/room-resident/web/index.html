@@ -238,6 +238,19 @@
 </section>
 <section id="training" aria-label="Local MFLUX training dataset" hidden>
   <div class="training-head"><h2>Training dataset</h2><button id="training-refresh">Refresh</button></div>
+      <details id="training-hf-panel" class="media-hf-panel training-run-panel">
+        <summary>Hugging Face LoRAs — shared transform settings</summary>
+        <label>Hugging Face repository, folder or .safetensors URL <input id="training-hf-url" type="url" placeholder="https://huggingface.co/owner/model/tree/main"></label>
+        <button id="training-hf-browse" type="button">List adapter files</button>
+        <label>Search files <input id="training-hf-filter" type="search" placeholder="Search by name" disabled></label>
+        <label>Adapter file <select id="training-hf-files" disabled></select></label>
+        <button id="training-hf-import" type="button" disabled>Download selected LoRA</button>
+        <p id="training-hf-status" role="status"></p>
+        <p>Choose downloaded adapters and strengths once for all future manual and automatic photo/video transformations. Already queued jobs retain their original settings.</p>
+        <div id="training-hf-rows"></div>
+        <button id="training-hf-save" type="button" disabled>Save shared LoRA settings</button>
+        <p id="training-hf-receipt" role="status" aria-live="polite"></p>
+      </details>
   <p>Upload videos to the Mac, select sharp frames and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
     <label>Videos <input id="training-files" type="file" accept="video/*" multiple required></label>
@@ -410,17 +423,7 @@
       <a id="media-save" hidden>Download</a>
       <button id="media-controls" hidden>Depth &amp; pose</button>
       <label id="media-lora-label" hidden>Optional LoRA <select id="media-lora"><option value="">No LoRA (base model)</option></select></label>
-      <details id="media-hf-panel" hidden class="media-hf-panel">
-        <summary>Import and layer Hugging Face LoRAs</summary>
-        <label>Hugging Face repository, folder or .safetensors URL <input id="media-hf-url" type="url" placeholder="https://huggingface.co/owner/model/tree/main"></label>
-        <button id="media-hf-browse" type="button">List adapter files</button>
-        <label>Search files <input id="media-hf-filter" type="search" placeholder="Search by name" disabled></label>
-        <label>Adapter file <select id="media-hf-files" disabled></select></label>
-        <button id="media-hf-import" type="button" disabled>Download selected LoRA</button>
-        <p id="media-hf-status" role="status"></p>
-        <p>Select imported adapters for this transform and set their individual strengths. They can be combined with the trained LoRA or a checkpoint.</p>
-        <div id="media-hf-rows"></div>
-      </details>
+      <p id="media-shared-loras" hidden></p>
       <div id="media-video-test" hidden>
         <label>Test video source <select id="media-video-source"><option value="raw">Unrendered recording (3D replay)</option><option value="rendered">Ray-traced video</option></select></label>
         <div id="media-video-scope"><span>Output length</span> <button id="media-video-sample" type="button" aria-pressed="false">First 1 second</button> <button id="media-video-full" type="button" aria-pressed="true">Entire video</button></div>
