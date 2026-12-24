@@ -74,7 +74,7 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#syste
 #note-edit-status,#personality-status,#system-prompt-status{font-size:14px;color:var(--peach);max-height:25%;overflow:auto}
 #note-edit-status:empty,#personality-status:empty,#system-prompt-status:empty{display:none}
 #note-editor h2,#personality-form h2,#reset-form h2,#system-prompt-form h2{font-size:18px;margin:0}
-#note-editor input,#note-editor textarea,#note-editor select,#personality-form textarea,#system-prompt-form textarea{box-sizing:border-box;width:100%;min-width:0;color:inherit;background:#1e1a1c;border:1px solid var(--line);border-radius:6px;padding:10px;font:inherit;font-size:16px}
+#note-editor input,#note-editor textarea,#note-editor select,#personality-form textarea,#system-prompt-form textarea,#system-prompt-form select{box-sizing:border-box;width:100%;min-width:0;color:inherit;background:#1e1a1c;border:1px solid var(--line);border-radius:6px;padding:10px;font:inherit;font-size:16px}
 #note-editor textarea,#personality-form textarea,#system-prompt-form textarea{resize:vertical}
 .note-actions{display:flex;gap:6px;flex:none}
 .note-actions button{min-height:44px;padding:8px 10px}

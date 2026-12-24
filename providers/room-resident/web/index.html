@@ -313,9 +313,18 @@
   <form id="system-prompt-form">
     <h2 id="system-prompt-title">System prompt</h2>
     <div class="note-fields">
-      <p>Edit the complete resident system prompt. Conditional sections mark text used for the active thought depth, available Android controls or your custom personality instructions. You can edit, replace, or remove these sections. The live world observations and action schema are separate inputs.</p>
-      <label for="system-prompt-text">System prompt template</label>
-      <textarea id="system-prompt-text" rows="16" autocomplete="off" spellcheck="false"></textarea>
+      <p>Edit each thinking layer separately, or the full template including shared instructions. Saves apply to the next thought. Existing thoughts are not interrupted.</p>
+      <label for="system-prompt-layer">Prompt to edit</label>
+      <select id="system-prompt-layer">
+        <option value="quick">Quick thinking</option>
+        <option value="reflect">Reflective thinking</option>
+        <option value="critical">Critical thinking</option>
+        <option value="deep">Deep thinking</option>
+        <option value="full">Full system prompt template</option>
+      </select>
+      <label id="system-prompt-text-label" for="system-prompt-text">Quick thinking prompt</label>
+      <p id="system-prompt-layer-help" aria-live="polite"></p>
+      <textarea id="system-prompt-text" rows="12" autocomplete="off" spellcheck="false"></textarea>
     </div>
     <p id="system-prompt-status" role="status" aria-live="polite"></p>
     <div class="note-actions">

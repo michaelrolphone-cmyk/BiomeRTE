@@ -262,17 +262,56 @@ function personalityControls(){
     finally{personalitySaving=false;save.disabled=cancel.disabled=field.disabled=false}
   };
 }
+const THINKING_PROMPT_LABELS={quick:'Quick thinking',reflect:'Reflective thinking',critical:'Critical thinking',deep:'Deep thinking',full:'Full system prompt template'};
+function thinkingPromptRange(template,layer){
+  if(!['quick','reflect','critical','deep'].includes(layer))return null;
+  const open='{{#'+layer+'}}',close='{{/'+layer+'}}';
+  const a=template.indexOf(open),b=template.indexOf(close);
+  if(a===-1&&b===-1)return {missing:true};
+  if(a===-1||b<a+open.length||template.indexOf(open,a+open.length)!==-1||template.indexOf(close,b+close.length)!==-1)return {ambiguous:true};
+  return {start:a+open.length,end:b};
+}
+function updateThinkingPrompt(template,layer,text){
+  if(layer==='full')return text;
+  const range=thinkingPromptRange(template,layer);
+  if(!range||range.ambiguous)throw Error('Use the full template to edit this layer.');
+  if(range.missing)return text?template+'\n{{#'+layer+'}}'+text+'{{/'+layer+'}}':template;
+  return template.slice(0,range.start)+text+template.slice(range.end);
+}
 function systemPromptControls(){
-  const button=$('#system-prompt-edit'),dlg=$('#system-prompt-dialog'),field=$('#system-prompt-text'),status=$('#system-prompt-status'),save=$('#system-prompt-save'),cancel=$('#system-prompt-cancel');
-  let busy=false;
+  const button=$('#system-prompt-edit'),dlg=$('#system-prompt-dialog'),field=$('#system-prompt-text'),status=$('#system-prompt-status'),save=$('#system-prompt-save'),cancel=$('#system-prompt-cancel'),layer=$('#system-prompt-layer'),label=$('#system-prompt-text-label'),help=$('#system-prompt-layer-help');
+  let busy=false,draft='',view='quick',initial='';
   const call=async payload=>(await api('/api/personality-instructions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).json();
+  function show(which){
+    const range=which==='full'?null:thinkingPromptRange(draft,which);
+    if(range?.ambiguous){
+      view='full';layer.value=view;field.value=draft;
+      help.textContent='This layer has multiple or incomplete template sections. Edit them directly in the full template to preserve their exact structure.';
+    }else{
+      view=which;layer.value=which;
+      field.value=which==='full'?draft:range.missing?'':draft.slice(range.start,range.end);
+      help.textContent=which==='full'?'All shared instructions and conditional sections; live observations and action schema remain separate.':range.missing?'No separate section exists for this layer. Entering text will add one.':'Only this layer’s section changes; other sections are preserved.';
+    }
+    label.textContent=THINKING_PROMPT_LABELS[view]+' prompt';initial=field.value;
+  }
+  function retain(){
+    if(field.value===initial)return;
+    draft=updateThinkingPrompt(draft,view,field.value);
+    initial=field.value;
+  }
+  layer.onchange=()=>{
+    if(busy)return;
+    const next=layer.value;
+    try{retain();show(next);status.textContent='';sizeEditor()}
+    catch{layer.value=view;status.textContent='Could not switch layers. Your text is still here.'}
+  };
   button.onclick=async()=>{
     if(busy)return;
     busy=button.disabled=true;
     try{
       const result=await call({operation:'read-system-prompt'});
       if(typeof result.template!=='string')throw Error('Invalid template');
-      field.value=result.template;status.textContent='';dlg.showModal();sizeEditor();
+      draft=result.template;show('quick');status.textContent='';dlg.showModal();sizeEditor();
     }catch{$('#note-status').textContent='Could not open system prompt. Try again.'}
     finally{busy=button.disabled=false}
   };
@@ -280,16 +319,18 @@ function systemPromptControls(){
   cancel.onclick=close;dlg.oncancel=e=>{e.preventDefault();close()};
   $('#system-prompt-form').onsubmit=async e=>{
     e.preventDefault();if(busy)return;
-    busy=save.disabled=cancel.disabled=field.disabled=true;
-    const draft=field.value;status.textContent='Saving…';
+    try{retain()}catch{status.textContent='Could not retain this edit. Your draft is still here.';return}
+    busy=save.disabled=cancel.disabled=field.disabled=layer.disabled=true;
+    const saving=draft;status.textContent='Saving…';
     try{
-      const result=await call({operation:'save-system-prompt',template:draft});
-      if(result.template!==draft)throw Error('Save not confirmed');
+      const result=await call({operation:'save-system-prompt',template:saving});
+      if(result.template!==saving)throw Error('Save not confirmed');
       dlg.close();$('#note-status').textContent='System prompt saved. Applied to her next thought.';
     }catch{status.textContent='Save not confirmed. Your draft is still here.'}
-    finally{busy=save.disabled=cancel.disabled=field.disabled=false}
+    finally{busy=save.disabled=cancel.disabled=field.disabled=layer.disabled=false}
   };
 }
+
 let editingMemory=null,memorySaving=false;
 function sizeEditor(){
   const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#system-prompt-dialog[open]');
