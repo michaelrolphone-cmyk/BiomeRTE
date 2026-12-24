@@ -333,6 +333,7 @@ class Resident(LiveView):
         self.brain={'status':'off'}
         from thought_budget import SharedContext
         self.thought_budget=SharedContext(lambda state:self.brain.update(resourceBudget=state),self.stop,self.training.priority.is_set)
+        self.training.caption_stop=self.stop
         self.training.captioner=lambda image,context: training_caption.describe(self,image,context)
         self.training._start_caption_worker()
         self.sensing=False

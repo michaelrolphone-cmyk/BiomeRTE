@@ -90,3 +90,23 @@ class CaptionSelection(unittest.TestCase):
             lib._write(path,dict(id=key,status='ready',frames=[dict(index=0,selected=False,caption='',rotation=0),dict(index=1,selected=True,caption='',rotation=0)],captionJob=dict(status='paused',id='prior',pending=[dict(index=0,rotation=0),dict(index=1,rotation=0)],current=0,total=2,completed=0,skipped=0,errors=[],priority=True)))
             restored=TrainingLibrary(Path(root));job=restored._read(path)['captionJob']
             self.assertEqual(job['pending'],[dict(index=1,rotation=0)]);self.assertEqual(job['skipped'],1);self.assertNotIn('current',job);self.assertFalse(restored.priority.is_set())
+
+    def test_shutdown_preserves_pending_caption_not_failure(self):
+        with tempfile.TemporaryDirectory() as root:
+            entered=threading.Event();released=threading.Event()
+            def interrupted(image,context):
+                entered.set();released.wait(5);raise ValueError('Resident stopped')
+            lib=TrainingLibrary(Path(root),interrupted);key='d'*32;path=lib.sources/key;path.mkdir();(path/'frames').mkdir()
+            for i in range(2):Image.new('RGB',(50+i,30),'red').save(path/'frames'/f'{i}.jpg')
+            lib._write(path,dict(id=key,status='ready',frames=[dict(index=i,selected=True,caption='',rotation=0) for i in range(2)]))
+            lib.describe(key);self.assertTrue(entered.wait(5));lib.caption_stop.set();released.set()
+            for _ in range(100):
+                if lib.caption_worker is None:break
+                time.sleep(.02)
+            job=lib._read(path)['captionJob'];self.assertEqual(job['errors'],[]);self.assertEqual(len(job['pending']),2)
+            restored=TrainingLibrary(Path(root),lambda image,context:'completed caption')
+            for _ in range(100):
+                job=restored._read(path)['captionJob']
+                if job['status']=='complete':break
+                time.sleep(.02)
+            self.assertEqual(job['completed'],2);self.assertEqual(job['errors'],[])

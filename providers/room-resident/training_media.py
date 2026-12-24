@@ -40,6 +40,7 @@ class TrainingLibrary:
         self.worker=None
         self.captioner=captioner
         self.caption_worker=None
+        self.caption_stop=threading.Event()
         self.priority=threading.Event()
         self._priority_sources=set()
         for path,record in self._records():self._update_priority(path,record)
@@ -307,6 +308,10 @@ class TrainingLibrary:
                 active=next((x for x in prior if x['index']==current),None)
                 if active is not None:pending.insert(0,active)
                 job['pending']=pending
+                retry_indices={x['index'] for x in pending}
+                previous=[x for x in job['errors'] if x['index'] in retry_indices]
+                if previous:job.setdefault('previousErrors',[]).extend(previous)
+                job['errors']=[x for x in job['errors'] if x['index'] not in retry_indices]
                 job['total']=job['completed']+job['skipped']+len(job['errors'])+len(pending)
                 job['status']='running' if current is not None else ('queued' if pending else 'complete')
             self._write(path,r);self._start_caption_worker()
@@ -323,12 +328,17 @@ class TrainingLibrary:
             old=job.get('pending',[])
             pending=[x for x in old if x['index'] in selected]
             job['pending']=pending;job['skipped']+=len(old)-len(pending)
+            retry_indices={x['index'] for x in pending}
+            previous=[x for x in job['errors'] if x['index'] in retry_indices]
+            if previous:
+                job.setdefault('previousErrors',[]).extend(previous);job['errors']=[x for x in job['errors'] if x['index'] not in retry_indices]
+                job['total']=job['completed']+job['skipped']+len(job['errors'])+len(pending)
             if not pending:job['status']='complete'
             elif job.get('status')=='running':job['status']='queued'
             if had_current or pending!=old or job['status'] in ('complete','queued'):self._write(path,r)
 
     def _start_caption_worker(self):
-        if self.captioner is None or (self.caption_worker and self.caption_worker.is_alive()):return
+        if self.caption_stop.is_set() or self.captioner is None or (self.caption_worker and self.caption_worker.is_alive()):return
         self.caption_worker=threading.Thread(target=self._caption_work,daemon=True,name='mflux-captions')
         self.caption_worker.start()
 
@@ -337,6 +347,7 @@ class TrainingLibrary:
             return frame is not None and frame['selected'] and not frame['caption'].strip() and frame.get('rotation',0)==item['rotation']
         while True:
             with self.lock:
+                if self.caption_stop.is_set():self.caption_worker=None;return
                 ready=[(p,r) for p,r in self._records() if r['status']=='ready' and (r.get('captionJob') or {}).get('status') in ('queued','running')]
                 entry=next((item for item in ready if item[1]['captionJob'].get('priority')),ready[0] if ready else None)
                 if entry is None:
@@ -358,6 +369,9 @@ class TrainingLibrary:
                     if not label:raise ValueError('Empty caption')
                 except Exception as exc: error=type(exc).__name__+': '+str(exc)
             with self.lock:
+                # A service shutdown is not an image-caption failure. The
+                # durable pending frame remains available to the new process.
+                if error and self.caption_stop.is_set():self.caption_worker=None;return
                 r=self._read(path);latest=r.get('captionJob') or {}
                 if latest.get('id')!=job['id']:continue
                 frame=next((f for f in r['frames'] if f['index']==index),None)
