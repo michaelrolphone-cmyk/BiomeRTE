@@ -66,7 +66,7 @@ async function start(){
 }
 function controls(){
   gallery=mountGallery(api);
-  training=mountTraining(api);
+  training=mountTraining(api,()=>s?.brain?.resourceBudget);
   fit=mountFit(api,()=>s,()=>lens);
   fit.refresh();
   playControls();

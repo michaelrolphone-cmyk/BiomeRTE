@@ -1,5 +1,5 @@
 // Owner-only local MFLUX dataset workflow. No training is launched here.
-export function mountTraining(api){
+export function mountTraining(api,resourceBudget=()=>null){
   const $=s=>document.querySelector(s), list=$('#training-sources'), status=$('#training-status');
   const form=$('#training-upload'), files=$('#training-files'), count=$('#training-count'), trigger=$('#training-trigger');
   let active=false,busy=false,poll,chunkBytes=32768,epoch=0,refreshing=null;
@@ -172,15 +172,22 @@ export function mountTraining(api){
     v.jobPaused=!!paused;v.pause.hidden=!describing;v.pause.disabled=false;
     v.priority.hidden=!(describing||paused);v.priority.textContent=v.jobPriority?'Restore normal resident inference':'Prioritize caption inference';
     v.retry.hidden=!['error','ready'].includes(s.status);v.retry.disabled=!!describing||(paused&&job.current!==undefined);
-    v.progress.hidden=s.status!=='ready';const run=paused?(job.current!==undefined?'Pausing after current frame '+(job.current+1):'Paused'):describing?(job.current!==undefined?'Processing frame '+(job.current+1):'Queued for local vision model'):'No caption batch running';
-    v.progress.textContent=filled+' of '+selected.length+' selected captions saved · '+processing+' processing · '+queued+' queued · '+unqueued+' blank, not queued. '+run+'. '+(v.jobPriority?'Caption priority ON. ':'Normal inference sharing. ')+(errors.length?errors.length+' missing caption(s) need retry.':'');
+    const budget=resourceBudget()||{},active=budget.active||{},waiting=budget.waiting||{};
+    const captionActive=!!active['training-caption'],residentActive=Object.keys(active).filter(k=>k!=='training-caption').length;
+    const draining=v.jobPriority&&residentActive>0&&!captionActive;
+    const frame=job?.current!==undefined?'frame '+(job.current+1):'next frame';
+    let run='No caption batch running';
+    if(paused)run=job.current!==undefined?'Pause requested; finishing '+frame:'Paused — no new captions will start';
+    else if(describing)run=draining?'Priority on: finishing '+residentActive+' resident inference'+(residentActive===1?'':'s')+' before captioning':captionActive?'Caption inference active for '+frame:waiting['training-caption']?'Waiting for available model capacity for '+frame:'Preparing '+frame+' for model admission';
+    v.progress.hidden=s.status!=='ready';
+    v.progress.textContent=filled+' of '+selected.length+' selected captions saved · '+processing+' current · '+queued+' queued · '+unqueued+' blank, not queued. '+run+'. '+(v.jobPriority?'Caption priority ON. ':'Normal inference sharing. ')+(errors.length?errors.length+' missing caption(s) need retry.':'');
     const present=new Set();
     for(const f of s.frames||[]){
       present.add(f.index);
       if(v.frames.has(f.index))syncFrame(v.frames.get(f.index),f,requestEpoch);
       else v.frames.set(f.index,makeFrame(s.id,f,v.grid));
       const card=v.frames.get(f.index);const isCurrent=job?.current===f.index,queuedFrame=pending.has(f.index);
-      card.frameStatus.textContent=!f.selected?'Excluded — no caption job':f.caption.trim()?'Caption saved — review/edit':isCurrent?'Processing this frame':queuedFrame?'Queued for captioning':'Blank — not queued';
+      card.frameStatus.textContent=!f.selected?'Excluded — no caption job':f.caption.trim()?'Caption saved — review/edit':isCurrent?(captionActive?'Caption inference active':draining?'Waiting for resident inference to finish':'Waiting for model admission'):queuedFrame?'Queued for captioning':'Blank — not queued';
     }
     for(const [index,f] of v.frames)if(!present.has(index)&&!f.drain){removeFrame(f);v.frames.delete(index)}
   }
