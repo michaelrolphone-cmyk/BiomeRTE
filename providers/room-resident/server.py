@@ -305,6 +305,7 @@ class Resident(LiveView):
         lip_rig=bool(self.silk and marker.is_file() and
                      hmac.compare_digest(self.portrait,marker.read_text().strip()))
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
+        roll.cleanup_cancelled(self.world,data)
         self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
@@ -573,14 +574,17 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200,file.read_bytes(),mimetypes.guess_type(name)[0] or 'application/octet-stream')
     def media(self,w,uid,part,verb):
         with w.lock:
-            item=roll.items(w.db,uid)
-            if not item:return self.reply(404)
             if verb=='POST' and part=='cancel':
                 if self.data()!={}:raise ValueError('Invalid cancellation')
                 with w.db:cancelled=roll.cancel(w.db,uid)
-                current=roll.items(w.db,uid)
-                if not cancelled:return self.reply(409,dict(error='Capture is no longer queued',status=current['status']))
+                if not cancelled:
+                    current=w.db.execute('SELECT status FROM renders WHERE id=?',(uid,)).fetchone()
+                    if current is None:return self.reply(404)
+                    return self.reply(409,dict(error='Capture is no longer queued',status=current['status']))
+                roll.cleanup_cancelled(w,self.server.resident.data,uid)
                 return self.reply(200,dict(id=uid,status='cancelled'))
+            item=roll.items(w.db,uid)
+            if not item:return self.reply(404)
             if verb=='POST' and part=='retry':
                 if self.data()!={}:raise ValueError('Invalid retry')
                 with w.db:roll.retry(w.db,uid)

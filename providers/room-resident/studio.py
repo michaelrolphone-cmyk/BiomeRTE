@@ -316,7 +316,7 @@ def publish(world,data,row,master,poster,controls=None):
     if json.loads(row['recipe']).get('timeline'):
         image=roll.path(data,item,True).read_bytes()
         world.db.execute('UPDATE photos SET image=? WHERE id=?',(image,uid))
-        last=world.db.execute('SELECT id FROM renders ORDER BY created DESC,rowid DESC LIMIT 1').fetchone()
+        last=world.db.execute("SELECT id FROM renders WHERE status!='cancelled' ORDER BY created DESC,rowid DESC LIMIT 1").fetchone()
         if last and last[0]==uid:
             world.s.update(photoId=uid,photoSource='renderer')
             world.persist()

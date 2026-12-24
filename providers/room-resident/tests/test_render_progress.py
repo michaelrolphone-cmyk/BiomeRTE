@@ -48,7 +48,8 @@ class Progress(unittest.TestCase):
         self.add(c,3,'video','rendering');self.add(d,4,'photo','ready')
         self.assertTrue(roll.cancel(self.db,a))
         self.assertTrue(roll.cancel(self.db,a))  # idempotent
-        self.assertEqual(roll.items(self.db,a)['status'],'cancelled')
+        self.assertIsNone(roll.items(self.db,a))
+        self.assertNotIn(a,[x['id'] for x in roll.items(self.db)])
         self.assertFalse(roll.cancel(self.db,c));self.assertFalse(roll.cancel(self.db,d))
         self.assertNotIn(a,[x['id'] for x in roll.resident_pending(self.db)])
         self.assertEqual(roll.progress(self.db,self.data,[roll.items(self.db,b)])[0]['queuePosition'],1)

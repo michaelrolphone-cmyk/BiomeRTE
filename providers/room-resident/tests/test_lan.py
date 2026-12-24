@@ -359,10 +359,13 @@ class ProxyTests(unittest.TestCase):
         try:
             self.assertEqual(self.call('/api/roll/'+a+'/cancel',role='phone',body='{}')[0],401)
             self.assertEqual(self.call('/api/roll/'+a+'/cancel',body='{}')[0],200)
-            self.assertEqual(json.loads(self.call('/api/roll/'+a)[1])['status'],'cancelled')
+            self.assertEqual(self.call('/api/roll/'+a)[0],404)
+            self.assertNotIn(a,[v['id'] for v in json.loads(self.call('/api/roll')[1])])
             self.assertEqual(self.call('/api/roll/'+a+'/cancel',body='{}')[0],200)
             self.assertEqual(self.call('/api/roll/'+b+'/cancel',body='{}')[0],409)
-            self.assertEqual(self.call('/api/roll/'+a+'/preview')[1],b'neutral preview')
+            self.assertEqual(self.call('/api/roll/'+a+'/preview')[0],404)
+            self.assertIsNone(w.db.execute('SELECT image FROM photos WHERE id=?',(a,)).fetchone()[0])
+            self.assertEqual(self.call('/api/roll/'+b)[0],200)
         finally:
             with w.lock,w.db:
                 for uid in (a,b):

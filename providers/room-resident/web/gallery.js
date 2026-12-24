@@ -31,7 +31,7 @@ export function renderDetail(item){
   if(item.status==='queued'){
     return item.queuePosition?'Waiting in queue · Position '+item.queuePosition:'Queued';
   }
-  if(item.status==='cancelled')return 'Removed from render queue; camera preview retained.';
+  if(item.status==='cancelled')return 'Removed from camera roll.';
   if(item.status==='failed')return item.error||'Rendering failed.';
   if(item.status!=='rendering')return '';
   if(item.completed===item.frames)details.push('Saving original…');
@@ -137,10 +137,8 @@ export function mountGallery(api){
     try{
       const result=await (await api(mediaPath(tile.item.id)+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
       if(result.id!==tile.item.id||result.status!=='cancelled')throw Error('Unconfirmed cancellation');
-      tile.item={...tile.item,status:'cancelled'};
-      tile.button.dataset.status='cancelled';
-      tile.state.textContent=phase(tile.item);
-      tile.cancel.hidden=true;
+      // Remove the confirmed entry immediately; the next refresh reconciles the list.
+      draw(Array.from(grid.querySelectorAll('.roll-tile')).filter(b=>b.dataset.id!==tile.item.id).map(b=>tiles.get(b.dataset.id).item));
       await refresh();
     }catch{
       await refresh();
@@ -194,7 +192,7 @@ export function mountGallery(api){
     try{
       const list=await (await api('/api/roll',{cache:'no-store'})).json();
       if(ticket!==listTicket)return;
-      draw(list.filter(item=>valid(item.id)));
+      draw(list.filter(item=>valid(item.id)&&item.status!=='cancelled'));
       if(list.some(pending))delay=3000;
     }catch{
       if(ticket===listTicket)status.textContent='Camera roll unavailable. Try refreshing.';

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import shutil
 import time
 from pathlib import Path
 
@@ -107,11 +108,11 @@ def synced_filename(db,selection):
 
 def items(db,uid=None):
     if uid is not None:
-        row=db.execute('SELECT * FROM renders WHERE id=?',(uid,)).fetchone()
+        row=db.execute("SELECT * FROM renders WHERE id=? AND status!='cancelled'",(uid,)).fetchone()
         return describe(row) if row else None
     # All current render work must be visible, even when older than the gallery page.
     return [describe(row) for row in db.execute("""SELECT * FROM renders
-        WHERE status IN ('queued','rendering') OR id IN (SELECT id FROM renders ORDER BY created DESC,rowid DESC LIMIT 24)
+        WHERE status!='cancelled' AND (status IN ('queued','rendering') OR id IN (SELECT id FROM renders WHERE status!='cancelled' ORDER BY created DESC,rowid DESC LIMIT 24))
         ORDER BY created DESC,rowid DESC""")]
 
 
@@ -198,6 +199,51 @@ def cancel(db,uid):
     return bool(changed or (row and row[0]=='cancelled'))
 
 
+def cleanup_cancelled(world,data,uid=None):
+    # Cancellation is a durable receipt, not a gallery item. Clear only
+    # cancelled material; an existing conversation's attachment is immutable.
+    with world.lock:
+        with world.db:
+            query="SELECT id FROM renders WHERE status='cancelled'"
+            args=()
+            if uid is not None:query+=" AND id=?";args=(uid,)
+            rows=world.db.execute(query,args).fetchall()
+            ids={row['id'] for row in rows}
+            if not ids:return
+            changed=False
+            if world.s.get('photoId') in ids:
+                world.s['photoId']=None
+                world.s.pop('photoSource',None)
+                changed=True
+            if (world.s.get('lastRecording') or {}).get('id') in ids:
+                world.s.pop('lastRecording',None)
+                changed=True
+            removable=[]
+            for row in rows:
+                key=row['id']
+                if world.db.execute('SELECT 1 FROM messages WHERE photo=? LIMIT 1',(key,)).fetchone():continue
+                # Keep the photo identity to satisfy renders' foreign key;
+                # the cancelled render keeps only its idempotent receipt.
+                world.db.execute('UPDATE photos SET image=NULL WHERE id=? AND image IS NOT NULL',(key,))
+                world.db.execute("UPDATE renders SET recipe='{}',completed=0,phone=0,next_copy=0 WHERE id=? AND status='cancelled' AND (recipe!='{}' OR completed!=0 OR phone!=0 OR next_copy!=0)",(key,))
+                removable.append(key)
+            if changed:world.persist()
+        # Only exact capture paths under the private gallery. A failed cleanup
+        # is retried on the next startup or idempotent cancellation.
+        root=gallery(data)
+        if root.is_symlink():return
+        for key in removable:
+            if not re.fullmatch('[a-f0-9]{32}',key):continue
+            for ext in ('.jpg','.mp4','.poster.jpg','.controls.zip'):
+                candidate=root/(key+ext)
+                try:candidate.unlink(missing_ok=True)
+                except OSError:pass
+            folder=root/'.frames'/key
+            if not folder.parent.is_symlink() and not folder.is_symlink():
+                try:shutil.rmtree(folder)
+                except OSError:pass
+
+
 def retry(db,uid):
     if not db.execute("""UPDATE renders SET status='queued',error='',attempt=attempt+1
                           WHERE id=? AND status='failed'""",(uid,)).rowcount:
@@ -227,7 +273,7 @@ def thread(db,rows):
     for msg in rows:
         if not msg['photo']: continue
         row=db.execute("""SELECT renders.* FROM renders JOIN messages ON messages.photo=renders.id
-                          WHERE messages.id=?""",(msg['id'],)).fetchone()
+                          WHERE messages.id=? AND renders.status!='cancelled'""",(msg['id'],)).fetchone()
         if row:
             item=describe(row)
             msg.update(mediaId=item['id'],kind=item['kind'],quality=item['status'])

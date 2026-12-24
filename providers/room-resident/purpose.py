@@ -1231,7 +1231,7 @@ def output(w,data,goal,vision):
     uid=media['id']
     row=w.db.execute('SELECT status FROM renders WHERE id=?',(uid,)).fetchone()
     media['status']=row[0] if row else 'original'
-    if not vision:return
+    if not vision or media['status']=='cancelled':return
     if media['status']=='ready':
         try:return camera_roll.path(data,media,preview=True).read_bytes()
         except OSError:return
