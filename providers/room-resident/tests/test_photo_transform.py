@@ -200,3 +200,22 @@ class HistoricalSelectionTests(unittest.TestCase):
                 self.assertEqual(jobs.checkpoint_selection(trainer,train,True,54),(54,"fixture"))
                 with self.assertRaises(ValueError):jobs.checkpoint_selection(trainer,train,True,53)
                 self.assertEqual(jobs.checkpoint_selection(trainer,train,False,54),(54,"fixture"))
+
+class WorkProgressTests(unittest.TestCase):
+    def test_video_frame_and_current_denoise_progress(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs=PhotoJobs(Path(tmp));key="e"*32;folder=jobs.jobs/key;folder.mkdir()
+            generated=folder/"generated";generated.mkdir()
+            now=time.time()
+            for i in range(3):
+                f=generated/f"{i:06d}.png";f.write_bytes(b"frame")
+                os.utime(f,(now-150+i*60,now-150+i*60))
+            (folder/"run.log").write_text("5/5 [01:00]\nFRAME 3/24\n2/5 [00:30]\n")
+            j=dict(id=key,kind="transform",status="running",transformKind="video",frames=24,totalSteps=24)
+            x=jobs.describe(j)
+            self.assertEqual(x["stepsCompleted"],3)
+            self.assertEqual((x["workProgress"]["framesCompleted"],x["workProgress"]["framesTotal"]),(3,24))
+            self.assertEqual((x["workProgress"]["denoiseCompleted"],x["workProgress"]["denoiseTotal"]),(2,5))
+            self.assertEqual(x["workProgress"]["secondsPerFrame"],60)
+            self.assertGreater(x["workProgress"]["etaSeconds"],0)

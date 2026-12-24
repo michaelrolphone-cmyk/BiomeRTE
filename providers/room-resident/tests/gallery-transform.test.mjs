@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
-import {mountGallery} from '../web/gallery.js';
+import {mountGallery,transformDetail} from '../web/gallery.js';
 class Element {
  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.className='';this.textContent='';this.hidden=false;this.style={};this.classList={toggle:()=>{}}}
  append(...items){this.children.push(...items)}
@@ -17,7 +17,7 @@ class Element {
  pause(){}load(){}click(){this.onclick?.()}
 }
 const ids={};
-for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength','media-video-test','media-video-source','media-video-temporal','media-video-summary','media-video-sample','media-video-full'])ids[name]=new Element(name);
+for(const name of ['roll','roll-grid','roll-status','roll-empty','roll-work','roll-work-summary','roll-work-list','media-work','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength','media-video-test','media-video-source','media-video-temporal','media-video-summary','media-video-sample','media-video-full'])ids[name]=new Element(name);
 ids['media-video-source'].options=[{},{}];ids['media-video-temporal'].value='0.35';ids['media-depth-strength'].value='0.8';ids['media-pose-strength'].value='0.8';globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
 globalThis.window={addEventListener:()=>{},confirm:()=>true};
 globalThis.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){this.cb([{target:el,isIntersecting:true}])}unobserve(){}disconnect(){}};
@@ -26,7 +26,7 @@ const id='a'.repeat(32),item={id,kind:'photo',lens:'front',status:'ready',create
 const requests=[];
 async function api(path,opts={}){
  requests.push({path,opts});
- if(path==='/api/roll')return {json:async()=>[structuredClone(item)]};
+ if(path==='/api/roll?work=1')return {json:async()=>({items:[structuredClone(item)],transforms:item.transformJobs.filter(j=>['queued','waiting','running'].includes(j.status)),training:[]})};
  if(path==='/api/roll/'+id)return {json:async()=>structuredClone(item)};
  if(path.endsWith('/prompt')){const x=JSON.parse(opts.body);item.imagePrompt=x;return {json:async()=>x}}
  if(path.endsWith('/delete'))return {json:async()=>({id,status:'deleted'})};
@@ -78,3 +78,6 @@ console.log('PASS whole video conversion for both sources, pose/depth and tempor
 item.status='ready';gallery.open(id);await wait(10);assert.equal(ids['media-delete'].hidden,false);assert.equal(ids['media-delete'].textContent,'Delete this video');await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
 item.status='rendering';gallery.open(id);await wait(10);assert.equal(ids['media-delete'].hidden,false);
 console.log('PASS video delete and active-render delete controls');
+
+const measured=transformDetail({status:'running',stage:'Converting',transformKind:'video',useControls:false,workProgress:{framesCompleted:8,framesTotal:24,denoiseCompleted:2,denoiseTotal:5,lastLogAt:100,etaSeconds:1200}},110);assert(measured.includes('8/24 frames'));assert(measured.includes('step 2/5'));assert(measured.includes('10s ago'));assert(measured.includes('20 min'));
+console.log('PASS measured frame, denoise, heartbeat, ETA');

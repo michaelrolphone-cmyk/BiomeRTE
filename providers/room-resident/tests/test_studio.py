@@ -125,6 +125,14 @@ class ShutterTests(unittest.TestCase):
             self.assertFalse(master.exists())
             self.assertEqual(self.api("/api/roll/"+key+"/delete",body=b"{}",verb="POST")["status"],"deleted")
 
+    def test_media_activity_owner_endpoint_includes_all_work(self):
+        uid=self.start("video");self.lens(uid);self.capture(uid)
+        result=self.api("/api/roll?work=1")
+        self.assertEqual(result["items"][0]["id"],uid)
+        self.assertEqual(result["transforms"],[])
+        self.assertEqual(result["training"],[])
+        self.api("/api/roll?work=1",role="phone",status=403)
+
     def test_owner_only_and_retry(self):
         uid=self.start()
         self.lens(uid)

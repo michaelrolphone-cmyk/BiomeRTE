@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import statistics
 import subprocess
 import sys
 import time
@@ -138,8 +139,8 @@ class PhotoJobs(Jobs):
             except (OSError,ValueError):continue
             if preview["status"] not in ACTIVE:trainer.resume_after_checkpoint_test(j["id"],test)
 
-    def enrich(self,db,items):
-        jobs=self.listing("transform")
+    def enrich(self,db,items,jobs=None):
+        if jobs is None:jobs=self.listing("transform")
         source_jobs={}
         for job in jobs:source_jobs.setdefault(job["sourceCaptureId"],[]).append(job)
         for item in items:
@@ -154,9 +155,37 @@ class PhotoJobs(Jobs):
 
     def describe(self,job):
         result=super().describe(job)
-        if result.get("transformKind")=="video":
-            folder=self.folder(result["id"])/"generated"
-            result["stepsCompleted"]=sum(1 for f in folder.glob("??????.png") if f.stem.isdigit())
+        folder=self.folder(result["id"])
+        if result["status"] not in ACTIVE:return result
+        video=result.get("transformKind")=="video"
+        metrics={}
+        if video:
+            frames=sorted((f for f in (folder/"generated").glob("??????.png") if f.stem.isdigit()),key=lambda f:f.name)
+            result["stepsCompleted"]=len(frames)
+            metrics.update(framesCompleted=len(frames),framesTotal=result["frames"])
+            try:
+                times=[f.stat().st_mtime for f in frames]
+                intervals=[b-a for a,b in zip(times,times[1:]) if b>a]
+                if intervals and len(frames)<result["frames"] and result["status"]=="running":
+                    seconds=statistics.median(intervals)
+                    metrics["etaSeconds"]=max(0,round(seconds*(result["frames"]-len(frames))-max(0,time.time()-times[-1])))
+                    metrics["secondsPerFrame"]=round(seconds,1)
+                if times:metrics["lastFrameAt"]=times[-1]
+            except OSError:pass
+        if result["status"]=="running":
+            try:
+                log=folder/"run.log"
+                with log.open("rb") as f:
+                    f.seek(max(0,os.fstat(f.fileno()).st_size-32000));tail=f.read()
+                if video:
+                    marks=list(re.finditer(rb"FRAME\s+\d+/\d+",tail))
+                    if marks:tail=tail[marks[-1].end():]
+                counts=re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",tail)
+                if counts:
+                    step,total=map(int,counts[-1]);metrics.update(denoiseCompleted=step,denoiseTotal=total)
+                metrics["lastLogAt"]=log.stat().st_mtime
+            except OSError:pass
+        result["workProgress"]=metrics
         return result
 
     def queue_video(self,db,source_id,spec):

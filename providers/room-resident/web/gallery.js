@@ -51,8 +51,28 @@ export function renderDetail(item){
   return details.join(' · ');
 }
 
+export function transformDetail(job,now=Date.now()/1000){
+  const parts=[job.stage||job.status],p=job.workProgress||{};
+  const video=job.transformKind==='video';
+  if(job.checkpointSteps||job.checkpointTarget)parts.push('Checkpoint '+(job.checkpointSteps||job.checkpointTarget));
+  parts.push(job.useControls?'Depth + pose':'RGB-only');
+  if(video)parts.push((p.framesCompleted??job.stepsCompleted??0)+'/'+(p.framesTotal??job.totalSteps??0)+' frames');
+  if(Number.isFinite(p.denoiseTotal))parts.push((video?'Current frame: ':'')+'step '+p.denoiseCompleted+'/'+p.denoiseTotal);
+  else if(!video&&job.status==='running'&&Number.isFinite(job.totalSteps))parts.push((job.stepsCompleted||0)+'/'+job.totalSteps+' steps');
+  if(Number.isFinite(p.lastLogAt)){const age=Math.max(0,Math.round(now-p.lastLogAt));parts.push('Last output '+(age<60?age+'s':Math.floor(age/60)+'m')+' ago')}
+  if(Number.isFinite(p.etaSeconds)&&job.status==='running')parts.push('~'+Math.ceil(p.etaSeconds/60)+' min remaining');
+  if(job.error)parts.push(job.error);
+  return parts.join(' · ');
+}
+
+function transformTitle(job){
+  const media=job.transformKind==='video'?(job.sampleOneSecond?'Video sample':'Video'):'Photo';
+  return media+' inference · '+(job.sourceVariant==='raw'?'Unrendered':'Ray-traced');
+}
+
 export function mountGallery(api){
   const roll=$('roll'), grid=$('roll-grid'), status=$('roll-status'), empty=$('roll-empty');
+  const workPanel=$('roll-work'),workSummary=$('roll-work-summary'),workList=$('roll-work-list'),mediaWork=$('media-work');
   const dialog=$('media-dialog'), photo=$('media-photo'), video=$('media-video'), stage=$('media-stage');
   const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
@@ -183,7 +203,36 @@ export function mountGallery(api){
     finally{if(deleteButton)deleteButton.disabled=false}
   }
 
-  function draw(items){
+  function workRow(label,description,fraction,action){
+    const row=document.createElement('div');row.className='media-work-row';
+    const heading=document.createElement(action?'button':'strong');heading.textContent=label;
+    if(action){heading.type='button';heading.onclick=action;}
+    const body=document.createElement('p');body.textContent=description;row.append(heading,body);
+    if(fraction&&Number.isFinite(fraction[1])&&fraction[1]>0){const progress=document.createElement('progress');progress.max=fraction[1];progress.value=fraction[0]||0;progress.setAttribute('aria-label',label+' progress');row.append(progress)}
+    return row;
+  }
+  function transformFraction(job){
+    const p=job.workProgress||{};
+    return job.transformKind==='video'?[p.framesCompleted??job.stepsCompleted??0,p.framesTotal??job.totalSteps]:Number.isFinite(p.denoiseTotal)?[p.denoiseCompleted,p.denoiseTotal]:job.status==='running'?[job.stepsCompleted,job.totalSteps]:null;
+  }
+  function drawWork(items,work){
+    if(!workPanel)return;
+    const byId=new Map(items.map(item=>[item.id,item]));
+    const transforms=work?.transforms||items.flatMap(item=>(item.transformJobs||[]).filter(transforming));
+    const renders=items.filter(pending),training=work?.training||[];
+    const active=transforms.length+renders.length+training.length;
+    workPanel.hidden=!active;
+    workSummary.textContent='Media activity · '+transforms.length+' inference · '+renders.length+' render'+(training.length?' · training':'');
+    const rows=[];
+    for(const job of [...transforms].sort((a,b)=>Number(b.status==='running')-Number(a.status==='running')||a.created-b.created)){
+      const item=byId.get(job.sourceCaptureId);
+      rows.push(workRow(transformTitle(job),transformDetail(job),transformFraction(job),item?()=>open(item.id,item.kind==='video'?'rendered':job.sourceVariant):null));
+    }
+    for(const job of training)rows.push(workRow('LoRA training',job.stage+' · '+(job.stepsCompleted||0)+'/'+job.totalSteps+' updates'+(job.checkpointSteps?' · saved checkpoint '+job.checkpointSteps:''),[job.stepsCompleted,job.totalSteps]));
+    for(const item of renders)rows.push(workRow((item.kind==='video'?'Video':'Photo')+' Blender render',renderDetail(item)+(work?.blenderPaused&&item.status==='queued'?' · Paused for local model work':''),item.status==='rendering'?[item.completed,item.frames]:null,()=>open(item.id)));
+    workList.replaceChildren(...rows);
+  }
+  function draw(items,work=null){
     const ids=new Set(items.map(item=>item.id));
     for(const [id,tile] of tiles)if(!ids.has(id)){
       observer.unobserve(tile.button);
@@ -200,7 +249,7 @@ export function mountGallery(api){
       tile.item=item;
       tile.button.dataset.status=item.status;
       tile.state.textContent=phase(item);tile.rawButton.hidden=!item.preRender;tile.entry.classList.toggle('roll-paired',!!item.preRender);
-      const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?(current.sourceVariant==='raw'?'Raw':'Ray-traced')+' transform: '+current.stage:'';
+      const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?transformDetail(current):'';
       const deletable=['photo','video'].includes(item.kind)&&item.status!=='cancelled';tile.cancel.hidden=!deletable;tile.cancel.title=item.status==='queued'?'Cancel queued render':'Delete this '+item.kind;tile.cancel.setAttribute('aria-label',tile.cancel.title);
       const date=day.format(item.created*1000);
       tile.button.setAttribute('aria-label',[title(item),tile.button.lastChild.textContent,date,phase(item)].filter(Boolean).join(', '));
@@ -214,7 +263,7 @@ export function mountGallery(api){
       }
       loadTile(tile);
     }
-    empty.hidden=items.length>0;
+    empty.hidden=items.length>0;drawWork(items,work);
     const waiting=items.filter(item=>item.status==='queued').length;
     const running=items.filter(item=>item.status==='rendering').length;
     const tests=items.reduce((sum,item)=>sum+(item.transformJobs||[]).filter(transforming).length,0);
@@ -229,10 +278,10 @@ export function mountGallery(api){
     let delay=12000;
     if(!tiles.size&&empty.hidden)status.textContent='Loading photos and videos…';
     try{
-      const list=await (await api('/api/roll',{cache:'no-store'})).json();
+      const payload=await (await api('/api/roll?work=1',{cache:'no-store'})).json(),list=Array.isArray(payload)?payload:payload.items;
       if(ticket!==listTicket)return;
-      draw(list.filter(item=>valid(item.id)&&item.status!=='cancelled'));
-      if(list.some(item=>pending(item)||(item.transformJobs||[]).some(transforming)))delay=3000;
+      draw(list.filter(item=>valid(item.id)&&item.status!=='cancelled'),Array.isArray(payload)?null:payload);
+      if(payload.transforms?.length||payload.training?.length||list.some(item=>pending(item)||(item.transformJobs||[]).some(transforming)))delay=3000;
     }catch{
       if(ticket===listTicket)status.textContent='Camera roll unavailable. Try refreshing.';
     }finally{
@@ -380,6 +429,7 @@ export function mountGallery(api){
       if(item.controlsUsed?.length)controlStatus.textContent+=' This result used '+item.controlsUsed.join(' and ')+' controls.';
       view.controlOption=option;
     }
+    if(mediaWork){const active=(item.transformJobs||[]).filter(transforming);mediaWork.hidden=!active.length;mediaWork.replaceChildren(...active.map(job=>workRow(transformTitle(job),transformDetail(job),transformFraction(job))));}
     if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent=isVideo&&item.variant!=='photorealistic'?'No recorded timeline or completed aligned depth/pose archive is available for this video yet.':'';return}
     if(promptText&&!view.promptInitialized){
       view.promptInitialized=true;promptText.value=item.imagePrompt?.text??'Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail.';
@@ -399,7 +449,7 @@ export function mountGallery(api){
     transformResult.onclick=()=>{if(latest?.resultId)open(latest.resultId)};
     if(view.requesting)return;
     if(latest){
-      transformStatus.textContent=latest.stage+(latest.checkpointSteps?' · checkpoint '+latest.checkpointSteps:'')+(latest.status==='running'?' · '+(latest.stepsCompleted||0)+'/'+latest.totalSteps+(isVideo?' frames':' steps'):'')+(latest.error?' · '+latest.error:'');
+      transformStatus.textContent=transformDetail(latest);
     }else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
     else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original captures stay unchanged.':'Test only: fixed model, seed and strength. Original captures stay unchanged.';
   }

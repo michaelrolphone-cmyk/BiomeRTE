@@ -224,6 +224,7 @@
     <button id="roll-refresh" aria-label="Refresh camera roll">↻</button>
   </div>
   <p id="roll-status" role="status"></p>
+  <details id="roll-work" open hidden><summary id="roll-work-summary">Media activity</summary><div id="roll-work-list" role="status"></div></details>
   <div id="roll-empty" hidden>
     <svg width="56" height="56" viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
       <rect x="9" y="15" width="31" height="34" rx="5" transform="rotate(-11 24 32)"/>
@@ -403,7 +404,7 @@
   <div id="media-bottom">
     <div id="media-caption">
       <div>
-        <p id="media-quality"></p><p id="media-transform-status" role="status"></p>
+        <p id="media-quality"></p><p id="media-transform-status" role="status"></p><div id="media-work" hidden></div>
         <p id="media-meta"></p>
       </div>
       <a id="media-save" hidden>Download</a>
