@@ -5,15 +5,23 @@ import grasp
 import room_paths
 
 
-GUIDE = (
-    'ring_light set takes on (boolean), brightness 0..100%, kelvin 2700 warm..6500 cool, '
-    'pan -180..180° (0 faces +Z, 90 faces +X), tilt -90..90° (positive up), '
-    'height in inches of extension above a 20 cm collapsed head. '
-    'move takes support floor (0..84 in), vanity (0..70 in), or bench (0..80 in). '
-    'Omit x,z for a clear spot facing the rug, or give both in room metres. '
-    'mount picks up the phone and secures it. Walk to rug to face it for hands-free front photo or video. '
-    'unmount returns it to your hand to read, text or use Android.'
-)
+PARAMETER_UNITS = {
+    'height': 'Inches of extension above the 20 cm collapsed head, measured from its supporting surface (0–84 inches; actual clearance matters).',
+    'pan': 'Degrees: 0 faces +Z, 90 faces +X, -90 faces -X.',
+    'tilt': 'Degrees: positive aims upward, negative downward.',
+    'kelvin': 'Color temperature in kelvins: 2700 warm, 6500 cool.',
+    'brightness': 'Percent of full light output.',
+    'x': 'Horizontal X position in room metres.',
+    'z': 'Horizontal Z position in room metres.',
+}
+SET_DESCRIPTION = ('Adjust light settings. Height is inches of extension above the 20 cm collapsed head; '
+                   'pan and tilt are degrees (0 pan faces +Z, 90 faces +X; positive tilt is up), '
+                   'brightness is percent, color temperature is kelvins.')
+MOVE_DESCRIPTION = ('Move to floor, vanity or bench. Give both x and z in room metres, or omit both for a clear spot. '
+                    'Existing height, pan, tilt, light state, brightness and color are retained; '
+                    'the chosen position must have physical clearance.')
+GUIDE = (SET_DESCRIPTION + ' ' + MOVE_DESCRIPTION +
+         ' Mount picks up the phone and secures it; unmount returns it to your hand.')
 LIMITS = dict(height=(0,84),pan=(-180,180),tilt=(-90,90),kelvin=(2700,6500),brightness=(0,100))
 # Open floor at the end of the rug, with alternate positions if rearranged.
 FLOOR = ((-.94,2.10),(1.22,-1.05),(2.26,.05),(-1.46,1.66),(.50,2.14))
@@ -106,13 +114,13 @@ def _place(s,d,light):
     for x,z in _positions(s,support,d):
         y=_surface_height(s,support,x,z)
         if y is None: continue
-        height=d.get('height',round((1.39-y-.20)/.0254,1))
+        height=d.get('height',light.get('height',round((1.39-y-.20)/.0254,1)))
         if not _clear(s,x,y,z,height): continue
         if support=='floor' and math.hypot(x-s['x'],z-s['z'])<.39 and 'x' not in d: continue
         tx,tz,_=room_paths.anchored(s,'rug',(0.,.76,0.))
         light.update(support=support,x=x,z=z,baseY=y,height=height,
-                     pan=d.get('pan',round(math.degrees(math.atan2(tx-x,tz-z)),2)),
-                     tilt=d.get('tilt',0.))
+                     pan=d.get('pan',light.get('pan',round(math.degrees(math.atan2(tx-x,tz-z)),2))),
+                     tilt=d.get('tilt',light.get('tilt',0.)))
         return light
     raise ValueError('No clear supported placement. Try a lower height or another spot.')
 

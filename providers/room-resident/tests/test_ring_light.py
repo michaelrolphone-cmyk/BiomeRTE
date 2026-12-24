@@ -106,6 +106,42 @@ class PortableLight(unittest.TestCase):
         self.assertEqual(self.w.s['ringLight'],light)
         self.assertTrue(light['mounted'])
 
+    def test_move_preserves_settings_and_honors_an_explicit_change(self):
+        self.start('set',height=31,pan=30,tilt=-15,brightness=95,kelvin=3200,on=True)
+        before=self.finish().copy()
+        self.start('move',support='floor',x=1.3,z=-.84)
+        after=self.finish().copy()
+        for key in ('height','pan','tilt','brightness','kelvin','on','mounted'):
+            self.assertEqual(after[key],before[key],key)
+        self.assertEqual((after['x'],after['z']),(1.3,-.84))
+        self.start('move',support='floor',x=1.3,z=-.84)
+        self.assertEqual(self.finish(),after)
+        self.start('move',support='floor',x=1.3,z=-.84,height=40,pan=50)
+        after=self.finish()
+        self.assertEqual((after['height'],after['pan'],after['tilt']),(40,50,-15))
+
+    def test_move_obeys_clearance_without_silently_lowering_light(self):
+        self.start('set',height=84,pan=45,tilt=-10)
+        before=self.finish().copy()
+        with self.assertRaises(ValueError):
+            self.start('move',support='vanity')
+        self.assertIsNone(self.w.s['activity'])
+        self.assertEqual(self.w.s['ringLight'],before)
+
+    def test_model_capability_exposes_real_units_and_move_effect(self):
+        import resident_interface
+        available={'ring_light':['set','move']}
+        effects=resident_interface.capability_effects(available)['ring_light']
+        self.assertIn('inches',effects['set'][0])
+        self.assertIn('metres',effects['move'][0])
+        self.assertIn('retained',effects['move'][0])
+        variants=resident_interface.schema(available,{})['properties']['operation']['oneOf']
+        args={v['properties']['target']['enum'][0]:v['properties'] for v in variants}
+        self.assertIn('Inches',args['set']['height']['description'])
+        self.assertIn('Degrees',args['set']['pan']['description'])
+        self.assertIn('metres',args['move']['x']['description'])
+        self.assertEqual(args['set']['height']['maximum'],84)
+
     def test_single_handset_walking_free_and_immutable_front_capture(self):
         step=self.start('mount')
         self.assertIn('pick_up',[a['motion']['action'] for a in self.w.s['activity']['phases']])

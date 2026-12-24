@@ -153,3 +153,90 @@ def advance(mind,review):
     after=review['after'];latest=review['latest']
     if old==after or (after==0 and old>=latest):
         mind['experienceCursor']=review['through']
+
+
+def foreground_transition(previous,current,activity,now):
+    """Actual foreground change; never infer the cause from timing alone."""
+    if not previous or not current or previous.get('sensitive') or current.get('sensitive') or previous.get('blocked') or current.get('blocked'):
+        return None
+    before,after=previous.get('package'),current.get('package')
+    if not before or not after or before==after:return None
+    result=dict(kind='foreground transition',source='observed Android foreground',at=now,
+                before={'package':before,'controls':len(previous.get('nodes') or [])},
+                after={'package':after,'controls':len(current.get('nodes') or [])},
+                confidence='observed',observation='Android foreground changed; earlier screen controls are no longer current.')
+    if activity:
+        result['activeAction']=activity.get('action')
+        result['activeOperation']=activity.get('id')
+    return result
+
+
+def _continuity_row(seq,obj):
+    # Only causal facts, avoiding full screenshots, body state, duplicated
+    # editor text, or treating old intentions as present assignments.
+    row={'id':seq}
+    for k in ('kind','at','operation','thoughtId','action','target','intent','outcome','confidence','observation','activeAction','activeOperation'):
+        if obj.get(k) is not None:row[k]=obj[k]
+    feedback=obj.get('feedback')
+    if isinstance(feedback,str) and feedback:row['feedback']=feedback
+    params=obj.get('parameters') or {}
+    if isinstance(params,dict):
+        safe={k:v for k,v in params.items() if k not in ('note','text','remember','reflection','intent','joints','faceChannels','makeupLayers','room','steps')}
+        if safe:row['parameters']=safe
+    ui=obj.get('android') or {}
+    if ui.get('package'):
+        row['observedApp']=ui['package']
+        targets=ui.get('targetControls') or []
+        if targets:row['targetControls']=[{k:n[k] for k in ('label','x','y','editable','focused','bounds') if k in n} for n in targets]
+    for k in ('before','after'):
+        value=obj.get(k)
+        if isinstance(value,dict) and value.get('package'):
+            row[k]={n:value[n] for n in ('package','controls','editors','focusedEditors') if n in value}
+    changes=obj.get('screenChanges') or {}
+    if changes.get('beforePackage') or changes.get('afterPackage'):
+        row['screenChange']={k:changes[k] for k in ('beforePackage','afterPackage') if k in changes}
+    before=obj.get('worldBefore') or {};after=obj.get('worldAfter') or {}
+    changed={}
+    for key in before.keys() & after.keys():
+        if key=='placement':continue  # full object layout remains in original evidence
+        old,new=before[key],after[key]
+        if old==new:continue
+        if isinstance(old,dict) and isinstance(new,dict):
+            changed[key]={k:[old[k],new[k]] for k in sorted(old.keys() & new.keys()) if old[k]!=new[k]}
+        else:changed[key]=[old,new]
+    if changed:row['worldChanges']=changed
+    return row
+
+
+def activity_continuity(db,package,topic,action,byte_budget):
+    """Recent shared causal sequence, plus older context relevant to this thought."""
+    # Transport budget, not a memory-retention or task-expiration rule.
+    recent=[];related=[];used=0
+    for seq,text in db.execute("SELECT seq,body FROM "+TABLE+" ORDER BY seq DESC"):
+        row=_continuity_row(seq,json.loads(text));size=len(encode(row).encode('utf-8'))
+        if recent and used+size>byte_budget*2//3:break
+        recent.append(row);used+=size
+    oldest=recent[-1]['id'] if recent else 0
+    # Select exact app/action matches and topic terms from descriptive fields.
+    # These are retrieval hints, not instructions or priorities.
+    import re
+    terms={t.casefold() for t in re.findall(r"[\w-]+",str(topic or '')) if len(t)>3}
+    if oldest and (package or terms or action):
+        predicates=[];args=[oldest]
+        if package:
+            predicates.append("(json_extract(body,'$.android.package')=? OR json_extract(body,'$.before.package')=? OR json_extract(body,'$.after.package')=?)")
+            args.extend([package]*3)
+        if action:
+            predicates.append("json_extract(body,'$.action')=?");args.append(action)
+        for term in sorted(terms):
+            predicates.append("instr(lower(coalesce(json_extract(body,'$.intent'),'')||' '||coalesce(json_extract(body,'$.target'),'')||' '||coalesce(json_extract(body,'$.observation'),'')),?)>0")
+            args.append(term)
+        # SQL filters by matching source fields rather than decoding the full
+        # history on every inference. Newer matching evidence comes first.
+        sql="SELECT seq,body FROM "+TABLE+" WHERE seq<? AND ("+" OR ".join(predicates)+") ORDER BY seq DESC"
+        for seq,text in db.execute(sql,args):
+            row=_continuity_row(seq,json.loads(text));size=len(encode(row).encode('utf-8'))
+            if used+size>byte_budget:break
+            related.append(row);used+=size
+    return dict(recent=list(reversed(recent)),relatedEarlier=list(reversed(related)),
+                currentApp=package,meaning='Actual chronological decisions and observed effects, including interruptions and actions not executed. Earlier activity is history, not a task or retry instruction. Choose what to resume, change or leave unfinished.')

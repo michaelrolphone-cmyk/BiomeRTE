@@ -1373,7 +1373,14 @@ class World:
         with self.lock,self.db:
             self.tick(now)
             dev=self.device
+            previous_ui=dev.ui
             event=dev.update(data,now)
+            if getattr(self,'autonomous_resident',False):
+                import resident_experience
+                change=resident_experience.foreground_transition(previous_ui,dev.ui,self.s.get('activity'),now)
+                if change:
+                    purpose.resident_event(self.s,change)
+                    self.persist()
             if event and getattr(self,'autonomous_resident',False):
                 purpose.resident_event(self.s,event)
                 self.vault.experience('phone',event['observation'],event['confidence'],now)
@@ -1426,7 +1433,12 @@ class World:
             if self.s['paused']:
                 a=dev.manual
             elif a and a['action'] in NATIVE and not a.get('directRoom'):
-                if dev.ui['package'] != android.ROOM: return dict(command=dict(action='return'))
+                if dev.ui['package'] != android.ROOM:
+                    if getattr(self,'autonomous_resident',False) and not a.get('residentReturnRecorded'):
+                        a['residentReturnRecorded']=True
+                        purpose.resident_event(self.s,dict(kind='native foreground return requested',operation=a['id'],action=a['action'],target=a.get('target'),at=now,before={'package':dev.ui['package']},confidence='requested; outcome not established',observation='Native Room operation requests foreground switch to the Room app.'))
+                        self.persist()
+                    return dict(command=dict(action='return'))
                 return dict(command=None)
             if a and a['action']=='phone' and not a['issued']:
                 manual=a is dev.manual

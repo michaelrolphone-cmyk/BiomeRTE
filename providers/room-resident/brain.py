@@ -2025,7 +2025,7 @@ def resident_context(observation):
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
-          'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence',*APPEARANCE}
+          'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity',*APPEARANCE}
     if o.get('residentMind'):
         mind=o['residentMind']
         # The full decision history is durable. The model receives its goals
@@ -2069,10 +2069,11 @@ def resident_learning_context(world,context,topic,depth):
         if learned:
             import resident_experience
             context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
+        import resident_experience
+        resident_experience.flush(world.db,world.s)
+        capacity=context.get('resourceBudget',{}).get('capacity') or 32768
+        context['activityContinuity']=resident_experience.activity_continuity(world.db,(context.get('android') or {}).get('package'),topic,(context.get('lastOutcome') or {}).get('action'),max(1024,capacity//12))
         if depth=='critical':
-            import resident_experience
-            resident_experience.flush(world.db,world.s)
-            capacity=context.get('resourceBudget',{}).get('capacity') or 32768
             context['criticalEvidence']=resident_experience.recent_for_assessment(world.db,capacity//6)
         if depth=='deep':
             import resident_experience
@@ -2096,7 +2097,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         # actor on the live device. Preserve the current request, actual history,
         # model-owned goals and recalled lessons; unrelated live meshes and
         # screenshots belong to the other simultaneously available decisions.
-        keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome'}
+        keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome','activityContinuity'}
         observation={k:v for k,v in observation.items() if k in keep}
         actions={'memory':['save','revise','recall'],'review_experience':[]}
         observation['available']=actions

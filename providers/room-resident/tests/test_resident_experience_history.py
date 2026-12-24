@@ -75,6 +75,48 @@ class ExperienceHistory(unittest.TestCase):
     self.assertEqual(plan[-1][2],'deep');self.assertEqual(len(pending),1)
    finally:w.db.close()
 
+ def test_all_thoughts_share_interruption_history_and_relevant_earlier_activity(self):
+  with tempfile.TemporaryDirectory() as td:
+   w=World(pathlib.Path(td)/'room.sqlite',10,portrait=True);w.autonomous_resident=True
+   try:
+    before=dict(package='org.example.editor',device='play',apps=['org.example.editor','org.biomerte.room'],internet=True,view='a'*64,nodes=[dict(label='Next',clickable=True,x=200,y=300,bounds=[100,200,300,400])])
+    w.handset(before,11);obs=w.observe(11)
+    d=dict(action='phone',target='tap',input=dict(x=200,y=300),view=before['view'],intent='Continue editing')
+    with w.db:history.decision_record(w.db,dict(id='editor',at=11,action='phone',target='tap',result='not executed',feedback='Android view changed',intent='Continue editing'),obs,d)
+    w.s['phoneHeld']=True;w.phone_seen=11;w.frame_seen=11
+    op=w.begin(dict(action='photo',target='front'),12,resident=True)
+    self.assertEqual(w.handset(before,12.1)['command'],{'action':'return'})
+    self.assertEqual(w.handset(before,12.2)['command'],{'action':'return'})
+    after=dict(before,package='org.biomerte.room',view='b'*64,nodes=[dict(label='Camera',clickable=True,x=100,y=100,bounds=[50,50,150,150])])
+    w.handset(after,12.3)
+    rows=history.review(w.db,0,100000)['events']
+    requests=[r for r in rows if r['kind']=='native foreground return requested']
+    self.assertEqual(len(requests),1);self.assertEqual(requests[0]['operation'],op)
+    changes=[r for r in rows if r['kind']=='foreground transition']
+    self.assertEqual(len(changes),1)
+    self.assertEqual(changes[0]['before']['package'],'org.example.editor')
+    self.assertEqual(changes[0]['after']['package'],'org.biomerte.room')
+    expected=None
+    for depth in ('quick','reflect','critical','deep'):
+     o=w.observe(12.4);o.update(thinkingDepth=depth,resourceBudget={'capacity':32768})
+     brain.resident_learning_context(w,o,'editor',depth)
+     body,guide,ctx,content=brain.resident_payload(dict(model='local',vision=False,personality=''),o,None,None,None,'local',None)
+     continuity=ctx['activityContinuity']
+     self.assertTrue(any(r['kind']=='foreground transition' for r in continuity['recent']))
+     self.assertTrue(any(r.get('outcome')=='not executed' and r.get('observedApp')=='org.example.editor' for r in continuity['recent']+continuity['relatedEarlier']))
+     if expected is None:expected=continuity
+     else:self.assertEqual(continuity,expected)
+    o=w.observe(12.4);o.update(thinkingDepth='deep',learningPass=True,resourceBudget={'capacity':32768})
+    brain.resident_learning_context(w,o,'editor','deep')
+    _,_,ctx,_=brain.resident_payload(dict(model='local',vision=False,personality=''),o,None,None,None,'local',None)
+    self.assertIn('activityContinuity',ctx)
+    with w.db:
+     for i in range(16):history.put(w.db,dict(kind='action result',action='ring_light',target='set',at=20+i,observation='changed setting'))
+    result=history.activity_continuity(w.db,'org.example.editor','editor',None,1800)
+    self.assertTrue(any(r.get('observedApp')=='org.example.editor' or (r.get('before') or {}).get('package')=='org.example.editor' for r in result['relatedEarlier']))
+    self.assertFalse(history.foreground_transition(before,dict(after,sensitive=True),None,100))
+   finally:w.db.close()
+
  def test_reset_cognitive_history_preserves_other_categories(self):
   with tempfile.TemporaryDirectory() as td:
    root=pathlib.Path(td);w=World(root/'room.sqlite',10,portrait=True)

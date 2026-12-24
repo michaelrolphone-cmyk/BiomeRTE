@@ -4,6 +4,7 @@ from pathlib import Path
 import os,tempfile,re,json
 import phone_control as android
 import performance
+import ring_light
 from room_style import appearance_schema,ROOM_SCHEMA
 import vault
 
@@ -45,8 +46,8 @@ ROOM_EFFECTS={
     'practice':('Perform and practice the selected pose.','Pose and practice result.'),
     'routine':('Perform the selected sequence of movements.','Motion sequence and completion result.'),
     'explore':('Explore a new pose or movement sequence and retain successful named explorations.','Repertoire entry and motion result.'),
-    'photo':('Request a photograph with the selected camera.','New capture when rendering completes.'),
-    'video':('Request a video recording with the selected camera and duration.','New recording when rendering completes.'),
+    'photo':('Request a photograph with the selected camera. Native Room camera switches Android to the Room app.','New capture when rendering completes; prior app may no longer be in the foreground.'),
+    'video':('Request a video recording with the selected camera and duration. Native Room camera switches Android to the Room app.','New recording when rendering completes; prior app may no longer be in the foreground.'),
     'room_read':('Read private Room correspondence.','Read position and incoming messages.'),
     'room_message':('Send a conversational reply or new message directly to the private Room participants. No Android action needed.','Actual Room message receipt; not an external app action.'),
 }
@@ -54,8 +55,8 @@ ROOM_VARIANT_EFFECTS={
     'style_room':{'custom':('Apply room appearance settings.','Room revision/settings change.'),
                   'original':('Restore original room appearance.','Room settings change.'),
                   'previous':('Restore previous room appearance.','Room settings change.')},
-    'ring_light':{'set':('Adjust height, angle, light state, color or brightness.','Ring light settings change.'),
-                  'move':('Move the ring light to a support or position.','Ring light placement changes.'),
+    'ring_light':{'set':(ring_light.SET_DESCRIPTION,'Ring light settings change; unspecified settings remain as they were.'),
+                  'move':(ring_light.MOVE_DESCRIPTION,'Placement changes; existing settings persist after the carrying motion.'),
                   'mount':('Place the phone in the ring light cradle.','Phone mount state changes.'),
                   'unmount':('Remove the phone from its cradle.','Phone mount state changes.')},
     'memory':{'save':('Create a private memory note.','New note is stored.'),
@@ -168,11 +169,14 @@ def schema(available,observation):
         elif action=='ring_light':
             for target in targets:
                 fields={}
-                if target=='move':fields={'support':enum(['floor','vanity','bench']),'x':{'type':'number'},'z':{'type':'number'}}
+                if target=='move':
+                    fields={'support':enum(['floor','vanity','bench'])}
+                    for k in ('x','z'):
+                        fields[k]={'type':'number','description':ring_light.PARAMETER_UNITS[k]}
                 if target=='set':
                     fields={'on':BOOL}
-                    for k,lo,hi in [('height',0,84),('pan',-180,180),('tilt',-90,90),('kelvin',2700,6500),('brightness',0,100)]:
-                        fields[k]={'type':'number','minimum':lo,'maximum':hi}
+                    for k,(lo,hi) in ring_light.LIMITS.items():
+                        fields[k]={'type':'number','minimum':lo,'maximum':hi,'description':ring_light.PARAMETER_UNITS[k]}
                 add(action,[target],fields)
         elif action=='style_room':
             for target in targets:
