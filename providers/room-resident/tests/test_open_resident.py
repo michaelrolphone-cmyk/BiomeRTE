@@ -127,7 +127,7 @@ class OpenResident(unittest.TestCase):
                 self.assertEqual(self.w.s['readThrough'],1)
                 self.assertEqual(self.w.s['residentMind']['ownerInputs'],[1])
                 self.assertTrue(any(x.get('result')=='started' for x in history))
-                self.assertTrue(any(x.get('result')=='attempt failed' and 'currently' in x.get('feedback','') for x in history))
+                self.assertTrue(any(x.get('result')=='not executed' and 'currently' in x.get('feedback','') for x in history))
             finally:
                 release.set();stop.set();worker.join(5)
 

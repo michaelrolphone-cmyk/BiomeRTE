@@ -1070,6 +1070,8 @@ class Handset:
         self.session = None
         self.session_managed = False
         self.session_observed = False
+        from resident_action_evidence import Evidence
+        self.action_evidence=Evidence()
 
     def attach(self, session):
         if self.session is not None:return False
@@ -1124,8 +1126,10 @@ class Handset:
         self.seen = now
         if self.session is not None:self.session_observed = True
         self.await_next = False
+        event=self.action_evidence.observe(data,self.ui,now)
         if self.manual and self.manual['target'] not in ('type','replace') and self.manual['expires'] <= now:
             self.complete('Android timed out. Check the screen before retrying.')
+        return event
 
     def dispatch(self, action):
         return {k:action[k] for k in ('id','action','target','view','input')}

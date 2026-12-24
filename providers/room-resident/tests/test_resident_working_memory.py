@@ -106,7 +106,7 @@ class WorkingMemory(unittest.TestCase):
         service.cycle.ready.assert_not_called()
         service.cycle.record.assert_not_called()
 
-    def test_failed_action_retains_independent_note_and_observed_failure(self):
+    def test_unexecuted_action_retains_independent_note_and_evidence(self):
         w=self.w
         stop=threading.Event();service=SimpleNamespace(world=w,data=Path(self.tmp.name),
             cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,
@@ -122,7 +122,7 @@ class WorkingMemory(unittest.TestCase):
             worker.start();worker.join(6);stop.set();worker.join(3)
         self.assertFalse(worker.is_alive())
         self.assertTrue(w.vault.search('Test learning'))
-        self.assertTrue(any('observed failure' in n['note'] for n in w.vault.search('Experience')))
+        self.assertTrue(any('not executed' in n['note'] for n in w.vault.search('Experience')))
         self.assertNotEqual((w.s.get('activity') or {}).get('action'),'look')
 
     def test_notebook_action_is_independent_of_physical_activity(self):

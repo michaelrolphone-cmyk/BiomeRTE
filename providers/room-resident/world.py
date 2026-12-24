@@ -981,6 +981,7 @@ class World:
     def finish(self,now,error=None):
         s=self.s
         a=s['activity']
+        if a['action']=='phone' and error and not a.get('issued'):a['notExecuted']=True
         if a.get('motor',{}).get('dress') and not a['motor'].get('done'):
             error=error or 'Movement incomplete'
         motor.finish(s,a,error)
@@ -998,13 +999,13 @@ class World:
             # A deliberate sleeve roll or cuff pull should stay in place.
             self.fit.expect_adjustment(s,a,now)
         if error:
-            s['last']=s['activity']['action']+(' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
+            s['last']=s['activity']['action']+(' not executed — ' if a.get('autonomousResident') and a.get('notExecuted') else ' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
         else:
             s['last']=reduce_motion(s,now)
             if s['activity'].get('failure'):
                 # A failed trial still has a measured endpoint and feedback.
                 error=s['activity']['failure']
-                s['last']=s['activity']['action']+(' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
+                s['last']=s['activity']['action']+(' not executed — ' if a.get('autonomousResident') and a.get('notExecuted') else ' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
             if s['activity'].get('limitedPose'):
                 s['last']+=' (joint limits applied)'
             if a['action'] in ('groom','hair') or 'groom' in a:
@@ -1021,6 +1022,8 @@ class World:
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
         if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
+        if a.get('autonomousResident') and a['action']=='phone':
+            s['lastOutcome']['meaning']=('not executed' if a.get('notExecuted') else 'input outcome unknown' if a.get('outcomeUncertain') else 'input reported failure' if error else 'input accepted; intended effect not established')
         if a.get('directRoom'):s['lastOutcome']['transport']='room-direct'
         if a['action']=='read' and not error:
             # One Android read may cover both speakers. Only a newly read
@@ -1072,7 +1075,7 @@ class World:
             import resident_working_memory
             purpose.resident_event(s,dict(kind='action result',operation=a['id'],action=a['action'],target=a.get('target',''),
                 before=a.get('residentBefore',{}),after=resident_working_memory.physical_facts(s),
-                observation=str(error or s['last'])[:220],confidence='unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
+                observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
         else:purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):
             if not a.get('autonomousResident'):purpose.observe_phone(s,s.get('phoneTask'))
@@ -1081,7 +1084,7 @@ class World:
             # Save observed experience across all capabilities; do not copy
             # conversation contents or private screen text into automatic notes.
             observation=error or (a['action']+' '+str(a.get('target','')) if a['action'] in ('text','read') else s['last'])
-            confidence='unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed'
+            confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed'
             self.vault.experience(a['action'],observation,confidence,now,before=a.get('residentBefore'),after=resident_working_memory.physical_facts(s))
         elif not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
@@ -1162,6 +1165,7 @@ class World:
                     if a.get('approval') and not a['issued']:
                         self.finish(now,'Replan the old Android decision')
                     elif a['target'] not in ('type','replace') and now > a['start']+a['duration']+timeout:
+                        if a.get('autonomousResident') and a.get('issued'):a['outcomeUncertain']=True
                         self.finish(now,'Android confirmation timed out. Check the screen.')
                 elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
                 elif not a['issued'] and (a['action'] not in roll.CAPTURES or (self.fresh(now) and self.frame_action==a['id'])):
@@ -1291,10 +1295,13 @@ class World:
     def handset_disconnected(self, session, now):
         with self.lock,self.db:
             if not self.device.detach(session):return False
+            event=self.device.action_evidence.detach(now)
+            if event:purpose.resident_event(self.s,event)
             self.phone_seen=None
             a=self.s['activity']
             if a and a['action']=='phone':
                 if a.get('issued'):a['outcomeUncertain']=True
+                else:a['notExecuted']=True
                 self.finish(now,'Android disconnected; outcome unknown' if a.get('issued') else 'Android disconnected before input')
             self.persist()
             return True
@@ -1305,7 +1312,11 @@ class World:
         with self.lock,self.db:
             self.tick(now)
             dev=self.device
-            dev.update(data,now)
+            event=dev.update(data,now)
+            if event and getattr(self,'autonomous_resident',False):
+                purpose.resident_event(self.s,event)
+                self.vault.experience('phone',event['observation'],event['confidence'],now)
+                self.persist()
             if not getattr(self,'autonomous_resident',False):resident_feed.restore_assignment(self,now)
             a=self.s['activity']
             t=self.s.get('phoneTask')
@@ -1338,7 +1349,7 @@ class World:
                          and t.get('device')=='play' and not dev.manual
                          and tiktok.feed.panel_option(t.get('routine') or {},dev.ui))
             if (not self.s['paused'] and (not a or a.get('directRoom') or a['action'] not in PHONE|{'phone_result'})
-                    and (getattr(self,'autonomous_resident',False) or self.latest()==self.s['readThrough']) and not considering and tasks.inspect(t,dev.ui,now)):
+                    and (getattr(self,'autonomous_resident',False) or self.latest()==self.s['readThrough']) and not considering and tasks.inspect(t,dev.ui,now,receipt=dev.action_evidence.current)):
                 if t.get('status')=='active' and t.get('retryCount') and a and a['action'] in ('wait','sleep'):
                     self.finish(now)
                 if t.get('residentChoice') and t['status']=='done':
@@ -1347,9 +1358,7 @@ class World:
                     resident_feed.advance(self,t,now,t['step'])
                 if t and t.get('residentAutonomous'):
                     purpose.resident_feedback(self.s)
-                    if t.get('lastObservedChange'):
-                        change=t['lastObservedChange']
-                        purpose.resident_event(self.s,dict(kind='device result',operation=change.get('operation'),observation=t.get('step','Screen changed'),confidence='observed',at=now))
+                    # The receipt-linked device observation was recorded above.
                 else:purpose.observe_phone(self.s,t)
                 tasks.learn(t,self.vault,now)
                 self.persist()
@@ -1368,6 +1377,9 @@ class World:
                 elif not a['approval'] and (manual or now>=a['start']+a['duration']):
                     a['issued']=True
                     if not manual:
+                        if a.get('autonomousResident'):
+                            event=dev.action_evidence.start(a,dev.ui,now)
+                            if event:purpose.resident_event(self.s,event)
                         resident_feed.dispatched(self.s,t,a)
                         self.persist()
                     return dict(command=dev.dispatch(a))
@@ -1424,7 +1436,10 @@ class World:
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))
             if k=='phone':
-                self.device.await_next=True
+                if a.get('autonomousResident'):
+                    self.device.action_evidence.receipt(a,data,now)
+                    if data.get('inputStarted') is False:a['notExecuted']=True
+                else:self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
             if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True
             self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160])
@@ -1493,6 +1508,9 @@ class World:
             if ui and ('phone' in p['available'] or (getattr(self,'autonomous_resident',False) and self.device.session_managed)):
                 p['android']={k:v for k,v in ui.items() if k not in ('view','surface')}
                 p['android']['online']=self.device.live_observation()
+            if getattr(self,'autonomous_resident',False):
+                feedback=self.device.action_evidence.context(self.s.get('activity'))
+                if feedback:p['androidOperation']=feedback
             visible=[]
             layout=places(p)
             for name,(x,z,h) in layout.items():

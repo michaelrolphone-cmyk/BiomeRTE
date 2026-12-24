@@ -53,7 +53,9 @@ def request_projection(view,depth):
 def action_evidence(mind):
     """Compact repeated factual observations without losing frequency or target."""
     grouped=OrderedDict()
+    from resident_action_evidence import historical_event
     for row in mind.get('observations',[]):
+        row=historical_event(row)
         key=tuple(row.get(k) for k in ('kind','action','target','observation','confidence'))
         record=grouped.pop(key,None)
         if record is None:

@@ -444,8 +444,8 @@ class Vault:
         if query:
             for n in self.search(query,24):
                 if n['kind']=='episode' and len(notes)<3:add(n)
-        conditions=("body LIKE 'observed failure:%'","body LIKE 'input accepted:%'",
-                    "body LIKE 'observed:%'","1=1")
+        conditions=("body LIKE 'observed failure:%'","body LIKE 'not executed:%'","body LIKE 'input accepted:%'",
+                    "body LIKE 'observed:%'","body LIKE 'observed change:%'","1=1")
         for where in conditions:
             rows=self.db.execute("SELECT id FROM vault_notes WHERE archived=0 AND auto=1 AND kind='episode' AND "+where+" ORDER BY stamp DESC,id DESC LIMIT 4").fetchall()
             added=0
@@ -457,7 +457,7 @@ class Vault:
         def evidence(n):
             body=n['note']
             confidence,sep,fact=body.partition(': ')
-            known=confidence in ('observed','observed failure','input accepted','unknown') and sep
+            known=confidence in ('observed','observed failure','not executed','input accepted','observed change','unknown') and sep
             return dict(id=n['id'],title=n['title'],kind=n['kind'],
                         confidence=confidence if known else 'historical note; outcome unverified',
                         note=fact if known else body)

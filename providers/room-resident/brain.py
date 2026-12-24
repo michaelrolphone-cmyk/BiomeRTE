@@ -2010,7 +2010,7 @@ def resident_context(observation):
         o['composerState']={k:v for k,v in o['composerState'].items() if k not in ('recoveryVerbs','instruction','required','gate','approval','status')}
     if o.get('appGuidance'):
         o['appGuidance']={'package':(o.get('android') or {}).get('package'),'notes':o['appGuidance'],'meaning':'Saved app guidance is information for the observed app, not an execution gate.'}
-    keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','actionFeedback','android','androidEditor','externalConversation','composerState','appGuidance','mediaCatalog','roomCorrespondence','suggestedTopic','availableInferenceSlots',
+    keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','actionFeedback','android','androidEditor','androidOperation','externalConversation','composerState','appGuidance','mediaCatalog','roomCorrespondence','suggestedTopic','availableInferenceSlots',
           'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
@@ -2058,7 +2058,7 @@ def resident_learning_context(world,context,topic,depth):
         if depth=='deep':
             context['experienceReview']=dict(
                 episodes=world.vault.learning_evidence(query),
-                meaning='Compare attempted actions and actual observed results. Input acceptance and historical notes are not proof of the intended effect. Measurements not reported are unknown. Extract a reusable skill when evidence supports it; save or revise a skill note with actual note IDs in links and retain failures and uncertainty. This evidence is informational, not a task or gate.')
+                meaning='Compare attempted actions and actual observed results. Input acceptance and historical notes are not proof of the intended effect. A pre-execution rejection is not evidence that a physical input failed. Measurements not reported are unknown. Extract a reusable skill when evidence supports it; save or revise a skill note with actual note IDs in links and retain failures and uncertainty. This evidence is informational, not a task or gate.')
     return context
 
 
@@ -2851,14 +2851,15 @@ def loop(service):
                     thought.update(operation=action,result='started')
             except Exception as exc:
                 reason=str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__
-                thought.update(result='attempt failed',feedback=reason)
-                event=dict(kind='action attempt',attention=topic,thoughtId=ticket,action=decision.get('action'),
+                confidence='observed failure' if memory_only else 'not executed'
+                thought.update(result='attempt failed' if memory_only else 'not executed',feedback=reason)
+                event=dict(kind='action attempt' if memory_only else 'action not executed',attention=topic,thoughtId=ticket,action=decision.get('action'),
                     target=decision.get('target',''),before=resident_working_memory.physical_facts(observation),
                     parameters=resident_context_data.attempted_parameters(decision),
-                    observation=reason,confidence='observed failure',at=now)
+                    observation=reason,confidence=confidence,at=now)
                 if intention:event['intentionId']=intention
                 purpose.resident_event(world.s,event)
-                if not memory_only:world.vault.experience(decision.get('action','thought'),reason,'observed failure',now,before=event['before'])
+                if not memory_only:world.vault.experience(decision.get('action','thought'),reason,confidence,now,before=event['before'])
             if note_decision and not memory_only:
                 try:
                     saved=world.vault.apply(note_decision,now)

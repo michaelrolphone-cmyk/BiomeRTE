@@ -941,7 +941,7 @@ def play_signin(ui):
     return any(re.fullmatch(r'(?:sign[ -]?in|log[ -]?in)(?: to (?:google )?play(?: store)?)?',
                             n['label'].strip(),re.I) for n in ui['nodes'])
 
-def inspect(t,ui,now):
+def inspect(t,ui,now,*,receipt=None):
     """Return True only when durable progress changes. Never dispatch from a poll."""
     if not t:return False
     if t.get('residentAutonomous'):
@@ -950,12 +950,16 @@ def inspect(t,ui,now):
         if ui.get('blocked') or ui.get('sensitive'):return False
         proof=t.get('proof')
         if not proof:return refresh_submission(t,ui)
-        view=fingerprint(ui);same=view==proof['before']
-        if same and (proof.get('uncertain') or now-proof['at']<.8):return False
+        # The autonomous path has the same receipt lineage as the visible
+        # context. An unchanged packet is not a completed effect or failure.
+        # Keeping unresolved evidence does not restrict the resident's actions.
+        if not receipt or receipt.get('operation')!=proof['id'] or receipt.get('status')!='post-input change observed':
+            return refresh_submission(t,ui)
+        view=fingerprint(ui)
         inspect_observation(t,proof,ui)
         t['lastObservedChange']=dict(operation=proof['id'],before=proof['before'],after=view)
         t.pop('proof',None)
-        updated=proof['verb']+(' · no visible change' if same else ' · screen changed')+' · '+ui['package']
+        updated=proof['verb']+' · post-input change observed · '+ui['package']
         update(t,now,'active',updated)
         t['history']=(t['history']+[updated])[-6:]
         return True

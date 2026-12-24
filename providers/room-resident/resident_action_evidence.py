@@ -1,0 +1,101 @@
+"""Causal Android observations: receipts describe input, not external success."""
+import hashlib,json
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+def screen_facts(ui):
+    if not ui:return None
+    # A blocked/private/empty accessibility sample cannot settle a visible effect.
+    if ui.get('sensitive') or ui.get('blocked') or not ui.get('package') or not ui.get('nodes'):
+        return None
+    nodes=ui['nodes']
+    shape=[{k:n[k] for k in ('x','y','bounds','editable','focused','clickable','checked','selected','editorState','textUnits','showingHint') if k in n} for n in nodes]
+    return dict(package=ui['package'],controls=len(nodes),editors=sum(bool(n.get('editable')) for n in nodes),
+                focusedEditors=sum(bool(n.get('editable') and n.get('focused')) for n in nodes),
+                inventory=_digest(sorted(ui.get('apps',[]))),layout=_digest(shape),
+                labels=_digest([n.get('label','') for n in nodes]))
+
+def visible_summary(facts):
+    return {k:facts[k] for k in ('package','controls','editors','focusedEditors') if k in facts} if facts else None
+
+class Evidence:
+    """Ephemeral receipt lineage. Durable outcomes use the existing World ledger."""
+    def __init__(self):
+        self.current=None
+        self.before=None
+        self.dispatched=None
+
+    def start(self,action,ui,now):
+        old=self.current
+        event=None
+        if old and old['status']=='input accepted; effect pending':
+            old['status']='effect not established before subsequent input'
+            event=self.event(old,now,'unknown')
+        self.dispatched=dict(operation=action['id'],target=action['target'],dispatchedAt=now,
+                             before=visible_summary(screen_facts(ui)))
+        self.before=screen_facts(ui)
+        return event
+
+    def receipt(self,action,data,now):
+        before=self.dispatched if self.dispatched and self.dispatched['operation']==action['id'] else {}
+        if not before:self.before=None
+        status=('input accepted; effect pending' if data['ok'] else
+                'input outcome unknown' if data.get('uncertain') else
+                'not executed' if data.get('inputStarted') is False else 'input reported failure')
+        self.current=dict(operation=action['id'],target=action['target'],receiptAt=now,status=status,
+                          before=before.get('before'),observation='No correlated post-receipt observation yet')
+        self.dispatched=None
+
+    def event(self,record,now,confidence):
+        return dict(kind='device observation',operation=record['operation'],action='phone',target=record['target'],
+                    observation=record['status']+'; '+record.get('observation',''),
+                    confidence=confidence,at=now)
+
+    def observe(self,raw,ui,now):
+        r=self.current
+        if not r or r['status']!='input accepted; effect pending' or self.dispatched:return None
+        # The bridge tags observations collected after acknowledgement. A packet
+        # without this lineage, or from a different operation, is not evidence.
+        if raw.get('afterReceipt')!=r['operation']:return None
+        facts=screen_facts(ui)
+        if not facts:
+            r['observation']='Correlated capture unavailable or private; effect remains unknown'
+            return None
+        r.update(observedAt=now,after=visible_summary(facts))
+        if self.before is None:
+            r['observation']='Post-receipt view available; comparable pre-input observation unavailable'
+            return None
+        changed=[k for k in ('package','inventory','layout','labels') if facts[k]!=self.before[k]]
+        if not changed:
+            r['observation']='Correlated observation still matches the pre-input controls; no visible effect established'
+            return None
+        # A later difference is real, but it may be independent of the input.
+        r.update(status='post-input change observed',changed=changed,
+                 observation='Observed differences: '+', '.join(changed)+'. Intended outcome not established by this alone.')
+        return self.event(r,now,'observed change')
+
+    def detach(self,now):
+        if self.dispatched:
+            self.current=dict(self.dispatched,status='input outcome unknown',observation='Connection closed before receipt')
+            self.dispatched=None
+            return self.event(self.current,now,'unknown')
+        r=self.current
+        if r and r['status']=='input accepted; effect pending':
+            r.update(status='effect unknown after disconnect',observation='Input receipt retained; no correlated effect established')
+            return self.event(r,now,'unknown')
+        return None
+
+    def context(self,activity):
+        active=None
+        if activity and activity.get('action')=='phone':
+            active=dict(operation=activity['id'],target=activity['target'],
+                        status='dispatched; receipt pending' if activity.get('issued') else 'selected; not yet dispatched')
+        if not (active or self.current):return None
+        return dict(activeInput=active,lastReceipt=dict(self.current) if self.current else None,
+                    meaning='Input receipt and visible outcome are separate. Pending or unchanged evidence is not an instruction, success, or failure. Any later observed difference may be independent of the input.')
+
+def historical_event(row):
+    if row.get('kind')=='action attempt' and row.get('action')=='phone' and not row.get('operation'):
+        return dict(row,confidence='not executed',kind='action not executed')
+    return row

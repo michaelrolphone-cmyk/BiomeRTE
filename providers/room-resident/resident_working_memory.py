@@ -89,6 +89,7 @@ def view(mind,lane=None):
 def inference_view(mind,depth):
     # Recent actual selections, not stored intentions or a lane, establish
     # current attention. History is retained intact and remains accessible.
+    from resident_action_evidence import historical_event
     recent={d.get('intentionId') for d in mind.get('decisions',[]) if d.get('intentionId')}
     intentions=mind.get('workingMemory',{}).get('intentions',{})
     active=[];history=[]
@@ -96,9 +97,9 @@ def inference_view(mind,depth):
         base=dict(id=ident,sources=r.get('sources',[]),created=r.get('created'),
                   updated=r.get('updated',r.get('created')),outcomeCount=r.get('outcomeCount',0),retired=r.get('retired'))
         if ident in recent and not r.get('retired'):
-            active.append(dict(base,description=r['description'],outcomes=deepcopy(r.get('outcomes',[])[-3:])))
+            active.append(dict(base,description=r['description'],outcomes=deepcopy([historical_event(x) for x in r.get('outcomes',[])[-3:]])))
         elif depth=='deep':
-            history.append(dict(base,description=r['description'],outcomes=deepcopy(r.get('outcomes',[])[-3:])))
+            history.append(dict(base,description=r['description'],outcomes=deepcopy([historical_event(x) for x in r.get('outcomes',[])[-3:]])))
         else:history.append(base)
     return dict(currentlySelectedIntentions=active,historicalIntentions=history,
                 meaning='These are observations of your recent selections and older saved intentions, not assignments. Historical records are retained, not presumed active. Deep thoughts can review their descriptions and evidence. Any thought can adopt, revise, retire or create an intention, or act without one.')
@@ -257,8 +258,10 @@ def merge_shared(mind, updates, observation, thought, now):
 
 def experience_review(mind):
     """Group actual recent evidence by operation, not by claimed intention."""
+    from resident_action_evidence import historical_event
     groups={}
     for index,event in enumerate(mind.get('observations',[])):
+        event=historical_event(event)
         ident=event.get('operation') or event.get('thoughtId') or 'event-'+str(index)
         facts={k:deepcopy(event[k]) for k in ('kind','action','target','observation','confidence','before','after') if k in event}
         groups.setdefault(ident,[]).append(facts)

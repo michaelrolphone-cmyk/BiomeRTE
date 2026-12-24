@@ -256,6 +256,7 @@ class Handset:
         self.refresh_at = 0.
         self.receipt = self.installing = self.editing = None
         self.pending = False
+        self.last_observed_receipt = None
         self.lifecycle = None
         self.raw_worker = None
         self.worker = ThreadPoolExecutor(max_workers=1)
@@ -317,7 +318,9 @@ class Handset:
             raise OSError(f"Room rejected screen with HTTP {code}")
 
     def post(self, path, obj):
-        if path=='/api/handset' and self.lifecycle:obj=dict(obj,sessionId=self.lifecycle.ident,rawTouch=self.raw_worker is not None)
+        if path=='/api/handset':
+            obj=dict(obj,afterReceipt=getattr(self,'last_observed_receipt',None))
+            if self.lifecycle:obj.update(sessionId=self.lifecycle.ident,rawTouch=self.raw_worker is not None)
         code, _, data = call(self.token, "POST", path,
                              json.dumps(obj, ensure_ascii=False).encode(), "application/json")
         if path == "/api/ack" and code == 409:
@@ -330,6 +333,8 @@ class Handset:
         # If the reply is lost, retry the receipt, never the touch.
         self.pending = True
         self.post("/api/ack", self.receipt)
+        self.last_observed_receipt=self.receipt["id"]
+        self.after_input=time.monotonic()
         self.pending = False
 
     def confirm_launch(self, package):
@@ -364,6 +369,7 @@ class Handset:
                 self.receipt=dict(id=uid, ok=False, error="Another Android installation is still running")
                 self.acknowledge()
             return
+        input_started=False
         try:
             handset.validate(cmd, state)
             if component != handset.focus(self.adb):
@@ -372,12 +378,14 @@ class Handset:
                 package = cmd["input"].get("package")
                 if self.physical or not catalog or package not in state["catalog"]:
                     raise handset.Declined("Not in the phone catalog")
+                input_started=True
                 self.installing = (uid, self.worker.submit(catalog.install, package, self.adb))
                 return
             if (self.mode=="play" and not self.physical and cmd.get("target") in ("type","replace")
                     and state.get("package")!=APP and getattr(self,"capture_stream",None)):
                 self.editing=(uid,self.worker.submit(handset.perform,self.adb,cmd,state))
                 return
+            input_started=True
             expected = handset.perform(self.adb, cmd, state)
             if expected:
                 self.confirm_launch(expected)
@@ -387,9 +395,9 @@ class Handset:
         except handset.Uncertain as exc:
             self.receipt = dict(id=uid, ok=False, uncertain=True, error=str(exc))
         except handset.Declined as exc:
-            self.receipt = dict(id=uid, ok=False, error=str(exc))
+            self.receipt = dict(id=uid, ok=False, inputStarted=input_started, error=str(exc))
         except (TypeError, KeyError, ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
-            self.receipt = dict(id=uid, ok=False, error="Android input failed. Check the screen.")
+            self.receipt = dict(id=uid, ok=False, inputStarted=input_started, error="Android input failed. Check the screen.")
         self.acknowledge()
 
     def owner_gesture(self,g,state,component,capture):
@@ -466,6 +474,7 @@ class Handset:
             if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
             if self.lifecycle:state['sessionId']=self.lifecycle.ident
             state['rawTouch']=self.raw_worker is not None
+            state['afterReceipt']=getattr(self,'last_observed_receipt',None)
             meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
             payload=len(meta).to_bytes(4,"big")+meta+frame
             code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
@@ -484,7 +493,7 @@ class Handset:
                     call(self.token,"POST","/api/owner-preview",capture[4],"image/jpeg",view=ticket)
             if cmd:
                 try:self.dispatch(cmd,state,component)
-                finally:self.after_input=time.monotonic()+.08
+                finally:self.after_input=time.monotonic()
             return
         return self.poll_snapshot()
 
