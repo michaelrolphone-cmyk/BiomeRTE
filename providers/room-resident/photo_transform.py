@@ -114,7 +114,7 @@ class PhotoJobs(Jobs):
 
     def checkpoint_selection(self,trainer,train,now,requested):
         if requested is not None:
-            if type(requested)!=int or not now or not train:raise ValueError("Choose an exact saved checkpoint")
+            if type(requested)!=int or not train:raise ValueError("Choose an exact saved checkpoint")
             training=trainer.read(train)
             if training["kind"]!="train" or not any(x[0]==requested for x in checkpoints(trainer.folder(train))):
                 raise ValueError("Selected saved checkpoint unavailable")
@@ -172,7 +172,7 @@ class PhotoJobs(Jobs):
         checkpoint_now=spec.get("checkpointNow",False)
         if type(checkpoint_now)!=bool or (checkpoint_now and not checkpoint_train) or (lora and checkpoint_train):raise ValueError("Choose one model adapter")
         requested=spec.get("checkpointStep")
-        if requested is not None and not (checkpoint_now and checkpoint_train):raise ValueError("Choose an exact saved checkpoint")
+        if requested is not None and not checkpoint_train:raise ValueError("Choose an exact saved checkpoint")
         settings=self.prompt_settings()
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
@@ -223,7 +223,7 @@ class PhotoJobs(Jobs):
         if type(checkpoint_now)!=bool or (checkpoint_now and not checkpoint_train):raise ValueError("Choose a saved training checkpoint")
         if lora and checkpoint_train:raise ValueError("Choose a final adapter or a checkpoint test")
         requested=spec.get("checkpointStep")
-        if requested is not None and not (checkpoint_now and checkpoint_train):raise ValueError("Choose an exact saved checkpoint")
+        if requested is not None and not checkpoint_train:raise ValueError("Choose an exact saved checkpoint")
         settings=self.prompt_settings()
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
@@ -284,7 +284,7 @@ class PhotoJobs(Jobs):
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
                     model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,created=now,updated=now,status="queued",
-                    stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
+                    stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Checkpoint {checkpoint_target} selected; waiting for safe training handoff" if requested is not None else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
@@ -297,9 +297,21 @@ def prepare_checkpoint(jobs,job):
     while True:
         if jobs.read(key).get("stopRequested"):raise Stopped()
         training=trainer.read(train)
-        checkpoint=latest_checkpoint(trainer.folder(train))
+        saved=latest_checkpoint(trainer.folder(train))
+        checkpoint=saved
         target=job["checkpointTarget"]
-        if job.get("checkpointNow"):
+        historical=job.get("requestedCheckpointStep") is not None
+        if historical and not job.get("checkpointNow") and training["status"] in ACTIVE and not training.get("stopRequested"):
+            # Pin the comparison adapter separately; yield training only at
+            # its next actual saved boundary, not at the historical step.
+            boundary=job.get("yieldTarget")
+            if boundary is None or (saved and saved[0]>=boundary and trainer.describe(training).get("stepsCompleted",0)>saved[0]):
+                boundary=min(training["totalSteps"],(saved[0] if saved else 0)+training["settings"]["checkpointEvery"])
+                jobs.change(key,yieldTarget=boundary);job=jobs.read(key)
+            if not saved or saved[0]<boundary:
+                jobs.change(key,status="waiting",stage=f"Checkpoint {target} selected; waiting for training save {boundary}")
+                time.sleep(1);continue
+        if job.get("checkpointNow") or historical:
             checkpoint=next((x for x in checkpoints(trainer.folder(train)) if x[0]==target),None)
             if not checkpoint:raise ValueError("Selected saved checkpoint is unavailable")
         if not checkpoint or checkpoint[0]<target:
@@ -312,7 +324,7 @@ def prepare_checkpoint(jobs,job):
         step,archive,_=checkpoint
         # A delayed request may arrive after the checkpoint and after more
         # completed steps. Do not roll those completed steps back.
-        if not job.get("checkpointNow") and training["status"] in ACTIVE and not training.get("stopRequested") and trainer.describe(training).get("stepsCompleted",0)>step:
+        if not historical and not job.get("checkpointNow") and training["status"] in ACTIVE and not training.get("stopRequested") and trainer.describe(training).get("stepsCompleted",0)>step:
             target=min(training["totalSteps"],step+training["settings"]["checkpointEvery"])
             jobs.change(key,checkpointTarget=target,status="waiting",stage=f"Waiting for training checkpoint {target}")
             job=jobs.read(key);time.sleep(1);continue

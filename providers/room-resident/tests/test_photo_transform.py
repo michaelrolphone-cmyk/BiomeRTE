@@ -199,4 +199,4 @@ class HistoricalSelectionTests(unittest.TestCase):
             with patch("photo_transform.checkpoints",return_value=[(18,None,None),(54,None,None),(90,None,None)]):
                 self.assertEqual(jobs.checkpoint_selection(trainer,train,True,54),(54,"fixture"))
                 with self.assertRaises(ValueError):jobs.checkpoint_selection(trainer,train,True,53)
-                with self.assertRaises(ValueError):jobs.checkpoint_selection(trainer,train,False,54)
+                self.assertEqual(jobs.checkpoint_selection(trainer,train,False,54),(54,"fixture"))
