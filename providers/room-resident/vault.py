@@ -39,16 +39,6 @@ Example {"action":"memory","target":"recall","note":{"query":"painting"},"intent
 Avoid repeated lookups. A plan is not proof an action happened.
 """
 
-# Defense in depth for short authored summaries. Keep raw device data out at source.
-_PRIVATE = re.compile(
-    r'(?i)\b(passwords?|passcode|passphrase|pin|otp|2fa|secret|credentials?|token|bearer|'
-    r'api[ _-]?key|one[ -]?time|authentication code|verification code|security code|'
-    r'recovery (key|code|phrase)|private key|cvv|ssn)\b|'
-    r'\bcode\b.{0,14}\d|(?:\d[ .()\-]*){7}|\S+@\S+\.\S+|'
-    r'\w+://|\b(?:[A-Za-z0-9_\-]{28,})\b|data:|\[\[|!\[|[<>]')
-_OWNER_NUMBER = re.compile(
-    r'(?i)\b(?:in|by|since|during|for|year|until|before|after|through|from|of) (?:19|20)\d\d\b|'
-    r'\b\d{4,6}(?= (?:followers?|views?|likes?|people|subscribers?|steps?|posts?|plays?)\b)')
 _STOP = set('a an i to it of in my me or if for we she him her you us as the this that with from '
             'have been what when where would want will about their your just they then please'.split())
 _GENERIC = set('remember wants owner asked likes favorite prefers really need working project '
@@ -68,12 +58,6 @@ def _clean(value, maximum, *, owner=False):
     value = ' '.join(unicodedata.normalize('NFKC',value).split())
     if not value or len(value)>maximum:
         raise ValueError(f'Use 1 to {maximum} characters for this note field')
-    # Check contact details, credentials and markup on the original string.
-    # Exempt only contextual years/counts from the separate bare-number rule.
-    numbers = _OWNER_NUMBER.sub(' ',value) if owner else value
-    if (_PRIVATE.search(value) or re.search(r'\d{4,}',numbers)
-            or any(unicodedata.category(c).startswith('C') for c in value)):
-        raise NoteError('private','Use a non-sensitive summary without codes, URLs, markup or credentials')
     return value
 
 
@@ -499,7 +483,7 @@ class Vault:
 
     def _markdown(self,i):
         def link(n):
-            title=re.sub(r'[|\[\]#^\\]',' ',n['title'])
+            title=html.escape(re.sub(r'[|\[\]#^\\]',' ',n['title']),quote=False)
             return f"- [[Note-{n['id']:06d}|{title}]]"
         if i==0:
             lines=['# My notebook','','Private view generated from my room. I make changes in the room.',

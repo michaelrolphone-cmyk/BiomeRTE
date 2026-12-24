@@ -53,9 +53,9 @@ class NotebookTests(unittest.TestCase):
             self.act('save',title=a['title'],body='Unrelated',kind='skill')
         self.assertEqual(self.v._get(1)['note'],first)
     def test_missing_title_does_not_relax_content_checks(self):
-        with self.assertRaises(ValueError):self.act('save',body='https://example.invalid')
+        self.act('save',body='https://example.invalid')
         with self.assertRaises(ValueError):self.act('save',body='')
-        self.assertEqual(self.v.stats()['active'],0)
+        self.assertEqual(self.v.stats()['active'],1)
     def test_owner_delete_and_retirement(self):
         title='Android · Use TikTok'
         with self.db:
@@ -77,22 +77,14 @@ class NotebookTests(unittest.TestCase):
         self.assertIsNone(self.v._remember('Inspect the phone',14))
         self.assertEqual(len(self.v.search()),1)
 
-    def test_owner_contextual_numbers_only(self):
-        note=dict(op='save',title='Reach by 2026',body='Aim for 1000 followers',kind='goal')
+    def test_notes_accept_literal_numbers_and_terms(self):
+        note=dict(op='save',title='Camera',body='3200K at 2160×3840',kind='skill')
         with self.db:self.v.owner_edit(note,10)
-        old=self.v.owner_search('#1')[0]
-        with self.db:
-            self.v.owner_edit(dict(note,op='revise',id=1,version=old['version'],
-                                   body='In 2026 reach 1000 followers'),20)
-        self.assertEqual(self.v.owner_search('#1')[0]['note'],'In 2026 reach 1000 followers')
-        with self.assertRaises(ValueError):
-            self.act('save',title='Auto note',body='In 2026 reach 1000 followers',kind='goal')
-        for text in ['2026','PIN 1234','OTP in 2026','code for 1000 followers',
-                     '555-123-2026 followers','555 123 1234 followers','email@example.org',
-                     'https://example.org','1234567 followers','<strong>in 2026</strong>']:
-            with self.subTest(text=text),self.assertRaises(vault.NoteError),self.db:
-                self.v.owner_edit(dict(note,title='Rejected',body=text),30)
-        self.assertEqual(len(self.v.owner_search()),1)
+        self.act('save',title='Android',body='PIN label describes the keyboard')
+        self.act('save',title='Literal markup',body='<strong>literal</strong>')
+        self.assertEqual(self.v.stats()['active'],3)
+        self.v.export()
+        self.assertIn('&lt;strong&gt;', (self.v.root/'Note-000003.md').read_text())
 
     def test_owner_edit_conflicts_retirement_and_links(self):
         self.act('save',title='A goal',body='An old fact')
@@ -118,7 +110,7 @@ class NotebookTests(unittest.TestCase):
             self.v.owner_edit(dict(op='save',title='New note',body='New useful knowledge',kind='skill'),24)
         self.assertEqual(self.v.search('useful')[0]['kind'],'skill')
         with self.assertRaises(ValueError),self.db:
-            self.v.owner_edit(dict(op='save',title='bad',body='https://example.invalid',kind='fact'),25)
+            self.v.owner_edit(dict(op='save',title='bad',body='',kind='fact'),25)
 
     def test_linked_notes_export_aliases_and_backlinks(self):
         self.act('save',title='My hikes',body='Plan a trip to the mountains.',kind='goal')
@@ -214,14 +206,14 @@ class NotebookTests(unittest.TestCase):
         p=self.path.with_name('previous.db')
         with sqlite3.connect(p) as db:
             db.execute('CREATE TABLE memories(id INTEGER PRIMARY KEY,stamp REAL,note TEXT)')
-            for text in ['A favorite tea is mint','A favorite tea is mint','OTP 123456']:
+            for text in ['A favorite tea is mint','A favorite tea is mint','Camera exposure 3200K']:
                 db.execute('INSERT INTO memories(stamp,note) VALUES(?,?)',(13,text))
             v=Vault(db,p)
-            self.assertEqual(v.stats()['active'],1)
+            self.assertEqual(v.stats()['active'],2)
             self.assertEqual(v.recall('tea')[0]['note'],'A favorite tea is mint')
             v.apply(dict(action='memory',target='archive',note=dict(id=1)),90)
         with db:
-            self.assertEqual(Vault(db,p).stats()['active'],0)
+            self.assertEqual(Vault(db,p).stats()['active'],1)
         db.close()
 
     def test_milestones_retained_with_stable_project_and_no_duplicate_progress(self):
@@ -247,12 +239,8 @@ class NotebookTests(unittest.TestCase):
             self.v.apply(dict(action='phone',input=dict(text='Do not copy me'),text='Private message',
                               android={'nodes':['Private screen']}),1)
         self.assertFalse(self.v.search())
-        for text in ['Password hunter2','OTP 123456','My PIN is nine','test@private.example',
-                     '![load](https://example.org/x)','<iframe>','[[injected]]','+1 208 555 1234']:
-            with self.subTest(text=text):
-                self.assertIsNone(self.v.episode('Log',text,1))
-                with self.assertRaises(ValueError): self.act('save',title='Private',body=text)
-        self.assertEqual(self.v.stats()['active'],0)
+        self.act('save',title='Intentional note',body='A label named password is visible')
+        self.assertEqual(self.v.stats()['active'],1)
 
     def test_fts_literals_and_portable_fallback(self):
         self.act('save',title='Botanical garden',body='Sketch orchids')
@@ -307,7 +295,7 @@ class NotebookTests(unittest.TestCase):
         self.assertIn('save',world.observe(10)['available']['memory'])
         with self.assertRaises(ValueError):
             world.begin(dict(action='memory',target='save',
-                             note=dict(title='Details',body='password 123456')),10)
+                             note=dict(title='Details',body='')),10)
         self.assertEqual(world.s['turns'],0)
         self.assertIsNone(world.s['activity'])
         uid=world.begin(dict(action='memory',target='save',

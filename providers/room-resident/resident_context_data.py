@@ -107,14 +107,15 @@ def action_evidence(mind):
     from resident_action_evidence import historical_event
     for row in mind.get('observations',[]):
         row=historical_event(row)
-        key=tuple(row.get(k) for k in ('kind','action','target','observation','confidence'))
+        effect=row.get('physicalEffect') or {}
+        key=tuple(row.get(k) for k in ('kind','action','target','observation','confidence'))+(effect.get('status'),tuple(sorted(effect.get('changes',{}))))
         record=grouped.pop(key,None)
         if record is None:
             record={k:row[k] for k in ('kind','action','target','observation','confidence','operation','thoughtId','parameters') if k in row}
             record['count']=0
         record['count']+=1
         if 'at' in row:record['lastAt']=row['at']
-        for k in ('operation','thoughtId','parameters'):
+        for k in ('operation','thoughtId','parameters','physicalEffect'):
             if k in row:record[k]=row[k]
         grouped[key]=record
     return list(grouped.values())

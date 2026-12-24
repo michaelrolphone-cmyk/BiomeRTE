@@ -120,7 +120,7 @@ def _render_progress(data,item):
         break
 
 
-def progress(db,data,items):
+def _queue_positions(db,items):
     """Include captures outside the gallery page when reporting queue positions."""
     queued={item['id']:item for item in items if item['status']=='queued'}
     if queued:
@@ -132,9 +132,28 @@ def progress(db,data,items):
             if uid in queued:
                 queued.pop(uid)['queuePosition']=rank
                 if not queued:break
+    return items
+
+
+def progress(db,data,items):
+    _queue_positions(db,items)
     for item in items:
         if item['status']=='rendering':_render_progress(data,item)
     return items
+
+
+def resident_pending(db):
+    """All unfinished captures, including rendered items awaiting phone delivery."""
+    rows=db.execute("""SELECT * FROM renders WHERE status!='ready' OR phone=0
+                       ORDER BY created,rowid""")
+    items=_queue_positions(db,[describe(row) for row in rows])
+    result=[]
+    for item in items:
+        fact={k:item[k] for k in ('id','kind','lens','status','frames','fps','width','height','queuePosition') if k in item}
+        fact.update(capturedAt=item['created'],framesCompleted=item['completed'],syncedToPhone=item['phone'])
+        if item['kind']=='video':fact['durationSeconds']=item['frames']/item['fps']
+        result.append(fact)
+    return result
 
 
 def retry(db,uid):

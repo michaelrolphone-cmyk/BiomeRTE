@@ -79,6 +79,37 @@ class RoomTransport(unittest.TestCase):
         self.assertEqual(cmd['target'],'compose')
         self.assertIsNone(w.handset(ui,self.now+3)['command'])
 
+    def test_resident_coordinate_tap_survives_changed_layout(self):
+        w=self.w
+        before=dict(view='a'*64,device='play',apps=['org.example.reader'],package='org.example.reader',internet=True,
+                    nodes=[dict(label='Open',clickable=True,x=300,y=500,bounds=[200,400,400,600])])
+        w.handset(before,self.now)
+        decision=dict(action='phone',target='tap',input=dict(x=321,y=498),view=before['view'])
+        after=dict(before,view='b'*64,nodes=[dict(label='Next',clickable=True,x=600,y=700,bounds=[500,600,700,800])])
+        w.handset(after,self.now+.1)
+        self.assertEqual(android.decision_view(before,w.device.current(self.now+.1),decision,resident=True),after['view'])
+        uid=w.begin(decision,self.now+.1,resident=True)
+        newer=dict(after,view='c'*64,nodes=[])
+        cmd=w.handset(newer,self.now+1)['command']
+        self.assertEqual(cmd['id'],uid)
+        self.assertEqual(cmd['input'],decision['input'])
+        self.assertEqual(cmd['view'],newer['view'])
+        w.ack(dict(id=uid,ok=True),self.now+1.1)
+        self.assertTrue(w.s['lastOutcome']['ok'])
+
+    def test_pending_capture_identity_visible_without_android(self):
+        import camera_roll as roll
+        w=self.w
+        for i in range(29):
+            uid='%032x'%i
+            self.capture(uid)
+            roll.enqueue(w.db,uid,self.now+i,roll.exposure(dict(clock=30),dict(action='video',target='front',seconds=2),None,[]))
+        w.db.execute("UPDATE renders SET status='ready',phone=1 WHERE id=?",('%032x'%0,))
+        obs=w.observe(self.now)
+        self.assertEqual(len(obs['mediaCatalog']['pendingCaptures']),28)
+        self.assertIn('%032x'%0+'.mp4',[x['file'] for x in obs['mediaCatalog']['syncedFiles']])
+        self.assertNotIn('phone',obs['available'])
+
     def test_room_send_and_rejection_preserve_inflight_phone(self):
         w=self.w
         ui=dict(view="a"*64,device="play",apps=["org.example.chat",android.ROOM],package="org.example.chat",

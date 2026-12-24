@@ -93,6 +93,19 @@ def attempted_context(observation,decision):
 def state_facts(s):
     return {k:deepcopy(s[k]) for k in ('posture','phoneHeld','lamp','closetOpen','x','z','yaw','phoneLocation','ringLight','placement','energy','outfit','hair','makeup') if k in s}
 
+def physical_effect(obj):
+    if obj.get('kind')!='action result' or obj.get('action') in ('phone','text','read','memory','phone_result'):
+        return None
+    before=obj.get('worldBefore') or obj.get('before') or {}
+    after=obj.get('worldAfter') or obj.get('after') or {}
+    if not isinstance(before,dict) or not isinstance(after,dict):return None
+    measured=sorted(before.keys() & after.keys())
+    changed={k:{'before':before[k],'after':after[k]} for k in measured if before[k]!=after[k]}
+    return dict(status='changed' if changed else 'unchanged' if measured else 'unknown',
+                measured=measured,changes=changed,
+                meaning='Measured endpoints only; intermediate movement and intended outcomes are not inferred.')
+
+
 def link_note(db,result,note):
     import re
     if not isinstance(note,dict) or not isinstance(result,str):return
@@ -126,6 +139,39 @@ def review(db,cursor,byte_budget):
         rows.append(dict(json.loads(text),id=seq));used+=size
     return dict(after=cursor,through=rows[-1]['id'] if rows else cursor,latest=latest,events=rows)
 
+def paired_review(db,cursor,byte_budget):
+    """Page chronological evidence without separating a decision from its receipts."""
+    latest=db.execute("SELECT coalesce(max(seq),0) FROM "+TABLE).fetchone()[0]
+    original=cursor
+    if cursor>=latest:cursor=0
+    key_sql="coalesce('operation:'||json_extract(body,'$.operation'),'operation:'||json_extract(body,'$.activeOperation'),'thought:'||json_extract(body,'$.thoughtId'),'event:'||seq)"
+    groups=[];selected=set();used=0;through=cursor
+    for seq,key in db.execute("SELECT seq,"+key_sql+" FROM "+TABLE+" WHERE seq>? ORDER BY seq",(cursor,)):
+        if key not in selected:
+            records=[]
+            for ident,body in db.execute("SELECT seq,body FROM "+TABLE+" WHERE "+key_sql+"=? ORDER BY seq",(key,)):
+                obj=json.loads(body);row=_continuity_row(ident,obj)
+                # Keep actual screen control additions/removals and receipt facts.
+                if obj.get('screenChanges'):row['screenChanges']=obj['screenChanges']
+                for name in ('receiptAt','observedAt','status','inputStarted','error','ok','feedback'):
+                    if name in obj:row[name]=obj[name]
+                records.append(row)
+            group=dict(id=seq,reference=key,eventRefs=[r['id'] for r in records],records=records,pageThrough=seq)
+            size=len(encode(group).encode())
+            if groups and used+size>byte_budget:break
+            groups.append(group);selected.add(key);used+=size
+        through=seq
+        groups[-1]['pageThrough']=through
+    return dict(after=cursor,through=through,latest=latest,cursorAtSnapshot=original,events=groups)
+
+
+def trim_review(history,count):
+    history['events']=history['events'][:count]
+    last=history['events'][-1] if history['events'] else {}
+    history['through']=last.get('pageThrough',last.get('id',history['after']))
+    return history['events']
+
+
 def recent_for_assessment(db,byte_budget):
     # Chronological recent causal records, not a synthetic ranking or result.
     # Full records remain in the durable retrospective history. Keep this
@@ -142,6 +188,8 @@ def recent_for_assessment(db,byte_budget):
             row['screenChanges'].update({k:d[k] for k in ('beforePackage','afterPackage') if k in d})
         old=obj.get('worldBefore') or {};new=obj.get('worldAfter') or {}
         if old and new:row['worldChanges']={k:{'before':old[k],'after':new[k]} for k in old.keys() & new.keys() if old[k]!=new[k]}
+        effect=physical_effect(obj)
+        if effect:row['physicalEffect']=effect
         size=len(encode(row).encode())
         if rows and used+size>byte_budget:break
         rows.append(row);used+=size
@@ -205,6 +253,8 @@ def _continuity_row(seq,obj):
             changed[key]={k:[old[k],new[k]] for k in sorted(old.keys() & new.keys()) if old[k]!=new[k]}
         else:changed[key]=[old,new]
     if changed:row['worldChanges']=changed
+    effect=physical_effect(obj)
+    if effect:row['physicalEffect']=effect
     return row
 
 

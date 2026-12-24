@@ -331,7 +331,7 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         if type(decision.get('seconds')) is int: dur=max(2,min(30,decision['seconds']))
     elif k=='hair': dur=3.8
     elif k=='phone':
-        style = android.plan(ui,decision)
+        style = android.plan(ui,decision,resident=phone_independent)
         dur = {'tap':1.35,'hold':1.9,'swipe':1.65,'type':2.6}.get(arg,1.5)
     elif k=='walk':
         goal=_at or places(s)[arg]
@@ -1663,14 +1663,17 @@ class World:
                 p['roomAttachment']={'id':latest,'meaning':'This exact existing Room capture may be attached to a private message.'}
             media=roll.items(self.db,latest) if latest else None
             if media:
-                p['latestMedia']={k:media[k] for k in ('kind','lens','status','phone')}
-            if ui and ui.get('canCompose'):
-                # Expose every actually synced Room album item and its concrete
-                # filename. No files or images are opened or published here.
+                p['latestMedia']={k:media[k] for k in ('id','created','kind','lens','status','phone','completed','frames','fps')}
+            can_compose=bool(ui and ui.get('canCompose'))
+            if getattr(self,'autonomous_resident',False) or can_compose:
+                # Captured, rendering, delivered and published are different facts.
+                # The catalog remains visible even with Android disconnected.
                 ready=self.db.execute("SELECT id,created,recipe FROM renders WHERE status='ready' AND phone=1 ORDER BY created DESC").fetchall()
-                p['mediaCatalog']={'supportedEditorPackages':[name for name in ui.get('apps',[]) if name in tiktok.nav.TIKTOK],
+                p['mediaCatalog']={'supportedEditorPackages':[name for name in ui.get('apps',[]) if name in tiktok.nav.TIKTOK] if can_compose else [],
                     'syncedFiles':[dict(file=row['id']+('.mp4' if json.loads(row['recipe'])['kind']=='video' else '.jpg'),
-                                        capturedAt=row['created'],lens=json.loads(row['recipe']).get('lens')) for row in ready]}
+                                        capturedAt=row['created'],lens=json.loads(row['recipe']).get('lens')) for row in ready],
+                    'pendingCaptures':roll.resident_pending(self.db),
+                    'meaning':'A capture has been recorded at capturedAt; pendingCaptures shows actual render/delivery progress, not a new request. queuePosition is the renderer queue order. Synced files are available to the supported editor when Android is connected; neither rendering nor syncing means published.'}
 
             p['notification']='No unread texts'
             if p['unread']:

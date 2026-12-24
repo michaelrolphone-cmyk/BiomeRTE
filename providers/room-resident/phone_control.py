@@ -1022,6 +1022,10 @@ def _binding(ui, target, data):
 def rebind(action, ui):
     """Never shift a coordinate. Ignore unrelated updates only for a known target."""
     if not ui: return False
+    if action.get('residentTap') and action['target']=='tap':
+        if 'tap' not in targets(ui) or not resident_effect_safe(ui,'tap',action['input']):return False
+        action['view']=ui['view']
+        return True
     if action['view']==ui['view']: return True
     if not action.get('binding') or action.get('approval') or action['target'] not in targets(ui):
         return False
@@ -1035,8 +1039,12 @@ def rebind(action, ui):
     return True
 
 
-def decision_view(before, after, decision):
+def decision_view(before, after, decision, *, resident=False):
     """Link a slow inference to its observed control, never a replacement screen."""
+    if resident and decision.get('target')=='tap' and after:
+        # Coordinates represent actual touch input, not a named-control identity.
+        clean_input('tap',decision.get('input',{}),after)
+        return after['view']
     if not before or not after:
         raise ValueError('Android display unavailable. Observe the phone again.')
     if before['view']==after['view']: return before['view']
@@ -1046,15 +1054,17 @@ def decision_view(before, after, decision):
     return action['view']
 
 
-def plan(ui, decision, owner=False):
+def plan(ui, decision, owner=False, *, resident=False):
     action = decision.get('target')
     if not ui or action not in targets(ui):
         raise ValueError('Android action unavailable on the current screen')
     if owner and action=='compose':raise ValueError('Start from a selected Room capture')
-    if decision.get('view') != ui['view']: raise ValueError('The Android view changed. Look again.')
+    raw_tap=resident and not owner and action=='tap'
+    if not raw_tap and decision.get('view') != ui['view']: raise ValueError('The Android view changed. Look again.')
     data = clean_input(action, decision.get('input', {}), ui)
     fields=dict(input=data, view=ui['view'], approval='' if owner else approval(ui,action,data))
-    binding=None if owner else _binding(ui,action,data)
+    if raw_tap: fields['residentTap']=True
+    binding=None if owner or raw_tap else _binding(ui,action,data)
     if binding: fields['binding']=binding
     return fields
 

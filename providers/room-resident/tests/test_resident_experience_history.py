@@ -64,7 +64,7 @@ class ExperienceHistory(unittest.TestCase):
     brain.resident_learning_context(w,obs,'','deep')
     body,guide,ctx,content=brain.resident_payload(dict(model='local',vision=False,personality=''),obs,None,None,None,'local',None)
     self.assertIn('retrospective learning',ctx['experienceReview']['purpose'])
-    self.assertEqual(ctx['experienceReview']['history']['events'][0]['after']['lamp'],True)
+    self.assertEqual(ctx['experienceReview']['history']['events'][0]['records'][0]['physicalEffect']['changes']['lamp']['after'],True)
     spec=body['response_format']['json_schema']['schema'];actions={a for variant in spec['properties']['operation']['oneOf'] for a in variant['properties']['action']['enum']}
     self.assertEqual(actions,{'memory','review_experience'})
     obs.pop('learningPass');obs['available']['phone']=['tap'];body,guide,ctx,content=brain.resident_payload(dict(model='local',vision=False,personality=''),obs,None,None,None,'local',None)
@@ -116,6 +116,32 @@ class ExperienceHistory(unittest.TestCase):
     self.assertTrue(any(r.get('observedApp')=='org.example.editor' or (r.get('before') or {}).get('package')=='org.example.editor' for r in result['relatedEarlier']))
     self.assertFalse(history.foreground_transition(before,dict(after,sensitive=True),None,100))
    finally:w.db.close()
+
+ def test_paired_history_keeps_result_with_attempt_across_pages(self):
+  with tempfile.TemporaryDirectory() as td:
+   w=World(pathlib.Path(td)/'room.sqlite',10,portrait=True)
+   try:
+    with w.db:
+     history.put(w.db,dict(kind='decision and dispatch result',operation='a',at=1,action='phone',target='tap'))
+     history.put(w.db,dict(kind='decision and dispatch result',operation='b',at=2,action='phone',target='tap'))
+     history.put(w.db,dict(kind='action result',operation='a',at=3,action='phone',confidence='input accepted'))
+     history.put(w.db,dict(kind='action result',operation='b',at=4,action='phone',confidence='not executed'))
+    page=history.paired_review(w.db,0,1)
+    self.assertEqual(page['events'][0]['eventRefs'],[1,3])
+    self.assertEqual(page['through'],1)
+    self.assertEqual(history.paired_review(w.db,1,1)['events'][0]['eventRefs'],[2,4])
+    all_groups=history.paired_review(w.db,0,100000)
+    history.trim_review(all_groups,1)
+    self.assertEqual(all_groups['through'],1)
+    self.assertEqual([e['id'] for e in history.review(w.db,0,100000)['events']],[1,2,3,4])
+   finally:w.db.close()
+
+ def test_physical_feedback_is_measured_not_assumed(self):
+  row=dict(kind='action result',action='ring_light',worldBefore={'ringLight':{'on':True}},worldAfter={'ringLight':{'on':True}})
+  self.assertEqual(history.physical_effect(row)['status'],'unchanged')
+  row['worldAfter']={'ringLight':{'on':False}}
+  self.assertEqual(history.physical_effect(row)['status'],'changed')
+  self.assertEqual(history.physical_effect(dict(kind='action result',action='dance'))['status'],'unknown')
 
  def test_reset_cognitive_history_preserves_other_categories(self):
   with tempfile.TemporaryDirectory() as td:

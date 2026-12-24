@@ -2081,8 +2081,8 @@ def resident_learning_context(world,context,topic,depth):
             capacity=context.get('resourceBudget',{}).get('capacity') or 32768
             cursor=(world.s.get('residentMind') or {}).get('experienceCursor',0)
             context['experienceReview']=dict(
-                history=resident_experience.review(world.db,cursor,capacity),
-                purpose='Your deep thought is retrospective learning: examine real experiences and consolidate what worked, failed, or remains uncertain into durable reusable skills. Saving a useful skill or revising an earlier lesson is a real result by itself. Use memory save/revise and the typed experienceRefs field with actual history IDs; related note IDs use links. If no useful lesson is established yet, review_experience with a reflection is a valid learning result. Choose the subject yourself. Do not confuse accepted input with the intended outcome. History is chronological and paged for model capacity; all remaining records will be available in following reviews.',
+                history=resident_experience.paired_review(world.db,cursor,capacity),
+                purpose='Your deep thought is retrospective learning: examine real experiences and consolidate what worked, failed, or remains uncertain into durable reusable skills. Saving a useful skill or revising an earlier lesson is a real result by itself. Use memory save/revise and the typed experienceRefs field with actual history IDs; related note IDs use links. If no useful lesson is established yet, review_experience with a reflection is a valid learning result. Choose the subject yourself. Do not confuse accepted input with the intended outcome. History groups the actual attempts and corresponding results, including failures and uncertainty. Each record has its original ID for experienceRefs. Pages preserve chronological coverage; remaining records are available in following reviews.',
                 episodes=world.vault.learning_evidence(query),
                 meaning='Compare attempted actions and actual observed results. Input acceptance and historical notes are not proof of the intended effect. A pre-execution rejection is not evidence that a physical input failed. Measurements not reported are unknown. Extract a reusable skill when evidence supports it; save or revise a skill note with actual note IDs in links and retain failures and uncertainty. This evidence is informational, not a task or gate.')
     return context
@@ -2097,7 +2097,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         # actor on the live device. Preserve the current request, actual history,
         # model-owned goals and recalled lessons; unrelated live meshes and
         # screenshots belong to the other simultaneously available decisions.
-        keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome','activityContinuity'}
+        keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome','activityContinuity','mediaCatalog','latestMedia','rendering'}
         observation={k:v for k,v in observation.items() if k in keep}
         actions={'memory':['save','revise','recall'],'review_experience':[]}
         observation['available']=actions
@@ -2171,8 +2171,8 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                     entries=history['events']
                     target=capacity-pool.quick_need-body.get('thinking_budget_tokens',0)-thought_budget.FINAL_RESERVE
                     while prompt>target and len(entries)>1:
-                        entries=entries[:max(1,len(entries)//2)]
-                        history['events']=entries;history['through']=entries[-1]['id']
+                        import resident_experience
+                        entries=resident_experience.trim_review(history,max(1,len(entries)//2))
                         b['observation']['experienceReview']['history']=history
                         body,context=resident_wire(body,guide,context,content)
                         capacity,prompt=thought_budget.measure(body)
@@ -2192,7 +2192,7 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                         # Same bundle and exact measured body used for the
                         # later action, receipt and working-memory merge.
                         body['thinking_budget_tokens']=allowed
-                        if on_dispatch:on_dispatch(bundle)
+                        if on_dispatch and on_dispatch(bundle) is False:continue
                         reply=_infer(body,headers,guide,context,'resident_decision',service,content,prepared=True,reserved=True)
                         break
                 # Capacity changed. Do not hold the reservation while waiting
@@ -2918,6 +2918,8 @@ def loop(service):
             with world.lock:
                 if service.stop.is_set() or epoch!=service.epoch or world.s['paused']:
                     raise ValueError('Resident thought interrupted before inference')
+                review=(bundle.get("observation",{}).get("experienceReview") or {}).get("history") or {}
+                if "cursorAtSnapshot" in review and review["cursorAtSnapshot"]!=(world.s.get("residentMind") or {}).get("experienceCursor",0):return False
                 dispatched.update(bundle)
         try:
             decision=choose(settings,metadata,service=service,autonomous=True,refresh=refresh,on_dispatch=mark_dispatch)
@@ -2989,7 +2991,7 @@ def loop(service):
                         observation=result,confidence='observed',at=now,intentionId=intention))
                 elif decision['action']=='phone':
                     decision=world.resolve_media_decision(decision)
-                    decision['view']=android.decision_view(device,world.device.current(now),decision)
+                    decision['view']=android.decision_view(device,world.device.current(now),decision,resident=True)
                 if not memory_only and not review_only and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual
                     # originating observation and all concurrent body state.

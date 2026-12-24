@@ -335,9 +335,8 @@ class ProxyTests(unittest.TestCase):
             status,data=self.call(path,body=json.dumps(payload))
             self.assertEqual(status,200)
             return json.loads(data)
-        self.assertEqual(edit(body='PIN 1234'),{'error':'private'})
         self.assertEqual(edit(title=''),{'error':'invalid'})
-        self.assertIn('result',edit())
+        self.assertIn('result',edit(body='PIN label describes the input'))
         self.assertEqual(edit(body='Changed'),{'error':'duplicate'})
         item=json.loads(self.call(path+'?q=Practice')[1])[0]
         changes=dict(op='revise',id=item['id'],version=item['version'],body='Reach 1000 followers')

@@ -106,4 +106,6 @@ class Evidence:
 def historical_event(row):
     if row.get('kind')=='action attempt' and row.get('action')=='phone' and not row.get('operation'):
         return dict(row,confidence='not executed',kind='action not executed')
-    return row
+    from resident_experience import physical_effect
+    effect=physical_effect(row)
+    return dict(row,physicalEffect=effect) if effect else row
