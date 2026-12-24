@@ -351,3 +351,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #training-dataset{overflow-wrap:anywhere}
 
 .training-rotation{display:flex;gap:.35rem;flex-wrap:wrap;justify-content:space-between}.training-rotation button{font-size:.78rem;padding:.35rem .45rem;flex:1;white-space:normal}
+
+.training-preview{width:100%;aspect-ratio:3/4;position:relative;overflow:hidden;background:#181618;border-radius:6px}.training-preview img{position:absolute;top:50%;left:50%;width:100%;height:100%;object-fit:contain;transform:translate(-50%,-50%);border-radius:0;aspect-ratio:auto;background:transparent}.training-preview img.quarter-turn{width:133.333%;height:75%}.training-save-state{display:block;min-height:1em;font-size:.75rem;opacity:.8}
