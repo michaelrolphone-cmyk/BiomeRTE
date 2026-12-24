@@ -63,7 +63,11 @@ class ClipTests(unittest.TestCase):
                 full=jobs.queue_video(db,source,dict(requestId="e"*32,variant="rendered"))
             self.assertEqual((sample["frames"],full["frames"]),(24,96));self.assertFalse(sample["useControls"]);self.assertFalse(full["useControls"])
             self.assertTrue((jobs.folder(sample["id"])/"original.mp4").exists())
-            self.assertFalse((jobs.folder(full["id"])/"original.controls.zip").exists());db.close()
+            self.assertFalse((jobs.folder(full["id"])/"original.controls.zip").exists())
+            jobs.set_control_mode(False)
+            with patch.object(jobs,"ensure_worker"):
+                stale=jobs.queue_video(db,source,dict(requestId="9"*32,variant="rendered",useControls=True))
+            self.assertFalse(stale["useControls"]);db.close()
 
     def test_rendered_interval_snapshot_and_publish(self):
         with tempfile.TemporaryDirectory() as t:
