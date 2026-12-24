@@ -282,6 +282,9 @@ class Resident(LiveView):
         from mflux_jobs import Jobs
         self.mflux_jobs=Jobs(data)
         if any(j['status'] in ('queued','running','waiting') for j in self.mflux_jobs._records()):self.mflux_jobs.ensure_worker()
+        from photo_transform import PhotoJobs
+        self.photo_jobs=PhotoJobs(data)
+        if any(j['status'] in ('queued','running','waiting') for j in self.photo_jobs._records()):self.photo_jobs.ensure_worker()
         self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
@@ -594,6 +597,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,dict(id=uid,status='cancelled'))
             item=roll.items(w.db,uid)
             if not item:return self.reply(404)
+            self.server.resident.photo_jobs.enrich(w.db,[item])
+            if verb=='POST' and part=='transform':
+                return self.reply(200,self.server.resident.photo_jobs.describe(self.server.resident.photo_jobs.queue_photo(w.db,uid,self.data())))
+            if verb=='GET' and part=='raw':
+                if not item.get('preRender'):return self.reply(404)
+                row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
+                return self.reply(200,row[0],'image/jpeg') if row and row[0] else self.reply(404)
             if verb=='POST' and part=='retry':
                 if self.data()!={}:raise ValueError('Invalid retry')
                 with w.db:roll.retry(w.db,uid)
@@ -601,6 +611,7 @@ class Handler(BaseHTTPRequestHandler):
             if verb!='GET':return self.reply(403)
             if not part:
                 roll.progress(w.db,self.server.resident.data,[item])
+                if item['kind']=='photo':item['transformOptions']=self.server.resident.photo_jobs.options()
                 return self.reply(200,item)
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
@@ -1069,9 +1080,9 @@ class Handler(BaseHTTPRequestHandler):
             match=re.fullmatch(r'/api/training/retry/([a-f0-9]{32})',p)
             if verb=='POST' and match:return self.reply(200,service.training.retry(match[1],self.data()))
             if get and p=='/api/roll':
-                with w.lock: items=roll.progress(w.db,service.data,roll.items(w.db))
+                with w.lock: items=service.photo_jobs.enrich(w.db,roll.progress(w.db,service.data,roll.items(w.db)))
                 return self.reply(200,items)
-            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|retry|cancel))?',p)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|retry|cancel))?',p)
             if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':

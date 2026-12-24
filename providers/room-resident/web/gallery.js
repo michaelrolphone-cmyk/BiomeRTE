@@ -4,9 +4,11 @@ const $=id=>document.getElementById(id);
 const valid=id=>typeof id==='string' && /^[a-f0-9]{32}$/.test(id);
 const day=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
-const title=item=>item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
+const title=item=>item.variant==='photorealistic'?'MFLUX photorealistic copy':item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
 const lens=item=>item.lens==='front'?'Front':'Rear';
 const pending=item=>item.status==='queued'||item.status==='rendering';
+const transforming=job=>['queued','waiting','running'].includes(job.status);
+const transformLabel=item=>item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image';
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);
@@ -54,6 +56,7 @@ export function mountGallery(api){
   const dialog=$('media-dialog'), photo=$('media-photo'), video=$('media-video'), stage=$('media-stage');
   const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
+  const transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -85,12 +88,25 @@ export function mountGallery(api){
   function clearTile(tile){
     tile.request?.abort();
     tile.request=null;
+    tile.rawRequest?.abort();tile.rawRequest=null;if(tile.rawImage){tile.rawImage.hidden=true;tile.rawImage.removeAttribute('src')}
     tile.image.hidden=true;
     tile.image.removeAttribute('src');
   }
 
+  async function loadRaw(tile){
+    if(!tile.visible||!tile.item.preRender||tile.rawRequest)return;
+    const request=tile.rawRequest=new AbortController();
+    try{
+      const url=await asset(tile.item.id,'raw','image/jpeg',request);
+      if(tile.rawRequest!==request)return;
+      tile.rawImage.src=url;tile.rawImage.hidden=false;
+    }catch{if(tile.rawRequest===request){tile.rawRequest.abort();tile.rawRequest=null}}
+  }
+
   async function loadTile(tile){
-    if(!tile.visible||tile.request)return;
+    if(!tile.visible)return;
+    loadRaw(tile);
+    if(tile.request||tile.item.preRender&&tile.item.status!=='ready')return;
     const request=tile.request=new AbortController();
     try{
       const url=await asset(tile.item.id,'preview','image/jpeg',request);
@@ -105,7 +121,8 @@ export function mountGallery(api){
 
   function makeTile(item){
     const entry=document.createElement('div'),button=document.createElement('button'),image=document.createElement('img');
-    entry.className='roll-entry';
+    const pair=document.createElement('div'),rawButton=document.createElement('button'),rawImage=document.createElement('img'),rawFrame=document.createElement('span'),rawCaption=document.createElement('span'),transformBadge=document.createElement('span');
+    entry.className='roll-entry';pair.className='roll-source-pair';rawButton.type='button';rawButton.className='roll-raw-tile';rawButton.setAttribute('aria-label','Open raw shutter preview');rawButton.setAttribute('aria-haspopup','dialog');rawButton.onclick=()=>open(item.id,'raw');rawImage.hidden=true;rawImage.alt='';rawImage.decoding='async';rawFrame.className='roll-frame';rawFrame.append(rawImage);rawCaption.className='roll-caption';rawCaption.textContent='Raw · '+clock.format(item.created*1000);rawButton.append(rawFrame,rawCaption);transformBadge.className='roll-transform-state';
     const cancel=document.createElement('button');
     cancel.className='roll-cancel';cancel.type='button';cancel.textContent='×';
     cancel.setAttribute('aria-label','Cancel queued '+title(item).toLowerCase());
@@ -121,10 +138,10 @@ export function mountGallery(api){
     state.className='roll-state';caption.className='roll-caption';
     if(item.kind==='video')badge.textContent='▶ '+duration(item);
     frame.append(image,badge,state);
-    caption.textContent=lens(item)+' · '+clock.format(item.created*1000);
+    caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?'Ray-traced · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
     button.append(frame,caption);
-    entry.append(button,cancel);
-    const tile={entry,button,image,state,item,cancel};
+    pair.append(rawButton,button);entry.append(pair,cancel,transformBadge);rawButton.hidden=!item.preRender;entry.classList.toggle('roll-paired',!!item.preRender);
+    const tile={entry,button,image,state,item,cancel,rawButton,rawImage,transformBadge};
     cancel.onclick=()=>cancelTile(tile);
     tiles.set(item.id,tile);
     observer.observe(button);
@@ -159,10 +176,11 @@ export function mountGallery(api){
     if(changed)grid.replaceChildren();
     for(const item of items){
       const tile=tiles.get(item.id)||makeTile(item);
-      if(tile.item.status!==item.status)clearTile(tile);
+      if(tile.item.status!==item.status){tile.request?.abort();tile.request=null;tile.image.hidden=true;tile.image.removeAttribute('src')}
       tile.item=item;
       tile.button.dataset.status=item.status;
-      tile.state.textContent=phase(item);
+      tile.state.textContent=phase(item);tile.rawButton.hidden=!item.preRender;tile.entry.classList.toggle('roll-paired',!!item.preRender);
+      const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?(current.sourceVariant==='raw'?'Raw':'Ray-traced')+' transform: '+current.stage:'';
       tile.cancel.hidden=item.status!=='queued';
       const date=day.format(item.created*1000);
       tile.button.setAttribute('aria-label',[title(item),tile.button.lastChild.textContent,date,phase(item)].filter(Boolean).join(', '));
@@ -179,7 +197,8 @@ export function mountGallery(api){
     empty.hidden=items.length>0;
     const waiting=items.filter(item=>item.status==='queued').length;
     const running=items.filter(item=>item.status==='rendering').length;
-    status.textContent=[running&&running+' rendering',waiting&&waiting+' queued',
+    const tests=items.reduce((sum,item)=>sum+(item.transformJobs||[]).filter(transforming).length,0);
+    status.textContent=[running&&running+' rendering',waiting&&waiting+' queued',tests&&tests+' photorealistic test(s)',
       (running||waiting)&&'Tap a preview for details'].filter(Boolean).join(' · ');
   }
 
@@ -193,7 +212,7 @@ export function mountGallery(api){
       const list=await (await api('/api/roll',{cache:'no-store'})).json();
       if(ticket!==listTicket)return;
       draw(list.filter(item=>valid(item.id)&&item.status!=='cancelled'));
-      if(list.some(pending))delay=3000;
+      if(list.some(item=>pending(item)||(item.transformJobs||[]).some(transforming)))delay=3000;
     }catch{
       if(ticket===listTicket)status.textContent='Camera roll unavailable. Try refreshing.';
     }finally{
@@ -235,25 +254,26 @@ export function mountGallery(api){
     if(session)session.download=null;
   }
   async function showAsset(view,item){
-    const master=item.status==='ready', movie=master&&item.kind==='video';
+    const raw=view.variant==='raw',master=item.status==='ready'&&!raw,movie=master&&item.kind==='video';
     clearViewer();
     const request=view.download=new AbortController();
-    placeholder.textContent=master?'Loading full resolution…':'Waiting for preview';
-    quality.textContent=master?'Ray-traced original':'Camera preview';
+    placeholder.textContent=master?'Loading full resolution…':raw?'Loading raw shutter preview…':'Waiting for ray-traced output';
+    quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?'Ray-traced original':'Camera preview';
     try{
-      const url=await asset(item.id,master?'master':'preview',movie?'video/mp4':'image/jpeg',request);
+      if(!raw&&item.preRender&&!master){placeholder.textContent='Ray-traced photo not ready';return}
+      const url=await asset(item.id,raw?'raw':master?'master':'preview',movie?'video/mp4':'image/jpeg',request);
       if(view!==session||request!==view.download)return;
       const el=movie?video:photo;
       el.src=url;
       el.hidden=false;
       placeholder.textContent='';
       if(!movie)photo.alt=title(item)+' · '+quality.textContent;
-      if(!master)return;
+      if(!master&&!raw)return;
       zoom.hidden=movie;
       save.href=url;
-      save.download='Room-'+item.id+'.'+(movie?'mp4':'jpg');
+      save.download='Room-'+item.id+(raw?'-raw':'')+'.'+(movie?'mp4':'jpg');
       save.hidden=false;
-      controls.hidden=!item.controlData;
+      controls.hidden=raw||!item.controlData;
     }catch{
       if(view!==session||view.download!==request)return;
       view.download=null;
@@ -273,10 +293,10 @@ export function mountGallery(api){
       const item=await (await api(mediaPath(view.id),{cache:'no-store'})).json();
       if(view!==session||ticket!==view.ticket)return;
       if(item.id!==view.id)throw Error('Mismatched capture');
-      $('media-title').textContent=title(item);
+      $('media-title').textContent=view.variant==='raw'?'Raw shutter preview':title(item);
       $('media-date').textContent=day.format(item.created*1000)+' · '+clock.format(item.created*1000);
       const meta=[lens(item)+' camera'];
-      if(item.status==='ready'){
+      if(item.status==='ready'&&view.variant!=='raw'){
         meta.push(item.width+' × '+item.height);
         if(item.kind==='video')meta.push(item.fps+' fps');
         if(item.phone)meta.push('Saved on phone');
@@ -296,11 +316,12 @@ export function mountGallery(api){
         progress.max=item.samples;
         progress.value=item.sample;
       }else progress.removeAttribute('value');
+      showTransform(view,item);
       if(view.status!==item.status||!view.download){
         view.status=item.status;
         showAsset(view,item);
       }
-      if(pending(item))delay=2500;
+      if(pending(item)||(item.transformJobs||[]).some(transforming))delay=2500;
     }catch{
       if(view!==session||ticket!==view.ticket)return;
       notice.textContent='Couldn’t load capture details.';
@@ -311,17 +332,47 @@ export function mountGallery(api){
     }
   }
 
+  function showTransform(view,item){
+    const raw=view.variant==='raw',eligible=item.kind==='photo'&&(raw?item.preRender:item.status==='ready');
+    transform.hidden=loraLabel.hidden=!eligible;
+    transform.textContent=raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo';
+    if(!eligible){transformResult.hidden=true;transformStatus.textContent='';return}
+    const opts=item.transformOptions||[],signature=JSON.stringify(opts);
+    if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
+    const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===view.variant);
+    const activeJob=jobs.find(transforming),latest=activeJob||jobs[0];
+    transform.disabled=!!activeJob||!!view.requesting;
+    transformResult.hidden=!latest?.resultId;
+    transformResult.onclick=()=>{if(latest?.resultId)open(latest.resultId)};
+    if(view.requesting)return;
+    if(latest){
+      transformStatus.textContent=latest.stage+(latest.status==='running'?' · '+(latest.stepsCompleted||0)+'/'+latest.totalSteps+' steps':'')+(latest.error?' · '+latest.error:'');
+    }else transformStatus.textContent='Test only: fixed model, seed and strength. Original photos stay unchanged.';
+  }
+  transform.onclick=async()=>{
+    const view=session;if(!view||transform.hidden||transform.disabled)return;
+    view.requesting=true;transform.disabled=true;transformStatus.textContent='Queueing photorealistic test…';
+    if(!view.transformRequest||view.transformRequest.lora!==lora.value)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:lora.value};
+    try{
+      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null})})).json();
+      if(session!==view)return;
+      view.transformRequest=null;view.requesting=false;transformStatus.textContent='Test accepted: '+result.stage;await inspect(view);
+    }catch(e){if(session===view)transformStatus.textContent='Request not confirmed. Retry to reuse this receipt. '+e.message}
+    finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=false}}
+  };
+
   function release(){
     if(!session)return;
     clearTimeout(session.timer);
     clearViewer();session=null;
     if(active)refresh();
   }
-  function open(id){
+  function open(id,variant='rendered'){
     if(!valid(id))return;
     release();
     clearTimeout(listTimer);listTicket++;
-    session={id,ticket:0};
+    session={id,ticket:0,variant};
+    transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';

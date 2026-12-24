@@ -393,11 +393,14 @@
   <div id="media-bottom">
     <div id="media-caption">
       <div>
-        <p id="media-quality"></p>
+        <p id="media-quality"></p><p id="media-transform-status" role="status"></p>
         <p id="media-meta"></p>
       </div>
       <a id="media-save" hidden>Download</a>
       <button id="media-controls" hidden>Depth &amp; pose</button>
+      <label id="media-lora-label" hidden>Optional LoRA <select id="media-lora"><option value="">No LoRA (base model)</option></select></label>
+      <button id="media-transform" hidden>Photorealistic transform</button>
+      <button id="media-transform-result" hidden>Open transformed copy</button>
       <button id="media-retry" hidden>Retry render</button>
     </div>
     <progress id="media-progress" aria-label="Rendering progress" hidden></progress>
