@@ -48,7 +48,7 @@ export function mountTraining(api){
     return load;
   }
   function pending(v){
-    v.saved.textContent=v.failed?'Not saved — tap to retry':v.drain?'Saving…':'';
+    v.saved.textContent=v.failed?'Not saved — retry the edit':v.drain?'Saving frame change…':v.receipt||'';
   }
   function queueEdit(v,patch){
     Object.assign(v.unsent,patch);v.localEpoch=++epoch;v.failed=false;errors.delete(v);
@@ -62,6 +62,7 @@ export function mountTraining(api){
         try{
           const saved=await post('/api/training/frame/'+v.source+'/'+v.index,change);
           v.server=saved;v.localEpoch=++epoch;
+          const receipts=[];if(Object.hasOwn(change,'caption'))receipts.push(saved.caption?'Caption saved':'Caption cleared and saved');if(Object.hasOwn(change,'selected'))receipts.push(saved.selected?'Selected — saved':'Excluded — saved');if(Object.hasOwn(change,'rotation'))receipts.push('Rotation saved');v.receipt=receipts.join(' · ');
           for(const key of Object.keys(v.unsent))if((key==='rotation'?normalize(saved[key]||0):saved[key])===v.unsent[key])delete v.unsent[key];
           if(!Object.hasOwn(v.unsent,'rotation')&&Object.hasOwn(change,'rotation'))v.rotation=normalize(saved.rotation||0);
           if(!Object.hasOwn(v.unsent,'selected')&&Object.hasOwn(change,'selected'))v.box.checked=saved.selected;
@@ -90,8 +91,8 @@ export function mountTraining(api){
     const time=node('span',' '+f.seconds+'s');label.append(box,time);card.append(label);
     const caption=node('textarea');caption.rows=2;caption.value=f.caption||'';caption.placeholder='Describe the image';caption.setAttribute('aria-label','Caption for frame '+f.seconds+' seconds');card.append(caption);
     const controls=node('div');controls.className='training-rotation';
-    const saved=node('span');saved.className='training-save-state';
-    const v={source,index:f.index,card,img,box,time,caption,saved,rotation:normalize(f.rotation||0),previewRotation:normalize(f.rotation||0),server:f,unsent:{},localEpoch:0,stamp:f.seconds+':'+f.sharpness};
+    const saved=node('span');saved.className='training-save-state';saved.setAttribute('role','status');const frameStatus=node('span');frameStatus.className='training-frame-state';
+    const v={source,index:f.index,card,img,box,time,caption,saved,frameStatus,receipt:'',rotation:normalize(f.rotation||0),previewRotation:normalize(f.rotation||0),server:f,unsent:{},localEpoch:0,stamp:f.seconds+':'+f.sharpness};
     box.onchange=()=>queueEdit(v,{selected:box.checked});
     caption.onchange=()=>queueEdit(v,{caption:caption.value});
     for(const [delta,text] of [[-90,'↶ Rotate left'],[90,'↷ Rotate right']]){
@@ -99,8 +100,8 @@ export function mountTraining(api){
       button.onclick=()=>{v.rotation=normalize(v.rotation+delta);draw(v);queueEdit(v,{rotation:v.rotation})};
       controls.append(button);
     }
-    const clear=node('button','Clear caption');clear.type='button';clear.onclick=()=>{caption.value='';queueEdit(v,{caption:''})};
-    card.append(controls,clear,saved);grid.append(card);draw(v);preview(v,v.rotation,v.stamp);return v;
+    const clear=node('button','Clear this caption');clear.type='button';clear.onclick=()=>{caption.value='';queueEdit(v,{caption:''})};
+    card.append(controls,clear,frameStatus,saved);grid.append(card);draw(v);preview(v,v.rotation,v.stamp);return v;
   }
   function syncFrame(v,f,requestEpoch){
     if(v.drain||v.failed||v.localEpoch>requestEpoch)return;
@@ -111,48 +112,75 @@ export function mountTraining(api){
   }
   function makeSource(s){
     const section=node('article');section.className='training-source';
-    const title=node('h3',s.name),state=node('p'),contextLabel=node('label','Optional video context'),context=node('textarea'),contextState=node('span'),describe=node('button','Describe selected frames'),pause=node('button','Pause descriptions'),priority=node('button','Prioritize descriptions'),progress=node('p'),retry=node('button','Resample'),grid=node('div');
-    describe.type=retry.type=pause.type=priority.type='button';grid.className='training-grid';
-    context.rows=3;context.className='training-context';context.placeholder='Briefly describe the scene or clarify ambiguous visible details';context.setAttribute('aria-label','Optional context for '+s.name);context.value=s.captionContext||'';contextLabel.append(context);contextState.className='training-save-state';
-    const v={section,title,state,context,contextState,contextEpoch:0,contextSaved:context.value,contextPending:null,contextDirty:false,describe,pause,priority,progress,retry,grid,frames:new Map(),describing:false,jobPaused:false,jobPriority:false};
+    const title=node('h3',s.name),state=node('p'),contextLabel=node('label','Video context (optional)'),context=node('textarea'),contextState=node('span'),saveContextButton=node('button','Save video context'),describe=node('button','Start captions for selected blanks'),pause=node('button','Pause after current caption'),priority=node('button','Prioritize captions'),progress=node('p'),actionState=node('p'),retry=node('button','Replace sampled frames (re-extract video)'),grid=node('div');
+    describe.type=retry.type=pause.type=priority.type=saveContextButton.type='button';grid.className='training-grid';actionState.className='training-action-state';actionState.setAttribute('role','status');progress.className='training-progress';progress.setAttribute('aria-live','polite');
+    context.rows=3;context.className='training-context';context.placeholder='Optional facts about the scene; captions describe only visible details';context.setAttribute('aria-label','Optional context for '+s.name);context.value=s.captionContext||'';contextLabel.append(context);contextState.className='training-save-state';contextState.setAttribute('role','status');contextState.textContent=context.value?'Saved on Mac ('+context.value.length+' characters)':'No video context saved';
+    const v={section,title,state,context,contextState,saveContextButton,contextEpoch:0,contextSaved:context.value,contextPending:null,contextDirty:false,describe,pause,priority,progress,actionState,retry,grid,frames:new Map(),describing:false,jobPaused:false,jobPriority:false,jobStatus:null,jobEpoch:0,source:s};
+    const feedback=(text,error=false)=>{actionState.textContent=text;actionState.classList.toggle('training-error',error)};
+    const applyJob=(job,source=v.source)=>{v.jobEpoch=++epoch;syncSource(v,{...source,captionJob:job},epoch)};
     function saveContext(){
       if(v.contextPending)return v.contextPending;
       const task=(async()=>{
         while(v.contextDirty||context.value!==v.contextSaved){
-          const value=context.value;v.contextDirty=false;v.contextEpoch=++epoch;contextState.textContent='Saving context…';
-          try{const saved=await post('/api/training/context/'+s.id,{context:value});v.contextSaved=saved.context;v.contextEpoch=++epoch;errors.delete(v);contextState.textContent='Saved'}
-          catch(e){v.contextDirty=true;errors.set(v,e);contextState.textContent='Context not saved';note(e.message);break}
+          const value=context.value;v.contextDirty=false;v.contextEpoch=++epoch;contextState.textContent='Saving video context…';
+          try{const saved=await post('/api/training/context/'+s.id,{context:value});v.contextSaved=saved.context;v.contextEpoch=++epoch;errors.delete(v);contextState.textContent=saved.context?'Saved on Mac ('+saved.context.length+' characters)':'Empty video context saved'}
+          catch(e){v.contextDirty=true;errors.set(v,e);contextState.textContent='Not saved — '+e.message;feedback('Video context not saved. Try Save video context again.',true);break}
         }
+        if(!v.contextDirty)feedback('Video context saved. New captions will use it; existing captions remain unchanged.');
       })();
       v.contextPending=task;edits.add(task);task.finally(()=>{edits.delete(task);v.contextPending=null;v.contextEpoch=++epoch});return task;
     }
-    context.oninput=()=>{v.contextDirty=true;v.contextEpoch=++epoch;contextState.textContent='Unsaved context'};
-    context.onchange=saveContext;
+    context.oninput=()=>{v.contextDirty=true;v.contextEpoch=++epoch;contextState.textContent='Unsaved changes — press Save video context'};
+    // Keep the explicit button distinct from starting or changing the queue.
+    context.onchange=()=>{};
+    saveContextButton.onclick=saveContext;
     v.saveContext=saveContext;
-    describe.onclick=async()=>{try{if(v.contextDirty||context.value!==v.contextSaved)await saveContext();await flush();v.describing=true;describe.disabled=true;await post('/api/training/describe/'+s.id,{});await refresh()}catch(e){note(e.message)}finally{v.describing=false}};
-    pause.onclick=async()=>{try{if(v.contextDirty||context.value!==v.contextSaved)await saveContext();await flush();pause.disabled=true;await post('/api/training/caption-control/'+s.id,{paused:!v.jobPaused});await refresh()}catch(e){note(e.message)}finally{pause.disabled=false}};
-    priority.onclick=async()=>{try{priority.disabled=true;await post('/api/training/caption-priority/'+s.id,{enabled:!v.jobPriority});await refresh()}catch(e){note(e.message)}finally{priority.disabled=false}};
-    retry.onclick=async()=>{try{await flush();await post('/api/training/retry/'+s.id,{samples:Number(count.value)});await refresh()}catch(e){note(e.message)}};
-    section.append(title,state,contextLabel,contextState,describe,pause,priority,progress,retry,grid);list.append(section);return v;
+    describe.onclick=async()=>{
+      if(v.describing)return;v.describing=true;describe.disabled=true;feedback('Saving edits and updating caption queue…');
+      try{
+        if(v.contextDirty||context.value!==v.contextSaved)await saveContext();await flush();
+        const data=await get('/api/training');const source=data.sources.find(x=>x.id===s.id);
+        if(!source)throw Error('Video no longer available');
+        const existing=source.captionJob||{},active=['queued','running','paused'].includes(existing.status);
+        const job=active?await post('/api/training/caption-control/'+s.id,{paused:false}):await post('/api/training/describe/'+s.id,{});
+        const kept=source.frames.filter(f=>f.selected&&f.caption.trim()).length;
+        feedback((active?'Caption queue updated':'Caption batch started')+': '+job.pending.length+' selected blanks remaining (including current); '+kept+' existing captions kept. '+(job.status==='complete'?'Nothing else to describe.':'The current inference is not restarted.'));
+        applyJob(job,source);await refresh();
+      }catch(e){feedback('Caption queue not updated: '+e.message,true)}
+      finally{v.describing=false;describe.disabled=false}
+    };
+    pause.onclick=async()=>{feedback('Requesting pause after the current inference…');try{await flush();pause.disabled=true;const job=await post('/api/training/caption-control/'+s.id,{paused:true});feedback(job.current!==undefined?'Pause requested. Current frame '+(job.current+1)+' will finish; no next frame will start.':'Paused. No new captions will start until you resume.');applyJob(job);await refresh()}catch(e){feedback('Pause not saved: '+e.message,true)}finally{pause.disabled=false}};
+    priority.onclick=async()=>{feedback('Saving inference priority…');try{priority.disabled=true;const job=await post('/api/training/caption-priority/'+s.id,{enabled:!v.jobPriority});v.jobPriority=!!job.priority;feedback(job.priority?'Caption priority enabled. Existing resident inferences can finish; new resident inferences wait.':'Caption priority disabled. Resident and captions share the model normally.');applyJob(job);await refresh()}catch(e){feedback('Priority not saved: '+e.message,true)}finally{priority.disabled=false}};
+    retry.onclick=async()=>{if(!globalThis.confirm('Replace this video’s sampled frames? This discards its existing frame selections, rotations and captions. To regenerate text only, use the caption queue button instead.')){feedback('Frame extraction cancelled. Existing frames kept.');return}feedback('Re-extracting video frames…');try{await flush();await post('/api/training/retry/'+s.id,{samples:Number(count.value)});feedback('Frame extraction requested; new sample previews will appear as it completes.');await refresh()}catch(e){feedback('Frame extraction not started: '+e.message,true)}};
+    const guidance=node('p','Caption controls do not change the sampled images. Replace sampled frames is a separate operation and discards this video’s captions and selections.');guidance.className='training-help';
+    section.append(title,state,contextLabel,saveContextButton,contextState,describe,pause,priority,progress,actionState,guidance,retry,grid);list.append(section);return v;
   }
   function removeFrame(v){
     v.card.remove();if(v.url)URL.revokeObjectURL(v.url);errors.delete(v);
   }
   function syncSource(v,s,requestEpoch){
-    v.title.textContent=s.name;v.state.textContent=uploadProgress(s);
-    if(!v.contextPending&&!v.contextDirty&&v.contextEpoch<=requestEpoch&&document.activeElement!==v.context){v.contextSaved=s.captionContext||'';v.context.value=v.contextSaved}
+    if(v.jobEpoch>requestEpoch)s={...s,captionJob:v.source.captionJob};
+    v.source=s;v.title.textContent=s.name;v.state.textContent='Frame extraction: '+uploadProgress(s);
+    if(!v.contextPending&&!v.contextDirty&&v.contextEpoch<=requestEpoch&&document.activeElement!==v.context){v.contextSaved=s.captionContext||'';v.context.value=v.contextSaved;v.contextState.textContent=v.contextSaved?'Saved on Mac ('+v.contextSaved.length+' characters)':'No video context saved'}
     const job=s.captionJob,describing=job&&['queued','running'].includes(job.status),paused=job&&job.status==='paused';
-    v.describe.hidden=s.status!=='ready';v.describe.disabled=!!describing||!!paused||v.describing;
-    v.jobPaused=!!paused;v.pause.hidden=!(describing||paused);v.pause.disabled=false;v.pause.textContent=paused?'Resume selected descriptions':'Pause descriptions';
-    v.jobPriority=!!(job&&job.priority);v.priority.hidden=!(describing||paused);v.priority.textContent=v.jobPriority?'Restore resident inference':'Prioritize descriptions';
+    v.jobStatus=job?.status;v.jobPriority=!!job?.priority;
+    const selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>f.caption.trim()).length,blank=selected.length-filled;
+    const pending=new Set((job?.pending||[]).map(f=>f.index)),processing=selected.filter(f=>!f.caption.trim()&&f.index===job?.current).length,queued=selected.filter(f=>!f.caption.trim()&&pending.has(f.index)&&f.index!==job?.current).length,unqueued=Math.max(0,blank-queued-processing);
+    const errors=(job?.errors||[]).filter(x=>selected.some(f=>f.index===x.index&&!f.caption.trim())&&!pending.has(x.index));
+    v.describe.hidden=s.status!=='ready';v.describe.disabled=v.describing||(!blank&&!describing&&!paused);
+    v.describe.textContent=paused?'Resume captioning '+blank+' selected blanks':describing?'Update caption queue from '+blank+' selected blanks':'Start captioning '+blank+' selected blanks';
+    v.jobPaused=!!paused;v.pause.hidden=!describing;v.pause.disabled=false;
+    v.priority.hidden=!(describing||paused);v.priority.textContent=v.jobPriority?'Restore normal resident inference':'Prioritize caption inference';
     v.retry.hidden=!['error','ready'].includes(s.status);v.retry.disabled=!!describing||(paused&&job.current!==undefined);
-    v.progress.hidden=!job;
-    if(job){const done=job.completed+job.skipped+job.errors.length;v.progress.textContent=(paused?(job.current!==undefined?'Pausing after current frame: ':'Paused: '):describing?'Describing ':'Descriptions: ')+done+'/'+job.total+' ('+job.completed+' saved, '+job.skipped+' skipped, '+job.errors.length+' errors). Existing captions are kept.'+(job.priority?' Caption priority enabled.':'')+(job.errors.length?' '+job.errors.map(x=>'Frame '+x.index+': '+x.error).join('; '):'')}
+    v.progress.hidden=s.status!=='ready';const run=paused?(job.current!==undefined?'Pausing after current frame '+(job.current+1):'Paused'):describing?(job.current!==undefined?'Processing frame '+(job.current+1):'Queued for local vision model'):'No caption batch running';
+    v.progress.textContent=filled+' of '+selected.length+' selected captions saved · '+processing+' processing · '+queued+' queued · '+unqueued+' blank, not queued. '+run+'. '+(v.jobPriority?'Caption priority ON. ':'Normal inference sharing. ')+(errors.length?errors.length+' missing caption(s) need retry.':'');
     const present=new Set();
     for(const f of s.frames||[]){
       present.add(f.index);
       if(v.frames.has(f.index))syncFrame(v.frames.get(f.index),f,requestEpoch);
       else v.frames.set(f.index,makeFrame(s.id,f,v.grid));
+      const card=v.frames.get(f.index);const isCurrent=job?.current===f.index,queuedFrame=pending.has(f.index);
+      card.frameStatus.textContent=!f.selected?'Excluded — no caption job':f.caption.trim()?'Caption saved — review/edit':isCurrent?'Processing this frame':queuedFrame?'Queued for captioning':'Blank — not queued';
     }
     for(const [index,f] of v.frames)if(!present.has(index)&&!f.drain){removeFrame(f);v.frames.delete(index)}
   }
