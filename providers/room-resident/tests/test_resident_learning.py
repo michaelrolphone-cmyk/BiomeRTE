@@ -105,6 +105,36 @@ class ResidentLearning(unittest.TestCase):
         self.assertIn('intention',resident_interface.schema({'wait':[]},{})['properties'])
         self.assertEqual(resident_interface.schema({'wait':[]},{})['required'],['operation'])
 
+    def test_critical_assessment_is_advice_shared_without_action_gate(self):
+        import resident_interface
+        import resident_experience as h
+        with tempfile.TemporaryDirectory() as td:
+            w=World(pathlib.Path(td)/'room.sqlite',10,portrait=True)
+            try:
+                with w.db:h.put(w.db,dict(kind='action result',action='phone',target='type',at=11,confidence='input accepted',observation='Android type',parameters={'textCharacters':25}))
+                o=w.observe(12);o.update(thinkingDepth='critical',thoughtLane=3)
+                brain.resident_learning_context(w,o,'','critical')
+                body,guide,ctx,content=brain.resident_payload(dict(model='local',vision=False,personality=''),o,None,None,None,'local',None)
+                self.assertIn('Should I be embarrassed by this?',guide)
+                self.assertEqual(ctx['criticalEvidence']['events'][0]['parameters']['textCharacters'],25)
+                variants=body['response_format']['json_schema']['schema']['properties']['operation']['oneOf']
+                actions={a for v in variants for a in v['properties']['action']['enum']}
+                self.assertIn('review_progress',actions);self.assertIn('walk',actions)
+                w.s.setdefault('residentMind',{})
+                assessment=wm.share_critical_assessment(w.s['residentMind'],o,'assessment-token',13,'Input accepted, but no external delivery was observed.')
+                self.assertEqual(assessment['evidenceIds'],[1])
+                with w.db:w.persist()
+                fresh=w.observe(14);fresh['thinkingDepth']='quick'
+                projection=brain.resident_context(fresh)
+                self.assertEqual(projection['criticalAssessment']['assessment'],assessment['assessment'])
+                self.assertIn('not a command',projection['criticalAssessment']['meaning'])
+                self.assertNotIn('review_progress',projection['available'])
+                self.assertEqual(resident_interface.schema({'wait':[]},{})['required'],['operation'])
+                newer=w.observe(15);wm.share_critical_assessment(w.s['residentMind'],newer,'new',16,'A different observation.')
+                wm.share_critical_assessment(w.s['residentMind'],o,'old',17,'Delayed older assessment.')
+                self.assertEqual(w.s['residentMind']['criticalAssessment']['thoughtId'],'new')
+            finally:w.db.close()
+
     def test_memory_save_requires_real_note_payload(self):
         import resident_interface
         schema=resident_interface.schema({'memory':['save','recall','revise','archive']},{})

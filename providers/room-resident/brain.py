@@ -2022,12 +2022,14 @@ def resident_context(observation):
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
-          'previousError','experienceReview','learnedSkills','learningPass',*APPEARANCE}
+          'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence',*APPEARANCE}
     if o.get('residentMind'):
         mind=o['residentMind']
         # The full decision history is durable. The model receives its goals
         # and actual operation evidence once, with kind, target and count.
         compact={k:mind[k] for k in ('goals',) if k in mind}
+        if mind.get('criticalAssessment'):
+            o['criticalAssessment']=dict(mind['criticalAssessment'],meaning='A past critical thought’s own assessment, not a command or verified fact. Consider it alongside current observations; revise it if appropriate.')
         # Previous topic proposals and attentions remain in durable history.
         # They are not repeated to new thoughts as unfinished assignments.
         if o.get('thinkingDepth')=='deep' and 'experienceReview' in o and 'history' not in o['experienceReview']:
@@ -2064,6 +2066,11 @@ def resident_learning_context(world,context,topic,depth):
         if learned:
             import resident_experience
             context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
+        if depth=='critical':
+            import resident_experience
+            resident_experience.flush(world.db,world.s)
+            capacity=context.get('resourceBudget',{}).get('capacity') or 32768
+            context['criticalEvidence']=resident_experience.recent_for_assessment(world.db,capacity//6)
         if depth=='deep':
             import resident_experience
             resident_experience.flush(world.db,world.s)
@@ -2089,6 +2096,9 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome'}
         observation={k:v for k,v in observation.items() if k in keep}
         actions={'memory':['save','revise','recall'],'review_experience':[]}
+        observation['available']=actions
+    if observation.get('thinkingDepth')=='critical' and not observation.get('learningPass'):
+        actions=dict(actions,review_progress=[])
         observation['available']=actions
     observation['capabilityEffects']=resident_interface.capability_effects(actions)
     depth=observation.get('thinkingDepth','reflect')
@@ -2809,7 +2819,7 @@ def resident_parallel_capacity(config):
 RESIDENT_DEPTHS={
     'quick':('none','Quick thought: What are my goals and intentions? What should I be doing now? Consider your interests, current observations, recent requests and past results. Choose what matters to you now; originate, revise or pursue your own goals and intentions as useful. Act directly or suggest other thoughts when useful.'),
     'reflect':('minimal','Reflective thought: consider the topic and choose what to do.'),
-    'critical':('minimal','Critical thought: weigh relevant evidence and alternatives.'),
+    'critical':('minimal','Critical thought: What am I trying to achieve? What have my actions actually accomplished? Is this approach working? Should I be embarrassed by this? Compare your intentions and actual observed consequences. Share a candid evidence-based assessment in reflection; review_progress is a useful cognitive action by itself. Your other thoughts can use this assessment as advice and decide for themselves.'),
     'deep':('low','Deep thought: study the causes and effects of past experiences, synthesize transferable skills and save or revise useful lessons. Learning itself is a real action.'),
 }
 QUICK_ATTENTION='Notice what matters now and choose a quick judgment or action'
@@ -2927,7 +2937,7 @@ def loop(service):
                               and snapshot.get('thoughtSuggestions')==mind.get('thoughtSuggestions'))
             if suggestions is not None:updates['thoughtSuggestions']=suggestions
             reported_intent=str(decision.get('intent',''))[:220]
-            if not observation.get('learningPass'):updates['focus']=reported_intent
+            if not observation.get('learningPass') and decision.get('action')!='review_progress':updates['focus']=reported_intent
             resident_working_memory.merge_shared(mind,updates,observation,ticket,now)
             # A proposal is a one-time invitation, not persistent lane assignment.
             # Older concurrent results remain history rather than resetting pending work.
@@ -2937,6 +2947,9 @@ def loop(service):
             if isinstance(reflection,str) and reflection.strip():
                 mind['reflection']=reflection[:500]
                 world.vault.episode('Resident observation',reflection[:350],now)
+                if observation.get('thinkingDepth')=='critical':
+                    resident_working_memory.share_critical_assessment(mind,observation,ticket,now,reflection)
+                    purpose.resident_event(world.s,dict(kind='critical assessment',thoughtId=ticket,observation=reflection,confidence='resident interpretation',at=now))
             mind['updated']=now
             history=mind.setdefault('decisions',[])
             import resident_context_data
@@ -2946,13 +2959,13 @@ def loop(service):
             # Cognitive notes are independent of the physical capability selected.
             # A rejected action, occupied hand or stale view cannot erase them.
             memory_only=decision.get('action')=='memory'
-            review_only=decision.get('action')=='review_experience'
+            review_only=decision.get('action') in ('review_experience','review_progress')
             note_decision={k:decision.pop(k) for k in ('note','remember') if k in decision}
             if memory_only:
                 note_decision.update(action='memory',target=decision.get('target',''))
             try:
                 if review_only:
-                    thought.update(result='experience reviewed',feedback='Retrospective review completed; no physical action needed.')
+                    thought.update(result='progress assessed' if decision.get('action')=='review_progress' else 'experience reviewed',feedback='Cognitive review completed; no physical action needed.')
                 elif memory_only:
                     result=world.vault.apply(note_decision,now)
                     import resident_experience

@@ -266,6 +266,15 @@ def merge_shared(mind, updates, observation, thought, now):
         versions[key]=versions.get(key,0)+1
 
 
+def share_critical_assessment(mind,observation,thought,now,reflection):
+    # The author's own assessment is advisory historical context. Preserve
+    # the observation it was based on, not a task override or approval.
+    record=dict(thoughtId=thought,at=now,observedLocalTime=observation.get('localTime'),
+                assessment=reflection,source='resident critical thought',
+                evidenceIds=[r['id'] for r in (observation.get('criticalEvidence') or {}).get('events',[])])
+    merge_shared(mind,{'criticalAssessment':record},observation,thought,now)
+    return record
+
 def experience_review(mind):
     """Group actual recent evidence by operation, not by claimed intention."""
     from resident_action_evidence import historical_event

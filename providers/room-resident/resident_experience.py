@@ -126,6 +126,27 @@ def review(db,cursor,byte_budget):
         rows.append(dict(json.loads(text),id=seq));used+=size
     return dict(after=cursor,through=rows[-1]['id'] if rows else cursor,latest=latest,events=rows)
 
+def recent_for_assessment(db,byte_budget):
+    # Chronological recent causal records, not a synthetic ranking or result.
+    # Full records remain in the durable retrospective history. Keep this
+    # projection compact so critical judgment can coexist with fast thought.
+    rows=[];used=0
+    for seq,body in db.execute("SELECT seq,body FROM "+TABLE+" ORDER BY seq DESC"):
+        obj=json.loads(body)
+        row={k:obj[k] for k in ('kind','source','operation','thoughtId','at','action','target','intent','outcome','feedback','confidence','observation','parameters','before','after') if k in obj}
+        row['id']=seq
+        if obj.get('android'):
+            d=obj['android'];row['android']={k:d[k] for k in ('package','targetControls','visibleControls') if k in d}
+        if obj.get('screenChanges'):
+            d=obj['screenChanges'];row['screenChanges']={k:[v for v in d.get(k,[]) if v.get('editable') or v.get('checked') is not None or v.get('selected') is not None] for k in ('added','removed')}
+            row['screenChanges'].update({k:d[k] for k in ('beforePackage','afterPackage') if k in d})
+        old=obj.get('worldBefore') or {};new=obj.get('worldAfter') or {}
+        if old and new:row['worldChanges']={k:{'before':old[k],'after':new[k]} for k in old.keys() & new.keys() if old[k]!=new[k]}
+        size=len(encode(row).encode())
+        if rows and used+size>byte_budget:break
+        rows.append(row);used+=size
+    return dict(events=list(reversed(rows)),meaning='Chronological actual recent selections, execution results and observed changes. Accepted input is not achievement. Compare with your goals and current world; earlier full evidence remains in experience history.')
+
 def advance(mind,review):
     if not review or not review.get('events'):return
     old=mind.get('experienceCursor',0)

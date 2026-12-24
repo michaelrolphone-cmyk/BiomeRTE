@@ -19,6 +19,7 @@ def obj(props,required=()):
 ROOM_EFFECTS={
     'wait':('Allow time to pass without a new movement.','Clock/activity changes.'),
     'review_experience':('Review the supplied historical evidence; no body action is needed.','An observation or insight can be retained; no invented outcome is recorded.'),
+    'review_progress':('Compare intended outcomes with actual effects and consider alternatives.','An advisory critical assessment is shared with other thoughts; no physical action or approval is needed.'),
     'sleep':('Rest while lying down.','Energy and clock change.'),
     'look':('Turn toward the named room location.','View and heading change.'),
     'walk':('Walk to the named location.','Position and heading change.'),
@@ -134,6 +135,8 @@ def schema(available,observation):
             add(action)
         elif action=='review_experience':
             add(action,(),{'reflection':{'type':'string','description':'Evidence-based conclusion, or why the current evidence does not support a reusable lesson yet.'}},['reflection'])
+        elif action=='review_progress':
+            add(action,(),{'reflection':{'type':'string','description':'Candid assessment of intended outcome versus observed effects, whether the approach is useful, and any alternative worth considering. It is advice, not an instruction.'}},['reflection'])
         elif action=='memory':
             fields=deepcopy(vault.NOTE_SCHEMA['properties']);fields.pop('op',None)
             # A saved note needs its body. A missing title is derived by
