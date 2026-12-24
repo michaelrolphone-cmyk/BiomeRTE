@@ -614,10 +614,11 @@ class Handler(BaseHTTPRequestHandler):
             if not item:return self.reply(404)
             self.server.resident.photo_jobs.enrich(w.db,[item])
             if verb=='POST' and part=='prompt':
-                if item['kind']!='photo':raise ValueError('Choose a photo')
+                if item['kind'] not in ('photo','video'):raise ValueError('Choose a capture')
                 return self.reply(200,self.server.resident.photo_jobs.save_prompt(self.data()))
             if verb=='POST' and part=='transform':
-                return self.reply(200,self.server.resident.photo_jobs.describe(self.server.resident.photo_jobs.queue_photo(w.db,uid,self.data())))
+                jobs=self.server.resident.photo_jobs
+                return self.reply(200,jobs.describe((jobs.queue_video if item['kind']=='video' else jobs.queue_photo)(w.db,uid,self.data())))
             if verb=='GET' and part=='raw':
                 if not (item.get('preRender') or item.get('rawOnly')):return self.reply(404)
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
@@ -629,11 +630,12 @@ class Handler(BaseHTTPRequestHandler):
             if verb!='GET':return self.reply(403)
             if not part:
                 roll.progress(w.db,self.server.resident.data,[item])
-                if item['kind']=='photo':
+                if item['kind'] in ('photo','video'):
                     item['transformOptions']=self.server.resident.photo_jobs.options()
                     item['checkpointOptions']=self.server.resident.photo_jobs.checkpoint_options()
                     item['imagePrompt']=self.server.resident.photo_jobs.prompt_settings()
                     item['controlOptions']=self.server.resident.photo_jobs.control_options(item)
+                    if item['kind']=='video':item['videoOptions']=self.server.resident.photo_jobs.video_options(w.db,item)
                 return self.reply(200,item)
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()

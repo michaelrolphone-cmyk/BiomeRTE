@@ -1,0 +1,122 @@
+"""Owner-requested comparison clips. Never modify recorded sources."""
+import base64, contextlib, io, json, os, shutil, sqlite3, subprocess, tempfile, time, zipfile
+from pathlib import Path
+import camera_roll as roll
+import capture_control
+import studio
+
+def options(data,item,db):
+    row=db.execute("SELECT recipe FROM renders WHERE id=?",(item["id"],)).fetchone()
+    plan=json.loads(row[0]) if row else {}
+    raw=bool(plan.get("timeline") and len(plan["timeline"])==item["frames"])
+    archive=roll.control_path(data,item)
+    rendered=item["status"]=="ready" and archive.is_file() and roll.path(data,item).is_file()
+    if rendered:
+        try:
+            with zipfile.ZipFile(archive) as z:
+                m=json.loads(z.read("manifest.json"))
+                rendered=all(m.get(k)==item[k] for k in ("width","height","frames","fps"))
+        except (OSError,ValueError,KeyError,zipfile.BadZipFile):rendered=False
+    return dict(raw=raw,rendered=rendered,frames=item["frames"],fps=item["fps"])
+
+class RawFeed(studio.FrameFeed):
+    def full(self):return False
+    def do_POST(self):
+        s=self.server
+        if not self.path.startswith("/frame/"):return super().do_GET()
+        import hmac
+        if self.headers.get("Host")!="127.0.0.1:"+str(s.server_port) or not hmac.compare_digest(self.headers.get("Authorization",""),"Bearer "+s.key):return self.reply(403)
+        if self.path!="/frame/"+str(s.index):return self.reply(409)
+        size=int(self.headers.get("Content-Length",-1))
+        if size<0 or size>studio.LIMIT:return self.reply(413)
+        try:
+            raw=self.rfile.read(size)
+            if s.index>=s.plan["rawStart"]:
+                from PIL import Image
+                import numpy as np
+                d=json.loads(raw);i=s.index-s.plan["rawStart"]
+                w,h=s.plan["width"],s.plan["height"]
+                with Image.open(io.BytesIO(base64.b64decode(d["jpeg"],validate=True))) as im:
+                    if im.size!=(w,h):raise ValueError("Raw color dimensions mismatch")
+                    im.convert("RGB").save(s.folder/f"{i:06d}.png")
+                with Image.open(io.BytesIO(base64.b64decode(d["depth"],validate=True))) as im:
+                    if im.size!=(w,h):raise ValueError("Raw depth dimensions mismatch")
+                    a=np.asarray(im.convert("RGB"),dtype=np.uint16)
+                    metres=(a[:,:,0]*256+a[:,:,1]).astype(np.float32)/1000
+                doc=d["geometry"];doc["index"]=i
+                capture_control.write_frame(s.folder/"controls",i,doc,metres,w,h)
+            s.index+=1
+            return self.reply(204)
+        except Exception as e:
+            (s.folder/"raw-replay-error.log").write_text(str(e))
+            s.failed.set()
+            return self.reply(500,str(type(e).__name__).encode())
+
+def raw_frames(data,plan,folder,start,count,width,height,stopped):
+    folder.mkdir(exist_ok=True)
+    replay=dict(plan,width=width,height=height,controlData="union-v1",rawReplay=True,rawStart=start,rawEnd=start+count)
+    chrome=studio.command("chromium",[os.getenv("CHROME"),studio.CHROME,shutil.which("google-chrome")])
+    models=studio.capture_models(Path(data)/"models",plan.get("portraitDigest"))
+    with studio.feed(folder,replay,models,handler=RawFeed) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:
+        cmd=[chrome,"--headless=new","--enable-logging=stderr","--no-first-run","--disable-extensions","--no-default-browser-check","--disable-sync","--disable-background-networking","--disable-background-timer-throttling","--disable-renderer-backgrounding","--enable-unsafe-swiftshader","--user-data-dir="+profile,f"http://127.0.0.1:{channel.server_port}/#"+channel.key]
+        with studio.child(cmd,log) as browser:
+            while channel.index<start+count:
+                if stopped():raise RuntimeError("Clip stopped")
+                if channel.failed.is_set() or browser.poll() is not None:raise ValueError("Recorded scene replay failed; see raw replay log")
+                time.sleep(.2)
+    return capture_control.bundle(folder/"controls",dict(width=width,height=height,frames=count,fps=plan["fps"],depthSource="Raster camera true depth"),folder/"controls.zip")
+
+def prepare(jobs,job):
+    path=jobs.folder(job["id"]);folder=path/"source";folder.mkdir(exist_ok=True)
+    start,count=job["startFrame"],job["frames"]
+    if (folder/"prepared.json").exists():return
+    plan=json.loads((path/"recording.json").read_text())
+    if job["sourceVariant"]=="raw":
+        archive=raw_frames(jobs.data,plan,folder,start,count,job["width"],job["height"],lambda:jobs.read(job["id"]).get("stopRequested"))
+        index=0
+    else:
+        archive=path/"original.controls.zip";index=start
+        cmd=[studio.command("ffmpeg"),"-nostdin","-v","error","-y","-i",str(path/"original.mp4"),"-vf",f"select=between(n\\,{start}\\,{start+count-1})","-fps_mode","vfr","-start_number","0",str(folder/"%06d.png")]
+        subprocess.run(cmd,check=True,capture_output=True)
+    from PIL import Image
+    with zipfile.ZipFile(archive) as z:
+        meta=json.loads(z.read("manifest.json"))
+        if meta["frames"]<index+count:raise ValueError("Control archive does not cover requested clip")
+        for i in range(count):
+            if jobs.read(job["id"]).get("stopRequested"):raise RuntimeError("Clip stopped")
+            with Image.open(folder/f"{i:06d}.png") as im: im.verify()
+            src=index+i
+            pose=json.loads(z.read(f"pose/{src:06d}.json"))
+            if (pose["frame"],pose["width"],pose["height"])!=(src,meta["width"],meta["height"]):raise ValueError("Pose frame identity mismatch")
+            for kind in ("depth","pose"):
+                content=z.read(f"{kind}/{src:06d}.png")
+                with Image.open(io.BytesIO(content)) as im:
+                    if im.size!=(meta["width"],meta["height"]):raise ValueError("Unaligned control frame")
+                    im.verify()
+                (folder/f"{i:06d}.{kind}.png").write_bytes(content)
+    (folder/"prepared.json").write_text(json.dumps(dict(frames=count,startFrame=start)))
+
+def transform(jobs,job,adapter):
+    from mflux_jobs import executable,model_snapshot,run_child
+    path=jobs.folder(job["id"])
+    prepare(jobs,job)
+    python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
+    args=[str(python),str(Path(__file__).with_name("mflux_video_transform.py")),str(path),str(model_snapshot())]
+    if adapter:args.append(str(adapter))
+    run_child(jobs,job,args,path)
+    result=path/"generated"
+    if job["frames"]==1:raise ValueError("Video clip needs at least two frames")
+    master,poster=studio.encode(result,dict(frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"]))
+    return master,poster
+
+def publish(jobs,job):
+    path=jobs.folder(job["id"]);key=job["id"]
+    master=roll.gallery(jobs.data)/(key+".mp4");poster=roll.gallery(jobs.data)/(key+".poster.jpg")
+    for src,dest in ((path/"generated/movie.mp4",master),(path/"generated/poster.jpg",poster)):
+        if not dest.exists():
+            tmp=dest.with_suffix(dest.suffix+".tmp");shutil.copyfile(src,tmp);tmp.replace(dest)
+    recipe=dict(kind="video",lens=job["lens"],frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"],variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],sourceFrameStart=job["startFrame"],model=job["model"],lora=job.get("lora"),controlsUsed=["depth","pose"],generationPrompt=job["prompt"],checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],temporalStrength=job["temporalStrength"])
+    with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
+        db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
+        db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,?,0)",(key,job["created"],json.dumps(recipe),"ready",job["frames"]))
+    jobs.change(key,status="complete",stage="Photorealistic clip saved as a new camera-roll video",stepsCompleted=job["frames"],resultId=key)

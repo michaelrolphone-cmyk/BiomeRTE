@@ -17,8 +17,8 @@ class Element {
  pause(){}load(){}click(){this.onclick?.()}
 }
 const ids={};
-for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength'])ids[name]=new Element(name);
-ids['media-depth-strength'].value='0.8';ids['media-pose-strength'].value='0.8';globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
+for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength','media-video-test','media-video-source','media-video-start','media-video-count','media-video-temporal','media-video-summary'])ids[name]=new Element(name);
+ids['media-video-source'].options=[{},{}];ids['media-video-temporal'].value='0.35';ids['media-depth-strength'].value='0.8';ids['media-pose-strength'].value='0.8';globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
 globalThis.window={addEventListener:()=>{},confirm:()=>true};
 globalThis.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){this.cb([{target:el,isIntersecting:true}])}unobserve(){}disconnect(){}};
 globalThis.setTimeout=()=>1;globalThis.clearTimeout=()=>{};
@@ -63,3 +63,14 @@ const custom=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1)
 assert.equal(custom.promptText,'Neutral custom prompt, exactly.');assert.equal(custom.includeTrigger,false);assert.equal(custom.useControls,true);assert.equal(custom.depthStrength,.8);
 await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
 console.log('PASS source selection, checkpoint tests, editable exact prompt and delete receipt');
+
+item.transformJobs=[];item.kind='video';item.frames=96;item.fps=24;item.preRender=false;item.videoOptions={raw:true,rendered:true};gallery.open(id);await wait(10);
+assert.equal(ids['media-video-test'].hidden,false);assert.equal(ids['media-transform'].textContent,'Test ray-traced video clip');
+ids['media-video-source'].value='raw';ids['media-video-source'].oninput();ids['media-video-start'].value='10';ids['media-video-count'].value='12';ids['media-video-count'].oninput();
+assert.equal(ids['media-transform'].textContent,'Test unrendered video clip');
+await ids['media-transform'].onclick();
+const clip=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
+assert.equal(clip.variant,'raw');assert.equal(clip.startFrame,10);assert.equal(clip.frameCount,12);assert.equal(clip.useControls,true);assert.equal(clip.temporalStrength,.35);
+ids['media-video-source'].value='rendered';ids['media-video-source'].oninput();await ids['media-transform'].onclick();
+assert.equal(JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body).variant,'rendered');
+console.log('PASS both video sources, selected frame interval, pose/depth and temporal guidance');

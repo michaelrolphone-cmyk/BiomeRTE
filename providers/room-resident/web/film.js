@@ -5,6 +5,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from './body.js';
 import {buildBedroom} from './bedroom.js';
 import {setLens} from './optics.js';
+import {captureViewBuffers} from './view_capture.js';
 
 async function loadCast(body,room,job,load) {
   const digest=job.portraitDigest;
@@ -372,7 +373,9 @@ export async function createStudio(job,load){
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(83,aspect,.012,35);
   // Earlier shutter recipes predate the stepladder, brush and removable
   // drawers. Recreate their recorded room even after a live upgrade.
-  const room=buildBedroom(scene,{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects});
+  const renderer=job.rawReplay?new T.WebGLRenderer({antialias:false,alpha:false}):null;
+  if(renderer)scene.background=new T.Color(0x35292a);
+  const room=buildBedroom(scene,renderer||{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects});
   const body=buildBody(scene);
   await loadCast(body,room,job,load);
   if(job.timeline && job.timeline.length!==job.frames)throw Error('Incomplete recorded timeline');
@@ -401,7 +404,12 @@ export async function createStudio(job,load){
         const points=job.controlData?body.posePoints():null;
         const pose=points?projectPose(points,camera,job.width,job.height):null;
         const reflections=points?projectReflections(points,camera,cast.parts.filter(p=>p.mesh.isReflector).map(p=>p.mesh),job.width,job.height):null;
-        const blob=await encode(index,camera,focus,cast,job.lens,pose,reflections);
+        let blob;
+        if(job.rawReplay){
+          if(index<job.rawStart)blob=new Blob([]);
+          else{const packet=await captureViewBuffers(renderer,scene,camera,job.width,job.height,paint=>paint());
+            blob=new Blob([JSON.stringify({...packet,geometry:{pose,reflectedPoses:reflections,camera:{lens:job.lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,near:camera.near,far:camera.far,focus}}})],{type:'application/json'});}
+        }else blob=await encode(index,camera,focus,cast,job.lens,pose,reflections);
         next++;
         return blob;
       } finally {busy=false}

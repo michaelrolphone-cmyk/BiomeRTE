@@ -129,6 +129,70 @@ class PhotoJobs(Jobs):
             item["transformJobs"]=source_jobs.get(item["id"],[])
         return items
 
+    def video_options(self,db,item):
+        import video_transform as video
+        return video.options(self.data,item,db)
+
+    def describe(self,job):
+        result=super().describe(job)
+        if result.get("transformKind")=="video":
+            folder=self.folder(result["id"])/"generated"
+            result["stepsCompleted"]=sum(1 for f in folder.glob("??????.png") if f.stem.isdigit())
+        return result
+
+    def queue_video(self,db,source_id,spec):
+        import video_transform as video
+        key=check_id(spec.get("requestId"));source_id=check_id(source_id)
+        item=roll.items(db,source_id)
+        if not item or item["kind"]!="video":raise ValueError("Choose a camera-roll video")
+        variant=spec.get("variant");options=self.video_options(db,item)
+        if variant not in ("raw","rendered") or not options.get(variant):raise ValueError("That video source lacks the recording or aligned controls")
+        start=spec.get("startFrame",0);count=spec.get("frameCount",item["frames"])
+        if type(start)!=int or type(count)!=int or start<0 or count<2 or start+count>item["frames"]:raise ValueError("Select at least two frames within the original clip")
+        lora=spec.get("lora") or None; checkpoint_train=spec.get("checkpointTrain") or None
+        if lora:check_id(lora)
+        if checkpoint_train:check_id(checkpoint_train)
+        checkpoint_now=spec.get("checkpointNow",False)
+        if type(checkpoint_now)!=bool or (checkpoint_now and not checkpoint_train) or (lora and checkpoint_train):raise ValueError("Choose one model adapter")
+        settings=self.prompt_settings()
+        prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
+        if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
+        depth=spec.get("depthStrength",.8);pose=spec.get("poseStrength",.8);temporal=spec.get("temporalStrength",.35)
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth,pose,temporal)) or not 0<=temporal<=1:raise ValueError("Invalid depth, pose or temporal blend")
+        if spec.get("useControls",True) is not True:raise ValueError("Video comparison requires matched depth and pose")
+        trainer=Jobs(self.data);trigger="";target=None
+        if lora:trainer.adapter(lora);trigger=trainer.read(lora).get("trigger","")
+        if checkpoint_train:
+            chosen=next((x for x in self.checkpoint_options() if x["id"]==checkpoint_train),None)
+            if not chosen:raise ValueError("Training checkpoint is unavailable")
+            target=chosen["savedSteps"] if checkpoint_now else chosen["targetSteps"]
+            if not target:raise ValueError("No saved checkpoint available")
+            trigger=chosen["trigger"]
+        executable("mflux-generate-z-image-turbo");model_snapshot()
+        ratio=item["width"]/item["height"];width,height=(576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
+        now=time.time()
+        spec_fields=dict(transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,promptText=prompt_text,includeTrigger=include_trigger,useControls=True,depthStrength=depth,poseStrength=pose,temporalStrength=temporal)
+        with self.lock():
+            path=self.jobs/key
+            if path.exists():
+                job=self._read(self.folder(key))
+                if any(job.get(k)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
+                return job
+            for job in self._records():
+                if job["status"] in ACTIVE and all(job.get(k)==v for k,v in spec_fields.items()):return job
+            path.mkdir(mode=0o700)
+            try:
+                plan=db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0]
+                (path/"recording.json").write_text(plan)
+                if variant=="rendered":
+                    for src,name in ((roll.path(self.data,item),"original.mp4"),(roll.control_path(self.data,item),"original.controls.zip")):
+                        os.link(src,path/name)
+                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,created=now,updated=now,status="queued",stage="Queued for guided video comparison",error="",stopRequested=False)
+                atomic_json(path/"manifest.json",job)
+            except BaseException:
+                shutil.rmtree(path);raise
+        self.ensure_worker();return job
+
     def queue_photo(self,db,source_id,spec):
         from PIL import Image
         key=check_id(spec.get("requestId"));source_id=check_id(source_id)
@@ -267,6 +331,9 @@ def render_result(jobs,job):
     if job.get("checkpointTrain"):adapter=path/"checkpoint-adapter.safetensors"
     elif job.get("lora"):adapter=Jobs(jobs.data).adapter(job["lora"])
     else:adapter=None
+    if job.get("transformKind")=="video":
+        import video_transform
+        video_transform.transform(jobs,job,adapter);return
     if job.get("useControls"):
         if not control_weights_ready(jobs.data):raise ValueError("Union ControlNet model weights not installed")
         python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
@@ -287,6 +354,9 @@ def render_result(jobs,job):
     run_child(jobs,job,args,path)
 
 def publish(jobs,job):
+    if job.get("transformKind")=="video":
+        import video_transform
+        return video_transform.publish(jobs,job)
     from PIL import Image
     key=job["id"];path=jobs.folder(key);source=path/"result.png"
     master=roll.gallery(jobs.data)/(key+".jpg");poster=roll.gallery(jobs.data)/(key+".poster.jpg")
@@ -325,7 +395,7 @@ def worker(data,mode="normal"):
             key=job["id"];path=jobs.folder(key)
             try:
                 if job.get("stopRequested"):raise Stopped()
-                if not (path/"result.png").is_file():
+                if not (path/("generated/movie.mp4" if job.get("transformKind")=="video" else "result.png")).is_file():
                     while job.get("useControls") and not control_weights_ready(jobs.data):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
                         root=jobs.data.parent/"controlnet-install"
@@ -347,13 +417,13 @@ def worker(data,mode="normal"):
                     os.environ["HF_HUB_OFFLINE"]="1"
                     with ModelRuntime().slot("image",progress=progress):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
-                        jobs.change(key,status="running",stage="MFLUX converting the selected photo")
+                        jobs.change(key,status="running",stage="MFLUX converting the selected clip" if job.get("transformKind")=="video" else "MFLUX converting the selected photo")
                         render_result(jobs,job)
                 publish(jobs,job)
             except Stopped:
-                jobs.change(key,status="stopped",stage="Transform stopped; original photo kept")
+                jobs.change(key,status="stopped",stage="Transform stopped; original capture kept")
             except Exception as e:
-                jobs.change(key,status="failed",stage="Transform failed; original photo kept",error=f"{type(e).__name__}: {e}")
+                jobs.change(key,status="failed",stage="Transform failed; original capture kept",error=f"{type(e).__name__}: {e}")
             finally:
                 if job.get("checkpointTrain"):
                     trainer=Jobs(jobs.data)

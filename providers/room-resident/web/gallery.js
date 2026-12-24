@@ -60,6 +60,7 @@ export function mountGallery(api){
   const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
   const inferenceControls=$('media-inference-controls'),useControls=$('media-use-controls'),controlStatus=$('media-control-status'),depthStrength=$('media-depth-strength'),poseStrength=$('media-pose-strength');
   const prioritizeButton=$('media-prioritize');
+  const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoStart=$('media-video-start'),videoCount=$('media-video-count'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -352,19 +353,31 @@ export function mountGallery(api){
   }
 
   function showTransform(view,item){
-    const raw=view.variant==='raw',eligible=item.kind==='photo'&&(raw?(item.preRender||item.rawOnly):item.status==='ready');
+    const isVideo=item.kind==='video',vopt=item.videoOptions||{},hasVideo=isVideo&&(vopt.raw||vopt.rendered);
+    if(videoTest){
+      videoTest.hidden=!hasVideo;
+      if(hasVideo){
+        videoSource.options[0].disabled=!vopt.raw;videoSource.options[1].disabled=!vopt.rendered;
+        if(!view.videoInitialized){view.videoInitialized=true;videoSource.value=vopt.rendered?'rendered':'raw';videoStart.value='0';videoCount.value=String(Math.min(item.frames,item.fps));}
+        if(!vopt[videoSource.value])videoSource.value=vopt.raw?'raw':'rendered';
+        videoStart.max=String(item.frames-2);videoCount.max=String(item.frames-Number(videoStart.value));
+        videoSummary.textContent=(Number(videoCount.value)/item.fps).toFixed(2)+' s · '+item.fps+' fps · '+item.frames+' source frames. Inference runs once per selected frame.';
+      }
+    }
+    const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?(item.preRender||item.rawOnly):item.status==='ready');
     transform.hidden=loraLabel.hidden=!eligible;
-    transform.textContent=raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo';
+    transform.textContent=isVideo?(raw?'Test unrendered video clip':'Test ray-traced video clip'):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(inferenceControls){
-      inferenceControls.hidden=!eligible;const option=item.controlOptions||{available:false};
+      inferenceControls.hidden=!eligible;const option=isVideo?{available:hasVideo,weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions||{available:false};
       if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=option.available}
-      useControls.disabled=!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
+      if(isVideo)useControls.checked=hasVideo;useControls.disabled=isVideo||!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
       controlStatus.textContent=option.available?(option.faceCount?'Aligned depth + body pose + '+option.faceCount+' facial landmarks.':'Aligned depth + body pose; this older capture has no dense facial geometry.')+(option.weightsReady?'':' Union weights are installing; guided requests wait.'): 'No aligned pose/depth on this capture. RGB-only.';
+      if(isVideo&&hasVideo)controlStatus.textContent='Frame-matched depth and pose, including available facial landmarks. Temporal guidance follows motion between frames.';
       if(item.controlsUsed?.length)controlStatus.textContent+=' This result used '+item.controlsUsed.join(' and ')+' controls.';
       view.controlOption=option;
     }
-    if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent='';return}
+    if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent=isVideo&&item.variant!=='photorealistic'?'No recorded timeline or completed aligned depth/pose archive is available for this video yet.':'';return}
     if(promptText&&!view.promptInitialized){
       view.promptInitialized=true;promptText.value=item.imagePrompt?.text??'Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail.';
       promptTrigger.checked=item.imagePrompt?.includeTrigger??true;promptStatus.textContent='';
@@ -372,7 +385,7 @@ export function mountGallery(api){
     if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?'Prompt used to create this photo: '+item.generationPrompt:''}
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
     if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
-    const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===view.variant);
+    const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===variant);
     const activeJob=jobs.find(transforming),latest=activeJob||jobs[0];
     transform.disabled=!!activeJob||!!view.requesting;
     const checkpoint=(item.checkpointOptions||[]).find(x=>x.active)||(item.checkpointOptions||[])[0];
@@ -383,9 +396,9 @@ export function mountGallery(api){
     transformResult.onclick=()=>{if(latest?.resultId)open(latest.resultId)};
     if(view.requesting)return;
     if(latest){
-      transformStatus.textContent=latest.stage+(latest.checkpointSteps?' · checkpoint '+latest.checkpointSteps:'')+(latest.status==='running'?' · '+(latest.stepsCompleted||0)+'/'+latest.totalSteps+' steps':'')+(latest.error?' · '+latest.error:'');
+      transformStatus.textContent=latest.stage+(latest.checkpointSteps?' · checkpoint '+latest.checkpointSteps:'')+(latest.status==='running'?' · '+(latest.stepsCompleted||0)+'/'+latest.totalSteps+(isVideo?' frames':' steps'):'')+(latest.error?' · '+latest.error:'');
     }else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
-    else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original photos stay unchanged.':'Test only: fixed model, seed and strength. Original photos stay unchanged.';
+    else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original captures stay unchanged.':'Test only: fixed model, seed and strength. Original captures stay unchanged.';
   }
   function updatePromptPreview(){
     if(!promptPreview||!session)return;
@@ -415,15 +428,18 @@ export function mountGallery(api){
     const selected=checkpointTrain?null:lora.value;
     const custom=promptText?{promptText:promptText.value,includeTrigger:promptTrigger.checked}:{};
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
-    const signature=JSON.stringify({selected,checkpointTrain,now,...custom});
+    const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;
+    if(isVideo)Object.assign(custom,{useControls:true,startFrame:Number(videoStart.value),frameCount:Number(videoCount.value),temporalStrength:Number(videoTemporal.value)});
+    const signature=JSON.stringify({selected,checkpointTrain,now,variant,...custom});
     if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
     try{
-      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null,checkpointTrain,checkpointNow:now,...custom})})).json();
+      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant,lora:view.transformRequest.lora||null,checkpointTrain,checkpointNow:now,...custom})})).json();
       if(session!==view)return;
       view.transformRequest=null;view.requesting=false;transformStatus.textContent='Test accepted: '+result.stage;await inspect(view);
     }catch(e){if(session===view)transformStatus.textContent='Request not confirmed. Retry to reuse this receipt. '+e.message}
     finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=checkpointTest.disabled=checkpointNow.disabled=false}}
   }
+  if(videoTest)for(const el of [videoSource,videoStart,videoCount,videoTemporal])el.oninput=()=>{if(session?.item)showTransform(session,session.item)};
   transform.onclick=()=>submitTransform();
   checkpointTest.onclick=()=>{if(session?.checkpointOption) return submitTransform(session.checkpointOption.id)};
   checkpointNow.onclick=()=>{if(session?.checkpointOption?.savedSteps) return submitTransform(session.checkpointOption.id,true)};
@@ -439,7 +455,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(videoTest)videoTest.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';

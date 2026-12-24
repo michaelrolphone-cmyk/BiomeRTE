@@ -42,11 +42,11 @@ try{
  const {createStudio}=await import('/film.js');
  const job=await (await api('/job')).json();
  const scene=await createStudio(job,async path=>(await api(path)).arrayBuffer());
- for(let i=0;i<job.frames;i++){
+ for(let i=0;i<(job.rawEnd??job.frames);i++){
   while((await api('/capacity')).status===202)await new Promise(r=>setTimeout(r,500));
   await api('/frame/'+i,{method:'POST',body:await scene.frame(i)});
  }
-}catch(e){await api('/failed',{method:'POST',body:'failure'})}
+}catch(e){console.error('Studio replay failed:',e);await api('/failed',{method:'POST',body:'failure'})}
 </script>"""
 
 class FrameFeed(BaseHTTPRequestHandler):
@@ -75,7 +75,7 @@ class FrameFeed(BaseHTTPRequestHandler):
         if self.headers.get('Host')!='127.0.0.1:'+str(s.server_port):return self.reply(403)
         if self.command=='GET':
             if p=='/':return self.reply(200,PAGE,'text/html')
-            if p in ('/film.js','/optics.js','/bedroom.js','/body.js','/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js'):
+            if p in ('/film.js','/optics.js','/bedroom.js','/body.js','/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/view_capture.js'):
                 return self.static(HERE/'web',p[1:])
             if re.fullmatch(r'/three/[a-zA-Z0-9._/-]+\.js',p):
                 return self.static(HERE/'node_modules'/'three',p[7:])
@@ -110,8 +110,8 @@ class FrameFeed(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def feed(folder,plan,models):
-    with ThreadingHTTPServer(('127.0.0.1',0),FrameFeed) as server:
+def feed(folder,plan,models,handler=FrameFeed):
+    with ThreadingHTTPServer(('127.0.0.1',0),handler) as server:
         server.key=secrets.token_urlsafe(32)
         server.index=0
         server.failed=threading.Event()
