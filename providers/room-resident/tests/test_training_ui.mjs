@@ -22,6 +22,7 @@ function response(body){return {json:async()=>structuredClone(body),blob:async()
 async function api(path,opts){
  if(path==='/api/training')return response(state);
  if(path.includes('/preview/')){fetches.push(path);return response({})}
+ if(path.includes('/context/')){const context=JSON.parse(opts.body).context;state.sources[0].captionContext=context;return response({context})}
  if(path.includes('/frame/')){const index=Number(path.split('/').at(-1)),patch=JSON.parse(opts.body);requests.push({index,patch});return new Promise(resolve=>pending.push(()=>{Object.assign(state.sources[0].frames[index],patch);resolve(response(state.sources[0].frames[index]))}))}
  throw Error(path)
 }
@@ -47,4 +48,6 @@ ids['#training-refresh'].onclick();await wait(5);
 assert.equal(list.walk().filter(x=>x.className==='training-frame')[0],cards[0]);
 assert.equal(cards[2].querySelector('textarea').value,'new generated caption');
 assert.equal(fetches.filter(p=>p.endsWith('/2')).length,1);
+const contextField=list.walk().find(x=>x.className==='training-context');contextField.value='A neutral test scene';contextField.oninput();await contextField.onchange();assert.equal(state.sources[0].captionContext,'A neutral test scene');
+const clear=cards[2].walk().find(x=>x.textContent==='Clear caption');clear.onclick();assert.equal(cards[2].querySelector('textarea').value,'');await wait(5);pending.shift()();await wait(5);assert.equal(state.sources[0].frames[2].caption,'');
 console.log('PASS rapid independent rotations, immediate CSS, coalesced saves, in-place caption progress, untouched previews');

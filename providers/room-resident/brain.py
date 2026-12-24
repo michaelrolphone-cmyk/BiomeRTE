@@ -2891,7 +2891,9 @@ def loop(service):
     config=dict(read_config(service.data),shared_resident_inference=True)
     capacity=resident_parallel_capacity(config)
     from thought_budget import SharedContext,STARTING
-    service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop)
+    caption_priority=getattr(getattr(service,'training',None),'priority',None)
+    prioritize=(caption_priority.is_set if caption_priority is not None else lambda:False)
+    service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop,prioritize)
     slots=[dict(slot=i+1,status='idle',depth=('quick','reflect','critical','deep')[min(i,3)]) for i in range(capacity)]
     def publish_threads():
         service.brain['threads']=copy.deepcopy(slots)
@@ -3042,6 +3044,10 @@ def loop(service):
             now=time.time()
             with world.lock,world.db:
                 if world.s['paused']:continue
+                if prioritize():
+                    service.brain.update(status='caption priority',captionPriority=True,activeInferences=len(running))
+                    continue
+                service.brain['captionPriority']=False
                 comfort_turn(service,now)
                 g=world.s.get('purpose') or {};t=world.s.get('phoneTask') or {}
                 received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))

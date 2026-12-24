@@ -1,5 +1,5 @@
 """A silent synthetic video through TLS LAN and signed away handler."""
-import asyncio,base64,hashlib,hmac,http.client,importlib.util,json,subprocess,time,uuid
+import asyncio,base64,hashlib,hmac,http.client,importlib.util,json,subprocess,time,uuid,threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -98,20 +98,28 @@ class TrainingTransport(unittest.TestCase):
             status,preview=route('GET',f"/api/training/preview/{source}/{third}")
             self.assertEqual(status,200)
             self.assertEqual(Image.open(io.BytesIO(preview)).size,(240,320))
-            calls=[]
-            def captioner(service,image):
-                calls.append(Image.open(io.BytesIO(image)).size)
+            calls=[];entered=threading.Event();release=threading.Event()
+            def captioner(service,image,context):
+                calls.append((Image.open(io.BytesIO(image)).size,context));entered.set();release.wait(8)
                 return 'upright colorful test bars'
+            context='The color bars are a calibration target.'
+            self.assertEqual(post(route,f'/api/training/context/{source}',{'context':context})['context'],context)
+            self.assertEqual(lan_call('POST',f'/api/training/context/{source}',b'{}',role='coach')[0],401)
             with patch('training_caption.describe',side_effect=captioner):
                 job=post(route,f'/api/training/describe/{source}',{})
-                self.assertEqual(job['total'],1)
+                self.assertEqual(job['total'],1);self.assertTrue(entered.wait(8))
+                self.assertTrue(post(route,f'/api/training/caption-priority/{source}',{'enabled':True})['priority'])
+                self.assertEqual(post(route,f'/api/training/caption-control/{source}',{'paused':True})['status'],'paused')
+                self.assertEqual(post(route,f'/api/training/caption-control/{source}',{'paused':False})['status'],'running')
+                self.assertEqual(lan_call('POST',f'/api/training/caption-priority/{source}',b'{}',role='coach')[0],401)
+                release.set()
                 deadline=time.monotonic()+15
                 while time.monotonic()<deadline:
                     current=next(j for j in json.loads(route('GET','/api/training')[1])['sources'] if j['id']==source)
                     if current['captionJob']['status']=='complete':break
                     time.sleep(.05)
                 self.assertEqual(current['captionJob']['completed'],1,current)
-                self.assertEqual(calls,[(240,320)])
+                self.assertEqual(calls,[((240,320),context)])
                 self.assertEqual(current['frames'][0]['caption'],'')
                 self.assertEqual(current['frames'][1]['caption'],'blue test pattern')
                 self.assertEqual(current['frames'][2]['caption'],'upright colorful test bars')

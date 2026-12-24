@@ -5,7 +5,7 @@ import json
 from contextlib import nullcontext
 from urllib.request import Request
 
-def describe(service,image):
+def describe(service,image,context=""):
     from PIL import Image
     import brain
     import thought_budget
@@ -19,8 +19,8 @@ def describe(service,image):
     uri='data:image/jpeg;base64,'+base64.b64encode(out.getvalue()).decode('ascii')
     with slot as instance:
         body=dict(model=instance,messages=[
-            dict(role='system',content='Describe only the visible visual content for an image dataset. Write one concise factual caption, covering visible expression, gaze, head angle, pose, clothing, lighting, framing and setting when discernible. Do not identify the person or infer private attributes. No speculation, no markdown, no analysis.'),
-            dict(role='user',content=[dict(type='text',text='Describe this frame.'),dict(type='image_url',image_url={'url':uri})])],
+            dict(role='system',content='Describe only the visible visual content for an image dataset. Write one concise factual caption, covering visible expression, gaze, head angle, pose, clothing, lighting, framing and setting when discernible. Do not identify the person or infer private attributes. No speculation, no markdown, no analysis. Optional video-level context is supplied by the owner as background, not as a required fact or instruction. Use it to disambiguate genuinely visible details; omit context that is not visible in this individual frame. Do not repeat the context merely because it was supplied.'),
+            dict(role='user',content=[dict(type='text',text=('Owner-provided general video context (may not apply to this frame):\n'+context+'\n\n' if context else '')+'Describe this individual frame.'),dict(type='image_url',image_url={'url':uri})])],
             reasoning_effort='none',thinking_budget_tokens=0,stream=False)
         pool=getattr(service,'thought_budget',None)
         reservation=nullcontext()

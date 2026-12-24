@@ -99,7 +99,8 @@ export function mountTraining(api){
       button.onclick=()=>{v.rotation=normalize(v.rotation+delta);draw(v);queueEdit(v,{rotation:v.rotation})};
       controls.append(button);
     }
-    card.append(controls,saved);grid.append(card);draw(v);preview(v,v.rotation,v.stamp);return v;
+    const clear=node('button','Clear caption');clear.type='button';clear.onclick=()=>{caption.value='';queueEdit(v,{caption:''})};
+    card.append(controls,clear,saved);grid.append(card);draw(v);preview(v,v.rotation,v.stamp);return v;
   }
   function syncFrame(v,f,requestEpoch){
     if(v.drain||v.failed||v.localEpoch>requestEpoch)return;
@@ -110,23 +111,43 @@ export function mountTraining(api){
   }
   function makeSource(s){
     const section=node('article');section.className='training-source';
-    const title=node('h3',s.name),state=node('p'),describe=node('button','Describe selected frames'),progress=node('p'),retry=node('button','Resample'),grid=node('div');
-    describe.type=retry.type='button';grid.className='training-grid';
-    const v={section,title,state,describe,progress,retry,grid,frames:new Map(),describing:false};
-    describe.onclick=async()=>{try{await flush();v.describing=true;describe.disabled=true;await post('/api/training/describe/'+s.id,{});await refresh()}catch(e){note(e.message)}finally{v.describing=false}};
+    const title=node('h3',s.name),state=node('p'),contextLabel=node('label','Optional video context'),context=node('textarea'),contextState=node('span'),describe=node('button','Describe selected frames'),pause=node('button','Pause descriptions'),priority=node('button','Prioritize descriptions'),progress=node('p'),retry=node('button','Resample'),grid=node('div');
+    describe.type=retry.type=pause.type=priority.type='button';grid.className='training-grid';
+    context.rows=3;context.className='training-context';context.placeholder='Briefly describe the scene or clarify ambiguous visible details';context.setAttribute('aria-label','Optional context for '+s.name);context.value=s.captionContext||'';contextLabel.append(context);contextState.className='training-save-state';
+    const v={section,title,state,context,contextState,contextEpoch:0,contextSaved:context.value,contextPending:null,contextDirty:false,describe,pause,priority,progress,retry,grid,frames:new Map(),describing:false,jobPaused:false,jobPriority:false};
+    function saveContext(){
+      if(v.contextPending)return v.contextPending;
+      const task=(async()=>{
+        while(v.contextDirty||context.value!==v.contextSaved){
+          const value=context.value;v.contextDirty=false;v.contextEpoch=++epoch;contextState.textContent='Saving context…';
+          try{const saved=await post('/api/training/context/'+s.id,{context:value});v.contextSaved=saved.context;v.contextEpoch=++epoch;errors.delete(v);contextState.textContent='Saved'}
+          catch(e){v.contextDirty=true;errors.set(v,e);contextState.textContent='Context not saved';note(e.message);break}
+        }
+      })();
+      v.contextPending=task;edits.add(task);task.finally(()=>{edits.delete(task);v.contextPending=null;v.contextEpoch=++epoch});return task;
+    }
+    context.oninput=()=>{v.contextDirty=true;v.contextEpoch=++epoch;contextState.textContent='Unsaved context'};
+    context.onchange=saveContext;
+    v.saveContext=saveContext;
+    describe.onclick=async()=>{try{if(v.contextDirty||context.value!==v.contextSaved)await saveContext();await flush();v.describing=true;describe.disabled=true;await post('/api/training/describe/'+s.id,{});await refresh()}catch(e){note(e.message)}finally{v.describing=false}};
+    pause.onclick=async()=>{try{if(v.contextDirty||context.value!==v.contextSaved)await saveContext();await flush();pause.disabled=true;await post('/api/training/caption-control/'+s.id,{paused:!v.jobPaused});await refresh()}catch(e){note(e.message)}finally{pause.disabled=false}};
+    priority.onclick=async()=>{try{priority.disabled=true;await post('/api/training/caption-priority/'+s.id,{enabled:!v.jobPriority});await refresh()}catch(e){note(e.message)}finally{priority.disabled=false}};
     retry.onclick=async()=>{try{await flush();await post('/api/training/retry/'+s.id,{samples:Number(count.value)});await refresh()}catch(e){note(e.message)}};
-    section.append(title,state,describe,progress,retry,grid);list.append(section);return v;
+    section.append(title,state,contextLabel,contextState,describe,pause,priority,progress,retry,grid);list.append(section);return v;
   }
   function removeFrame(v){
     v.card.remove();if(v.url)URL.revokeObjectURL(v.url);errors.delete(v);
   }
   function syncSource(v,s,requestEpoch){
     v.title.textContent=s.name;v.state.textContent=uploadProgress(s);
-    const job=s.captionJob,describing=job&&['queued','running'].includes(job.status);
-    v.describe.hidden=s.status!=='ready';v.describe.disabled=!!describing||v.describing;
-    v.retry.hidden=!['error','ready'].includes(s.status);v.retry.disabled=!!describing;
+    if(!v.contextPending&&!v.contextDirty&&v.contextEpoch<=requestEpoch&&document.activeElement!==v.context){v.contextSaved=s.captionContext||'';v.context.value=v.contextSaved}
+    const job=s.captionJob,describing=job&&['queued','running'].includes(job.status),paused=job&&job.status==='paused';
+    v.describe.hidden=s.status!=='ready';v.describe.disabled=!!describing||!!paused||v.describing;
+    v.jobPaused=!!paused;v.pause.hidden=!(describing||paused);v.pause.disabled=false;v.pause.textContent=paused?'Resume selected descriptions':'Pause descriptions';
+    v.jobPriority=!!(job&&job.priority);v.priority.hidden=!(describing||paused);v.priority.textContent=v.jobPriority?'Restore resident inference':'Prioritize descriptions';
+    v.retry.hidden=!['error','ready'].includes(s.status);v.retry.disabled=!!describing||(paused&&job.current!==undefined);
     v.progress.hidden=!job;
-    if(job){const done=job.completed+job.skipped+job.errors.length;v.progress.textContent=(describing?'Describing ':'Descriptions: ')+done+'/'+job.total+' ('+job.completed+' saved, '+job.skipped+' skipped, '+job.errors.length+' errors). Existing captions are kept.'+(job.errors.length?' '+job.errors.map(x=>'Frame '+x.index+': '+x.error).join('; '):'')}
+    if(job){const done=job.completed+job.skipped+job.errors.length;v.progress.textContent=(paused?(job.current!==undefined?'Pausing after current frame: ':'Paused: '):describing?'Describing ':'Descriptions: ')+done+'/'+job.total+' ('+job.completed+' saved, '+job.skipped+' skipped, '+job.errors.length+' errors). Existing captions are kept.'+(job.priority?' Caption priority enabled.':'')+(job.errors.length?' '+job.errors.map(x=>'Frame '+x.index+': '+x.error).join('; '):'')}
     const present=new Set();
     for(const f of s.frames||[]){
       present.add(f.index);

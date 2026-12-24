@@ -40,6 +40,10 @@ class TrainingLibrary:
         self.worker=None
         self.captioner=captioner
         self.caption_worker=None
+        self.priority=threading.Event()
+        self._priority_sources=set()
+        for path,record in self._records():self._update_priority(path,record)
+        self._recover_caption_jobs()
         self._start_worker()
         self._start_caption_worker()
 
@@ -52,8 +56,17 @@ class TrainingLibrary:
     def _read(self,path):
         return json.loads((path/'manifest.json').read_text())
 
+    def _update_priority(self,path,record):
+        job=record.get('captionJob') or {}
+        active=job.get('priority',False) and (job.get('status') in ('queued','running') or job.get('current') is not None)
+        if active:self._priority_sources.add(path.name)
+        else:self._priority_sources.discard(path.name)
+        if self._priority_sources:self.priority.set()
+        else:self.priority.clear()
+
     def _write(self,path,record):
         write_json(path/'manifest.json',record)
+        self._update_priority(path,record)
 
     def _records(self):
         return [(p,self._read(p)) for p in sorted(self.sources.iterdir())
@@ -121,7 +134,7 @@ class TrainingLibrary:
         with self.lock:
             p=self._folder(key); rec=self._read(p)
             if rec['status'] not in ('error','ready'): raise ValueError('Wait for upload or sampling to complete')
-            if (rec.get('captionJob') or {}).get('status') in ('queued','running'):
+            if (rec.get('captionJob') or {}).get('status') in ('queued','running') or (rec.get('captionJob') or {}).get('current') is not None:
                 raise ValueError('Captioning is using these sampled frames')
             rec.pop('captionJob',None)
             rec.update(samples=count,status='queued',error=None)
@@ -213,6 +226,14 @@ class TrainingLibrary:
             if 'selected' in spec:
                 if type(spec['selected'])!=bool: raise ValueError('Invalid selection')
                 frame['selected']=spec['selected']
+                if not frame['selected']:
+                    job=r.get('captionJob') or {}
+                    if job.get('status') in ('queued','running','paused'):
+                        pending=job.get('pending',[])
+                        remaining=[item for item in pending if item['index']!=index]
+                        job['skipped']+=len(pending)-len(remaining)
+                        job['pending']=remaining
+                        if not remaining and job.get('current') is None:job['status']='complete'
             if 'rotation' in spec:
                 angle=spec['rotation']
                 if type(angle)!=int or angle%90: raise ValueError('Rotation must use 90-degree increments')
@@ -232,13 +253,21 @@ class TrainingLibrary:
             im.rotate(-rotation,expand=True).convert('RGB').save(output,format='JPEG',quality=95)
             return output.getvalue()
 
+    def context(self,key,spec):
+        text=spec.get('context')
+        if not isinstance(text,str):raise ValueError('Video context must be text')
+        with self.lock:
+            path=self._folder(key);record=self._read(path)
+            record['captionContext']=text;self._write(path,record)
+            return {'context':text}
+
     def describe(self,key):
         if self.captioner is None:raise ValueError('Local vision captioning is unavailable')
         with self.lock:
             path=self._folder(key);r=self._read(path)
             if r['status']!='ready':raise ValueError('Sampling not complete')
             job=r.get('captionJob') or {}
-            if job.get('status') in ('queued','running'):
+            if job.get('status') in ('queued','running','paused'):
                 return job
             # A deliberate owner click snapshots the selected empty captions.
             # Later deselection, manual editing or rotation invalidates only
@@ -250,6 +279,50 @@ class TrainingLibrary:
             r['captionJob']=job;self._write(path,r);self._start_caption_worker()
             return job
 
+    def caption_priority(self,key,spec):
+        enabled=spec.get('enabled')
+        if type(enabled)!=bool:raise ValueError('Specify caption priority')
+        with self.lock:
+            path=self._folder(key);r=self._read(path);job=r.get('captionJob') or {}
+            if job.get('status') not in ('queued','running','paused'):raise ValueError('No unfinished caption batch')
+            job['priority']=enabled;self._write(path,r)
+            return job
+
+    def caption_control(self,key,spec):
+        paused=spec.get('paused')
+        if type(paused)!=bool:raise ValueError('Specify whether to pause')
+        with self.lock:
+            path=self._folder(key);r=self._read(path);job=r.get('captionJob') or {}
+            if job.get('status') not in ('queued','running','paused'):
+                raise ValueError('No unfinished caption batch')
+            if paused:
+                job['status']='paused'
+            else:
+                # Rebuild only from the currently selected blank frames.
+                # A cleared result is eligible again, even if it appeared
+                # earlier in this batch. Kept captions are never rewritten.
+                current=job.get('current');prior=job.get('pending',[])
+                pending=[dict(index=f['index'],rotation=f.get('rotation',0)) for f in r['frames']
+                         if f['selected'] and not f['caption'].strip() and f['index']!=current]
+                active=next((x for x in prior if x['index']==current),None)
+                if active is not None:pending.insert(0,active)
+                job['pending']=pending
+                job['total']=job['completed']+job['skipped']+len(job['errors'])+len(pending)
+                job['status']='running' if current is not None else ('queued' if pending else 'complete')
+            self._write(path,r);self._start_caption_worker()
+            return job
+
+    def _recover_caption_jobs(self):
+        # A newly constructed library has no in-process caption inference.
+        # The durable pending list, not the old current marker, controls resume.
+        for path,r in self._records():
+            job=r.get('captionJob') or {}
+            if 'current' not in job:continue
+            job.pop('current',None)
+            if not job.get('pending'):job['status']='complete'
+            elif job.get('status')=='running':job['status']='queued'
+            self._write(path,r)
+
     def _start_caption_worker(self):
         if self.captioner is None or (self.caption_worker and self.caption_worker.is_alive()):return
         self.caption_worker=threading.Thread(target=self._caption_work,daemon=True,name='mflux-captions')
@@ -260,8 +333,8 @@ class TrainingLibrary:
             return frame is not None and frame['selected'] and not frame['caption'].strip() and frame.get('rotation',0)==item['rotation']
         while True:
             with self.lock:
-                entry=next(((p,r) for p,r in self._records()
-                            if r['status']=='ready' and (r.get('captionJob') or {}).get('status') in ('queued','running')),None)
+                ready=[(p,r) for p,r in self._records() if r['status']=='ready' and (r.get('captionJob') or {}).get('status') in ('queued','running')]
+                entry=next((item for item in ready if item[1]['captionJob'].get('priority')),ready[0] if ready else None)
                 if entry is None:
                     self.caption_worker=None;return
                 path,r=entry;job=r['captionJob']
@@ -271,23 +344,30 @@ class TrainingLibrary:
                 job['current']=index;self._write(path,r)
                 frame=next((f for f in r['frames'] if f['index']==index),None)
                 eligible=valid(frame,item);label=None;error=None
+                context=r.get('captionContext','')
                 if eligible:
                     try: image=self._oriented(path/'frames'/f'{index}.jpg',item['rotation'])
                     except Exception as exc: error=type(exc).__name__
             if eligible and not error:
                 try:
-                    label=self.captioner(image).strip()
+                    label=self.captioner(image,context).strip()
                     if not label:raise ValueError('Empty caption')
                 except Exception as exc: error=type(exc).__name__+': '+str(exc)
             with self.lock:
                 r=self._read(path);latest=r.get('captionJob') or {}
                 if latest.get('id')!=job['id']:continue
                 frame=next((f for f in r['frames'] if f['index']==index),None)
-                if not eligible or not valid(frame,item):latest['skipped']+=1
-                elif error:latest['errors'].append(dict(index=index,error=error))
-                else:
-                    frame['caption']=label;latest['completed']+=1
-                latest['pending'].pop(0);latest.pop('current',None)
+                # Deselecting even an in-flight frame removes its queue
+                # entry immediately. Its eventual result is discarded and
+                # the skip was already counted; don't pop the next frame.
+                queued=any(x['index']==index for x in latest['pending'])
+                if queued:
+                    if not eligible or not valid(frame,item):latest['skipped']+=1
+                    elif error:latest['errors'].append(dict(index=index,error=error))
+                    else:
+                        frame['caption']=label;latest['completed']+=1
+                    latest['pending']=[x for x in latest['pending'] if x['index']!=index]
+                latest.pop('current',None)
                 if not latest['pending']:latest['status']='complete'
                 self._write(path,r)
 

@@ -60,13 +60,14 @@ class SharedContext:
     measured footprint is kept available if possible; other requests wait only
     when actual cache accounting says they cannot fit. No elapsed deadline.
     """
-    def __init__(self,publish,stop):
+    def __init__(self,publish,stop,caption_priority=None):
         self.publish=publish;self.stop=stop;self.cv=threading.Condition()
+        self.caption_priority=caption_priority or (lambda:False)
         self.capacity=0;self.quick_need=0;self.active={};self.waiting={}
 
     def snapshot(self):
         with self.cv:
-            return dict(capacity=self.capacity,reserved=sum(v['total'] for v in self.active.values()),
+            return dict(capacity=self.capacity,captionPriority=bool(self.caption_priority()),reserved=sum(v['total'] for v in self.active.values()),
                         active={str(k):dict(v) for k,v in self.active.items()},
                         waiting={str(k):dict(v) for k,v in self.waiting.items()})
 
@@ -111,12 +112,21 @@ class SharedContext:
             try:
                 while True:
                     if self.stop.is_set():raise ValueError('Resident stopped')
+                    priority=self.caption_priority()
+                    # Owner-requested resource priority: do not cancel a
+                    # granted thought. Hold only new admissions while the
+                    # running thoughts drain; then captioning owns capacity.
+                    blocked=priority and (lane!='training-caption' or any(k!='training-caption' for k in self.active))
+                    state='waiting for caption priority' if blocked else 'waiting for shared cache'
+                    if self.waiting[lane]['state']!=state:
+                        self.waiting[lane]['state']=state;self.publish(self.snapshot())
+                    if blocked:self.cv.wait(.3);continue
                     remaining=self.capacity-sum(v['total'] for v in self.active.values())
                     # Reserve room for a measured rapid thought even if it
                     # is between calls. Don't create a deadlock if a large
                     # individual prompt physically cannot coexist with it.
                     fast=0
-                    if lane!=1 and 1 not in self.active:
+                    if lane!=1 and 1 not in self.active and not (priority and lane=='training-caption'):
                         fast=self.quick_need or base
                         if base+fast>capacity and not self.active and 1 not in self.waiting:fast=0
                     space=remaining-fast

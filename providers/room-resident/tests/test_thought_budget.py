@@ -39,6 +39,26 @@ class TestSharedContext(unittest.TestCase):
             with pool.reserve(1,16384,6500,0):
                 self.assertLessEqual(pool.snapshot()['reserved'],16384)
 
+    def test_caption_priority_drains_and_restores(self):
+        priority=threading.Event();pool=SharedContext(lambda s:None,threading.Event(),priority.is_set)
+        admitted=threading.Event();caption=threading.Event();restored=threading.Event();finish=threading.Event()
+        with pool.reserve(1,32768,12000,0):
+            priority.set()
+            def other():
+                with pool.reserve(2,32768,4000,0):
+                    admitted.set()
+            def describe():
+                with pool.reserve('training-caption',32768,20000,0):
+                    caption.set();finish.wait(3)
+            t=threading.Thread(target=other);c=threading.Thread(target=describe);t.start();c.start()
+            time.sleep(.05);self.assertFalse(caption.is_set());self.assertFalse(admitted.is_set())
+            self.assertIn('1',pool.snapshot()['active'])
+        self.assertTrue(caption.wait(2));self.assertFalse(admitted.is_set())
+        self.assertEqual(set(pool.snapshot()['active']),{'training-caption'})
+        finish.set();c.join(2);priority.clear()
+        self.assertTrue(admitted.wait(2));t.join(2)
+        self.assertEqual(pool.snapshot()['reserved'],0)
+
     def test_unfit_input_is_actual_resource_failure(self):
         pool=SharedContext(lambda s:None,threading.Event())
         with self.assertRaisesRegex(ValueError,'do not fit'):
