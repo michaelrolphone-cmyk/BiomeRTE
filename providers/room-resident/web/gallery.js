@@ -168,8 +168,9 @@ export function mountGallery(api){
   }
 
   async function deletePhoto(item){
-    if(!item||item.kind!=='photo'||item.status!=='ready')return;
-    const wording=item.variant==='photorealistic'?'Delete this test photo from the Room camera roll? The source photo is kept.':'Delete this photo from the Room camera roll? Its raw and rendered previews are the same capture.';
+    if(!item||!['photo','video'].includes(item.kind)||item.status==='cancelled')return;
+    const kind=item.kind==='video'?'video':'photo';
+    const wording=item.variant==='photorealistic'?'Delete this test '+kind+' from the Room camera roll? The original is kept.':'Delete this '+kind+' from the Room camera roll?'+(pending(item)?' Its unfinished rendering will be cancelled.':'');
     if(!window.confirm(wording))return;
     const current=session;
     if(deleteButton)deleteButton.disabled=true;
@@ -200,7 +201,7 @@ export function mountGallery(api){
       tile.button.dataset.status=item.status;
       tile.state.textContent=phase(item);tile.rawButton.hidden=!item.preRender;tile.entry.classList.toggle('roll-paired',!!item.preRender);
       const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?(current.sourceVariant==='raw'?'Raw':'Ray-traced')+' transform: '+current.stage:'';
-      const deletable=item.kind==='photo'&&item.status==='ready';tile.cancel.hidden=item.status!=='queued'&&!deletable;tile.cancel.title=deletable?'Delete this photo':'Cancel queued render';tile.cancel.setAttribute('aria-label',tile.cancel.title);
+      const deletable=['photo','video'].includes(item.kind)&&item.status!=='cancelled';tile.cancel.hidden=!deletable;tile.cancel.title=item.status==='queued'?'Cancel queued render':'Delete this '+item.kind;tile.cancel.setAttribute('aria-label',tile.cancel.title);
       const date=day.format(item.created*1000);
       tile.button.setAttribute('aria-label',[title(item),tile.button.lastChild.textContent,date,phase(item)].filter(Boolean).join(', '));
       if(changed){
@@ -335,7 +336,7 @@ export function mountGallery(api){
         progress.max=item.samples;
         progress.value=item.sample;
       }else progress.removeAttribute('value');
-      view.item=item;if(prioritizeButton){prioritizeButton.hidden=item.status!=='queued';prioritizeButton.disabled=item.queuePosition===1;prioritizeButton.textContent=item.queuePosition===1?'At front of render queue':'Move render to front'}if(deleteButton){deleteButton.hidden=item.kind!=='photo'||item.status!=='ready';deleteButton.disabled=false}
+      view.item=item;if(prioritizeButton){prioritizeButton.hidden=item.status!=='queued';prioritizeButton.disabled=item.queuePosition===1;prioritizeButton.textContent=item.queuePosition===1?'At front of render queue':'Move render to front'}if(deleteButton){deleteButton.hidden=!['photo','video'].includes(item.kind)||item.status==='cancelled';deleteButton.textContent='Delete this '+item.kind;deleteButton.disabled=false}
       showTransform(view,item);
       if(view.status!==item.status||!view.download){
         view.status=item.status;

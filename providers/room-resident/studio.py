@@ -347,6 +347,7 @@ def publish(world,data,row,master,poster,controls=None):
 
 def develop(world,data,row,stop):
     uid,attempt=row['id'],row['attempt']
+    stop=CaptureStop(stop,world,uid)
     plan=json.loads(row['recipe'])
     work=roll.gallery(data)/'.frames'/uid
     def update(number,status='rendering',error=''):
@@ -376,6 +377,18 @@ def develop(world,data,row,stop):
         error=str(exc) if isinstance(exc,CameraError) else 'Processing failed. Check the local media tools and retry.'
         logging.warning('Camera render failed (%s)',type(exc).__name__)
         with contextlib.suppress(Interrupted):update(progress_count(work),'failed',error)
+
+
+class CaptureStop:
+    def __init__(self,stop,world,uid):
+        self.stop,self.world,self.uid=stop,world,uid
+    def cancelled(self):
+        with self.world.lock:
+            row=self.world.db.execute("SELECT status FROM renders WHERE id=?",(self.uid,)).fetchone()
+        return not row or row[0]=="cancelled"
+    def wait(self,seconds):return self.cancelled() or self.stop.wait(seconds) or self.cancelled()
+    def is_set(self):return self.cancelled() or self.stop.is_set()
+    def set(self):self.stop.set()
 
 
 class RenderStop:
@@ -430,8 +443,14 @@ def worker(world,data,stop,busy=None):
             if defer():
                 stop.wait(1)
                 continue
-            with world.lock,world.db:row=claim(world)
-            if row:develop(world,data,row,render_stop)
+            with world.lock,world.db:
+                row=claim(world)
+                if row:world.active_render_id=row["id"]
+            if row:
+                try:develop(world,data,row,render_stop)
+                finally:
+                    with world.lock:world.active_render_id=None
+                    roll.cleanup_cancelled(world,data,row["id"])
             else:stop.wait(1)
 
 
@@ -446,6 +465,6 @@ def sync_album(world,data,stop):
             world.db.execute('UPDATE renders SET next_copy=? WHERE id=?',(time.time()+300,row['id']))
         try:
             if copy(data,row['id'],roll.path(data,roll.describe(row))):
-                with world.lock,world.db:world.db.execute("UPDATE renders SET phone=1 WHERE id=?",(row['id'],))
+                with world.lock,world.db:world.db.execute("UPDATE renders SET phone=1 WHERE id=? AND status='ready'",(row['id'],))
         except Exception as exc:
             logging.warning('Phone album unavailable (%s)',type(exc).__name__)

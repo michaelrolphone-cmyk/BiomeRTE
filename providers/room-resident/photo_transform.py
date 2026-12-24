@@ -83,11 +83,14 @@ class PhotoJobs(Jobs):
             if not path.is_dir() or path.is_symlink():return
             job=self._read(path)
             if job["status"]=="complete" and job.get("resultId")==key:
-                job.update(status="deleted",resultId=None,stage="Test photo removed from camera roll",updated=time.time())
+                job.update(status="deleted",resultId=None,stage="Test capture removed from camera roll",updated=time.time())
                 atomic_json(path/"manifest.json",job)
             if job["status"]=="deleted":
-                for name in ("result.png","input.jpg","checkpoint-adapter.safetensors"):
+                for name in ('result.png','input.jpg','checkpoint-adapter.safetensors','original.mp4','original.controls.zip','depth.png','pose.png','initial.png'):
                     (path/name).unlink(missing_ok=True)
+                for name in ('source','generated'):
+                    folder=path/name
+                    if not folder.is_symlink():shutil.rmtree(folder,ignore_errors=True)
 
     def options(self):
         return [dict(id=j["id"],trigger=j.get("trigger",""),label=Jobs.lineage(j)["modelName"]+" · v"+str(Jobs.lineage(j)["modelVersion"]))

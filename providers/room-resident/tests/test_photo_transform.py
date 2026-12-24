@@ -65,7 +65,7 @@ class PhotoTransform(unittest.TestCase):
                 Image.new("RGB",(j["width"],j["height"]),"green").save(jobs.folder(j["id"])/"result.png")
                 publish(jobs,j)
                 self.assertEqual(roll.items(db,j["id"])["generationPrompt"],text)
-                with db:self.assertTrue(roll.delete_photo(db,j["id"]))
+                with db:self.assertTrue(roll.delete_capture(db,j["id"]))
                 jobs.remove_result(j["id"])
                 self.assertEqual(jobs.read(j["id"])["status"],"deleted")
                 self.assertFalse((jobs.folder(j["id"])/"result.png").exists())

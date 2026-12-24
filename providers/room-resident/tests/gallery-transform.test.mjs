@@ -74,3 +74,7 @@ assert.equal(clip.variant,'raw');assert.equal(clip.startFrame,undefined);assert.
 ids['media-video-source'].value='rendered';ids['media-video-source'].oninput();ids['media-video-sample'].onclick();await ids['media-transform'].onclick();
 const sample=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.equal(sample.variant,'rendered');assert.equal(sample.sampleOneSecond,true);assert.equal(sample.useControls,false);
 console.log('PASS whole video conversion for both sources, pose/depth and temporal guidance');
+
+item.status='ready';gallery.open(id);await wait(10);assert.equal(ids['media-delete'].hidden,false);assert.equal(ids['media-delete'].textContent,'Delete this video');await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
+item.status='rendering';gallery.open(id);await wait(10);assert.equal(ids['media-delete'].hidden,false);
+console.log('PASS video delete and active-render delete controls');

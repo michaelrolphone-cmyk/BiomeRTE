@@ -102,6 +102,29 @@ class ShutterTests(unittest.TestCase):
         self.assertEqual(self.api('/api/roll'),[])
         self.assertEqual(self.app.world.s['photoSource'],'camera2')
 
+    def test_delete_any_photo_or_video_and_defer_active_render_cleanup(self):
+        w=self.app.world
+        root=roll.gallery(self.folder);root.mkdir(exist_ok=True)
+        for i,(kind,status) in enumerate((("photo","ready"),("video","ready"),("photo","queued"),("video","failed"),("photo","rendering"),("video","rendering"))):
+            key=f"{240+i:032x}"
+            with w.db:
+                w.db.execute("INSERT INTO photos(id,image,source) VALUES(?,?,?)",(key,JPEG,"renderer"))
+                roll.enqueue(w.db,key,time.time(),dict(kind=kind,lens="front",frames=24 if kind=="video" else 1,fps=24,width=32,height=48))
+                w.db.execute("UPDATE renders SET status=? WHERE id=?",(status,key))
+            item=roll.items(w.db,key);master=roll.path(self.folder,item);master.write_bytes(b"fixture")
+            if status=="rendering":w.active_render_id=key
+            self.api("/api/roll/"+key+"/delete",role="phone",body=b"{}",verb="POST",status=403)
+            result=self.api("/api/roll/"+key+"/delete",body=b"{}",verb="POST")
+            self.assertEqual(result,dict(id=key,status="deleted"))
+            self.assertIsNone(roll.items(w.db,key))
+            if status=="rendering":
+                import studio
+                self.assertTrue(studio.CaptureStop(threading.Event(),w,key).is_set())
+                self.assertTrue(master.exists())
+                w.active_render_id=None;roll.cleanup_cancelled(w,self.folder,key)
+            self.assertFalse(master.exists())
+            self.assertEqual(self.api("/api/roll/"+key+"/delete",body=b"{}",verb="POST")["status"],"deleted")
+
     def test_owner_only_and_retry(self):
         uid=self.start()
         self.lens(uid)

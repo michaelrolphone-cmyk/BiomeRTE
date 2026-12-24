@@ -604,9 +604,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not ok:return self.reply(409,dict(error='Only a queued render can move to the front'))
                 return self.reply(200,roll.progress(w.db,self.server.resident.data,[roll.items(w.db,uid)])[0])
             if verb=='POST' and part=='delete':
-                if self.data()!={}:raise ValueError('Invalid photo deletion')
-                with w.db:deleted=roll.delete_photo(w.db,uid)
-                if not deleted:return self.reply(409,dict(error='Only a ready photo can be deleted'))
+                if self.data()!={}:raise ValueError('Invalid capture deletion')
+                with w.db:deleted=roll.delete_capture(w.db,uid)
+                if not deleted:return self.reply(404,dict(error='Capture not found'))
                 roll.cleanup_cancelled(w,self.server.resident.data,uid)
                 self.server.resident.photo_jobs.remove_result(uid)
                 return self.reply(200,dict(id=uid,status='deleted'))

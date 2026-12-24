@@ -211,9 +211,9 @@ def prioritize(db,uid):
     return bool(db.execute("UPDATE renders SET priority=? WHERE id=? AND status='queued'",(priority,uid)).rowcount)
 
 
-def delete_photo(db,uid):
-    """Remove an explicitly selected ready photo, not its source or other items."""
-    changed=db.execute("UPDATE renders SET status='cancelled',error='' WHERE id=? AND status='ready' AND json_extract(recipe,'$.kind')='photo'",(uid,)).rowcount
+def delete_capture(db,uid):
+    """Remove exactly the selected photo or video, at any lifecycle stage."""
+    changed=db.execute("UPDATE renders SET status='cancelled',error='' WHERE id=? AND status!='cancelled'",(uid,)).rowcount
     row=db.execute("SELECT status FROM renders WHERE id=?",(uid,)).fetchone()
     return bool(changed or (row and row[0]=='cancelled'))
 
@@ -227,6 +227,8 @@ def cleanup_cancelled(world,data,uid=None):
             args=()
             if uid is not None:query+=" AND id=?";args=(uid,)
             rows=world.db.execute(query,args).fetchall()
+            # A cancelled active render must relinquish its files before cleanup.
+            rows=[row for row in rows if row['id']!=getattr(world,'active_render_id',None)]
             ids={row['id'] for row in rows}
             if not ids:return
             changed=False
