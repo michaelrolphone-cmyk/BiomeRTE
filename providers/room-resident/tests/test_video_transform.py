@@ -26,6 +26,18 @@ class ClipTests(unittest.TestCase):
                     a=np.array(Image.open(io.BytesIO(z.read(f"depth-mm/{i:06d}.png"))));self.assertTrue(a.any())
                 self.assertNotEqual(z.read("pose/000000.json"),z.read("pose/000001.json"))
 
+    def test_legacy_shutter_recipe_replays_same_clock_interval(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t);folder=p/"source"
+            plan=dict(kind="video",lens="front",frames=3,fps=24,width=64,height=96,controlData="union-v1",portraitDigest=None,models=[],
+                state=dict(x=.24,z=.32,yaw=.1,phoneHeld=True,posture="standing",clock=23.4,outfit="rose",hour=14,lamp=True,room=dict(daylight=0,ceiling=35)))
+            db=sqlite3.connect(p/"room.sqlite");db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
+            key="a"*32;db.execute("INSERT INTO photos VALUES(?,?,?)",(key,b"poster","renderer"));roll.enqueue(db,key,1,plan)
+            self.assertTrue(video.options(p,roll.items(db,key),db)["raw"])
+            archive=video.raw_frames(p,plan,folder,1,2,64,96,lambda:False)
+            with zipfile.ZipFile(archive) as z:self.assertEqual(json.loads(z.read("manifest.json"))["frames"],2)
+
     def test_rendered_interval_snapshot_and_publish(self):
         with tempfile.TemporaryDirectory() as t:
             p=Path(t);source="a"*32;key="b"*32;db=sqlite3.connect(p/"room.sqlite");db.row_factory=sqlite3.Row

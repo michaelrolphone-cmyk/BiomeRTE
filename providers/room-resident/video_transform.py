@@ -8,7 +8,11 @@ import studio
 def options(data,item,db):
     row=db.execute("SELECT recipe FROM renders WHERE id=?",(item["id"],)).fetchone()
     plan=json.loads(row[0]) if row else {}
-    raw=bool(plan.get("timeline") and len(plan["timeline"])==item["frames"])
+    # The original renderer supports both captured deltas and the older
+    # deterministic shutter recipe (state + clock + fixed frame rate).
+    # Reuse the exact recorded recipe in either case, never a poster.
+    timeline=plan.get("timeline")
+    raw=bool(isinstance(plan.get("state"),dict) and isinstance(plan["state"].get("clock"),(int,float)) and (timeline is None or len(timeline)==item["frames"]))
     archive=roll.control_path(data,item)
     rendered=item["status"]=="ready" and archive.is_file() and roll.path(data,item).is_file()
     if rendered:
