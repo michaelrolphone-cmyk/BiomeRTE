@@ -100,7 +100,7 @@ class PhotoJobs(Jobs):
         for job in jobs:source_jobs.setdefault(job["sourceCaptureId"],[]).append(job)
         for item in items:
             raw=db.execute("SELECT image IS NOT NULL AND length(image)>0 FROM photos WHERE id=?",(item["id"],)).fetchone()
-            item["preRender"]=bool(item["kind"]=="photo" and item.get("variant")!="photorealistic" and raw and raw[0])
+            item["preRender"]=bool(item["kind"]=="photo" and item.get("variant") not in ("photorealistic","view-capture") and raw and raw[0])
             item["transformJobs"]=source_jobs.get(item["id"],[])
         return items
 
@@ -158,7 +158,7 @@ class PhotoJobs(Jobs):
             # Both variants of a capture use the same test geometry, model,
             # seed, prompt and strength. Original source bytes stay immutable.
             ratio=item["width"]/item["height"]
-            width,height=(576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
+            width,height=(item['width'],item['height']) if item.get('rawOnly') else (576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
             path.mkdir(mode=0o700)
             try:
                 (path/"input.jpg").write_bytes(original)

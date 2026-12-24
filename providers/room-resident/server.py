@@ -30,6 +30,7 @@ import resident_reset
 import performance
 from browser_page import owner_page
 import camera_roll as roll
+import view_capture
 import studio
 from play_setup import Setup
 from vault import NoteError
@@ -313,6 +314,7 @@ class Resident(LiveView):
         lip_rig=bool(self.silk and marker.is_file() and
                      hmac.compare_digest(self.portrait,marker.read_text().strip()))
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
+        with self.world.lock,self.world.db:view_capture.init(self.world.db)
         roll.cleanup_cancelled(self.world,data)
         self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
@@ -596,6 +598,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(409,dict(error='Capture is no longer queued',status=current['status']))
                 roll.cleanup_cancelled(w,self.server.resident.data,uid)
                 return self.reply(200,dict(id=uid,status='cancelled'))
+            if verb=='POST' and part=='prioritize':
+                if self.data()!={}:raise ValueError('Invalid render priority')
+                with w.db:ok=roll.prioritize(w.db,uid)
+                if not ok:return self.reply(409,dict(error='Only a queued render can move to the front'))
+                return self.reply(200,roll.progress(w.db,self.server.resident.data,[roll.items(w.db,uid)])[0])
             if verb=='POST' and part=='delete':
                 if self.data()!={}:raise ValueError('Invalid photo deletion')
                 with w.db:deleted=roll.delete_photo(w.db,uid)
@@ -612,7 +619,7 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and part=='transform':
                 return self.reply(200,self.server.resident.photo_jobs.describe(self.server.resident.photo_jobs.queue_photo(w.db,uid,self.data())))
             if verb=='GET' and part=='raw':
-                if not item.get('preRender'):return self.reply(404)
+                if not (item.get('preRender') or item.get('rawOnly')):return self.reply(404)
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
                 return self.reply(200,row[0],'image/jpeg') if row and row[0] else self.reply(404)
             if verb=='POST' and part=='retry':
@@ -889,6 +896,8 @@ class Handler(BaseHTTPRequestHandler):
                     with w.lock:
                         demand=service.render_demand()
                         if demand: state['observer']=demand
+                        requested=view_capture.pending(w.db)
+                        if requested:state['viewCapture']=requested
                         if service.fabric: state['fabric']=list(service.fabric)
                 if role=='owner':
                     with w.lock:
@@ -901,6 +910,14 @@ class Handler(BaseHTTPRequestHandler):
                 state.update(snapshotAt=now,portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
+        if role=='owner' and p=='/api/view-capture' and verb=='POST':
+            with w.lock,w.db:return self.reply(200,view_capture.request(w.db,self.data()))
+        if role=='owner' and get and re.fullmatch(r'/api/view-capture/[a-f0-9]{32}',p):
+            with w.lock:
+                receipt=view_capture.status(w.db,p.rsplit('/',1)[-1])
+                return self.reply(200,receipt) if receipt else self.reply(404)
+        if role=='renderer' and verb=='PUT' and p=='/api/view-capture':
+            return self.reply(200,view_capture.accept(w,service.data,self.data(12*1024*1024)))
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
             b=self.body(1500000)
             if not b.startswith(b'\xff\xd8') or not b.endswith(b'\xff\xd9'): raise ValueError('JPEG required')
@@ -1096,7 +1113,7 @@ class Handler(BaseHTTPRequestHandler):
             if get and p=='/api/roll':
                 with w.lock: items=service.photo_jobs.enrich(w.db,roll.progress(w.db,service.data,roll.items(w.db)))
                 return self.reply(200,items)
-            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|retry|cancel|delete|prompt))?',p)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|retry|cancel|delete|prompt|prioritize))?',p)
             if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':

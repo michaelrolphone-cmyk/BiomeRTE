@@ -6,6 +6,8 @@ import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
 import { mountTraining } from './training.js';
+import {projectPose,projectReflections} from './film.js';
+import {captureViewBuffers} from './view_capture.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit,training;
 
@@ -21,6 +23,26 @@ async function api(path,opts={}){
   return result;
 }
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function requestViewCapture(which,view){
+  const button=$('#view-capture'),status=$('#view-capture-status');
+  if(button.disabled)return;button.disabled=true;status.hidden=false;
+  const aspect=which==='phone'?9/16:view.aspect;
+  const width=Math.max(16,16*Math.round(1024*Math.min(aspect,1)/16)),height=Math.max(16,16*Math.round(1024/Math.max(aspect,1)/16));
+  const id=crypto.randomUUID().replaceAll('-','');
+  try{
+    status.textContent='Requesting aligned view capture…';
+    let receipt=await (await api('/api/view-capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,lens:which,width,height,view})})).json();
+    while(receipt.status==='queued'){
+      status.textContent='Capturing RGB, depth and pose on the Mac…';await wait(750);
+      try{receipt=await (await api('/api/view-capture/'+id,{cache:'no-store'})).json()}
+      catch{status.textContent='Waiting for the Mac capture receipt…';await wait(1500)}
+    }
+    if(receipt.status!=='ready')throw Error(receipt.error||'Capture did not complete');
+    status.textContent='Saved to camera roll with depth and pose.';
+  }catch(e){status.textContent='Capture not confirmed: '+e.message}
+  finally{button.disabled=false}
+}
+
 const url=async path=>URL.createObjectURL(await (await api(path)).blob());
 const human=v=>String(v).replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
 const stamp=n=>new Date(n*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
@@ -1195,6 +1217,7 @@ async function observeRoom(){
   let yaw=0,pitch=0,zoom=1,panX=0,panY=0,frame,epoch=0;
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect(),...(panX||panY?[panX,panY]:[])];
+  $('#view-capture').onclick=()=>requestViewCapture(lens,{yaw,pitch,zoom,panX,panY,aspect:displayAspect()});
   let generation,texture,revision,deadline,shownAt,after,staleTimer;
   let preview,previewRev,motionTimer,drawJob,motion,failed=false;
   function hideMotion(){
@@ -1923,6 +1946,32 @@ async function mount(){
     }
     if(!source&&['room','follow'].includes(which))observerCutaway(room.root,body,c,paint);else paint();
   }
+  async function captureOwnerView(request){
+    const {id,lens:which,width,height,view}=request;
+    try{
+      if(drawn!==s)advance();
+      scene.updateMatrixWorld(true);
+      let c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
+      if(view.matrix){
+        c=new T.PerspectiveCamera(view.fov,width/height,view.near,view.far);
+        const matrix=new T.Matrix4().fromArray(view.matrix);matrix.decompose(c.position,c.quaternion,c.scale);
+      }else{
+        observerPose({...view,lens:which},width/height);
+        c.updateWorldMatrix(true,false);
+        const clone=new T.PerspectiveCamera(c.fov,width/height,c.near,c.far);
+        c.matrixWorld.decompose(clone.position,clone.quaternion,clone.scale);c=clone;
+      }
+      c.updateProjectionMatrix();c.updateMatrixWorld(true);
+      const points=body.posePoints(),pose=projectPose(points,c,width,height),mirrors=[];
+      scene.traverse(o=>{if(o.isReflector)mirrors.push(o)});
+      const reflectedPoses=projectReflections(points,c,mirrors,width,height);
+      const draw=paint=>{const safe=()=>observerDisplay(body.screen,glass,c,width,height,screenView,paint);
+        return ['room','follow'].includes(which)?observerCutaway(room.root,body,c,safe):safe()};
+      const packet=await captureViewBuffers(renderer,scene,c,width,height,draw);
+      const geometry={pose,reflectedPoses,camera:{matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,lens:which},clock:s.clock};
+      await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
+    }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
+  }
   async function capture(which){
     // Observer frames share the WebGL context, never the phone's framing.
     if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
@@ -2001,6 +2050,11 @@ async function mount(){
   if(!source){
     if(observing)return;
     sceneStatus('');
+    $('#view-capture').onclick=()=>{
+      const c=lens==='room'?cam:lens==='follow'?close:lens==='eyes'?eye:phone;
+      c.updateWorldMatrix(true,false);
+      return requestViewCapture(lens,{matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,aspect:c.aspect});
+    };
     fit.local(fabric);
     // A desktop preview has its own cloth. For hands-on fitting use the
     // resident's solver so she can feel a drag after the tab closes.
@@ -2032,6 +2086,7 @@ async function mount(){
       // Shutters and scene changes always receive their original priority.
       // Let the encoder copy the visible frame before resizing its shared
       // canvas for either background camera. A shutter still goes first.
+      if(s.viewCapture&&!shutter){await captureOwnerView(s.viewCapture);return}
       if(s.observer&&!shutter)await observe(s.observer);
       if(s.roomRevision!==revision||s.actionId!==action)return;
       const split=s.observer&&!shutter&&!changed&&phoneDue&&eyeDue;
@@ -2046,6 +2101,7 @@ async function mount(){
         await capture('eyes');lastEye=start;lastRevision=revision;
       }
       if(s.observer&&shutter)await observe(s.observer);
+      if(s.viewCapture&&shutter)await captureOwnerView(s.viewCapture);
     }catch(e){
       console.warn(e);
     }finally{capturing=false}

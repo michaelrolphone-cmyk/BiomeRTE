@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const valid=id=>typeof id==='string' && /^[a-f0-9]{32}$/.test(id);
 const day=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
-const title=item=>item.variant==='photorealistic'?(item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
+const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
 const lens=item=>item.lens==='front'?'Front':'Rear';
 const pending=item=>item.status==='queued'||item.status==='rendering';
 const transforming=job=>['queued','waiting','running'].includes(job.status);
@@ -58,6 +58,7 @@ export function mountGallery(api){
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
   const checkpointNow=$('media-checkpoint-now'),checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
   const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
+  const prioritizeButton=$('media-prioritize');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -131,7 +132,7 @@ export function mountGallery(api){
     button.className='roll-tile';
     button.dataset.id=item.id;
     button.setAttribute('aria-haspopup','dialog');
-    button.onclick=()=>open(item.id);
+    button.onclick=()=>open(item.id,tiles.get(item.id)?.item.rawOnly?'raw':'rendered');
     image.hidden=true;image.alt='';image.decoding='async';
     const frame=document.createElement('span'),badge=document.createElement('span');
     const state=document.createElement('span'),caption=document.createElement('span');
@@ -289,7 +290,7 @@ export function mountGallery(api){
       save.href=url;
       save.download='Room-'+item.id+(raw?'-raw':'')+'.'+(movie?'mp4':'jpg');
       save.hidden=false;
-      controls.hidden=raw||!item.controlData;
+      controls.hidden=(raw&&!item.rawOnly)||!item.controlData;
     }catch{
       if(view!==session||view.download!==request)return;
       view.download=null;
@@ -309,7 +310,7 @@ export function mountGallery(api){
       const item=await (await api(mediaPath(view.id),{cache:'no-store'})).json();
       if(view!==session||ticket!==view.ticket)return;
       if(item.id!==view.id)throw Error('Mismatched capture');
-      $('media-title').textContent=view.variant==='raw'?'Raw shutter preview':title(item);
+      $('media-title').textContent=view.variant==='raw'?(item.rawOnly?'3D view capture':'Raw shutter preview'):title(item);
       $('media-date').textContent=day.format(item.created*1000)+' · '+clock.format(item.created*1000);
       const meta=[lens(item)+' camera'];
       if(item.status==='ready'&&view.variant!=='raw'){
@@ -332,7 +333,7 @@ export function mountGallery(api){
         progress.max=item.samples;
         progress.value=item.sample;
       }else progress.removeAttribute('value');
-      view.item=item;if(deleteButton){deleteButton.hidden=item.kind!=='photo'||item.status!=='ready';deleteButton.disabled=false}
+      view.item=item;if(prioritizeButton){prioritizeButton.hidden=item.status!=='queued';prioritizeButton.disabled=item.queuePosition===1;prioritizeButton.textContent=item.queuePosition===1?'At front of render queue':'Move render to front'}if(deleteButton){deleteButton.hidden=item.kind!=='photo'||item.status!=='ready';deleteButton.disabled=false}
       showTransform(view,item);
       if(view.status!==item.status||!view.download){
         view.status=item.status;
@@ -350,7 +351,7 @@ export function mountGallery(api){
   }
 
   function showTransform(view,item){
-    const raw=view.variant==='raw',eligible=item.kind==='photo'&&(raw?item.preRender:item.status==='ready');
+    const raw=view.variant==='raw',eligible=item.kind==='photo'&&(raw?(item.preRender||item.rawOnly):item.status==='ready');
     transform.hidden=loraLabel.hidden=!eligible;
     transform.textContent=raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo';
     if(promptPanel)promptPanel.hidden=!eligible;
@@ -393,6 +394,10 @@ export function mountGallery(api){
     }
   }
   if(deleteButton)deleteButton.onclick=()=>deletePhoto(session?.item);
+  if(prioritizeButton)prioritizeButton.onclick=async()=>{const view=session;if(!view)return;prioritizeButton.disabled=true;
+    try{await api(mediaPath(view.id)+'/prioritize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await inspect(view)}
+    catch(e){if(view===session)notice.textContent='Queue priority not confirmed: '+e.message;prioritizeButton.disabled=false}
+  };
   async function submitTransform(checkpointTrain=null,now=false){
     const view=session;if(!view||transform.hidden||view.requesting||(checkpointTrain?(now?checkpointNow.disabled:checkpointTest.disabled):transform.disabled))return;
     view.requesting=true;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=true;
@@ -423,7 +428,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(deleteButton)deleteButton.hidden=true;
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';

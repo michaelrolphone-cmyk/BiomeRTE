@@ -294,7 +294,7 @@ def render(data,plan,work,stop,progress):
 
 def claim(world):
     row=world.db.execute("""SELECT * FROM renders WHERE status='queued'
-                 ORDER BY CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END, created,rowid LIMIT 1""").fetchone()
+                 ORDER BY priority DESC,CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END, created,rowid LIMIT 1""").fetchone()
     if row:
         world.db.execute("UPDATE renders SET status='rendering' WHERE id=?",(row['id'],))
     return row
@@ -334,8 +334,9 @@ def develop(world,data,row,stop):
             changed=world.db.execute("""UPDATE renders SET completed=?,status=?,error=?
                  WHERE id=? AND attempt=? AND status='rendering'""",(number,status,error,uid,attempt))
             if not changed.rowcount:raise Interrupted()
-            return bool(plan['frames']>1 and world.db.execute("""SELECT 1 FROM renders WHERE status='queued'
-                                  AND json_extract(recipe,'$.frames')=1 LIMIT 1""").fetchone())
+            return bool(world.db.execute("""SELECT 1 FROM renders WHERE status='queued' AND
+                    (priority>? OR (? AND priority=? AND json_extract(recipe,'$.frames')=1)) LIMIT 1""",
+                    (row['priority'],plan['frames']>1,row['priority'])).fetchone())
     try:
         if not render(data,plan,work,stop,update):
             update(progress_count(work),'queued')
@@ -365,6 +366,9 @@ class RenderStop:
 
     def wait(self,seconds):
         return self.stop.wait(seconds) or self.busy(running=True)
+
+    def set(self):
+        self.stop.set()
 
     def is_set(self):
         # Once a frame is complete, allow encoding and atomic publication.

@@ -72,6 +72,8 @@ def init(db):
         id TEXT PRIMARY KEY REFERENCES photos(id), created REAL, recipe TEXT NOT NULL,
         status TEXT NOT NULL, completed INTEGER DEFAULT 0, attempt INTEGER DEFAULT 0,
         error TEXT DEFAULT '', phone INTEGER DEFAULT 0, next_copy REAL DEFAULT 0)""")
+    if "priority" not in {x[1] for x in db.execute("PRAGMA table_info(renders)")}:
+        db.execute("ALTER TABLE renders ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
 
 
 def enqueue(db, uid, when, recipe):
@@ -84,7 +86,7 @@ def describe(row):
     return dict(id=row['id'],created=row['created'],status=row['status'],
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','checkpointTrain','checkpointSteps','generationPrompt') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','checkpointTrain','checkpointSteps','generationPrompt','rawOnly','depthSource') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
@@ -162,7 +164,7 @@ def _queue_positions(db,items):
     if queued:
         # Match studio.claim, including its still-photo priority and tie breaker.
         rows=db.execute("""SELECT id FROM renders WHERE status='queued'
-                    ORDER BY CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END,
+                    ORDER BY priority DESC,CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END,
                              created,rowid""")
         for rank,(uid,) in enumerate(rows,1):
             if uid in queued:
@@ -198,6 +200,15 @@ def cancel(db,uid):
     changed=db.execute("UPDATE renders SET status='cancelled',error='' WHERE id=? AND status='queued'",(uid,)).rowcount
     row=db.execute("SELECT status FROM renders WHERE id=?",(uid,)).fetchone()
     return bool(changed or (row and row[0]=='cancelled'))
+
+
+def prioritize(db,uid):
+    row=db.execute("SELECT status,priority FROM renders WHERE id=?",(uid,)).fetchone()
+    if not row or row[0]!="queued":return False
+    first=db.execute("SELECT id FROM renders WHERE status='queued' ORDER BY priority DESC,CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END,created,rowid LIMIT 1").fetchone()
+    if first and first[0]==uid:return True
+    priority=db.execute("SELECT COALESCE(MAX(priority),0)+1 FROM renders").fetchone()[0]
+    return bool(db.execute("UPDATE renders SET priority=? WHERE id=? AND status='queued'",(priority,uid)).rowcount)
 
 
 def delete_photo(db,uid):

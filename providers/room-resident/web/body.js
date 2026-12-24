@@ -635,8 +635,21 @@ export function buildBody(scene,{preview=false}={}) {
     // The same evaluated joints used by the actual renderer; do not infer
     // the body from its RGB image or use a different animation clock.
     if(rig?.poseJoints){
-      return Object.fromEntries(Object.entries(rig.poseJoints).filter(([,node])=>node?.isObject3D)
+      const points=Object.fromEntries(Object.entries(rig.poseJoints).filter(([,node])=>node?.isObject3D)
         .map(([name,node])=>[name,node.getWorldPosition(V()).toArray()]));
+      // The actual facial rig's first 468 vertices are its authored anatomical
+      // landmarks, after lips, jaw, eyes, contacts and dermis have deformed them.
+      // No detector is substituted when this rig is absent.
+      let surface;
+      rig.model.traverse(o=>{if(o.isMesh&&o.material?.name==='Silk face.png'&&o.geometry?.attributes.position?.count>=468)surface=o});
+      if(surface){
+        surface.updateWorldMatrix(true,false);
+        for(let i=0;i<468;i++){
+          const pt=surface.getVertexPosition(i,V());points['Face'+String(i).padStart(3,'0')]=surface.localToWorld(pt).toArray();
+        }
+        points.Nose=points.Face001;points.EyeL=points.Face263.map((v,i)=>(v+points.Face362[i])/2);points.EyeR=points.Face033.map((v,i)=>(v+points.Face133[i])/2);
+      }
+      return points;
     }
     const points={Pelvis:torso.getWorldPosition(V()).toArray(),Head:head.getWorldPosition(V()).toArray(),
       Nose:head.localToWorld(V(0,.068,.113)).toArray()};

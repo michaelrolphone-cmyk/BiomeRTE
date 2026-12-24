@@ -16,6 +16,16 @@ JOINTS=('Nose','Neck','UpperArmR','ForearmR','HandR','UpperArmL','ForearmL','Han
         'ThighR','ShinR','FootR','ThighL','ShinL','FootL','EyeR','EyeL','EarR','EarL')
 EDGES=((1,2),(1,5),(2,3),(3,4),(5,6),(6,7),(1,8),(8,9),(9,10),(1,11),(11,12),(12,13),
        (1,0),(0,14),(14,16),(0,15),(15,17))
+# Ordered contour indices of the authored 468-vertex face rig. These are
+# actual deformed points, not a detector or a fabricated openpose 70-point fit.
+FACE_CONTOURS=(
+ (234,93,132,58,172,136,150,149,176,148,152,377,400,378,379,365,397,288,361,323,454),
+ (70,63,105,66,107),(336,296,334,293,300),
+ (33,160,158,133,153,144),(362,385,387,263,373,380),
+ (168,6,197,195,5,4,1,2,98,327),
+ (61,40,37,0,267,270,291,321,314,17,84,91),
+ (78,82,13,312,308,317,14,87),
+)
 COLORS=((255,0,0),(255,85,0),(255,170,0),(255,255,0),(170,255,0),(85,255,0),
         (0,255,0),(0,255,85),(0,255,170),(0,255,255),(0,170,255),(0,85,255),
         (0,0,255),(85,0,255),(170,0,255),(255,0,255),(255,0,170),(255,0,85))
@@ -88,6 +98,12 @@ def pose_image(joints,width,height,reflections=()):
                 _paint(image,points[a][:2],points[b][:2],COLORS[i],radius)
         for i,(x,y,v) in enumerate(points):
             if v:_paint(image,(x,y),(x,y),COLORS[i],radius)
+        # Keep facial landmarks as small white pose dots, letting the actual
+        # depth map preserve the continuous dermis geometry between them.
+        for index in {i for contour in FACE_CONTOURS for i in contour}:
+            joint=source.get(f"Face{index:03d}")
+            if joint and joint.get("inFrame"):
+                xy=joint["pixel"];_paint(image,xy,xy,(255,255,255),max(1,radius//3))
     return image,people
 
 
@@ -111,6 +127,7 @@ def write_frame(folder,index,doc,metres,width,height):
     meta=dict(version=VERSION,frame=index,width=width,height=height,
               camera=doc['camera'],joints=joints,reflectedPoses=reflections,
               people=[{'pose_keypoints_2d':[float(v) for point in points for v in point]} for points in people if any(p[2] for p in points)],
+              facialGeometry={'format':'authored 468-vertex face rig','contours':FACE_CONTOURS,'landmarks':{k:v for k,v in joints.items() if k.startswith('Face')}},
               keypointOrder=list(JOINTS),visibility='1 means projected inside the camera frustum; not an occlusion prediction. Missing landmarks are zero.')
     for dest,data in zip(frame_files(folder,index),(png_bytes(depth),png_bytes(image),json.dumps(meta,separators=(',',':'),allow_nan=False).encode())):
         tmp=dest.with_suffix(dest.suffix+'.tmp');tmp.write_bytes(data);tmp.replace(dest)
@@ -153,8 +170,8 @@ def bundle(folder,plan,destination):
             if image.size!=(width,height) or image.mode!='RGB':raise ValueError('Pose map size mismatch')
     manifest=dict(version=VERSION,width=width,height=height,frames=frames,fps=plan['fps'],
                   frameTime='index / fps',depth={'units':'millimetres','invalid':0,'rangeMm':[near,far],
-                    'metric':'depth-mm/%06d.png','control':'depth/%06d.png','normalization':'fixed inverse-depth, near white, far black','surface':'Cycles first-hit distance; mirror depth is the physical glass surface'},
-                  pose={'control':'pose/%06d.png','data':'pose/%06d.json','format':'OpenPose COCO-18, RGB'},
+                    'metric':'depth-mm/%06d.png','control':'depth/%06d.png','normalization':'fixed inverse-depth, near white, far black','surface':plan.get('depthSource','Cycles first-hit distance; mirror depth is the physical glass surface')},
+                  pose={'control':'pose/%06d.png','data':'pose/%06d.json','format':'OpenPose COCO-18 with authored facial contour points, RGB'},
                   usage='Extract archive. Qwen Union accepts prepared RGB control images; Z-Image MFLUX CLI may preprocess inputs again. Use a prepared-hint interface for exact controls.')
     destination=Path(destination);temp=destination.with_suffix('.tmp')
     with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_STORED,allowZip64=True) as archive:
