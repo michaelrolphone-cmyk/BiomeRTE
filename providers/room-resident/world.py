@@ -615,6 +615,8 @@ class World:
             self.fit.release(now)
             a=None
         self.vault=vault.Vault(self.db,path)
+        import resident_experience
+        resident_experience.initialize(self.db,self.s,path)
         if a and a['action']=='phone' and not self.s.get('phoneTask'):
             # Retain an outstanding pre-upgrade decision. Never reissue it.
             t=self.s['phoneTask']=tasks.fresh(now,'Continue phone activity',request=self.s['readThrough'])
@@ -659,6 +661,8 @@ class World:
         self.db.commit()
 
     def persist(self):
+        import resident_experience
+        resident_experience.flush(self.db,self.s)
         self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(self.s,allow_nan=False),))
 
     def app_online(self,now):
@@ -850,6 +854,8 @@ class World:
                 import resident_working_memory
                 a['autonomousResident']=True
                 a['residentBefore']=resident_working_memory.physical_facts(s)
+                import resident_experience
+                a['residentExperienceBefore']=resident_experience.state_facts(s)
             g=s.get('purpose') or {}
             current_task=s.get('phoneTask') or {}
             if not resident and a['action']=='memory' and purpose.phone_bound(g,current_task) and current_task.get('mode')=='general':
@@ -1073,8 +1079,10 @@ class World:
             purpose.consume_dialogue(s,a['dialogueOwnerId'])
         if a.get('autonomousResident'):
             import resident_working_memory
+            import resident_experience
             purpose.resident_event(s,dict(kind='action result',operation=a['id'],action=a['action'],target=a.get('target',''),
                 before=a.get('residentBefore',{}),after=resident_working_memory.physical_facts(s),
+                worldBefore=a.get('residentExperienceBefore',{}),worldAfter=resident_experience.state_facts(s),
                 observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
         else:purpose.finished(s,a,error)
         if tasks.finish(s,a,now,error):

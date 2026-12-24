@@ -1486,6 +1486,7 @@ def resident_event(s,event):
     import resident_working_memory
     resident_working_memory.record_outcome(mind,event)
     events.append(deepcopy(event))
+    mind.setdefault('experiencePending',[]).append(deepcopy(event))
     del events[:-24]
 
 

@@ -85,7 +85,7 @@ class ResidentLearning(unittest.TestCase):
                 brain.resident_learning_context(w,o,'Sit','deep')
                 review=brain.resident_context(o)['experienceReview']
                 self.assertIn('posture=standing → sitting',str(review['episodes']))
-                self.assertEqual(review['recentOperations'][-1]['evidence'][-1]['after']['posture'],'sitting')
+                self.assertEqual(review['history']['events'][-1]['after']['posture'],'sitting')
             finally:w.db.close()
 
     def test_memory_save_requires_real_note_payload(self):

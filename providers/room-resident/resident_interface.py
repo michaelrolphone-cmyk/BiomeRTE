@@ -18,6 +18,7 @@ def obj(props,required=()):
 # It is descriptive data, not a plan, a restriction, or a claim that an action succeeded.
 ROOM_EFFECTS={
     'wait':('Allow time to pass without a new movement.','Clock/activity changes.'),
+    'review_experience':('Review the supplied historical evidence; no body action is needed.','An observation or insight can be retained; no invented outcome is recorded.'),
     'sleep':('Rest while lying down.','Energy and clock change.'),
     'look':('Turn toward the named room location.','View and heading change.'),
     'walk':('Walk to the named location.','Position and heading change.'),
@@ -107,6 +108,8 @@ def schema(available,observation):
         props.update(fields or {});req.extend(required)
         variants.append(obj(props,req))
     look=appearance_schema(observation.get('lipRig'))
+    if observation.get('learningPass'):
+        available={'memory':['save','revise','recall'],'review_experience':[]}
     for action,targets in available.items():
         if action=='phone_result':continue
         if action=='phone':
@@ -129,6 +132,8 @@ def schema(available,observation):
             add(action,(),fields,['text'])
         elif action=='room_read':
             add(action)
+        elif action=='review_experience':
+            add(action,(),{'reflection':{'type':'string','description':'Evidence-based conclusion, or why the current evidence does not support a reusable lesson yet.'}},['reflection'])
         elif action=='memory':
             fields=deepcopy(vault.NOTE_SCHEMA['properties']);fields.pop('op',None)
             # A saved note needs its body. A missing title is derived by
@@ -194,6 +199,15 @@ def schema(available,observation):
     common={**cognitive,**common}
     result=obj(common,[*required,'operation'])
     if defs:result['$defs']=defs
+    def refs(value):
+        if isinstance(value,dict):
+            props=value.get('properties')
+            if isinstance(props,dict) and 'body' in props and 'kind' in props and 'links' in props:
+                props['experienceRefs']={'type':'array','items':{'type':'integer','minimum':1},'description':'Exact experience event IDs supporting this lesson.'}
+            for v in value.values():refs(v)
+        elif isinstance(value,list):
+            for v in value:refs(v)
+    refs(result)
     return result
 
 def decode(decision):

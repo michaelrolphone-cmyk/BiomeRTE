@@ -42,6 +42,7 @@ def clear_history(data, selected=None):
         if 'notes' in chosen: tables.extend(NOTE_TABLES)
         if 'conversation' in chosen: tables.append('messages')
         if 'thoughts' in chosen: tables.append('receipts')
+        if 'notes' in chosen or 'thoughts' in chosen: tables.extend(('resident_experience_skill_links','resident_experience_events'))
         if 'logs' in chosen: tables.extend(('journal','model_calls'))
         for name in tables:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(name,)).fetchone():
@@ -50,6 +51,9 @@ def clear_history(data, selected=None):
             if db.execute('SELECT 1 FROM ' + name + ' LIMIT 1').fetchone():
                 raise RuntimeError('Reset verification failed')
         state = json.loads(db.execute('SELECT data FROM state WHERE id=1').fetchone()[0])
+        if 'notes' in chosen or 'thoughts' in chosen:
+            mind=state.get('residentMind') or {}
+            mind.pop('experienceCursor',None);mind.pop('experiencePending',None)
         if 'conversation' in chosen:
             state['readThrough']=0
             state.pop('lastRoomOutcome',None)

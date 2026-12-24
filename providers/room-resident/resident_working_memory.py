@@ -273,7 +273,7 @@ def experience_review(mind):
     for index,event in enumerate(mind.get('observations',[])):
         event=historical_event(event)
         ident=event.get('operation') or event.get('thoughtId') or 'event-'+str(index)
-        facts={k:deepcopy(event[k]) for k in ('kind','action','target','observation','confidence','before','after') if k in event}
+        facts={k:deepcopy(event[k]) for k in ('kind','action','target','observation','confidence','before','after','parameters','at','thoughtId','operation','screenChanges') if k in event}
         groups.setdefault(ident,[]).append(facts)
     # Bounded prompt view only; the underlying experience records are unchanged.
     return [dict(reference=k,evidence=v) for k,v in list(groups.items())[-8:]]

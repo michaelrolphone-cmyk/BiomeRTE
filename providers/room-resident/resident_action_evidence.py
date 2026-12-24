@@ -1,5 +1,6 @@
 """Causal Android observations: receipts describe input, not external success."""
 import hashlib,json
+from resident_experience import control_snapshot
 
 def _digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -14,7 +15,7 @@ def screen_facts(ui):
     return dict(package=ui['package'],controls=len(nodes),editors=sum(bool(n.get('editable')) for n in nodes),
                 focusedEditors=sum(bool(n.get('editable') and n.get('focused')) for n in nodes),
                 inventory=_digest(sorted(ui.get('apps',[]))),layout=_digest(shape),
-                labels=_digest([n.get('label','') for n in nodes]))
+                labels=_digest([n.get('label','') for n in nodes]),semantic=control_snapshot(ui))
 
 def visible_summary(facts):
     return {k:facts[k] for k in ('package','controls','editors','focusedEditors') if k in facts} if facts else None
@@ -50,7 +51,8 @@ class Evidence:
     def event(self,record,now,confidence):
         return dict(kind='device observation',operation=record['operation'],action='phone',target=record['target'],
                     observation=record['status']+'; '+record.get('observation',''),
-                    confidence=confidence,at=now)
+                    confidence=confidence,at=now,before=record.get('before'),after=record.get('after'),
+                    screenChanges=record.get('screenChanges',{}),receiptAt=record.get('receiptAt'))
 
     def observe(self,raw,ui,now):
         r=self.current
@@ -71,6 +73,12 @@ class Evidence:
             r['observation']='Correlated observation still matches the pre-input controls; no visible effect established'
             return None
         # A later difference is real, but it may be independent of the input.
+        old=self.before.get('semantic') or {};new=facts.get('semantic') or {}
+        old_controls={json.dumps(x,sort_keys=True,ensure_ascii=False):x for x in old.get('controls',[])}
+        new_controls={json.dumps(x,sort_keys=True,ensure_ascii=False):x for x in new.get('controls',[])}
+        r['screenChanges']={'beforePackage':old.get('package'),'afterPackage':new.get('package'),
+                            'removed':[v for k,v in old_controls.items() if k not in new_controls],
+                            'added':[v for k,v in new_controls.items() if k not in old_controls]}
         r.update(status='post-input change observed',changed=changed,
                  observation='Observed differences: '+', '.join(changed)+'. Intended outcome not established by this alone.')
         return self.event(r,now,'observed change')
@@ -92,7 +100,7 @@ class Evidence:
             active=dict(operation=activity['id'],target=activity['target'],
                         status='dispatched; receipt pending' if activity.get('issued') else 'selected; not yet dispatched')
         if not (active or self.current):return None
-        return dict(activeInput=active,lastReceipt=dict(self.current) if self.current else None,
+        return dict(activeInput=active,lastReceipt={k:v for k,v in self.current.items() if k!='screenChanges'} if self.current else None,
                     meaning='Input receipt and visible outcome are separate. Pending or unchanged evidence is not an instruction, success, or failure. Any later observed difference may be independent of the input.')
 
 def historical_event(row):

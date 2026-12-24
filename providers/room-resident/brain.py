@@ -2022,7 +2022,7 @@ def resident_context(observation):
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
-          'previousError','experienceReview','learnedSkills',*APPEARANCE}
+          'previousError','experienceReview','learnedSkills','learningPass',*APPEARANCE}
     if o.get('residentMind'):
         mind=o['residentMind']
         # The full decision history is durable. The model receives its goals
@@ -2030,7 +2030,7 @@ def resident_context(observation):
         compact={k:mind[k] for k in ('goals',) if k in mind}
         # Previous topic proposals and attentions remain in durable history.
         # They are not repeated to new thoughts as unfinished assignments.
-        if o.get('thinkingDepth')=='deep' and 'experienceReview' in o:
+        if o.get('thinkingDepth')=='deep' and 'experienceReview' in o and 'history' not in o['experienceReview']:
             o['experienceReview']['recentOperations']=resident_working_memory.experience_review(mind)
         o['residentMind']=compact
     # The current physical action/result is perceptible; the previous
@@ -2059,11 +2059,19 @@ def resident_learning_context(world,context,topic,depth):
     # Recall existing skills for every kind of thought. Deeper thought also
     # receives the material to compare actual experiences; no fixed topic.
     with world.lock,world.db:
-        query=' '.join([str(topic),str((context.get('lastOutcome') or {}).get('action',''))])
+        query=' '.join([str(topic),str((context.get('lastOutcome') or {}).get('action','')),str((context.get('android') or {}).get('package',''))])
         learned=world.vault.learning_skills(query)
-        if learned:context['learnedSkills']=learned
+        if learned:
+            import resident_experience
+            context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
         if depth=='deep':
+            import resident_experience
+            resident_experience.flush(world.db,world.s)
+            capacity=context.get('resourceBudget',{}).get('capacity') or 32768
+            cursor=(world.s.get('residentMind') or {}).get('experienceCursor',0)
             context['experienceReview']=dict(
+                history=resident_experience.review(world.db,cursor,capacity),
+                purpose='Your deep thought is retrospective learning: examine real experiences and consolidate what worked, failed, or remains uncertain into durable reusable skills. Saving a useful skill or revising an earlier lesson is a real result by itself. Use memory save/revise and the typed experienceRefs field with actual history IDs; related note IDs use links. If no useful lesson is established yet, review_experience with a reflection is a valid learning result. Choose the subject yourself. Do not confuse accepted input with the intended outcome. History is chronological and paged for model capacity; all remaining records will be available in following reviews.',
                 episodes=world.vault.learning_evidence(query),
                 meaning='Compare attempted actions and actual observed results. Input acceptance and historical notes are not proof of the intended effect. A pre-execution rejection is not evidence that a physical input failed. Measurements not reported are unknown. Extract a reusable skill when evidence supports it; save or revise a skill note with actual note IDs in links and retain failures and uncertainty. This evidence is informational, not a task or gate.')
     return context
@@ -2073,6 +2081,15 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     import resident_interface,thought_budget
     observation=resident_context(observation)
     actions=observation['available']
+    if observation.get('learningPass'):
+        # This inference is the requested retrospective worker, not another
+        # actor on the live device. Preserve the current request, actual history,
+        # model-owned goals and recalled lessons; unrelated live meshes and
+        # screenshots belong to the other simultaneously available decisions.
+        keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome'}
+        observation={k:v for k,v in observation.items() if k in keep}
+        actions={'memory':['save','revise','recall'],'review_experience':[]}
+        observation['available']=actions
     observation['capabilityEffects']=resident_interface.capability_effects(actions)
     depth=observation.get('thinkingDepth','reflect')
     if depth not in RESIDENT_DEPTHS:depth='reflect'
@@ -2081,7 +2098,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     custom=resident_interface.read_personality_instructions(data) if data is not None else ''
     guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)
     content=[]
-    if config.get('vision'):
+    if config.get('vision') and not observation.get('learningPass'):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
             if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(frame).decode()))])
         if screen and 'phone' in actions:
@@ -2125,6 +2142,16 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                 body,guide,context,content=resident_payload(config,b['observation'],b['eyes'],photo,b['screen'],instance,service)
                 body,context=resident_wire(body,guide,context,content)
                 capacity,prompt=thought_budget.measure(body)
+                history=(context.get('experienceReview') or {}).get('history')
+                if history:
+                    entries=history['events']
+                    target=capacity-pool.quick_need-body.get('thinking_budget_tokens',0)-thought_budget.FINAL_RESERVE
+                    while prompt>target and len(entries)>1:
+                        entries=entries[:max(1,len(entries)//2)]
+                        history['events']=entries;history['through']=entries[-1]['id']
+                        b['observation']['experienceReview']['history']=history
+                        body,context=resident_wire(body,guide,context,content)
+                        capacity,prompt=thought_budget.measure(body)
                 return body,guide,context,content,capacity,prompt
             candidate=build(bundle)
             while True:
@@ -2783,7 +2810,7 @@ RESIDENT_DEPTHS={
     'quick':('none','Quick thought: notice, judge or act; suggest other thoughts if useful.'),
     'reflect':('minimal','Reflective thought: consider the topic and choose what to do.'),
     'critical':('minimal','Critical thought: weigh relevant evidence and alternatives.'),
-    'deep':('low','Deep thought: explore possibilities and consequences when useful.'),
+    'deep':('low','Deep thought: study the causes and effects of past experiences, synthesize transferable skills and save or revise useful lessons. Learning itself is a real action.'),
 }
 QUICK_ATTENTION='Notice what matters now and choose a quick judgment or action'
 
@@ -2799,15 +2826,20 @@ def resident_suggestions(items):
             suggestions.append(entry)
     return suggestions
 
-def resident_attention_plan(pending,lanes,running,capacity,*,seed_depths=False):
+def resident_attention_plan(pending,lanes,running,capacity,*,seed_depths=False,learning_lane=None):
     """Dispatch each fresh advisory proposal once; idle lanes choose for themselves."""
     idle=[i for i in range(capacity) if i not in lanes.values()]
     result=[]
     for i in idle:
         depth=('quick','reflect','critical','deep')[min(i,3)]
-        proposal=pending.pop(0) if i and pending and not seed_depths else {}
-        if proposal:
-            depth=proposal['depth']
+        if i==learning_lane:
+            # The learning pass has a role, not a permanent subject. Other
+            # lanes can still run any model-suggested depth independently.
+            proposal={}
+            depth='deep'
+        else:
+            proposal=pending.pop(0) if i and pending and not seed_depths else {}
+            if proposal:depth=proposal['depth']
         result.append((i,proposal.get('topic',''),depth,proposal.get('budgetTokens')))
     return result
 
@@ -2895,7 +2927,7 @@ def loop(service):
                               and snapshot.get('thoughtSuggestions')==mind.get('thoughtSuggestions'))
             if suggestions is not None:updates['thoughtSuggestions']=suggestions
             reported_intent=str(decision.get('intent',''))[:220]
-            updates['focus']=reported_intent
+            if not observation.get('learningPass'):updates['focus']=reported_intent
             resident_working_memory.merge_shared(mind,updates,observation,ticket,now)
             # A proposal is a one-time invitation, not persistent lane assignment.
             # Older concurrent results remain history rather than resetting pending work.
@@ -2914,25 +2946,30 @@ def loop(service):
             # Cognitive notes are independent of the physical capability selected.
             # A rejected action, occupied hand or stale view cannot erase them.
             memory_only=decision.get('action')=='memory'
+            review_only=decision.get('action')=='review_experience'
             note_decision={k:decision.pop(k) for k in ('note','remember') if k in decision}
             if memory_only:
                 note_decision.update(action='memory',target=decision.get('target',''))
             try:
-                if memory_only:
+                if review_only:
+                    thought.update(result='experience reviewed',feedback='Retrospective review completed; no physical action needed.')
+                elif memory_only:
                     result=world.vault.apply(note_decision,now)
+                    import resident_experience
+                    resident_experience.link_note(world.db,result,note_decision.get('note'))
                     thought.update(result='memory operation',feedback=result)
                     purpose.resident_event(world.s,dict(kind='memory result',thoughtId=ticket,action='memory',
                         observation=result,confidence='observed',at=now,intentionId=intention))
                 elif decision['action']=='phone':
                     decision['view']=android.decision_view(device,world.device.current(now),decision)
-                if not memory_only and decision['action'] in ('text','read'):
+                if not memory_only and not review_only and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual
                     # originating observation and all concurrent body state.
                     action=uuid.uuid4().hex
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     receipt=world.resident_correspondence(decision,observation,now,operation=action,intention=intention,thought=ticket)
                     thought.update(operation=action,result='delivered' if receipt['ok'] else 'not executed',feedback=receipt)
-                elif not memory_only:
+                elif not memory_only and not review_only:
                     action=world.begin(decision,now,resident=True)
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     thought.update(operation=action,result='started')
@@ -2953,9 +2990,16 @@ def loop(service):
                 except ValueError as exc:
                     saved='Note not saved: '+str(exc)
                 if saved:
+                    import resident_experience
+                    resident_experience.link_note(world.db,saved,note_decision.get('note'))
                     thought['memoryResult']=saved
                     purpose.resident_event(world.s,dict(kind='memory result',thoughtId=ticket,action='memory',
                         observation=saved,confidence='observed',at=now,intentionId=intention))
+            import resident_experience
+            resident_experience.decision_record(world.db,thought,observation,decision)
+            review=(observation.get('experienceReview') or {}).get('history')
+            if observation.get('learningPass') and thought.get('result') in ('memory operation','experience reviewed'):
+                resident_experience.advance(mind,review)
             slot.update(last=dict(thought,finished=now));publish_threads()
             world.persist()
     while not service.stop.wait(.35):
@@ -2971,7 +3015,7 @@ def loop(service):
                 received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
                 if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
                 mind=world.s.setdefault('residentMind',{})
-                launch=resident_attention_plan(pending,lanes,running,capacity,seed_depths=seed_depths)
+                launch=resident_attention_plan(pending,lanes,running,capacity,seed_depths=seed_depths,learning_lane=3 if capacity>=4 else None)
                 free=capacity-len(running)
                 active_list=list(running.values())
                 changed=received or mind.get('parallelCapacity')!=capacity or mind.get('activeAttentions')!=active_list
@@ -2988,6 +3032,9 @@ def loop(service):
                 wanted=0 if depth=='quick' else wanted
                 topic=suggested or (QUICK_ATTENTION if depth=='quick' else 'Independent thought')
                 metadata=dict(availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted)
+                if lane==3 and capacity>=4:
+                    metadata['learningPass']=True
+                    topic='Retrospective learning from experience'
                 if suggested:metadata['suggestedTopic']={'topic':suggested,'meaning':'An earlier thought suggested this for consideration. Choose what matters now.'}
                 running[ticket]=topic
                 lanes[ticket]=lane
