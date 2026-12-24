@@ -5,8 +5,9 @@ import { buildBedroom } from './bedroom.js';
 import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
+import { mountTraining } from './training.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
-let gallery,fit;
+let gallery,fit,training;
 
 const $=s=>document.querySelector(s);
 const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
@@ -65,6 +66,7 @@ async function start(){
 }
 function controls(){
   gallery=mountGallery(api);
+  training=mountTraining(api);
   fit=mountFit(api,()=>s,()=>lens);
   fit.refresh();
   playControls();
@@ -77,6 +79,7 @@ function controls(){
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
     gallery.setActive(tab==='roll');
+    training.setActive(tab==='training');
     for(const t of document.querySelectorAll('[data-tab]')){
       t.setAttribute('aria-pressed',String(t===b));
       t.classList.toggle('selected',t===b);$('#'+t.dataset.tab).hidden=t!==b;
@@ -2173,6 +2176,7 @@ function layoutControls(){
     tools.hidden=mode==='scene';
     buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.layout===mode)));
     gallery.setActive(!tools.hidden&&tab==='roll');
+    training.setActive(!tools.hidden&&tab==='training');
     if(wasHidden!==world.hidden)world.dispatchEvent(new Event('roomvisibility'));
     try{localStorage.setItem(pref,mode)}catch{}
   }

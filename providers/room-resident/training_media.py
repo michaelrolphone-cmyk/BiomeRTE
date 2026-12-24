@@ -1,0 +1,232 @@
+"""Private, resumable owner uploads and local MFLUX dataset preparation."""
+import base64
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import threading
+import uuid
+from fractions import Fraction
+
+CHUNK=32768
+ID=re.compile(r'[a-f0-9]{32}')
+FORMATS='mov,matroska,webm,avi,mpeg,mpegts,flv,ogg,mxf,asf'
+
+def binary(name):
+    path=shutil.which(name) or '/opt/homebrew/bin/'+name
+    if not Path(path).is_file():
+        raise ValueError(name+' is not installed on this Mac')
+    return path
+
+def write_json(path,data):
+    tmp=path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data,ensure_ascii=False))
+    os.replace(tmp,path)
+
+class TrainingLibrary:
+    def __init__(self,data):
+        self.root=data/'mflux-training'
+        self.root.mkdir(mode=0o700,exist_ok=True)
+        self.sources=self.root/'sources'
+        self.sources.mkdir(mode=0o700,exist_ok=True)
+        self.datasets=self.root/'datasets'
+        self.datasets.mkdir(mode=0o700,exist_ok=True)
+        self.lock=threading.RLock()
+        self.worker=None
+        self._start_worker()
+
+    def _folder(self,key):
+        if not isinstance(key,str) or not ID.fullmatch(key): raise ValueError('Invalid source')
+        path=self.sources/key
+        if not path.is_dir() or path.is_symlink(): raise ValueError('Source not found')
+        return path
+
+    def _read(self,path):
+        return json.loads((path/'manifest.json').read_text())
+
+    def _write(self,path,record):
+        write_json(path/'manifest.json',record)
+
+    def _records(self):
+        return [(p,self._read(p)) for p in sorted(self.sources.iterdir())
+                if ID.fullmatch(p.name) and p.is_dir() and not p.is_symlink() and (p/'manifest.json').is_file()]
+
+    def listing(self):
+        with self.lock:
+            return dict(sources=[r for _,r in self._records()],chunkBytes=CHUNK,
+                        datasets=[json.loads(p.read_text()) for p in sorted(self.datasets.glob('*/manifest.json'))])
+
+    def start(self,spec):
+        name=spec.get('name'); fingerprint=spec.get('fingerprint')
+        size=spec.get('size'); count=spec.get('samples',24)
+        if not isinstance(name,str) or not name or type(size)!=int or size<=0 or type(count)!=int or count<=0:
+            raise ValueError('A nonempty video and positive sample count are required')
+        if not isinstance(fingerprint,str) or not re.fullmatch('[a-f0-9]{64}',fingerprint):
+            raise ValueError('File fingerprint required')
+        with self.lock:
+            for path,rec in self._records():
+                if rec['fingerprint']==fingerprint and rec['size']==size:
+                    actual=(path/'video').stat().st_size
+                    if rec['status']=='uploading' and actual!=rec['received']:
+                        rec['received']=actual
+                        if actual==size: rec['status']='queued'
+                        self._write(path,rec); self._start_worker()
+                    return rec
+            if size>shutil.disk_usage(self.root).free: raise ValueError('Not enough local disk space for the video')
+            key=uuid.uuid4().hex; path=self.sources/key; path.mkdir(mode=0o700)
+            (path/'video').touch(mode=0o600)
+            rec=dict(id=key,name=Path(name).name,size=size,fingerprint=fingerprint,samples=count,
+                     received=0,status='uploading',frames=[])
+            self._write(path,rec)
+            return rec
+
+    def chunk(self,key,offset,encoded):
+        try: raw=base64.b64decode(encoded,validate=True)
+        except (TypeError,ValueError): raise ValueError('Invalid upload bytes')
+        if not 0<len(raw)<=CHUNK: raise ValueError('Invalid chunk length')
+        with self.lock:
+            p=self._folder(key); rec=self._read(p); video=p/'video'
+            actual=video.stat().st_size
+            if offset<0 or offset+len(raw)>rec['size']: raise ValueError('Invalid upload offset')
+            if offset<actual:
+                with video.open('rb') as f:
+                    f.seek(offset)
+                    if offset+len(raw)>actual or f.read(len(raw))!=raw: raise ValueError('Upload conflict; select the original file')
+            elif offset==actual and rec['status']=='uploading':
+                with video.open('ab') as f:
+                    f.write(raw); f.flush(); os.fsync(f.fileno())
+            else: raise ValueError('Resume from the recorded offset')
+            rec['received']=video.stat().st_size
+            if rec['received']==rec['size'] and rec['status']=='uploading': rec['status']='queued'
+            self._write(p,rec)
+            self._start_worker()
+            return rec
+
+    def _start_worker(self):
+        if self.worker and self.worker.is_alive(): return
+        self.worker=threading.Thread(target=self._work,daemon=True,name='mflux-sampling')
+        self.worker.start()
+
+    def retry(self,key,spec):
+        count=spec.get('samples')
+        if type(count)!=int or count<=0: raise ValueError('Positive sample count required')
+        with self.lock:
+            p=self._folder(key); rec=self._read(p)
+            if rec['status'] not in ('error','ready'): raise ValueError('Wait for upload or sampling to complete')
+            rec.update(samples=count,status='queued',error=None)
+            self._write(p,rec); self._start_worker()
+            return rec
+
+    def _work(self):
+        # A single CPU sampler; a restart resumes a pending source.
+        while True:
+            with self.lock:
+                item=next(((p,r) for p,r in self._records() if r['status'] in ('queued','sampling')),None)
+                if item is None:
+                    self.worker=None
+                    return
+                path,rec=item
+                rec.update(status='sampling',progress=0,error=None)
+                self._write(path,rec)
+            try: self._sample(path,rec)
+            except Exception as error:
+                with self.lock:
+                    current=self._read(path)
+                    current.update(status='error',error=str(error))
+                    self._write(path,current)
+
+    def _sample(self,p,r):
+        from PIL import Image,ImageFilter,ImageStat
+        def common(name):
+            return [binary(name),'-v','error','-protocol_whitelist','file,pipe','-format_whitelist',FORMATS]
+        video=p/'video'
+        probe=subprocess.run(common('ffprobe')+['-select_streams','v:0','-show_streams','-show_format','-of','json',str(video)],capture_output=True,check=True)
+        info=json.loads(probe.stdout)
+        if not info.get('streams'): raise ValueError('No video stream found')
+        stream=info['streams'][0]
+        duration=float(stream.get('duration') or info['format'].get('duration') or 0)
+        if not math.isfinite(duration) or duration<=0: raise ValueError('Video duration unavailable')
+        try: fps=float(Fraction(stream.get('avg_frame_rate','0/1')))
+        except (ValueError,ZeroDivisionError): fps=0
+        count=min(r['samples'],max(1,int(duration*fps))) if fps>0 else r['samples']
+        frame_dir=p/'frames'; frame_dir.mkdir(mode=0o700,exist_ok=True)
+        stage=p/'sampling'; stage.mkdir(mode=0o700,exist_ok=True)
+        def extract(t,target,small):
+            args=common('ffmpeg')+['-nostdin','-y','-threads','1','-ss',str(t),'-i',str(video),'-map','0:v:0','-frames:v','1']
+            if small: args+=['-vf','scale=256:256:force_original_aspect_ratio=decrease']
+            args+=['-an','-threads','1','-q:v','2',str(target)]
+            target.unlink(missing_ok=True)
+            subprocess.run(args,check=True,capture_output=True)
+            return target.is_file()
+        frames=[]
+        for i in range(count):
+            best=None
+            for j in (0.2,0.5,0.8):
+                t=duration*(i+j)/count; image=stage/'candidate.jpg'
+                if not extract(t,image,True): continue
+                with Image.open(image) as im:
+                    score=ImageStat.Stat(im.convert('L').filter(ImageFilter.FIND_EDGES)).var[0]
+                if best is None or score>best[0]:best=(score,t)
+            if best is not None:
+                score,t=best; target=stage/f'{i}.jpg'
+                if extract(t,target,False):
+                    preview=stage/f'{i}-preview.jpg'
+                    with Image.open(target) as im:
+                        im.thumbnail((360,360)); im.save(preview,quality=82)
+                    frames.append(dict(index=i,seconds=round(t,3),sharpness=round(score,2),selected=True,caption=''))
+            with self.lock:
+                self._write(p,dict(r,progress=i+1,status='sampling',total=count))
+        if not frames: raise ValueError('No decodable video frames')
+        with self.lock:
+            for frame in frames:
+                i=frame['index']
+                for name in (f'{i}.jpg',f'{i}-preview.jpg'):
+                    os.replace(stage/name,frame_dir/name)
+            r.update(status='ready',frames=frames,progress=count,total=count,duration=duration,error=None)
+            self._write(p,r)
+        shutil.rmtree(stage)
+
+    def preview(self,key,index):
+        with self.lock:
+            path=self._folder(key); record=self._read(path)
+            if not any(f['index']==index for f in record['frames']):raise ValueError('Frame not found')
+            return (path/'frames'/f'{index}-preview.jpg').read_bytes()
+
+    def edit(self,key,index,spec):
+        with self.lock:
+            p=self._folder(key); r=self._read(p)
+            if r['status']!='ready': raise ValueError('Sampling not complete')
+            frame=next((f for f in r['frames'] if f['index']==index),None)
+            if frame is None: raise ValueError('Frame not found')
+            if 'selected' in spec:
+                if type(spec['selected'])!=bool: raise ValueError('Invalid selection')
+                frame['selected']=spec['selected']
+            if 'caption' in spec:
+                if not isinstance(spec['caption'],str): raise ValueError('Invalid caption')
+                frame['caption']=spec['caption']
+            self._write(p,r)
+            return frame
+
+    def prepare(self,spec):
+        trigger=spec.get('trigger','')
+        if not isinstance(trigger,str): raise ValueError('Invalid trigger')
+        with self.lock:
+            selected=[(p,r,f) for p,r in self._records() if r['status']=='ready'
+                      for f in r['frames'] if f['selected']]
+            if not selected:raise ValueError('Select at least one frame')
+            manifest=[dict(source=r['id'],index=f['index'],seconds=f['seconds'],caption=', '.join(v for v in (trigger.strip(),f['caption'].strip()) if v)) for p,r,f in selected]
+            key=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()[:32]
+            dataset=self.datasets/key; dataset.mkdir(mode=0o700,exist_ok=True)
+            for item,(p,r,f) in zip(manifest,selected):
+                name=r['id']+'_'+str(f['index'])
+                dst=dataset/(name+'.jpg')
+                if not dst.exists():os.link(p/'frames'/f"{f['index']}.jpg",dst)
+                (dataset/(name+'.txt')).write_text(item['caption'])
+                item['image']=name+'.jpg'
+            record=dict(id=key,path=str(dataset),count=len(manifest),trigger=trigger,frames=manifest)
+            write_json(dataset/'manifest.json',record)
+            return record

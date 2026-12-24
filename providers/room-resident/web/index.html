@@ -133,6 +133,7 @@
   <button class="selected" data-tab="thread" aria-pressed="true">Messages</button>
   <button data-tab="display" aria-pressed="false">Android</button>
   <button data-tab="roll" aria-pressed="false">Gallery</button>
+  <button data-tab="training" aria-pressed="false">Training</button>
   <button data-tab="memory" aria-pressed="false">Memory</button>
   <button data-tab="info" aria-pressed="false">Activity</button>
 </div>
@@ -232,6 +233,20 @@
     <small>Ask her for a selfie in Messages.</small>
   </div>
   <div id="roll-grid"></div>
+</section>
+<section id="training" aria-label="Local MFLUX training dataset" hidden>
+  <div class="training-head"><h2>Training dataset</h2><button id="training-refresh">Refresh</button></div>
+  <p>Upload videos to the Mac, select sharp frames and edit captions. Preparing a dataset does not start model training.</p>
+  <form id="training-upload">
+    <label>Videos <input id="training-files" type="file" accept="video/*" multiple required></label>
+    <label>Frames per video <input id="training-count" type="number" min="1" value="24" required></label>
+    <button type="submit">Upload and sample</button>
+  </form>
+  <p id="training-status" role="status"></p>
+  <div id="training-sources"></div>
+  <label>Optional trigger word <input id="training-trigger" placeholder="Unique training trigger"></label>
+  <button id="training-prepare" type="button">Prepare selected dataset</button>
+  <p id="training-dataset" role="status"></p>
 </section>
 <section id="memory" aria-label="Her private memory" hidden>
   <div class="note-header">

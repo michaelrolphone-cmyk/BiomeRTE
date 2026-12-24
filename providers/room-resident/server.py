@@ -276,6 +276,8 @@ class Resident(LiveView):
     def __init__(self,data):
         self.data=data
         data.mkdir(exist_ok=True,parents=True,mode=0o700)
+        from training_media import TrainingLibrary
+        self.training=TrainingLibrary(data)
         self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
@@ -717,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
         get=verb=='GET'
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/optics.js',
+        if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/training.js','/optics.js',
                          '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/fit.js','/brush.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
@@ -1020,6 +1022,17 @@ class Handler(BaseHTTPRequestHandler):
                 row=w.db.execute('SELECT image FROM photos JOIN messages ON messages.photo=photos.id WHERE messages.id=?',(int(p.split('/')[-1]),)).fetchone()
             return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
         if role=='owner':
+            if get and p=='/api/training': return self.reply(200,service.training.listing())
+            if verb=='POST' and p=='/api/training/start': return self.reply(200,service.training.start(self.data()))
+            if verb=='POST' and p=='/api/training/prepare': return self.reply(200,service.training.prepare(self.data()))
+            match=re.fullmatch(r'/api/training/(preview|chunk|frame)/([a-f0-9]{32})/([0-9]+)',p)
+            if match:
+                action,key,num=match.groups(); num=int(num)
+                if get and action=='preview': return self.reply(200,service.training.preview(key,num),'image/jpeg')
+                if verb=='POST' and action=='chunk': return self.reply(200,service.training.chunk(key,num,self.data(65536).get('bytes')))
+                if verb=='POST' and action=='frame': return self.reply(200,service.training.edit(key,num,self.data()))
+            match=re.fullmatch(r'/api/training/retry/([a-f0-9]{32})',p)
+            if verb=='POST' and match:return self.reply(200,service.training.retry(match[1],self.data()))
             if get and p=='/api/roll':
                 with w.lock: items=roll.progress(w.db,service.data,roll.items(w.db))
                 return self.reply(200,items)

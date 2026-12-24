@@ -1,0 +1,98 @@
+"""A silent synthetic video through TLS LAN and signed away handler."""
+import asyncio,base64,hashlib,hmac,http.client,importlib.util,json,subprocess,time,uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from unittest.mock import patch
+import unittest
+import away
+from training_media import CHUNK,binary
+import test_lan
+
+class TrainingTransport(unittest.TestCase):
+    """Reuse the disposable real LAN proxy and upstream Resident."""
+    setUpClass=classmethod(test_lan.ProxyTests.setUpClass.__func__)
+    call=test_lan.ProxyTests.call
+    def test_training_both_routes(self):
+        fixture=self.data/'training-fixture.mp4'
+        subprocess.run([binary('ffmpeg'),'-v','error','-y','-f','lavfi','-i',
+            'testsrc2=size=320x240:rate=12','-t','3','-c:v','mpeg4','-q:v','2','-threads','1',str(fixture)],check=True)
+        raw=fixture.read_bytes()
+        self.assertGreater(len(raw),CHUNK)
+        key=b'disposable-relay-key'
+        spec=importlib.util.spec_from_file_location('away_lan_candidate',Path(__file__).resolve().parents[1]/'mac-away-support/lan.py')
+        relay=importlib.util.module_from_spec(spec);spec.loader.exec_module(relay)
+        class Session:
+            @asynccontextmanager
+            async def request(inner,method,url,data=None,headers=None,**kw):
+                path=url.removeprefix('http://127.0.0.1:18765')
+                c=http.client.HTTPConnection(*self.local.server_address,timeout=10)
+                try:
+                    c.request(method,path,data,headers or {})
+                    resp=c.getresponse(); body=resp.read()
+                    class Response:
+                        status=resp.status
+                        headers=dict(resp.headers)
+                        content=None
+                        async def iter_chunked(x,n):
+                            yield body
+                    result=Response();result.content=result
+                    yield result
+                finally:c.close()
+        def signed(method,path,body=b'',tamper=False):
+            payload=json.dumps(dict(method=method,path=path,body=base64.b64encode(body).decode(),
+                                    ts=int(time.time()*1000),id=str(uuid.uuid4())))
+            packet=dict(payload=payload,tag=hmac.new(key,b'request:'+payload.encode(),hashlib.sha256).hexdigest())
+            if tamper:packet['tag']='0'*64
+            async def send():
+                with patch.object(away,'lan',relay),patch.object(relay,'DATA',self.data):
+                    async with away.handler(key)(packet,Session()) as response:
+                        return response.status,b''.join([b async for b in response.content.iter_chunked(65536)])
+            return asyncio.run(send())
+        def lan_call(method,path,data=None,role='owner'):
+            return self.call(path,role=role,verb=method,body=data)
+        self.assertEqual(lan_call('GET','/api/training',role='coach')[0],401)
+        self.assertEqual(signed('GET','/api/training',tamper=True)[0],403)
+        self.assertEqual(signed('GET','/api/training/preview/../1')[0],403)
+        def post(route,path,record):
+            status,out=route('POST',path,json.dumps(record).encode())
+            self.assertEqual(status,200,(path,out))
+            return json.loads(out)
+        for i,route in enumerate((lan_call,signed)):
+            rec=post(route,'/api/training/start',dict(name='../fixture.mp4',size=len(raw),
+                fingerprint=hashlib.sha256(raw+bytes([i])).hexdigest(),samples=3))
+            source=rec['id']
+            self.assertEqual(rec['name'],'fixture.mp4')
+            for offset in range(0,len(raw),CHUNK):
+                data={'bytes':base64.b64encode(raw[offset:offset+CHUNK]).decode()}
+                path=f'/api/training/chunk/{source}/{offset}'
+                curr=post(route,path,data)
+                if offset==0:
+                    self.assertEqual(post(route,path,data)['received'],CHUNK)
+                    self.assertEqual(post(route,'/api/training/start',dict(name='fixture.mp4',size=len(raw),
+                        fingerprint=rec['fingerprint'],samples=3))['received'],CHUNK)
+            self.assertEqual(curr['received'],len(raw))
+            deadline=time.monotonic()+90
+            while time.monotonic()<deadline:
+                code,out=route('GET','/api/training')
+                self.assertEqual(code,200)
+                current=next(j for j in json.loads(out)['sources'] if j['id']==source)
+                if current['status'] in ('error','ready'):break
+                time.sleep(.25)
+            self.assertEqual(current['status'],'ready',current)
+            self.assertEqual(len(current['frames']),3)
+            frames=current['frames']; last=-1
+            for f in frames:
+                self.assertGreater(f['seconds'],last);last=f['seconds']
+                status,preview=route('GET',f"/api/training/preview/{source}/{f['index']}")
+                self.assertEqual(status,200);self.assertTrue(preview.startswith(b'\xff\xd8'))
+            self.assertEqual((self.data/'mflux-training/sources'/source/'video').read_bytes(),raw)
+            post(route,f"/api/training/frame/{source}/{frames[0]['index']}",dict(selected=False))
+            post(route,f"/api/training/frame/{source}/{frames[1]['index']}",dict(caption='blue test pattern'))
+            dataset=post(route,'/api/training/prepare',dict(trigger='fixture'))
+            self.assertEqual(dataset['count'],(i+1)*2)
+            p=Path(dataset['path'])
+            self.assertEqual(len(list(p.glob('*.jpg'))),dataset['count'])
+            self.assertEqual(len(list(p.glob('*.txt'))),dataset['count'])
+            self.assertTrue(any(f.read_text()=='fixture, blue test pattern' for f in p.glob('*.txt')))
+
+if __name__=='__main__':unittest.main()
