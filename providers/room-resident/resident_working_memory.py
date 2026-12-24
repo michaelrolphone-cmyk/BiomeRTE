@@ -28,7 +28,7 @@ def events(db,mind,incoming=()):
 
 def source_events(observation):
     result={}
-    for k in ('incomingMessages','inputEvents','ownerInputHistory'):
+    for k in ('incomingMessages','inputEvents','ownerInputHistory','conversation','roomTurnMessages'):
         for e in observation.get(k,[]) or []:
             if isinstance(e,dict) and type(e.get('id')) is int:
                 sender=e.get('from','owner' if k=='ownerInputHistory' else None)
@@ -48,6 +48,15 @@ def request_view(mind,observation):
     reports=wm.get('requestReports',{})
     for r in reports.values():
         mid=r['messageId']
+        classified=classifications.get(str(mid),{})
+        # A fresh model interpretation can correct an earlier model report
+        # without deleting it or cancelling any other source. Within one
+        # thought preserve the explicit report, as before.
+        if classified.get('interpretedAt',0)>r.get('reportedAt',0):
+            if classified.get('kind')=='request':continue
+            if classified.get('kind') in ('question','conversation','other','uncertain'):
+                requests.pop(mid,None)
+                continue
         if r.get('request'):
             requests[mid]=dict(goal=r['request'],ids=[mid],source='resident reported request',time=r.get('time'))
         else:
@@ -70,7 +79,7 @@ def request_view(mind,observation):
     return dict(current=ordered[0] if ordered else None,other=ordered[1:8],
                 uninterpretedIds=[i for i in source_events(observation) if str(i) not in classifications],
                 unreportedRequestIds=[i for i,e in source_events(observation).items()
-                                      if e['from']=='owner' and str(i) not in reports],
+                                      if e['from']=='owner' and str(i) not in reports and str(i) not in classifications],
                 interpretations=[r for r in sorted(classifications.values(),key=lambda r:r['messageId'],reverse=True)[:8]],
                 interpretationKinds={'request':'asks for an activity or change to the world','question':'asks for information or a conversational answer','conversation':'social exchange or remark','correction':'changes or clarifies an earlier meaning','other':'another event','uncertain':'not enough evidence'},
                 meaning='Current is your latest understood request, including your own interpretation of any clarification. It is information, not a required focus or an action gate. You may revise any interpretation of visible input.')
@@ -114,7 +123,7 @@ def schema_fields():
            'relatedIntentions':{'type':'array','items':{'type':'string'}}},
            'additionalProperties':False}
     return dict(inputInterpretations={'type':'array','items':item,
-                  'description':'Interpret visible input IDs, if useful. For a correction, optionally name the owner message it revises and your understanding of the corrected request. Information only.'},
+                  'description':'Optionally interpret actual visible messages. A greeting or remark is conversation; a question seeks an answer; a request asks for an activity or change. For a correction, optionally name the source message and corrected meaning. These are observations, not assignments or action requirements.'},
                 intention=intention,retireIntentions={'type':'array','items':{'type':'string'}})
 
 
@@ -128,6 +137,7 @@ def apply(mind,decision,observation,lane,thought,now):
     snapshot_intents=snapshot.get('intentions',{}) if isinstance(snapshot,dict) else None
     reports=wm.setdefault('requestReports',{})
     seen_reports=snapshot.get('requestReports',{}) if isinstance(snapshot,dict) else None
+    reports_before=deepcopy(reports)
     claim=decision.pop('currentRequest',None)
     if isinstance(claim,dict):
         mid=claim.get('messageId');request=claim.get('request')
@@ -135,7 +145,7 @@ def apply(mind,decision,observation,lane,thought,now):
             record=dict(messageId=mid,request=request.strip() or None if isinstance(request,str) else None,
                         time=sources[mid].get('time'),thoughtId=thought,reportedAt=now)
             previous=reports.get(str(mid))
-            if seen_reports is not None and previous is not None and previous!=seen_reports.get(str(mid)):
+            if (seen_reports is not None and previous is not None and previous!=seen_reports.get(str(mid))) or (snapshot_inputs is not None and inputs.get(str(mid)) is not None and inputs.get(str(mid))!=snapshot_inputs.get(str(mid))):
                 wm.setdefault('requestHistory',[]).append(record)
             else:
                 if previous is not None:wm.setdefault('requestHistory',[]).append(previous)
@@ -157,7 +167,7 @@ def apply(mind,decision,observation,lane,thought,now):
             # Keep alternate experience, but an older snapshot cannot overwrite
             # a newer interpretation it never observed. This affects metadata
             # only; the model still acts and receives real feedback.
-            if snapshot_inputs is not None and previous!=snapshot_inputs.get(str(mid)) and previous is not None:
+            if (snapshot_inputs is not None and previous!=snapshot_inputs.get(str(mid)) and previous is not None) or (seen_reports is not None and reports_before.get(str(mid)) is not None and reports_before.get(str(mid))!=seen_reports.get(str(mid))):
                 wm.setdefault('interpretationHistory',[]).append(record)
                 continue
             if previous is not None:wm.setdefault('interpretationHistory',[]).append(previous)

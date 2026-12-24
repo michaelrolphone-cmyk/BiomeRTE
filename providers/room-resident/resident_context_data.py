@@ -18,11 +18,30 @@ def room_message(row,default_sender='unknown'):
     msg['recipientRoles']=[p for p in ROOM_PARTICIPANTS if p!=sender] # audience roles, not read receipts
     return msg
 
+def room_turns(db,read_through):
+    latest={}
+    for sender in ROOM_PARTICIPANTS:
+        row=db.execute("SELECT id,sender,body,stamp,photo FROM messages WHERE sender=? ORDER BY id DESC LIMIT 1",(sender,)).fetchone()
+        if row:
+            latest[sender]=dict(id=row[0],**{'from':row[1]},text=row[2],time=row[3],photo=bool(row[4]))
+    outgoing=latest.get('resident')
+    # All incoming IDs since the last actual resident delivery, including
+    # those already perceived. This is chronology, not inferred reply debt.
+    since=[dict(id=row[0],**{'from':row[1]},time=row[2],perceived=row[0]<=read_through)
+           for row in db.execute("SELECT id,sender,stamp FROM messages WHERE sender IN ('owner','coach') AND id>? ORDER BY id",(outgoing['id'] if outgoing else 0,))]
+    state=dict(latestOwnerMessageId=(latest.get('owner') or {}).get('id'),
+               latestCoachMessageId=(latest.get('coach') or {}).get('id'),
+               latestResidentMessageId=(outgoing or {}).get('id'),
+               perceivedThroughId=read_through,incomingAfterLastResidentMessage=since,
+               meaning='Actual Room conversation chronology. Perceived means input was received by a thought, not that you sent a reply. These incoming messages occurred after your latest actual Room message, if any. They are conversation, not assignments or required actions. room_message sends directly to Room participants without Android.')
+    return state,list(latest.values())
+
+
 def correspondence(o):
     """Each actual message appears once; references retain real IDs."""
     seen=set()
     # New incoming messages precede history, then older unclassified sources.
-    for k in ('incomingMessages','conversation','inputEvents','ownerInputHistory'):
+    for k in ('incomingMessages','conversation','inputEvents','ownerInputHistory','roomTurnMessages'):
         source=o.get(k,[])
         if not isinstance(source,list):continue
         rows=[]
@@ -33,12 +52,15 @@ def correspondence(o):
             if ident is not None:seen.add(ident)
             rows.append(room_message(row,'owner' if k=='ownerInputHistory' else 'unknown'))
         o[k]=rows
-        if not rows and k in ('inputEvents','ownerInputHistory'):o.pop(k,None)
+        if not rows and k in ('inputEvents','ownerInputHistory','roomTurnMessages'):o.pop(k,None)
     o['roomCorrespondence']=ROOM_CHANNEL.copy()
 
 def request_projection(view,depth):
     """Keep current request and raw source IDs, distinguish older model interpretations."""
     r=dict(view)
+    # Unreported owner input is not an unreported task. Give its actual IDs
+    # as unclassified sources, not an instruction to report a request.
+    r['unclassifiedOwnerMessageIds']=r.pop('unreportedRequestIds',[])
     # Raw owner messages are provided separately. Prior interpretations remain
     # retrievable in deep review but are not repeated as current facts.
     r['other']=[{k:item[k] for k in (('ids','source','time','goal') if depth=='deep' else ('ids','source','time')) if k in item} for item in view.get('other',[])]
@@ -47,7 +69,7 @@ def request_projection(view,depth):
     current=set((view.get('current') or {}).get('ids',[]))
     r['interpretations']=[dict(item,provenance='resident interpretation; not a verbatim owner message')
         for item in view.get('interpretations',[]) if item.get('messageId') in current or depth=='deep']
-    r['meaning']='Current is the resident-understood latest request; source IDs refer to actual messages. Older requests and interpretations are historical context, not commands to repeat. Any source may be reconsidered; none determines the action.'
+    r['meaning']='Current is the resident-understood latest activity request; greetings, questions and ordinary conversation are separate from activity requests. Source IDs refer to actual messages. Older reports are model interpretations and may be reconsidered. No source determines the action.'
     return r
 
 def action_evidence(mind):

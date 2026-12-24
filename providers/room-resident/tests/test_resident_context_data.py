@@ -33,3 +33,40 @@ class ContextFacts(unittest.TestCase):
         self.assertEqual(q['appGuidance']['notes'],o['appGuidance'])
         self.assertEqual(q['mediaCatalog'],o['mediaCatalog'])
         self.assertIn('open_media_editor',str(resident_interface.schema(q['available'],q)))
+
+class RoomTurns(unittest.TestCase):
+    def test_chronology_after_perception_not_reply_debt(self):
+        import tempfile
+        from pathlib import Path
+        from world import World
+        with tempfile.TemporaryDirectory() as tmp:
+            w=World(Path(tmp)/'room.sqlite',0,portrait=True)
+            try:
+                w.autonomous_resident=True
+                first=w.inbox('Hello','hello-one',1)
+                second=w.inbox('What do you like?','question-two',2)
+                o=w.observe(3);q=brain.resident_context(o)
+                turn=q['roomTurns']
+                self.assertEqual(turn['latestOwnerMessageId'],second)
+                self.assertIsNone(turn['latestResidentMessageId'])
+                self.assertEqual([x['id'] for x in turn['incomingAfterLastResidentMessage']],[first,second])
+                self.assertFalse(any(x['perceived'] for x in turn['incomingAfterLastResidentMessage']))
+                w.acknowledge_room_observation(o['incomingMessages'])
+                q=brain.resident_context(w.observe(4))
+                self.assertTrue(all(x['perceived'] for x in q['roomTurns']['incomingAfterLastResidentMessage']))
+                self.assertIn('room_message',q['available'])
+                self.assertIn('walk',q['available'])
+                ids=[x['id'] for k in ('incomingMessages','conversation','inputEvents','ownerInputHistory','roomTurnMessages') for x in q.get(k,[]) if 'id' in x]
+                self.assertEqual(len(ids),len(set(ids)))
+                self.assertIn(second,ids)
+                self.assertEqual(resident_interface.schema(q['available'],q)['required'],['operation'])
+                with w.db:
+                    w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('resident','Hello there',5)")
+                third=w.inbox('A follow-up','follow-three',6)
+                q=brain.resident_context(w.observe(7))
+                self.assertEqual(q['roomTurns']['latestResidentMessageId'],second+1)
+                self.assertEqual([x['id'] for x in q['roomTurns']['incomingAfterLastResidentMessage']],[third])
+                # The chronology doesn't assert that a prior outgoing actually answered a question.
+                self.assertNotIn('answered',q['roomTurns'])
+                self.assertIn('latestOwnerMessageId',q['roomTurns'])
+            finally:w.db.close()

@@ -1524,6 +1524,8 @@ class World:
             p['ownerReadThrough']=self.owner_read()
             if getattr(self,'autonomous_resident',False):
                 p['incomingMessages']=self.pending_room_messages()
+                import resident_context_data
+                p['roomTurns'],p['roomTurnMessages']=resident_context_data.room_turns(self.db,self.s['readThrough'])
                 import resident_working_memory
                 p['inputEvents']=resident_working_memory.events(self.db,self.s.get('residentMind',{}),p['incomingMessages'])
                 ids=(self.s.get('residentMind') or {}).get('ownerInputs',[])[-8:]

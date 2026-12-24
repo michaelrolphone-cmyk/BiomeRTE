@@ -226,6 +226,22 @@ class WorkingMemory(unittest.TestCase):
         self.assertEqual(wm.request_view(mind,second)['current']['goal'],'Stand up by the bed.')
         self.assertTrue(wm.get(mind)['requestHistory'])
 
+    def test_later_model_interpretation_corrects_misclassified_greeting_without_erasing_request(self):
+        mind={}
+        source={'inputEvents':[{'id':1,'from':'owner','text':'Please sit down.','time':1},{'id':2,'from':'owner','text':'Hello!','time':2}]}
+        wm.apply(mind,{'currentRequest':{'messageId':1,'request':'Sit down.'}},source,1,'real',3)
+        wm.apply(mind,{'currentRequest':{'messageId':2,'request':'Hello!'}},dict(source,residentMind=copy.deepcopy(mind)),2,'mistaken',4)
+        self.assertEqual(wm.request_view(mind,source)['current']['goal'],'Hello!')
+        fresh=dict(source,residentMind=copy.deepcopy(mind))
+        wm.apply(mind,{'inputInterpretations':[{'messageId':2,'kind':'conversation','meaning':'A greeting'}]},fresh,3,'revision',5)
+        self.assertEqual(wm.request_view(mind,source)['current']['goal'],'Sit down.')
+        self.assertEqual(wm.get(mind)['requestReports']['2']['request'],'Hello!')
+        # Older observations do not overwrite a later cross-field interpretation.
+        wm.apply(mind,{'currentRequest':{'messageId':2,'request':'Hello again'}},fresh,1,'late',6)
+        self.assertEqual(wm.request_view(mind,source)['current']['goal'],'Sit down.')
+        fresh=dict(source,residentMind=copy.deepcopy(mind))
+        wm.apply(mind,{'currentRequest':{'messageId':2,'request':'Actually a new activity'}},fresh,2,'new',7)
+        self.assertEqual(wm.request_view(mind,source)['current']['goal'],'Actually a new activity')
     def test_direct_report_and_later_clarification_merge_without_category_requirement(self):
         for categorical in (False,True):
             with self.subTest(categorical=categorical):
@@ -258,5 +274,6 @@ class WorkingMemory(unittest.TestCase):
         with patch.object(brain,'_complete',return_value={'operation':{'action':'wait'},'inputInterpretations':[],'intention':{}}) as call:
             d=brain.resident_choose(self.cfg,o)
         schema=call.call_args.args[0]['response_format']['json_schema']['schema']
-        self.assertEqual(schema['required'],['currentRequest','operation'])
+        self.assertEqual(schema['required'],['operation'])
+        self.assertIn('currentRequest',schema['properties'])
         self.assertEqual(d['action'],'wait')

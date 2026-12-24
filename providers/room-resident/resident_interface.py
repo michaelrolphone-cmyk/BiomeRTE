@@ -46,7 +46,7 @@ ROOM_EFFECTS={
     'photo':('Request a photograph with the selected camera.','New capture when rendering completes.'),
     'video':('Request a video recording with the selected camera and duration.','New recording when rendering completes.'),
     'room_read':('Read private Room correspondence.','Read position and incoming messages.'),
-    'room_message':('Submit text to the private Room conversation.','Room message receipt; not an Android app action.'),
+    'room_message':('Send a conversational reply or new message directly to the private Room participants. No Android action needed.','Actual Room message receipt; not an external app action.'),
 }
 ROOM_VARIANT_EFFECTS={
     'style_room':{'custom':('Apply room appearance settings.','Room revision/settings change.'),
@@ -123,7 +123,7 @@ def schema(available,observation):
             other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
         elif action=='room_message':
-            add(action,(),{'text':{'type':'string','description':'Your message to the actual private Room participants (owner and coach), not an Android contact.'},'attach':{'type':'boolean','description':'Attach your existing capture if photoReady is true.'}},['text'])
+            add(action,(),{'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'},'attach':{'type':'boolean','description':'Attach your existing capture if photoReady is true.'}},['text'])
         elif action=='room_read':
             add(action)
         elif action=='memory':
@@ -185,10 +185,9 @@ def schema(available,observation):
     # assignment, classification gate, or required focus for the action.
     required=[]
     cognitive['currentRequest']={'type':'object','additionalProperties':False,
-        'description':'Report what the owner is currently asking you to do, as information only; null when you understand no request. This does not instruct you to act or constrain your chosen operation.',
+        'description':'Optional interpretation of an actual owner activity request, or a correction/null for a source previously mistaken as a request. A greeting, question seeking a conversational answer, or remark is a conversation turn, not an activity assignment. Omit this field if unchanged or irrelevant. Information only; it does not constrain your chosen operation.',
         'properties':{'messageId':{'type':['integer','null']},'request':{'type':['string','null']}},
         'required':['messageId','request']}
-    if observation.get('ownerRequests',{}).get('unreportedRequestIds'):required.append('currentRequest')
     common={**cognitive,**common}
     result=obj(common,[*required,'operation'])
     if defs:result['$defs']=defs
